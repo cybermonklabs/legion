@@ -998,7 +998,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask, message})
 }
 
-// searchBM25FusedSQL is the one score a search of the present ranks every hit by: reciprocal rank
+// searchBM25Fused is the fused CTEs a search of the present ranks every hit by: reciprocal rank
 // fusion of its lists, the body and title lists (BM25, searchBM25ReadSQL) and the meaning list
 // (cosine similarity), each one list across every kind.
 // A hit's place in a list is its place by that list's own score among the list's distinct hits,
@@ -1011,12 +1011,26 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds sear
 // searchOwnKeyLead + 1/(1 + its position in q.own_keys), above any sum the lists can give (3/61),
 // and the list places a split key gave it in the body list cannot reorder two named issues.
 //
-// An issue stands above a matching document of its own: the
-// issue's text holds its spec's (store.searchItemSources), so the two match the same words, and
-// BM25 weighs the longer issue text below its document. An issue that is a hit scores at least a
-// hair (searchIssueAboveItsDocument) above the best of its own documents that are hits; a hit of
-// any other kind keeps its score.
-var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
+// An issue stands above a matching document of its own (RE9, dispatch://INFRA-5540/spec#b-re9-placement).
+// documents_best holds, per issue, its best matching document's score and id. An issue that is a
+// hit scores at least a hair (searchIssueAboveItsDocument) above the best of its own documents
+// that are hits, so it ranks directly above it unless it already ranks higher; a hit of any other
+// kind keeps its score. An issue that is not itself a hit but whose own document is a hit is added
+// here, as a row of kind issue scored the same hair above that document, keyed by issue_key with
+// its title and status read from the document's leg (searchBM25LegsUniqueSQL adds its legs_unique
+// row). addIssues is whether the search ranks issues: a search that leaves the issue kind out adds
+// none. Every issue carries passage_id, its best matching document's id, which the page reads to
+// show that document's passage as the issue's snippet (searchPresentPageAndTail).
+func searchBM25Fused(addIssues bool) string {
+	added := ""
+	if addIssues {
+		added = `
+  union all
+  select 'issue', b.issue_key, false, b.score + %[2]g, b.document_id
+    from documents_best b
+   where not exists (select 1 from fused_lists f where f.kind = 'issue' and f.id = b.issue_key)`
+	}
+	return fmt.Sprintf(`fused_lists as (
   select kind, id, bool_or(own) as own_lead,
          case when bool_or(own)
               then %[1]g + 1.0 / (1 + coalesce(array_position((select own_keys from q), id), cardinality((select own_keys from q))))
@@ -1028,21 +1042,25 @@ var searchBM25FusedSQL = fmt.Sprintf(`fused_lists as (
    group by kind, id
 ),
 documents_best as (
-  select l.issue_key, max(d.score) as score
+  select distinct on (l.issue_key) l.issue_key, d.id as document_id, d.score,
+         l.issue_title, l.issue_status, l.updated_at
     from fused_lists d
-    join (select distinct id, issue_key from legs where kind = 'document') l on l.id = d.id
-   where d.kind = 'document'
-   group by l.issue_key
+    join (select distinct on (id) id, issue_key, issue_title, issue_status, updated_at
+            from legs where kind = 'document') l on l.id = d.id
+   where d.kind = 'document' and l.issue_key is not null
+   order by l.issue_key, d.score desc, l.id
 ),
 fused as (
   select f.kind, f.id, f.own_lead,
          case when f.kind = 'issue'
               then greatest(f.score, coalesce(b.score + %[2]g, 0))
-              else f.score end as score
+              else f.score end as score,
+         case when f.kind = 'issue' then b.document_id end as passage_id
     from fused_lists f
-    left join documents_best b on f.kind = 'issue' and b.issue_key = f.id
+    left join documents_best b on f.kind = 'issue' and b.issue_key = f.id`+added+`
 ),
 `, searchOwnKeyLead, searchIssueAboveItsDocument)
+}
 
 // searchIssueAboveItsDocument is how far an issue's score stands above the best of its own
 // matching documents: smaller than any difference two places in one list make (1/60 - 1/61 is
@@ -1163,10 +1181,11 @@ func countBM25(ctx context.Context, tx pgx.Tx, parameters searchParameters, read
 
 // searchBM25QueryBody is a keyword statement of the present after its q: keyword_top, the bm25
 // read's answer, kinds over the BM25 legs, each kind's best $7 of each list, fused by rank
-// (searchBM25FusedSQL), one row a hit (legs_unique: a hit the body and title lists both hold has a
-// row in each), the capped count and the page, with the search indexes missing not built
-// (searchBM25Totals).
+// (searchBM25Fused), one row a hit (legs_unique: a hit the body and title lists both hold has a
+// row in each, plus a row for each issue RE9 adds above its own document), the capped count and
+// the page, with the search indexes missing not built (searchBM25Totals).
 func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	addIssues := kinds&(1<<searchIssueKind) == 0
 	return searchBM25Top(p) + searchKindsCTE(searchBM25Legs(projects, window, kinds), exclude, p.seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
     from kinds
@@ -1174,20 +1193,40 @@ func searchBM25QueryBody(projects searchProjectScope, window searchWindow, kinds
 legs as (
   select * from ranked where pos <= $7
 ),
-` + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchBM25Fused(addIssues) + searchBM25LegsUniqueSQL(addIssues) + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen)
 }
 
-// searchBM25LegsUnique is one row of legs for each hit, whatever lists hold it: the row that names
-// a window where one list found the hit at its window, since only that row knows which blocks the
-// hit covers, and otherwise the row the hit's best place gave. Every list's row of a hit carries the
-// same owner and text location, read from the same item.
-const searchBM25LegsUnique = `legs_unique as (
+// searchBM25LegsUniqueSQL is one row of legs_unique for each hit, whatever lists hold it: the row
+// that names a window where one list found the hit at its window, since only that row knows which
+// blocks the hit covers, and otherwise the row the hit's best place gave. Every list's row of a
+// hit carries the same owner and text location, read from the same item. When addIssues is set it
+// also adds, for each issue RE9 adds above its own document (searchBM25Fused), a row of kind issue
+// keyed by the issue, with its title and status read from the document's leg (documents_best) and
+// no owner or text location of its own: its snippet is the document's passage, read on the page.
+func searchBM25LegsUniqueSQL(addIssues bool) string {
+	if !addIssues {
+		return `legs_unique as (
   select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
     from legs
    order by kind, id, (window_id is null), r desc
 ),
 `
+	}
+	return `legs_unique as (
+  (select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
+          issue_title, issue_status, owner_project, owner_slug, owner_name, updated_at
+     from legs
+    order by kind, id, (window_id is null), r desc)
+  union all
+  select 'issue' as kind, b.issue_key, null::uuid as owner_artifact_id, null::uuid as artifact_id,
+         b.issue_key as id, null::text as block_id, null::text[] as covers,
+         b.issue_title, b.issue_status, null::text as owner_project, null::text as owner_slug, null::text as owner_name, b.updated_at
+    from documents_best b
+   where not exists (select 1 from fused_lists f where f.kind = 'issue' and f.id = b.issue_key)
+),
+`
+}
 
 // searchBM25MeaningPage is a meaning statement of the present after its meaning arms' CTEs:
 // keyword_top, kinds over the BM25 legs and the meaning arms, each kind's best $7 of each list
@@ -1202,6 +1241,7 @@ const searchBM25LegsUnique = `legs_unique as (
 // leave out takes no place a hit that meets them would have had. The test reads one search_items
 // row by its key for each meaning candidate, and only for a query that writes an operator.
 func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kinds, meaningKinds searchKinds, exclude string, p searchBM25Params, missing store.SearchIndexSet) string {
+	addIssues := kinds&(1<<searchIssueKind) == 0
 	var arms strings.Builder
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
@@ -1219,7 +1259,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen) + searchBM25FusedSQL + searchBM25LegsUnique + searchBM25Totals(projects, kinds, p, missing) + searchPageAndTailReading("legs_unique", searchPresentTexts, "", p.seen)
+` + searchOwnWindowLegs(kinds, p.seen) + searchBM25Fused(addIssues) + searchBM25LegsUniqueSQL(addIssues) + searchBM25Totals(projects, kinds, p, missing) + searchPresentPageAndTail(p.seen)
 }
 
 // searchWebsearchText is the query ($1) as search gives it to websearch_to_tsquery: each word

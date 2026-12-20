@@ -929,15 +929,24 @@ func mainAt4975Arguments(arguments []any, meaning bool) []any {
 // main's answer at 497581c7 for the same search, as far as a search of the present still answers
 // what main's did: it ranks by BM25 and reciprocal rank fusion where main
 // weighed ts_rank_cd and the cosine onto one scale, so the order and the score of its rows are its
-// own and are not compared, and it counts at most searchTotalCap matches. What is held:
+// own and are not compared, and it counts at most searchTotalCap matches. added is how many issues
+// RE9 adds above their own documents in got's reachable set (re9AddedIssues): main predates RE9,
+// so got's total and reachable stand exactly that many above main's. What is held:
 //
 //   - every hit got answers is of a kind the search asks for, and matches the query: the item's
 //     search vector holds a lexeme of one of the words it ranks by, or, for a query of conditions
-//     alone, meets the conditions, and meets every condition the query writes (readSearchEngine);
-//   - the total is main's, where main's is within the cap, and the cap where main's is past it: the
-//     same filters and kinds narrow the matches both count;
-//   - where both answers end on this page, the page holds main's hits, as a set.
-func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer) {
+//     alone, meets the conditions, and meets every condition the query writes (readSearchEngine).
+//     An issue RE9 adds above its own document (dispatch://INFRA-5540/spec#b-re9-placement) is the
+//     one exception, since it is added for its document's match and not its own: an issue item
+//     that owns a document matching the query is accepted whether or not the issue itself matches,
+//     wherever that document falls, since the issue sits directly above it in the whole fused
+//     order and the document can be the first row of the next page;
+//   - the total is main's plus added, where main's is within the cap, and the cap plus added where
+//     main's is past it: the same filters and kinds narrow the matches both count, and RE9 adds the
+//     same issues above their documents;
+//   - where both answers end on this page, the page holds main's hits, as a set. This is checked
+//     only where RE9 adds nothing, since an added issue is a page row main's answer has not.
+func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, got, want statementAnswer, added int64) {
 	t.Helper()
 	for _, item := range got.items {
 		kind, _, _ := strings.Cut(item, "/")
@@ -952,33 +961,80 @@ func requirePresentAnswer(t *testing.T, ctx context.Context, database *store.Sto
 	}
 	var unmatched []string
 	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(array_agg(x.item order by x.item), '{}')
-		  from unnest($1::text[]) as x(item)
-		 where not exists (
+		with items as (select unnest($1::text[]) as item),
+		     re9 as (select 'issue/' || a.issue_key as item
+		               from artifacts a
+		               join search_items s on s.kind = 'document' and s.id = a.id::text
+		              where a.kind = 'doc' and a.issue_key is not null
+		                and `+searchPresentMatches("s", "$2", "$3")+`)
+		select coalesce(array_agg(i.item order by i.item), '{}')
+		  from items i
+		 where i.item not in (select item from re9)
+		   and not exists (
 		       select from search_items s
-		        where s.kind || '/' || s.id = x.item
-		          and (numnode(plainto_tsquery('english', $2)) > 0 and s.search @@ `+searchBM25AnyWord("$2")+`
-		               or numnode(plainto_tsquery('english', $2)) = 0 and $3 <> '')
-		          and ($3 = '' or s.search @@ $3::tsquery))`,
+		        where s.kind || '/' || s.id = i.item
+		          and `+searchPresentMatches("s", "$2", "$3")+`)`,
 		got.items, engine.ranked, engine.conditions).Scan(&unmatched); err != nil {
 		t.Fatalf("read which hits of the page match the query: %v", err)
 	}
 	if len(unmatched) > 0 {
-		t.Errorf("the page holds %v, which match no word of %q nor its conditions", unmatched, parameters.text)
+		t.Errorf("the page holds %v, which match no word of %q nor its conditions and own no matching document (RE9)", unmatched, parameters.text)
 	}
 	switch {
-	case want.total <= searchTotalCap && got.total != want.total:
-		t.Errorf("total = %d, want main's %d: the same filters and kinds narrow the matches both count", got.total, want.total)
-	case want.total > searchTotalCap && (got.total < searchTotalCap || got.total > want.total):
-		t.Errorf("total = %d, want the cap of %d matches and at most main's %d", got.total, searchTotalCap, want.total)
+	case want.total <= searchTotalCap && got.total != want.total+added:
+		t.Errorf("total = %d, want main's %d plus %d issues RE9 adds: the same filters and kinds narrow the matches both count", got.total, want.total, added)
+	case want.total > searchTotalCap && (got.total < searchTotalCap || got.total > want.total+added):
+		t.Errorf("total = %d, want the cap of %d matches plus %d issues RE9 adds, and at most main's %d plus those", got.total, searchTotalCap, added, want.total)
 	}
 	end := int64(parameters.offset + parameters.limit)
-	if got.reachable <= end && want.reachable <= end {
+	if added == 0 && got.reachable <= end && want.reachable <= end {
 		gotItems, wantItems := slices.Sorted(slices.Values(got.items)), slices.Sorted(slices.Values(want.items))
 		if !slices.Equal(gotItems, wantItems) {
 			t.Errorf("the page holds %v, want main's hits %v: both answers end on it", gotItems, wantItems)
 		}
 	}
+}
+
+// searchPresentMatches is the predicate that a search_items row alias matches the words a search of
+// the present ranks by (words, as searchBM25Matches tests it), or, for a query whose words hold no
+// lexeme, the conditions it writes (must). It is the test requirePresentAnswer and re9AddedIssues
+// read a hit by, so both read a hit as the statement itself does.
+func searchPresentMatches(alias, words, must string) string {
+	return `(numnode(plainto_tsquery('english', ` + words + `)) > 0 and ` + alias + `.search @@ ` + searchBM25AnyWord(words) + `
+          or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '') and (` + must + ` = '' or ` + alias + `.search @@ ` + must + `::tsquery)`
+}
+
+// re9AddedIssues is how many issues RE9 adds above their own documents in reachable, a search of
+// the present's whole reachable set as "kind/id" (dispatch://INFRA-5540/spec#b-re9-placement): the
+// issue items among them that own a document matching the query and are not themselves matches. A
+// caller counts them over its build's reachable set to hold total and reachable to main's plus
+// this many (requirePresentAnswer). Reading each item by the statement's own match test
+// (searchPresentMatches) makes a bogus issue row no document owns count for nothing, so a wrong
+// count still fails the totals.
+func re9AddedIssues(t *testing.T, ctx context.Context, database *store.Store, reachable []string, queryText string) int64 {
+	t.Helper()
+	engine, err := readSearchEngine(ctx, database.Pool, queryText)
+	if err != nil {
+		t.Fatalf("read the query: %v", err)
+	}
+	var count int64
+	if err := database.Pool.QueryRow(ctx, `
+		with items as (select unnest($1::text[]) as item)
+		select count(*)
+		  from items i
+		 where i.item like 'issue/%'
+		   and exists (select 1 from artifacts a
+		                join search_items s on s.kind = 'document' and s.id = a.id::text
+		               where a.kind = 'doc' and a.issue_key is not null
+		                 and 'issue/' || a.issue_key = i.item
+		                 and `+searchPresentMatches("s", "$2", "$3")+`)
+		   and not exists (select from search_items s
+		                    where s.kind || '/' || s.id = i.item
+		                      and `+searchPresentMatches("s", "$2", "$3")+`)`,
+		reachable, engine.ranked, engine.conditions).Scan(&count); err != nil {
+		t.Fatalf("count the issues RE9 adds to the reachable set: %v", err)
+	}
+	return count
 }
 
 // bm25ReadOf is the bm25 read a search of parameters runs before its statement on database, and

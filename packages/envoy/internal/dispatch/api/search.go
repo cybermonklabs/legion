@@ -623,6 +623,103 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
 `, legsSource, texts, visibleBlock, page, shown, searchHeadlineSelectSQL, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
 }
 
+// searchPresentPageAndTail is the page and tail of a search of the present (searchBM25QueryBody,
+// searchBM25MeaningPage), the RE9 counterpart of searchPageAndTailReading
+// (dispatch://INFRA-5540/spec#b-re9-placement). It pages the fused ranking as that function does,
+// over legs_unique and fused, which now carry each issue's passage_id - its best matching
+// document's id (searchBM25Fused) - and an issue added above its own document when the issue is not
+// itself a hit (searchBM25LegsUniqueSQL). It then cuts each page row's snippet once, in the
+// snippets CTE, with the same laterals searchPageAndTailReading cuts them with, and the final
+// select shows each row its own snippet except that an issue whose best matching document is on
+// the page (its passage_id names a page row) shows that document's already-cut headline, source
+// and matched block instead of its title. The borrow is a self-join over the computed page rows,
+// so it reads nothing beyond main's: the passage comes from a document already on the page, and an
+// added issue, which carries no owner or text location of its own, reads no text of its own.
+//
+// The select answers scanSearchRows's column shape, as searchPageAndTailReading's does. seen is
+// the parameter the acting credential is bound at; $3 is the limit, $5 the headline options and $6
+// the offset, as a search of the present numbers them.
+func searchPresentPageAndTail(seen int) string {
+	visibleBlock := refs.VisibleEnd(searchBlockKinds, `case r.kind when 'document' then 'block' else r.kind || '_block' end`,
+		`case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`,
+		true, searchParam(seen))
+	return fmt.Sprintf(`page as (
+  select l.*, f.score, f.own_lead, f.passage_id
+    from legs_unique l join fused f using (kind, id)
+   order by f.score desc, case when f.own_lead then l.id end, l.updated_at desc, l.id
+   limit $3 offset $6
+),
+snippets as (
+  select r.kind, r.id, r.issue_key, r.issue_title, r.issue_status,
+         r.owner_project, r.owner_slug, r.owner_artifact_id, r.owner_name,
+         r.block_id, r.score, r.own_lead, r.updated_at, r.passage_id,
+         ar.slug as ar_slug, ar.name as ar_name, ar.is_primary as ar_is_primary,
+         hit.block_id as match_block_id,
+         ts_headline('english', src.text, q.tsq,
+           'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || $5) as headline,
+         src.text as source, sel.start_sel, sel.stop_sel, sel.is_free,
+         src.window_start, origin.text as origin_text, origin.pieces as origin_pieces
+    from page r cross join q
+    left join artifacts ar on ar.id = r.artifact_id
+%[1]s  left join lateral (
+    select case when q.term <> '' and strpos(lower(txt.text), lower(q.term)) > 0
+             then greatest(1, strpos(lower(txt.text), lower(q.term)) - 1500)
+             else 1 end as window_start
+  ) source_start on true
+  left join lateral (
+    select search_text(substr(txt.text, source_start.window_start, %[5]d)) as text,
+           source_start.window_start
+  ) src on true
+%[4]s%[3]s  left join lateral (
+    select covered.block_id
+      from unnest(r.covers) with ordinality as covered(block_id, ord)
+      cross join lateral (
+        select case r.kind
+          when 'document' then (select x.text from document_block_texts x
+                                 where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
+                                 order by x.version desc limit 1)
+          when 'comment' then (select x.text from comment_block_texts x
+                                 where x.comment_id = r.id::uuid and x.block_id = covered.block_id
+                                 order by x.revision desc limit 1)
+          when 'ask' then (select x.text from ask_block_texts x
+                                 where x.ask_id = r.id::uuid and x.block_id = covered.block_id
+                                 order by x.revision desc limit 1)
+          when 'message' then (select x.excerpt from message_blocks x
+                                 where x.message_id = r.id::uuid and x.block_id = covered.block_id)
+        end as text
+      ) block
+     where %[2]s
+     order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
+     limit 1
+  ) hit on true
+)
+select t.total, t.reachable, x.kind, case when x.owner_artifact_id is null then 'issue' else 'document' end,
+       x.issue_key, x.issue_title, x.issue_status,
+       x.owner_project, x.owner_slug, x.owner_artifact_id::text, x.owner_name,
+       x.ar_slug, x.ar_name, coalesce(x.ar_is_primary, false), x.id, x.block_id,
+       case when p.id is not null then p.match_block_id else x.match_block_id end as block_id,
+       x.score::float8,
+       case when p.id is not null then p.headline else x.headline end as headline,
+       case when p.id is not null then p.source else x.source end as text,
+       -- A page with no hit answers one row of totals and no snippet row (x is null), which the
+       -- scanner skips on its null kind; its sentinel pair and window start are still read into
+       -- non-null columns, so they fall back to the first pair and the text's head as the inline
+       -- sel lateral gives them for a null text (searchSentinelLateralSQL). Each snippet column
+       -- carries the name the scanner and searchTaskOriginColumns read it by, as main's does.
+       case when p.id is not null then p.start_sel else coalesce(x.start_sel, U&'\E000') end as start_sel,
+       case when p.id is not null then p.stop_sel else coalesce(x.stop_sel, U&'\E001') end as stop_sel,
+       case when p.id is not null then p.is_free else coalesce(x.is_free, false) end as is_free,
+       case when p.id is not null then p.window_start else coalesce(x.window_start, 1) end as window_start,
+       case when p.id is not null then p.origin_text else x.origin_text end as origin_text,
+       case when p.id is not null then p.origin_pieces else x.origin_pieces end as origin_pieces,
+       t.capped
+  from totals t cross join q
+  left join snippets x on true
+  left join snippets p on x.passage_id is not null and p.id = x.passage_id
+ order by x.score desc, case when x.own_lead then x.id end, x.updated_at desc, x.id
+`, searchPresentTexts, visibleBlock, searchSentinelLateralSQL, searchOriginLateral(seen), pmdoc.SearchWindowChars)
+}
+
 // searchQueryBody scores every kind of content on one list, so a page holds the query's best matches
 // whatever kind they are: kinds unions the five kinds' matches (searchKeywordLegs) with no
 // per-kind limit or order of its own; one window over it, partitioned by kind, orders each

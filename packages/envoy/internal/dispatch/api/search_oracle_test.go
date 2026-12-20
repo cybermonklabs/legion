@@ -3011,6 +3011,20 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							}
 							return *whole
 						}
+						// RE9 adds an issue above each of its own matching documents in the whole fused
+						// order (dispatch://INFRA-5540/spec#b-re9-placement), so this build's total and
+						// reachable stand above main's by the count of those added issues. Enumerate this
+						// build's whole reachable set once (offset 0, every row, which no limit a route
+						// sends reaches) and count them, to hold total and reachable to main's plus
+						// exactly that many. A search that matches no item of a kind it names adds none.
+						var added int64
+						if filter.total != totalNone {
+							enum := parameters
+							enum.limit, enum.offset = 1<<20, 0
+							reachable := readStatementAnswer(t, ctx, fixture.database, live,
+								presentSearchArguments(t, ctx, fixture.database, enum, bind(enum)), settings)
+							added = re9AddedIssues(t, ctx, fixture.database, reachable.items, parameters.text)
+						}
 						for _, offset := range offsets {
 							t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 								page := parameters
@@ -3018,16 +3032,16 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 								arguments := presentSearchArguments(t, ctx, fixture.database, page, bind(page))
 								want := reference(t).page(offset, page.limit)
 								got := readStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
-								requirePresentAnswer(t, ctx, fixture.database, page, got, want)
+								requirePresentAnswer(t, ctx, fixture.database, page, got, want, added)
 								switch filter.total {
 								case totalEvery:
 									matches := int64(searchResultsItems)
 									if project != every {
 										matches /= 2
 									}
-									if counted := min(matches, searchTotalCap); got.total != counted {
-										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d",
-											got.total, counted, matches, kind.word, searchTotalCap)
+									if counted := min(matches, searchTotalCap) + added; got.total != counted {
+										t.Fatalf("total = %d, want %d: every one of the %d matches of %q up to the cap of %d, plus %d issues RE9 adds",
+											got.total, counted, matches, kind.word, searchTotalCap, added)
 									}
 								case totalNone:
 									if got.total != 0 || got.reachable != 0 || len(got.items) != 0 {
