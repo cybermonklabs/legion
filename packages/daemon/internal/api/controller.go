@@ -118,8 +118,9 @@ type ControllerCredentialRequest struct {
 }
 
 // ControllerCredentialResponse is `POST /legion/v1/controller/github-credential`'s answer: the
-// review App's read-only token for every owner that App is installed on, and for an owner a
-// configured rename moved a repository away from (appauth.ControllerCredential), each one
+// review App's read-only token for every owner that App is installed on that a repository of the
+// project's live issues is of, each naming those repositories, and for an owner a configured
+// rename moved such a repository away from (appauth.ControllerCredential), each one
 // rendered as the two
 // files gh reads (`ghconfig.Rendered`: Hosts for hosts.yml, Config for config.yml) and keyed by
 // lowercased owner; Default, the owner whose directory the controller's GH_CONFIG_DIR names (the

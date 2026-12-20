@@ -26,8 +26,19 @@ go_library(
 # keep
 CONTAINERS = [
     "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
+    "TestAGithubRateFieldOutOfItsContractMakesTheRowMalformed",
+    "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
     "TestALaterBootsSnapshotOutranksAnEarlierOneAtTheSameEventID",
     "TestAPrivateProjectsRowsReachNoViewLegionReaderReads",
+    "TestGithubUseViewsCountACopiedMessageOnce",
+    "TestGithubUseViewsGiveTheHandCount",
+    "TestGithubUseViewsKeepPrivateStopsOutOfIncomplete",
+    "TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete",
+    "TestGithubUseViewsReadOneHoldOfTwoProcessesAndNoMalformedMessage",
+    "TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits",
+    "TestGithubUseViewsTimeoutBoundary",
+    "TestLegionReaderCountsNoMalformedGithubRateMessageOfAPrivateProject",
+    "TestLegionReaderReadsNoGithubUseRowOfAProjectNotMarkedPublic",
     "TestLegionReaderReadsNoLaneRowOfAProjectNotMarkedPublic",
     "TestOneRecord",
     "TestTheBusWriterReachesEveryTypedTableThroughBusIn",
@@ -44,6 +55,9 @@ go_test(
     name = "telemetry_test",
     srcs = [
         "export_test.go",
+        "github_rate_example_test.go",
+        "github_rate_test.go",
+        "github_use_test.go",
         "store_schema_test.go",
         "store_test.go",
         "telemetry_test.go",
@@ -58,6 +72,7 @@ go_test(
     embed = [":telemetry"],
     deps = [
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
@@ -65,6 +80,7 @@ go_test(
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testnatsstream",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
