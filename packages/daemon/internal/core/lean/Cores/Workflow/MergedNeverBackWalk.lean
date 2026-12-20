@@ -768,6 +768,15 @@ theorem KeepsMerged.joinCarried {a x : Stepping} (h : KeepsMerged a x) : KeepsMe
   ok_unfold [Workflow.joinCarried]
   repeat' km_step
 
+theorem KeepsMerged.releaseVerifying {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
+  repeat' km_step
+
+theorem KeepsMerged.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsMerged a x) :
+    KeepsMerged a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' km_step
+
 theorem KeepsMerged.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsMerged a x) :
     KeepsMerged a (endOverRuns x starting) := by
   ok_unfold [Workflow.endOverRuns]

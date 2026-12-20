@@ -483,6 +483,10 @@ theorem Rf.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
+theorem Rf.waitVerifying {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (waitVerifying st ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' rf_step
+
 theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
@@ -561,6 +565,10 @@ theorem Rf.releaseHeldRetro {st : Stepping} (h : Rf X G st) : Rf X G (releaseHel
 
 theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' rf_step
+
+theorem Rf.releaseVerifying {st : Stepping} (h : Rf X G st) : Rf X G (releaseVerifying st) := by
+  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
 
 /-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, and writes

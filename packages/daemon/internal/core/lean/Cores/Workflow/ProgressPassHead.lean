@@ -894,6 +894,10 @@ theorem Ph.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   rw [Workflow.clearRejoinedRound_eq]
   exact h
 
+theorem Ph.waitVerifying {st : Stepping} {ti : Nat} (h : Ph st) : Ph (waitVerifying st ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' ph_step
+
 theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step
@@ -976,6 +980,10 @@ theorem Ph.releaseHeldRetro {st : Stepping} (h : Ph st) : Ph (releaseHeldRetro s
 
 theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' ph_step
+
+theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying st) := by
+  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
 /-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`. -/

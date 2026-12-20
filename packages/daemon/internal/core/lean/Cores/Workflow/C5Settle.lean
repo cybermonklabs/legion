@@ -479,6 +479,10 @@ theorem AddsOwes.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} 
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+theorem AddsOwes.waitVerifying {a x : Stepping} {ti : Nat} (h : AddsOwes a x) : AddsOwes a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' adds_step
+
 theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} (h : AddsOwes a x) :
     AddsOwes a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -513,6 +517,11 @@ theorem AddsOwes.releaseHeldRetro {a x : Stepping} (h : AddsOwes a x) : AddsOwes
 /-- The join pass of a `Settle` emits no run-end effect and owes no task. -/
 theorem AddsOwes.joinCarried {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' adds_step
+
+/-- The end of the waits for a verifying emits nothing. -/
+theorem AddsOwes.releaseVerifying {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' adds_step
 
 /-- The return's rewrite of the failed input of an owe it emitted, at or after `n`: the owed tasks stay, and the

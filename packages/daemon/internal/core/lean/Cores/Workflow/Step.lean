@@ -621,74 +621,138 @@ theorem verifyingHeld_step {old T : Task} (h : old = T ∨ old = verifyingHeld T
       rw [if_neg hT] at hh
       exact absurd hh hT
 
-/-- A task's wait for a verifying given back: a running task waits for its attestation again, a passed one for
-nothing (Go's `releaseVerifying`, for one task). Any other task is as it was. -/
-def releasedWait (t : Task) : Task :=
-  if t.wait == WaitVerifying then { t with wait := if t.state == TaskRunning then WaitAttestation else "" } else t
-
 /-- Go's `releaseVerifying` (`attest.go`), the first pass of a `Settle`: where no task verifies, each task that waits for
-a verifying waits again as it did before the hold (`releasedWait`), so the passes after it do what the verifying held
-back (LEGION's ruling (a), INFRA-3570). -/
-def releaseVerifying (st : Stepping) : Stepping :=
-  if aTaskVerifies st.s.tasks then st else { st with s.tasks := st.s.tasks.map releasedWait }
+a verifying waits again as it did before the hold, a running task for its attestation and a passed one for nothing, so
+the passes after it do what the verifying held back (LEGION's ruling (a), INFRA-3570). -/
+def releaseVerifying (st : Stepping) : Stepping := Id.run do
+  if aTaskVerifies st.s.tasks then
+    return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    if t.wait != WaitVerifying then
+      continue
+    let t := { t with wait := if t.state == TaskRunning then WaitAttestation else "" }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+  return st
 
-/-- The release is the stepping as it was, or, where no task verifies, the stepping with each task's wait given back
-and nothing else written. -/
-theorem releaseVerifying_cases (st : Stepping) :
-    releaseVerifying st = st ∨ aTaskVerifies st.s.tasks = false ∧
-      releaseVerifying st = { st with s.tasks := st.s.tasks.map releasedWait } := by
-  unfold releaseVerifying
-  cases h : aTaskVerifies st.s.tasks
-  · exact Or.inr ⟨rfl, rfl⟩
-  · exact Or.inl rfl
+/-- A task as `releaseVerifying` leaves it: where it waits for a verifying, running and waiting for its attestation
+again, or passed and waiting for nothing; else as it was. -/
+def releasedTask (t : Task) : Task :=
+  if (t.wait != WaitVerifying) = true then t
+  else { t with wait := if (t.state == TaskRunning) = true then WaitAttestation else "" }
 
-/-- A wait given back keeps everything of the task but its wait. -/
-theorem releasedWait_eq (t : Task) : ∃ w, releasedWait t = { t with wait := w } := by
-  unfold releasedWait
+/-- The release after the tasks before `k`. -/
+def releasedSoFar (C : Stepping) (k : Nat) : Stepping :=
+  { C with s.tasks := (C.s.tasks.take k).map releasedTask ++ C.s.tasks.drop k }
+
+theorem release_range_induct {β : Type} (n : Nat) (init : β) (f : Nat → β → Id (ForInStep β))
+    (P : Nat → β → Prop) (h0 : P 0 init)
+    (hs : ∀ k b, k < n → P k b → ∃ b', f k b = ForInStep.yield b' ∧ P (k + 1) b') :
+    P n (forIn (List.range' 0 n) init f) := by
+  suffices ∀ m k b, k + m = n → P k b → P n (forIn (List.range' k m) b f) from this n 0 init (by omega) h0
+  intro m
+  induction m with
+  | zero => intro k b hk h; simp only [Nat.add_zero] at hk; subst hk; exact h
+  | succ m ih =>
+    intro k b hk h
+    obtain ⟨b', hf, hP⟩ := hs k b (by omega) h
+    rw [List.range'_succ, List.forIn_cons, hf]
+    exact ih (k + 1) b' (by omega) hP
+
+theorem releasedSoFar_getD (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
+    (releasedSoFar C k).s.tasks.getD k default = C.s.tasks[k] := by
+  have hlen : ((C.s.tasks.take k).map releasedTask).length = k := by simp [Nat.min_eq_left (Nat.le_of_lt hk)]
+  simp only [releasedSoFar, List.getD_eq_getElem?_getD]
+  rw [List.getElem?_append_right (by omega), hlen, Nat.sub_self, List.drop_eq_getElem_cons hk]
+  rfl
+
+theorem releasedSoFar_step (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
+    (if (C.s.tasks[k].wait != WaitVerifying) = true then releasedSoFar C k
+     else { releasedSoFar C k with s.tasks := putTask (releasedSoFar C k).s.tasks k
+       { C.s.tasks[k] with wait := if (C.s.tasks[k].state == TaskRunning) = true then WaitAttestation else "" } }) =
+      releasedSoFar C (k + 1) := by
+  have hlen : ((C.s.tasks.take k).map releasedTask).length = k := by simp [Nat.min_eq_left (Nat.le_of_lt hk)]
+  have hT : (C.s.tasks.take (k + 1)).map releasedTask ++ C.s.tasks.drop (k + 1) =
+      (C.s.tasks.take k).map releasedTask ++ releasedTask C.s.tasks[k] :: C.s.tasks.drop (k + 1) := by
+    simp only [List.take_add_one, List.getElem?_eq_getElem hk, Option.toList_some, List.map_append, List.map_cons,
+      List.map_nil, List.append_assoc, List.singleton_append]
+  by_cases hw : (C.s.tasks[k].wait != WaitVerifying) = true
+  · have hr : releasedTask C.s.tasks[k] = C.s.tasks[k] := by simp only [releasedTask, hw, ↓reduceIte]
+    simp only [hw, ↓reduceIte]
+    simp only [releasedSoFar]
+    rw [hT, hr, ← List.drop_eq_getElem_cons hk]
+  · have hr : releasedTask C.s.tasks[k] =
+        { C.s.tasks[k] with wait := if (C.s.tasks[k].state == TaskRunning) = true then WaitAttestation else "" } := by
+      simp only [releasedTask, hw, Bool.false_eq_true, ↓reduceIte]
+    simp only [hw, Bool.false_eq_true, ↓reduceIte]
+    simp only [releasedSoFar, putTask]
+    rw [hT, hr, List.set_append_right _ _ (by omega), hlen, Nat.sub_self, List.drop_eq_getElem_cons hk]
+    rfl
+
+/-- The release in closed form: where a task verifies, nothing; else each task as `releasedTask` leaves it. -/
+theorem releaseVerifying_eq (C : Stepping) :
+    releaseVerifying C = if aTaskVerifies C.s.tasks = true then C
+      else { C with s.tasks := C.s.tasks.map releasedTask } := by
+  cases h : aTaskVerifies C.s.tasks
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    unfold releaseVerifying
+    simp only [h, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind,
+      Id.run_pure]
+    have hsize : [:C.s.tasks.length].size = C.s.tasks.length := by simp [Std.Legacy.Range.size]
+    rw [hsize]
+    generalize hres : (forIn (List.range' 0 C.s.tasks.length) C _ : Id Stepping) = res
+    have hF : res = releasedSoFar C C.s.tasks.length := by
+      rw [← hres]
+      refine release_range_induct _ _ _ (fun k b => b = releasedSoFar C k) (by simp [releasedSoFar]) ?_
+      intro k b hk hb
+      subst hb
+      refine ⟨releasedSoFar C (k + 1), ?_, rfl⟩
+      rw [releasedSoFar_getD C k hk, ← releasedSoFar_step C k hk]
+      by_cases hw : (C.s.tasks[k].wait != WaitVerifying) = true
+      · simp only [hw, ↓reduceIte]
+        rfl
+      · simp only [hw, Bool.false_eq_true, ↓reduceIte]
+        rfl
+    rw [hF]
+    simp only [releasedSoFar, List.take_length, List.drop_length, List.append_nil]
+    try rfl
+  · unfold releaseVerifying
+    simp [h]
+
+/-- `releasedTask` writes the wait alone. -/
+theorem releasedTask_eq (t : Task) : ∃ w, releasedTask t = { t with wait := w } := by
+  unfold releasedTask
   split
-  · exact ⟨_, rfl⟩
   · exact ⟨t.wait, rfl⟩
+  · exact ⟨_, rfl⟩
 
-/-- The release keeps the length of the list, and each task's id and state. -/
-theorem releaseVerifying_tasks (st : Stepping) :
-    (releaseVerifying st).s.tasks.length = st.s.tasks.length ∧
-      (releaseVerifying st).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-      (releaseVerifying st).s.tasks.map (·.state) = st.s.tasks.map (·.state) := by
-  rcases releaseVerifying_cases st with h | ⟨-, h⟩ <;> rw [h]
-  · exact ⟨rfl, rfl, rfl⟩
-  · refine ⟨by simp, ?_, ?_⟩
-    · show (st.s.tasks.map releasedWait).map (·.id) = st.s.tasks.map (·.id)
-      rw [List.map_map]
-      congr 1
-      funext t
-      obtain ⟨w, hw⟩ := releasedWait_eq t
-      simp [hw]
-    · show (st.s.tasks.map releasedWait).map (·.state) = st.s.tasks.map (·.state)
-      rw [List.map_map]
-      congr 1
-      funext t
-      obtain ⟨w, hw⟩ := releasedWait_eq t
-      simp [hw]
+/-- The release keeps each task's id. -/
+theorem releaseVerifying_ids (C : Stepping) : (releaseVerifying C).s.tasks.map (·.id) = C.s.tasks.map (·.id) := by
+  rw [releaseVerifying_eq]
+  split
+  · rfl
+  · show (C.s.tasks.map releasedTask).map (·.id) = _
+    rw [List.map_map]
+    congr 1
+    funext x
+    obtain ⟨w, hw⟩ := releasedTask_eq x
+    show (releasedTask x).id = x.id
+    rw [hw]
 
-/-- The task at each index after the release: as it was, or, where no task verifies, its wait given back. -/
-theorem releaseVerifying_getD (st : Stepping) (j : Nat) :
-    (releaseVerifying st).s.tasks.getD j default = st.s.tasks.getD j default ∨
-      aTaskVerifies st.s.tasks = false ∧ j < st.s.tasks.length ∧
-        (releaseVerifying st).s.tasks.getD j default = releasedWait (st.s.tasks.getD j default) := by
-  rcases releaseVerifying_cases st with h | ⟨hv, h⟩
-  · rw [h]; exact Or.inl rfl
-  · rw [h]
-    by_cases hl : j < st.s.tasks.length
-    · exact Or.inr ⟨hv, hl, by simp [List.getD_eq_getElem?_getD, hl]⟩
-    · left
-      have hl' : st.s.tasks.length ≤ j := Nat.le_of_not_lt hl
-      show (st.s.tasks.map releasedWait).getD j default = _
-      simp [List.getD_eq_getElem?_getD, List.getElem?_map, List.getElem?_eq_none hl']
-
-/-- A task verifies after the release exactly where one did before it. -/
-theorem releaseVerifying_aTaskVerifies (st : Stepping) :
-    aTaskVerifies (releaseVerifying st).s.tasks = aTaskVerifies st.s.tasks := by
-  rw [aTaskVerifies_states, aTaskVerifies_states, (releaseVerifying_tasks st).2.2]
+/-- The release keeps each task's state. -/
+theorem releaseVerifying_states (C : Stepping) :
+    (releaseVerifying C).s.tasks.map (·.state) = C.s.tasks.map (·.state) := by
+  rw [releaseVerifying_eq]
+  split
+  · rfl
+  · show (C.s.tasks.map releasedTask).map (·.state) = _
+    rw [List.map_map]
+    congr 1
+    funext x
+    obtain ⟨w, hw⟩ := releasedTask_eq x
+    show (releasedTask x).state = x.state
+    rw [hw]
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
@@ -697,8 +761,9 @@ round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the r
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
 person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). While a task verifies (`aTaskVerifies`)
-it rejoins nothing: the task stays where it stands, and a passed task records that the verifying holds it
-(`waitVerifying`; LEGION's rule, INFRA-3570). It moves a task and calls into `review.go`, so it stands here. -/
+it rejoins nothing: the task stays where it stands, and a passed task or one that waits for its attestation records that
+the verifying holds it (`waitVerifying`; LEGION's rule and ruling (a), INFRA-3570). It moves a task and calls into
+`review.go`, so it stands here. -/
 def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
@@ -1290,8 +1355,8 @@ can read; a task that merges reaches the merge's gate again only through a read 
 (`rejoinsUnread`) goes back to its first attesting place through `rejoinAttester`: a new join is asked, and its own
 step runs again. A task whose own pull request merged to main stays: it stands as on main and holds no task, or
 stands as merged at the merge's gate. While a task of `s0` verifies (`aTaskVerifies`), the pass returns and rejoins
-nothing: each task it would return or rejoin stays where it stands, and a passed one records the verifying it waits
-for (`waitVerifying`; LEGION's rule, INFRA-3570). -/
+nothing: each task it would return or rejoin stays where it stands, and a passed one, or one that waits for its
+attestation, records the verifying it waits for (`waitVerifying`; LEGION's rule and ruling (a), INFRA-3570). -/
 def returnLacking (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st

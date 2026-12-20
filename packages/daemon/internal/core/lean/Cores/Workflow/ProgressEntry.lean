@@ -1399,6 +1399,10 @@ theorem grows_rejoinAttester (st : Stepping) (ti : Nat) : Grows st (rejoinAttest
   dsimp only [Id.run, pure, bind]
   split
   · exact Grows.refl _
+  split
+  · rcases waitVerifying_cases st ti with h | ⟨-, h⟩ <;> rw [h]
+    · exact Grows.refl _
+    · exact grows_putTask _ _ _
   · exact (grows_mootOwed _ _ _).trans (((grows_putTask _ _ _).trans
       (grows_clearRejoinedRound _ _ _ _)).trans (grows_emit _ _))
 

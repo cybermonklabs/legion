@@ -829,6 +829,10 @@ theorem KeepsMain.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64}
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
+theorem KeepsMain.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsMain a x) : KeepsMain a (waitVerifying x ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' kmn_step
+
 theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMain a x) :
     KeepsMain a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
@@ -836,6 +840,10 @@ theorem KeepsMain.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsMain a x)
 
 theorem KeepsMain.joinCarried {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' kmn_step
+
+theorem KeepsMain.releaseVerifying {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' kmn_step
 
 theorem KeepsMain.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsMain a x) :

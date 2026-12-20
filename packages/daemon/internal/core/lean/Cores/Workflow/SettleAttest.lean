@@ -1567,8 +1567,8 @@ entry superseded; then it is back at its first attesting place, running, waiting
 JoinAttempt raised; that place's round is cleared as an entry clears it, each row of its role there keeping of its
 report the completion's time and verdict alone (`rejoinedRow`), and at a reviewer's step no linked pull request keeping
 a decision (LEGION 2026-12-19 11:30:16Z); then its join is asked at that place, from where it stood. While a task of
-`X` verifies (`aTaskVerifies`), it stays where it stands, a passed task waiting for that verifying (`waitVerifying`):
-nothing re-attests while a task verifies (LEGION's rule, INFRA-3570). -/
+`X` verifies (`aTaskVerifies`), it stays where it stands, a passed task or one waiting for its attestation waiting for
+that verifying (`waitVerifying`): nothing re-attests while a task verifies (LEGION's rule, INFRA-3570). -/
 def rejoinedFrom (X : Stepping) (k : Nat) : Stepping :=
   if aTaskVerifies X.s.tasks then waitVerifying X k else
   let T := X.s.tasks.getD k default
