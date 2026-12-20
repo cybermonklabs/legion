@@ -164,14 +164,17 @@ theorem settleInput_keeps (s : State) («at» : Core.Time) (hN : (s.tasks.map (�
 /-- The rows' contract, of a state whose tasks bear the input's ids and each a line of an input task. -/
 theorem contract_of_lines {s x : State} (hc : Rows.Contract s) (hids : x.tasks.map (·.id) = s.tasks.map (·.id))
     (hlines : C5Frames.LinesFrom s x.tasks) : Rows.Contract x := by
-  refine ⟨by rw [hids]; exact hc.1, fun u hu => ?_, fun u hu => ?_⟩
+  refine ⟨by rw [hids]; exact hc.1, fun u hu => ?_, fun u hu => ?_, fun u hu => ?_⟩
   · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
     · intro step hs; rw [hl] at hs; exact absurd hs List.not_mem_nil
     · intro step hs himp
       exact hc.2.1 o ho step (hl ▸ hs) himp
   · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
     · rw [hl]; decide
-    · rw [← hl]; exact hc.2.2 o ho
+    · rw [← hl]; exact hc.2.2.1 o ho
+  · rcases hlines u hu with ⟨hl, -⟩ | ⟨o, ho, -, hl, -⟩
+    · unfold Rows.JoinsApart; rw [hl]; decide
+    · unfold Rows.JoinsApart; rw [← hl]; exact hc.2.2.2 o ho
 
 /-- The rows' contract of the state the settle's last pass reads, from the input's. -/
 theorem settleInput_contract (s : State) («at» : Core.Time) (hc : Rows.Contract s) :
@@ -185,10 +188,10 @@ theorem contract_congr {a b : State} (hc : Rows.Contract a) (hl : b.tasks.length
     (h : ∀ j < a.tasks.length, (b.tasks.getD j default).id = (a.tasks.getD j default).id ∧
       (b.tasks.getD j default).line = (a.tasks.getD j default).line) :
     Rows.Contract b ∧ b.tasks.map (·.id) = a.tasks.map (·.id) := by
-  obtain ⟨hnd, hsteps, hN⟩ := hc
+  obtain ⟨hnd, hsteps, hN, hJ⟩ := hc
   have hids : b.tasks.map (·.id) = a.tasks.map (·.id) :=
     Rows.ids_of_getD hl fun j hj => (h j hj).1
-  refine ⟨⟨by rw [hids]; exact hnd, fun u hu => ?_, fun u hu => ?_⟩, hids⟩
+  refine ⟨⟨by rw [hids]; exact hnd, fun u hu => ?_, fun u hu => ?_, fun u hu => ?_⟩, hids⟩
   · obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hu
     have hj' : j < a.tasks.length := by omega
     have hline := (h j hj').2
@@ -203,6 +206,14 @@ theorem contract_congr {a b : State} (hc : Rows.Contract a) (hl : b.tasks.length
       Option.getD_some] at hline
     rw [hline]
     exact hN a.tasks[j] (List.getElem_mem hj')
+  · obtain ⟨j, hj, rfl⟩ := List.getElem_of_mem hu
+    have hj' : j < a.tasks.length := by omega
+    have hline := (h j hj').2
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj',
+      Option.getD_some] at hline
+    unfold Rows.JoinsApart
+    rw [hline]
+    exact hJ a.tasks[j] (List.getElem_mem hj')
 
 theorem implements_of_returnsLacking {s : State} {t : Task} (h : returnsLacking s t = true) : implements t = true := by
   cases hi : implements t
@@ -399,9 +410,10 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
     · -- the pass returns the task at `n`
       have himp : implements (X n) = true := implements_of_returnsLacking hr
       have hXmem : X n ∈ st.s.tasks := Rows.getD_mem hn
-      have h0 : lastImplementation (X n) ≠ 0 := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).2 himp
-      have hstep := (Rows.lastImplementation_spec (X n) (hc.2.2 _ hXmem)).1 h0
+      have h0 : lastImplementation (X n) ≠ 0 := (Rows.lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).2 himp
+      have hstep := (Rows.lastImplementation_spec (X n) (hc.2.2.1 _ hXmem)).1 h0
       obtain ⟨ha, hrr, hm⟩ := hc.2.1 _ hXmem _ (Rows.mem_of_stepAt hstep.2) hstep.2
+      have hgX := Rows.grouped_lastImplementation (hc.2.2.2 _ hXmem) (hc.2.2.1 _ hXmem) h0
       have hguard : (returnsLacking st.s (st.s.tasks.getD n default) &&
           lastImplementation (lackingTask x (st.s.tasks.getD n default)) != 0) = true := by
         rw [hlt]
@@ -418,6 +430,7 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
       rw [hstepEq]
       obtain ⟨hlen', hothers, -, _M, -, hB, hNB⟩ := Rows.returnInput_exact x (st.s.tasks.getD n default).id
         (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
+        (by rw [hxn]; exact hgX)
         (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
       have hret : ReturnedBy (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
           (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := by

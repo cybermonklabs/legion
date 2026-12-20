@@ -35,10 +35,12 @@ instance (starting : Option StartPlace) (r : OpenRun) : Decidable (Restarts star
   cases starting <;> unfold Restarts <;> infer_instance
 
 /-- A run of an active member of the group of joined steps its task stands at stands beside the other members' runs
-while the group runs (Go's `memberStanding`): the task runs or is held, at a group of more than one step, and `place`
-is an active member of it. A task that stands in no group has no member standing. -/
+while the group runs (Go's `memberStanding`): the task runs or is held, waits for nothing (as `StandsAt` reads a
+step's standing), at a group of more than one step, and `place` is an active member of it (`groupOf`: the members from
+the task's place on). A task that stands in no group has no member standing; a group its pass or return holds at the
+gate waits for its attestation, so none of its members stands (CHECK, 2026-12-20 03:21Z). -/
 def MemberStands (t : Task) (place : Int64) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ grouped t = true ∧ place ∈ groupOf t
+  (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ grouped t = true ∧ place ∈ groupOf t
 
 instance (t : Task) (place : Int64) : Decidable (MemberStands t place) := by unfold MemberStands; infer_instance
 
@@ -138,10 +140,10 @@ theorem memberStanding_iff (t : Task) (place : Int64) : memberStanding t place =
   unfold memberStanding MemberStands
   simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, and_assoc]
   constructor
-  · rintro ⟨h1, h2, h3⟩
-    exact ⟨h1, h2, List.mem_of_elem_eq_true h3⟩
-  · rintro ⟨h1, h2, h3⟩
-    exact ⟨h1, h2, List.elem_eq_true_of_mem h3⟩
+  · rintro ⟨h1, h2, h3, h4⟩
+    exact ⟨h1, h2, h3, List.mem_of_elem_eq_true h4⟩
+  · rintro ⟨h1, h2, h3, h4⟩
+    exact ⟨h1, h2, h3, List.elem_eq_true_of_mem h4⟩
 
 theorem stepStanding_iff (t : Task) (place : Int64) :
     ((stepStanding t).2 = true ∧ (stepStanding t).1 = place) ↔ StandsAt t place := by

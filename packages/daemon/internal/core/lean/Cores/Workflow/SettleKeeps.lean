@@ -63,12 +63,13 @@ theorem kept_update {x : Stepping} {issue tree owner : String} {mergerOwed : Boo
     {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
     {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot}
     {linked : List PullRequest} {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
-    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {effects : List Effect} (h : Kept a x) :
+    {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {effects : List Effect}
+    {g : Option GroupTake} {cy : List GroupReport} (h : Kept a x) :
     Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand⟩,
-      effects, x.«at»⟩ :=
+      effects, x.«at», g, cy⟩ :=
   h
 
 theorem kept_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Kept a m) (hk : ∀ y, Kept a y → Kept a (k y)) :
@@ -402,6 +403,24 @@ theorem Kept.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reas
   kept_unfold [Workflow.enterReady]
   repeat' kept_step
 
+theorem Kept.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Kept a st) :
+    Kept a (enterMember st t p mb c reason told fa fd) := by
+  kept_unfold [Workflow.enterMember]
+  repeat' kept_step
+
+theorem Kept.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Kept a st → Kept a (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Kept.enterMembers (Kept.enterMember h)
+
+theorem Kept.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Kept a st) : Kept a (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Kept.enterMembers (kept_update h)
+
 theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Kept a st) : Kept a (enter st t mb c reason n) := by
   kept_unfold [Workflow.enter]
@@ -459,9 +478,9 @@ in task order, and its JoinUnqueued becomes false; where the tree lingers, nothi
 def JoinedAgain (C D : Stepping) : Prop :=
   (C.s.lingers = true → D = C) ∧
   (C.s.lingers = false →
-    D = { s := { C.s with tasks := C.s.tasks.map joinedTask, lastEffect := lastOf C.s.lastEffect (carriedJoins C.s.tasks) },
-          effects := C.effects ++ numbered C.s.lastEffect (carriedJoins C.s.tasks),
-          «at» := C.«at» })
+    D = { C with
+          s := { C.s with tasks := C.s.tasks.map joinedTask, lastEffect := lastOf C.s.lastEffect (carriedJoins C.s.tasks) },
+          effects := C.effects ++ numbered C.s.lastEffect (carriedJoins C.s.tasks) })
 
 theorem numbered_append : ∀ (last : Core.EffectID) (es : List Effect) (e : Effect),
     numbered last (es ++ [e]) = numbered last es ++ [{ e with id := lastOf last es + 1 }] ∧
@@ -514,11 +533,11 @@ theorem carriedJoins_take_succ (l : List Task) (k : Nat) (hk : k < l.length) :
 
 /-- The join pass after the tasks before `k`. -/
 def joinsSoFar (C : Stepping) (k : Nat) : Stepping :=
-  { s := { C.s with
+  { C with
+    s := { C.s with
       tasks := (C.s.tasks.take k).map joinedTask ++ C.s.tasks.drop k,
       lastEffect := lastOf C.s.lastEffect (carriedJoins (C.s.tasks.take k)) },
-    effects := C.effects ++ numbered C.s.lastEffect (carriedJoins (C.s.tasks.take k)),
-    «at» := C.«at» }
+    effects := C.effects ++ numbered C.s.lastEffect (carriedJoins (C.s.tasks.take k)) }
 
 theorem joinsSoFar_getD (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
     (joinsSoFar C k).s.tasks.getD k default = C.s.tasks[k] := by

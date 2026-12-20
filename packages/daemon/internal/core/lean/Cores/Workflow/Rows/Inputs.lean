@@ -23,6 +23,47 @@ def ImplementsAtSteps (u : Task) : Prop :=
   ∀ step ∈ u.line, step.implements = true →
     step.phase ≠ Accepting ∧ step.phase ≠ Retro ∧ step.phase ≠ Merging
 
+/-- Plan intake refuses a group of joined steps that holds a step of the type implementation (INFRA-3570: the
+implementer joins no group): such a step is not joined to the step before it, and the step after it is not joined to
+it. -/
+def JoinsApart (u : Task) : Prop :=
+  ∀ j, j < u.line.length → (u.line.getD j default).implements = true →
+    (u.line.getD j default).together = false ∧ (u.line.getD (j + 1) default).together = false
+
+instance (u : Task) : Decidable (JoinsApart u) := by unfold JoinsApart; infer_instance
+
+/-- A task whose line keeps its implementation steps apart stands in no group at a step of the type implementation. -/
+theorem grouped_at_implementation {u : Task} (hj : JoinsApart u) (hN : u.line.length < 2 ^ 62)
+    (hi : (stepAt u u.«at»).1.implements = true) : grouped u = false := by
+  by_cases hc : (u.«at» < 1 || u.«at» > Int64.ofNat u.line.length) = true
+  · simp only [stepAt, hc, ↓reduceIte] at hi
+    exact absurd hi (by decide)
+  simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int64.not_lt] at hc
+  rw [Int64.le_iff_toInt_le, Int64.le_iff_toInt_le, Int64.toInt_ofNat_of_lt (by omega)] at hc
+  have h1 : (1 : Int64).toInt = 1 := by decide
+  rw [h1] at hc
+  obtain ⟨n, hn⟩ := Int.eq_ofNat_of_zero_le (show 0 ≤ u.«at».toInt by omega)
+  have hat : u.«at» = Int64.ofNat ((n - 1) + 1) := by
+    apply Int64.toInt_inj.mp
+    rw [ofNat_toInt (by omega), hn]
+    omega
+  have hjl : n - 1 < u.line.length := by omega
+  have hstep := stepAt_place u hjl hN
+  rw [← hat] at hstep
+  rw [hstep] at hi
+  obtain ⟨ht1, ht2⟩ := hj (n - 1) hjl hi
+  refine grouped_alone (by rw [hstep]; exact ht1) ?_
+  rw [hat, ofNat_succ]
+  by_cases hnext : n - 1 + 1 < u.line.length
+  · rw [stepAt_place u hnext hN]
+    exact ht2
+  · have hgt : Int64.ofNat (n - 1 + 1 + 1) > Int64.ofNat u.line.length := by
+      show Int64.ofNat u.line.length < Int64.ofNat (n - 1 + 1 + 1)
+      rw [Int64.lt_iff_toInt_lt, ofNat_toInt (by omega), ofNat_toInt (by omega)]
+      omega
+    simp only [stepAt, hgt, decide_true, Bool.or_true, ↓reduceIte]
+    rfl
+
 /-! ## One input -/
 
 /-- `returnInput` from where it has the input it writes: it writes `input` at `id`'s index, enters it
@@ -90,11 +131,13 @@ theorem count_leftFrom (p : Effect → Bool) (hm : ∀ e : Effect, e.kind = Effe
   · exact count_mootOwed p hm _ _ _
   · rfl
 
-/-- What one input's tail leaves: only the input's index written, its key the one it was written with,
-the input's start owed or held, and no task's start removed. -/
+/-- What one input's tail leaves, for an input that stands in no group (an input goes back to a step of the type
+implementation, which plan intake keeps out of every group): only the input's index written, its key the one it was
+written with, the input's start owed or held, and no task's start removed. -/
 theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id) (hin : input.id = id)
+    (hG : grouped input = false)
     (ha : (stepAt input input.«at»).1.phase ≠ Accepting) (hr : (stepAt input input.«at»).1.phase ≠ Retro)
     (hm : (stepAt input input.«at»).1.phase ≠ Merging) :
     let out := inputTail st id input why carried
@@ -111,7 +154,7 @@ theorem inputTail_spec (st : Stepping) (id : String) (input : Task) (why : Faile
   have hkey : key input = key (st1.s.tasks.getD (taskIndex st1.s.tasks input.id).1 default) := by rw [hidx, hget]
   have hframe := enter_frame st1 input true carried "" default hkey
   rw [hidx] at hframe
-  have hst := enter_starts st1 input true carried "" default hkey ha hr hm
+  have hst := enter_starts st1 input true carried "" default hkey hG ha hr hm
   have hge := fun i => starts_enter_ge i st1 input true carried "" default
   have hent := enter_fields st1 input true carried "" default k hidx
     (by show k < (putTask st.s.tasks k input).length; simp [putTask, hk]) hget hr hm
@@ -167,11 +210,19 @@ def InputEntered (X u : Task) : Prop :=
   u.passedHead = X.passedHead ∧ (u.state = TaskRunning ∨ u.state = TaskAwaitingChildren) ∧
     (u.wait = "" ∨ u.wait = WaitAgent)
 
-/-- One input's return: only its index written, there at `place` with its count of returns raised, on its
-line; its start owed or held; no start removed. -/
+/-- A task whose line keeps its implementation steps apart, moved to its last implementing place, stands in no
+group. -/
+theorem grouped_lastImplementation {X : Task} (hj : JoinsApart X) (hN : X.line.length < 2 ^ 62)
+    (h0 : lastImplementation X ≠ 0) : grouped { X with «at» := lastImplementation X } = false :=
+  grouped_at_implementation (u := { X with «at» := lastImplementation X }) hj hN
+    ((lastImplementation_spec X hN).1 h0).2
+
+/-- One input's return, to a place where it stands in no group: only its index written, there at `place` with its
+count of returns raised, on its line; its start owed or held; no start removed. -/
 theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : FailedInput) (carried : Handoff)
     (k : Nat) (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : (st.s.tasks.getD k default).id = id)
+    (hG : grouped { st.s.tasks.getD k default with «at» := place } = false)
     (ha : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Accepting)
     (hr : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Retro)
     (hm : (stepAt (st.s.tasks.getD k default) place).1.phase ≠ Merging) :
@@ -194,6 +245,7 @@ theorem returnInput_spec (st : Stepping) (id : String) (place : Int64) (why : Fa
   have hs : stepAt X1 X1.«at» = stepAt X place := rfl
   obtain ⟨hfr, hkey, hst, hge, hent⟩ := inputTail_spec L id X1 why carried k (by rw [hLt]; exact hkk)
     (by rw [hLt]; exact hk) (by rw [hLt]; exact hid) hid
+    (by rw [grouped_congr (u := X1) (t := { X with «at» := place }) rfl rfl]; exact hG)
     (by rw [hs]; exact ha) (by rw [hs]; exact hr) (by rw [hs]; exact hm)
   rw [← hout, hLt] at hfr
   rw [← hout] at hkey hst hge hent
@@ -250,10 +302,12 @@ theorem mem_of_stepAt {t : Task} {p : Int64} (h : (stepAt t p).1.implements = tr
 
 /-- The rows' contract on a state's tasks: their ids are distinct (`plan.FromBlocks` refuses a plan that
 names one id twice, and `plan_tasks`' key is (issue, generation, task)); each step of the type
-implementation is a step place (the adapter's `lineSteps` sets `Implements` only there); and each line is
-shorter than `2 ^ 62` steps, the proofs' bound on a place as an `Int64`. -/
+implementation is a step place (the adapter's `lineSteps` sets `Implements` only there); each line is
+shorter than `2 ^ 62` steps, the proofs' bound on a place as an `Int64`; and no group of joined steps holds a step of
+the type implementation (`JoinsApart`: plan intake refuses such a join, INFRA-3570). -/
 def Contract (s : State) : Prop :=
-  (s.tasks.map (·.id)).Nodup ∧ (∀ u ∈ s.tasks, ImplementsAtSteps u) ∧ (∀ u ∈ s.tasks, u.line.length < 2 ^ 62)
+  (s.tasks.map (·.id)).Nodup ∧ (∀ u ∈ s.tasks, ImplementsAtSteps u) ∧ (∀ u ∈ s.tasks, u.line.length < 2 ^ 62) ∧
+    (∀ u ∈ s.tasks, JoinsApart u)
 
 /-- `Y` is the input `X` returned: its id, its last implementing place, its count of returns raised by one,
 and its line. -/
@@ -308,7 +362,7 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       (¬ Goes ids (st.s.tasks.getD j default) → out.s.tasks.getD j default = st.s.tasks.getD j default)) ∧
     ∀ i, starts i st ≤ starts i out := by
   intro out
-  obtain ⟨hnd, hsteps, hN⟩ := hc
+  obtain ⟨hnd, hsteps, hN, hJ⟩ := hc
   let P : List String → Stepping → Prop := fun done x =>
     x.s.tasks.length = st.s.tasks.length ∧
     (∀ j < st.s.tasks.length,
@@ -381,8 +435,9 @@ theorem returnInputs_spec (st : Stepping) (ids : List String) (base : FailedInpu
       rfl
     · obtain ⟨hlen', hothers, hkey, hst, hge, hent⟩ := returnInput_spec b a (lastImplementation X0)
         { base with input := a, head := X0.passedHead } carried j0 hbj0
-        (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0) (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr)
-        (by rw [hbX0]; exact hm)
+        (by rw [hblen]; exact hj0) (by rw [hbX0]; exact hX0)
+        (by rw [hbX0]; exact grouped_lastImplementation (hJ X0 hX0mem) (hN X0 hX0mem) hc'.2)
+        (by rw [hbX0]; exact ha) (by rw [hbX0]; exact hr) (by rw [hbX0]; exact hm)
       rw [hbX0] at hkey hent
       refine ⟨hlen'.trans hblen, fun j hj => ?_, fun i => Nat.le_trans (hbs i) (hge i)⟩
       by_cases hj0' : j = j0

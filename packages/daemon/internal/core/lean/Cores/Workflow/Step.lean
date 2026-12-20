@@ -324,9 +324,11 @@ def memberStarted (s : State) (t : Task) (p : Int64) : Bool :=
   else s.openRuns.any fun u => u.task == t.id && u.place == p && u.generation == s.generation
 
 /-- Go's `memberStanding` (`group.go`): `place` is an active member of the group of joined steps `t` stands at, whose
-run stands beside the other members' while the group runs: `t` runs or is held, at a group of more than one step. -/
+run stands beside the other members' while the group runs: `t` runs or is held, waits for nothing (as `stepStanding`
+reads a step's standing), at a group of more than one step. A group its pass or return holds at the gate waits for its
+attestation, so no member stands, and every member's run ends at the settle (CHECK's ruling of 2026-12-20 03:21Z). -/
 def memberStanding (t : Task) (place : Int64) : Bool :=
-  (t.state == TaskRunning || t.state == TaskHeld) && grouped t && (groupOf t).contains place
+  (t.state == TaskRunning || t.state == TaskHeld) && t.wait == "" && grouped t && (groupOf t).contains place
 
 /-- Go's `handGroup` loop over the places `ps` of the group of the task at `ti`: each member the group has not started
 this round (`memberStarted`) starts at its own place, or waits where its agent is busy (`enterMember`), carrying
@@ -861,16 +863,13 @@ def settleGroup (st : Stepping) (ti : Nat) : Stepping := Id.run do
   return passGroup st ti reports
 
 /-- Go's `reportMember`: the task a report scopes to and the place of the member of its group the report is of, 0 for
-none. A task its group's pass or return holds for attestation (`WaitAttestation`) has decided: a report of a member is
-then answered as a report of the step the task stands at, so the group takes no report while its task waits at the
-gate. -/
+none. -/
 def reportMember (s : State) (r : Report) : Nat × Int64 :=
   let (ti, found) := taskIndex s.tasks (scopeTask s r)
   if !found then (0, 0)
   else
     let t := s.tasks.getD ti default
-    if t.state != TaskRunning || t.wait == WaitAttestation || !grouped t then (ti, 0)
-    else (ti, groupMember t r.role)
+    if t.state != TaskRunning || !grouped t then (ti, 0) else (ti, groupMember t r.role)
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
