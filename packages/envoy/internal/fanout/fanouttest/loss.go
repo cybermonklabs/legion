@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -47,6 +48,12 @@ const AnsweredDeleteLate = 600 * time.Millisecond
 // store.DeleteTimeout, so the takeover counts each as lost though the stream answers it.
 const SlowDeleteAnswer = 750 * time.Millisecond
 
+// TakeoverRoundTrip is the round trip a replica-loss test's surviving replica has its proxy add
+// (testnats.Proxy.SetLatency) in a row that must resume within ReplicaLossBound: 45 ms, the round
+// trip the benchmark rig adds between fan-out and NATS, so the row weighs the takeover's round
+// trips as well as its delete waits.
+const TakeoverRoundTrip = 45 * time.Millisecond
+
 // AwaitRenewal waits, reading as the operator of the liveness bucket's account, for partition's
 // owner to renew its liveness key next, and answers the time the bucket stored the renewal.
 func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {
@@ -65,6 +72,63 @@ func AwaitRenewal(t testing.TB, ops Operators, partition uint32) time.Time {
 		if entry != nil && entry.Operation() == jetstream.KeyValuePut {
 			return entry.Created()
 		}
+	}
+}
+
+// RenewTogether has proxy, the connection of the owners of slots, hold back each later write of
+// their liveness keys (testnats.Proxy.Withhold), and then writes each of those keys again at once,
+// as the operator of the liveness bucket's account, with the value its owner last wrote. A
+// replica-loss test that crashes the owners next leaves every key to age out together, so a
+// survivor finds each gone at the same liveness read (RequireGoneAtOneRead).
+func RenewTogether(t testing.TB, ops Operators, proxy *testnats.Proxy, slots ...uint32) {
+	t.Helper()
+	liveness, err := ops.JetStream("KV_"+topology.FanoutLivenessBucket).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
+	if err != nil {
+		t.Fatalf("open %s: %v", topology.FanoutLivenessBucket, err)
+	}
+	values := make([][]byte, len(slots))
+	for i, slot := range slots {
+		proxy.Withhold(LivenessSubject(store.LivenessKey(slot)), "")
+		entry, err := liveness.Get(testnats.Context(t), store.LivenessKey(slot))
+		if err != nil {
+			t.Fatalf("read the liveness key %s: %v", store.LivenessKey(slot), err)
+		}
+		values[i] = entry.Value()
+	}
+	for i, slot := range slots {
+		if _, err := liveness.Put(testnats.Context(t), store.LivenessKey(slot), values[i]); err != nil {
+			t.Fatalf("renew the liveness key %s: %v", store.LivenessKey(slot), err)
+		}
+	}
+}
+
+// RequireGoneAtOneRead fails t unless exchanges, a surviving replica's trace of its storage
+// connection, first found the liveness key of each of slots gone at the same liveness read, and
+// names each key's read otherwise. Each round of the replica's liveness reads reads every slot's
+// key once, so the round of a key's first read that found it gone is how many reads of that key
+// the trace holds up to it.
+func RequireGoneAtOneRead(t testing.TB, exchanges []Exchange, slots ...uint32) {
+	t.Helper()
+	reads := make([]int, len(slots))
+	named := make([]string, len(slots))
+	for i, slot := range slots {
+		subject := DirectLastGet(LivenessStream, LivenessSubject(store.LivenessKey(slot)))
+		n := 0
+		for _, e := range exchanges {
+			if e.Subject != subject {
+				continue
+			}
+			n++
+			if last, ok := e.Last(); ok && strings.HasPrefix(last.Status, "NATS/1.0 404") {
+				reads[i] = n
+				break
+			}
+		}
+		named[i] = fmt.Sprintf("the key %s at read %d", store.LivenessKey(slot), reads[i])
+	}
+	if slices.Contains(reads, 0) || slices.Min(reads) != slices.Max(reads) {
+		t.Fatalf("the survivor first found the crashed owners' liveness keys gone at different liveness reads (0 for none): %s; each must age out before the same read",
+			strings.Join(named, ", "))
 	}
 }
 

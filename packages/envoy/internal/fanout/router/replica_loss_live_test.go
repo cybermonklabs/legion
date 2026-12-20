@@ -28,7 +28,8 @@ import (
 // would read. Its proxy drops the answers to some of its deletes of the crashed owner's fence
 // versions of the partition, and, in a row that weighs the time a takeover takes, holds each other
 // delete or its answer 0.6 s, just under the delete timeout (fanouttest.AnsweredDeleteLate); every
-// delete reaches the stream.
+// delete reaches the stream. In a row that must resume within 15 s, its proxy also adds 45 ms to
+// each round trip, as the benchmark rig's link does (fanouttest.TakeoverRoundTrip).
 //
 // With reads each second and two answers lost, one to each fence's delete, the second replica takes
 // the router over, sends each delete again, takes the partition over and copies the message within
@@ -102,6 +103,9 @@ func TestEveryPartitionOfALostReplicaResumesWithinFifteenSeconds(t *testing.T) {
 			var logs logtest.Recorder
 			cfg.Logger = slog.New(&logs)
 			_, b := w.startArm(t, 1, cfg)
+			if row.want == resumes {
+				b.proxy.SetLatency(fanouttest.TakeoverRoundTrip)
+			}
 			// A row that weighs where the takeover stops passes every answer after the ones it
 			// drops or slows on at once, so a slow machine adds no loss of its own.
 			lose := fanouttest.LoseDeleteAnswers
@@ -181,7 +185,9 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 		copyFences[p] = fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(uint64(p))).Sequence
 		mailboxFences[p] = fanouttest.LastOn(t, w.ops.Leader(native.MailboxStream), native.MailboxStream, native.MailboxFenceSubject(uint64(p))).Sequence
 	}
-	fanouttest.AwaitRenewal(t, w.ops, 0)
+	// Every key ages out at once, so B finds the router's and all four partitions' gone at one
+	// read, and only how its takeovers run decides when each partition resumes.
+	fanouttest.RenewTogether(t, w.ops, a.proxy, store.RouterSlot, 0, 1, 2, 3)
 	a.crash(t)
 	var renewed [partitions]time.Time
 	var sources [partitions]uint64
@@ -194,7 +200,8 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 		}
 		sources[p] = w.directMail(t, sessions[p])
 	}
-	conn, proxy := w.rig.ConnectFanout(t, 1)
+	trace := &fanouttest.SocketTrace{}
+	conn, proxy := w.rig.ConnectFanout(t, 1, trace.Dialer())
 	var lostCopy, lostMailbox [partitions]*testnats.LostAnswers
 	for p := range uint32(partitions) {
 		lostCopy[p] = fanouttest.LoseDeleteAnswers(proxy, bus.Stream, copyFences[p], 1)
@@ -206,6 +213,9 @@ func testFourPartitionsResumeTogether(t *testing.T) {
 	armB, _ := w.startArmOn(t, conn, proxy, cfg)
 	for p, sid := range sessions {
 		w.awaitCopies(t, "after the four-partition takeover", sid, ctxN(1), sources[p])
+	}
+	fanouttest.RequireGoneAtOneRead(t, trace.Exchanges(), store.RouterSlot, 0, 1, 2, 3)
+	for p, sid := range sessions {
 		took := fanouttest.CopiedAt(t, w.ops.Leader(native.MailboxStream), mailboxOf(t, sid, ctxN(1)), sources[p]).Sub(renewed[p])
 		if took > fanouttest.ReplicaLossBound {
 			t.Fatalf("partition %d resumed %v after its last renewal, past %v: the takeovers must run together", p, took, fanouttest.ReplicaLossBound)
