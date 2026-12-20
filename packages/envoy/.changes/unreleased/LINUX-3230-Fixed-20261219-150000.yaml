@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch forgets that a document's room held a guarded range once the room's document is
+  collected, as it forgets the room's load record. The record lasted as long as the process, one
+  entry for each document whose room ever held such a range, a deleted document's among them, and a
+  room loaded again after its eviction read its first catch-up with the guarded statement alone
+  rather than as any room reads it. Catch-ups read the same rows either way.
+time: 2026-12-19T15:00:00Z
+custom:
+    Issue: LINUX-3230

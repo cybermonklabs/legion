@@ -379,8 +379,10 @@ test("a row of another login is neither restored, counted nor listed, and stays;
 
   expect((await reader.restoreRows()).map((row) => row.key[1])).toEqual([72, 73]);
   expect((await reader.tally()).count).toBe(2);
-  expect((await readKeptRows(artifact, "bob")).map((row) => row.clientId)).toEqual([72, 73]);
-  const listed = (await listKeptDocuments("bob")).find((entry) => entry.artifactId === artifact);
+  expect((await readKeptRows(artifact, "bob")).rows.map((row) => row.clientId)).toEqual([72, 73]);
+  const listed = (await listKeptDocuments("bob")).documents.find(
+    (entry) => entry.artifactId === artifact
+  );
   expect(listed?.rows.map((row) => row.clientId)).toEqual([72, 73]);
   expect((await storedRowsOf(artifact)).map((row) => row.clientId)).toEqual([71, 72, 73]);
 });
@@ -396,7 +398,7 @@ test("the kept documents name each document holding rows once, in either form, w
   const other = await open(othersOnly, 83, 0, bob);
   await other.record(edit(83, "d")).written;
 
-  const listed = (await listKeptDocuments("alice")).filter((entry) =>
+  const listed = (await listKeptDocuments("alice")).documents.filter((entry) =>
     [oldOnly, named, othersOnly].includes(entry.artifactId)
   );
 
@@ -421,10 +423,12 @@ test("a key IndexedDB holds and this tab's memory holds parked is listed once an
   const update = edit(84, "kept twice");
   await writer.record(update).written;
   const key = newFormKey(artifact, 84, 1);
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
-  const read = await readKeptRows(artifact, "alice");
-  const listed = (await listKeptDocuments("alice")).find((entry) => entry.artifactId === artifact);
+  const read = (await readKeptRows(artifact, "alice")).rows;
+  const listed = (await listKeptDocuments("alice")).documents.find(
+    (entry) => entry.artifactId === artifact
+  );
   const reader = await open(artifact, 9, 0, alice);
 
   expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
@@ -440,7 +444,7 @@ test("a tally read while a Discard runs counts no kept edit once the Discard has
   const update = edit(85, "discarded");
   await writer.record(update).written;
   const key = newFormKey(artifact, 85, 1);
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
   const reader = await open(artifact, 9, 0, alice);
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 
@@ -460,18 +464,70 @@ test("a v36.7.0 row this tab keeps in memory under one login is listed and count
   const update = edit(86, "kept by alice");
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 86, seq: 1, update });
   const key: PendingKey = [artifact, 86, 1];
-  await keepInMemory(artifact, [{ key, update }], 0, alice);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
 
-  const read = await readKeptRows(artifact, bob.login);
+  const read = (await readKeptRows(artifact, bob.login)).rows;
   const reader = await open(artifact, 9, 0, bob);
 
   expect(read.map((row) => [row.key, row.parked])).toEqual([[key, true]]);
   expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
 });
 
+// The lists match this tab's copies to the stored rows and then keep the rows that show to the
+// login, and so does the count: a copy naming the signed-in login, of an edit whose stored row names
+// another login, is counted only as the lists show it.
+test("a tally counts a kept edit as the kept rows list it when this tab's copy names another login than its stored row", async () => {
+  const artifact = artifactId();
+  const byBob = await open(artifact, 87, 0, bob);
+  const update = edit(87, "typed by bob");
+  await byBob.record(update).written;
+  const key = newFormKey(artifact, 87, 1);
+  await keepInMemory(artifact, [{ key, mayBeStored: true, update }], 0, alice);
+
+  const read = await readKeptRows(artifact, alice.login);
+  const reader = await open(artifact, 9, 0, alice);
+
+  expect(read.rows).toEqual([]);
+  expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+});
+
+// IndexedDB can open and still refuse a read, as a backing store that fails does. The kept rows
+// are then this tab's rows in memory alone, and the read says the stored rows could not be read.
+test("a read of the kept rows whose stored read fails still lists this tab's kept rows", async () => {
+  const artifact = artifactId();
+  const writer = await open(artifact, 89, 0, alice);
+  await writer.record(edit(89, "stored")).written;
+  const update = edit(89, "write failed");
+  const key = newFormKey(artifact, 89, 2);
+  await keepInMemory(artifact, [{ key, mayBeStored: false, update }], 0, alice);
+  const reading = spyOn(IDBObjectStore.prototype, "getAll").mockImplementation(() => {
+    throw new DOMException("The backing store failed.", "UnknownError");
+  });
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const read = await readKeptRows(artifact, alice.login);
+    const listed = await listKeptDocuments(alice.login);
+
+    expect({ keys: read.rows.map((row) => row.key), unread: read.unread }).toEqual({
+      keys: [key],
+      unread: true,
+    });
+    expect({
+      keys: listed.documents
+        .filter((entry) => entry.artifactId === artifact)
+        .map((entry) => entry.rows.map((row) => row.key)),
+      unread: listed.unread,
+    }).toEqual({ keys: [[key]], unread: true });
+  } finally {
+    reading.mockRestore();
+    logged.mockRestore();
+  }
+  await discardPendingEdits([key]);
+});
+
 // A new-form key deletes only its row, and an old-form key that holds a row deletes only that row:
 // two rows of one client and seq under the two forms are two entries.
-test("discarding deletes exactly the keys it is given, in either form", async () => {
+test("discarding by a key that holds a row deletes that row alone, in either form", async () => {
   const artifact = artifactId();
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 1, update: edit(91, "a") });
   await putOldFormRow({ artifactId: artifact, at: 1, clientId: 91, seq: 2, update: edit(91, "b") });
@@ -496,6 +552,31 @@ test("discarding deletes exactly the keys it is given, in either form", async ()
     [true, 91, 1],
     [true, 92, 1],
   ]);
+});
+
+// A Discard whose open the browser refuses deletes nothing in IndexedDB: a row only IndexedDB
+// holds stays, so the Discard says it removed nothing rather than resolve as if it had.
+test("a Discard while IndexedDB refuses to open rejects for a row only IndexedDB holds, and the row stays", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 96, 0, alice);
+  await store.record(edit(96, "stored")).written;
+  const key = newFormKey(artifact, 96, 1);
+  const real = globalThis.indexedDB;
+  const refusing = {
+    open() {
+      throw new DOMException("The backing store failed.", "UnknownError");
+    },
+  };
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: refusing });
+  try {
+    await expect(discardPendingEdits([key])).rejects.toThrow("IndexedDB refused to open.");
+  } finally {
+    Object.defineProperty(globalThis, "indexedDB", { configurable: true, value: real });
+    logged.mockRestore();
+  }
+
+  expect((await readKeptRows(artifact, "alice")).rows.map((row) => row.key)).toEqual([key]);
 });
 
 // A page reports its count after every row it stores and every row the server acknowledges, so a
@@ -598,12 +679,15 @@ test("a store does not count a row whose write failed", async () => {
 });
 
 // A refusal keeps a row its store refused to write in this tab's memory, parked. A store of
-// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none it could
-// send, since it restores no row from memory.
+// IndexedDB counts this tab's kept rows there for its login as it counts its own, and none there as
+// one it could send, since it restores no row from memory: the unparked row of its login that a
+// store in memory left there is one to send once the next store of IndexedDB in this tab has taken
+// it in.
 test("a store's tally counts this tab's in-memory kept rows of its login", async () => {
   const artifact = artifactId();
   const reader = await open(artifact, 143, 0, alice);
   expect(await reader.tally()).toEqual({ count: 0, kept: 0, oldestAt: undefined });
+  setSystemTime(new Date(5000));
   const byAlice = memoryPendingEdits(artifact, 141, 0, alice);
   const byBob = memoryPendingEdits(artifact, 142, 0, bob);
   opened.push(byAlice, byBob);
@@ -615,8 +699,9 @@ test("a store's tally counts this tab's in-memory kept rows of its login", async
   try {
     await byAlice.park([keys[0]]);
     await byBob.park([keys[2]]);
+    await open(artifact, 144, 0, alice);
 
-    expect(await reader.tally()).toEqual({ count: 0, kept: 1, oldestAt: undefined });
+    expect(await reader.tally()).toEqual({ count: 1, kept: 1, oldestAt: 5000 });
   } finally {
     await discardPendingEdits(keys);
   }
