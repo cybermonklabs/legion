@@ -44,9 +44,9 @@ func ciOKOwnTimeoutEvidence(t *testing.T, verdictName string) mergebotgithub.Rea
 
 func TestStagingCIOKOwnTimeoutKeepsAttributionUnknown(t *testing.T) {
 	t.Parallel()
-	reads := ciOKOwnTimeoutEvidence(t, mergebot.StagingCIOKCheck).ForStaging(nil)
+	reads := ciOKOwnTimeoutEvidence(t, mergebot.CIOKCheck).ForStaging(nil)
 	failures, err := reads.FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 102, Attempt: 1, Completed: true, Conclusion: "failure"})
-	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != mergebot.StagingCIOKCheck || failures.Jobs[0].TargetsFile != nil || failures.Jobs[0].SetupOnly || len(failures.Jobs[1].TargetsFile) == 0 || failures.Cancelled {
+	if err != nil || len(failures.Jobs) != 2 || failures.Jobs[0].Name != mergebot.CIOKCheck || failures.Jobs[0].TargetsFile != nil || failures.Jobs[0].SetupOnly || len(failures.Jobs[1].TargetsFile) == 0 || failures.Cancelled {
 		t.Fatalf("own-timeout ci-ok disappeared or became explained: %+v, %v", failures, err)
 	}
 	cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{"a/a.go"}}})

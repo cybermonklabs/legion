@@ -77,7 +77,7 @@ Checker uses its configured prompt without a per-claim prompt override.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
 A boot may start a seeded claim itself, so the driver sends the operator's resume only while that claim is suspended, and records every response status.
 The idle-release period is 120 minutes, above the driver's 90-minute deadline.
-Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000`, `LEGION_STALL_REMINDER_MS=7200000` and `LEGION_STALL_WAITING_MS=7200000`.
+Both boots and all launches use `LEGION_STALL_RESUME_MS=7200000` and `LEGION_STALL_REMINDER_MS=7200000`.
 The daemon records those settings before each boot, forwards them through its normal launch path, and the wrapper records their effective values at execution.
 A different effective value fails capture.
 
@@ -244,8 +244,9 @@ Both runs keep every reached observation and every launch verdict on failure.
 
 ## Host and time bounds
 
-The host needs amd64 Linux, `docker`, `go`, `git`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
-No Bun install, host Oh My Pi, host jj or extra apt package is required.
+The host needs amd64 Linux, `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, GNU `tar` with `--zstd`, `sha256sum`, `sha512sum` and `timeout`.
+`bun` bundles [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, the daemon's `runtime.kubernetes.agent_secrets` under `dispatch_token_broker`, which the cluster serves over https under a CA `openssl` makes; the `broker-registrations` check fails a run in which the daemon registered no role's session there.
+No host Oh My Pi, host jj or extra apt package is required.
 The driver deadline is 90 minutes.
 The outer guard sends TERM at 135 minutes and allows five more minutes for termination, so the whole script, including teardown, has a 140-minute bound.
 If the driver spends its full 90-minute budget, 45 minutes remain for other work and five for termination.
