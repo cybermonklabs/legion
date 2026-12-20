@@ -19,8 +19,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -94,7 +99,8 @@ type r4NativeRoleRig struct {
 	// delivery to publishForRole (unheldRoleTarget): no Legion project answers for the role on
 	// these stacks, so this is staged as native/slot-d/publish's Dispatch subcase stages it.
 	answering bool
-	// The listener's bus is cut after the claim read of the next publish when cutOnPublish is set.
+	// The listener's bus is cut after the claim read of the next publish when cutOnPublish is set,
+	// once its listener has decided every copy it was given (armCutOnceDecided).
 	cutOnPublish bool
 	// native404, when set, answers each publish in place of the listener.
 	native404 []byte
@@ -158,7 +164,8 @@ func (rr *r4NativeRoleRig) setNative404(body []byte) {
 }
 
 // arm starts a count of the role reads and publishes Dispatch makes, with no read replayed,
-// cutting the listener's bus after the claim read of the next publish when cutOnPublish is set.
+// cutting the listener's bus after the claim read of the next publish when cutOnPublish is set
+// (armCutOnceDecided).
 func (rr *r4NativeRoleRig) arm(cutOnPublish bool) {
 	rr.mu.Lock()
 	defer rr.mu.Unlock()
@@ -276,12 +283,16 @@ func (rr *r4NativeRoleRig) intercept(w http.ResponseWriter, r *http.Request) boo
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 		rr.mu.Lock()
 		rr.publishes++
-		if rr.cutOnPublish {
-			rr.cutOnPublish = false
-			rr.fired = rr.eph.Stack.Probes.ListenerNATS.ArmCutAfter(r4NativeRoleClaimRead(rr.role), 1)
-		}
+		cut := rr.cutOnPublish
+		rr.cutOnPublish = false
 		native404 := rr.native404
 		rr.mu.Unlock()
+		if cut {
+			fired := rr.armCutOnceDecided(r.Context())
+			rr.mu.Lock()
+			rr.fired = fired
+			rr.mu.Unlock()
+		}
 		if native404 == nil {
 			return false
 		}
@@ -291,6 +302,162 @@ func (rr *r4NativeRoleRig) intercept(w http.ResponseWriter, r *http.Request) boo
 		return true
 	}
 	return false
+}
+
+// r4NativeCutHoldBound bounds the hold of the publish that arms a role rig's cut
+// (armCutOnceDecided). Dispatch gives the publish envoy.CallWindow, 5 s (internal/dispatch/envoy
+// client.go:373 at B, :375 at H), and the session read the cut fails takes the listener's
+// roleHolderReadTimeout, 2 s (cmd/listener/role_holder.go:543 at B, :544 at H), of it, so the
+// publish still meets that refusal inside its window.
+const r4NativeCutHoldBound = 2 * time.Second
+
+// armCutOnceDecided holds the publish that arms the cut, unchanged, until rr's listener has decided
+// every copy its outbox gave it (r4NativeAwaitCopiesDecided), reads that once more, and then arms
+// the cut after the claim read of rr's role. The post that makes the publish also puts its event's
+// copy on each agent subject it reaches, and the listener stores that copy's wake only on a bus the
+// cut has not closed, so without the hold the wake lands inside the window on a build whose
+// listener decides the copy before the cut and on no other. Work still owed fails the case, named;
+// the publish goes on either way, so the try ends as it would.
+func (rr *r4NativeRoleRig) armCutOnceDecided(ctx context.Context) <-chan struct{} {
+	s := rr.eph.Stack
+	if err := r4NativeAwaitCopiesDecided(ctx, s, r4NativeCutHoldBound); err != nil {
+		rr.t.Error(err)
+	} else if pending, err := r4NativeCopiesUndecided(ctx, s); err != nil {
+		rr.t.Errorf("%s: read what its listener owes just before the cut: %v", s.Role, err)
+	} else if pending != "" {
+		rr.t.Errorf("%s: its listener owes work again just before the cut: %s", s.Role, pending)
+	}
+	return s.Probes.ListenerNATS.ArmCutAfter(r4NativeRoleClaimRead(rr.role), 1)
+}
+
+// r4NativeCopiesUndecided is what s owes before a cut of its listener's bus may fall: each event
+// its outbox has yet to publish (unpublishedEventPredicate), by id and type, and once none is left,
+// each message its listener's durable has yet to decide and each agent wake its sends owe
+// (r4OwedWakesPending). The events are read first because the outbox writes an event's published_at
+// only once its sends reached their destinations (recordBatch, internal/dispatch/outbox
+// publisher.go:1065 at B, :1066 at H), so a durable read after them finds each copy, decided or
+// not. It is empty once nothing is owed.
+func r4NativeCopiesUndecided(ctx context.Context, s *identifierRoleStack) (string, error) {
+	var events []string
+	if err := s.Pool.QueryRow(ctx, `select coalesce(array_agg(id::text || ' ' || type order by id), '{}') from events where `+unpublishedEventPredicate).Scan(&events); err != nil {
+		return "", fmt.Errorf("%s: read the events its outbox has yet to publish: %w", s.Role, err)
+	}
+	if len(events) > 0 {
+		return "events its outbox has yet to publish: " + strings.Join(events, ", "), nil
+	}
+	pending, _, err := r4OwedWakesPending(ctx, s)
+	return pending, err
+}
+
+// r4NativeAwaitCopiesDecided waits, for at most bound, until r4NativeCopiesUndecided reads nothing
+// owed on s, and answers the reading's error, or once bound has passed, an error naming its last
+// reading.
+func r4NativeAwaitCopiesDecided(ctx context.Context, s *identifierRoleStack, bound time.Duration) error {
+	var pending string
+	var err error
+	identifierAwait(bound, func() bool {
+		pending, err = r4NativeCopiesUndecided(ctx, s)
+		return err != nil || pending == ""
+	})
+	if err != nil || pending == "" {
+		return err
+	}
+	return fmt.Errorf("%s: the publish that arms its listener's cut waited %s for the listener to decide every copy it was given; last reading: %s", s.Role, bound, pending)
+}
+
+// TestR4NativeCutHoldWaitsForEachCopyItsListenerOwes holds the hold of a role rig's cut
+// (r4NativeAwaitCopiesDecided) to what it waits for, on a database and a stream no Dispatch and no
+// listener serve, so nothing it waits for ever comes on its own: an event the outbox has not
+// published fails the wait at its bound naming the event, and once the event is published, its
+// copy on a session's agent subject, which no durable takes and whose wake the stream does not
+// hold, fails it naming the wake the copy owes. With the wake stored and the copy acknowledged the
+// wait ends.
+func TestR4NativeCutHoldWaitsForEachCopyItsListenerOwes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	var event int64
+	if err := database.Pool.QueryRow(ctx, `
+		with project as (insert into projects (key, name, default_assignee) values ('R4HOLD', 'R4HOLD', 'alice') returning key)
+		insert into events (project_key, seq, type, actor, payload, notify)
+		select key, 1, 'project.updated', '{"kind":"user","id":"ada@example.test"}', '{}', true from project
+		returning id`).Scan(&event); err != nil {
+		t.Fatalf("seed an unpublished event: %v", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, database.Pool.Config())
+	if err != nil {
+		t.Fatalf("open a pool on the database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	_, natsURL := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	nc, err := natsgo.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	const session = "0195d1a0-3242-7000-8000-00000000c0d5"
+	durable, err := r4ListenerDurableFor([]string{"ENVOY_MACHINE_ID=fixture-listener", "ENVOY_CONSUMER_NAMES=fixed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := contracts.LegacyAgentSubject(session)
+	if _, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, FilterSubject: subject, AckPolicy: natsgo.AckExplicitPolicy}); err != nil {
+		t.Fatalf("create the durable: %v", err)
+	}
+	dedupe := fmt.Sprintf("dispatch-%d", event)
+	copied, err := json.Marshal(contracts.Envelope{EventID: dedupe, Source: "dispatch", Topic: subject, DedupeKey: dedupe})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(subject, copied, natsgo.MsgId(dedupe)); err != nil {
+		t.Fatalf("store the copy: %v", err)
+	}
+	s := &identifierRoleStack{Role: "R4HOLD", Pool: pool, Listener: &nativeListenerProcess{}, Probes: &identifierExternalProbes{NATSJetStream: js, ListenerDurable: durable}}
+	const bound = 500 * time.Millisecond
+	wake := "legion.wake.agent." + session + "." + dedupe
+	for _, step := range []struct {
+		name, want string
+		before     string
+	}{
+		{name: "an unpublished event", want: fmt.Sprintf("events its outbox has yet to publish: %d project.updated", event)},
+		{name: "a copy whose wake the stream does not hold", want: "owes " + wake, before: fmt.Sprintf(`update events set published_at = now() where id = %d`, event)},
+	} {
+		if step.before != "" {
+			if _, err := database.Pool.Exec(ctx, step.before); err != nil {
+				t.Fatalf("%s: %v", step.name, err)
+			}
+		}
+		err := r4NativeAwaitCopiesDecided(ctx, s, bound)
+		if err == nil {
+			t.Fatalf("%s: the hold ended, want it to fail at its bound", step.name)
+		}
+		if !strings.Contains(err.Error(), "waited "+bound.String()) || !strings.Contains(err.Error(), step.want) {
+			t.Errorf("%s: the hold failed with %q, want its bound and %q named", step.name, err, step.want)
+		}
+		t.Logf("must-fail control, %s: %v", step.name, err)
+	}
+	if _, err := js.Publish(bus.LegionWakeTopic, []byte(`{"kind":"agent_message"}`), natsgo.MsgId(wake)); err != nil {
+		t.Fatalf("store the wake: %v", err)
+	}
+	sub, err := js.PullSubscribe(subject, durable, natsgo.Bind(bus.Stream, durable))
+	if err != nil {
+		t.Fatalf("bind the durable: %v", err)
+	}
+	msgs, err := sub.Fetch(1, natsgo.MaxWait(10*time.Second))
+	if err != nil || len(msgs) != 1 {
+		t.Fatalf("take the copy: %d messages, %v", len(msgs), err)
+	}
+	if err := msgs[0].AckSync(); err != nil {
+		t.Fatalf("acknowledge the copy: %v", err)
+	}
+	if err := r4NativeAwaitCopiesDecided(ctx, s, bound); err != nil {
+		t.Errorf("with the event published, the copy acknowledged and its wake stored, the hold failed: %v", err)
+	}
 }
 
 // reconnect restores the listener's bus and waits until its read of the role answers from the bus
