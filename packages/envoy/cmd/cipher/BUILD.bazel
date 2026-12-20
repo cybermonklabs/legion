@@ -107,6 +107,7 @@ go_library(
         "//packages/envoy/internal/cipher/helper",
         "//packages/envoy/internal/cipher/leasetime",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/placeholder",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/cipher/proxyrules",
@@ -438,6 +439,7 @@ go_test(
         "session_projects_linux_test.go",
         "session_projects_test.go",
         "signin_renewer_linux_test.go",
+        "signin_renewer_rig_linux_test.go",
         "signin_renewer_unix_test.go",
         "slowbroker_linux_test.go",
         "source_test.go",
@@ -558,47 +560,47 @@ go_test(
         "@org_golang_x_oauth2//google",
     ] + select({
         "@rules_go//go/platform:aix": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:android": [
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
+            "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-            "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/githubtest",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:darwin": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:dragonfly": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:freebsd": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:illumos": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:ios": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:linux": [
             "//packages/envoy/internal/cipher/enroll",
             "//packages/envoy/internal/cipher/enroll/enrolltest",
+            "//packages/envoy/internal/cipher/podperson",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
-            "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/githubtest",
             "@com_github_jackc_pgx_v5//:pgx",
         ],
         "@rules_go//go/platform:netbsd": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:openbsd": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "@rules_go//go/platform:solaris": [
-            "//packages/envoy/internal/cipher/store/storetest",
+            "//packages/envoy/internal/cipher/podperson",
         ],
         "//conditions:default": [],
     }) + select({
@@ -697,4 +699,11 @@ go_srcs(
         ":cipher",
         "//packages/envoy/cmd/cipherd",
     ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    ["testdata/settings-file-keys.json"],
+    visibility = ["//packages/cipher-client:__pkg__"],
 )

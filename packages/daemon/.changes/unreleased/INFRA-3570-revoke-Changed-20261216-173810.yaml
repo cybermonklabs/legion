@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A tester's or reviewer's failure of a task that implements nothing now revokes each input it
+  fails on the implementation task it attested: an input that is already verifying or done goes
+  back to its last implementation step as a passed one does, and is done again only once its
+  attestation is complete again. Before, a failure whose failed inputs were all done ran the
+  attester's own step again at the same head. An input whose own pull request merged, so its work
+  is already on main, stays, and a failure every one of whose failed inputs is such an input is
+  refused `409 FAILED_INPUTS_ON_MAIN`, unspent, with nothing changed: the failure is main's, so the
+  step passes. Daemon API entry `failed-inputs-on-main` records the refusal.
+time: 2026-12-16T17:38:10Z
+custom:
+  Issue: INFRA-3570

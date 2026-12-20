@@ -1,3 +1,4 @@
+-- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:a3bbcb8d886ecd27a146707f040382582426fda9cb2f761b1ca2a1929ba06355
 -- 20261126050007_graph_edges_store_class_last.up.sql
 --
 -- `graph_edges` restated once more, with every change made to it since 20261109215947
@@ -20,13 +21,16 @@
 -- A database runs the three in version order: 20261120122700, then 20261125163554, which states
 -- the view with that filter and holds neither the class `store` nor the `lens_block` arm, then
 -- 20261126050002, which states the view from 20261125163553's arm list and so drops the filter.
--- Each runs this version after all three, so every database ends on this definition.
+-- Each runs this version after all three, and then
+-- 20261218043224_graph_edges_block_ref_probe_by_source, the view's last restatement, which states
+-- this definition with the tuple arm's `block_ref` probe read by the tuple's source alone, so
+-- every database ends on that one.
 --
 -- The definition is 20261125163554's with 20261126050002's two changes: the `projects` case tests
 -- the class `store` first, the sub-select's test holds the same condition as one more disjunct,
 -- now seven, `case edge.projects` answers `store` with true, and the `lens_block` arm follows the
 -- tuple arm. Every other arm, the column list and the order of the arms are 20261125163554's, and
--- `block_pointer_targets` is as 20261109215947 created it. This is a new migration rather than an
+-- `block_pointer_targets` keeps 20261116081010's replacement predicate, state <> 'gone'. This is a new migration rather than an
 -- edit of any of the three because a database that ran one of them keeps the definition it wrote
 -- until a later version restates it.
 --
@@ -45,6 +49,15 @@
 --
 -- Re-stating the view holds `graph_edges` ACCESS EXCLUSIVE for the migration's short transaction,
 -- so a reference read waits behind it. Nothing here reads, refuses or rewrites a row.
+--
+-- Per-row cutover, rollback joins, backlink counts and the whole-view test:
+-- 20261109215947_graph_edges_tuples.up.sql. Pointer target freshness and the replacement state
+-- predicate: 20261116081010_block_pointer_targets_present.up.sql.
+-- This header owns the combined definition above, which 20261218043224 restates; that
+-- migration's definition is the arm list a later migration re-states from.
+-- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:cc1e1639a795af37071269688dbbc826a29110fa73ddeb17f8b397fb4321276c
+-- replaces: 20261126050007_graph_edges_store_class_last.up.sql sha256:f0d6e2118d438b012fa736150584dbaeda1b0467d85dd4062d3e88a01db93e71
+
 create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all
