@@ -220,6 +220,12 @@ func credentialKind(req Request) string {
 // natsgrant.OSSVFindConsumers, which creates or updates it and reads its info. Each names a
 // consumer of the notification stream, which serves every project, and is held to no project:
 // config.ParseNATSServices takes an ossv-find or ossv-find-consumers entry only with *, so
+// scopeGrant passes it whole. The git cache refresher's is natsgrant.GitCache, which reads the
+// infos of its two durables of the notification stream, pulls their messages and acknowledges
+// them, and creates no consumer; the Job that makes those durables is answered with
+// natsgrant.GitCacheConsumers, which creates or updates them and reads their infos. Each names
+// consumers of the notification stream, which serves every project, and is held to no project:
+// config.ParseNATSServices takes a git-cache or git-cache-consumers entry only with *, so
 // scopeGrant passes it whole. The topology service's is natsgrant.Topology, which creates and
 // updates only the streams and consumers the public topology table declares, and is held to no project:
 // config.ParseNATSServices takes a topology entry only with *, so scopeGrant passes it whole. The
@@ -257,6 +263,10 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.OSSVFind()
 	case config.NATSOSSVFindConsumers:
 		return natsgrant.OSSVFindConsumers()
+	case config.NATSGitCache:
+		return natsgrant.GitCache()
+	case config.NATSGitCacheConsumers:
+		return natsgrant.GitCacheConsumers()
 	case config.NATSTopology:
 		return natsgrant.Topology()
 	case config.NATSConsumerAge:

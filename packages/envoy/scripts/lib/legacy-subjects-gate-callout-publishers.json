@@ -4,6 +4,8 @@
     "daemon": false,
     "dispatch": true,
     "edge-listener": true,
+    "git-cache": false,
+    "git-cache-consumers": false,
     "jsread": false,
     "listener": true,
     "measure": false,

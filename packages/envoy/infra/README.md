@@ -6775,14 +6775,16 @@ client on the server gets, other listeners' durable push deliveries included. Th
 publish to a session's frames.
 
 The auth service handles `operator`, `probe`, `jsread`, `stepdown`, `ossv-find`,
-`ossv-find-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
+`ossv-find-consumers`, `git-cache`, `git-cache-consumers`, `topology`, `consumer-age` and `proof-frontier` entries of
 `BROKER_NATS_SERVICES`; on a hub with the auth callout, none of those entries configures a static
 user. List `operator` and
 `probe` at most once each, as `operator/-/*=<account>` and `probe/-/*=<account>`. List
 `jsread/-/*=<account>` for each account the deployment's Legion pods run under, and
 `stepdown/-/*=<account>` for each account the operator's step-down command runs under. List
 `ossv-find/-/*=<account>` and `ossv-find-consumers/-/*=<account>` each for the one account of the
-OSS Verify find-index runner and of the Job that makes its consumer. List `topology/-/*=<account>`
+OSS Verify find-index runner and of the Job that makes its consumer. List
+`git-cache/-/*=<account>` and `git-cache-consumers/-/*=<account>` each for the one account of the
+git cache refresher and of the Job that makes its durables. List `topology/-/*=<account>`
 once for each account of the provisioning Job that runs `envoy-infra topology apply`; that account
 holds no other entry for the user `service`, so the Job runs under an account of its own. List
 `consumer-age/-/*=<account>` for the account of the job that measures the age of the oldest message
@@ -6963,6 +6965,34 @@ a list of projects at its start, naming the entry. One account is named in one o
 both are asked for by the user `service`, and two entries of one account for that user are
 refused at the broker's start, naming both. A broker older than this release refuses to start on
 either entry, as an entry of an unknown kind.
+
+`natsgrant.GitCache()` is the grant of the git cache refresher, which reads GitHub push events
+(the one filter subject `notifications.github.>`) from its two durable consumers of
+`ENVOY_NOTIFICATIONS`, one per cluster: `git-cache-refresher-dispatch` and
+`git-cache-refresher-central`. For each durable it publishes
+`$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>`,
+`$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<durable>` and
+`$JS.ACK.ENVOY_NOTIFICATIONS.<durable>.>`, and it subscribes its own inbox prefix alone,
+`_INBOX_git_cache.>` (`natsgrant.GitCacheRefresherInbox`); it has no deny list. The kind carries no
+per-cluster scope, so the grant names both durables whole and a refresher reaches no other consumer
+of the stream; both durables read the one filter, so neither refresher reads a message the other
+could not. It holds no consumer create, so a refresher cannot change what its durables read. The
+tokens carry no cluster name of the private deployment: each cluster's consumers Job maps its own
+cluster to the token (the dispatch cluster to `-dispatch`, the central cluster to `-central`).
+
+`natsgrant.GitCacheConsumers()` is the grant of the Job that makes those durables: for each it
+publishes `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<durable>`, the create of the durable with
+its filter subject in the request's body, which also updates it when it exists, and
+`$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>`, and it subscribes
+`_INBOX_git_cache_consumers.>` (`natsgrant.GitCacheConsumersInbox`) alone. As with
+`ossv-find-consumers` above, a create carries any filter subject in its body and a deliver subject
+of the creator's choosing, so a holder can read every message a filter it names admits and, while a
+durable is absent, create it as a push consumer that delivers those messages elsewhere: the
+deployment runs this kind only in the Job of its apply. Both grants name consumers of the
+notification stream, which serves every project, so neither can be held to projects: each entry
+takes no machine id and `*` alone, and the broker refuses one with a machine id, with `-` or with a
+list of projects at its start, naming the entry. A broker older than this release refuses to start
+on either entry, as an entry of an unknown kind.
 
 `natsgrant.Topology()` is the grant of the topology service, the provisioning Job that makes and
 checks the stores of the public `topology` table (`envoy-infra topology apply` and `check`,

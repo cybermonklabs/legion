@@ -162,6 +162,8 @@ const (
 	stepdownAccount          = "system:serviceaccount:example-ns:example-stepdown"
 	ossvFindAccount          = "system:serviceaccount:ossv-find:ossv-find-builder"
 	ossvFindConsumersAccount = "system:serviceaccount:ossv-find:ossv-find-consumers"
+	gitCacheAccount          = "system:serviceaccount:git-cache:git-cache-refresher"
+	gitCacheConsumersAccount = "system:serviceaccount:git-cache:git-cache-consumers"
 )
 
 var exampleServices = []config.NATSService{
@@ -174,6 +176,8 @@ var exampleServices = []config.NATSService{
 	{Kind: config.NATSStepDown, Account: inCluster(stepdownAccount), AllProjects: true},
 	{Kind: config.NATSOSSVFind, Account: inCluster(ossvFindAccount), AllProjects: true},
 	{Kind: config.NATSOSSVFindConsumers, Account: inCluster(ossvFindConsumersAccount), AllProjects: true},
+	{Kind: config.NATSGitCache, Account: inCluster(gitCacheAccount), AllProjects: true},
+	{Kind: config.NATSGitCacheConsumers, Account: inCluster(gitCacheConsumersAccount), AllProjects: true},
 	{Kind: config.NATSDaemon, Account: inCluster("system:serviceaccount:example-ns:held-daemon")},
 }
 
@@ -450,6 +454,30 @@ func TestAnOSSVFindTokenGetsItsKindsGrant(t *testing.T) {
 	for raw, want := range map[string]Decision{
 		"ossv-find-token":           {Name: "ossv-find/" + ossvFindAccount, Grant: natsgrant.OSSVFind(), Expires: now.Add(time.Hour)},
 		"ossv-find-consumers-token": {Name: "ossv-find-consumers/" + ossvFindConsumersAccount, Grant: natsgrant.OSSVFindConsumers(), Expires: now.Add(30 * time.Minute)},
+	} {
+		t.Run(raw, func(t *testing.T) {
+			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))
+			require.NoError(t, err)
+			require.Equal(t, want, decision)
+		})
+	}
+}
+
+// The git cache refresher's platform token, from the account its git-cache entry lists, is answered
+// with natsgrant.GitCache, named git-cache/<account>, and the token of the Job that makes the
+// refresher's durables, from the account its git-cache-consumers entry lists, with
+// natsgrant.GitCacheConsumers, named git-cache-consumers/<account>, each sent with the CONNECT user
+// service (natscred.ServiceUser) and each expiring with its token.
+func TestAGitCacheTokenGetsItsKindsGrant(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	deps := Deps{ServiceToken: serviceTokens(map[string]platformToken{
+		"git-cache-token":           {account: gitCacheAccount, issued: now, expiry: now.Add(time.Hour)},
+		"git-cache-consumers-token": {account: gitCacheConsumersAccount, issued: now, expiry: now.Add(30 * time.Minute)},
+	})}
+	for raw, want := range map[string]Decision{
+		"git-cache-token":           {Name: "git-cache/" + gitCacheAccount, Grant: natsgrant.GitCache(), Expires: now.Add(time.Hour)},
+		"git-cache-consumers-token": {Name: "git-cache-consumers/" + gitCacheConsumersAccount, Grant: natsgrant.GitCacheConsumers(), Expires: now.Add(30 * time.Minute)},
 	} {
 		t.Run(raw, func(t *testing.T) {
 			decision, err := Decide(t.Context(), deps, exampleServices, serviceRequest(raw))

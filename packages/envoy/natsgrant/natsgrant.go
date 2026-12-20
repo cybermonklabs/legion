@@ -1118,6 +1118,101 @@ func OSSVFindConsumers() Permissions {
 	}
 }
 
+// GitCacheRefresherInbox is the git cache refresher's inbox prefix (nats.CustomInboxPrefix), the
+// one subscribe of its grant (GitCache), as the deployment's refresher names it. It is outside
+// ReplyRoot: the refresher only sends requests, its pulls among them, and a request's reply needs
+// no export. It is one subject token with no trailing dot, which nats.go's CustomInboxPrefix
+// refuses, and a wildcard matches whole tokens, so its subscribe reaches no other prefix that
+// begins with the same characters: GitCacheConsumersInbox's replies do not reach the refresher.
+const GitCacheRefresherInbox = "_INBOX_git_cache"
+
+// GitCacheConsumersInbox is the inbox prefix (nats.CustomInboxPrefix) of the Job that creates or
+// updates the git cache refresher's durables, the one subscribe of its grant (GitCacheConsumers),
+// as the deployment's Job names it. It is one subject token of its own, so GitCacheRefresherInbox's
+// subscribe does not reach it, and its own subscribe does not reach GitCacheRefresherInbox.
+const GitCacheConsumersInbox = "_INBOX_git_cache_consumers"
+
+// The git cache refresher's two durable pull consumers of the notification stream (bus.Stream),
+// one per cluster that runs a refresher. Each reads GitHub push events, the one filter subject
+// notifications.github.>, and acknowledges them; GitCacheConsumers creates and updates both, and
+// GitCache reads, pulls and acknowledges both. The tokens carry no cluster name of the private
+// deployment: each cluster's consumers Job maps its own cluster to its token, the dispatch cluster
+// to GitCacheDurableDispatch and the second cluster to GitCacheDurableCentral.
+const (
+	GitCacheDurableDispatch = "git-cache-refresher-dispatch"
+	GitCacheDurableCentral  = "git-cache-refresher-central"
+)
+
+// gitCacheDurables are the refresher's two durables, GitCacheDurableDispatch and
+// GitCacheDurableCentral, in a slice of their own at each call, so a caller may narrow a grant
+// without changing another's.
+func gitCacheDurables() []string {
+	return []string{GitCacheDurableDispatch, GitCacheDurableCentral}
+}
+
+// GitCache is the grant of the git cache refresher, a BROKER_NATS_SERVICES entry of kind git-cache,
+// which reads the GitHub push notifications its two durables of the notification stream
+// (gitCacheDurables) admit and acknowledges each. For each durable, publish in order: the durable's
+// info (CONSUMER.INFO), its pull (CONSUMER.MSG.NEXT) and its acknowledgements
+// ($JS.ACK.<stream>.<durable>.>). The service kind carries no per-cluster scope (its entry takes no
+// machine id), so this grant names both durables whole; the refresher of either cluster pulls from
+// no other consumer of the stream, and both durables read the one filter notifications.github.>, so
+// neither refresher reads a message the other could not. That stream also carries Slack, Dispatch
+// and agent traffic, which this grant never reaches. It holds no consumer create: a create carries
+// any filter subject in its body, and a push consumer's deliver subject, so a holder could read
+// every message of the stream; the refresher cannot change what its durables read, and
+// GitCacheConsumers, which the deployment runs in a Job of its own, makes them. It holds no stream
+// info, so a client binds a durable by its name alone (nats.go's jetstream Consumer, which reads the
+// consumer's info and not the stream's). It holds no stored-message get (STREAM.MSG.GET), no direct
+// get (DIRECT.GET), no consumer delete, and publishes nothing outside the JetStream API. As every
+// grant that holds a JetStream API request, it can have the server publish a JetStream answer on a
+// reply subject of its choosing, a pull's messages among them (operatorReleased's and OSSVFind's
+// comments say what that reaches). Subscribe: its own inbox prefix alone (GitCacheRefresherInbox),
+// never _INBOX.>, where other clients' replies arrive. It has no deny list.
+func GitCache() Permissions {
+	durables := gitCacheDurables()
+	publish := make([]string, 0, len(durables)*3)
+	for _, durable := range durables {
+		publish = append(publish,
+			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+			jsAPI+"CONSUMER.MSG.NEXT."+bus.Stream+"."+durable,
+			jsAck+bus.Stream+"."+durable+".>",
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{GitCacheRefresherInbox + ".>"}}
+}
+
+// GitCacheConsumers is the grant of the Job that creates or updates the git cache refresher's two
+// durables of the notification stream (gitCacheDurables), a BROKER_NATS_SERVICES entry of kind
+// git-cache-consumers. For each durable, publish in order: the durable's create
+// ($JS.API.CONSUMER.CREATE.<stream>.<durable>) and its info (CONSUMER.INFO). The create subject
+// carries no filter token: the Job creates the durable with its one filter subject in the plural
+// FilterSubjects field, which nats.go sends on that subject with the filter in the request's body
+// (jetstream.upsertConsumer), and that subject also updates a durable that exists. A create carries
+// any filter subject in its body, and a push consumer's deliver subject of the creator's choosing,
+// which nats-server checks against no permission beyond the stream's own rules. So, as
+// OSSVFindConsumers's comment says of a create, a holder can read every message of the stream a
+// filter it names admits and, while a durable is absent, create it as a push consumer that delivers
+// those messages to a subject of its choosing, where another stream can store them: the deployment
+// runs this kind only in the Job of its apply. It names both durables whole, so it creates, updates
+// and reads no other consumer of the stream. It holds no pull (CONSUMER.MSG.NEXT), no
+// acknowledgement, no consumer delete, no stored-message get (STREAM.MSG.GET), no direct get
+// (DIRECT.GET), no stream info, and publishes nothing outside the JetStream API. As every grant that
+// holds a JetStream API request, it can have the server publish a JetStream answer on a reply
+// subject of its choosing; operatorReleased's comment says what that reaches. Subscribe: its own
+// inbox prefix alone (GitCacheConsumersInbox), never _INBOX.>. It has no deny list.
+func GitCacheConsumers() Permissions {
+	durables := gitCacheDurables()
+	publish := make([]string, 0, len(durables)*2)
+	for _, durable := range durables {
+		publish = append(publish,
+			jsAPI+"CONSUMER.CREATE."+bus.Stream+"."+durable,
+			jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,
+		)
+	}
+	return Permissions{Publish: publish, Subscribe: []string{GitCacheConsumersInbox + ".>"}}
+}
+
 // ClickHouseCIDurable is the name ClickHouse's durable pull consumer of the CI stream
 // (topology.CIEventsStream) will have. No code of this module creates that durable yet. The name
 // stays here until the change that declares the durable as a consumer on the stream's row of

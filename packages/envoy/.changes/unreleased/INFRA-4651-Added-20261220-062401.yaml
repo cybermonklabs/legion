@@ -1,0 +1,34 @@
+kind: Added
+body: |-
+  The NATS auth service admits the git cache refresher and the Job that makes its durables, each by
+  its platform identity, with grants that reach the refresher's two durable consumers of
+  `ENVOY_NOTIFICATIONS` alone, one per cluster: `git-cache-refresher-dispatch` and
+  `git-cache-refresher-central` (`natsgrant.GitCacheDurableDispatch`,
+  `natsgrant.GitCacheDurableCentral`). A `BROKER_NATS_SERVICES` entry of the new kind `git-cache`
+  (`git-cache/-/*=<account>`) is answered as `git-cache/<account>` with `natsgrant.GitCache`: for
+  each durable, publish `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>`,
+  `$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.<durable>` and
+  `$JS.ACK.ENVOY_NOTIFICATIONS.<durable>.>`, and subscribe `_INBOX_git_cache.>`
+  (`natsgrant.GitCacheRefresherInbox`), the inbox prefix the refresher connects with. It holds no
+  consumer create, so a refresher cannot change what it reads. An entry of the new kind
+  `git-cache-consumers` (`git-cache-consumers/-/*=<account>`) is answered as
+  `git-cache-consumers/<account>` with `natsgrant.GitCacheConsumers`: for each durable, publish
+  `$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.<durable>`, the create or update of the durable with
+  its filter subject (`notifications.github.>`) in the request's body, and
+  `$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.<durable>`, and subscribe `_INBOX_git_cache_consumers.>`
+  (`natsgrant.GitCacheConsumersInbox`). NATS authorizes subjects alone, so a holder of
+  `git-cache-consumers` can read every message a filter it names admits, and, while a durable is
+  absent, create it as a push consumer that delivers those messages to a subject of its choosing,
+  where another stream can store them: run it only in the Job of the deployment's apply. The kind
+  carries no per-cluster scope, so each grant names both durables whole; both durables read the one
+  filter, so neither refresher reads a message the other could not, and the durable tokens carry no
+  cluster name of the private deployment (each cluster's consumers Job maps its cluster to the
+  token: the dispatch cluster to `-dispatch`, the central cluster to `-central`). The broker refuses
+  to start on an entry of either kind with a machine id, with `-` or with a list of projects, naming
+  the entry. A broker older than this release refuses to start on either entry, as an entry of an
+  unknown kind, so upgrade the broker before adding one. The legacy-subjects gate's list of callout
+  kinds (`scripts/lib/legacy-subjects-gate-callout-publishers.json`) classifies both as publishing
+  no notification subject.
+time: 2026-12-20T06:24:01Z
+custom:
+    Issue: INFRA-4651

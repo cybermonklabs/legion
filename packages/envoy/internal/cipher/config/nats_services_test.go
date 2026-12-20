@@ -307,7 +307,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, git-cache, git-cache-consumers, topology, consumer-age, operator or probe")
 }
 
 // A consumer-age entry is read as its kind, with no machine id and *, asked for with the CONNECT
@@ -486,6 +486,56 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 		"ossv-find-consumers/host-a/*=" + consumers: "names a machine id, which a ossv-find-consumers's grant does not take",
 		"ossv-find-consumers/-/-=" + consumers:      "holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, " + heldBy,
 		"ossv-find-consumers/-/ACME=" + consumers:   form,
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
+// The git cache refresher's entry and the entry of the Job that makes its durables are each of a
+// kind of its own, git-cache and git-cache-consumers, each with no machine id and the whole grant
+// (natsgrant.GitCache, natsgrant.GitCacheConsumers). Each is named <kind>/<account>, as a server's
+// connection listing reports it, and is asked for with the CONNECT user service
+// (natscred.ServiceUser), as an entry of every kind but stepdown is.
+func TestParseNATSServicesReadsTheGitCacheKinds(t *testing.T) {
+	const (
+		refresher = "system:serviceaccount:git-cache:git-cache-refresher"
+		consumers = "system:serviceaccount:git-cache:git-cache-consumers"
+	)
+	cache, job := "git-cache/-/*="+refresher, "git-cache-consumers/-/*="+consumers
+	services, err := ParseNATSServices(cache+" "+job, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSGitCache, Account: inCluster(refresher), AllProjects: true, Text: cache},
+		{Kind: NATSGitCacheConsumers, Account: inCluster(consumers), AllProjects: true, Text: job},
+	}, services)
+	require.Equal(t, "git-cache/"+refresher, services[0].Name())
+	require.Equal(t, "git-cache-consumers/"+consumers, services[1].Name())
+	for _, entry := range services {
+		require.Equal(t, natscred.ServiceUser, entry.User(), "the CONNECT user that asks for %q", entry.Text)
+	}
+}
+
+// A git-cache or git-cache-consumers entry is refused at the broker's start, naming the entry, when
+// it names a machine id, which its grant does not take, or holds its service to anything narrower
+// than every project: its exchange projects (-), which its grant cannot be held to, since it names
+// consumers of the notification stream, which serves every project, or a list of projects, which
+// only an edge listener's entry writes.
+func TestParseNATSServicesRefusesAGitCacheEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
+	const (
+		refresher = "system:serviceaccount:git-cache:git-cache-refresher"
+		consumers = "system:serviceaccount:git-cache:git-cache-consumers"
+		heldBy    = "which its grant cannot be held to: it names consumers of the notification stream, which serves every project, so write *"
+		form      = "must be <kind>/<machine id or ->/<scope>=<account> entries"
+	)
+	for raw, why := range map[string]string{
+		"git-cache/host-a/*=" + refresher:           "names a machine id, which a git-cache's grant does not take",
+		"git-cache/-/-=" + refresher:                "holds the git cache refresher to its exchange projects, " + heldBy,
+		"git-cache/-/ACME=" + refresher:             form,
+		"git-cache-consumers/host-a/*=" + consumers: "names a machine id, which a git-cache-consumers's grant does not take",
+		"git-cache-consumers/-/-=" + consumers:      "holds the Job that makes the git cache refresher's durables to its exchange projects, " + heldBy,
+		"git-cache-consumers/-/ACME=" + consumers:   form,
 	} {
 		_, err := ParseNATSServices(raw, noIssuers)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)

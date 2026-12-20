@@ -44,7 +44,11 @@ type NATSServiceKind string
 // and acknowledges them, and creates no consumer; the Job that makes that durable creates or
 // updates it and reads its info, and a create can read every message a filter subject it names
 // admits, and deliver each to a subject of its choosing, so the deployment runs an
-// ossv-find-consumers entry's account only in the Job of its apply. The proof-frontier service
+// ossv-find-consumers entry's account only in the Job of its apply. The git cache refresher reads
+// the infos of its two durables of the notification stream (natsgrant.GitCache), one per cluster,
+// pulls their messages and acknowledges them, and creates no consumer; the Job that makes those
+// durables creates or updates them and reads their infos (natsgrant.GitCacheConsumers), so the
+// deployment runs a git-cache-consumers entry's account only in the Job of its apply. The proof-frontier service
 // (natsgrant.ProofFrontier) reads only the Dispatch consumer for each project its entry names. A
 // client asks for a stepdown entry with the CONNECT user natscred.StepDownUser, and for every other
 // kind with natscred.ServiceUser (User), so an account may hold one stepdown entry beside one entry
@@ -60,6 +64,8 @@ const (
 	NATSStepDown          NATSServiceKind = "stepdown"
 	NATSOSSVFind          NATSServiceKind = "ossv-find"
 	NATSOSSVFindConsumers NATSServiceKind = "ossv-find-consumers"
+	NATSGitCache          NATSServiceKind = "git-cache"
+	NATSGitCacheConsumers NATSServiceKind = "git-cache-consumers"
 	NATSOperator          NATSServiceKind = "operator"
 	NATSProbe             NATSServiceKind = "probe"
 	NATSEdgeListener      NATSServiceKind = "edge-listener"
@@ -151,7 +157,7 @@ const (
 // the entry: an entry of none of these forms or of an unknown kind, one ending in "=" with no
 // issuer name after it among them; a dispatch, listener, webhook-listener or edge-listener entry
 // with no machine id, and a daemon, measure, jsread, proof-frontier, stepdown, ossv-find,
-// ossv-find-consumers, topology, consumer-age, operator or probe entry with one; an empty machine
+// ossv-find-consumers, git-cache, git-cache-consumers, topology, consumer-age, operator or probe entry with one; an empty machine
 // id, one holding a
 // wildcard, a space or a control character (natsgrant.ServiceMachineID), and one the listener
 // refuses (bus.CheckListenerMachineID: one holding the escape character '%', or whose durable name
@@ -163,7 +169,9 @@ const (
 // -, since its grant holds the leader step-down of the notification stream, which serves every
 // project, and cannot be held to projects; an ossv-find or ossv-find-consumers entry with -, since
 // its grant names a consumer of the notification stream, which serves every project, and cannot be
-// held to projects; a topology entry with -, since its grant creates and updates streams, which no
+// held to projects; a git-cache or git-cache-consumers entry with -, since its grant names
+// consumers of the notification stream, which serves every project, and cannot be held to projects;
+// a topology entry with -, since its grant creates and updates streams, which no
 // project scope can hold; a consumer-age entry with -, since its grant reads the notification
 // stream, which serves every project; an operator or probe entry with -, since the writer hold and the buckets
 // command reach no project's messages and no project scope can hold a stream create; a
@@ -204,7 +212,7 @@ func ParseNATSServices(raw string, identities boot.Settings) ([]NATSService, err
 
 func parseNATSService(text string, identities boot.Settings) (NATSService, error) {
 	form := func() error {
-		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
+		return fmt.Errorf("%s must be <kind>/<machine id or ->/<scope>=<account> entries, scope * or - where allowed, or <KEY>[,<KEY>…] for edge-listener and proof-frontier, the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, git-cache, git-cache-consumers, topology, consumer-age, operator or probe and the account system:serviceaccount:<namespace>:<name> or google:<service account email>, got %q", NATSServicesVariable, text)
 	}
 	withAccount, names, named := cutIssuerNames(text)
 	head, account, ok := strings.Cut(withAccount, "=")
@@ -229,7 +237,7 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id that %w", NATSServicesVariable, text, err)
 		}
 		entry.MachineID = machineID
-	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSTopology, NATSConsumerAge, NATSOperator, NATSProbe:
+	case NATSDaemon, NATSMeasure, NATSJSRead, NATSProofFrontier, NATSStepDown, NATSOSSVFind, NATSOSSVFindConsumers, NATSGitCache, NATSGitCacheConsumers, NATSTopology, NATSConsumerAge, NATSOperator, NATSProbe:
 		if machineID != noMachineID {
 			return NATSService{}, fmt.Errorf("%s entry %q names a machine id, which a %s's grant does not take; write -", NATSServicesVariable, text, entry.Kind)
 		}
@@ -259,6 +267,10 @@ func parseNATSService(text string, identities boot.Settings) (NATSService, error
 			return NATSService{}, fmt.Errorf("%s entry %q holds the OSS Verify find-index runner to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSOSSVFindConsumers:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the OSS Verify find-index runner's durable to its exchange projects, which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSGitCache:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the git cache refresher to its exchange projects, which its grant cannot be held to: it names consumers of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
+		case NATSGitCacheConsumers:
+			return NATSService{}, fmt.Errorf("%s entry %q holds the Job that makes the git cache refresher's durables to its exchange projects, which its grant cannot be held to: it names consumers of the notification stream, which serves every project, so write *", NATSServicesVariable, text)
 		case NATSTopology:
 			return NATSService{}, fmt.Errorf("%s entry %q holds the topology service to its exchange projects, which its grant cannot be held to: it creates and updates streams, and no project scope can hold a stream create, so write *", NATSServicesVariable, text)
 		case NATSConsumerAge:

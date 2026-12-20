@@ -636,6 +636,47 @@ func TestOSSVFindConsumersIsExactly(t *testing.T) {
 	}, natsgrant.OSSVFindConsumers(), "OSSVFindConsumers()")
 }
 
+// The git cache refresher's grant is exactly the list its kind's specification writes, entry for
+// entry and in order: for each of its two durables, git-cache-refresher-dispatch then
+// git-cache-refresher-central, the durable's info, its pull and its acknowledgements, and a
+// subscribe of its own inbox prefix alone, with no deny list. So an entry added to either list or
+// dropped from it, a durable renamed, a durable's entries out of order, _INBOX.> in its subscribe,
+// or a consumer create in its publish fails here.
+func TestGitCacheIsExactly(t *testing.T) {
+	require.Equal(t, "git-cache-refresher-dispatch", natsgrant.GitCacheDurableDispatch)
+	require.Equal(t, "git-cache-refresher-central", natsgrant.GitCacheDurableCentral)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.git-cache-refresher-dispatch",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.git-cache-refresher-dispatch",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.git-cache-refresher-dispatch.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.git-cache-refresher-central",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.git-cache-refresher-central",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.git-cache-refresher-central.>",
+		},
+		Subscribe: []string{"_INBOX_git_cache.>"},
+	}, natsgrant.GitCache(), "GitCache()")
+}
+
+// The grant of the Job that makes the git cache refresher's durables is exactly the list its kind's
+// specification writes, entry for entry and in order: for each durable, git-cache-refresher-dispatch
+// then git-cache-refresher-central, the durable's create, the subject with no filter token that a
+// create of the durable with its filter subject in the plural FilterSubjects field takes and that
+// also updates the durable, and its info, and a subscribe of its own inbox prefix alone, with no
+// deny list. So an entry added to either list or dropped from it, a durable renamed, _INBOX.> in
+// its subscribe, or a pull, an acknowledgement or a consumer delete in its publish fails here.
+func TestGitCacheConsumersIsExactly(t *testing.T) {
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.git-cache-refresher-dispatch",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.git-cache-refresher-dispatch",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.git-cache-refresher-central",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.git-cache-refresher-central",
+		},
+		Subscribe: []string{"_INBOX_git_cache_consumers.>"},
+	}, natsgrant.GitCacheConsumers(), "GitCacheConsumers()")
+}
+
 // The OSS Verify find-index runner sets its inbox prefix to OSSVFindInbox (nats.CustomInboxPrefix),
 // and its grant admits replies under that prefix alone. Each row is a subscription a client makes:
 // the runner's request mux, the prefix, a nuid and * (nats.go's createNewRequestAndSend), and a
@@ -847,6 +888,15 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		// connects with, outside the root. The Job only sends requests, and a request's reply comes
 		// back through the service import's response mapping, which needs no export (ReplyRoot).
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
+		// The git cache refresher's prefix is the one the deployment's refresher connects with,
+		// outside the root. The refresher only sends requests, its pulls among them, and a request's
+		// reply comes back through the service import's response mapping, which needs no export
+		// (ReplyRoot).
+		{"git-cache", natsgrant.GitCache(), "", []string{"_INBOX_git_cache.>"}},
+		// The prefix of the Job that makes the refresher's durables is the one the deployment's Job
+		// connects with, outside the root. The Job only sends requests, and a request's reply comes
+		// back through the service import's response mapping, which needs no export (ReplyRoot).
+		{"git-cache-consumers", natsgrant.GitCacheConsumers(), "", []string{"_INBOX_git_cache_consumers.>"}},
 		// The topology service's prefix is under the root from its start.
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
@@ -1247,6 +1297,8 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"StepDown()":          natsgrant.StepDown(),
 		"OSSVFind()":          natsgrant.OSSVFind(),
 		"OSSVFindConsumers()": natsgrant.OSSVFindConsumers(),
+		"GitCache()":          natsgrant.GitCache(),
+		"GitCacheConsumers()": natsgrant.GitCacheConsumers(),
 		"Topology()":          natsgrant.Topology(),
 		"ClickHouse()":        natsgrant.ClickHouse(),
 		"ConsumerAge()":       natsgrant.ConsumerAge(),
@@ -1565,7 +1617,7 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 // bus.Client.sendStored (every set built on listenerGrant: Listener, ListenerHost,
 // WebhookListener, WebhookListenerHost, Edge, Dispatch, and Host), plus the read and operator sets
 // that already list streams (Measure, JSRead, Operator(held)), publish $JS.API.STREAM.NAMES. No
-// session-only, daemon, step-down, OSS Verify, probe, or non-held operator set holds it.
+// session-only, daemon, step-down, OSS Verify, git cache, probe, or non-held operator set holds it.
 func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
