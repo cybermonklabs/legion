@@ -182,6 +182,7 @@ func init() {
 		{family: native.ContextPrefix + ">", read: noProject},
 		{family: native.AuthorityRecordPrefix + ">", read: noProject},
 		{family: native.AuthorityPassSubject, read: noProject},
+		{family: native.AuthorityIndexSubject, read: noProject},
 		{family: native.CopyFencePrefix + ">", read: noProject},
 		{family: native.DeadLetterPrefix + ">", read: noProject},
 		{family: native.AgentInputCutSubject, read: noProject},

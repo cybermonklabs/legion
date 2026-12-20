@@ -2,7 +2,8 @@ kind: Added
 body: |-
   The shared contracts of Envoy's native delivery: `src/envoy-native-subjects.ts` builds the
   subject of every native family (mailboxes, live subjects, context records, fences, authority
-  records and passes, dead letters, the transfer key, catch-up requests and reply prefixes, and the
+  records, passes and the index, dead letters, the transfer key, catch-up requests and reply
+  prefixes, and the
   agent-input cut barrier), a project's wake lane (`projectWakeSubject`, with a private project's
   `private.<project>.` prefix), and the daemon's agent-input family with its parser, the origin a
   library gives its host and the `agent_input_refused` refusal's cases;
