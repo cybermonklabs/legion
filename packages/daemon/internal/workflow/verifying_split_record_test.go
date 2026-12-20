@@ -197,8 +197,9 @@ func TestALingeringCloseOfAHeldIssueStandsDone(t *testing.T) {
 }
 
 // verifyingBesideAAndR walks m into its merge beside a, passed, and r, a tester of a, passed with
-// its join of a at head-a (walkedMergeBesideTasks), merges m's own pull request and reports its
-// retro, so m verifies and the issue stands in verifying.
+// its join of a at head-a and its own evidence of a at head-a (walkedMergeBesideTasks), merges m's
+// own pull request and reports its retro, so m verifies and the issue stands in verifying. r's
+// evidence is current, so nothing would rejoin r (ownEvidenceStale), and r waits for nothing.
 func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	t.Helper()
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
@@ -207,7 +208,12 @@ func verifyingBesideAAndR(t *testing.T) (*waitRig, uint64) {
 	}, []string{"r"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
 		Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		return record.NewStore().SetJoinedHeads(t.Context(), tx, waitRoot, gen, "r", "head-r", map[string]string{"a": "head-a"})
+		ctx, store := t.Context(), record.NewStore()
+		if err := store.SetJoinedHeads(ctx, tx, waitRoot, gen, "r", "head-r", map[string]string{"a": "head-a"}); err != nil {
+			return err
+		}
+		return store.PutAttestation(ctx, tx, record.Attestation{Issue: waitRoot, Generation: gen, Task: "a", Attester: "r",
+			Position: 1, Entry: 1, SourceHead: "head-a", ReadHead: "head-r", Verdict: "pass"})
 	})
 	mergeOwnPullRequest(rig)
 	mustTake(t, "m's retro report", reportRetro(rig, retroClaim, gen))
