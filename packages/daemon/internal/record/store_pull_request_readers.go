@@ -610,10 +610,12 @@ func (s *Postgres) OpenPullRequests(ctx context.Context, tx pgx.Tx, project stri
 }
 
 // OpenPullRequestRepositories is Store.OpenPullRequestRepositories: each distinct repository an
-// open pull request row of the Dispatch project's issues names, as the row spells it, in order.
+// open pull request row of the Dispatch project's issues names, or a row whose close or merge was
+// written while its issue worked on another repository (ended_while_left), as the row spells it,
+// in order.
 func (s *Postgres) OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error) {
-	rows, err := tx.Query(ctx, `select distinct repo from pull_requests where state = $1 and issue in (select key from issues where project = $2)
-		order by repo`, PullRequestOpen, project)
+	rows, err := tx.Query(ctx, `select distinct repo from pull_requests where (state = $1 or ended_while_left)
+		and issue in (select key from issues where project = $2) order by repo`, PullRequestOpen, project)
 	if err != nil {
 		return nil, fmt.Errorf("list the repositories of the open pull requests of %s: %w", project, err)
 	}

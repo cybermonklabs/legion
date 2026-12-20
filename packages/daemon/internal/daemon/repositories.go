@@ -2495,7 +2495,9 @@ func (w *workflowRuntime) heardRepositories(ctx context.Context, tx pgx.Tx) ([]g
 // an issue's record to another repository keeps its open pull requests in the repository it left,
 // whose close or merge GitHub still sends, and no record names that repository once the move is
 // the last: the set a running daemon hears only grows (hearRepository), so it kept hearing it, and
-// a boot heard only what the records and links name, so it stopped. A row keeps GitHub's spelling
+// a boot heard only what the records and links name, so it stopped. A row whose close or merge
+// was written while its issue worked elsewhere (workflow's writeLeftRow) counts too, since GitHub's
+// reopen of it, and a merge after that reopen, are still news of the row. A row keeps GitHub's spelling
 // of its repository; where two rows spell one repository in different case, one with a capital
 // replaces an all-lowercase one, as linkRepositories rules. One whose repository is no
 // <owner>/<name> is passed by with a log line, and stops nothing.

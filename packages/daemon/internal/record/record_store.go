@@ -387,7 +387,9 @@ type Store interface {
 	// OpenPullRequests is every open pull request of the Dispatch project key project's issues.
 	OpenPullRequests(ctx context.Context, tx pgx.Tx, project string) ([]PullRequest, error)
 	// OpenPullRequestRepositories is each distinct repository an open pull request of the Dispatch
-	// project key project's issues names, as its row spells it, which is GitHub's spelling.
+	// project key project's issues names, or one whose close or merge was written on its row alone
+	// while its issue worked elsewhere (MarkPullRequestEndedWhileLeft), whose reopen GitHub can
+	// still send, as its row spells it, which is GitHub's spelling.
 	OpenPullRequestRepositories(ctx context.Context, tx pgx.Tx, project string) ([]string, error)
 	// OpenPullRequestsOnBase is every open pull request of repo recorded on the base branch base,
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
