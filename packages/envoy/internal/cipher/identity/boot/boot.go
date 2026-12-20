@@ -176,6 +176,15 @@ func (s Settings) WithShared(shared identity.Shared) Settings {
 	return s
 }
 
+// WithPersonPods is s carrying persons as the broker's decision of whom a person's pod acts for
+// (identity.Shared.PersonPods). cipherd calls it with the decision enrollment reads, just before
+// it opens the providers, so the token exchange of a person's pod and that pod's login and
+// enrollment ask one decision.
+func (s Settings) WithPersonPods(persons identity.PersonPods) Settings {
+	s.shared.PersonPods = persons
+	return s
+}
+
 // ConfigOf is kind's own parsed configuration, as every question of that provider reads it
 // (configOf: the shared fields merged in), and false for a kind this build does not hold or one
 // whose settings were never loaded.

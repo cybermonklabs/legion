@@ -1319,10 +1319,12 @@ func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 
 // namePrincipal is the principal an enrollment's session name is held under (bindSessionName):
 // the principal its grants follow (carryPrincipal) for every kind but a pod, whose name is held
-// under its account alone, the principal its own token exchange claims the name under, so that a
-// pod's enrollment and its trade under one name never refuse each other. A pod enrolled under a
-// login that proved no account still holds its name under its account, as it did before its
-// grants followed a pair.
+// under its account alone. A listed pod's own token exchange claims its name under that same
+// account, so its enrollment and its trade under one name never refuse each other; a person's
+// pod's trade claims its name under its person instead, and the two never meet because its
+// enrollment's name is a pod/ name, which exchange.ResolveSession refuses a trade. A pod enrolled
+// under a login that proved no account still holds its name under its account, as it did before
+// its grants followed a pair.
 func (s *Service) namePrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {
 		return nil

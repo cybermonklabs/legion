@@ -461,6 +461,11 @@ func main() {
 	retry := secrets.NewRetry(registry)
 	kms := newKMS()
 	loader := policyLoader(cfg, st, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
+	if persons != nil {
+		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
+		// so a pod's exchange, login and enrolment key on one decision of whom it acts for.
+		cfg.Identity = cfg.Identity.WithPersonPods(persons)
+	}
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
 	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
