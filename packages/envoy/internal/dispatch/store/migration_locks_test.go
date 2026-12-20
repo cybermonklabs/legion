@@ -120,6 +120,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// reconcile attempts migration each make two new tables, so none of those three migrations locks
 	// a relation that existed before this change. The issue spec table's migration adds a column to
 	// search_term_queue, which no long read holds, under ACCESS EXCLUSIVE; its other tables are new.
+	// The document search chunks migration makes new tables and replaces a trigger's function, which
+	// locks no table.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -216,6 +218,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"issues":            {"ShareRowExclusiveLock"},
 			"search_term_queue": {"AccessExclusiveLock"},
 		},
+		"20261220224510_document_search_chunks": {},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
