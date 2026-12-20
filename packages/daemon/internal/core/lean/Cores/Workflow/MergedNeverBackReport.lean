@@ -461,10 +461,10 @@ theorem pr_facts {s : State} (hc : Rows.Contract s) {id : String}
     stepAt_ok_of_standing hs (by decide) (by decide) (by decide) (by decide) (by decide),
     hc.2.2 _ (Rows.getD_mem hti)⟩
 
-/-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on a task that
-stands at its implementation step, and not a passed task on main (LEGION's rules of 2026-12-17 22:52Z and 2026-12-18
-00:51Z); it ends a hold as a refusal only of a task not on main, and a hold of a task on main as work on main (LEGION
-2026-12-18 20:12Z). -/
+/-- An event of the task's own pull request, from a state whose tasks meet the rows' contract: it moves on only a task
+that stands at its implementation step with its steps not passed (a passed task holds no completion, on main or not:
+the review of cybermonklabs/legion#11055, F1 and D1); it ends a hold as a refusal only of a task not on main, and a
+hold of a task on main as work on main (LEGION 2026-12-18 20:12Z). -/
 theorem mout_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent) (hc : Rows.Contract s) :
     MOut s (pullRequestEvent s t p) := by
   have hN := hc.1
