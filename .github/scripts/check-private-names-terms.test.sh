@@ -1153,7 +1153,8 @@ run_text_rules
 check "an edit that changes the base beside the title: every rule, naming the base, and nothing is read" \
   "$(is "$status:$decision:$(contains "$out" 'changes its base')::$(cat "$rules_dir/calls")" "0:no:true::")"
 # A task pull request into a join branch cut from main: its merge commit, which pr-title.yaml's run
-# checks out, takes the join branch's copies of the four, whatever main's are now.
+# checks out, takes its copies of the four from the join branch and the head together, so the
+# comparison with main does not establish which copies that run applies.
 rules_case main "fix: keep the order" 'printf "more\n" >> docs/notes.md'
 jq '.pull_request.base.ref = "legion/INFRA-1234"' "$rules_dir/event.json" > "$rules_dir/event-base.json"
 mv "$rules_dir/event-base.json" "$rules_dir/event.json"

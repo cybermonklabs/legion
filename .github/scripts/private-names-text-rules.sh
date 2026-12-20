@@ -8,11 +8,12 @@
 # check-private-names.sh and gh-read.sh in the pull request's merge commit. So the list alone is
 # enough only where the edit changes no base, those copies are main's and that job runs for the edit:
 #   * the edit changes the title or the body and not the base: an edit that also changes the base
-#     runs every rule, since the merge commit's copies follow the base, which the edit moves, and
-#     the comparison with main below vouches for them only when the base is main;
+#     runs every rule, since it moves the base, and the comparison with main below establishes the
+#     companion's copies only when the base is main;
 #   * the pull request's base is main, the event's default branch (main where the event names
-#     none): a pull request into another branch, a legion/<KEY> join branch say, has a merge commit
-#     that takes that branch's copies, which can be older than main's or differ from them;
+#     none): for a pull request into another branch, a legion/<KEY> join branch say, the merge
+#     commit takes its copies from that branch and the head together, so the comparison with main
+#     below does not establish which copies the companion runs;
 #   * the pull request changes none of the four against its merge base with main: each path's git
 #     tree entry, its mode and its blob, is the same at the head as at the merge base. A pull
 #     request into main whose head is behind main and changes none of them passes, since its merge
@@ -69,7 +70,7 @@ fi
 default_branch=$(jq -r '.repository.default_branch // "main"' "$event")
 base_ref=$(jq -r '.pull_request.base.ref // ""' "$event")
 if [ "$base_ref" != "$default_branch" ]; then
-  decide no "the base of #$number is ${base_ref:-unnamed in the event}, not $default_branch: the companion run takes that base's copies of the four files"
+  decide no "the base of #$number is ${base_ref:-unnamed in the event}, not $default_branch: the comparison with main does not establish the companion run's copies of the four files"
 fi
 
 if ! merge_base=$(gh api "repos/$repository/compare/$main_sha...$head?per_page=1" \
