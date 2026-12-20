@@ -52,7 +52,7 @@ import (
 // tries all fail writes no row and no line, and logs the error of each.
 
 // BacklinkReportTick is how often each process reports its definition's queue (RunBacklinkReport).
-const BacklinkReportTick = time.Minute
+const BacklinkReportTick = 2 * time.Minute
 
 // backlinkReportTries is how many REPEATABLE READ transactions one report tries, each after a
 // serialization failure or a deadlock of the one before, within its minute.
