@@ -111,6 +111,14 @@ func reportRequiredWords(role string, reported Phase, issue, word string) string
 		role, reported, issue, reported, issue, word, word)
 }
 
+// groupDecidedWords refuses the report of role's step at place of task, a member of a group of
+// joined steps whose decision already holds the task: the group moves once, on its members' reports
+// of one round, and this one comes after that round decided.
+func groupDecidedWords(role string, place int64, task, issue string) string {
+	return fmt.Sprintf("the %s's report of step %d of task %s of %s comes after the steps it runs together with decided: their move waits for attestation, and this report is of no round that is still open; nothing was recorded",
+		role, place, task, issue)
+}
+
 func reportUnexpectedWords(role string, reported Phase, issue string) string {
 	return fmt.Sprintf("the %s's completion of phase %s of %s carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded",
 		role, reported, issue)

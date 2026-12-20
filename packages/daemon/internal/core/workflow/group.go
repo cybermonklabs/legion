@@ -101,9 +101,11 @@ func (st *stepping) settleReport() {
 
 // groupTake is what a member's report came to under the report's group (stepping.group): whether
 // it reported at all (a pass or a fail: moveOn and returnWork take it in place of moving), whether
-// it failed, the step it named to return to and its reason; and whether the report owes the settle
-// of attestations its handling ends with (settle), which waits until the group has taken the report
-// (afterMemberReport) so that no move of any task that settle makes is taken for the member's.
+// it failed, the step it named to return to and its reason; whether the report owes the settle of
+// attestations its handling ends with (settle), which waits until the group has taken the report
+// (afterMemberReport) so that no move of any task that settle makes is taken for the member's; and
+// whether the group had already decided when the report came (decided: its task waits), which
+// refuses the report unspent (reportOn).
 type groupTake struct {
 	place    int64
 	reported bool
@@ -111,6 +113,7 @@ type groupTake struct {
 	returnTo int64
 	reason   string
 	settle   bool
+	decided  bool
 }
 
 // reportMember is the place of the member of a group a report is of, 0 for none: the report's role
@@ -434,7 +437,8 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 }
 
 // settleGroup moves the task at ti, which stands at a group, once every active member has reported
-// (GroupTaken), and does nothing before that:
+// (GroupTaken), and does nothing before that, nor while its task waits (Wait not "": the group's
+// decision already holds it, so no member starts and nothing moves again):
 //
 //   - a push is on its way from a reviewer's approved head: every report stays, and the group waits
 //     for the head the push brings;
@@ -451,7 +455,7 @@ func approvalWaits(s State, view Task, row Row) (waiting, onItsWay bool) {
 //     carrying every member's report.
 func (st *stepping) settleGroup(ti int) {
 	t := st.s.Tasks[ti]
-	if t.State != TaskRunning || !grouped(t) {
+	if t.State != TaskRunning || t.Wait != "" || !grouped(t) {
 		return
 	}
 	members := groupOf(t)
