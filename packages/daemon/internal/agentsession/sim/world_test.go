@@ -228,13 +228,25 @@ func newTools(t *testing.T) *tools {
 	return tl
 }
 
-// toolArgs are the arguments of every fake tool call: the token the journal records.
+// toolArgs are the arguments of every fake tool call: the token the journal records, as the
+// replay's own calls name it or as a bash call's command, which the fake model writes.
 type toolArgs struct {
-	Token string `json:"token"`
+	Token   string `json:"token,omitempty"`
+	Command string `json:"command,omitempty"`
 }
 
-// resolve runs every call as the fake tool, whatever its name; its token is the call's own token
-// argument, else its name.
+// token is the call's token: its token argument, else its command, else its tool's name.
+func (a toolArgs) token(name string) string {
+	switch {
+	case a.Token != "":
+		return a.Token
+	case a.Command != "":
+		return a.Command
+	}
+	return name
+}
+
+// resolve runs every call as the fake tool, whatever its name.
 func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, error) {
 	var a toolArgs
 	if len(args) > 0 {
@@ -242,12 +254,10 @@ func (tl *tools) resolve(name string, args json.RawMessage) (executor.Program, e
 			return executor.Program{}, err
 		}
 	}
-	if a.Token == "" {
-		a.Token = name
-	}
+	token := a.token(name)
 	script := fmt.Sprintf(`printf '%%s\n' "$1" >> %s
 while [ ! -e %s/"$1" ]; do sleep 0.01; done`, shellQuote(tl.journal), shellQuote(tl.release))
-	return executor.Program{Argv: []string{"sh", "-c", script, "sh", a.Token}}, nil
+	return executor.Program{Argv: []string{"sh", "-c", script, "sh", token}}, nil
 }
 
 func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
@@ -283,6 +293,8 @@ type execLog struct {
 	gate *gate
 	// hold says whether a call of key waits at the gate; nil holds every one.
 	hold func(key string) bool
+	// started, when set, is told of each tool_started as it commits, before its tool runs.
+	started func(call string, epoch, seq int64)
 }
 
 func (l *execLog) held(key string) bool { return l.hold == nil || l.hold(key) }
@@ -292,9 +304,12 @@ func (l *execLog) Write(ctx context.Context, sid uuid.UUID, epoch int64, evs ...
 	if err != nil {
 		return nil, err
 	}
-	for _, ev := range evs {
+	for i, ev := range evs {
 		if ev.Kind != event.KindToolStarted {
 			continue
+		}
+		if l.started != nil {
+			l.started(callOf(ev), epoch, seqs[i])
 		}
 		key := "started/" + callOf(ev)
 		if l.held(key) {
@@ -338,7 +353,16 @@ type machine struct {
 	work  string
 	tools *tools
 	log   *execLog
-	ex    *executor.Executor
+
+	mu sync.Mutex
+	ex *executor.Executor
+}
+
+// current is the executor that serves the machine now.
+func (m *machine) current() *executor.Executor {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ex
 }
 
 func newMachine(t *testing.T, log *execLog, tl *tools) *machine {
@@ -370,7 +394,9 @@ func (m *machine) start() {
 	if err != nil {
 		m.t.Fatal(err)
 	}
+	m.mu.Lock()
 	m.ex = ex
+	m.mu.Unlock()
 }
 
 // restart is an executor process that dies and starts again: toolwrap and the records stay.
@@ -454,6 +480,9 @@ type gatewayLog struct {
 	gateway.Log
 	gate *gate
 	hold func(key string) bool
+	// after, when set, is asked after each input commits; an error it answers is the gateway's
+	// answer to its client, as when the answer to the commit is lost.
+	after func(delivery string) error
 
 	mu        sync.Mutex
 	committed map[string]int64
@@ -483,6 +512,11 @@ func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Ev
 	}
 	l.committed[u] = seq
 	l.mu.Unlock()
+	if l.after != nil {
+		if err := l.after(u); err != nil {
+			return 0, false, err
+		}
+	}
 	if l.hold == nil || l.hold("ack/"+u) {
 		if err := l.gate.wait(ctx, "ack/"+u); err != nil {
 			return 0, false, err

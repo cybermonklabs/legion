@@ -132,9 +132,10 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		case event.KindToolPlanned:
 			var a toolArgs
 			_ = json.Unmarshal(b.Args, &a)
-			calls[b.CallID] = &call{turn: b.Turn, token: a.Token, planned: ev.Seq}
-			if a.Token != "" {
-				callOfToken[a.Token] = append(callOfToken[a.Token], b.CallID)
+			token := a.token("")
+			calls[b.CallID] = &call{turn: b.Turn, token: token, planned: ev.Seq}
+			if token != "" {
+				callOfToken[token] = append(callOfToken[token], b.CallID)
 			}
 			if !replyCalls[b.Turn][b.CallID] {
 				add("SavedBeforeActed", "call %s is planned at seq %d with no saved model reply of turn %d that asks for it", b.CallID, ev.Seq, b.Turn)
