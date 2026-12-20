@@ -329,13 +329,17 @@ else
   # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
   # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
   # read that met a missing object would fetch it by itself, the event's head with every tree of
-  # its history, and the fetch by id would never run. A read that fails, or a list whose records
-  # do not all parse or do not add up to `git rev-list --count`, is UNKNOWN: refused with exit 2,
-  # never passed.
+  # its history, and the fetch by id would never run. The clone runs no automatic maintenance
+  # (maintenance.auto=false): a fetch can start it in the background, where it writes into the
+  # clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
+  # removal can make the removal fail, which would replace the run's exit code. A read that fails,
+  # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
+  # UNKNOWN: refused with exit 2, never passed.
   echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
     "commits, so git reads them instead"
   clone="$work/clone.git"
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
+    -c maintenance.auto=false \
     "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
     git_unknown "$base_ref's history"
   fi
