@@ -227,3 +227,69 @@ func TestAttestationFormAndReplayAreDecidedBeforeGitHub(t *testing.T) {
 		t.Fatal("a replay minted a token or reapplied the completion")
 	}
 }
+
+// INFRA-9239: the tester's step entered again at the head the pull request stands at, on entry 2,
+// while the tester's claim, in a turn of its own, still serves entry 1 and holds entry 2's task
+// unconfirmed. The workflow core takes a completion of the entry before at the recorded head, so
+// the route's ancestry read names the entry of the run the completion is of, not the claim's, and
+// the completion is taken. The control that a read of an entry the run has left is still refused
+// is the core's (step_attest_test.go).
+func TestAttestationReadNamesTheRunsEntryWhileTheClaimServesTheEntryBefore(t *testing.T) {
+	const key = "LEGION-211"
+	h, facts, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	records := record.NewStore()
+	ctx := context.Background()
+	machine := machineOf(t, tester)
+	if err := machine.Handle(ctx, supervise.StreamTurnEnd{Claim: tester.token}); err != nil {
+		t.Fatalf("end the turn of entry 1's task: %v", err)
+	}
+	var run record.Run
+	if err := store.Transact(ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"))
+		if err != nil {
+			return err
+		}
+		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: "acme/widgets", Number: 50, Branch: branch,
+			HeadSHA: "joined-head", State: record.PullRequestOpen, Failing: []string{}}); err != nil {
+			return err
+		}
+		open, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, r := range open {
+			if r.Ref.Task().String() == "c" {
+				if _, _, err := records.EndRun(ctx, tx, r.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		started := time.Now()
+		run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "c"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{
+			Claim: tester.token, StartedAt: started, Entry: record.RunEntry{Entry: 2, Task: "Attest the work of A and B again."},
+			Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()),
+					Task: ref.Task().String(), Step: ref.Position(), Kind: ref.Kind(), Role: string(claim.RoleTester),
+					Agent: string(tester.token), Generation: ref.Generation(), StartedAt: &started}
+			},
+		})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: tester.token}); err != nil {
+		t.Fatalf("start a turn of the agent's own: %v", err)
+	}
+	if err := machine.Handle(ctx, supervise.RequestDeliver{Claim: tester.token, ID: "outbox:" + run.Kept.ID, Task: run.Entry.Task, Phase: phase.Testing,
+		Generation: run.Ref.Generation(), Entry: run.Entry.Entry, Role: run.Role, PlanTask: "c"}); err != nil {
+		t.Fatalf("queue entry 2's task: %v", err)
+	}
+	if serving, entry := tester.claimNow(t).ServingAt(1, phase.Testing, claim.RoleTester); serving != 1 || entry != 1 {
+		t.Fatalf("the claim serves run %d entry %d, want run 1 entry 1: the case is not INFRA-9239's", serving, entry)
+	}
+	req.Verdict, req.FailedTasks, req.GrantID = "pass", nil, tester.grant(t)
+	completion(t, h.complete(req))
+	if last := lastCompletion(t, facts); last.Entry != 1 || last.AttestationRead == nil || last.AttestationRead.Entry != 2 {
+		t.Fatalf("the completion carries entry %d and the read %+v, want the claim's entry 1 and a read of the run's entry 2", last.Entry, last.AttestationRead)
+	}
+}
