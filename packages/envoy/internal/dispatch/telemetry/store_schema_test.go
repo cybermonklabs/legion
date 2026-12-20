@@ -831,6 +831,35 @@ func TestTheBusWriterReachesEveryTypedTableThroughBusIn(t *testing.T) {
 	}
 }
 
+// Two identical publishes under one hold are refused before the second reaches the stream: the
+// hold distinguishes a new message from its redelivery by subject and body.
+func TestTheHoldRefusesASecondIdenticalMessage(t *testing.T) {
+	if os.Getenv("TELEMETRY_HOLD_DUPLICATE_CHILD") == "1" {
+		store := migratedStore(t)
+		const subject = "notifications.legion.lg.state"
+		release := store.HoldAcks(t, []string{subject}, time.Second, 2500*time.Millisecond)
+		defer release()
+		publish := telemetrytest.Publish{Route: "stored", Subject: subject, Body: json.RawMessage(`{"identical":true}`)}
+		telemetrytest.Direct(t, store, publish)
+		t.Cleanup(func() {
+			info, err := store.JS.StreamInfo("ENVOY_NOTIFICATIONS")
+			if err != nil {
+				t.Errorf("read the notification stream: %v", err)
+				return
+			}
+			t.Logf("stream holds %d message after refusal", info.State.Msgs)
+		})
+		telemetrytest.Direct(t, store, publish)
+		t.Fatal("the second identical message was published")
+	}
+	out, stderr, err := testwait.RunChild(t, os.Args[0], 10*time.Minute,
+		"^TestTheHoldRefusesASecondIdenticalMessage$", "TELEMETRY_HOLD_DUPLICATE_CHILD=1")
+	if err == nil || !strings.Contains(out, "duplicate held message") ||
+		!strings.Contains(out, "stream holds 1 message after refusal") {
+		t.Errorf("the child did not refuse the duplicate before publishing it (error %v):\n%s\nstderr:\n%s", err, out, stderr)
+	}
+}
+
 // tiedRowsSeen counts what legion_reader reads of project PT on threads threads: its rows in
 // dispatch_events_public and dispatch_records_public, and the rows of bus_freshness's dispatch
 // lane, which holds PT's rows alone in the store of the test that reads it.
