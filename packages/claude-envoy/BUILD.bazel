@@ -363,18 +363,23 @@ filegroup(
     visibility = ["//packages/pi-shared:__pkg__"],
 )
 
-# The modules the e2e drivers' typecheck compiles (scripts/e2e/lib/dispatch-live-stop.ts imports
-# src/claude-rows.ts, scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts, and the
-# live-conversation fixture plugin's hook, scripts/e2e/lib/live-conversation-claude/hooks/note.ts,
-# references hooks/claude-mod.d.ts, which declares the "claude-code" module it imports), for
-# //scripts/e2e/lib:typecheck.
+# The modules the e2e drivers' typecheck compiles, for //scripts/e2e/lib:typecheck: the served and
+# live rigs import src/ modules (the router, its turn state, the inbox, the channel server, the
+# stream and transcript readers, the Claude rows) and, through them, the rest of src/ and the
+# package.json three of its modules import for their version;
+# scripts/e2e/lib/live-stop-claude.ts imports hooks/mod-protocol.ts; and the live-conversation
+# fixture plugin's hook, scripts/e2e/lib/live-conversation-claude/hooks/note.ts, references
+# hooks/claude-mod.d.ts, which declares the "claude-code" module it imports.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "hooks/claude-mod.d.ts",
         "hooks/mod-protocol.ts",
-        "src/claude-rows.ts",
-    ],
+        "package.json",
+    ] + glob(
+        ["src/**/*.ts"],
+        exclude = ["src/**/*.test.ts"],
+    ),
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
 
