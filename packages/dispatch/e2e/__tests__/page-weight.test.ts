@@ -1,0 +1,343 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+
+import {
+  answer,
+  compareReadings,
+  decodeLines,
+  fillTargets,
+  formatComparison,
+  type Layout,
+  moduleBytes,
+  NO_MAP,
+  type PageWeightExpectation,
+  type PageWeightReading,
+  parseExpectations,
+  readingOf,
+  type Sent,
+  UNMAPPED,
+  unknownReading,
+} from "../../web/scripts/page-weight-readings";
+import { rowLimit, runBounded } from "./bounded-subprocess";
+
+const SCRIPT = fileURLToPath(new URL("../../web/scripts/page-weight.ts", import.meta.url));
+const scratch = temporaryDirectories("page-weight");
+
+// web/scripts/page-weight.ts (`bun run measure:page-weight`), the measure of dispatch://INFRA-5939's
+// page-weight tasks, and the logic it reads its runs with (`page-weight-readings.ts`). A fixture of
+// small readings written by hand drives them; no browser. The last rows run the command for its
+// refusals and its exit status.
+
+test("decodeLines splits a source map's segments by line", () => {
+  // Each segment's fields are deltas: its column, its source, the source's line and column. Line
+  // one: column 0 of source 0, then column 2 (E, +2) of source 1 (C, +1). Line two: one field, so
+  // no source.
+  expect(decodeLines("AAAA,ECAA;A")).toEqual([
+    [
+      [0, 0],
+      [2, 1],
+    ],
+    [[0, -1]],
+  ]);
+  expect(() => decodeLines("A!")).toThrow("mappings: no base-64 digit at 1");
+});
+
+/** A build directory holding `assets/<name>` with `code`, and its map where `map` is given. */
+function chunkFile(name: string, code: string, map?: { sources: string[]; mappings: string }) {
+  const out = scratch();
+  mkdirSync(join(out, "assets"));
+  mkdirSync(join(out, "source-maps"));
+  writeFileSync(join(out, "assets", name), code);
+  if (map !== undefined) {
+    writeFileSync(join(out, "source-maps", `${name}.map`), JSON.stringify({ version: 3, ...map }));
+  }
+  return out;
+}
+
+test("the modules of a file sum to its size", () => {
+  // Line one: "a" from the app's module, "b" from React; the break is the bundler's; line two,
+  // "cd", from the app's module again (the source index steps back by one).
+  const out = chunkFile("x.js", "ab\ncd", {
+    mappings: "AAAA,CCAA;ADAA",
+    sources: [
+      "packages/dispatch/web/src/a.ts",
+      "node_modules/.bun/react@19.0.0/node_modules/react/index.js",
+    ],
+  });
+  expect(Object.fromEntries(moduleBytes(out, "assets/x.js"))).toEqual({
+    "npm:react/index.js": 1,
+    [UNMAPPED]: 1,
+    "web/src/a.ts": 3,
+  });
+  expect(Object.fromEntries(moduleBytes(chunkFile("y.js", "abc"), "assets/y.js"))).toEqual({
+    [NO_MAP]: 3,
+  });
+});
+
+const LAYOUT: Layout = {
+  entry: new Set(["assets/index-AbCdEfGh.js"]),
+  namedBy: new Map(),
+  other: ["assets/Margin-AbCdEfGh.js"],
+  routes: new Map([["settings", new Set(["assets/SettingsPage-AbCdEfGh.js"])]]),
+  written: new Map(),
+};
+
+const SETTINGS = { id: "settings", path: "/settings", route: "settings" };
+
+const js = (path: string, bytes: number): Sent => ({ bytes, kind: "js", path, status: 200 });
+const read = (path: string, bytes: number, status = 200): Sent => ({
+  bytes,
+  kind: "api",
+  path,
+  status,
+});
+
+/** A reading of the settings page from `sent`, each file one module named for its chunk. */
+function settingsReading(sent: Sent[]): PageWeightReading {
+  return readingOf(
+    SETTINGS,
+    sent,
+    LAYOUT,
+    (file) => new Map([[`web/src/${file.replace(/^assets\/|-[^-]+\.js$/g, "")}.tsx`, 1]]),
+    () => 1,
+    { error: "", ms: 10, settled: true }
+  );
+}
+
+/** The base run: the entry, the margin's chunk, one read. */
+const BASE = [
+  settingsReading([
+    js("assets/index-AbCdEfGh.js", 100),
+    js("assets/Margin-AbCdEfGh.js", 7),
+    read("/api/v1/settings?a=1", 30),
+  ]),
+];
+/** The head run: the margin's chunk gone, the entry one byte larger, the read's query changed. */
+const HEAD = [
+  settingsReading([js("assets/index-ZzZzZzZz.js", 101), read("/api/v1/settings?a=2", 30)]),
+];
+
+/** What `compare` prints and exits with over `base` and `head` under `expectations`. */
+function compared(
+  expectations: readonly PageWeightExpectation[],
+  base: readonly PageWeightReading[] = BASE,
+  head: readonly PageWeightReading[] = HEAD
+) {
+  const comparison = compareReadings(base, head, expectations);
+  return { code: comparison.code, lines: formatComparison(comparison) };
+}
+
+test("compare names a file that one run fetched and the other did not", () => {
+  expect(compared([{ js_delta: { max: -5 }, targets: ["settings"] }])).toEqual({
+    code: 0,
+    lines: [
+      "page-weight target=settings js=107->101 (-6) json=30->30 (0) verdict=PASS",
+      "  file only in base: Margin 7",
+      "  read only in head: /api/v1/settings?a=2 x1 30",
+      "  read only in base: /api/v1/settings?a=1 x1 30",
+    ],
+  });
+});
+
+test("a js_delta expectation outside its range fails and exits 1", () => {
+  const { code, lines } = compared([{ js_delta: { min: -5 }, targets: ["settings"] }]);
+  expect(code).toBe(1);
+  expect(lines).toContain("  FAIL settings: js_delta -6 is outside -5..+∞");
+  expect(lines[0]).toEndWith("verdict=FAIL");
+});
+
+test("an expectation with two checks fails when either fails", () => {
+  const { code, lines } = compared([
+    { absent_files: "^Margin-", js_delta: { max: 0 }, targets: ["settings"] },
+  ]);
+  expect(code).toBe(0);
+  const failing = compared([
+    { absent_files: "^index-ZzZzZzZz\\.js$", js_delta: { max: 0 }, targets: ["settings"] },
+  ]);
+  expect(failing.code).toBe(1);
+  expect(failing.lines.filter((line) => line.startsWith("  FAIL"))).toEqual([
+    "  FAIL settings: absent_files: the head run's index-ZzZzZzZz.js match ^index-ZzZzZzZz\\.js$",
+  ]);
+  expect(lines.some((line) => line.startsWith("  FAIL"))).toBe(false);
+});
+
+test("an absent_modules expectation fails on a module still fetched", () => {
+  const { code, lines } = compared([
+    { absent_modules: "^web/src/index\\.tsx$", targets: ["settings"] },
+  ]);
+  expect(code).toBe(1);
+  expect(lines).toContain(
+    "  FAIL settings: absent_modules: the head run's web/src/index.tsx match ^web/src/index\\.tsx$"
+  );
+});
+
+test("a read_bytes_max over its cap fails and exits 1", () => {
+  const { code, lines } = compared([
+    { read_bytes_max: { max: 29, path: "^/api/v1/settings" }, targets: ["settings"] },
+  ]);
+  expect(code).toBe(1);
+  expect(lines).toContain(
+    "  FAIL settings: read_bytes_max: the head run's reads of ^/api/v1/settings hold 30, over 29"
+  );
+});
+
+test("a target missing from one run is UNKNOWN and exits 2", () => {
+  const { code, lines } = compared([{ js_delta: { max: 0 }, targets: ["agents"] }]);
+  expect(code).toBe(2);
+  expect(lines).toContain(
+    "page-weight target=agents js=UNKNOWN->UNKNOWN (UNKNOWN) json=UNKNOWN->UNKNOWN (UNKNOWN) verdict=UNKNOWN"
+  );
+  expect(lines).toContain("  UNKNOWN agents: missing from the base run");
+});
+
+test("a reading with no 2xx /api/ answer is UNKNOWN, never PASS", () => {
+  const refused = [
+    settingsReading([js("assets/index-AbCdEfGh.js", 100), read("/api/v1/settings", 30, 403)]),
+  ];
+  expect(refused[0]?.json.bytes).toBeNull();
+  const { code, lines } = compared(
+    [{ js_delta: { max: 1_000 }, targets: ["settings"] }],
+    BASE,
+    refused
+  );
+  expect(code).toBe(2);
+  expect(lines[0]).toEndWith("verdict=UNKNOWN");
+});
+
+test("a target with an unfilled placeholder is skipped as UNKNOWN", () => {
+  const [person] = fillTargets([{ id: "person", path: "/people/{login}", route: "person" }], {});
+  expect(person).toMatchObject({ missing: ["login"], path: "/people/{login}" });
+  const skipped = unknownReading(SETTINGS, "no --login");
+  const { code, lines } = compared([{ js_delta: { max: 0 }, targets: ["settings"] }], BASE, [
+    skipped,
+  ]);
+  expect(code).toBe(2);
+  expect(lines).toContain("  UNKNOWN settings: UNKNOWN in the head run: no --login");
+});
+
+// An expectation that holds no check passes on any run, so it is refused rather than read.
+test("an expectation with no check, or a file that is no array, is refused", () => {
+  expect(parseExpectations([{ targets: ["settings"] }])).toEqual({
+    error: "expectation 0 holds no check",
+  });
+  expect(parseExpectations({ settings: {} })).toEqual({
+    error: "the expectation file is no JSON array",
+  });
+});
+
+/** The server's answer to `request` over a build of one entry file, what it recorded, and what
+ *  it sent on to Dispatch. */
+async function served(request: Request, forwarding = true) {
+  const out = chunkFile("index-AbCdEfGh.js", "entry();");
+  writeFileSync(join(out, "index.html"), "<!doctype html>");
+  const recorded: Sent[] = [];
+  const forwarded: Array<{ path: string; headers: Record<string, string> }> = [];
+  const response = await answer(
+    request,
+    {
+      forward: forwarding
+        ? async (path, headers) => {
+            forwarded.push({ headers, path });
+            return Response.json({ ok: true }, { headers: { etag: '"1"' } });
+          }
+        : undefined,
+      login: "alice",
+      outDir: out,
+    },
+    (sent) => recorded.push(sent)
+  );
+  return { forwarded, recorded, response };
+}
+
+test("the server sends Dispatch each read with its own headers and refuses a write without sending it", async () => {
+  const reading = await served(
+    new Request("http://local/api/v1/issues/CORE-1?x=1", {
+      headers: { accept: "application/json", cookie: "s=1", "dispatch-trees": "1" },
+    })
+  );
+  expect(reading.forwarded).toEqual([
+    {
+      headers: { accept: "application/json", "dispatch-trees": "1" },
+      path: "/api/v1/issues/CORE-1?x=1",
+    },
+  ]);
+  expect(reading.recorded).toEqual([
+    { bytes: 11, kind: "api", path: "/api/v1/issues/CORE-1?x=1", status: 200 },
+  ]);
+  const write = await served(
+    new Request("http://local/api/v1/issues", { body: "{}", method: "POST" })
+  );
+  expect(write.response.status).toBe(405);
+  expect(write.forwarded).toEqual([]);
+  expect(write.recorded).toEqual([
+    { bytes: 0, kind: "refused", path: "POST /api/v1/issues", status: 405 },
+  ]);
+  expect(await (await served(new Request("http://local/auth/whoami"))).response.json()).toEqual({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+    origins: [],
+  });
+});
+
+async function command(args: readonly string[]) {
+  return runBounded({
+    argv: [process.execPath, SCRIPT, ...args],
+    bound: "short",
+    from: import.meta.url,
+  });
+}
+
+test(
+  "an --out outside $TMPDIR is refused",
+  async () => {
+    const outside = await command([
+      "browse",
+      scratch(),
+      "--login",
+      "alice",
+      "--out",
+      "/proc/page-weight",
+    ]);
+    expect(outside.stderr).toContain(`--out must be a directory under ${tmpdir()}`);
+    expect(outside.code).toBe(2);
+    const noLogin = await command(["browse", scratch()]);
+    expect(noLogin.stderr).toContain("browse needs --login");
+    expect(noLogin.code).toBe(2);
+  },
+  rowLimit("short", "short")
+);
+
+test(
+  "an unknown key exits 2",
+  async () => {
+    const runs = scratch();
+    for (const [side, readings] of [
+      ["base", BASE],
+      ["head", HEAD],
+    ] as const) {
+      mkdirSync(join(runs, side));
+      writeFileSync(join(runs, side, "readings.json"), JSON.stringify(readings));
+    }
+    const run = async (expectations: unknown) => {
+      writeFileSync(join(runs, "expect.json"), JSON.stringify(expectations));
+      return command([
+        "compare",
+        join(runs, "base"),
+        join(runs, "head"),
+        "--expect",
+        join(runs, "expect.json"),
+      ]);
+    };
+    expect((await run([{ js_delta: { max: -5 }, targets: ["settings"] }])).code).toBe(0);
+    expect((await run([{ js_delta: { max: -10 }, targets: ["settings"] }])).code).toBe(1);
+    const misspelt = await run([{ js_dleta: { max: 0 }, targets: ["settings"] }]);
+    expect(misspelt.stderr).toContain("a key that names no check: js_dleta");
+    expect(misspelt.code).toBe(2);
+  },
+  rowLimit("short", "short", "short")
+);

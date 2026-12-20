@@ -982,6 +982,38 @@ Copy `row` and `sample` from the refusal. Give the specific cause the evidence s
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
+### Page weight
+
+`bun run measure:page-weight` measures what each page of a `--manifest` build makes a browser download: its JavaScript, by file and by module, and the JSON of its first load.
+It reads production through `dispatch proxy`, which carries reads alone, and sends no write.
+
+```sh
+bun run build:web -- --manifest --outDir dist-base   # and dist-head, from the other commit
+DISPATCH_TOKEN_BROKER=1 dispatch proxy --socket "$(mktemp -d)/s" -- \
+  bun run measure:page-weight browse dist-base --login <your login> --issue <key> --project <key> \
+    --out "$TMPDIR/pw-base"
+bun run measure:page-weight compare "$TMPDIR/pw-base" "$TMPDIR/pw-head" --expect expectations.json
+```
+
+`browse` loads each target of `web/scripts/page-weight-targets.json` in a new Chromium context, at 1440 × 900 unless `--width` and `--height` say otherwise.
+A target's path names its data by placeholder (`{issue}`, `{project}`, `{login}`, `{session}`, `{broadcast}`, `{machine}`, `{priority}`, `{document}`), filled from the option of that name; a target whose placeholder has no value is skipped and prints `UNKNOWN <id>: no --<name>`.
+It writes `readings.json`, `js.tsv` and `json.tsv` to `--out`, which must be under `$TMPDIR`, since the readings hold production's read paths; it exits 2 on a missing `--login` or an `--out` elsewhere.
+`static <outDir>` prints the build's entry, each route's own files and the rest, and `chains <outDir> <module>` the import chain that puts a module in the entry (build with `--config web/scripts/page-weight.vite.config.ts`).
+
+`compare` prints one line for each target, `page-weight target=<id> js=<base>-><head> (<change>) json=<base>-><head> (<change>) verdict=<PASS|FAIL|UNKNOWN>`, and under it the files and reads only one run has.
+`--expect` names a JSON array of expectations, each an object with `targets` and one or more checks, every one of which must hold: `js_delta` and `json_delta` (`{"min":n,"max":n}`, either bound optional), `absent_files` (a regular expression over each fetched file's name with its hash), `absent_modules`, `absent_reads` (over each read's path with its query) and `read_bytes_max` (`{"path":"<regex>","max":n}`).
+It exits 0 when every expectation holds; 1 when one fails, naming it; 2 when an expectation names a target that is missing from a run, fetched no JavaScript or received no 2xx `/api/` answer, or the file holds a key that names no check or an expectation with none.
+
+`e2e/acceptance/page-weight-rum.sh` reads production RUM for the pages on which people's browsers fetched a named JavaScript file:
+
+```sh
+DISPATCH_RUM_APPLICATION_ID=<the deployment's setting> FILES='^(Margin|ThreadCard)-' VIEWS='/settings,/agents' \
+  FROM=1d e2e/acceptance/page-weight-rum.sh --expect-none
+```
+
+It prints one line for each view path group: its views, and the matching resource events with their summed and p90 `@resource.size`.
+It exits 0 when the read holds; 1 under `--expect-none` when a matching event exists; 2 with `UNKNOWN` when it cannot measure: an input unset, a read that failed or came back cut short, no view in any group, or, under `--expect-none`, a group with fewer than `MIN_VIEWS` views (20 unless set).
+
 ### Check browser timings before rollout
 
 Set all four RUM settings with a supported site.
