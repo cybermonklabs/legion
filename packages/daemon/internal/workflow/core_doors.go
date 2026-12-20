@@ -437,13 +437,14 @@ func (e *Engine) ChildrenOpen(ctx context.Context, tx pgx.Tx, issue record.Issue
 // AwaitChildren holds the start of start, the phase of the place the workflow core moved task id
 // to, on issue's wait on its open children, as holdForChildren does after its move: the wait keeps
 // the task that start would have given, built on the report of the step that ended, handoff, or for
-// a move of a group of joined steps on every step's row, reports (moveReport), at the standing of
+// a move of a group of joined steps on every step's row, reports (moveReport), with reason, the
+// move's reason (a group's return carries its reviewer's request for changes), at the standing of
 // the work there, with the start's pull request and the fact's re-admission; the issue is written
 // where its tasks put it, the pod's backstops cancelled and the merge forward dropped as
 // awaitChildren does (holdChildrenWait). from is the phase the move left and movedBack whether it
 // went back. The core tells the awaiting-children notice itself, so this tells none.
 func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, start, from phase.Phase, handoff record.PhaseRow,
-	reports []record.PhaseRow, movedBack bool,
+	reports []record.PhaseRow, reason string, movedBack bool,
 ) error {
 	s, err := e.scopeOf(ctx, tx, issue, id)
 	if err != nil {
@@ -469,7 +470,7 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 		}
 	}
 	return e.holdChildrenWait(ctx, tx, s, from, childrenHold{Start: start,
-		Task: taskReported(s.issue, at, moveReport(s.issue, handoff, reports, at.reports), ""), TaskPull: pull.snapshot(),
+		Task: taskReported(s.issue, at, moveReport(s.issue, handoff, reports, at.reports), reason), TaskPull: pull.snapshot(),
 		Cause: heldCause(trigger, from, handoff.Role, record.Notice{}, ""), Open: open, Summary: handoff.Summary, Verdict: handoff.Verdict,
 		Readmission: readmissionIn(ctx, issue.Key)}, false)
 }

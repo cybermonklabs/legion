@@ -70,16 +70,23 @@ func (st *stepping) spend(r Report) {
 }
 
 // report applies r. A report of a member of a group (reportMember) is read at the member's own
-// place (memberView), and the group takes what it came to (afterMemberReport).
+// place (memberView), and the group takes what it came to (afterMemberReport), while the member
+// stands (memberStanding). A member's report while its task waits (its group's decision held the
+// task at the gate, or for its children) serves no run: the settle after the decision ended every
+// member's run, though the member's claim still names that run's generation, so it is refused
+// HANDOFF_NO_RUN, unspent, after the checks of its generation (lateMember).
 func report(s State, at core.Time, r Report) (State, []Effect) {
 	ti, member := reportMember(s, r)
+	st := &stepping{s: s, at: at}
+	if member != 0 && !memberStanding(s.Tasks[ti], member) {
+		st.lateMember(s, r, ti)
+		return st.s, st.effects
+	}
 	var first int64
 	if member != 0 {
 		first = s.Tasks[ti].At
 		s.Tasks = putTask(s.Tasks, ti, memberView(s.Tasks[ti], member))
-	}
-	st := &stepping{s: s, at: at}
-	if member != 0 {
+		st.s = s
 		st.group = &groupTake{place: member}
 	}
 	st.reportOn(s, at, r)
@@ -87,6 +94,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		st.afterMemberReport(ti, first)
 	}
 	return st.s, st.effects
+}
+
+// lateMember answers r, the report of a member of the group of the task at ti, which waits: rule 1
+// (a negative step to return to) and the checks of its generation (rules 3 and 4) as reportOn
+// answers them, and else HANDOFF_NO_RUN, unspent (servesNoRun), since no member's run of that
+// group stands.
+func (st *stepping) lateMember(s State, r Report, ti int) {
+	switch {
+	case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation:
+		st.reportOn(s, st.at, r)
+	default:
+		st.servesNoRun(s.Tasks[ti], r)
+	}
 }
 
 func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) {

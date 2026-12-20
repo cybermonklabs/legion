@@ -973,14 +973,22 @@ def memberStart (s : State) (t : Core.Time) (ti : Nat) (m : Int64) : Stepping :=
     group := some { place := m } }
 
 /-- The member branch of `report`, as it reads: the task stands at its group's first active member again, the report is
-read at the member's place under the group's take, and the group takes what it came to. -/
+read at the member's place under the group's take, and the group takes what it came to, while the member stands. -/
 theorem report_member {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
-    (hm : reportMember s r = (ti, m)) (h : m ≠ 0) :
+    (hm : reportMember s r = (ti, m)) (h : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = true) :
     report s t r = (afterMemberReport (reportOn (memberStart s t ti m) r) ti (s.tasks.getD ti default).«at»).out := by
   unfold report
   have h' : (m == 0) = false := by simpa using h
-  simp only [hm, h', Bool.false_eq_true, ↓reduceIte]
+  simp only [hm, h', hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   rfl
+
+/-- The late member branch of `report`: a report of a member whose task waits is answered by `lateMember`. -/
+theorem report_late {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64}
+    (hm : reportMember s r = (ti, m)) (h : m ≠ 0) (hs : memberStanding (s.tasks.getD ti default) m = false) :
+    report s t r = lateMember { s, effects := [], «at» := t } r ti := by
+  unfold report
+  have h' : (m == 0) = false := by simpa using h
+  simp only [hm, h', hs, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
 
 /-- Unfold `reportOn` once, keeping its join points while it merges their calls, then decide the
 branches the facts `ls` settle. -/

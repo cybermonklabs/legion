@@ -13,9 +13,10 @@ with a control or a planted fault, so that each check is one that can fail.
 
 1. **A member's wait for its busy agent is the core's own agent wait, and a reload gives it back** (`waitMember_queue`,
    `waitMember_reloads`, `waitMember_valid`). The waiter `waitMember` puts in the agent queue is the one its
-   `await_agent` effect opens (`waiterOfAwait`), with its start whole. So, for every state whose queue the kept
-   `await_agent` effects give, the queue after the wait is still one they give (the loader's round trip), and the wait
-   is valid (`invalidAgentWait` is "") while its member stands, whatever the queue holds.
+   `await_agent` effect opens (`waiterOfAwait`), with its start whole, and the loader reads a member's waiter back from
+   that kept effect. `waitMember_reloads` holds for a queue of member waits, each the image of a kept `await_agent`; a
+   step of its own waits on the record's row instead, which the loader reads apart. The wait is valid
+   (`invalidAgentWait` is "") while its member stands, with any queue beside it.
 2. **One return, to the earliest step the reports name, carrying every report** (`settleGroup_stale`,
    `rerunsOf_namesReturn`, `rerunTask_clears`, `settleGroup_return`, `returnGroup_once`, `groupReturnTarget_least`,
    `groupReturnTarget_named`). Where a report is stale, the settle runs again every stale member and, where a stale one
@@ -24,10 +25,13 @@ with a control or a planted fault, so that each check is one that can fail.
    the steps the failed members name, each the group's kept step for a member that is no reviewer, `returnPlace`'s step
    for a reviewer; and the return carries every member's report. The fault `rerunKeeps` (only the stale member runs
    again, and the group keeps its step) is refuted by a witness.
-3. **A report that serves no run is refused `HANDOFF_NO_RUN`, its key unspent, nothing written** (`report_noRun_refused`),
-   for a report of a task that stands at a group as for any other. The settle after a group's decision ends every
-   member's run, so a member's report sent after it serves no run. The rule is rule 3, before every rule that reads the
-   task's step, so it stays before rule 9a (`HANDOFF_NOT_CURRENT_STEP`) when R2 lands: on branch
+3. **A report that serves no run is refused `HANDOFF_NO_RUN`, its key unspent, nothing written** (`report_noRun_refused`,
+   `report_lateMember_refused`). A report naming no run (`serving = 0`) is refused so, for a task that stands at a group
+   as for any other. The settle after a group's decision ends every member's run, but the route's `claimServes` still
+   names that run's generation for the member's claim, so a member's report sent after the settle carries
+   `serving = generation`: while its task waits (the decision held it), that report is refused so too (`lateMember`),
+   which the planted copy of `Faults.HeldGroupReport` takes into its held group. Rule 3 answers before every rule that
+   reads the task's step, so it stays before rule 9a (`HANDOFF_NOT_CURRENT_STEP`) when R2 lands: on branch
    `infra-6532/report-place` at 11a8ec07, `Step.lean:694-697` answer rule 3 and `:753` rule 9a.
 4. **A completion with no fail passes for the group** (`readMember_passed`): a member that is no reviewer passes exactly
    where its row completed with no fail (`rowPasses`), so a group holding the planner or the implementer moves on when
@@ -621,7 +625,15 @@ theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun
       · exact hm
       · rw [hrm] at h0
         exact absurd h0 hm0
-    rw [report_member hrm hm0]
+    cases hst : memberStanding (s.tasks.getD ti default) m
+    · -- The member's task waits: `lateMember` reads rule 3 as `reportOn` does.
+      have h0 : (r.serving == 0) = true := beq_iff_eq.mpr h.2.1
+      rw [report_late hrm hm0 hst]
+      unfold lateMember
+      simp only [h0, Bool.or_true, Bool.true_or, ↓reduceIte]
+      rw [reportOn_noRun h, servesNoRun_other hm]
+      exact ⟨rfl, rfl⟩
+    rw [report_member hrm hm0 hst]
     unfold memberStart
     have hS : NoRun { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) m) } r := by
       obtain ⟨hF, h0, hf⟩ := h
@@ -638,6 +650,30 @@ theorem report_noRun_refused {s : State} {t : Core.Time} {r : Report} (h : NoRun
           «at» := (s.tasks.getD ti default).«at» },
       lastEffect := s.lastEffect + 1 } = _
     rw [hr]
+
+/-- Rule 3, a late member report: the report of a member of a group whose task waits (its group's decision held it at
+the gate, or for its children), carrying the generation of the run the settle ended (`serving` is the issue's
+generation, as the route's `claimServes` gives it for a claim whose run ended), is refused 409 `HANDOFF_NO_RUN` by one
+effect, and nothing else changes: the state is the input's but for the allocator, so the key stays unspent and no task
+changes. This is the report `HeldGroupReport`'s planted copy takes into its held group. -/
+theorem report_lateMember_refused {s : State} {t : Core.Time} {r : Report} {ti : Nat} {m : Int64} (hF : Fresh s r)
+    (hg : r.serving = s.generation) (hg' : r.generation = s.generation) (h0 : r.serving ≠ 0) (hrole : r.role ≠ Merger)
+    (hrm : reportMember s r = (ti, m)) (hm0 : m ≠ 0) (hst : memberStanding (s.tasks.getD ti default) m = false) :
+    (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧ (report s t r).1.applied = s.applied ∧
+      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+        [(EffectRefuse, 409, "HANDOFF_NO_RUN")] := by
+  suffices hs : (report s t r).1 = { s with lastEffect := s.lastEffect + 1 } ∧
+      (report s t r).2.map (fun f => (f.kind, f.refuse.status, f.refuse.code)) =
+        [(EffectRefuse, 409, "HANDOFF_NO_RUN")] from ⟨hs.1, by rw [hs.1], hs.2⟩
+  have c1 : decide (r.returnTo < 0) = false := decide_eq_false (Fresh.bools hF)
+  have c2 : (r.serving == 0) = false := beq_eq_false_iff_ne.mpr h0
+  have c3 : (r.serving != s.generation) = false := by simp [hg]
+  have c4 : (r.generation != s.generation) = false := by simp [hg']
+  rw [report_late hrm hm0 hst]
+  unfold lateMember
+  simp only [c1, c2, c3, c4, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  rw [servesNoRun_other hrole]
+  exact ⟨rfl, rfl⟩
 
 /-! ## 4. A completion with no fail passes for the group -/
 
@@ -806,28 +842,34 @@ theorem return_to_earliest_named :
       = [[3, 4]] := by
   decide +kernel
 
-/-- `a`'s group passed and is held at the gate, its settle run: `a` waits for its attestation at the group's last
+/-- `a`'s group decided a return held at the gate, its settle run: `a` waits for its attestation at the group's first
 member and no member's run is open. -/
 def heldState : State :=
-  { (groupState 0 [passRow 3 "checker" "c" "h2" 300, passRow 4 "critic" "r" "h2" 310]) with
-    tasks := [{ groupTask 0 with «at» := 4, groupTaken := [], wait := WaitAttestation }],
+  { (groupState 0 [passRow 3 "checker" "c" "h2" 300, failRow 4 "critic" "r" "h2" 310]) with
+    tasks := [{ groupTask 0 with «at» := 3, groupTaken := [], wait := WaitAttestation }],
     runs := [{ (default : Run) with task := "a", place := 3, role := "checker", claim := "c", entry := 1, given := true },
              { (default : Run) with task := "a", place := 4, role := "critic", claim := "r", entry := 1, given := true }],
     applied := [{ key := "earlier", report := "{}" }] }
 
-/-- The checker's report sent again: its run ended at the settle, so it serves none. -/
+/-- The checker's report sent again after the settle, naming `serving`: 0, or the generation of the run the settle
+ended, as the route's `claimServes` gives it. -/
 def resent (serving : Int64) : Report :=
   { (default : Report) with
     key := "checker-again", claim := "c", role := "checker", task := "a", generation := 1, serving, entry := 1,
     commit := "h2", verdict := VerdictPass, summary := "passes" }
 
-/-- Rule 3's witness. The report serves no run: it is refused `HANDOFF_NO_RUN`, its key unspent, and no task changes.
-The control: the same report naming a run of this generation is refused another way. -/
+/-- Rule 3's witness. The checker's report sent again after its group's settle, naming no run or the ended run's
+generation, is refused `HANDOFF_NO_RUN`, its key unspent, and no task changes. The control: the same report, of the
+ended run's generation, to the group while it stands (its task waiting for nothing) is answered another way. -/
 theorem late_report_no_run :
     (step heldState (NewReport 600 (resent 0))).2.map (·.refuse.code) = ["HANDOFF_NO_RUN"] ∧
     (step heldState (NewReport 600 (resent 0))).1.tasks = heldState.tasks ∧
     (step heldState (NewReport 600 (resent 0))).1.applied = heldState.applied ∧
-    (step heldState (NewReport 600 (resent 1))).2.map (·.refuse.code) ≠ ["HANDOFF_NO_RUN"] := by
+    (step heldState (NewReport 600 (resent 1))).2.map (·.refuse.code) = ["HANDOFF_NO_RUN"] ∧
+    (step heldState (NewReport 600 (resent 1))).1.tasks = heldState.tasks ∧
+    (step heldState (NewReport 600 (resent 1))).1.applied = heldState.applied ∧
+    (step { heldState with tasks := heldState.tasks.map ({ · with wait := "" }) } (NewReport 600 (resent 1))).2.map
+      (·.refuse.code) ≠ ["HANDOFF_NO_RUN"] := by
   decide +kernel
 
 /-- Task `a`: its implementation, then a checker and a planner joined; both reported at `h2`, the checker its pass and
@@ -892,5 +934,16 @@ theorem completion_passes :
 
 /-- info: 'Workflow.JoinRules.completion_passes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms completion_passes
+
+/-- info: 'Workflow.JoinRules.report_lateMember_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms report_lateMember_refused
+
+-- The axioms of the six theorems CHECK's review found unguarded (N5), printed to fix each guard's exact set.
+#print axioms readMember_passed
+#print axioms returnGroup_once
+#print axioms rerunTask_clears
+#print axioms rerunsOf_stale
+#print axioms servesNoRun_noRun
+#print axioms member_free_starts
 
 end Workflow.JoinRules

@@ -98,7 +98,14 @@ var carriers = map[workflow.EffectKind]carrier{
 		if err != nil {
 			return err
 		}
-		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, reports, f.Owe.MovedBack)
+		// A group's move names every member's row, and its reason (its reviewer's request for
+		// changes) is told beside them, as the start it holds would tell it; a move of one step
+		// carries its reason in its own report.
+		reason := ""
+		if reports != nil {
+			reason = f.Owe.Reason
+		}
+		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, reports, reason, f.Owe.MovedBack)
 	}},
 	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)

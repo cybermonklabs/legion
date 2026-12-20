@@ -114,9 +114,9 @@ type groupTake struct {
 
 // reportMember is the place of the member of a group a report is of, 0 for none: the report's role
 // works an active member of the running task the report scopes to (scopeTask), whose group holds
-// more than one step. A report of a member of a group whose decision holds its task at the gate
-// serves no run (memberStanding: the settle after the decision ended every member's run), so the
-// core refuses it unspent before it reads it (servesNoRun).
+// more than one step. A report of a member while its task waits (its group's decision held it at
+// the gate, or for its children) serves no run, though the member's claim names the ended run's
+// generation; report refuses it unspent (lateMember).
 func reportMember(s State, r Report) (int, int64) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
@@ -269,14 +269,14 @@ func (st *stepping) startMemberWait(ti, i int) {
 // not started this round (memberStarted): each starts at its own place, or waits where its agent
 // is busy (enterMember), carrying start's report, reason and failed input and the reports start
 // carries. A hand-off names the step's claim, role and phase and the move's reason, but no report
-// (Events.Start): the engine makes the handed member's start whole from what it began, and every
-// other member reads the work the group reads (workFromHandoff), as a member started in the group's
-// entry does; a start after a group carries that group's reports instead.
+// (Events.Start): where start carries no report and no group's reports, every member reads the
+// work the group reads, as a member started in the group's entry does, where the record holds that
+// step's completion (completedWork); a start after a group carries that group's reports instead.
 func (st *stepping) handGroup(ti int, start Owe) {
 	st.carry = start.GroupReports
 	report := start.Report
 	if report == (Handoff{}) && len(start.GroupReports) == 0 {
-		report = workFromHandoff(st.s, st.s.Tasks[ti])
+		report = completedWork(st.s, st.s.Tasks[ti])
 	}
 	for _, p := range groupOf(st.s.Tasks[ti]) {
 		t := st.s.Tasks[ti]
@@ -286,6 +286,17 @@ func (st *stepping) handGroup(ti int, start Owe) {
 		st.enterMember(t, p, start.MovedBack, report, start.Reason, Notice{}, true, start.Failed)
 	}
 	st.carry = nil
+}
+
+// completedWork is the work t's group reads (workFromHandoff) where the record holds that step's
+// completion, else no report: a start carries only a report the record holds a completed row of,
+// which its carrier renders.
+func completedWork(s State, t Task) Handoff {
+	from := returnTarget(memberView(t, groupStart(t)))
+	if from == 0 || rowAt(s.Rows, t.ID, from, t.Line[from-1].Role).Completed == 0 {
+		return Handoff{}
+	}
+	return workFromHandoff(s, t)
 }
 
 // memberBusy says whether the member of view's task at view's place waits for its agent: another
@@ -780,24 +791,45 @@ func (st *stepping) returnGroup(ti int, reports []memberReport) {
 }
 
 // returnGroupAttested is the attestation gate of the group's return, on an attesting plan whose task
-// at ti implements nothing: each failed member that failed inputs it attests returns them to their
-// implementation, read at that member's own place (returnAttestedAt), and where any did, the task is
-// held for attestation with its group's reports released, and each member's run ends, passed or
-// failed returning nowhere, as the run of an attester's own failure that returns its inputs ends;
-// true where it holds the task.
+// at ti implements nothing: each failed member that failed inputs it attests, read at that member's
+// own place, holds the task for attestation and tells each input's failed head (holdAttestedAt), and
+// each input any of them failed returns to its implementation once, the first member that failed it
+// naming why, the return carrying every member's report (R25: "returns the task once ... and the
+// return carries every report"). Where any did, the group's reports are released and each member's
+// run ends, passed or failed returning nowhere, as the run of an attester's own failure that returns
+// its inputs ends; true where it holds the task.
 func (st *stepping) returnGroupAttested(ti int, reports []memberReport) bool {
 	if !st.s.Attests || implements(st.s.Tasks[ti]) {
 		return false
 	}
+	type failure struct {
+		place int64
+		input string
+		row   Row
+	}
 	held := false
+	var failures []failure
 	for _, m := range reports {
-		if !m.passed && st.returnAttestedAt(ti, m.place, handoffOfRow(m.row, m.step.Phase)) {
-			held = true
+		if m.passed {
+			continue
+		}
+		failed, row, ok := st.holdAttestedAt(ti, m.place)
+		held = held || ok
+		for _, id := range failed {
+			if !slices.ContainsFunc(failures, func(f failure) bool { return f.input == id }) {
+				failures = append(failures, failure{place: m.place, input: id, row: row})
+			}
 		}
 	}
 	if !held {
 		return false
 	}
+	st.carry = groupReportsOf(reports)
+	carried := carriedReport(carriedOf(reports, true))
+	for _, f := range failures {
+		st.returnFailedInput(st.s.Tasks[ti].ID, f.place, f.input, f.row, carried)
+	}
+	st.carry = nil
 	t := st.s.Tasks[ti]
 	t.GroupTaken, t.GroupReturnTo = nil, 0
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)

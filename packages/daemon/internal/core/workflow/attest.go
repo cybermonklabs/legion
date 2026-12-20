@@ -862,16 +862,28 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 // the task's own place or a member of the group of joined steps it stands at (returnGroup): the
 // inputs it failed are read at that step's place, its own run's entry and its own row.
 func (st *stepping) returnAttestedAt(ti int, place int64, carried Handoff) bool {
+	failed, row, held := st.holdAttestedAt(ti, place)
+	for _, id := range failed {
+		st.returnFailedInput(st.s.Tasks[ti].ID, place, id, row, carried)
+	}
+	return held
+}
+
+// holdAttestedAt is returnAttestedAt short of its returns: where the step of the task at ti at
+// place failed inputs it attests (of its run's entry), the task waits for attestation and each
+// failed input's head is told, and it answers those inputs, the step's row and true; else nothing
+// and false.
+func (st *stepping) holdAttestedAt(ti int, place int64) ([]string, Row, bool) {
 	t := st.s.Tasks[ti]
 	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, place)) == 0 {
-		return false
+		return nil, Row{}, false
 	}
 	role := t.Line[place-1].Role
 	row := rowAt(st.s.Rows, t.ID, place, role)
 	entry, _ := entryRun(st.s.Runs, t.ID, place, role)
 	failed := failedInputs(st.s, t, place, entry.Entry)
 	if len(failed) == 0 {
-		return false
+		return nil, Row{}, false
 	}
 	st.waitAttestation(ti)
 	for _, id := range failed {
@@ -881,17 +893,20 @@ func (st *stepping) returnAttestedAt(ti int, place int64, carried Handoff) bool 
 		a, _ := evidenceOf(st.s.Evidence, id, t.ID, place)
 		st.tellInputHead(id, a.SourceHead, "failed", a.ReadHead)
 	}
-	for _, id := range failed {
-		ii, _ := taskIndex(st.s.Tasks, id)
-		input := st.s.Tasks[ii]
-		at := lastImplementation(input)
-		if !revocable(input) || at == 0 {
-			continue
-		}
-		why := FailedInput{Task: t.ID, Place: place, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
-		st.returnInput(ii, at, why, carried)
+	return failed, row, true
+}
+
+// returnFailedInput returns input id, which the step of task at place failed with row, to its last
+// implementation step (returnInput), carrying carried, where it can go back (revocable).
+func (st *stepping) returnFailedInput(task string, place int64, id string, row Row, carried Handoff) {
+	ii, _ := taskIndex(st.s.Tasks, id)
+	input := st.s.Tasks[ii]
+	at := lastImplementation(input)
+	if !revocable(input) || at == 0 {
+		return
 	}
-	return true
+	why := FailedInput{Task: task, Place: place, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
+	st.returnInput(ii, at, why, carried)
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its

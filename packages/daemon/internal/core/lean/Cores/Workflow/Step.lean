@@ -417,6 +417,13 @@ def workFromHandoff (s : State) (t : Task) : Handoff :=
     let step := (stepAt t «from»).1
     handoffOfRow (rowAt s.rows t.id «from» step.role) step.phase
 
+/-- Go's `completedWork`: the work `t`'s group reads (`workFromHandoff`) where the record holds that step's completion,
+else no report. -/
+def completedWork (s : State) (t : Task) : Handoff :=
+  let «from» := returnTarget (memberView t (groupStart t))
+  if «from» == 0 || (rowAt s.rows t.id «from» (stepAt t «from»).1.role).completed == 0 then default
+  else workFromHandoff s t
+
 /-- Go's `handGroup` loop over the places `ps` of the group of the task at `ti`: each member the group has not started
 this round (`memberStarted`) starts at its own place, or waits where its agent is busy (`enterMember`), carrying
 `start`'s report, reason and failed input, as a hand-off of the engine's. -/
@@ -430,12 +437,12 @@ def handMembers (ti : Nat) (start : Owe) : List Int64 → Stepping → Stepping
 
 /-- Go's `handGroup` (`group.go`): `start`, a start of the first active member of the group the task at `ti` stands at
 that the engine handed the core (`awaitAgent`), is the start of each active member the group has not started this
-round, carrying the reports `start` carries. A hand-off names no report: every member reads the work the group reads
-(`workFromHandoff`), as a member started in the group's entry does, where `start` carries no report of its own and no
-group's reports. -/
+round, carrying the reports `start` carries. A hand-off names no report: where `start` carries no report of its own and
+no group's reports, every member reads the work the group reads where the record holds its completion
+(`completedWork`), as a member started in the group's entry does. -/
 def handGroup (st : Stepping) (ti : Nat) (start : Owe) : Stepping :=
   let start := if start.report == default && start.groupReports.isEmpty then
-      { start with report := workFromHandoff st.s (st.s.tasks.getD ti default) }
+      { start with report := completedWork st.s (st.s.tasks.getD ti default) }
     else start
   let st := handMembers ti start (groupOf (st.s.tasks.getD ti default)) { st with carry := start.groupReports }
   { st with carry := [] }
@@ -924,15 +931,55 @@ def groupReturnTarget (t : Task) (fallback : Int64) (reports : List MemberReport
       let named := if !m.reviewer && t.groupReturnTo > 0 then t.groupReturnTo else fallback
       if earliest == 0 || named < earliest then named else earliest) 0
 
-/-- Go's `returnGroupAttested` loop over the members: each failed member returns the inputs it failed, read at its own
-place (`returnAttestedAt`), from the stepping `acc` holds; whether any did. -/
-def returnMembersAttested (ti : Nat) : List MemberReport → Stepping × Bool → Stepping × Bool
+/-- Go's `holdAttestedAt` (`attest.go`): `returnAttestedAt` short of its returns: where the step of the task at `ti` at
+`place` failed inputs it attests (of its run's entry), the task waits for attestation and each failed input's head is
+told; whether it did, those inputs, the step's row, and the stepping. -/
+def holdAttestedAt (st : Stepping) (ti : Nat) (place : Int64) : Bool × List String × Row × Stepping := Id.run do
+  let mut st := st
+  let t := st.s.tasks.getD ti default
+  if !st.s.attests || implements t || (attestedInputs st.s t place).length == 0 then
+    return (false, [], default, st)
+  let role := (stepAt t place).1.role
+  let row := rowAt st.s.rows t.id place role
+  let (entry, _) := entryRun st.s.runs t.id place role
+  let failed := failedInputs st.s t place entry.entry
+  if failed.length == 0 then
+    return (false, [], default, st)
+  st := waitAttestation st ti
+  for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
+    let (a, _) := evidenceOf st.s.evidence id t.id place
+    st := tellInputHead st id a.sourceHead "failed" a.readHead
+  return (true, failed, row, st)
+
+/-- One input a group's failed member failed: the member's place, the input, and the member's row. -/
+structure GroupFailure where
+  place : Int64
+  input : String
+  row : Row
+  deriving Inhabited
+
+/-- Go's `returnGroupAttested` loop over the members: each failed member that failed inputs it attests holds the task
+(`holdAttestedAt`), from the stepping `acc` holds; whether any did, and each input any of them failed, once, with the
+first member that failed it. -/
+def holdMembersAttested (ti : Nat) : List MemberReport → Stepping × Bool × List GroupFailure →
+    Stepping × Bool × List GroupFailure
   | [], acc => acc
-  | m :: ms, (st, held) =>
+  | m :: ms, (st, held, failures) =>
     if !m.passed then
-      let r := returnAttestedAt st ti m.place (handoffOfRow m.row m.step.phase)
-      returnMembersAttested ti ms (r.2, held || r.1)
-    else returnMembersAttested ti ms (st, held)
+      let h := holdAttestedAt st ti m.place
+      let failures := h.2.1.foldl (fun fs id =>
+        if fs.any (·.input == id) then fs else fs ++ [{ place := m.place, input := id, row := h.2.2.1 }]) failures
+      holdMembersAttested ti ms (h.2.2.2, held || h.1, failures)
+    else holdMembersAttested ti ms (st, held, failures)
+
+/-- Go's `returnFailedInput` (`attest.go`): input `id`, which the step of `task` at `place` failed with `row`, returns to
+its last implementation step (`returnInput`), carrying `carried`, where it can go back (`revocable`). -/
+def returnFailedInput (st : Stepping) (task : String) (f : GroupFailure) (carried : Handoff) : Stepping :=
+  let input := st.s.tasks.getD (taskIndex st.s.tasks f.input).1 default
+  let at_ := lastImplementation input
+  if !revocable input || at_ == 0 then st
+  else returnInput st f.input at_ { (default : FailedInput) with task, place := f.place, input := f.input,
+    head := input.passedHead, reviewHead := f.row.decision.head, reviewBody := f.row.decision.body } carried
 
 /-- Go's `returnGroupAttested` loop over the members once the task is held: each member's run ends, passed, or failed
 returning nowhere. -/
@@ -944,19 +991,24 @@ def endMembersHeld (t : Task) : List MemberReport → Stepping → Stepping
     endMembersHeld t ms (emit st { (default : Effect) with kind := EffectEndStep, step := run }).2
 
 /-- Go's `returnGroupAttested`: the attestation gate of the group's return, on an attesting plan whose task at `ti`
-implements nothing: each failed member that failed inputs it attests returns them to their implementation, read at its
-own place (`returnAttestedAt`), and where any did, the task is held for attestation with its group's reports released,
-and each member's run ends, passed or failed returning nowhere; `true` where it holds the task. A failed member that
-failed no input returns nothing (`returnAttestedAt` leaves the stepping as it was), so where none held, the stepping
-is the input's. -/
+implements nothing: each failed member that failed inputs it attests, read at its own place, holds the task for
+attestation (`holdAttestedAt`), and each input any of them failed returns once, the first member that failed it naming
+why, carrying every member's report (R25); where any held, the group's reports are released and each member's run
+ends, passed or failed returning nowhere; `true` where it holds the task. Where none held, the stepping is the
+input's. -/
 def returnGroupAttested (st : Stepping) (ti : Nat) (reports : List MemberReport) : Bool × Stepping :=
   if !st.s.attests || implements (st.s.tasks.getD ti default) then (false, st)
   else
-    let r := returnMembersAttested ti reports (st, false)
-    if !r.2 then (false, st)
+    let r := holdMembersAttested ti reports (st, false, [])
+    if !r.2.1 then (false, st)
     else
-      let t := { r.1.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 }
-      (true, endMembersHeld t reports { r.1 with s.tasks := putTask r.1.s.tasks ti t })
+      let task := (st.s.tasks.getD ti default).id
+      let carried := carriedReport (carriedOf reports true)
+      let returned := r.2.2.foldl (fun acc f => returnFailedInput acc task f carried)
+        { r.1 with carry := groupReportsOf reports }
+      let returned := { returned with carry := [] }
+      let t := { returned.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 }
+      (true, endMembersHeld t reports { returned with s.tasks := putTask returned.s.tasks ti t })
 
 /-- Go's `returnGroup`: the task at `ti` returns once, every member having reported on one head and at least one
 failed, to the earliest step a failed member names, carrying every member's report; on an attesting plan, a failed
@@ -1425,12 +1477,21 @@ where
   `settleStep`. -/
   settleOwed (st : Stepping) : Stepping := { st with group := st.group.map ({ · with settle := true }) }
 
+/-- Go's `lateMember` (`step.go`): the report of a member of the group of the task at `ti`, which waits, is answered by
+rule 1 and the checks of its generation (rules 3 and 4) as `reportOn` answers them, and else refused `HANDOFF_NO_RUN`,
+unspent (`servesNoRun`): no member's run of that group stands. -/
+def lateMember (st : Stepping) (r : Report) (ti : Nat) : State × List Effect :=
+  if decide (r.returnTo < 0) || r.serving == 0 || r.serving != st.s.generation || r.generation != st.s.generation then
+    (reportOn st r).out
+  else servesNoRun st (st.s.tasks.getD ti default) r
+
 /-- Go's `report` (`step.go`): a report of a member of a group (`reportMember`) is read at the member's own place
-(`memberView`), under the group's take (`Stepping.group`), and the group takes what it came to (`afterMemberReport`).
-Go's three tests of the member are this one branch. -/
+(`memberView`), under the group's take (`Stepping.group`), and the group takes what it came to (`afterMemberReport`),
+while the member stands (`memberStanding`); a member's report while its task waits serves no run (`lateMember`). -/
 def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect :=
   let m := reportMember s r
   if m.2 == 0 then (reportOn { s, effects := [], «at» } r).out
+  else if !memberStanding (s.tasks.getD m.1 default) m.2 then lateMember { s, effects := [], «at» } r m.1
   else
     let t := s.tasks.getD m.1 default
     let s := { s with tasks := putTask s.tasks m.1 (memberView t m.2) }

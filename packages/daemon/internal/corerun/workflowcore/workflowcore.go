@@ -103,9 +103,9 @@ type Engine interface {
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
 	// on its open children, with the task that start would have given, the report of handoff or, for a
-	// group's move, of every row of reports, telling no notice.
+	// group's move, of every row of reports, and the move's reason, telling no notice.
 	AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, start, from phase.Phase, handoff record.PhaseRow,
-		reports []record.PhaseRow, movedBack bool) error
+		reports []record.PhaseRow, reason string, movedBack bool) error
 	// AcceptancePart is the `Pull request:` line of the phase-finished notice that hands the
 	// architect its acceptance of task: each open pull request of the issue's set at its head.
 	AcceptancePart(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (string, error)
