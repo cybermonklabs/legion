@@ -40,7 +40,7 @@ export function EarlierReplies({
         onClick={onToggle}
         type="button"
       >
-        {open ? "Show fewer replies" : earlierRepliesLabel(count)}
+        {open ? "Show fewer replies" : earlierRepliesLabel(count + 1)}
       </button>
       {open ? replies(foldId) : null}
     </>
