@@ -115,8 +115,8 @@ test("a sign-in with no sign-in client and no enrollment is passed over: the mac
 });
 
 test.each([
-  ["ENROLLMENT_NOT_LIVE", { code: "ENROLLMENT_NOT_LIVE", error: "this enrollment is not live" }],
-  ["PROOF_INVALID with not live", { code: "PROOF_INVALID", error: "enrollment is not live" }],
+  ["ENROLLMENT_NOT_LIVE", { code: "ENROLLMENT_NOT_LIVE", error: "enrollment is not live" }],
+  ["PROOF_INVALID with not live", { code: "PROOF_INVALID", error: "proof invalid: not live" }],
 ])(
   "a sign-in with no sign-in client whose enrollment the broker answers %s is passed over, after one signed check",
   async (_name, body) => {
@@ -187,6 +187,37 @@ test("a check the broker answers with anything but live or not live is refused n
   );
   expect(refusal?.message).not.toContain("secret-looking-words");
   expect(broker.trades()).toHaveLength(0);
+});
+
+test("a redirect is no answer of the broker's, whatever its body says: the check is refused and nothing trades", async () => {
+  const broker = standIn({ status: 302, body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" } });
+  const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
+  const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
+  const refusal = await brokerTokenClient(env).then(
+    () => null,
+    (error: unknown) => error as Error
+  );
+  expect(refusal?.message).toBe(
+    `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): HTTP 302, a redirect, which this check does not follow`
+  );
+  expect(broker.checks()).toHaveLength(1);
+  expect(broker.trades()).toHaveLength(0);
+});
+
+test("a code that is not one word of the broker's form is left out of the refusal", async () => {
+  const broker = standIn({
+    status: 401,
+    body: { code: "x\nagent-secrets: a forged line https://user:pw@evil.example", error: "denied" },
+  });
+  const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
+  const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
+  const refusal = await brokerTokenClient(env).then(
+    () => null,
+    (error: unknown) => error as Error
+  );
+  expect(refusal?.message).toBe(
+    `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): HTTP 401`
+  );
 });
 
 // Bun 1.4 names a refused connection `ECONNREFUSED`, and Bun 1.3 `ConnectionRefused`: the check

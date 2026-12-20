@@ -334,8 +334,8 @@ export interface ReadTrade {
  * holds no live enrollment ({@link enrollmentEnded}: its record names none, or the broker answers
  * that the one it names is not live) serves nobody, so the machine trades as itself, as Go's
  * `agent-secrets` chain passes such a sign-in over (`signInPassedOver`,
- * `packages/envoy/cmd/cipher/chain.go`). A check the broker does not answer with live or not live
- * is thrown, naming the check.
+ * `packages/envoy/cmd/cipher/chain.go`). A check the broker does not answer with live or not live,
+ * or does not answer in time, is thrown, naming the check.
  *
  * With no sign-in, it is the machine's own client. Its key is {@link machineKey}'s: a pod role's
  * own agent-secrets key, or one this process makes here, once per client; either way only its
@@ -420,8 +420,8 @@ export async function brokerTokenClient(
   const flow = await signInFlow(env);
   // A sign-in this machine cannot renew, that holds no live enrollment, serves nobody: the
   // machine trades as itself, as Go's agent-secrets chain passes such a sign-in over
-  // (`enrollmentEnded`, dispatch://INFRA-9250).
-  if (unrenewable(record, flow) !== undefined && (await enrollmentEnded(brokerUrl, record))) {
+  // (`signInPassedOver`).
+  if (unrenewable(record, flow) && (await enrollmentEnded(brokerUrl, record))) {
     return await machineOwn();
   }
   if (flow === undefined) {

@@ -2516,6 +2516,14 @@ const REVIEWED_WAIT_SITES: readonly {
       "the pool identity's default fetch (:171), called only at :197 under AbortSignal.timeout(POOL_TIMEOUT_MS)",
   },
   {
+    file: "packages/cipher-client/src/signin-pass-over.ts",
+    text: "fetch",
+    kind: "fetch handed on as a value",
+    count: 1,
+    bound:
+      "the sign-in pass-over check's default fetch (:61), called only at :75 under AbortSignal.timeout(ENROLLMENT_CHECK_MS)",
+  },
+  {
     file: "packages/cipher-client/src/github-actions-identity.ts",
     text: "fetch",
     kind: "fetch handed on as a value",

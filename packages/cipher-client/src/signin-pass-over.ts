@@ -2,22 +2,15 @@
 //
 // Whether the broker client passes over a person's sign-in on this machine and trades the
 // machine instead, by the rule Go's `agent-secrets` chain keeps (`signInPassedOver`,
-// packages/envoy/cmd/cipher/chain.go, dispatch://INFRA-5288 R2): a sign-in this machine cannot
-// renew, that holds no live enrollment, serves nobody. Without it, a box where a person once ran
-// `agent-secrets login` and that configures no sign-in client refuses every session's trade,
-// though the machine's own identity would serve (dispatch://INFRA-9250).
+// packages/envoy/cmd/cipher/chain.go): a sign-in this machine cannot renew, that holds no live
+// enrollment, serves nobody.
 
 import { holdUrlUserinfo } from "@legion/contracts/held-secrets";
 import { errorClass } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { answerText } from "./answer-text";
 import { sessionProof } from "./dpop";
-import {
-  SIGNIN_CLIENT_ID_VAR,
-  SIGNIN_CLIENT_SECRET_FILE_VAR,
-  type SignInFlow,
-  type SignInRecord,
-} from "./signins";
+import type { SignInFlow, SignInRecord } from "./signins";
 
 /** The route that answers whether the enrollment a session proof names is live (Go's
  *  `signInPassedOver` asks it), registering nothing. */
@@ -25,44 +18,47 @@ export const ENROLLMENT_SELF_PATH = "/v1/enrollments/self";
 
 /** The broker's answer to a proof naming an enrollment it no longer holds, on its renew route
  *  (Go's `enrollmentEndedCode`). */
-export const ENROLLMENT_ENDED_CODE = "ENROLLMENT_NOT_LIVE";
+const ENROLLMENT_ENDED_CODE = "ENROLLMENT_NOT_LIVE";
 
-/** Every other session route says this code with {@link ENROLLMENT_ENDED_PHRASE} in its text for
- *  the same answer (Go's `terminalRenewal.LegacyCode` and `LegacyMessage`). */
+/** Every other session route, this one among them, says this code with
+ *  {@link ENROLLMENT_ENDED_PHRASE} in its text for the same answer (Go's
+ *  `terminalRenewal.LegacyCode` and `LegacyMessage`). */
 const PROOF_INVALID_CODE = "PROOF_INVALID";
 const ENROLLMENT_ENDED_PHRASE = "not live";
 
+/** A code a refusal prints: one word of the broker's own form. Any other value is a peer's text,
+ *  which could be a forged line or a credential, and is left out. */
+const BROKER_CODE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/** How long the check waits for the broker: as long as any other single broker request of this
+ *  client (a device login's, half a trade attempt), and inside the 20 s a session hook such as
+ *  claude-envoy's open-asks is given, which builds this client. */
+export const ENROLLMENT_CHECK_MS = 15_000;
+
 /**
- * Why this machine cannot renew `record`'s sign-in, as Go's `signInRenewal` decides it: it
+ * Whether this machine cannot renew `record`'s sign-in, as Go's `signInRenewal` decides it: it
  * configures no sign-in client, or another client than the one the person signed in with.
- * Undefined where `flow` can renew it.
  */
 export function unrenewable(
   record: Pick<SignInRecord, "client_id">,
   flow: SignInFlow | undefined
-): string | undefined {
-  if (flow === undefined) {
-    return `no sign-in client is set (${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR})`;
-  }
-  if (record.client_id !== "" && record.client_id !== flow.clientId) {
-    return `it was made with the sign-in client ${record.client_id}, and this machine has ${flow.clientId}`;
-  }
-  return undefined;
+): boolean {
+  return flow === undefined || (record.client_id !== "" && record.client_id !== flow.clientId);
 }
 
 /**
  * Whether `record`'s sign-in holds no live enrollment: its record names none, which asks the
  * broker nothing, or the broker at `brokerUrl` answers {@link ENROLLMENT_SELF_PATH}, asked with a
  * session proof of that enrollment signed with the sign-in's box key, that the enrollment is not
- * live. A 2xx answer is a live enrollment (false). Any other answer, or no answer, is thrown,
+ * live. A 2xx answer is a live enrollment (false). Any other answer, a redirect among them (Go's
+ * client reads none as the broker's), or no answer within {@link ENROLLMENT_CHECK_MS}, is thrown,
  * naming this check, its status and the broker's code and never its text: the check could not
  * say, and a session must not act as the machine where a person may still be signed in to act.
  */
 export async function enrollmentEnded(
   brokerUrl: string,
   record: Pick<SignInRecord, "person" | "box_key" | "enrollment_id">,
-  fetchImpl: typeof fetch = fetch,
-  signal?: AbortSignal
+  fetchImpl: typeof fetch = fetch
 ): Promise<boolean> {
   if (record.enrollment_id === "") return true;
   const url = withoutTrailingSlashes(holdUrlUserinfo(brokerUrl)) + ENROLLMENT_SELF_PATH;
@@ -80,7 +76,7 @@ export async function enrollmentEnded(
       method: "GET",
       headers: { Proof: proof },
       redirect: "manual",
-      ...(signal === undefined ? {} : { signal }),
+      signal: AbortSignal.timeout(ENROLLMENT_CHECK_MS),
     });
   } catch (error) {
     throw new Error(`${check}: ${errorClass(error)}`);
@@ -88,6 +84,12 @@ export async function enrollmentEnded(
   if (answer.status >= 200 && answer.status <= 299) {
     await answer.body?.cancel().catch(() => undefined);
     return false;
+  }
+  if (answer.status >= 300 && answer.status <= 399) {
+    await answer.body?.cancel().catch(() => undefined);
+    throw new Error(
+      `${check}: HTTP ${answer.status}, a redirect, which this check does not follow`
+    );
   }
   let code = "";
   let said = "";
@@ -107,5 +109,5 @@ export async function enrollmentEnded(
   ) {
     return true;
   }
-  throw new Error(`${check}: HTTP ${answer.status}${code === "" ? "" : ` ${code}`}`);
+  throw new Error(`${check}: HTTP ${answer.status}${BROKER_CODE.test(code) ? ` ${code}` : ""}`);
 }
