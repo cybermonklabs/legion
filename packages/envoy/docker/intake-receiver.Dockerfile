@@ -26,10 +26,6 @@ COPY packages/envoy/internal/redact/*.go ./internal/redact/
 COPY packages/envoy/natsconn/*.go ./natsconn/
 COPY packages/envoy/cipheraddr/*.go ./cipheraddr/
 COPY packages/envoy/internal/cipher/oauthwire/*.go ./internal/cipher/oauthwire/
-COPY packages/envoy/commitid/*.go ./commitid/
-COPY packages/envoy/internal/cipher/githubname/*.go ./internal/cipher/githubname/
-COPY packages/envoy/internal/cipher/proof/*.go ./internal/cipher/proof/
-COPY packages/envoy/internal/cipher/record/*.go ./internal/cipher/record/
 COPY packages/envoy/internal/ctxlock/*.go ./internal/ctxlock/
 COPY packages/envoy/internal/dpopproof/*.go ./internal/dpopproof/
 COPY packages/envoy/internal/googleidentity/*.go ./internal/googleidentity/

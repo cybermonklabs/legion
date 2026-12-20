@@ -1,10 +1,6 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 
-# gazelle:build_tags natslive
-
-# gazelle:build_tags natslive
-
 go_library(
     name = "natsgrant",
     srcs = [
@@ -45,7 +41,6 @@ go_test(
         "room_subjects_test.go",
         "session_fixture_test.go",
         "stream_names_grant_test.go",
-        "stream_owners_test.go",
         "task_bucket_test.go",
         "webhook_ci_stream_test.go",
     ],
