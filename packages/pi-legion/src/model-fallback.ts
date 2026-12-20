@@ -92,8 +92,10 @@ const replyKey = (reply: AgentEndMessage): string =>
   `${reply.provider}/${reply.model}@${reply.timestamp}`;
 
 /** Whether this runner records a turn that ended so: a content filter, but OpenAI's
- * `cyber_policy` refusal. */
-const recordable = (outcome: ProviderTurnOutcome): boolean =>
+ * `cyber_policy` refusal. A type guard, so a caller reads the filter's `category` after it. */
+const recordable = (
+  outcome: ProviderTurnOutcome
+): outcome is Extract<ProviderTurnOutcome, { kind: "content-filter" }> =>
   outcome.kind === "content-filter" && outcome.category !== "cyber_policy";
 
 export function createModelFallback(deps: ModelFallbackDeps): ModelFallback {
