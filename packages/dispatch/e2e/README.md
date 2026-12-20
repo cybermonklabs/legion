@@ -1355,7 +1355,8 @@ Run wall-clock tests with one worker so that other rows do not affect the readin
 `e2e/nested-directive.e2e.ts` if the run uses more than one worker.
 `e2e/agent-workspace-budget.e2e.ts`, `e2e/agent-workspace-timing.e2e.ts`,
 `e2e/selection-in-view-cost.e2e.ts`, `e2e/block-places.e2e.ts`,
-`e2e/deep-documents.e2e.ts` and `e2e/inbox-dismissed-timing.e2e.ts` read their own clocks and
+`e2e/deep-documents.e2e.ts`, `e2e/inbox-dismissed-timing.e2e.ts` and
+`e2e/textarea-list-newline-timing.e2e.ts` read their own clocks and
 take the one worker from the command that runs them.
 Run `bun run e2e:clock` to select all three projects with `--workers=1`. To run just the
 workspace budget check, use
@@ -2250,6 +2251,9 @@ proof runs in `chromium`, in `inbox-dismissed-window.e2e.ts`.
 `deep-documents.e2e.ts` also runs only in `chromium-alone`; its default one-sample run asserts
 the editor call bounds and records the first-screen and key-to-display p90s, and
 `DISPATCH_E2E_DEEP_SAMPLES=20` asserts their measured targets too.
+`textarea-list-newline-timing.e2e.ts` also runs only in `chromium-alone`: it times the newline
+key in each writing box on a text of the boxes' size, and the key's other rows run in `chromium`,
+in `textarea-list-continue.e2e.ts`.
 The clock projects select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
 their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it
 asserts, because what puts it here is that its claim is a wall-clock time, and
