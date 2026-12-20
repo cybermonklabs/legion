@@ -18,8 +18,7 @@ that fails where it is broken:
   entry's run open.
 - `RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunsApart` (`Progress.Contract`): the loader's, kept by
   every core event (`ProgressEntry.runsContract_of`, through every event part of `EventKeeps`).
-- `NamedTasks`, `RunPhases` (`Progress.Contract`, pending LEGION): the plan's and the record's, kept by every core
-  event the same way.
+- `NamedTasks` (`Progress.Contract`, pending LEGION): the plan's, kept by every core event the same way.
 
 `OpenRunCurrent` is no clause of `Progress.Contract`: core events do not keep it, nor its task-independent forms
 (`RunsCurrentFindings.lean`, each kernel-checked).
@@ -79,29 +78,19 @@ def NamedTasks (s : State) : Prop := CaseRules.NoPlanRows s ∨ ∀ t ∈ s.task
 
 instance (s : State) : Decidable (NamedTasks s) := by unfold NamedTasks; infer_instance
 
-/-- A run's stored phase, where it holds one, is the phase of the step at its place on its task's line. The loader
-reads a run's phase from its start's row (`corerun/workflowcore/load.go:598-616`), and the engine refuses a version that
-changes the steps of a running, held or passed task or a role's type (`plan.RunningChange`, `plan/blocks.go:482-490`,
-called at `workflow/plan_given.go:338-341`). A task the stop sent back to waiting keeps its ended runs of the
-generation (`workflow/plan_stop.go:474-491`), and a later version may change its steps (`plan_given.go:333-336`), so a
-loaded state can break this for such an ended run; no Go test checks it. The core puts runs of no phase (`enterReady`,
-`Step.lean:250-251`, `275`). Pending LEGION. -/
-def RunPhases (s : State) : Prop :=
-  ∀ u ∈ s.runs, u.phase ≠ "" → ∀ t ∈ s.tasks, t.id = u.task → (stepAt t u.place).2 = true →
-    u.phase = (stepAt t u.place).1.phase
-
-instance (s : State) : Decidable (RunPhases s) := by unfold RunPhases; infer_instance
-
 /-- An open run of the issue's generation at the place its task stands idle at, where no start of that task and place
 is owed and the step does not accept, is of a positive entry and is the run the core reads there (`entryRun`): of its
-entry and its claim. Go holds one open run per place (the unique index `step_starts_open_run`,
-`store/migrations/20261207052831_step_runs.up.sql:578`; `insertRun`, `record/step_starts.go:581-630`, refuses a second),
-and the loader reads the open runs and the latest run of each place from the same rows
-(`corerun/workflowcore/load.go:489-533`, `settle_inputs.go:29-47`), so the open run of a place is its latest. -/
+entry and its claim, and of no phase or its step's. Go holds one open run per place (the unique index
+`step_starts_open_run`, `store/migrations/20261207052831_step_runs.up.sql:578`; `insertRun`,
+`record/step_starts.go:581-630`, refuses a second), and the loader reads the open runs and the latest run of each place,
+with its start's phase, from the same rows (`corerun/workflowcore/load.go:489-533`), so the open run of a place is its
+latest; loader test pending its name (RunPremiseTests). A premise on a fact's result (LEGION 2026-12-20 14:12:38Z), no
+clause of `Progress.Contract`: core events do not keep it (`RunsCurrentFindings.lean`). -/
 def OpenRunCurrent (s : State) : Prop :=
   ∀ o ∈ s.openRuns, o.generation = s.generation → ∀ t ∈ s.tasks, t.id = o.task → t.«at» = o.place → Idle t →
     ¬ StartOwed s t → phaseAt t ≠ Accepting →
-      0 < o.entry ∧ ∃ u, entryRun s.runs o.task o.place o.role = (u, true) ∧ u.entry = o.entry ∧ u.claim = o.claim
+      0 < o.entry ∧ ∃ u, entryRun s.runs o.task o.place o.role = (u, true) ∧ u.entry = o.entry ∧ u.claim = o.claim ∧
+        (u.phase = "" ∨ u.phase = (stepAt t o.place).1.phase)
 
 end Progress
 end Workflow

@@ -20,8 +20,8 @@ is none of the configurations whose every completion `report` refuses whatever t
   or `FAILED_INPUTS_ON_MAIN`, `ATTESTATION_INPUT_RUNNING`, and rule 16b's `HANDOFF_HEAD_REQUIRED`), each with LEGION.
 
 The completion carries the run's own task, role, claim, entry and generation (`RunSends`), so the proof reads the run
-contracts of `RunsCurrent.lean` (`RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunCurrent`, `NamedTasks`,
-`RunPhases`).
+contracts of `RunsCurrent.lean` (`RunRolesAtSteps`, `EntriesApart`, `GenerationAbove`, `OpenRunCurrent`, whose run is
+of no phase or its step's, and `NamedTasks`).
 -/
 
 namespace Workflow
@@ -446,7 +446,7 @@ theorem report_taken_open {s : State} {t : Task} {o : OpenRun}
     (ho : o ∈ s.openRuns) (h1 : o.task = t.id) (h2 : o.place = t.«at») (h3 : o.generation = s.generation)
     (hc : (rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t)
     (hR1 : RunRolesAtSteps s) (hR2 : EntriesApart s) (hR3 : GenerationAbove s) (hRC : OpenRunCurrent s)
-    (hNT : NamedTasks s) (hRP : RunPhases s)
+    (hNT : NamedTasks s)
     (hX0 : ¬ NothingToMerge s t) (hX5 : ¬ ReviewOnMainRefused s t)
     (hX1 : ¬ ImplementationPullSettled s t) (hX2 : ¬ ReviewFailsOnMain s t o.role)
     (hX3 : ¬ AttestingInputUnpassed s t) (hX4 : ¬ ApprovalHeadless s t o.role) :
@@ -455,7 +455,7 @@ theorem report_taken_open {s : State} {t : Task} {o : OpenRun}
   have hroles := hR1 o ho h3 t ht h1.symm (by rw [h2]; exact hs)
   rw [h2] at hroles
   obtain ⟨hrole, harch⟩ := hroles
-  obtain ⟨hpos, u, hU, hue, huc⟩ := hRC o ho h3 t ht h1.symm h2.symm ⟨hrun, hwait⟩ hso hacc
+  obtain ⟨hpos, u, hU, hue, huc, huph⟩ := hRC o ho h3 t ht h1.symm h2.symm ⟨hrun, hwait⟩ hso hacc
   rw [h1, h2] at hU
   obtain ⟨huR, hut, hup, hur⟩ := entryRun_found hU
   have hwar : WaitsAfterReport t → (rowAt s.rows t.id t.«at» o.role).completed = 0 := fun hw =>
@@ -542,8 +542,7 @@ theorem report_taken_open {s : State} {t : Task} {o : OpenRun}
       · rw [if_neg (by simpa using hpz), hut, taskNamed_self hN ht]
         simp only [Option.bind_some, hup, hstepOf, hph]
       · rw [if_pos hpz]
-        have := hRP u huR hpz t ht hut.symm (by rw [hup, hstep])
-        rw [this, hup, hstep, hph]
+        rw [huph.resolve_left hpz, h2, hstep, hph]
   have hcur : Case.current s r = true := by
     show (Case.reported s r == Case.stands s r &&
       (Case.stands s r != StepPhase || runsAt s.tasks StepPhase r.role)) = true
@@ -707,16 +706,18 @@ theorem openRunCurrent_iff (s : State) : OpenRunCurrent s ↔
       ¬ StartOwed s t → phaseAt t ≠ Accepting →
         0 < o.entry ∧ (entryRun s.runs o.task o.place o.role).2 = true ∧
           (entryRun s.runs o.task o.place o.role).1.entry = o.entry ∧
-          (entryRun s.runs o.task o.place o.role).1.claim = o.claim := by
+          (entryRun s.runs o.task o.place o.role).1.claim = o.claim ∧
+          ((entryRun s.runs o.task o.place o.role).1.phase = "" ∨
+            (entryRun s.runs o.task o.place o.role).1.phase = (stepAt t o.place).1.phase) := by
   unfold OpenRunCurrent
   constructor
   · intro h o ho hg t ht h1 h2 hi hso hacc
-    obtain ⟨hp, u, hu, he, hc⟩ := h o ho hg t ht h1 h2 hi hso hacc
+    obtain ⟨hp, u, hu, he, hc, hph⟩ := h o ho hg t ht h1 h2 hi hso hacc
     rw [hu]
-    exact ⟨hp, rfl, he, hc⟩
+    exact ⟨hp, rfl, he, hc, hph⟩
   · intro h o ho hg t ht h1 h2 hi hso hacc
-    obtain ⟨hp, hf, he, hc⟩ := h o ho hg t ht h1 h2 hi hso hacc
-    refine ⟨hp, (entryRun s.runs o.task o.place o.role).1, ?_, he, hc⟩
+    obtain ⟨hp, hf, he, hc, hph⟩ := h o ho hg t ht h1 h2 hi hso hacc
+    refine ⟨hp, (entryRun s.runs o.task o.place o.role).1, ?_, he, hc, hph⟩
     rw [← hf]
 
 instance (s : State) : Decidable (OpenRunCurrent s) := decidable_of_iff _ (openRunCurrent_iff s).symm
@@ -738,17 +739,15 @@ structure RunsLoaded (s : State) : Prop where
   generation : GenerationAbove s
   current : OpenRunCurrent s
   named : NamedTasks s
-  phases : RunPhases s
 
 instance (s : State) : Decidable (RunsLoaded s) :=
-  decidable_of_iff (RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunCurrent s ∧ NamedTasks s ∧
-      RunPhases s)
-    ⟨fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩, fun ⟨a, b, c, d, e, f⟩ => ⟨a, b, c, d, e, f⟩⟩
+  decidable_of_iff (RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunCurrent s ∧ NamedTasks s)
+    ⟨fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩, fun ⟨a, b, c, d, e⟩ => ⟨a, b, c, d, e⟩⟩
 
 /-- The loader's facts on runs from the invariant (`Progress.inv_runs`), but `OpenRunCurrent`, which no core event keeps
-(`RunsCurrentFindings.lean`) and which the guarantee carries as pending. -/
+(`RunsCurrentFindings.lean`) and which the guarantee carries as a premise on the fact's result. -/
 theorem runsLoaded_of_inv {s : State} (h : Inv s) (hc : OpenRunCurrent s) : RunsLoaded s :=
-  ⟨(inv_runs h).1, (inv_runs h).2.1, (inv_runs h).2.2.1, hc, (inv_runs h).2.2.2.2.1, (inv_runs h).2.2.2.2.2⟩
+  ⟨(inv_runs h).1, (inv_runs h).2.1, (inv_runs h).2.2.1, hc, (inv_runs h).2.2.2.2⟩
 
 /-- **M3's report path is open** (INFRA-6532 (i)): an owed report of the open run of a task idle at a step, started,
 owed no start and not accepting, is ended by a completion its run can send (`ReportOpen`), outside the excluded states. -/
@@ -761,7 +760,7 @@ theorem report_open {s : State} {t : Task} {o : OpenRun}
     (hL : RunsLoaded s) (hX : ReportExcluded s) : ReportOpen s t :=
   ⟨o, ho, h1, h2, h3, hc, openCompletion s t o, openCompletion_sends s t o,
     report_taken_open hN hl ht hi hs hso hacc ho h1 h2 h3 hc hL.roles hL.entries hL.generation hL.current hL.named
-      hL.phases (hX.nothingToMerge t ht) (hX.reviewOnMainRefused t ht)
+      (hX.nothingToMerge t ht) (hX.reviewOnMainRefused t ht)
       (fun h => hX.implementationPull t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, pullSettledElsewhere_of hown h⟩)
       (fun h => hX.reviewInputsOnMain t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)
       (fun h => hX.attestingInput t ht ⟨hi, hso, o, ho, h1, h2, h3, hc, h⟩)

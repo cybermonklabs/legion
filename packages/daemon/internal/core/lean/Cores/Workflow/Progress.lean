@@ -396,13 +396,12 @@ opened it, never 0: the loader skips a row whose mark names no open obligation,
 word that names no task, `plan/validate.go:179, 240`), and the runs the core reads (`RunsCurrent.lean`, LEGION
 2026-12-20 12:05:09Z): each open run of the generation of its step's role (`RunRolesAtSteps`), a role's positive entry
 of one run (`EntriesApart`), the generation above 0 (`GenerationAbove`), one open run of a task, place and role in the
-generation (`OpenRunsApart`), every task of a plan named (`NamedTasks`) and each run's stored phase its step's
-(`RunPhases`), the last two pending LEGION. -/
+generation (`OpenRunsApart`), and every task of a plan named (`NamedTasks`, pending LEGION). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧
-    RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s ∧ RunPhases s
+    RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
 
@@ -485,7 +484,7 @@ def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occup
 /-- The run clauses `Inv` gives (`RunsCurrent.lean`): what M3's report path reads of the runs and the plan, but
 `OpenRunCurrent`, which no core event keeps (`RunsCurrentFindings.lean`). -/
 theorem inv_runs {s : State} (h : Inv s) :
-    RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s ∧ RunPhases s :=
+    RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s :=
   h.1.2.2.2.2.2.2.2.2.2.2
 
 /-! ## The contract on a fact's events
