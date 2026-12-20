@@ -144,7 +144,7 @@ func GetState(r *leancodec.Reader) workflow.State {
 		OpenChildren: leancodec.ReadList(r, GetOpenChild), Beneath: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Resting: leancodec.ReadList(r, GetRestingRoot),
 		Linked:  leancodec.ReadList(r, GetPullRequest), CloseHeld: r.Bool(), LinkedClosed: r.Bool(),
-		Entries: leancodec.ReadList(r, GetRoleEntry),
+		Entries:      leancodec.ReadList(r, GetRoleEntry),
 		AgentWaiters: leancodec.ReadList(r, GetAgentWaiter), RunningAgentsKnown: r.Bool(),
 		RunningAgents: leancodec.ReadList(r, GetAgentOccupant), OpenRuns: leancodec.ReadList(r, GetOpenRun),
 		TreeWaits: r.Bool(), MergeCannotLand: r.Bool()}
@@ -172,7 +172,7 @@ func MarkState(at int64, s workflow.State) workflow.State {
 		Resting:          leancodec.MarkList(at+27, s.Resting, MarkRestingRoot),
 		Linked:           leancodec.MarkList(at+28, s.Linked, MarkPullRequest), CloseHeld: leancodec.MarkBool(at+29, s.CloseHeld),
 		LinkedClosed: leancodec.MarkBool(at+30, s.LinkedClosed),
-		Entries: leancodec.MarkList(at+31, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+32, s.AgentWaiters, MarkAgentWaiter),
+		Entries:      leancodec.MarkList(at+31, s.Entries, MarkRoleEntry), AgentWaiters: leancodec.MarkList(at+32, s.AgentWaiters, MarkAgentWaiter),
 		RunningAgentsKnown: leancodec.MarkBool(at+33, s.RunningAgentsKnown), RunningAgents: leancodec.MarkList(at+34, s.RunningAgents, MarkAgentOccupant),
 		OpenRuns: leancodec.MarkList(at+35, s.OpenRuns, MarkOpenRun), TreeWaits: leancodec.MarkBool(at+36, s.TreeWaits),
 		MergeCannotLand: leancodec.MarkBool(at+37, s.MergeCannotLand)}

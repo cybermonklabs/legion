@@ -3,6 +3,7 @@ package workflow
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -142,4 +143,61 @@ func TestAMergeWithNoPullRequestOfItsOwnWhoseLinkedPullRequestClosesUnmergedDoes
 			t.Fatalf("the close of %s after #42 merged told pr-closed-unmerged %+v; want none: it moved the issue", linkedPR, told)
 		}
 	})
+}
+
+// The task of a run at its merge holds no pull request of its own, and its issue links #6990, which
+// its merger is told to merge. #6990 then merges into legion/LEGION-300, the branch of another
+// issue's pull request, which is no merge of the issue: its change reaches main only through that
+// branch's merge. The merge does not finish, whether the merger completed before that merge or
+// after it: the issue stands in merging, the task at its merge, and the architect is told
+// pr-merged-into-base naming #6990. The control, "merged onto main", is the same merge onto main,
+// the issue's merge, which finishes it. The faults it catches: a linked merge that finishes the
+// merge whatever base it merged into, and a merger's completion that finishes it after such a
+// merge (the link read as holding nothing, merged).
+func TestAMergeWithNoPullRequestOfItsOwnWhoseLinkedPullRequestMergesIntoAnotherIssuesBranchDoesNotFinish(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		base          string
+		reportedFirst bool
+	}{
+		{name: "merger completed first", base: "legion/LEGION-300", reportedFirst: true},
+		{name: "merger completes after", base: "legion/LEGION-300"},
+		{name: "control: merged onto main", base: "main", reportedFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, apply, root := linkedAtMerge(t, false, deployLink)
+			seedIssue(t, pool, record.Issue{Key: "LEGION-300", Repo: "acme/deploy", GitHubRepo: "acme/deploy", DefaultBranch: "main",
+				Tree: "LEGION-300", Project: "LEGION", Title: "other", Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+				Rank: "W", LastDispatchSeq: 1})
+			seedPR(t, pool, record.PullRequest{Issue: "LEGION-300", Repo: "acme/deploy", Number: 7000, Branch: tc.base, Base: "main",
+				HeadSHA: "head-7000", State: record.PullRequestOpen})
+			if tc.reportedFirst {
+				reportMerger(t, pool, apply, root.Key, "merger-report")
+			}
+			merged := deployMerged
+			merged.Base, merged.MergedAt = tc.base, linkedAt.Add(time.Hour)
+			mustSpend(t, "the merge of "+linkedPR+" into "+tc.base, apply("merged-6990", merged))
+			if tc.base == "main" {
+				closedDone(t, pool, root.Key, "the merge of "+linkedPR+" onto main")
+				return
+			}
+			if pr := storedPullRequest(t, pool, "acme/deploy", 6990); pr == nil || !pr.MergedIntoIssueBase {
+				t.Fatalf("premise: %s is %+v; want it merged into another issue's branch", linkedPR, pr)
+			}
+			if !tc.reportedFirst {
+				reportMerger(t, pool, apply, root.Key, "merger-report")
+			}
+			stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR+" into "+tc.base)
+			task := tasksOf(t, pool, noCheckEngine(), root.Key)["default"]
+			if task.State != record.TaskRunning || task.Place != (record.TaskPlace{Kind: record.PlaceMerge}) {
+				t.Fatalf("after the merge of %s into %s the task is %s at %+v; want it running at its merge", linkedPR, tc.base, task.State, task.Place)
+			}
+			told := noticesOf(t, pool, root.Key, record.PRMergedIntoBaseNotice)
+			if len(told) != 1 || !strings.Contains(told[0].Reason, linkedPR) || told[0].Role != claim.RoleArchitect {
+				t.Fatalf("after the merge of %s into %s the architect holds %s %+v; want one naming it", linkedPR, tc.base, record.PRMergedIntoBaseNotice, told)
+			}
+		})
+	}
 }

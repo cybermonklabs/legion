@@ -449,11 +449,13 @@ func (e *Engine) LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record
 	return pulls.scoped, err
 }
 
-// LinkedClosed says whether a pull request issue links, other than own (nil for none), is closed
-// without merging: its link is not refused and its row is the issue's (setHolds counts a merged or
-// a closed one as holding nothing of the close). The merge of a task with no pull request of its own
-// does not finish while one is (the workflow core's mergeFinishes): its merger was told to merge it,
-// and the close is the architect's to decide (lastClosed tells it).
+// LinkedClosed says whether a pull request issue links, other than own (nil for none), ended
+// without merging as the issue's: closed without merging, or merged into another issue's branch
+// (MergedIntoIssueBase), whose change reaches main only through that branch's merge. Its link is
+// not refused and its row is the issue's (setHolds counts a merged or a closed one as holding
+// nothing of the close). The merge of a task with no pull request of its own does not finish while
+// one is (the workflow core's mergeFinishes): its merger was told to merge it, and the architect is
+// told and decides (lastClosed, or the merge's pr-merged-into-base notice).
 func (e *Engine) LinkedClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (bool, error) {
 	links, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
 	if err != nil {
@@ -467,7 +469,8 @@ func (e *Engine) LinkedClosed(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if err != nil {
 			return false, err
 		}
-		if row == nil || row.Issue != issue.Key || row.State != record.PullRequestClosed || own != nil && e.samePullRequest(*row, *own) {
+		ended := row != nil && (row.State == record.PullRequestClosed || row.State == record.PullRequestMerged && row.MergedIntoIssueBase)
+		if !ended || row.Issue != issue.Key || own != nil && e.samePullRequest(*row, *own) {
 			continue
 		}
 		return true, nil

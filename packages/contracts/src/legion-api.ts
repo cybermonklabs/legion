@@ -1021,7 +1021,9 @@ const legionCloseWaitProduction = z.object({
  * waits; each issue beneath it still in the workflow and each open Dispatch child; each pull request
  * of its set that holds the close (the pull-requests entry); each check of
  * its Verification document whose state is no pass, with its `when` and Dispatch's answer and
- * reason; the production checks that hold the close (`productionChecks`), with their generation,
+ * reason, or the daemon's answer `not_run` with the reason `no merge to check` for a check the close
+ * did not run because nothing merged as the issue's merge, which holds the close no longer and is
+ * never a pass (the checks-not-run entry); the production checks that hold the close (`productionChecks`), with their generation,
  * merge commit, opening, and outcome or next look; each open reported defect, with its id as a decimal
  * string, its kind, the role that reported it, its text, the head it was seen at and the check it
  * is about; how many next changes

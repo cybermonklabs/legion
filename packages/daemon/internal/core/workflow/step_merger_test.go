@@ -120,6 +120,9 @@ func mergerSequences() []sequence {
 	// (its read owed), so no pull request is in Linked; atMergeLinkedClosed while a linked pull request
 	// is closed without merging; atMergeGate while a waits at its merge's gate.
 	linked3 := PullRequest{State: PullRequestMerged, Head: "l3", Repo: "o/l", Number: 3}
+	// linked3Off is linked3 merged into another issue's branch, which is no merge of the issue.
+	linked3Off := linked3
+	linked3Off.MergedIntoIssueBase = true
 	linked4 := PullRequest{State: PullRequestOpen, Head: "l4", Repo: "o/l", Number: 4}
 	atMergeLinked := with(atMergeNoPull, func(s *State) { s.Linked, s.CloseHeld = []PullRequest{linked4}, true })
 	atMergeHeld := with(atMergeNoPull, func(s *State) { s.CloseHeld = true })
@@ -346,6 +349,12 @@ func mergerSequences() []sequence {
 			control: "a linked merge finishes the merge of a task its gate holds, before any merger",
 			start:   atMergeGate,
 			steps:   []step{{pullOf(linked3, false), atMergeGate, nil}},
+		},
+		{
+			name:    "a linked pull request's merge into another issue's branch at the merge of a task with nothing else left to merge finishes nothing",
+			control: "a linked merge finishes the merge whatever base it merged into, so the issue verifies work that is not on main",
+			start:   atMergeNoPull,
+			steps:   []step{{pullOf(linked3Off, false), atMergeNoPull, nil}},
 		},
 	}
 }

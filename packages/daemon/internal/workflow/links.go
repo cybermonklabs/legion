@@ -615,9 +615,9 @@ func (e *Engine) mergedNotOwn(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 
 // linkedMerged raises the workflow core's pull_request event of pr, a pull request the issue keyed
 // key links that merged, into any branch, for the issue's task that merges where that task stands
-// at its merge: the core finishes that merge where the task holds no pull request of its own and
-// nothing of the issue's set is left unmerged (mergeFinishes). A plan with no task that merges has
-// no merge to finish.
+// at its merge: the core finishes that merge where pr merged to main, not into another issue's
+// branch, the task holds no pull request of its own and nothing of the issue's set is left
+// unmerged (mergeFinishes). A plan with no task that merges has no merge to finish.
 func (e *Engine) linkedMerged(ctx context.Context, tx pgx.Tx, key string, pr record.PullRequest) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {

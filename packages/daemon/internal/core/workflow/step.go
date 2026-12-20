@@ -528,9 +528,10 @@ func (st *stepping) takeMerge(t Task, step LineStep, claim string, ended Notice)
 // its own (PullState empty: the record holds no row of it, whatever PullRequest, which can be another
 // task's; an own pull request closed without merging is still a row, whose branch can hold work main
 // lacks), no link of the issue's set holds its close (CloseHeld false: none is open, unread or
-// refused, and the boot has taken the links), and no pull request the issue links is closed without
-// merging (LinkedClosed false): the merger was told to merge each, and the architect decides one
-// that closed.
+// refused, and the boot has taken the links), and no pull request the issue links ended without
+// merging as the issue's (LinkedClosed false: none closed without merging, and none merged into
+// another issue's branch, which is no merge of the issue): the merger was told to merge each, and
+// the architect decides one that ended so.
 func mergeFinishes(s State, t Task) bool {
 	return t.State == TaskRunning && t.Wait == "" && standing(t) == Merging && t.PullState == "" && !s.CloseHeld && !s.LinkedClosed
 }

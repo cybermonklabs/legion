@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon API schemas say what the daemon API entry 20261220223437 (`checks-not-run`) changes,
+  and add its entry fixture `fixtures/daemon-api/contracts/20261220223437_checks-not-run.json`: an
+  entry of `closeWait.checks` can carry the daemon's answer `not_run` with the reason `no merge to
+  check`, for a check the close did not run because nothing merged as the issue's merge. Such a
+  check holds the close no longer and is never a pass. No field is added, removed or retyped.
+time: 2026-12-20T22:34:37Z
+custom:
+    Issue: merger-no-pull-refused

@@ -19,7 +19,8 @@
 //     OwnArchitect (record.OwnerClaim), Lingers (record.TreeLingers),
 //     PlanRoles and Attests (the stored plan), CloseHeld
 //     (Engine.CloseHeld: a link holds the close of a merge already made, or the boot is awaited),
-//     LinkedClosed (Engine.LinkedClosed: a linked pull request is closed without merging).
+//     LinkedClosed (Engine.LinkedClosed: a linked pull request closed without merging, or merged into
+//     another issue's branch).
 //   - Receipts: for a report, the newest receipt of its claim and commit (record.ReadMergerCompletion);
 //     Save marks each new one (record.MarkMergerCompletion).
 //   - Evidence: task_attestations (PutAttestation per new row). Told: the attestation's marks of the

@@ -83,8 +83,8 @@ type Engine interface {
 	ReadMergeStateOnCommit(ctx context.Context, repo string, number int)
 	// LinkedPullRequests is each open linked pull request the issue's roles work beside own.
 	LinkedPullRequests(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) ([]record.PullRequest, error)
-	// LinkedClosed says whether a pull request the issue links, other than own, is closed without
-	// merging.
+	// LinkedClosed says whether a pull request the issue links, other than own, ended without
+	// merging as the issue's: closed without merging, or merged into another issue's branch.
 	LinkedClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, own *record.PullRequest) (bool, error)
 	// FinishMerge finishes the merge of task, which stands at its merge with nothing left to merge,
 	// as the merge of a task's own pull request is taken; repo#number is the linked pull request

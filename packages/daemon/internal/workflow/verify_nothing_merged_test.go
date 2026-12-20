@@ -165,9 +165,10 @@ func TestTheDoneNoticeOfAChildWhoseMergeHadNothingToCheckNamesItsChecksNotRun(t 
 			if len(closed) != 1 {
 				t.Fatalf("child-closed notices = %+v, want one", closed)
 			}
-			says := strings.Contains(closed[0].Reason, "c-after") && strings.Contains(closed[0].Reason, "no merge to check")
-			if says == merged {
-				t.Fatalf("the child-closed notice = %q; want it to name c-after not run for no merge to check: %t", closed[0].Reason, !merged)
+			says := strings.Contains(closed[0].Reason, "check c-after not run: no merge to check")
+			if says == merged || strings.Contains(closed[0].Reason, "passed") {
+				t.Fatalf("the child-closed notice = %q; want it to say \"check c-after not run: no merge to check\": %t, and never that a check passed",
+					closed[0].Reason, !merged)
 			}
 		})
 	}

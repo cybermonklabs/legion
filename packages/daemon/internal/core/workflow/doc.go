@@ -147,8 +147,9 @@
 //     request, a link whose read is owed, or one refused as unserved or unreadable), or this
 //     process's boot has not yet taken the links of the running issues (the engine's awaitsBoot).
 //   - LinkedClosed: a pull request the issue links, its link not refused, whose row is the issue's,
-//     other than the pull request the event's task is read with, is closed without merging (the
-//     engine's LinkedClosed).
+//     other than the pull request the event's task is read with, ended without merging as the
+//     issue's: closed without merging, or merged into another issue's branch (MergedIntoIssueBase)
+//     (the engine's LinkedClosed).
 //   - Entries, by Role: the highest entry the record holds for each role, over its runs of every
 //     generation and step and its phases rows (record.RoleEntryRun and record.PhaseRowsEntry, as the
 //     engine's enter reads them), which a generation's clear does not lower.
@@ -620,8 +621,9 @@
 // whatever PullRequest, which can be another task's; an own pull request closed without merging is a
 // row, and the work it holds is T's to merge), CloseHeld is false (no linked pull request is open,
 // unread or refused, and the boot has taken the links) and LinkedClosed is false (no linked pull
-// request closed without merging, which the architect decides). So T's work is on main: it had none
-// of its own, and each pull request the issue links merged. To finish a merge: each task still owed
+// request closed without merging or merged into another issue's branch, which the architect
+// decides). So T's work is on main: it had none of its own, and each pull request the issue links
+// merged as the issue's merge. To finish a merge: each task still owed
 // to T at its place is mooted as no longer wanted; T is verifying; MergerOwed is whether Runs holds
 // a given run of T's merger at T's At whose row there holds no completion; and finish_merge names
 // T's ID, At and its step's Role, with Merge the linked pull request whose merge finished it, none
@@ -776,8 +778,9 @@
 // is on main is not held for its review.
 //
 // A PullRequest event p at time t where p is not Own (the runner raises one for each merge of a pull
-// request the issue links, naming the task that merges) changes nothing but where p is merged and T,
-// the task p.Task names, has nothing left to merge: MovedAt is t and T's merge finishes (To finish a
+// request the issue links, naming the task that merges) changes nothing but where p merged to main
+// (merged, not MergedIntoIssueBase) and T, the task p.Task names, has nothing left to merge: MovedAt
+// is t and T's merge finishes (To finish a
 // merge, above), Merge naming p's Repo and Number. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
 // implementing, its steps not passed or its work not on main (a passed task
