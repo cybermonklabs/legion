@@ -343,6 +343,10 @@ This section is a file of its own: [`docs/rollbacks/20261113082214_outbox_kinds_
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-names-what-nothing-starts.md`](rollbacks/sections/rolling-back-the-release-that-names-what-nothing-starts.md#rolling-back-the-release-that-names-what-nothing-starts).
 
+#### Rolling back the release that names a blocked_by cycle
+
+This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md`](rollbacks/sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md#rolling-back-the-release-that-names-a-blocked-by-cycle).
+
 #### Rolling back the release that names undelivered hook prompts on the issue
 
 This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md`](rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md#rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue).

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `read_state`'s summary prints a blocked row's `cycle` after its blockers (`blocked <issue> on
+    <issue>... cycle <issue>`), so the controller sees a blocked_by cycle, which only a person's
+    removal of the link ends, without a filtered read. The legend says what the word means.
+time: 2026-12-20T05:29:04Z
+custom:
+    Issue: INFRA-6532

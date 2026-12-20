@@ -469,6 +469,7 @@ docs/rollbacks/sections/rolling-back-the-release-that-frees-the-slot-past-review
 docs/rollbacks/sections/rolling-back-the-release-that-gives-each-owner-the-deployments-plan-guidance.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-holds-every-worker-while-a-merge-forward-is-owed.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-keeps-a-slot-to-the-merge.md	no
+docs/rollbacks/sections/rolling-back-the-release-that-names-a-blocked-by-cycle.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-names-the-checks-a-merge-forward-waits-on.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-names-the-variant-on-each-step-record.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md	no

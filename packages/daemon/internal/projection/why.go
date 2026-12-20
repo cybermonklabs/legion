@@ -201,7 +201,8 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 			// A merged issue in verifying, which no role works and which holds no slot, stands in
 			// none of the three lists: it waits for its close, and the sentence names the first
 			// thing the close waits for (closeWaitReason, over the view's closeWait). It reads
-			// this where its tree still runs. A parked or closed tree's word wins over it
+			// this where its tree still runs. A parked or closed tree's word wins over it, and so
+			// does the word of a tree whose root's request for new work waits for its merge read
 			// (treeStopped), the way an open link or child wins in the blocked arm above, so a
 			// reader of an issue whose tree will move nothing reads that word, which says so,
 			// rather than what the close waits for that nothing will reach.
@@ -224,11 +225,16 @@ func whyStates(state *api.State, own []record.Issue, running map[string]struct{}
 }
 
 // treeStopped is a held word that says the issue's whole tree will move nothing: its root stands
-// parked in backlog or icebox, or its tree is closed (record.HeldTreeParked, record.HeldTreeClosed).
-// `why` reads such a word in place of a verifying issue's close, since the close waits on what the
-// tree will not reach and the word is what says so.
+// parked in backlog or icebox, its tree is closed, or its root's request for new work waits for
+// the daemon's read of its earlier merge (record.HeldTreeParked, record.HeldTreeClosed,
+// record.HeldRootMergeRead). `why` reads such a word in place of a verifying issue's close, since
+// the close waits on what the tree will not reach and the word is what says so. root_merge_read
+// stands above tree_closed in the ladder and took over the members of a lingering root whose
+// request waits for its read, which read tree_closed before it (dispatch://INFRA-6532,
+// t-queued-root): left out here, such a member in verifying would read its close in place of the
+// tree's word it read before.
 func treeStopped(reason record.HeldReason) bool {
-	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed
+	return reason == record.HeldTreeParked || reason == record.HeldTreeClosed || reason == record.HeldRootMergeRead
 }
 
 // claimStoppedReason is the sentence of an issue a stranded claim names (api.WhyClaimStopped):
@@ -428,6 +434,10 @@ func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, fact
 // ladder is the authority on which issue reads which word (record.HeldReasonOf), and each
 // constant's own doc comment is the authority on what the word means.
 var heldSentences = map[record.HeldReason]heldSentence{
+	record.HeldRootMergeRead: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
+		return "Its tree's root, " + heldBy + ", has a request for new work that waits for the daemon's read of its earlier merge, " +
+			"and the daemon starts no issue of that tree before that read's answer places the root."
+	}},
 	record.HeldTreeClosed: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
 		return "Its tree is closed: " + heldBy + " has finished, or lingers after leaving the workflow, " +
 			"or waits in the line for the promotion that opens its tree again, and the daemon starts no issue of that tree; " +

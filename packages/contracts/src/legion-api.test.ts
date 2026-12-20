@@ -1593,10 +1593,13 @@ test("a move back may go to step and name the place it returns to", () => {
 // The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
 // `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
 // `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
-// waits in verifying, after `task_stopped`.
+// `accepted_ancestor`, the defect-calls entry added `close_waits`, a merged issue whose close
+// waits in verifying, after `task_stopped`, and the blocked-cycle-and-merge-read entry added
+// `root_merge_read`, an issue of a tree whose root's request for new work waits for its merge read,
+// first.
 test("the held words are the daemon's, with awaiting_children before design_gate", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
