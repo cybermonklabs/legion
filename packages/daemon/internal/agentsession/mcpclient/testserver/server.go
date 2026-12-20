@@ -174,7 +174,11 @@ func (s *Server) add(t Tool) {
 			if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
 				return nil, err
 			}
-			return text(strings.Repeat("x", args.N) + "\x00"), nil
+			r := text(strings.Repeat("x", args.N) + "\x00")
+			// Keys out of order, as a server may write them: a client that keeps the bytes it got
+			// keeps this order, and one that marshals what it decoded sorts them.
+			r.StructuredContent = json.RawMessage(fmt.Sprintf(`{"n":%d,"length":%d}`, args.N, args.N+1))
+			return r, nil
 		case Block:
 			select {
 			case <-s.release:

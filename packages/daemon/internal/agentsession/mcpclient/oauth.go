@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -149,14 +150,20 @@ func clientSecret(o *OAuthSpec) (string, error) {
 
 // storedTokens is the OAuth handler of an http server whose tokens a login stored: each request
 // reads the token from the store, so every driver uses the one current token, and an expired one
-// is refreshed through the store's Refresh, under the row's lock. It cannot log in: a server that
-// refuses its token needs a person to run `legion harness mcp login`.
+// is refreshed through the store's Refresh, under the row's lock. A token the server refuses
+// before it expires is refreshed once through RefreshRejected, and the SDK sends the request once
+// more; a refusal of that token too needs a person to run `legion harness mcp login`, as does a
+// failed refresh.
 type storedTokens struct {
 	server string
 	o      *oauthServer
 	secret string
 	tokens TokenStore
 	client *http.Client
+
+	// refused is whether the server's last answer was 401, so a request the SDK gives up on after
+	// its one retry is named a login needed.
+	refused atomic.Bool
 }
 
 func (h *storedTokens) TokenSource(context.Context) (oauth2.TokenSource, error) { return h, nil }
@@ -174,26 +181,63 @@ func (h *storedTokens) Token() (*oauth2.Token, error) {
 	if tok.Valid() {
 		return tok, nil
 	}
-	cfg := &oauth2.Config{ClientID: h.o.key.ClientID, ClientSecret: h.secret,
-		Endpoint: oauth2.Endpoint{AuthURL: h.o.authURL, TokenURL: h.o.tokenURL, AuthStyle: h.o.authStyle}}
-	tok, err = h.tokens.Refresh(ctx, h.o.key, func(old *oauth2.Token) (*oauth2.Token, error) {
-		if old.RefreshToken == "" {
-			return nil, loginNeeded(h.server)
-		}
-		expired := &oauth2.Token{RefreshToken: old.RefreshToken, Expiry: time.Unix(1, 0)}
-		return cfg.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, h.client), expired).Token()
-	})
+	tok, err = h.tokens.Refresh(ctx, h.o.key, h.refresh(ctx))
 	if errors.Is(err, ErrNoToken) {
 		return nil, loginNeeded(h.server)
 	}
 	return tok, err
 }
 
-func (h *storedTokens) Authorize(_ context.Context, _ *http.Request, resp *http.Response) error {
+// refresh spends a stored token's refresh token at the authorization server.
+func (h *storedTokens) refresh(ctx context.Context) func(*oauth2.Token) (*oauth2.Token, error) {
+	cfg := &oauth2.Config{ClientID: h.o.key.ClientID, ClientSecret: h.secret,
+		Endpoint: oauth2.Endpoint{AuthURL: h.o.authURL, TokenURL: h.o.tokenURL, AuthStyle: h.o.authStyle}}
+	return func(old *oauth2.Token) (*oauth2.Token, error) {
+		if old.RefreshToken == "" {
+			return nil, loginNeeded(h.server)
+		}
+		expired := &oauth2.Token{RefreshToken: old.RefreshToken, Expiry: time.Unix(1, 0)}
+		return cfg.TokenSource(context.WithValue(ctx, oauth2.HTTPClient, h.client), expired).Token()
+	}
+}
+
+func (h *storedTokens) Authorize(ctx context.Context, req *http.Request, resp *http.Response) error {
 	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
-	return loginNeeded(h.server)
+	sent, ok := strings.CutPrefix(req.Header.Get("Authorization"), "Bearer ")
+	if resp.StatusCode != http.StatusUnauthorized || !ok || sent == "" {
+		return loginNeeded(h.server)
+	}
+	ctx, cancel := context.WithTimeout(ctx, refreshTimeout)
+	defer cancel()
+	if _, err := h.tokens.RefreshRejected(ctx, h.o.key, sent, h.refresh(ctx)); err != nil {
+		return fmt.Errorf("%w (its token was refused, and a refresh failed: %v)", loginNeeded(h.server), err)
+	}
+	return nil
 }
+
+// watch is base, which records whether each answer was 401.
+func (h *storedTokens) watch(base http.RoundTripper) http.RoundTripper {
+	return roundTripper(func(r *http.Request) (*http.Response, error) {
+		resp, err := base.RoundTrip(r)
+		if err == nil {
+			h.refused.Store(resp.StatusCode == http.StatusUnauthorized)
+		}
+		return resp, err
+	})
+}
+
+// named is err, named a login needed when the server refused the request's token.
+func (h *storedTokens) named(err error) error {
+	if h != nil && err != nil && h.refused.Load() && !strings.Contains(err.Error(), "login needed") {
+		return fmt.Errorf("%w: %w", loginNeeded(h.server), err)
+	}
+	return err
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 // LoginOptions is how a login reaches its person. Open shows them the authorization URL: it opens
 // a browser, or prints the URL for them to open, and returns; the login then waits for the

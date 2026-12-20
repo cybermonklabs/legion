@@ -136,6 +136,7 @@ type conn struct {
 	protocol string
 	cs       *mcp.ClientSession
 	proc     *process
+	oauth    *storedTokens
 
 	// Guarded by the Manager's mu.
 	users  int
@@ -342,12 +343,12 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
 		c.proc = p
 		transport = p
 	case TypeHTTP:
-		t, err := m.httpTransport(ctx, c.key, s)
+		t, st, err := m.httpTransport(ctx, c.key, s)
 		if err != nil {
 			c.err = err
 			return
 		}
-		transport = t
+		transport, c.oauth = t, st
 	}
 	cs, err := m.client.Connect(ctx, transport, nil)
 	if err != nil {
@@ -357,7 +358,7 @@ func (m *Manager) connect(c *conn, s ServerSpec) {
 				err = fmt.Errorf("%w; its stderr ends: %s", err, tail)
 			}
 		}
-		c.err = err
+		c.err = c.oauth.named(err)
 		return
 	}
 	c.protocol = cs.InitializeResult().ProtocolVersion
@@ -465,7 +466,7 @@ func (m *Manager) Call(ctx context.Context, k ConnKey, s ServerSpec, tool string
 	case errorBody != nil:
 		return Outcome{Status: StatusError, Raw: errorBody}, err
 	case !sent:
-		return Outcome{Status: StatusError}, fmt.Errorf("not sent: %w", err)
+		return Outcome{Status: StatusError}, c.oauth.named(fmt.Errorf("not sent: %w", err))
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
 		return Outcome{Status: StatusTimeout}, fmt.Errorf("%s gave no answer to %s within its deadline; the call was cancelled: %w", s.Name, tool, err)
 	default:
@@ -473,8 +474,9 @@ func (m *Manager) Call(ctx context.Context, k ConnKey, s ServerSpec, tool string
 	}
 }
 
-// httpTransport is the Streamable HTTP transport of an http server, with its auth.
-func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (mcp.Transport, error) {
+// httpTransport is the Streamable HTTP transport of an http server, with its auth, and its stored
+// tokens' handler when its auth is oauth.
+func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (mcp.Transport, *storedTokens, error) {
 	rt := m.base
 	switch s.Auth {
 	case AuthSession:
@@ -486,38 +488,41 @@ func (m *Manager) httpTransport(ctx context.Context, k ConnKey, s ServerSpec) (m
 		rt = staticHeaders{headers: s.Headers, base: rt}
 	}
 	t := &mcp.StreamableClientTransport{
-		Endpoint:   s.URL,
-		HTTPClient: &http.Client{Transport: captureTransport{base: rt}},
+		Endpoint: s.URL,
 		// The harness lists tools only when a window opens, so it needs no message the server sends
 		// unasked.
 		DisableStandaloneSSE: true,
 	}
+	var st *storedTokens
 	switch s.Auth {
 	case AuthOAuth:
 		o, err := m.oauthServer(ctx, s)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		secret, err := clientSecret(s.OAuth)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		t.OAuthHandler = &storedTokens{server: s.Name, o: o, secret: secret, tokens: m.o.Tokens, client: &http.Client{Transport: m.base}}
+		st = &storedTokens{server: s.Name, o: o, secret: secret, tokens: m.o.Tokens, client: &http.Client{Transport: m.base}}
+		t.OAuthHandler = st
+		rt = st.watch(rt)
 	case AuthClientCredentials:
 		secret, err := clientSecret(s.OAuth)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		h, err := extauth.NewClientCredentialsHandler(&extauth.ClientCredentialsHandlerConfig{
 			Credentials: &oauthex.ClientCredentials{ClientID: s.OAuth.ClientID, ClientSecretAuth: &oauthex.ClientSecretAuth{ClientSecret: secret}},
 			HTTPClient:  &http.Client{Transport: m.base},
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		t.OAuthHandler = h
 	}
-	return t, nil
+	t.HTTPClient = &http.Client{Transport: captureTransport{base: rt}}
+	return t, st, nil
 }
 
 var _ auth.OAuthHandler = (*storedTokens)(nil)

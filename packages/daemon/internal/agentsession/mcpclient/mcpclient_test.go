@@ -923,10 +923,21 @@ func (s *memTokens) Put(_ context.Context, k TokenKey, t *oauth2.Token) error {
 }
 
 func (s *memTokens) Refresh(ctx context.Context, k TokenKey, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error) {
+	return s.refreshIf(k, func(t *oauth2.Token) bool { return !t.Valid() }, refresh)
+}
+
+func (s *memTokens) RefreshRejected(ctx context.Context, k TokenKey, rejected string, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error) {
+	return s.refreshIf(k, func(t *oauth2.Token) bool { return t.AccessToken == rejected }, refresh)
+}
+
+func (s *memTokens) refreshIf(k TokenKey, needs func(*oauth2.Token) bool, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := s.tokens[k]
-	if t == nil || t.Valid() {
+	if t == nil {
+		return nil, ErrNoToken
+	}
+	if !needs(t) {
 		return t, nil
 	}
 	next, err := refresh(t)
@@ -934,6 +945,39 @@ func (s *memTokens) Refresh(ctx context.Context, k TokenKey, refresh func(*oauth
 		s.tokens[k] = next
 	}
 	return next, err
+}
+
+// A token the server refuses before it expires is refreshed once under the row's lock and the call
+// sent once more, which then succeeds; when the refreshed token is refused too and its refresh
+// fails, the call is an error that names the login command, and it never reached the tool.
+func TestOAuthRefusedTokenRefreshesOnce(t *testing.T) {
+	t.Parallel()
+	r := newOAuthRig(t)
+	tokens := r.tokens(t, "driver")
+	m := newManager(t, Options{Tokens: tokens})
+	k, meta := ConnKey{Server: r.server.Name}, Meta{Session: rootID, Root: rootID}
+	key := r.login(t, tokens)
+	if out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"warm"}`), meta); err != nil || out.Status != StatusOK {
+		t.Fatalf("first Call = %+v, %v; want ok", out, err)
+	}
+	first, _, _ := r.row(t, key)
+	r.as.Revoke(first.AccessToken)
+	if out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"after a refusal"}`), meta); err != nil || out.Status != StatusOK {
+		t.Fatalf("Call whose valid token the server refuses = %+v, %v; want ok after one refresh", out, err)
+	}
+	refreshed, _, _ := r.row(t, key)
+	if n := r.as.Count(testserver.EventRefresh); n != 1 || refreshed.AccessToken == first.AccessToken || !refreshed.Valid() {
+		t.Fatalf("after the refused call: %d refreshes and row %+v; want one refresh and a new valid token", n, refreshed)
+	}
+	r.as.Revoke(refreshed.AccessToken)
+	r.as.Revoke(refreshed.RefreshToken)
+	out, err := m.Call(testwait.Context(t), k, r.server, "echo", json.RawMessage(`{"text":"refused again"}`), meta)
+	if out.Status != StatusError || err == nil || !strings.Contains(err.Error(), "login needed: legion harness mcp login oauthsrv") {
+		t.Fatalf("Call whose token is refused and cannot be refreshed = %+v, %v; want an error naming the login command", out, err)
+	}
+	if calls := linesOf(readRecord(t, r.record), testserver.KindCall, "echo"); len(calls) != 2 {
+		t.Fatalf("the tool ran %d times, want 2: the refused attempts never reach it", len(calls))
+	}
 }
 
 // A login against an authorization server that offers Client ID Metadata Documents and dynamic

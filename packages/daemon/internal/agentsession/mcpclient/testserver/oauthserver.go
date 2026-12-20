@@ -117,6 +117,15 @@ func token() string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// Revoke forgets an access or a refresh token, as a person's revocation does: the resource server
+// refuses the access token from then on, and the refresh token answers invalid_grant.
+func (o *OAuthServer) Revoke(tok string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	delete(o.access, tok)
+	delete(o.refresh, tok)
+}
+
 // Verify is the resource server's check of an access token: one this server issued, not expired,
 // for the resource http://<host>/mcp the request reached.
 func (o *OAuthServer) Verify(_ context.Context, tok string, req *http.Request) (*auth.TokenInfo, error) {

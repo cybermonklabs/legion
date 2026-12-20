@@ -5,7 +5,7 @@
  		MetaSessionID:     m.Session.String(),
  		MetaRootSessionID: m.Root.String(),
 -		MetaSubagent:      m.Subagent,
-+		MetaSubagent:      fmt.Sprint(m.Subagent),
++		MetaSubagent:      map[bool]string{true: "true", false: "false"}[m.Subagent],
  	}
  	if m.Parent != nil {
  		out[MetaParentSessionID] = m.Parent.String()

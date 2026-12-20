@@ -27,9 +27,13 @@ type TokenStore interface {
 	// call refresh only if the token is still expired, write the result, and return the current
 	// token. ErrNoToken when k holds no token.
 	Refresh(ctx context.Context, k TokenKey, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error)
+	// RefreshRejected is Refresh for a token a server refused before it expired: under the same lock
+	// it calls refresh only if the stored access token is still rejected, since another driver may
+	// have replaced it already, and returns the current token.
+	RefreshRejected(ctx context.Context, k TokenKey, rejected string, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error)
 }
 
-// ErrNoToken is Refresh's answer for a key that holds no token.
+// ErrNoToken is Refresh's and RefreshRejected's answer for a key that holds no token.
 var ErrNoToken = errors.New("mcpclient: no token stored")
 
 // NewPGTokenStore is a TokenStore on the harness database's table mcp_tokens, which only the
@@ -83,6 +87,16 @@ func (s *pgTokens) Put(ctx context.Context, k TokenKey, t *oauth2.Token) error {
 }
 
 func (s *pgTokens) Refresh(ctx context.Context, k TokenKey, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error) {
+	return s.refreshIf(ctx, k, func(t *oauth2.Token) bool { return !t.Valid() }, refresh)
+}
+
+func (s *pgTokens) RefreshRejected(ctx context.Context, k TokenKey, rejected string, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error) {
+	return s.refreshIf(ctx, k, func(t *oauth2.Token) bool { return t.AccessToken == rejected }, refresh)
+}
+
+// refreshIf refreshes k's token, in one transaction under its row's lock, when the token as read
+// under the lock still needs it.
+func (s *pgTokens) refreshIf(ctx context.Context, k TokenKey, needs func(*oauth2.Token) bool, refresh func(*oauth2.Token) (*oauth2.Token, error)) (*oauth2.Token, error) {
 	var current *oauth2.Token
 	err := s.pool.Write(ctx, func(ctx context.Context, tx pg.Tx) error {
 		var raw []byte
@@ -97,7 +111,7 @@ func (s *pgTokens) Refresh(ctx context.Context, k TokenKey, refresh func(*oauth2
 		if current, err = decodeToken(raw); err != nil {
 			return err
 		}
-		if current.Valid() {
+		if !needs(current) {
 			return nil
 		}
 		next, err := refresh(current)
