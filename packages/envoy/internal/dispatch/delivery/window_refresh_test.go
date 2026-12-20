@@ -190,6 +190,56 @@ func TestAFencedWritersOnlyReadAsksForAnotherRefresh(t *testing.T) {
 	}
 }
 
+// A complete pass whose list write an event fences off reads that pull request again directly, in
+// the same pass, when it holds an approval no writers-only read has answered and its reviews are
+// marked unread. Neither a refresh nor the fenced read's own ask reads such a pull request: the
+// refresh selects none whose reviews are marked unread, and a fenced read asks for no refresh then
+// (notifyFencedReviewRead). So without that direct read the mark stays while events keep reaching
+// the row during each complete pass's list, as legion#10482's reviews stayed unread from 14:11Z to
+// 14:30Z on 2026-12-20. Here bob's approval of #7 arrives by event, a refresh's direct read of it is
+// refused, which marks #7's reviews unread, and then a pass's list read of #7 is fenced off by a
+// label event. Fails at the commit before this change: the list's fenced read counts as #7's read
+// of the pass, so the pass reads #7 no more, and bob's approval stays unconfirmed with #7's reviews
+// unread.
+func TestAFencedListWriteIsReadAgainDirectlyInThePass(t *testing.T) {
+	t.Parallel()
+	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the first pass: %v", err)
+	}
+	recordWindowApproval(t, r, "bob", 7, 8)
+	fake.mu.Lock()
+	fake.pulls, fake.directRefused = nil, true
+	fake.mu.Unlock()
+	if err := r.Refresh(t.Context()); err == nil {
+		t.Fatal("the refresh whose direct read GitHub refused returned no error")
+	}
+	if got := factsRow(t, r, 7); !strings.Contains(got, "unread=[reviews]") {
+		t.Fatalf("#7's facts after the refused refresh = %s, want its reviews unread", got)
+	}
+	both := windowTestPull(7, "main")
+	reviews := both["latestOpinionatedReviews"].(map[string]any)
+	reviews["nodes"] = append(reviews["nodes"].([]any), map[string]any{"databaseId": 8, "state": "APPROVED", "submittedAt": "2026-01-01T00:08:00Z",
+		"author": map[string]any{"login": "bob"}, "commit": map[string]any{"oid": "head-7"}})
+	fake.mu.Lock()
+	fake.pulls, fake.direct[7], fake.directRefused = []map[string]any{both}, both, false
+	fake.beforeList = sync.OnceFunc(func() {
+		if _, err := RecordWindowEnvelope(t.Context(), r.pool, []string{"acme/widgets"}, `{"kind":"pr","action":"labeled","repo":"acme/widgets","number":"7","head_sha":"head-7","base_ref":"main"}`); err != nil {
+			t.Error(err)
+		}
+	})
+	fake.mu.Unlock()
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the pass whose list read of #7 was fenced off: %v", err)
+	}
+	if got, want := windowReviewLines(t, r), []string{"#7 alice APPROVED", "#7 bob APPROVED"}; !slices.Equal(got, want) {
+		t.Fatalf("ReadWindow's reviews after the pass = %q, want %q", got, want)
+	}
+	if got := factsRow(t, r, 7); strings.Contains(got, "reviews") {
+		t.Fatalf("#7's facts after the pass = %s, want its reviews read", got)
+	}
+}
+
 // A refresh reads a head's CI record under the repository's name as the direct read's own answer
 // spells it, which can differ in case from the setting's lower-cased one. On a process that has
 // made no complete pass, since another replica served every period, the record of Acme/Widgets#7
