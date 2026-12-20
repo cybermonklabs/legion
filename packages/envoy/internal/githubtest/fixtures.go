@@ -42,10 +42,14 @@ func ReadHTTPFixture(t testing.TB, name string) (int, http.Header, []byte) {
 	return answer.StatusCode, answer.Header, body
 }
 
-// NameCase gives a repository name and the verdict expected of the shared rule.
+// NameCase gives a repository name as a reader writes it and the verdict expected of the shared
+// rule. Stored is the name the rule answers for an accepted Raw where it differs from Raw, such as
+// Raw in another letter case: the rule stores names in lower case, and the proxy forwards a name as
+// it was written.
 type NameCase struct {
 	Raw     string `json:"raw"`
 	Refused bool   `json:"refused"`
+	Stored  string `json:"stored,omitempty"`
 }
 
 // NameCases reads the repository names used to test the shared rule and the proxy.
