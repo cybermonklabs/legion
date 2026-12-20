@@ -153,6 +153,7 @@ def github_targets():
         name = "main_bypass_check_test",
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
+            "ci-event-fields.sh",
             "gh-read.sh",
             "main-bypass-check.sh",
             "test-lib.sh",

@@ -567,7 +567,7 @@ event=$(jq -n --arg base "$gm77_base" \
   '{inputs: {"migration-base": $base, "job": "", "two-builds-previous": "", "fresh": "false", "round-trips": "default"}}')
 produce_inputs() {
   printf '%s\n' "$1" > "$work/dispatch-event.json"
-  GITHUB_EVENT_PATH="$work/dispatch-event.json" RUNNER_TEMP="$work" bash -e -o pipefail -c "$producer"
+  (cd "$script_dir/../.." && GITHUB_EVENT_PATH="$work/dispatch-event.json" RUNNER_TEMP="$work" bash -e -o pipefail -c "$producer")
   jq -c '.inputs // null' "$work/event-fields/event-fields.json"
 }
 produced_inputs=$(produce_inputs "$event")

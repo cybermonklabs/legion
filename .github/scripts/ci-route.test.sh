@@ -649,8 +649,15 @@ class Routes(unittest.TestCase):
                 self.assertEqual(runs(step, Evaluator({**case.context(document), "needs": needs}), name), expected)
 
 
-def quality_kind(job, step):
+def quality_command(step):
     command = str(step.get("run", ""))
+    if command in {".github/scripts/ci-quality-report.sh", ".github/scripts/ci-quality-provenance.sh"}:
+        return (REPO / command).read_text()
+    return command
+
+
+def quality_kind(job, step):
+    command = quality_command(step)
     action = str(step.get("uses", "")).split("@")[0]
     if "pr-title-check.sh" in command:
         return "title"
@@ -844,7 +851,7 @@ class QualityReport(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ci-route-quality-") as directory:
             env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": directory,
                    "GITHUB_RUN_ID": "41", "GITHUB_RUN_ATTEMPT": "2", "HEAD_SHA": "a" * 40}
-            ran = subprocess.run(["bash", "-eo", "pipefail", "-c", provenance["run"]],
+            ran = subprocess.run(["bash", "-eo", "pipefail", "-c", provenance["run"]], cwd=REPO,
                                  env=env, capture_output=True, text=True)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
             self.assertEqual(json.loads((Path(directory) / "quality/provenance.json").read_text()),
@@ -874,7 +881,7 @@ class QualityGoCache(unittest.TestCase):
             action = str(step.get("uses", "")).split("@")[0]
             if action == "actions/cache/restore":
                 active.append(("restore", index, step))
-            elif re.search(r"(?m)^\s*go\s", str(step.get("run", ""))):
+            elif re.search(r"(?m)^\s*go\s", quality_command(step)):
                 active.append(("go", index, step))
         report = case.event == "pull_request" and not case.other_label
         self.assertEqual([kind for kind, _, _ in active], ["restore", "go"] if report else [], case.name)
@@ -886,7 +893,7 @@ class QualityGoCache(unittest.TestCase):
             self.assertIn(setup_index, [index for index, _, _ in walked_steps(document, case, name)[0]])
             self.assertEqual(restore_index, setup_index + 1)
             self.assertLess(restore_index, go_index)
-            self.assertIn("go -C tools/quality/cmd/quality build .", build["run"])
+            self.assertIn("go -C tools/quality/cmd/quality build .", quality_command(build))
 
     def test_only_pull_requests_restore_before_the_first_quality_go_build(self):
         document = load(CI_TEXT)
@@ -922,7 +929,7 @@ class QualityGoCache(unittest.TestCase):
                 if mutation == "after build":
                     steps.remove(restore)
                     build_index = next(index for index, step in enumerate(steps)
-                                       if "go -C tools/quality/cmd/quality build ." in str(step.get("run", "")))
+                                       if "go -C tools/quality/cmd/quality build ." in quality_command(step))
                     steps.insert(build_index + 1, restore)
                 elif mutation == "disabled on PR":
                     restore["if"] = "github.event_name != 'pull_request'"

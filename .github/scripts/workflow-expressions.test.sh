@@ -219,6 +219,13 @@ class Expressions(unittest.TestCase):
         with self.assertRaises(Refused):
             Evaluator({"github": {"actor": "sjawhar"}}).evaluate("github.actor == 'sjawhar'")
 
+    def test_job_check_run_id_is_read_only_when_supplied(self):
+        self.assertEqual(Evaluator({"job": {"check_run_id": 97}}).evaluate("job.check_run_id"), 97)
+        with self.assertRaises(Refused):
+            Evaluator({}).evaluate("job.check_run_id")
+        with self.assertRaises(Refused):
+            Evaluator({"job": {"other": 97}}).evaluate("job.other")
+
     def test_the_pull_request_gate_contexts_are_read(self):
         context = {"github": {"event": {"action": "labeled", "label": {"name": HELD},
                                         "pull_request": {"head": {"sha": HEAD_SHA}}}}}
@@ -349,18 +356,23 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         base_at = names.index(BASE_STEP)
         step = targets_steps(CI_DOC)[base_at]
         self.assertIn('> "$RUNNER_TEMP/ci-targets/base.txt"', step["run"])
-        for reader in ("Select each leg's tests from the graph", "Warn about added changelog fragments"):
-            self.assertGreater(names.index(reader), base_at, reader)
-            self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", targets_steps(CI_DOC)[names.index(reader)]["run"], reader)
+        selector = next(step for step in targets_steps(CI_DOC) if step.get("name") == "Select each leg's tests from the graph")
+        self.assertGreater(names.index(selector["name"]), base_at)
+        self.assertEqual(selector["run"], ".github/scripts/ci-select.sh")
+        self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", (REPO / selector["run"]).read_text())
+        changelog = next(step for step in targets_steps(CI_DOC) if step.get("name") == "Warn about added changelog fragments")
+        self.assertGreater(names.index(changelog["name"]), base_at)
+        self.assertIn("$RUNNER_TEMP/ci-targets/base.txt", changelog["run"])
         self.assertLess(names.index("Refuse a run no route admits"), base_at)
         self.assertNotIn("pull_request.base.sha", CI_TEXT)
         self.assertNotIn("merge_group.base_sha", CI_TEXT)
         report_steps = CI_DOC["jobs"]["pr-title"]["steps"]
         report_base = next(step for step in report_steps if "edited-migrations-base.sh" in str(step.get("run", "")))
-        report = next(step for step in report_steps if "quality/quality report" in str(step.get("run", "")))
+        report = next(step for step in report_steps if step.get("name") == "Start the quality report on the base and the head")
         self.assertLess(report_steps.index(report_base), report_steps.index(report))
         self.assertIn('.github/scripts/edited-migrations-base.sh > "$RUNNER_TEMP/base.txt"', report_base["run"])
-        self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', report["run"])
+        self.assertEqual(report["run"], ".github/scripts/ci-quality-report.sh")
+        self.assertIn('BASE=$(cat "$RUNNER_TEMP/base.txt")', (REPO / report["run"]).read_text())
         for event in ("pull_request", "merge_group", "schedule", "workflow_dispatch"):
             self.assertEqual(runs(report_base, Evaluator(make_context(CI_DOC, event)), "quality base"),
                              event == "pull_request")
