@@ -17,21 +17,21 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// windowLeftOut is the window's own check and the bot's, by every name: no view holds them, since
-// requiring either would make readiness circular.
-var windowLeftOut = []string{mergewindow.CheckRunName, mergewindow.OrderCheckRunName, mergewindow.BotCheckRunName}
-
-// windowViewOpenCurrent is what the window tells the selection of a head it reads, which is an open
-// pull request's current head: not current, so a name the record holds one suite of decides
-// without its suite's facts, which the record does not hold yet.
-const windowViewOpenCurrent = false
+// windowView is the window's view of head, Dispatch's CI record of a pull request's head, judged
+// as GitHub judges a required check (cievents.WindowView), without the window's own checks
+// (windowOwnCheck), which requiring would make readiness circular.
+func windowView(head cievents.Head, verdictAppID string) cievents.WindowChecks {
+	view := cievents.WindowView(head, verdictAppID)
+	for _, set := range []map[string]string{view.Passed, view.Failed, view.Running, view.NotPassed} {
+		maps.DeleteFunc(set, func(name, _ string) bool { return windowOwnCheck(name) })
+	}
+	return view
+}
 
 // windowOlderChecksView is the cause of the checks of a head whose row holds a view an older build
 // took from the listener's record (one whose source is not cievents.WindowSourceLane): the window
@@ -39,45 +39,15 @@ const windowViewOpenCurrent = false
 // replaces it.
 const windowOlderChecksView = "checks view written by an older build"
 
-// readWindowView is the window's view of pull request number of repo, as the setting spells repo,
-// at sha: Dispatch's CI record of the head read through reader, judged by windowViewInput's input.
-// known is false, and the view empty, where the record holds no row of the head.
-func readWindowView(ctx context.Context, q store.Queryer, reader cievents.Reader, repo string, number int, sha, verdictAppID string) (cievents.WindowChecks, bool, error) {
+// readWindowView is the window's view of repo's head sha, as the setting spells repo: Dispatch's
+// CI record of the head read through reader (windowView). known is false, and the view empty,
+// where the record holds no row of the head.
+func readWindowView(ctx context.Context, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.WindowChecks, bool, error) {
 	head, err := reader.Read(ctx, repo, sha)
 	if err != nil || !head.Known {
 		return cievents.WindowChecks{}, false, err
 	}
-	in, err := windowViewInput(ctx, q, repo, verdictAppID)
-	if err != nil {
-		return cievents.WindowChecks{}, false, err
-	}
-	in.Place = windowPlace(repo, number, sha)
-	return cievents.WindowView(head, in), true, nil
-}
-
-// windowViewInput is what the window judges a head's record of repo by (cievents.WindowInput):
-// the repository's required checks and the Apps its rules pin them to, as the window's last
-// complete read of its rules recorded them (merge_window_repositories), none before that read; its
-// CI checks map (cichecks.ReadHeads); verdictAppID; and the window's own checks, left out. The
-// caller names the head (windowPlace).
-func windowViewInput(ctx context.Context, q store.Queryer, repo, verdictAppID string) (cievents.WindowInput, error) {
-	in := cievents.WindowInput{OpenCurrent: windowViewOpenCurrent, Repo: repo, VerdictAppID: verdictAppID, LeftOut: windowLeftOut}
-	err := q.QueryRow(ctx, `select required_checks, coalesce(required_check_apps, '{}'::jsonb) from merge_window_repositories where repo = $1`,
-		repo).Scan(&in.Required, &in.RequiredApps)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return cievents.WindowInput{}, fmt.Errorf("read the required checks of %s: %w", repo, err)
-	}
-	ciMaps, err := cichecks.ReadHeads(ctx, q, []string{repo})
-	if err != nil {
-		return cievents.WindowInput{}, err
-	}
-	in.Map = ciMaps[refs.RepoKey(repo)]
-	return in, nil
-}
-
-// windowPlace names sha, the head of repo's pull request number, in a detail's words.
-func windowPlace(repo string, number int, sha string) string {
-	return fmt.Sprintf("%s, the head of %s#%d", sha, repo, number)
+	return windowView(head, verdictAppID), true, nil
 }
 
 // windowCheckLists is what view says of each check name, as the merge window's readiness reads

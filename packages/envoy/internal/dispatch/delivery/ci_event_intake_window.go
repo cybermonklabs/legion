@@ -76,14 +76,10 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	if err != nil || !record.Known {
 		return err
 	}
-	in, err := windowViewInput(ctx, pool, repo, w.VerdictAppID)
-	if err != nil {
-		return err
-	}
+	view := windowView(record, w.VerdictAppID)
 	var errs []error
 	for _, number := range numbers {
-		in.Place = windowPlace(repo, number, sha)
-		if err := w.recordPull(ctx, pool, repo, number, sha, cievents.WindowView(record, in)); err != nil {
+		if err := w.recordPull(ctx, pool, repo, number, sha, view); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
 		}
 		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record); err != nil {

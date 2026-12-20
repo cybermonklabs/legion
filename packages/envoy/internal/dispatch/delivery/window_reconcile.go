@@ -2151,7 +2151,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	if err != nil {
 		return err
 	}
-	view, known, err := readWindowView(ctx, r.pool, r.ci, repo.full, number, head, r.verdictAppID)
+	view, known, err := readWindowView(ctx, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && known {
 		_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
 			return clearChecksReasons(ctx, tx, repo, number)

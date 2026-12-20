@@ -328,10 +328,7 @@ func TestALateSettlementLeavesTheHeadsChecksUnread(t *testing.T) {
 // error.
 func recordWindowView(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string, record cievents.Head, statuses ...cievents.WindowStatus) {
 	t.Helper()
-	view, err := windowViewOf(ctx, pool, number, head, record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	view := windowViewOf(record)
 	if len(statuses) > 0 {
 		view.MergeStatuses(statuses)
 	}

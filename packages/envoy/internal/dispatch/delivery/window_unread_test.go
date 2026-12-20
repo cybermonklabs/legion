@@ -126,11 +126,7 @@ func precedingChecksAnswerIn(t *testing.T, tx pgx.Tx, number int, head string) {
 }
 
 func precedingChecksAnswerWrite(ctx context.Context, tx pgx.Tx, number int, head string) error {
-	view, err := windowViewOf(ctx, tx, number, head, windowGreenRecord)
-	if err != nil {
-		return err
-	}
-	return precedingChecksObservationWrite(ctx, tx, number, head, view)
+	return precedingChecksObservationWrite(ctx, tx, number, head, windowViewOf(windowGreenRecord))
 }
 
 // The preceding build names no version or unread_causes column, so only the database can make
@@ -185,16 +181,10 @@ func precedingChecksObservationWrite(ctx context.Context, tx pgx.Tx, number int,
 	return nil
 }
 
-// windowViewOf is the window's view of record as the reconcile and the CI intake take it for
-// acme/widgets#number at head (readWindowView, CIWindow.RecordHead): under the repository's
-// required checks and CI checks map as q reads them.
-func windowViewOf(ctx context.Context, q store.Queryer, number int, head string, record cievents.Head) (cievents.WindowChecks, error) {
-	in, err := windowViewInput(ctx, q, "acme/widgets", "")
-	if err != nil {
-		return cievents.WindowChecks{}, err
-	}
-	in.Place = windowPlace("acme/widgets", number, head)
-	return cievents.WindowView(record, in), nil
+// windowViewOf is the window's view of record as the reconcile and the CI intake take it
+// (readWindowView, CIWindow.RecordHead), with no verdict App.
+func windowViewOf(record cievents.Head) cievents.WindowChecks {
+	return windowView(record, "")
 }
 
 // windowChangedRecord is windowGreenRecord a state later, with one more check, lint, passed in a
@@ -209,11 +199,7 @@ func windowChangedRecord() cievents.Head {
 }
 
 func precedingChecksRewriteIn(ctx context.Context, tx pgx.Tx, number int, head string) error {
-	view, err := windowViewOf(ctx, tx, number, head, windowChangedRecord())
-	if err != nil {
-		return err
-	}
-	return precedingChecksObservationWrite(ctx, tx, number, head, view)
+	return precedingChecksObservationWrite(ctx, tx, number, head, windowViewOf(windowChangedRecord()))
 }
 
 func precedingChecksMark(t *testing.T, r *WindowReconcile, number int, head string) {

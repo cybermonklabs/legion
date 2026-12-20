@@ -14,8 +14,7 @@ import (
 // windowBuildView is the window's view of a record at generation whose one run, of build, the one
 // required check, concluded conclusion.
 func windowBuildView(generation uint64, conclusion string) cievents.WindowChecks {
-	return cievents.WindowView(windowRecord(generation, windowRecordRun{"build", int64(generation), conclusion}),
-		cievents.WindowInput{Required: []string{"build"}})
+	return cievents.WindowView(windowRecord(generation, windowRecordRun{"build", int64(generation), conclusion}), "")
 }
 
 // windowChecksRowOfSeven is the failed checks of the checks row of acme/widgets#7 at h1, and the
@@ -71,7 +70,7 @@ func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 		{windowBuildView(1, "success"), false, "failed=[build] source=lane generation=2"},
 		{windowBuildView(3, "success"), true, "failed=[] source=lane generation=3"},
 		{windowBuildView(3, "success"), false, "failed=[] source=lane generation=3"},
-		{cievents.WindowView(windowRecord(3, windowRecordRun{"build", 3, "success"}), cievents.WindowInput{}), true, "failed=[] source=lane generation=3"},
+		{cievents.WindowView(windowRecord(3, windowRecordRun{"build", 3, "success"}), ""), true, "failed=[] source=lane generation=3"},
 	} {
 		if wrote := record(step.view); wrote != step.wrote {
 			t.Errorf("step %d wrote %t, want %t", i+1, wrote, step.wrote)

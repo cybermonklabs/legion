@@ -203,7 +203,7 @@ func TestWindowCheckResultListsKeepIndependentContracts(t *testing.T) {
 		{name: "a name a gap of the record touches is in no list", record: touched, want: lists{failed: []string{}}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			view := cievents.WindowView(row.record, cievents.WindowInput{})
+			view := cievents.WindowView(row.record, "")
 			view.MergeStatuses(row.statuses)
 			failed, passed, running, strict := windowCheckLists(view)
 			got := lists{failed, passed, running, strict}

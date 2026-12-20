@@ -54,7 +54,7 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 				}
 			}
 			record.Generation++
-			view := cievents.WindowView(record, cievents.WindowInput{Required: []string{"lint"}})
+			view := cievents.WindowView(record, "")
 			view.MergeStatuses([]cievents.WindowStatus{{Context: tc.context, State: tc.state, CreatedAt: w.h.Clock.Now().UTC()}})
 			w.h.RecordChecks(1, w.head, view)
 

@@ -441,10 +441,7 @@ func testWindowChecksOrder(t *testing.T, w windowChecksWriter, a windowChecksAns
 	reader := &WindowReconcile{pool: readerPool, ci: ci, clock: r.clock}
 	delayWrite := !w.preceding && o.end == windowAfterRead &&
 		(o.begin == windowBeforeCapture || o.begin == windowDuringCIRead) && (a.before != "" || w.ask)
-	view, err := windowViewOf(t.Context(), r.pool, 7, "head-7", a.record)
-	if err != nil {
-		t.Fatal(err)
-	}
+	view := windowViewOf(a.record)
 	s := newWindowChecksSettlement(t, r.pool, w, view, delayWrite)
 	var unpark func()
 	var parkPID uint32
