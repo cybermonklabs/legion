@@ -45,12 +45,12 @@ func awaitWritten(t *testing.T, conn *nats.Conn, what string) {
 }
 
 // stallWithMarker stalls relay with conn's connection through it, fills the relay's window with a
-// 512 KiB filler, and writes marker to subject on conn, so the marker's bytes wait in the socket's
-// own kernel send queue, where nothing in user space has read them.
+// 64 KiB filler, and writes marker to subject on conn, so the marker's bytes wait in the socket's own
+// kernel send queue, where nothing in user space has read them.
 func stallWithMarker(t *testing.T, relay *testnats.StallRelay, conn *nats.Conn, subject string, marker []byte) {
 	t.Helper()
 	relay.Stall()
-	if err := conn.Publish("testbus.stall.filler", make([]byte, 512<<10)); err != nil {
+	if err := conn.Publish("testbus.stall.filler", make([]byte, 64<<10)); err != nil {
 		t.Fatalf("publish the filler: %v", err)
 	}
 	awaitWritten(t, conn, "the filler")
