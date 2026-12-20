@@ -1,25 +1,30 @@
 name: CI (main bypass check)
 
 # The backstop for a commit that reached main without the merge queue: an administrator's merge, a
-# direct push, a ruleset bypass. ci.yaml runs on no push
-# (.github/ci-notes/ci-job-targets.md#routes-and-events says why), and its
-# daily scheduled run tests such a commit only when it next runs, and GitHub can start that run
-# hours after its cron time; it tests main's tip then
-# (.github/ci-notes/ci-job-targets.md#concurrency-and-check-names); this check
+# direct push, a ruleset bypass. ci.yaml runs on no push to main, since the queue tests a tree
+# before it lands, and its daily scheduled run tests such a commit only when it next runs, and
+# GitHub can start that run hours after its cron time; it tests main's tip then; this check
 # tests it at its push. On every push to main this workflow reads the push's head alone and decides
-# whether the merge queue tested it or it ends a passing merge-train group's landing
-# (.github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip, whose
-# full route tests the push's head with the other commits on that tip. The job summary holds what
-# the check read of the head.
+# whether the merge queue tested it, it ends a passing merge-train group's landing, it is the
+# squash commit of a pull request the merge bot landed, or it is the squash commit of a member of
+# a train or a staging whose run passed and merged it, as its Train-Run and Train-Member trailers
+# name them (.github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip,
+# whose full route tests the push's head with the other commits on that tip. The job summary holds
+# what the check read of the head, and which of those counted it as tested.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by
 # pushing that group's own tested head onto main. The merge train tests its group on a
 # force-march/ branch and squash-merges the group's pull requests onto main, so the landing's
-# commits name the trees of the group's merges, the last one the tree the group run passed. So a
-# push from either carries nothing untested, and a push carrying anything no run passed arrives
-# with a head that is the head of no passing merge-group run and ends no passing group's
-# landing. The script's header sets that out, with what a group run must be to count.
+# commits name the trees of the group's merges, the last one the tree the group run passed. The
+# merge bot tests a staging ref of main and its batch, then squash-merges each pull request once
+# it has posted merge-bot, as its GitHub App, on that pull request's head. A train or a staging
+# can also land each member by an admin squash-merge whose message names, in two trailers, the
+# run that merged and tested it and the member. So a push from any of them carries nothing
+# untested, and a push carrying anything no run passed arrives with a head that is the head of no
+# passing merge-group run, ends no passing group's landing, is no landing of the merge bot and
+# names no passing run that merged it. The script's header sets that out, with what a group run,
+# a landing of the bot and a member's squash must be to count.
 #
 # A workflow_dispatch made with this job's GITHUB_TOKEN does create a run, unlike most events that
 # token causes (docs.github.com, "Triggering a workflow from a workflow"), and `actions: write` is
@@ -54,17 +59,28 @@ on:
 jobs:
   bypass-check:
     runs-on: ubuntu-24.04-arm
-    # The checkout, the decision's reads (two at the push's head, a page of dispatch runs for each
-    # hundred, a ci-ok read for each run of the head's tree, an artifact download and a history
-    # fetch for each group dispatch, and the head's own history), and at most one dispatch.
+    # The checkout, the decision's reads (two at the push's head, a page of its pull requests for
+    # each hundred, and a merge-bot read and a two-commit fetch at each one's head, a page of
+    # dispatch runs for each hundred, a ci-ok read for each run of the head's tree, an artifact
+    # download and a history fetch for each group dispatch, the head's own history, and, for a head
+    # whose message names one run in a Train-Run trailer, that run's read, its ci-ok read and its
+    # head's history and the push's head's, each fetched as deep as it takes them to meet, at most
+    # six fetches of each up to 3,200 commits without trees), and at most one dispatch.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # The dispatch of ci.yaml needs `actions: write`, and `gh run list` needs no more than that;
-    # nothing here needs another scope. The checkout needs no `contents: read`, because this
-    # repository is public and GitHub serves a public repository's git data to any valid token.
+    # The dispatch of ci.yaml needs `actions: write`, and `gh run list` and the read of the run a
+    # Train-Run trailer names need no more than that. The check-run reads need `checks: read` and
+    # the read of the head's pull requests `pull-requests: read`, each GitHub's documented scope
+    # for its route. GitHub also serves both routes for a public repository without them, but
+    # these reads run on every push to main before any route decides, so a refusal would fail the
+    # job for every push; the scopes take that doubt away. The checkout needs no `contents: read`,
+    # because this repository is public and GitHub serves a public repository's git data to any
+    # valid token.
     permissions:
       actions: write
+      checks: read
+      pull-requests: read
     steps:
       # The job reads nothing of the tree but .github/scripts/main-bypass-check.sh, so the
       # .github cone is the whole checkout it needs; the commits it reads it fetches without trees.
@@ -92,6 +108,9 @@ jobs:
           # base compare main's tip with it (ci.yaml's migration-base input), so an edit any
           # commit of the push made is judged, not only the head's.
           BASE_SHA: ${{ github.event.before }}
+          # The most commits the read of a Train-Run run's head's history, and of this push's head's,
+          # goes to; the decision names it when a run's history read to it holds no commit of main's.
+          TRAIN_HISTORY_LIMIT: 3200
         run: |
           # Every call below waits out a spent API budget within this job's limit, and fails by
           # name past it.
@@ -109,10 +128,41 @@ jobs:
           CI_OK=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
             --jq '[.check_runs[] | {name, conclusion}]')
           export CI_OK
-          # first_parents <commit>: the commit and the 99 under it, first parents only, by sha and
-          # tree, as JSON; what the commits fetched with --depth=100 hold.
+          # The pull requests GitHub associates with the head, for the merge bot's route and for a
+          # train squash's Train-Member trailer, each with every merge-bot check run at its own
+          # head and that head's parents, which name the member head of a pin the merge bot's
+          # lander merged from. The version is named because 2026-03-10 removed merge_commit_sha
+          # from pull requests, which the decision matches to the head.
+          HEAD_PULLS_FILE="$RUNNER_TEMP/main-bypass-head-pulls.json"
+          head_pulls_rows="$RUNNER_TEMP/main-bypass-head-pulls.jsonl"
+          : > "$head_pulls_rows"
+          pulls=$(gh_wait_reset gh api --paginate -H 'X-GitHub-Api-Version: 2022-11-28' \
+            "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/pulls?per_page=100" \
+            --jq '.[] | {number, mergedAt: .merged_at, mergeCommitSha: .merge_commit_sha, headSha: .head.sha}')
+          pulls=$(jq -c . <<<"$pulls")
+          while IFS= read -r pull; do
+            [ -n "$pull" ] || continue
+            pull_head=$(jq -r .headSha <<<"$pull")
+            merge_bot=$(gh_wait_reset gh api --paginate \
+              "repos/$GITHUB_REPOSITORY/commits/$pull_head/check-runs?check_name=merge-bot&filter=all&per_page=100" \
+              --jq '.check_runs[] | {id, name, conclusion, appId: .app.id}')
+            merge_bot=$(jq -sc . <<<"$merge_bot")
+            # Two commits deep, so the head is no shallow edge and git names its parents; a head
+            # GitHub no longer serves has none.
+            head_parents='[]'
+            if git fetch --quiet --no-tags --filter=tree:0 --depth=2 origin "$pull_head" </dev/null; then
+              head_parents=$(git log -1 --format=%P "$pull_head" | jq -Rsc '[splits("\\s+") | select(. != "")]')
+            fi
+            jq -nc --argjson pull "$pull" --argjson merge_bot "$merge_bot" --argjson parents "$head_parents" \
+              '$pull + {mergeBot: $merge_bot, headParents: $parents}' >> "$head_pulls_rows"
+          done <<<"$pulls"
+          jq -s '.' "$head_pulls_rows" > "$HEAD_PULLS_FILE"
+          export HEAD_PULLS_FILE
+          # first_parents <commit> [<n>]: the commit and the n - 1 under it, 100 unless given,
+          # first parents only, by sha and tree, as JSON; what the commits fetched with
+          # --depth=<n> hold.
           first_parents() {
-            git log --first-parent -n 100 --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
+            git log --first-parent -n "${2:-100}" --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
           }
           # The tree the push's head names, and the head's history. The checkout fetched
           # github.sha, which is the push's head; this fetch adds the commits under it without
@@ -165,6 +215,75 @@ jobs:
           done <<<"$listed"
           jq -s '.' "$tree_runs_rows" > "$TREE_RUNS_FILE"
           export TREE_RUNS_FILE
+          # The run a train member's squash names in its Train-Run trailer, for rule D, with its
+          # head's first-parent history and each commit's parents, and the ci-ok check runs of its
+          # own check suite at its head, by the name ci-ok takes on the run's event (filter=all and
+          # per_page=100 for the reasons above). git parses the message as the decision does,
+          # which parses it again and holds the run to all of D; this read only fetches the run
+          # when the message carries one `Train-Run: <digits>`. A run GitHub answers 404 for is
+          # read as none, so the decision starts a run; any other failed read ends the step. A head
+          # GitHub no longer serves has no history and no check runs to read, so the run carries
+          # neither and does not count.
+          TRAIN_RUN_FILE="$RUNNER_TEMP/main-bypass-train-run.json"
+          echo null > "$TRAIN_RUN_FILE"
+          train_run_id=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git -C / interpret-trailers --parse --no-divider <<<"$HEAD_MESSAGE" |
+            jq -nRr '[inputs | capture("^Train-Run: (?<id>[0-9]+)$") | .id] | if length == 1 then .[0] else empty end')
+          if [ -n "$train_run_id" ]; then
+            if train_run=$(gh_wait_reset --stderr "$RUNNER_TEMP/train-run-read" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$train_run_id" \
+              --jq '{id, path, event, headBranch: .head_branch, headSha: .head_sha, conclusion, triggeringActor: .triggering_actor.login, checkSuiteId: .check_suite_id}'); then
+              cat "$RUNNER_TEMP/train-run-read" >&2
+              train_head=$(jq -r .headSha <<<"$train_run")
+              train_suite=$(jq -r .checkSuiteId <<<"$train_run")
+              if [ "$(jq -r .event <<<"$train_run")" = push ]; then
+                train_ci_ok_name=ci-ok
+              else
+                train_ci_ok_name='ci-ok%20(dispatch)'
+              fi
+              train_history='[]'
+              train_ci_ok='[]'
+              # train_parents <n>: the run's head and the n - 1 commits under it, first parents
+              # only, each with its parents, as JSON.
+              train_parents() {
+                git log --first-parent -n "$1" --format='%H %P' "$train_head" |
+                  jq -nRc '[inputs | split(" ") | map(select(. != "")) | {sha: .[0], parents: .[1:]}]'
+              }
+              if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$train_head" </dev/null; then
+                # The run's head's history is read down to the first commit the push's head's
+                # history holds, the train's base on main. The merges above that base are the
+                # run's members, one each, and the push's head is a member's squash above the
+                # same base, so the read goes as deep as the run's members are many, not a fixed
+                # 100. From 100, each round doubles both reads, the run's head's and the push's
+                # head's, until they meet, or until TRAIN_HISTORY_LIMIT commits, a train larger
+                # than any landed (a window holds about 220), past which no base is found and the
+                # push gets a run. A deeper fetch of either head also lifts any shallow edge an
+                # earlier fetch left on its line.
+                depth=100
+                train_history=$(train_parents "$depth")
+                while ! jq -e --slurpfile main "$HEAD_HISTORY_FILE" \
+                  '[$main[0][].sha] as $on_main | any(.[]; .sha | IN($on_main[]))' <<<"$train_history" >/dev/null &&
+                  [ "$depth" -lt "$TRAIN_HISTORY_LIMIT" ]; do
+                  depth=$((depth * 2 > TRAIN_HISTORY_LIMIT ? TRAIN_HISTORY_LIMIT : depth * 2))
+                  git fetch --quiet --no-tags --filter=tree:0 --depth="$depth" origin "$train_head" "$HEAD_SHA" </dev/null || break
+                  train_history=$(train_parents "$depth")
+                  first_parents "$HEAD_SHA" "$depth" > "$HEAD_HISTORY_FILE"
+                done
+                train_ci_ok=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$train_head/check-runs?check_name=$train_ci_ok_name&filter=all&per_page=100" \
+                  --jq "[.check_runs[] | select(.check_suite.id == $train_suite) | {name, conclusion}]")
+              fi
+              # The history goes through a file: read to the limit it is several hundred KB, over
+              # the 128 KiB Linux takes for one argument.
+              printf '%s\n' "$train_history" > "$RUNNER_TEMP/main-bypass-train-history.json"
+              jq -n --argjson run "$train_run" --argjson ci_ok "$train_ci_ok" --slurpfile history "$RUNNER_TEMP/main-bypass-train-history.json" \
+                '$run + {ciOk: $ci_ok, history: $history[0]} | del(.checkSuiteId)' > "$TRAIN_RUN_FILE"
+            elif grep -qF '(HTTP 404)' "$RUNNER_TEMP/train-run-read"; then
+              cat "$RUNNER_TEMP/train-run-read" >&2
+            else
+              cat "$RUNNER_TEMP/train-run-read" >&2 || true
+              echo "::error::the read of run $train_run_id, which this push's head names in its Train-Run trailer, failed" >&2
+              exit 1
+            fi
+          fi
+          export TRAIN_RUN_FILE
 
           set +e
           tokens=$(.github/scripts/main-bypass-check.sh 2>"$RUNNER_TEMP/reasoning")
@@ -181,7 +300,7 @@ jobs:
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
             gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA"
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
+            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
             {
               echo
               echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."

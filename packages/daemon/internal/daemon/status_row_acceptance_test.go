@@ -41,7 +41,7 @@ func TestAStatusRowWritesNothingOverAnAcceptanceTheRecordHolds(t *testing.T) {
 			putOutboxIssue(t, pool, records, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: tc.at, Generation: 1, Status: "retro", DispatchStatus: "retro"})
 			client := &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: "retro", LastSeq: 9}}
-			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.OrdinaryStatusWrite("needs_review", "retro", ""), time.Now()))); err != nil {
 				t.Fatalf("execute the row: %v", err)
 			}
@@ -97,7 +97,7 @@ func TestASetBackSettlesItsRequestFromDispatchAlone(t *testing.T) {
 			putOutboxIssue(t, pool, records, record.Issue{Key: tc.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress"})
 			client := &lateLanding{outboxDispatch: &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: tc.shows, LastSeq: tc.seq}}, landed: tc.landed}
-			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", "done", 9), time.Now()))); err != nil {
 				t.Fatalf("execute the row: %v", err)
 			}
@@ -131,7 +131,7 @@ func TestASetBackOverACloseTheRecordHoldsWritesNothing(t *testing.T) {
 				Project: "LEGION", Tree: tc.key, Title: tc.key, Phase: tc.at, Generation: 1, Status: tc.recorded, DispatchStatus: "done"})
 			leased := leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", "done", 9), time.Now()))
 			client := &outboxDispatch{issue: dispatch.Issue{Key: tc.key, Status: "done", LastSeq: 10}}
-			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: &issuelock.Locks{}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			if err := runner.execute(context.Background(), leased); err != nil {
 				t.Fatalf("execute the set-back: %v", err)
 			}
@@ -170,7 +170,7 @@ func TestASetBackDroppedWhileItWaitsOnTheLockRunsNothing(t *testing.T) {
 			client := &outboxDispatch{getErr: errors.New("Dispatch is unreachable")}
 			waiting := make(chan string, 1)
 			locks := &issuelock.Locks{Waiting: func(issue string) { waiting <- issue }}
-			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: locks}
+			runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: locks, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 			release := locks.Accept(tc.key)
 			done := make(chan error, 1)
 			go func() { done <- runner.execute(context.Background(), leased) }()
@@ -217,7 +217,7 @@ func TestAStatusRowWaitsForAnAcceptanceOfItsIssue(t *testing.T) {
 	client := &outboxDispatch{issue: dispatch.Issue{Key: key, Status: "in_progress", LastSeq: 4}}
 	waiting := make(chan string, 1)
 	locks := &issuelock.Locks{Waiting: func(issue string) { waiting <- issue }}
-	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: locks}
+	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), issueLocks: locks, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	accepted := locks.Accept(key)
 	done := make(chan error, 1)

@@ -39,18 +39,26 @@
 // App key" at WARN. A failed mint that is not a rate limit returns 502 GITHUB_UPSTREAM and logs
 // "dispatch: GitHub proxy could not mint an installation token" at WARN.
 //
-// A GitHub rate limit returns 503 GITHUB_RATE_LIMITED. Retry-After gives the wait rounded up to
-// whole seconds, with a minimum of one. The proxy does not pass through GitHub’s 403 or change the
-// rate limit to 502. It logs "dispatch: GitHub proxy answered a rate limit" at WARN with the path
-// and the limit.
+// Without a kept answer, a GitHub rate limit returns 503 GITHUB_RATE_LIMITED. Retry-After gives the
+// wait rounded up to whole seconds, with a minimum of one. The proxy does not pass through GitHub’s
+// 403 or change the rate limit to 502. It logs "dispatch: GitHub proxy answered a rate limit" at
+// WARN with the path and the limit.
 //
 // The response can come from a limit during the token mint or read. If a process already recorded
 // the App or installation limit, the next request returns it without asking GitHub.
 //
-// A GitHub 5xx returns 502 GITHUB_UPSTREAM with the text "GitHub answered <status>", and a read
-// with no answer, such as a timeout or a dropped connection, returns 502 GITHUB_UPSTREAM with
-// "GitHub read failed". Both log "dispatch: GitHub proxy read failed" at WARN with the path and
-// GitHub's status or the read's error.
+// When GitHub answers a read with a 5xx, the read gets no answer, or a rate limit holds the read,
+// the proxy serves the kept answer of that read if it was validated at most proxyStaleIfError
+// ago. An entry that changed check runs marked stale is not served this way. The proxy sends Age
+// in whole seconds and does not renew the validation time, and the cache keeps the entry for its
+// ETag. It logs "dispatch: GitHub proxy served a kept answer" at WARN with the path, age_seconds,
+// and GitHub's status, the limit or the read's error. A rate limit at the token lookup or mint
+// never uses a kept answer.
+//
+// Without a kept answer, a GitHub 5xx returns 502 GITHUB_UPSTREAM with the text "GitHub answered
+// <status>", and a read with no answer, such as a timeout or a dropped connection, returns 502
+// GITHUB_UPSTREAM with "GitHub read failed". Both log "dispatch: GitHub proxy read failed" at WARN
+// with the path and GitHub's status or the read's error.
 //
 // A failed mint or read logs at WARN unless the reader closed first. In that case the access log
 // records 499 and the close logs at DEBUG. Dispatch still attempts the response because a client
@@ -104,8 +112,9 @@
 // proxyCacheBytes bounds all bodies together. The cache evicts the least recently used entry. A
 // response over the body cap still reaches the caller.
 //
-// The cache stores trimmed check and workflow JSON. It does not store refusals, rate limits or
-// failed reads, and any answer but a 200 or a 304 removes the entry it held.
+// The cache stores trimmed check and workflow JSON, never an error answer. A GitHub 5xx, a read
+// with no answer or a rate limit leaves the previous entry in place, and any other answer but 200
+// and 304 removes it.
 //
 // A process remembers up to proxyAbsentRepositories repositories with no installation or a
 // suspended one. Until proxyAbsentWindow ends, it returns the same 404 GITHUB_APP_NOT_INSTALLED

@@ -1,4 +1,5 @@
 -- 20261216092429_merge_group_cancel_runs.up.sql
+-- replaces: 20261216092429_merge_group_cancel_runs.up.sql sha256:13c6ed948d57ca7ae28b1f26271b4e8ef82ed62efbb7de761476584fb6ab2df6
 --
 -- The merge-group cancel's record of the runs of its workflows on merge queue branches, each as
 -- the newest workflow_run webhook of the run named it. The delivery intake writes a run's row from
@@ -18,8 +19,13 @@
 --   received_at        when Dispatch wrote the row last.
 --
 -- One new table: nothing existing is read, locked or rewritten, and the release before this one
--- neither reads nor writes it, so it rolls beside this one (cmd/dispatch/README.md, "Database
--- migrations").
+-- neither reads nor writes it, so it rolls beside this one (internal/dispatch/store/README.md,
+-- "Rolling releases"). A release that brings the recorded runs to a cancel already on applies this
+-- migration at its boot. While it rolls, a process of the build before records no run, so a run
+-- whose deliveries such a process took has no row: an event lists the runs from GitHub where that
+-- run is its asking run, or the run of a destroyed head no other row names, and otherwise leaves
+-- that run to CI, as for a lost delivery. A rollback to that build leaves the table, which that
+-- build neither reads nor writes.
 create table merge_group_cancel_runs (
     repo text not null,
     workflow text not null,

@@ -1,0 +1,4 @@
+# The list of the testdata's trees, which testsleep_test.go gives the analyzer in place of the
+# embedded sleeps.txt.
+internal/dispatch/sleeps/listed_test.go 1
+internal/dispatch/sleeps/under_test.go 3
