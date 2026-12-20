@@ -582,12 +582,13 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   so a passed task stands in done and no round of it is judged, and moves as Go's `transition` does, its start handed
   off): the decision written on the reviewer's row, then the round settled. LEGION 2026-12-18 08:34Z, item (9). The
   reviewed task's state is a state the loader gives outside a hold (`LoadedState`); the starts the write hands off are
-  left owed to the fact (`handedOff`). A request for
-  changes on a task the settle rejoined at its reviewer is applied as Go applies it (ClassifyJoinWait 2026-12-19,
-  trigger (2a)): `returnAttested` writes the attestation wait over the join wait (`engineReturnAttested`, `engineWait`;
-  Go `attestation.go:257-269`, `waitAttestation` `:426-440`), and the core's settle rejoins it on its rejected or
-  unreported row (`settleAttestations`, `Step.lean`); an attester whose own work is on main waits for nothing and is
-  rejoined in the same write (`engineRejoinAttester`; Go `:338-340`, `rejoinAttester` `:344-390`). An approval moves
+  left owed to the fact (`handedOff`). A request for changes on a task whose own pull request merged returns nothing:
+  no input returns, no fail or wait is written, and the reviewer is told once (the spec's work on main;
+  `engineRejectedAttestation`, `engineTellOwnOnMain`; Go `attestation.go:480-492`, `tellOwnWorkOnMain` `:587-614`). A
+  request for changes on a task the settle rejoined at its reviewer is applied as Go applies it (ClassifyJoinWait
+  2026-12-19, trigger (2a)): `returnAttested` writes the attestation wait over the join wait (`engineReturnAttested`,
+  `engineWait`; Go `attestation.go:257-259`, `waitAttestation` `:331-345`), and the core's settle rejoins it on its
+  rejected or unreported row (`settleAttestations`, `Step.lean`). An approval moves
   no task that waits (trigger (2b): `approveAttestation` answers false while any wait stands, Go `attestation.go:169`,
   the copy's `Review.lean` `approveAttestation`). On main the review path still has the linger guards, the children's
   hold of a returned input and the stop of a task with no step to return to, which `ReviewHandler.lean` drops as

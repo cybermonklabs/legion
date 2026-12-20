@@ -988,15 +988,6 @@ theorem settled_waiting {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw :
   exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inr hw)⟩, fun _ => Or.inl hs, fun _ => ha, fun h => absurd h hp,
     fun _ => hm⟩, fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
 
-/-- A task running at a step and waiting for its join is settled. -/
-theorem settled_join {a : Bool} {t : Task} (hr : t.state = TaskRunning) (hw : t.wait = WaitJoin)
-    (hs : (stepAt t t.«at»).2 = true) : Settled a t := by
-  have hp : t.state ≠ TaskPassed := by rw [hr]; decide
-  have hwa : t.wait ≠ WaitAttestation := by rw [hw]; decide
-  exact ⟨⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs,
-    fun h => h.elim (fun h => absurd h hp) (fun h => absurd h hwa), fun h => absurd h hp, fun h => absurd h hwa⟩,
-    fun h => by rw [h.2] at hw; exact absurd hw (by decide), by rw [hw]; decide⟩
-
 /-- The fields outside the tasks that `Carried` and a held start read, the same in `x` as in `s`. -/
 def Frame (s x : State) : Prop :=
   x.generation = s.generation ∧ x.ownArchitect = s.ownArchitect ∧ x.attests = s.attests ∧ x.owed = s.owed ∧
@@ -1051,13 +1042,6 @@ theorem Moves.evidence {s : State} {a b : Stepping} (h : Moves s a.s) (he : Evid
 
 theorem Moves.arrived {s : State} {y : Stepping} (h : Moves s y.s) : Moves s (arrived y).s :=
   h.congr (by frame_rfl) rfl
-
-/-- The clear of the round a rejoin enters writes the rows and the linked pull requests alone (`clearRejoinedRound`). -/
-theorem Moves.clearRejoinedRound {s : State} {y : Stepping} {t : Task} {place : Int64} {step : LineStep}
-    (h : Moves s y.s) : Moves s (Workflow.clearRejoinedRound y t place step).s := by
-  obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame y t place step
-  rw [hr]
-  exact h.congr (by frame_rfl) rfl
 
 /-- A review consumed writes `movedAt` alone (`seeReview`). -/
 theorem Moves.seeReview {s : State} {y : Stepping} (h : Moves s y.s) (v : ReviewFact) :
@@ -1172,54 +1156,6 @@ theorem ledger_moves {P E : List (String × Int64)} {s s' : State} (hN : (s.task
     subst heq
     rw [← hue.1, ← hue.2] at hnP
     exact carried_idle hF hi hst hue.1.symm hl hue.2.symm hp ⟨hur, huw⟩ (Ledger.carried hL hus hnP)
-
-/-! ### Computations that may err (`Option`) -/
-
-/-- Every result of an `Option` computation meets `I`. -/
-def Opt {α : Type} (I : α → Prop) (o : Option α) : Prop := ∀ x, o = some x → I x
-
-theorem opt_pure {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (pure a) := by
-  intro x hx
-  cases hx
-  exact h
-
-theorem opt_failure {α : Type} {I : α → Prop} : Opt I (failure : Option α) := by
-  intro x hx
-  cases hx
-
-theorem opt_some {α : Type} {I : α → Prop} {a : α} (h : I a) : Opt I (some a) := by
-  intro x hx
-  cases hx
-  exact h
-
-theorem opt_bind {α β : Type} {I : β → Prop} {J : α → Prop} {m : Option α} {k : α → Option β}
-    (hm : Opt J m) (hk : ∀ a, J a → Opt I (k a)) : Opt I (m >>= k) := by
-  intro x hx
-  cases hm' : m with
-  | none => rw [hm'] at hx; cases hx
-  | some a => rw [hm'] at hx; exact hk a (hm a hm') x hx
-
-theorem opt_failure_bind {α β : Type} {I : β → Prop} {k : α → Option β} : Opt I ((failure : Option α) >>= k) :=
-  opt_bind (J := fun _ => False) opt_failure fun _ hf => hf.elim
-
-/-- A loop in `Option` keeps an invariant each pass keeps, whether the pass goes on or stops. -/
-theorem opt_forIn {α β : Type} (l : List α) (init : β) (f : α → β → Option (ForInStep β)) (I : β → Prop)
-    (h0 : I init) (hf : ∀ a ∈ l, ∀ b, I b → Opt (fun r => I r.value) (f a b)) : Opt I (forIn l init f) := by
-  induction l generalizing init with
-  | nil => exact opt_pure h0
-  | cons a l ih =>
-    rw [List.forIn_cons]
-    refine opt_bind (hf a List.mem_cons_self init h0) fun r hr => ?_
-    cases r with
-    | done b => exact opt_pure hr
-    | yield b => exact ih b hr fun a' ha' => hf a' (List.mem_cons_of_mem _ ha')
-
-/-- A branch, each side under its condition. -/
-theorem opt_dite {α : Type} {I : α → Prop} {c : Prop} [Decidable c] {a b : Option α} (ha : c → Opt I a)
-    (hb : ¬ c → Opt I b) : Opt I (if c then a else b) := by
-  split
-  · rename_i hc; exact ha hc
-  · rename_i hc; exact hb hc
 
 /-! ### The engine's finish of passed tasks -/
 
@@ -1652,6 +1588,16 @@ theorem returnsWork_frame (st : Stepping) (t : Task) (row : Row) (failed : List 
   repeat' split
   all_goals exact ⟨by frame_rfl, rfl⟩
 
+/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
+(`engineTellOwnOnMain`): no field `Carried` reads, and no task. -/
+theorem ownOnMain_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    Frame st.s (engineTellOwnOnMain st t row other).2.s ∧
+      (engineTellOwnOnMain st t row other).2.s.tasks = st.s.tasks := by
+  unfold engineTellOwnOnMain engineTell
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact ⟨by frame_rfl, rfl⟩
+
 /-- The engine's rejection writes evidence, told marks and the engine's tells (`engineRejectedAttestation`): no field
 `Carried` reads, and no task. -/
 theorem rejected_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
@@ -1661,6 +1607,7 @@ theorem rejected_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
   dsimp only [Id.run]
   repeat' (first
     | exact returnsWork_frame _ _ _ _ _
+    | exact ownOnMain_frame _ _ _ _
     | (refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
         (Q := fun d : Bool × Stepping => Frame st.s d.2.s ∧ d.2.s.tasks = st.s.tasks) _ _ _ (Or.inl rfl) ?_ ?_
        · intro id b hb
@@ -1717,36 +1664,10 @@ theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
   · rw [getD_ge (by simp; omega)]
     rfl
 
-/-- The rejoin of an attester whose own work is on main (`engineRejoinAttester`, LEGION 2026-12-19 01:28Z): where its
-first attesting place is a step of its line, the task runs there again, waiting for its join, which carries what it
-must in any state (`settled_join`), and the round of that step is cleared, which writes rows and linked pull requests
-alone; else it waits for its attestation. The join asked is an effect, and the mark of the move writes `movedAt`. -/
-theorem moves_engineRejoinAttester {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
-    (hwait : Moves s (engineWait y ti).s) : Moves s (engineRejoinAttester y ti).s := by
-  unfold engineRejoinAttester
-  dsimp only [Id.run]
-  split
-  · exact hwait
-  · rename_i hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hg
-    obtain ⟨-, hok⟩ := hg
-    refine Moves.arrived (?_ : Moves s (engineTell _ _).s)
-    show Moves s (Workflow.clearRejoinedRound _ _ _ _).s
-    refine Moves.clearRejoinedRound ?_
-    refine h.put (by frame_rfl) rfl ⟨rfl, rfl, ⟨rfl, rfl⟩, Or.inr (Or.inl (settled_join rfl rfl ?_))⟩
-    have hline : (SettleAttest.Rejoined (y.s.tasks.getD ti default)).line =
-      (y.s.tasks.getD ti default).line := rfl
-    show (stepAt (SettleAttest.Rejoined (y.s.tasks.getD ti default))
-      (firstAttesting (y.s.tasks.getD ti default))).2 = true
-    rw [stepAt_line hline]
-    simpa using hok
-
 /-- The engine's `returnAttested`, on the attester at `ti`, running at a step of a plan that attests, implementing
-nothing: it waits for its attestation (or, where its own pull request merged, is rejoined after the returns), tells the
-failed inputs' heads, and returns each failed input that passed to its last implementation step, idle
-(`moves_return`). The rejoin after the returns reads the attester again: it stands where the wait left it, since each
-return writes the task of a failed input, which the walk took passed, at an index the attester's, running, is not
-(`return_task_ne`). -/
+nothing: it waits for its attestation, tells the failed inputs' heads, and returns each failed input that passed to its
+last implementation step, idle (`moves_return`). Each return writes the task of a failed input, which the walk took
+passed, at an index the attester's, running, is not (`return_task_ne`). -/
 theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
     (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true)
@@ -1759,18 +1680,12 @@ theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : 
   dsimp only
   split
   · exact opt_failure_bind
-  generalize hT : (if (onMainByOwnPullRequest (y.s.tasks.getD ti default) &&
-      !implements (y.s.tasks.getD ti default)) = true then y else engineWait y ti) = x
-  have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning ∧
-      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true ∧
-      x.s.attests = y.s.attests ∧
-      implements (x.s.tasks.getD ti default) = implements (y.s.tasks.getD ti default) := by
+  generalize hT : engineWait y ti = x
+  have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning := by
     rw [← hT]
-    split
-    · exact ⟨h, hr, hs, rfl, rfl⟩
-    · obtain ⟨hA, hS, hL, hAt⟩ := engineWait_task y ti
-      exact ⟨hwait, hS.trans hr, by rw [hAt, stepAt_line hL]; exact hs, hA, implements_line hL⟩
-  obtain ⟨hxm, hxr, hxs, hxa, hxi⟩ := hx
+    obtain ⟨-, hS, -, -⟩ := engineWait_task y ti
+    exact ⟨hwait, hS.trans hr⟩
+  obtain ⟨hxm, hxr⟩ := hx
   refine opt_bind (J := fun z : Stepping =>
       Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
     (opt_forIn (I := fun z : Stepping => Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
@@ -1797,16 +1712,7 @@ theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : 
         exact absurd hnp (by decide)
       rw [return_task_ne hne]
       exact hb.2
-  · have hwr : (w.s.tasks.getD ti default).state = TaskRunning := by rw [hw.2]; exact hxr
-    have hws : (stepAt (w.s.tasks.getD ti default) (w.s.tasks.getD ti default).«at»).2 = true := by
-      rw [hw.2]; exact hxs
-    have hwa : w.s.attests = true := by rw [hw.1.frame.2.2.1, ← h.frame.2.2.1]; exact ha
-    have hwi : implements (w.s.tasks.getD ti default) = false := by rw [hw.2, hxi]; exact hi
-    split
-    · refine opt_pure (moves_engineRejoinAttester hw.1 (moves_engineWait hw.1 hwr hws hwa ?_))
-      intro h'
-      exact absurd (hwi.symm.trans h') (by decide)
-    · exact opt_pure hw.1
+  · exact opt_pure hw.1
 
 /-- The place a return of a task's own step sends it to is a step of its line. -/
 theorem returnPlace_step {c : Task} (hs : (stepAt c c.«at»).2 = true) : (stepAt c (returnPlace c 0)).2 = true := by

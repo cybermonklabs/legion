@@ -138,9 +138,7 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing",
-      "Cores.Workflow.EngineRejoinRound",
-      "Cores.Workflow.Faults.EngineRejoinKeepsRound"
+      "Cores.Workflow.Witnesses.ReachMergeMissing"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -8036,26 +8034,6 @@
       "name": "Workflow.ReviewHandler.handler_cases",
       "module": "Cores.Workflow.ReviewHandler",
       "test": "TestLean_ReviewHandler_handler_cases"
-    },
-    {
-      "name": "Workflow.EngineRejoinRound.engineRejoin_clears",
-      "module": "Cores.Workflow.EngineRejoinRound",
-      "test": "TestLean_EngineRejoinRound_engineRejoin_clears"
-    },
-    {
-      "name": "Workflow.Faults.EngineRejoinKeepsRound.preRejoin_rejoins",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_preRejoin_rejoins"
-    },
-    {
-      "name": "Workflow.Faults.EngineRejoinKeepsRound.fires_row",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_fires_row"
-    },
-    {
-      "name": "Workflow.Faults.EngineRejoinKeepsRound.fires",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_fires"
     }
   ],
   "faults": [
@@ -10277,16 +10255,6 @@
       "test": "TestLean_Faults_HeldReleaseEarly_refutes",
       "valid": "Workflow.Faults.HeldReleaseEarly.fixed",
       "valid_test": "TestLean_Faults_HeldReleaseEarly_fixed"
-    },
-    {
-      "id": "engine-rejoin-kept-decision",
-      "kind": "lean",
-      "module": "Cores.Workflow.Faults.EngineRejoinKeepsRound",
-      "refutes": "Workflow.EngineRejoinRound.engineRejoin_clears",
-      "witness": "Workflow.Faults.EngineRejoinKeepsRound.refutes",
-      "test": "TestLean_Faults_EngineRejoinKeepsRound_refutes",
-      "valid": "Workflow.Faults.EngineRejoinKeepsRound.control",
-      "valid_test": "TestLean_Faults_EngineRejoinKeepsRound_control"
     }
   ]
 }
