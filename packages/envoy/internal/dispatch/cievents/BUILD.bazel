@@ -40,6 +40,7 @@ go_test(
         "run_facts_test.go",
         "runs_order_test.go",
         "runs_test.go",
+        "suite_facts_test.go",
         "suites_helpers_test.go",
         "suites_test.go",
     ],
@@ -50,9 +51,14 @@ go_test(
     services = ["postgres"],  # keep
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/logging",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
     ],
