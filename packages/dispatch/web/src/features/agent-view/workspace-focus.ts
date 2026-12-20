@@ -88,6 +88,7 @@ export function useWorkspaceFocusFallback(
   const settle = useRef<(() => void) | null>(null);
   // The test of a cause the shown workspace reads (`lossCaused`); none while it is not shown.
   const caused = useRef(NO_CAUSE);
+  const layoutCaused = useRef(NO_CAUSE);
 
   useLayoutEffect(() => {
     const region = root.current;
@@ -99,18 +100,15 @@ export function useWorkspaceFocusFallback(
     let height = window.innerHeight;
     // The resize being answered: its watch on the pane area (`onResize`), until it ends.
     let resizing: ResizeObserver | null = null;
-    // Whether the loss found now is the reader's or the window's. A loss already accepted
-    // and waiting for its target (`FOCUS_PENDING`) keeps its cause after the press or the
-    // resize ends.
-    const lossCaused = () =>
-      retry.current !== null ||
+    const geometryCaused = () =>
       pressMadeIn(region) ||
       resizing !== null ||
-      // A viewport the `resize` listener has not answered yet is a resize whose event is still
-      // to come, not the absence of one.
       window.innerWidth !== width ||
       window.innerHeight !== height;
+    // A pending focus target keeps its hand-off's cause, not ownership of later geometry.
+    const lossCaused = () => retry.current !== null || geometryCaused();
     caused.current = lossCaused;
+    layoutCaused.current = geometryCaused;
 
     const finishResize = () => {
       resizing?.disconnect();
@@ -194,7 +192,7 @@ export function useWorkspaceFocusFallback(
       height = nextHeight;
       finishResize();
       const box = area.current;
-      if (focused === null || box === null) return;
+      if (box === null) return;
       // A new observation reports the pane area once it is laid out at the new size, even when the
       // open column absorbed the whole resize and the area kept its width. The resize ends there
       // if the workspace has committed that width already, else once the commit that brings it
@@ -228,6 +226,7 @@ export function useWorkspaceFocusFallback(
       document.removeEventListener("focusout", forgetOnBlur, true);
       clear();
       caused.current = NO_CAUSE;
+      layoutCaused.current = NO_CAUSE;
     };
   }, [area, root, sheetTrigger, shown]);
 
@@ -238,7 +237,7 @@ export function useWorkspaceFocusFallback(
   useLayoutEffect(() => {
     target.current = targetFor;
     committedWidth.current = areaWidth;
-    focusOnNarrowing(caused.current);
+    focusOnNarrowing(caused.current, layoutCaused.current);
     const restore = retry.current;
     const settled = settle.current;
     if (restore === null && settled === null) return;

@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A failure reported at a step with no earlier implementation step returns the task to that same
+  step, one pass on, as the workflow core decides. The completion route answered 500
+  `FACT_APPLY_FAILED` and moved nothing, because the core's entry into the place cleared the row of
+  the report its return carries before the start read it; the start now reads that report from the
+  row the entry cleared. A replay of the same report returns the task no second time.
+time: 2026-12-20T01:07:55Z
+custom:
+    Issue: INFRA-3570

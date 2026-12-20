@@ -6,18 +6,20 @@ import { registerEnvoyMessageRenderer } from "./envoy-message-renderer";
 const SESSION = "01a01111-2222-7333-4444-555555555555";
 const PEER = "01a0cccc-dddd-7eee-ffff-0123456789ab";
 
+const GLYPHS = {
+  topLeft: "+",
+  topRight: "+",
+  bottomLeft: "+",
+  bottomRight: "+",
+  horizontal: "-",
+  vertical: "|",
+};
+
 /** A theme that adds no colour, so a row reads the card's characters alone. */
 const theme: MessageRendererTheme = {
   fg: (_color, text) => text,
   bold: (text) => text,
-  boxRound: {
-    topLeft: "+",
-    topRight: "+",
-    bottomLeft: "+",
-    bottomRight: "+",
-    horizontal: "-",
-    vertical: "|",
-  },
+  boxRound: GLYPHS,
 };
 
 function renderer(): MessageRenderer {
@@ -162,5 +164,85 @@ describe("a collapsed envoy-message card", () => {
 
     const long = dispatchMessage("Ship it?");
     expect(textRows(long, true)).toEqual(trimmed(long.split("\n")));
+  });
+});
+
+describe("an envoy-message card's rows", () => {
+  /** The card's rows for `content`, expanded, at `width`, painted with `host`'s theme. */
+  function rows(content: string, width: number, host = theme): readonly string[] {
+    const card = renderer()({ customType: "envoy-message", content }, { expanded: true }, host);
+    if (card === undefined) throw new Error("renderer returned no card");
+    return card.render(width);
+  }
+
+  /** One text row of a bordered card whose interior is `inner` columns wide. */
+  function boxed(text: string, inner: number): string {
+    return `|${` ${text}`.padEnd(inner)}|`;
+  }
+
+  test("draw a bordered card with the box glyphs of either host's theme", () => {
+    const upstream: MessageRendererTheme = {
+      fg: theme.fg,
+      bold: theme.bold,
+      symbols: { box: GLYPHS },
+    };
+    const expected = [
+      `+${"-".repeat(28)}+`,
+      boxed("", 28),
+      boxed("envoy-message", 28),
+      boxed("", 28),
+      boxed("envoy:", 28),
+      boxed("  summary: hi", 28),
+      boxed("", 28),
+      `+${"-".repeat(28)}+`,
+    ];
+    expect(rows("envoy:\n  summary: hi", 30)).toEqual(expected);
+    expect(rows("envoy:\n  summary: hi", 30, upstream)).toEqual(expected);
+  });
+
+  test("are each exactly the width, breaking inside a word or wide text only where it is wider than a row", () => {
+    const content = `${"a".repeat(50)} 漢字漢字漢字漢字漢字漢字 short words`;
+    for (const width of [5, 7, 12, 40, 200]) {
+      const drawn = rows(content, width);
+      expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+      const text = drawn
+        .slice(1, -1)
+        .map((row) => row.slice(1, -1))
+        .join("");
+      expect(text.replaceAll(" ", "")).toBe(`envoy-message${content.replaceAll(" ", "")}`);
+    }
+  });
+
+  test("are each exactly the width on a card too narrow for its border, down to one column", () => {
+    for (const width of [1, 2, 3, 4]) {
+      const drawn = rows("one two three", width);
+      expect(drawn.map((row) => Bun.stringWidth(row))).toEqual(drawn.map(() => width));
+      expect(drawn.join("").replaceAll(" ", "")).toBe("envoy-messageonetwothree");
+    }
+  });
+
+  test("start an indented word that fits no row after its indent on the first row, with no blank row before it", () => {
+    // At 14 columns the text is 10 wide: the label takes rows 2 and 3, the blank row 4.
+    expect(rows("    abcdefgh", 14).slice(5, 7)).toEqual([boxed("abcdefgh", 12), boxed("", 12)]);
+  });
+
+  test("are no card at all on a theme with neither host's box glyphs, so the host draws its own", () => {
+    const bare = { fg: theme.fg, bold: theme.bold } as unknown as MessageRendererTheme;
+    expect(
+      renderer()({ customType: "envoy-message", content: "hi" }, { expanded: true }, bare)
+    ).toBe(undefined);
+  });
+
+  test("break a line at its spaces", () => {
+    expect(rows("one two three", 12).slice(5, 7)).toEqual([
+      boxed("one two", 10),
+      boxed("three", 10),
+    ]);
+  });
+
+  test("show terminal escapes and control characters as nothing, and a tab as three spaces", () => {
+    expect(rows("envoy:\n  message: \x1b[31mred\x1b[0m\tdone\x07", 30)[5]).toBe(
+      boxed("  message: red   done", 28)
+    );
   });
 });

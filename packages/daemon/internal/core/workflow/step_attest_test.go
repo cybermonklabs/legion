@@ -323,6 +323,34 @@ func attestSequences() []sequence {
 		s.Tasks[2].Needs = []string{"a", "b", "d"}
 	}
 
+	// reentered is attesting with c's testing step entered again on the tester's entry 2 at head c1,
+	// the head the pull request stands at (INFRA-9239). The tester's claim can still serve entry 1,
+	// or no entry, while the run its completion is of stands on entry 2; rule 8 takes such a
+	// completion, and the route's read of it names the run's entry.
+	reentered := with(attesting(), func(s *State) {
+		s.Runs = append(s.Runs, Run{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Given: true})
+	})
+	servingEntry := func(served, read int64) Report {
+		return cReport(func(r *Report) { r.Entry, r.Read.Entry = served, read })
+	}
+	onEntry2 := func(a Attestation) Attestation {
+		a.Entry = 2
+		return a
+	}
+	takenOnEntry2 := func(r Report) []step {
+		return []step{{NewReport(200, r), with(reentered, func(s *State) {
+			s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+			s.Rows = []Row{cRow(r, 200)}
+			s.MovedAt = 200
+			s.Evidence = []Attestation{onEntry2(evidenceOfC("a", "a1", VerdictPass)), onEntry2(evidenceOfC("b", "b1", VerdictPass))}
+			s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+			s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+			s.LastEffect = 3
+		}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+			stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 2, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+			{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 2}}}}}
+	}
+
 	return []sequence{
 		named(sequence{start: fenced(landed), steps: []step{{NewReport(200, atH1), spent(fenced(landed), 1, atH1),
 			[]Effect{refuse(1, 409, "HANDOFF_HEAD_MERGED_FORWARD", defaultWords)}}}},
@@ -410,6 +438,16 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",
 			"a head is taken with no proof that it holds an input"),
+		named(sequence{start: reentered, steps: takenOnEntry2(servingEntry(1, 2))},
+			"a completion from a claim still serving the entry before, at the recorded head, is taken on a read of the run's entry",
+			"the read is held to the entry the claim serves as well as the run's, so no read can pass"),
+		named(sequence{start: reentered, steps: takenOnEntry2(servingEntry(0, 2))},
+			"a completion from a claim that serves no entry is taken on a read of the run's entry",
+			"the read is held to the entry the claim serves as well as the run's, so no read can pass"),
+		named(sequence{start: reentered, steps: []step{{NewReport(200, servingEntry(1, 1)), refused(reentered, 1),
+			[]Effect{refuse(1, 409, "ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded")}}}},
+			"a read of the entry before the one the run stands on, raised after the route's read, is refused unspent",
+			"the read is not held to the run's entry"),
 
 		{
 			name: "an attester's pass keeps its evidence and the heads its read proved joined, and each input it completes is done",
