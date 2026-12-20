@@ -856,14 +856,14 @@ esac
     { mode: 0o755 }
   );
   const settings = validSettings(dir);
-  const step = (out: string, env: Record<string, string> = {}) =>
+  const step = (out: string, env: Record<string, string> = {}, tests = "TestArtifact") =>
     client(
       repo,
       [
         "--ref",
         "HEAD",
         "--step",
-        "packages/daemon:./internal/intake:TestArtifact",
+        `packages/daemon:./internal/intake:${tests}`,
         "--session",
         "abc",
         "--session-title",
@@ -903,7 +903,7 @@ test("the client exits 3 on a failed Job and prints its failure reason", () => {
   expect(failedJob.stderr.toString()).toContain("test process exited 137");
 });
 
-test.each(["FAIL", "SKIP", "MISSING"])("the client fails a step whose verdict is %s", (verdict) => {
+test.each(["FAIL", "MISSING"])("the client fails a step whose verdict is %s", (verdict) => {
   const { dir, fixture, step } = artifactJob();
   writeFileSync(
     join(fixture, "verdict.tsv"),
@@ -913,6 +913,50 @@ test.each(["FAIL", "SKIP", "MISSING"])("the client fails a step whose verdict is
   expect(failed.exitCode).toBe(1);
   expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
   expect(failed.stdout.toString()).toContain("VERDICT fail");
+});
+
+// A requested test that skipped is no pass, and no failure either: the verdict names it apart.
+test("the client reports a step whose requested test skipped as a skip, not a failure", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tSKIP\t./internal/intake\n");
+  const skipped = step(join(dir, "SKIP"));
+  expect(skipped.exitCode).toBe(4);
+  expect(skipped.stdout.toString()).toContain(
+    "RESULT TestArtifact skip packages=./internal/intake\n"
+  );
+  expect(skipped.stdout.toString()).toContain("VERDICT skip tests=TestArtifact\n");
+  expect(skipped.stdout.toString()).not.toContain("VERDICT fail");
+});
+
+test("the client reports a skip beside a passing test as a skip", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(
+    join(fixture, "verdict.tsv"),
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tPASS\t./internal/intake\n"
+  );
+  const besidePass = step(join(dir, "skip-beside-pass"), {}, "TestArtifact,TestOther");
+  expect(besidePass.exitCode).toBe(4);
+  expect(besidePass.stdout.toString()).toContain("VERDICT skip tests=TestArtifact\n");
+});
+
+test("the client fails a skip beside a failing test", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(
+    join(fixture, "verdict.tsv"),
+    "1\tTestArtifact\tSKIP\t./internal/intake\n1\tTestOther\tFAIL\t./internal/intake\n"
+  );
+  const besideFail = step(join(dir, "skip-beside-fail"), {}, "TestArtifact,TestOther");
+  expect(besideFail.exitCode).toBe(1);
+  expect(besideFail.stdout.toString()).toContain("VERDICT fail");
+});
+
+test("the client fails a skip in a step whose exit code is nonzero", () => {
+  const { dir, fixture, step } = artifactJob();
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tSKIP\t./internal/intake\n");
+  writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
+  const skippedInAFailedStep = step(join(dir, "skip-failed-step"));
+  expect(skippedInAFailedStep.exitCode).toBe(1);
+  expect(skippedInAFailedStep.stdout.toString()).toContain("VERDICT fail");
 });
 
 test("the client fails a step whose exit code is nonzero though its test passed", () => {
