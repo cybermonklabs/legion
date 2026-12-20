@@ -1,5 +1,6 @@
 import Cores.Workflow.Fact
 import Cores.Workflow.Rows.Inputs
+import Cores.Workflow.ProofsBase
 
 /-!
 # Progress: after every fact, every open task of an issue that wants agents has a next move
@@ -29,13 +30,15 @@ lemmas, `ProgressRelease.lean`):
   dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2): something holds the agent (`Blocked`: a running step,
   or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
   no move (Main, 2026-12-19): the close's `AgentAvailable` leaves none (`HeldBlocked`).
-- M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep). The task has
-  started: a task waiting at no act stands at no step (`Retro.place_zero_no_step`), so an open run at its place 0 is
-  no run of its step, and its report moves no step of it (Main, 2026-12-20, on RunStartCheck's 1f: the retro beside
-  the merge left open under a stopped task that waits at no act for its needs, `plan_stop.go:484-491` at 1f57adef, a
-  named gap pending t-retro-end, `infra-6532/retro-end-main` 1c68939d, `Engine.endRetroBesideMerge`; `Faults/RetroAtNoAct.lean`).
-  The proofs build M3 only for a task that has started (`Close.idle_direct`); a task
-  waiting at no act moves by M9 or M6 (`Close.byRank_next`).
+- M3 `report`: the run of its step is open, its report is owed (R17, R34, R42's silence sweep), and the core's report
+  step takes some completion that run can send (`ReportOpen`, LEGION 2026-12-20 11:08:59Z): an owed report every
+  completion of whose run is refused is no move (a merger's report while the record holds no pull request, 409
+  MERGE_NO_PULL_REQUEST, counted as one before). The task has started: a task waiting at no act stands at no step
+  (`Retro.place_zero_no_step`), so an open run at its place 0 is no run of its step, and its report moves no step of it
+  (Main, 2026-12-20, on RunStartCheck's 1f: the retro beside the merge left open under a stopped task that waits at no
+  act for its needs, `plan_stop.go:484-491` at 1f57adef, a named gap pending t-retro-end, `infra-6532/retro-end-main`
+  1c68939d, `Engine.endRetroBesideMerge`; `Faults/RetroAtNoAct.lean`). The proofs build M3 only for a task that has
+  started (`Close.idle_direct`); a task waiting at no act moves by M9 or M6 (`Close.byRank_next`).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
 - M6 `waitsOn`: it waits for another open task's milestone (R7, R24), and that task can move. `NextMove` is inductive,
@@ -89,6 +92,31 @@ def ReportTaken (s : State) (t : Task) : Prop :=
     (rowAt s.rows t.id t.«at» r.role).completed ≠ 0 ∧ WaitsAfterReport t
 
 instance (s : State) (t : Task) : Decidable (ReportTaken s t) := by unfold ReportTaken; infer_instance
+
+/-- A completion the open run `o` can send (`handoff_complete`): the daemon stamps the run's task, role, claim and
+entry, and the generation the claim serves (`api/handoff.go:576-581`; `:786`, `supervise.Claim.ServingAt`); every other
+field (key, commit, verdict, summary, body, record, version, session, failed tasks, return place, rating, reason,
+attestation read, and the daemon's write result) is the worker's or the daemon's to give. -/
+def RunSends (o : OpenRun) (r : Report) : Prop :=
+  r.task = o.task ∧ r.role = o.role ∧ r.claim = o.claim ∧ r.entry = o.entry ∧
+    r.generation = o.generation ∧ r.serving = o.generation
+
+instance (o : OpenRun) (r : Report) : Decidable (RunSends o r) := by unfold RunSends; infer_instance
+
+/-- M3, R17 and R34 (LEGION 2026-12-20 11:08:59Z): the report of the open run of the task's step is owed
+(`ReportOwed`'s clauses, on one open run), and the core's report step takes some completion that run can send
+(`Taken`, `ProofsBase.lean`: rules 1 to 16a and 9a pass it and rule 17 takes it, `report_taken`). An owed report every
+completion of whose run is refused is no move. -/
+def ReportOpen (s : State) (t : Task) : Prop :=
+  ∃ o ∈ s.openRuns, o.task = t.id ∧ o.place = t.«at» ∧ o.generation = s.generation ∧
+    ((rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t) ∧
+    ∃ r, RunSends o r ∧ Taken s r
+
+/-- **M3 asks more than it did** (LEGION 2026-12-20 11:08:59Z): an owed report that some completion of its run would
+end is an owed report (`ReportOwed`). -/
+theorem reportOpen_owed {s : State} {t : Task} (h : ReportOpen s t) : ReportOwed s t := by
+  obtain ⟨o, ho, h1, h2, h3, hc, -⟩ := h
+  exact ⟨o, ho, h1, h2, h3, hc⟩
 
 /-! ## M2: a held start and what holds its agent -/
 
@@ -251,9 +279,12 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
       (∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task → NextMove reaches s u) →
       NextMove reaches s t
-  /-- M3. Of a task that has started (Main's decision of 2026-12-20; the module's docstring): before it, M3 read
-  `Idle t → ReportOwed s t → NextMove reaches s t`, which an open run at place 0 met for a task waiting at no act. -/
-  | report {t : Task} : Idle t → ¬ Unstarted t → ReportOwed s t → NextMove reaches s t
+  /-- M3. Of a task that has started (Main's decision of 2026-12-20), whose owed report some completion of its run
+  would end (`ReportOpen`, LEGION 2026-12-20 11:08:59Z). Before it, M3 read `Idle t → ¬ Unstarted t → ReportOwed s t →
+  NextMove reaches s t`: a merger whose every completion gets 409 MERGE_NO_PULL_REQUEST counted as having a move
+  (`Faults/ReportRefusedM3.lean`). Before Main's decision of 2026-12-20 it read `Idle t → ReportOwed s t → NextMove
+  reaches s t`, which an open run at place 0 met for a task waiting at no act. -/
+  | report {t : Task} : Idle t → ¬ Unstarted t → ReportOpen s t → NextMove reaches s t
   /-- M4 -/
   | read {t : Task} : Attesting t → ReadDue s t → NextMove reaches s t
   /-- M5 -/
