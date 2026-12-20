@@ -96,6 +96,14 @@ var copyRules = map[string]copyTableRule{
 		KeyCols:       []string{"project_key"},
 		Why:           "project ACL memberships, shared once per project (probe projects add their own rows in step 6)",
 	},
+	"core_outage_items": {
+		Table: copyRuleGlobal,
+		Why:   "the Legion-outage route's issue for each project's outage item, at most one open per project (core_outage_one_open_per_project); kept once with its project, since a replica of a row would repeat its (project, item) key and open a second outage",
+	},
+	"core_outage_effects": {
+		Table: copyRuleGlobal,
+		Why:   "each obligation join and end the Legion-outage route applied to a project's outage item, keyed by that item; kept once with core_outage_items",
+	},
 	"delivery_settings": {
 		Table: copyRuleGlobal,
 		Why:   "singleton deployment delivery settings",

@@ -629,6 +629,7 @@ var familyTable = []struct {
 		"GET /api/v1/people",
 		"POST /api/v1/projects/{key}/delivery-rank",
 		"POST /api/v2/projects/{key}/delivery-rank",
+		"POST /api/v2/projects/{key}/legion-outages",
 		"GET /api/v1/projects/{key}/legion/observations",
 		"GET /api/v2/projects/{key}/legion/observations",
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge",
