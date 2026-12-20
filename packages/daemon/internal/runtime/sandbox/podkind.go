@@ -435,9 +435,10 @@ func (issuePod) secretAnnotations(l launch) map[string]string {
 
 // initContainers is workspace-init, which fills the clone directly on the issue volume. It mounts
 // the provisioning Secret and its in-memory TMPDIR for its one-shot credentials, the issue volume,
-// and the config home that holds the clone's jj configuration. It takes the pod's one
-// reservation, which adds nothing to the pod's: the scheduler counts a pod's request as the larger
-// of its main containers' sum and its largest init container. A pod that mounts a virtual
+// the config home that holds the clone's jj configuration, and, where the cache is a git cache,
+// the git cache's CA (gitCacheClientMounts). It takes the pod's one reservation, which adds
+// nothing to the pod's: the scheduler counts a pod's request as the larger of its main
+// containers' sum and its largest init container. A pod that mounts a virtual
 // workspace runs the vws sidecar first (vwsSidecar), and its workspace-init is told --virtual and
 // sees the sidecar's mounts under VWSRoot.
 func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
@@ -453,6 +454,7 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 		{Name: issueVolume, MountPath: TreeRoot},
 		{Name: configVolume, MountPath: xdgConfigHome},
 	}
+	mounts = append(mounts, gitCacheClientMounts(l.cacheURL)...)
 	var sidecar []corev1.Container
 	if l.virtual != nil {
 		command = append(command, "--virtual")
@@ -477,10 +479,10 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 // vwsSidecar is the vws container of a pod that mounts a virtual workspace: a native sidecar,
 // started before workspace-init and running for the pod's life, that runs vwsd as root with every
 // privilege, which mounting the raw block device, FUSE and an overlay with trusted xattrs in the
-// guest's kernel needs. It reads objects from the issue's store over TLS with the CA of the
-// provisioning Secret and the token that store takes (vwsTokenKey), and shares its mounts with the
-// pod through VWSRoot. Its startup probe holds workspace-init until vwsd answers on its admin
-// socket, ready or unavailable. Its reservation is its own, on top of the issue pod's
+// guest's kernel needs. It reads objects from the issue's store over TLS with the CA that store's
+// certificate chains to (cacheCAFile) and the token that store takes (vwsTokenKey), and shares its
+// mounts with the pod through VWSRoot. Its startup probe holds workspace-init until vwsd answers
+// on its admin socket, ready or unavailable. Its reservation is its own, on top of the issue pod's
 // (vwsResources).
 func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 	owner := fmt.Sprintf("%d:%d", podUser, podUser)
@@ -489,7 +491,7 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 		Image: r.image,
 		Command: []string{
 			vwsdBinary, "pod", "--device", vwsDiskDevice, "--run", vwsRunDir, "--owner", owner,
-			"--cache-store", l.cacheURL, "--cache-ca-file", ProvisionDir + "/" + cacheCAKey,
+			"--cache-store", l.cacheURL, "--cache-ca-file", cacheCAFile(l.cacheURL),
 			"--cache-token-file", ProvisionDir + "/" + vwsTokenKey(l.cacheURL), "--repo", l.spec.Repository.String(),
 		},
 		RestartPolicy: new(corev1.ContainerRestartPolicyAlways),
@@ -499,10 +501,10 @@ func (r *Runtime) vwsSidecar(l launch) corev1.Container {
 			FailureThreshold: 120,
 		},
 		VolumeDevices: []corev1.VolumeDevice{{Name: vwsDiskVolume, DevicePath: vwsDiskDevice}},
-		VolumeMounts: []corev1.VolumeMount{
+		VolumeMounts: append([]corev1.VolumeMount{
 			vwsMount(corev1.MountPropagationBidirectional),
 			{Name: provisionVolume, MountPath: ProvisionDir, ReadOnly: true},
-		},
+		}, gitCacheClientMounts(l.cacheURL)...),
 		Resources:       vwsResources(),
 		SecurityContext: &corev1.SecurityContext{Privileged: new(true), RunAsUser: new(int64(0)), RunAsNonRoot: new(false)},
 	}
@@ -520,6 +522,41 @@ func vwsTokenKey(store string) string {
 		return provisionTokenKey
 	}
 	return cacheTokenKey
+}
+
+// cacheCAFile is the file of the CA the certificate of the cache at store chains to, as the vws
+// sidecar and workspace-init read it, by the rule vwsTokenKey follows: a git cache's is ca.crt of
+// the namespace's git-cache-client ConfigMap (gitCacheClientMounts), the repository cache's the
+// provisioning Secret's cacheCAKey.
+func cacheCAFile(store string) string {
+	if stockgit.IsGitServer(store) {
+		return gitCacheClientDir + "/" + gitCacheCAKey
+	}
+	return ProvisionDir + "/" + cacheCAKey
+}
+
+// gitCacheClientMounts are the mounts of the git-cache-client volume (gitCacheClientVolumes) in a
+// container that reads the git cache at store: the one read-only mount at gitCacheClientDir, and
+// none where store is the repository cache.
+func gitCacheClientMounts(store string) []corev1.VolumeMount {
+	if !stockgit.IsGitServer(store) {
+		return nil
+	}
+	return []corev1.VolumeMount{{Name: gitCacheClientVolume, MountPath: gitCacheClientDir, ReadOnly: true}}
+}
+
+// gitCacheClientVolumes are the volumes of a pod whose cache is at store: where it is a git cache,
+// the git-cache-client ConfigMap's ca.crt alone, readable by every container's user; none for
+// the repository cache.
+func gitCacheClientVolumes(store string) []corev1.Volume {
+	if !stockgit.IsGitServer(store) {
+		return nil
+	}
+	return []corev1.Volume{{Name: gitCacheClientVolume, VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+		LocalObjectReference: corev1.LocalObjectReference{Name: gitCacheClientConfigMap},
+		Items:                []corev1.KeyToPath{{Key: gitCacheCAKey, Path: gitCacheCAKey}},
+		DefaultMode:          new(int32(0o444)),
+	}}}}
 }
 
 // vwsMount is the shared volume at VWSRoot: Bidirectional in the sidecar, whose mounts there reach
@@ -540,17 +577,18 @@ func vwsResources() corev1.ResourceRequirements {
 }
 
 // initVolumes are the provisioning material workspace-init mounts: the provisioning Secret
-// (provisionItems) and its in-memory TMPDIR; and, for a pod that mounts a virtual workspace, the
-// vws sidecar's raw block device, a generic ephemeral claim on the issue disk's class.
+// (provisionItems) and its in-memory TMPDIR; where the cache is a git cache, the git cache's CA
+// (gitCacheClientVolumes); and, for a pod that mounts a virtual workspace, the vws sidecar's raw
+// block device, a generic ephemeral claim on the issue disk's class.
 func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
-	volumes := []corev1.Volume{
+	volumes := append([]corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
 			SecretName:  secretName(l.name),
 			Items:       r.provisionItems(),
 			DefaultMode: new(int32(0o440)),
 		}}},
 		{Name: tempVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
-	}
+	}, gitCacheClientVolumes(l.cacheURL)...)
 	if l.virtual == nil {
 		return volumes
 	}

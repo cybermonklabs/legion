@@ -423,6 +423,18 @@ const (
 	vwsdBinary    = "/opt/lattice/bin/vwsd"
 )
 
+// The git cache's client object in the pod's namespace (INFRA-4651, lattice's gitcache/deploy,
+// readerclient.go): the ConfigMap git-cache-client, whose ca.crt is the CA the git cache's
+// certificate chains to. A pod whose cache is a git cache (stockgit.IsGitServer) projects that
+// key at gitCacheClientDir for its vws sidecar and its workspace-init (cacheCAFile); a pod of the
+// repository cache mounts none of it.
+const (
+	gitCacheClientVolume    = "git-cache-client"
+	gitCacheClientConfigMap = "git-cache-client"
+	gitCacheCAKey           = "ca.crt"
+	gitCacheClientDir       = launcher.FixedRoot + "/git-cache-client"
+)
+
 // volumeResetAnnotation is the reset mark on the Sandbox of an issue's kept volume. Its value names
 // the init container that failed on the volume for a cause local to it (localInitFailure), its exit
 // code and the uid of its pod (volumeFault). ReplacePod and the release write it in the patch that

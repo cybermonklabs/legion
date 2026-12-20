@@ -41,7 +41,8 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 - `git+https://HOST/…/<owner>/<repo>`, or `https://HOST/…/<owner>/<repo>` with or without `.git`, is a git cache, stock git served over HTTPS (INFRA-4651).
   It checks the pod's GitHub lease, `LEGION_PROVISION_TOKEN`, sent as HTTP Basic auth of `x-access-token`, so neither the sidecar nor `workspace-init` is told the repository cache's bearer.
   `workspace-init` fetches the default branch's commits from it with no tree and no blob, once a provision, where it must tell which commits are on the default branch, and runs `git merge-base --independent` over them; a checkout instead fetches the default branch from it (`git-cache-fetch`) before the delta from GitHub.
-  The address must end in the repository `--repo` names, and `LEGION_REPOSITORY_CACHE_CA_FILE` must name the CA its certificate chains to.
+  The address must end in the repository `--repo` names.
+  The sidecar and `workspace-init` trust the CA its certificate chains to, `ca.crt` of the `git-cache-client` ConfigMap in the pod's namespace, which the git cache's deploy writes (lattice's `gitcache/deploy`), projected read-only at `/var/run/legion/git-cache-client`; a repository cache's pod mounts no such volume and keeps the provisioning Secret's `LEGION_REPOSITORY_CACHE_CA`.
 
 A git cache is `--virtual`'s alone: a checkout pod told a `git+https://` address refuses it, since the checkout's own clone from the git cache is INFRA-4651's design step 6.
 

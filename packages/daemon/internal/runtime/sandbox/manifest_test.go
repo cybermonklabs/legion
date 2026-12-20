@@ -2263,6 +2263,13 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 				reviewer.Env, reviewer.Secrets = nil, nil
 				reviewer.ReviewHead = "0123456789abcdef0123456789abcdef01234567"
 				carry(podOf(t, r, reviewer), workerOf(t, r, reviewer))
+				// No golden case of manifestCases reads a git cache: its pod alone carries the
+				// git-cache-client volume (gitCacheClientVolumes).
+				gitCache := rootSpec(t)
+				gitCache.Env, gitCache.Secrets = nil, nil
+				onGitCache := launchOf(t, r, gitCache)
+				onGitCache.cacheURL = "git+https://git-cache.git-cache.svc.cluster.local/sjawhar/legion-smoke"
+				carry(r.podTemplate(onGitCache).Spec, workerOf(t, r, gitCache))
 				probe := r.probeManifest("legion-probe", ImageProbe{Contract: 5}, time.Time{}).Spec.PodTemplate.Spec
 				carry(probe, containerNamed(t, probe, probeContainer))
 			}

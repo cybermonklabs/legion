@@ -12,8 +12,9 @@ body: |-
   launcher `--workspace`, and every role's `LEGION_WORKSPACE` is
   `/vws/workspaces/<owner>/<repo>/<issue>`. A change of the block applies to each issue's next pod:
   a role started in a live pod is told the workspace that pod was built with. A pod volume named
-  `vws` or `vws-disk`, or a pod mount at `/vws`, is now refused. Daemon API contract entry
-  20261219182905 (`virtual-workspace-pod`). The `vws` sidecar's `--cache-token-file` follows its
+  `vws`, `vws-disk` or `git-cache-client`, or a pod mount at `/vws`, is now refused. Daemon API
+  contract entry 20261219182905 (`virtual-workspace-pod`). The `vws` sidecar's
+  `--cache-token-file` follows its
   `--cache-store` as `vwsd` routes it: a `git+https://` store, or an `https://` one with a path,
   is the git cache, which checks a GitHub token by HTTP Basic, so the sidecar reads
   `LEGION_PROVISION_TOKEN`, the pod's rotated GitHub lease; an `https://` store with no path is
@@ -26,7 +27,11 @@ body: |-
   branch's commits fetched from the cache with no tree and no blob (`git merge-base
   --independent`), and a checkout instead fetches the default branch from the cache (step
   `git-cache-fetch`) before the delta from GitHub. The address must end in the repository
-  `--repo` names and needs `LEGION_REPOSITORY_CACHE_CA_FILE`. A checkout pod's own clone from a
+  `--repo` names. On a git cache the sidecar's `--cache-ca-file` and workspace-init's
+  `LEGION_REPOSITORY_CACHE_CA_FILE` are `ca.crt` of the namespace's `git-cache-client`
+  ConfigMap, which the git cache's deploy writes, projected read-only at
+  `/var/run/legion/git-cache-client`; a repository cache's pod mounts no such volume and keeps
+  the provisioning Secret's `LEGION_REPOSITORY_CACHE_CA`. A checkout pod's own clone from a
   git cache is INFRA-4651 design step 6, owned by the Legion engine architect, and not this
   change: `provision` without `--virtual` still refuses a `git+https://` address. When the git
   cache serves Legion's repositories and the repository cache is deleted (INFRA-4651 design step

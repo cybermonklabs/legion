@@ -241,7 +241,7 @@ const sessionWriterAudienceFlag = "--session-writer-audience"
 func legionVolumeNames(roles []claim.Role, exchange bool) []string {
 	names := []string{
 		issueVolume, provisionVolume, tempVolume, configVolume, providersVolume, agentSecretsTokenVolume, workloadIdentityTokenVolume,
-		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume,
+		sessionWriterTokenVolume, roleHomesVolume, roleProbeVolume, testPGVolume, vwsVolume, vwsDiskVolume, gitCacheClientVolume,
 	}
 	if exchange {
 		names = append(names, agentSecretsExchangeVolume)
@@ -1461,7 +1461,8 @@ const (
 // provisions its own clone on the issue's own disk, which no other pod mounts at the same time.
 // The repository cache's bearer is named where the cache is the repository cache: a git cache
 // (stockgit.IsGitServer) checks the provisioning token instead, as the vws sidecar's does
-// (vwsTokenKey). The git origin comes last, and only where the deployment configures one
+// (vwsTokenKey). The CA file is the one the cache's certificate chains to (cacheCAFile), as the
+// sidecar's is. The git origin comes last, and only where the deployment configures one
 // (gitOriginEnvironment).
 func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 	cache := []corev1.EnvVar{{Name: "LEGION_REPOSITORY_CACHE_URL", Value: l.cacheURL}}
@@ -1473,7 +1474,7 @@ func (r *Runtime) initEnvironment(l launch) []corev1.EnvVar {
 		{Name: "TMPDIR", Value: initTempDir},
 		{Name: "LEGION_PROVISION_TOKEN_FILE", Value: ProvisionDir + "/" + provisionTokenKey},
 	}, cache, []corev1.EnvVar{
-		{Name: repocache.CacheCAFileEnv, Value: ProvisionDir + "/" + cacheCAKey},
+		{Name: repocache.CacheCAFileEnv, Value: cacheCAFile(l.cacheURL)},
 	}, xdgEnvironment(), r.gitOriginEnvironment())
 }
 
