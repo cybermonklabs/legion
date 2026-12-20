@@ -28,7 +28,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			st, records := migratedStore(t), NewStore()
 			row := OutboxRow{Kind: kind, Issue: "LEGION-208", Payload: []byte(`{}`), NextAt: at, CreatedAt: at}
 			if kind == OutboxKindNotice {
-				row.Payload = []byte(`{"kind":"pr-blocked","role":"architect"}`)
+				row.Payload = []byte(`{"kind":"pull-request-missing","role":"architect"}`)
 			}
 			inTx(t, st, func(tx pgx.Tx) { var err error; row.ID, err = records.EnqueueID(ctx, tx, row); must(t, err) })
 			read := func() OutboxRow {
@@ -69,7 +69,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 	for _, copyFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("rehold-copy-first-%t", copyFirst), func(t *testing.T) {
 			st, records := migratedStore(t), NewStore()
-			notice := Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+			notice := Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 			row, err := NewOutboxRow("LEGION-208", notice, at)
 			must(t, err)
 			inTx(t, st, func(tx pgx.Tx) {
@@ -216,11 +216,11 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 		var source, sibling OutboxRow
 		floor := at.Add(time.Hour)
 		inTx(t, st, func(tx pgx.Tx) {
-			row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, at)
+			row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, at)
 			must(t, err)
 			source.ID, err = records.EnqueueID(ctx, tx, row)
 			must(t, err)
-			n := Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap", ResendOf: source.ID, Resends: 1}
+			n := Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request", ResendOf: source.ID, Resends: 1}
 			row, err = NewOutboxRow("LEGION-208", n, at)
 			must(t, err)
 			row.RetryAfterAt = &floor
@@ -261,7 +261,7 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 				var row OutboxRow
 				inTx(t, st, func(tx pgx.Tx) {
 					var err error
-					row, err = NewOutboxRow("LEGION-208", Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, later)
+					row, err = NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, later)
 					must(t, err)
 					row.ID, err = records.EnqueueID(ctx, tx, row)
 					must(t, err)
@@ -335,11 +335,11 @@ func TestOutboxSendFloorsSurviveLogicalSendTransitions(t *testing.T) {
 			st, records := migratedStore(t), NewStore()
 			var source, copyID int64
 			inTx(t, st, func(tx pgx.Tx) {
-				row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, at)
+				row, err := NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, at)
 				must(t, err)
 				source, err = records.EnqueueID(ctx, tx, row)
 				must(t, err)
-				c, err := NewOutboxRow("LEGION-208", Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap", ResendOf: source, Resends: 1}, at)
+				c, err := NewOutboxRow("LEGION-208", Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request", ResendOf: source, Resends: 1}, at)
 				must(t, err)
 				copyID, err = records.EnqueueID(ctx, tx, c)
 				must(t, err)

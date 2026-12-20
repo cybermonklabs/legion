@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // hookPublisher is the listener with one operation run inside the publish: while the listener has
@@ -652,7 +653,7 @@ func newLostFinishArm(t *testing.T, tc lostFinishCase, base time.Time, lose bool
 			notify.ErrMessageRefused{Status: 413, Message: "too large to publish whole"})}
 	}
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(a.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: a.clock.Now}, quietLogger())
+	engine := workflow.New(a.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: a.clock.Now}, quietLogger(), workflowtest.Core)
 	a.runner = &outbox{log: quietLogger(), pool: a.pool, dispatchProject: "LEGION", records: a.records, notices: a.publisher,
 		supervisor: sup, project: "legion", now: a.clock.Now, engine: engine, gatedSteps: steps, failFinish: a.finishOnce}
 

@@ -206,6 +206,8 @@ var notRolePublishers = map[record.OutboxKind]string{
 	record.OutboxKindTaskPullRequestsClose:    "closes the pull requests of tasks on GitHub as the implement App; it launches no role and publishes nothing",
 	record.OutboxKindWaitDue:                  "hands a worker the task of its declared wait's time, or wakes its released pod for it, through the workflow and the claim's machine (waitDue); it publishes nothing to the listener",
 	record.OutboxKindAgentMessage:             "is a message for an agent whose claim the daemon released, and no executor publishes it (run has no case for it)",
+	record.OutboxKindCoreOutage:               "opens or closes the project's outage issue through Dispatch's outage route (coreOutage); it publishes nothing to the listener",
+	record.OutboxKindCorePoint:                "applies one point of an obligation in the workflow core's runner (corePoint); a notice the point queues is a notice or controller_notice row of its own",
 }
 
 // answerEnd is what an answer of the listener's publish route does to a role row (runRoleAnswer
@@ -496,7 +498,7 @@ func noticeFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleR
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_live")
 	runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: notices, supervisor: sup, project: "legion", now: time.Now}
 	return roleRig{runner: runner, pool: pool, topic: architectTopic(t, "LEGION-1"), holder: "ses_live"},
-		"LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+		"LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 }
 
 // roleMessageFlowRig is a plain role message to LEGION-208's implementer, a role this daemon
@@ -549,14 +551,14 @@ func hookPromptFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (r
 	return roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-implementer"}, "LEGION-208", firedHook
 }
 
-// capPromptFlowRig is the review round cap's prompt to LEGION-208's reviewer, a role this daemon
+// capPromptFlowRig is an attestation message to LEGION-208's reviewer, a role this daemon
 // supervises no claim of.
 func capPromptFlowRig(t *testing.T, notices outboxNotices, log *slog.Logger) (roleRig, string, record.OutboxPayload) {
 	t.Helper()
 	runner, _, pool := runnerIn(t, phase.Reviewing, "reviewing", notices, log)
 	token := mustClaimToken(t, "LEGION-208", claim.RoleReviewer)
 	return roleRig{runner: runner, pool: pool, topic: notify.RoleTopicPrefix + string(token), holder: "ses-reviewer"}, "LEGION-208",
-		record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: "The review round cap is reached: list every finding still open, agreed with the task's other agents."}
+		record.CapPrompt{Role: claim.RoleReviewer, Claim: token, Body: "Input task b passed its attestation at head h2."}
 }
 
 // updateAskFlowRig is an update round's ask (askedRound) to LEGION-208's tester, whose claim

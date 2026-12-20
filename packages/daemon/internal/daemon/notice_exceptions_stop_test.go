@@ -62,12 +62,12 @@ func TestTheNoticeConsumerReadsTheListenersStopExceptions(t *testing.T) {
 	if err := json.Unmarshal([]byte(payloadRaw), &inner); err != nil {
 		t.Fatalf("decode captured exception payload: %v", err)
 	}
-	noticePayload, err := json.Marshal(record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"})
+	noticePayload, err := json.Marshal(record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"})
 	if err != nil {
 		t.Fatalf("encode notice payload: %v", err)
 	}
 	inner["original_topic"] = architectTopic(t, "LEGION-1")
-	inner["payload_summary"] = "pr-blocked on LEGION-2"
+	inner["payload_summary"] = "pull-request-missing on LEGION-2"
 	inner["payload"] = string(noticePayload)
 	inner["dedupe_key"] = "legion-outbox:11"
 	rewrittenInner, err := json.Marshal(inner)

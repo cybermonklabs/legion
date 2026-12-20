@@ -525,11 +525,11 @@ func TestOneNoticePublishIsQueuedAgainOnceFromAnswersAndExceptions(t *testing.T)
 		floor := now.Add(5 * time.Minute)
 		publisher := &outboxPublisher{err: confirmedAnswer(notify.ReasonReceiptTimeout, "ses_stopped")}
 		runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: func() time.Time { return now }}
-		notice := record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}
+		notice := record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}
 		row := mustOutboxRow(t, "LEGION-2", notice, now)
 		row.RetryAfterAt = &floor
 		row = leasedOutboxRow(t, pool, records, row)
-		report := laneReport{"evt-floor", "receipt_timeout", architectTopic(t, "LEGION-1"), "pr-blocked on LEGION-2", notice, record.OutboxKey(row.ID), "ses_stopped"}
+		report := laneReport{"evt-floor", "receipt_timeout", architectTopic(t, "LEGION-1"), "pull-request-missing on LEGION-2", notice, record.OutboxKey(row.ID), "ses_stopped"}
 		if err := runner.rehold(context.Background(), report.envelope(t)); err != nil {
 			t.Fatalf("rehold under live floor: %v", err)
 		}
@@ -669,7 +669,7 @@ func TestANoticeTheStreamRefusesFinishesUndeliveredWithOneError(t *testing.T) {
 	publisher := &outboxPublisher{err: fmt.Errorf(`publish notice: listener returned 409 Conflict: {"error":%q}: %w`,
 		streamRefusal, notify.ErrStreamRefused{Message: streamRefusal})}
 	runner := &outbox{log: jsonLogger(logs), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, supervisor: sup, project: "legion", now: time.Now}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"}, time.Now()))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-2", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"}, time.Now()))
 	id := noticeRowID(t, pool)
 
 	if err := runner.RunOnce(context.Background()); err != nil {
@@ -678,7 +678,7 @@ func TestANoticeTheStreamRefusesFinishesUndeliveredWithOneError(t *testing.T) {
 	if published, rows := publisher.publishes(), outboxRows(t, pool); len(published) != 1 || rows != 0 {
 		t.Fatalf("published %d times with %d rows left, want one publish and the row finished with no copy", len(published), rows)
 	}
-	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(id), "issue": "LEGION-2", "kind": "pr-blocked",
+	streamRefusedLine(t, logs.String(), map[string]any{"row": float64(id), "issue": "LEGION-2", "kind": "pull-request-missing",
 		"architect": string(mustClaimToken(t, "LEGION-1", claim.RoleArchitect))})
 }
 
@@ -1014,9 +1014,9 @@ func TestAReadyArchitectReleasesOnlyItsOwnNotices(t *testing.T) {
 	floor := now.Add(20 * time.Minute).UTC().Truncate(time.Microsecond)
 	earlierEval := now.Add(5 * time.Minute).UTC().Truncate(time.Microsecond)
 	laterEval := now.Add(30 * time.Minute).UTC().Truncate(time.Microsecond)
-	rowLater := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, laterEval)
+	rowLater := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect}, laterEval)
 	rowLater.RetryAfterAt = &floor
-	rowEarlier := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect}, earlierEval)
+	rowEarlier := mustOutboxRow(t, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect}, earlierEval)
 	rowEarlier.RetryAfterAt = &floor
 	var idLater, idEarlier int64
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {

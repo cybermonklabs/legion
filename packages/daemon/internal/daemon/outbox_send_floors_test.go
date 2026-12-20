@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func enqueueRoleAnswerRow(t *testing.T, rig roleRig, issue string, payload record.OutboxPayload, at time.Time) int64 {
@@ -319,7 +320,7 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 		if n := outboxRows(t, pool); n != 0 {
 			t.Fatalf("delayed exception after StoppedBy terminal end queued %d rows, want 0", n)
 		}
-		fresh := enqueueRoleAnswerRow(t, roleRig{runner: runner, pool: pool}, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "new"}, base.Add(10*time.Minute+time.Second))
+		fresh := enqueueRoleAnswerRow(t, roleRig{runner: runner, pool: pool}, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "new"}, base.Add(10*time.Minute+time.Second))
 		drainAtTime(t, runner, base.Add(10*time.Minute+time.Second), "new key after StoppedBy end")
 		mu.Lock()
 		defer mu.Unlock()
@@ -358,7 +359,7 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		steps := config.DesignGateRootIssues.Steps()
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger())
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger(), workflowtest.Core)
 		noticeTree(t, pool, records, false)
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 			return records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-1", Step: record.DesignStepSpec, ArtifactID: "artifact-1", LatestVersion: 3})
@@ -422,7 +423,7 @@ func runFlooredTerminalNoticeCases(t *testing.T) {
 		if remaining != 0 {
 			t.Fatalf("ClearGeneration-dropped key %s revived with %d rows", key, remaining)
 		}
-		fresh := enqueueRoleAnswerRow(t, roleRig{runner: runner, pool: pool}, "LEGION-1", record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "fresh"}, base.Add(time.Second))
+		fresh := enqueueRoleAnswerRow(t, roleRig{runner: runner, pool: pool}, "LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "fresh"}, base.Add(time.Second))
 		drainAtTime(t, runner, base.Add(time.Second), "new key after ClearGeneration")
 		mu.Lock()
 		defer mu.Unlock()
@@ -466,7 +467,7 @@ func runSurvivingKeptClaimsSibling(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	steps := config.DesignGateRootIssues.Steps()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger(), workflowtest.Core)
 	noticeTree(t, pool, records, false)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
@@ -598,7 +599,7 @@ func runStaleLeaseEndedNoticeChangesNothing(t *testing.T) {
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
 			steps := config.DesignGateRootIssues.Steps()
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger(), workflowtest.Core)
 			noticeTree(t, pool, records, false)
 			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 			architectClaimOn(t, sup, "LEGION-1", supervise.StateWorking, "ses_arch")
@@ -783,7 +784,7 @@ func runStaleLeaseNoticeSettlements(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		steps := config.DesignGateRootIssues.Steps()
-		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger())
+		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: steps, Clock: func() time.Time { return base }}, quietLogger(), workflowtest.Core)
 		noticeTree(t, pool, records, false)
 		sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 		if _, _, err := sup.Create(context.Background(), supervise.Claim{
