@@ -4453,7 +4453,8 @@ var witnessesReportRefusals = leanlink.NewTheorems("../../lean", "Cores.Workflow
 	"Workflow.Witnesses.ReportRefusals.NothingToMerge.stuck",
 	"Workflow.Witnesses.ReportRefusals.NothingToMerge.control",
 	"Workflow.Witnesses.ReportRefusals.ForeignClosed.refused",
-	"Workflow.Witnesses.ReportRefusals.ForeignClosed.stuck",
+	"Workflow.Witnesses.ReportRefusals.ForeignClosed.old_m3_false",
+	"Workflow.Witnesses.ReportRefusals.ForeignClosed.moves",
 	"Workflow.Witnesses.ReportRefusals.ForeignClosed.control",
 	"Workflow.Witnesses.ReportRefusals.SelfHead.refused",
 	"Workflow.Witnesses.ReportRefusals.SelfHead.stuck",
@@ -4524,8 +4525,12 @@ func TestLean_ReportRefusals_ForeignClosed_refused(t *testing.T) {
 	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ForeignClosed.refused")
 }
 
-func TestLean_ReportRefusals_ForeignClosed_stuck(t *testing.T) {
-	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ForeignClosed.stuck")
+func TestLean_ReportRefusals_ForeignClosed_old_m3_false(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ForeignClosed.old_m3_false")
+}
+
+func TestLean_ReportRefusals_ForeignClosed_moves(t *testing.T) {
+	witnessesReportRefusals.Check(t, "Workflow.Witnesses.ReportRefusals.ForeignClosed.moves")
 }
 
 func TestLean_ReportRefusals_ForeignClosed_control(t *testing.T) {

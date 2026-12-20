@@ -7929,9 +7929,14 @@
       "test": "TestLean_ReportRefusals_ForeignClosed_refused"
     },
     {
-      "name": "Workflow.Witnesses.ReportRefusals.ForeignClosed.stuck",
+      "name": "Workflow.Witnesses.ReportRefusals.ForeignClosed.old_m3_false",
       "module": "Cores.Workflow.Witnesses.ReportRefusals",
-      "test": "TestLean_ReportRefusals_ForeignClosed_stuck"
+      "test": "TestLean_ReportRefusals_ForeignClosed_old_m3_false"
+    },
+    {
+      "name": "Workflow.Witnesses.ReportRefusals.ForeignClosed.moves",
+      "module": "Cores.Workflow.Witnesses.ReportRefusals",
+      "test": "TestLean_ReportRefusals_ForeignClosed_moves"
     },
     {
       "name": "Workflow.Witnesses.ReportRefusals.ForeignClosed.control",
