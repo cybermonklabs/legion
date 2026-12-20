@@ -401,8 +401,8 @@ func startStoredDeliveryThrough(t *testing.T, harness listenerDeliveryHarness, h
 	// how long a delivery's work takes: every redelivery a row reads is one its handler asks for by
 	// NAK, or one the row asks for itself (ackWatch.redeliverNow). An hour is past every guard that
 	// runs these rows, today the 1800 s deadline of the race targets that run the package's untagged
-	// tests, //packages/envoy/cmd/listener:listener_test and its part listener_group1_test
-	// (BUILD.bazel); a guard raised to reach the value moves the value.
+	// tests, //packages/envoy/cmd/listener:listener_test and its parts listener_group1_test to
+	// listener_group4_test (BUILD.bazel); a guard raised to reach the value moves the value.
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
 	applyListenerConsumerPolicy(&config, []string{subject})
 	config.AckWait = time.Hour
