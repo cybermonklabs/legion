@@ -1167,9 +1167,10 @@ func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 // After the whole read, the first tree's root moves its phase, and the pass after it is traced:
 // each statement it sends that reads issues answers at most the first tree's 50 issues, each that
 // reads legion_current and not issues at most that tree's rows of it and the project's own, under
-// legion.AdmissionKey, and one statement answers the tree whole, which is the tree the pass
-// computed. A pass that read the project whole would answer the project's 200 issues and every
-// row of its daemon's report.
+// legion.AdmissionKey, and the two walks of the scope (metrics.TreeLinksOf and the narrow read's
+// issues), known by their text, each answer the tree's 50 issues: the tree the pass computed. A
+// pass that read the project whole would answer the project's 200 issues and every row of its
+// daemon's report.
 func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 	run := newConsumer(t, 2)
 	project, rootA, rootB := run.fixture.Project, run.fixture.Roots[0], run.fixture.Roots[1]
@@ -1219,8 +1220,14 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 	if !slices.Contains(changed, rootA) {
 		t.Fatalf("the pass after %s's phase moved changed %v, which does not hold it, so it computed nothing to weigh", rootA, changed)
 	}
-	widest := int64(0)
+	widest, walks := int64(0), map[string]int64{}
 	for _, statement := range statements {
+		switch compact := compactSQL(statement.SQL); {
+		case strings.HasPrefix(compact, "withrecursiveclimbed") && strings.HasSuffix(compact, "fromscopeorderbykey"):
+			walks["the walk of the links (metrics.TreeLinksOf)"] += statement.Rows
+		case strings.HasPrefix(compact, "withrecursiveclimbed") && strings.HasSuffix(compact, "fromparentsorderbykey"):
+			walks["the walk of the issues (the narrow read's issues)"] += statement.Rows
+		}
 		switch {
 		case readsIssues.MatchString(statement.SQL):
 			widest = max(widest, statement.Rows)
@@ -1235,12 +1242,13 @@ func TestANarrowPassReadsOnlyTheTouchedTrees(t *testing.T) {
 			}
 		}
 	}
-	if widest != int64(len(treeA)) {
-		t.Errorf("no statement of the pass read the touched tree's %d issues whole (the widest read %d), so it computed less than the tree",
-			len(treeA), widest)
+	for _, walk := range []string{"the walk of the links (metrics.TreeLinksOf)", "the walk of the issues (the narrow read's issues)"} {
+		if walks[walk] != int64(len(treeA)) {
+			t.Errorf("%s answered %d rows, want the touched tree's %d issues", walk, walks[walk], len(treeA))
+		}
 	}
-	t.Logf("the pass sent %d statements; the widest read of issues answered %d rows of the project's %d, and legion_current's bound was %d rows",
-		len(statements), widest, projectIssues, currentRows)
+	t.Logf("the pass sent %d statements; the walks answered %v, the widest read of issues answered %d rows of the project's %d, and legion_current's bound was %d rows",
+		len(statements), walks, widest, projectIssues, currentRows)
 }
 
 // stampedTestBuild is a build a release stamped (releaseCommit), which an idle pass needs: a build
@@ -1268,7 +1276,7 @@ func requireIdle(t *testing.T, run *consumer, what string) {
 	if len(changed) != 0 {
 		t.Errorf("%s: the pass with every feed at its head changed %v", what, changed)
 	}
-	if after := run.cursors(t); !maps.Equal(after, before) {
+	if after := run.cursors(t); !sameCursorRows(after, before) {
 		t.Errorf("%s: the pass with every feed at its head moved the cursor rows from %v to %v", what, before, after)
 	}
 	t.Logf("%s: the idle pass sent %d statements", what, len(statements))
@@ -1285,10 +1293,19 @@ func requireNotIdle(t *testing.T, run *consumer, what string) []string {
 	if !slices.ContainsFunc(statements, func(statement timedStatement) bool { return readsProjects.MatchString(statement.SQL) }) {
 		t.Errorf("%s: the pass read no project's standing, so it read no page", what)
 	}
-	if after := run.cursors(t); maps.Equal(after, before) {
+	if after := run.cursors(t); sameCursorRows(after, before) {
 		t.Errorf("%s: the pass left every cursor row as it stood, so it wrote no page", what)
 	}
 	return changed
+}
+
+// sameCursorRows is whether two reads of issue_facts_cursor (cursors) hold the same rows: the same
+// names, each at the same position and stamped at the same instant. It compares the stamps with
+// time.Time.Equal and not ==, which also compares the Location and the monotonic reading, so two
+// reads of one instant that a decoder placed in different locations would read as a move, and
+// requireNotIdle would then pass a pass that wrote nothing.
+func sameCursorRows(a, b map[string]cursor) bool {
+	return maps.EqualFunc(a, b, func(x, y cursor) bool { return x.position == y.position && x.updatedAt.Equal(y.updatedAt) })
 }
 
 // TestAPassWithEveryFeedAtItsHeadReadsNoProject (INFRA-3663, D-3): a pass of a stamped build
@@ -1348,6 +1365,121 @@ func TestAPassWithEveryFeedAtItsHeadReadsNoProject(t *testing.T) {
 	run.deps.Workflow.signalled(open)
 	requireNotIdle(t, run, "after a workflow write")
 	requireIdle(t, run, "after the workflow write")
+}
+
+// untilIdle runs traced passes a minute apart until one is idle, as requireIdle reads one, and
+// fails the test unless one is within four: what a page owes after the one a probe brought back,
+// the change rows its write appended among them, is read by then.
+func untilIdle(t *testing.T, run *consumer, what string) {
+	t.Helper()
+	for range 4 {
+		run.at = run.at.Add(time.Minute)
+		before := run.cursors(t)
+		statements, changed := tracedPass(t, run)
+		if len(changed) == 0 && sameCursorRows(run.cursors(t), before) &&
+			!slices.ContainsFunc(statements, func(statement timedStatement) bool { return idleReads.MatchString(statement.SQL) }) {
+			return
+		}
+	}
+	t.Fatalf("%s: no pass of four was idle", what)
+}
+
+// TestEachProbeOfAnIdlePassBringsBackAPage (INFRA-3663, D-3): each probe of an idle pass
+// (idlePass) answers for a write that owes a page, so after each of these writes the next pass
+// of a stamped build reads a page (requireNotIdle), and the passes after it are idle again
+// (untilIdle):
+//
+//   - an event, which moves the events feed alone;
+//   - an observation newer than the pass's moment, which the page holds, and the pass after it,
+//     which still holds it, until the clock passes the observation;
+//   - the change the change cursor rests on recorded again at another moment, as a reset of the
+//     change log records its first change at a sequence a cursor can already stand at;
+//   - a newer build's record of the project, dated ten minutes on, written with an observation:
+//     every page in those ten minutes yields the project to that build, so every pass in them
+//     reads a page because the page before it yielded, its feeds at their heads or not, and the
+//     first page after them takes the project back;
+//   - a later moment in the roll row, as another process's page writes it when it finds a roll;
+//   - a change row waiting in the delivery outbox, which a pass that reads a page drains;
+//   - a Legion setting moved from one project to another in one transaction, at the moment the
+//     newest setting already held, so only the list of projects moved;
+//   - the compare a new listener connection owes (WorkflowSignals.connected), with no key.
+func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
+	seeded := seed(t, 2)
+	run := startConsumer(seeded, stampedTestBuild, seeded.now)
+	project, open := run.fixture.Project, run.fixture.Open[0]
+	run.exec(t, "write a project", `insert into projects (key, name, default_assignee) values ('NEWLEGION', 'NEWLEGION', 'alice'), ('NEWLEGION2', 'NEWLEGION2', 'alice')`)
+	run.exec(t, "name its Legion daemon", `
+		insert into legion_settings (project, state_url, created_by, updated_at)
+		values ('NEWLEGION', 'http://legion.invalid/state', '{"kind":"user","id":"alice"}'::jsonb, now())`)
+	run.pass(t)
+	untilIdle(t, run, "after the whole read")
+
+	run.writeEvent(t, open, "implementer", "issue.updated", `{"status":"in_progress"}`, run.at)
+	requireNotIdle(t, run, "after an event")
+	untilIdle(t, run, "after the event")
+
+	run.observe(t, open, legion.FieldPhase, legion.PhaseReviewing, run.at.Add(time.Hour))
+	requireNotIdle(t, run, "after an observation newer than the pass's moment")
+	requireNotIdle(t, run, "while the observation is held")
+	run.at = run.at.Add(2 * time.Hour)
+	untilIdle(t, run, "after the clock passed the held observation")
+
+	var changes int
+	if err := run.database.Pool.QueryRow(t.Context(), `select count(*) from delivery_changes`).Scan(&changes); err != nil || changes == 0 {
+		t.Fatalf("the delivery change log holds %d changes (%v), and the case needs the one the change cursor rests on", changes, err)
+	}
+	run.exec(t, "record the newest change again at another moment",
+		`update delivery_changes set at = at + interval '1 second' where seq = (select max(seq) from delivery_changes)`)
+	requireNotIdle(t, run, "after the change the change cursor rests on was recorded again")
+	untilIdle(t, run, "after the change was recorded again")
+
+	// The record is the newer build's, dated ten minutes on, so the registry cannot judge its build
+	// for those ten minutes (registryLag) and every page in them yields the project: the passes in
+	// them read a page each because the page before yielded, the change rows of the observation's
+	// page read by the second of them. Once the clock passes the record's moment and its build
+	// serves no process, a page takes the project back.
+	yieldedUntil := run.at.Add(10 * time.Minute)
+	run.exec(t, "record the project as a newer build's", `update issue_facts_computed set computed_build = $1, computed_at = $2 where project_key = $3`,
+		newRelease, yieldedUntil, project)
+	run.observe(t, open, legion.FieldPhase, legion.PhaseTesting, run.at)
+	for _, what := range []string{"after a newer build recorded the project", "the pass after the page that yielded", "the second pass after a page that yielded",
+		"the third pass after a page that yielded"} {
+		requireNotIdle(t, run, what)
+		if build, _ := markedBuild(t, run); build != newRelease {
+			t.Fatalf("%s: the project's record names %q, and the newer build's record stands until %s", what, build, yieldedUntil)
+		}
+	}
+	run.at = yieldedUntil.Add(time.Minute)
+	untilIdle(t, run, "after the clock passed the newer build's record")
+	if build, _ := markedBuild(t, run); build != stampedTestBuild {
+		t.Errorf("after the clock passed the newer build's record, the project's record names %q, want this build's %q", build, stampedTestBuild)
+	}
+
+	if tag, err := run.database.Pool.Exec(t.Context(), `update issue_facts_cursor set at = $1 where name = $2`, run.at, rollCursor); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("write a later moment into the roll row: %v, %d rows", err, tag.RowsAffected())
+	}
+	requireNotIdle(t, run, "after another process's page wrote a roll")
+	untilIdle(t, run, "after the roll row moved")
+
+	run.exec(t, "leave a change row in the delivery outbox", `insert into delivery_changes_pending (kind, repo, ref) values ('issue_facts', $1, $2)`, project, open)
+	requireNotIdle(t, run, "with a change row waiting in the delivery outbox")
+	var pending bool
+	if err := run.database.Pool.QueryRow(t.Context(), `select exists (select from delivery_changes_pending)`).Scan(&pending); err != nil || pending {
+		t.Errorf("the pass that read a page left the delivery outbox holding a change (%v)", err)
+	}
+	untilIdle(t, run, "after the outbox drained")
+
+	run.exec(t, "move the Legion setting to another project at the newest moment", `
+		with gone as (delete from legion_settings where project = 'NEWLEGION' returning state_url, created_by, updated_at)
+		insert into legion_settings (project, state_url, created_by, updated_at)
+		select 'NEWLEGION2', state_url, created_by, (select max(updated_at) from legion_settings) from gone`)
+	requireNotIdle(t, run, "after a Legion setting moved to another project")
+	untilIdle(t, run, "after the setting moved")
+
+	run.deps.Workflow = &WorkflowSignals{keys: map[string]bool{}, wake: make(chan struct{}, 1)}
+	run.deps.Workflow.connected()
+	requireNotIdle(t, run, "with the compare a new listener connection owes")
+	untilIdle(t, run, "after the compare")
 }
 
 // TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm (INFRA-3663, D-3): two processes of one

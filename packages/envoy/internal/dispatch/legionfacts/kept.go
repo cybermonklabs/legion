@@ -43,14 +43,15 @@ type keptInputs struct {
 // pageStanding is what a committed page that carried the work no feed names (passPage's unfed)
 // read beyond its feeds: the stamped builds the registry served, this process's own among them
 // (legionProjects), the Legion settings' mark it read before it read the projects
-// (readSettingsMark), and whether it found the projects settled: no roll of two stamped builds and
-// no project whose record names a newer build this process yields to. A page that found them so
-// read every project its standing owed a whole read whole and recorded each in its own
-// transaction, so while the registry and the settings stand where it read them and no feed moves,
-// the next page owes no work (idlePass).
+// (readSettingsMark), the moment it left in the roll row (rollAt), and whether it found the
+// projects settled: no roll of two stamped builds and no project whose record names a newer build
+// this process yields to. A page that found them so read every project its standing owed a whole
+// read whole and recorded each in its own transaction, so while the registry, the settings and the
+// roll row stand where it left them and no feed moves, the next page owes no work (idlePass).
 type pageStanding struct {
 	stamped  []string
 	settings settingsMark
+	rollAt   time.Time
 	settled  bool
 }
 

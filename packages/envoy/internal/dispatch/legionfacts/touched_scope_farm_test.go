@@ -4,6 +4,7 @@ package legionfacts
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -75,12 +76,17 @@ var factsReads = []factsRead{
 // phase of the open issue of one of ten trees, the ten in turn, with the announcement the Legion
 // intake sends in its transaction (legion.NotifyRead), and waits for the feeds' cursors to reach
 // their heads and stay there before the next. It then logs, for each class of factsReads, the
-// calls and rows over the workload, a row per observation and an hour at production's rate of
-// observations, and fails unless the rows the reads of issues and of legion_current answered stay
-// within a twentieth of the project's issues for each observation: a pass that reads the
-// project's issues reads all 9,192 of them. The calls of the scope's whole observations are the
-// cold reads of a tree: ten at least, one for each tree's first observation, and one more each
-// time the process that computes a tree no longer holds its inputs.
+// calls, rows, shared blocks and execution time over the workload, a row per observation and an
+// hour at production's rate of observations, and fails unless the rows the reads of issues and of
+// legion_current answered stay within a twentieth of the project's issues for each observation: a
+// pass that reads the project's issues reads all 9,192 of them. The calls of the scope's whole
+// observations are the cold reads of a tree: ten at least, one for each tree's first observation,
+// and one more each time the process that computes a tree no longer holds its inputs.
+//
+// It then measures, with no bound, five moves of the admission block, each the waiting line of the
+// first 200 open issues turned by one more place: a page that reads such a move recomputes the tree
+// of every open issue (openRows), so its scope is every tree of the rig, the case where the walk of
+// the touched trees reads the most. The same lines are logged for the moves.
 //
 // A server that does not preload pg_stat_statements has no cost to read: the test fails saying
 // UNKNOWN, and never reads zero.
@@ -108,24 +114,72 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 		startWorkloadProcess(t, pool, name)
 	}
 	settleFacts(t, pool, "the boot passes")
-	if _, err := pool.Exec(ctx, `select pg_stat_statements_reset()`); err != nil {
-		t.Fatalf("reset pg_stat_statements: %v", err)
-	}
-	started := time.Now()
-	for index := range workloadObservations {
+	observations := make([]workloadWrite, workloadObservations)
+	for index := range observations {
 		issue := fixture.Open[((index%workloadTouchedTrees)*97)%len(fixture.Open)]
 		phase := []string{legion.PhaseTesting, legion.PhaseReviewing}[(index/workloadTouchedTrees)%2]
+		observations[index] = workloadWrite{name: fmt.Sprintf("observation %d of %s", index+1, issue), issue: issue, field: legion.FieldPhase, value: phase}
+	}
+	costs := runWorkload(t, pool, fixture.Project, "workload", observations)
+	treeRows := int64(0)
+	for _, read := range factsReads {
+		if read.tree {
+			treeRows += costs[read.name].rows
+		}
+	}
+	t.Logf("workload | the reads of issues and legion_current | rows=%d rows/observation=%.1f rows/h=%.0f | over %d issues",
+		treeRows, float64(treeRows)/workloadObservations, float64(treeRows)/workloadObservations*workloadHourly, issues)
+	if bound := issues / 20; treeRows/workloadObservations > bound {
+		t.Errorf("the reads of issues and of legion_current answered %d rows an observation, over %d, a twentieth of the project's %d issues: the facts pass reads the project and not the trees it touches",
+			treeRows/workloadObservations, bound, issues)
+	}
+
+	waiting := slices.Clone(fixture.Open[:min(200, len(fixture.Open))])
+	moves := make([]workloadWrite, 5)
+	for index := range moves {
+		turned := append(slices.Clone(waiting[index+1:]), waiting[:index+1]...)
+		moves[index] = workloadWrite{name: fmt.Sprintf("admission move %d", index+1), issue: legion.AdmissionKey,
+			field: legion.FieldAdmission, value: legion.Admission{Waiting: turned}}
+	}
+	runWorkload(t, pool, fixture.Project, "admission", moves)
+}
+
+// workloadWrite is one observation a workload writes: the issue and field it observes, the value
+// it encodes as JSON, and its name in the test's lines.
+type workloadWrite struct {
+	name, issue, field string
+	value              any
+}
+
+// runWorkload resets pg_stat_statements, writes each of writes in its own transaction with the
+// announcement the Legion intake sends (legion.NotifyRead), and waits for the facts to settle after
+// each (settleFacts) and for the lease retry of the process that found the lease held after the
+// last. It logs, under label, each class of factsReads and every statement of the database: calls,
+// rows, shared blocks and execution time, in all and for each write, with the rows an hour at
+// production's rate of observations; and answers each class's cost.
+func runWorkload(t *testing.T, pool *store.Pool, project, label string, writes []workloadWrite) map[string]workloadCost {
+	t.Helper()
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `select pg_stat_statements_reset()`); err != nil {
+		t.Fatalf("UNKNOWN: pg_stat_statements cannot reset on this server (preload it), so no statement's cost can be read: %v", err)
+	}
+	started := time.Now()
+	for _, write := range writes {
+		value, err := json.Marshal(write.value)
+		if err != nil {
+			t.Fatalf("encode %s: %v", write.name, err)
+		}
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			if _, err := tx.Exec(ctx, `
 				insert into legion_observations (project, issue_key, field, value, observed_at)
-				values ($1, $2, $3, to_jsonb($4::text), clock_timestamp())`, fixture.Project, issue, legion.FieldPhase, phase); err != nil {
+				values ($1, $2, $3, $4::jsonb, clock_timestamp())`, project, write.issue, write.field, string(value)); err != nil {
 				return err
 			}
-			return legion.NotifyRead(ctx, tx, fixture.Project)
+			return legion.NotifyRead(ctx, tx, project)
 		}); err != nil {
-			t.Fatalf("write observation %d of %s: %v", index+1, issue, err)
+			t.Fatalf("write %s: %v", write.name, err)
 		}
-		settleFacts(t, pool, fmt.Sprintf("observation %d of %s", index+1, issue))
+		settleFacts(t, pool, write.name)
 	}
 	took := time.Since(started)
 	// The process that found the lease held passes a lease retry later (PassRetry and a tenth of it
@@ -133,26 +187,18 @@ func TestTheFactsReadsOfAWorkloadStayTreeSizedOnAnInfraSizedRig(t *testing.T) {
 	testwait.Span(t, PassRetry+2*time.Second, "the lease retry of the process that found the lease held, which no row announces")
 
 	costs, total := workloadCosts(t, pool)
-	treeRows := int64(0)
+	count := float64(len(writes))
+	line := func(name string, cost workloadCost) {
+		t.Logf("%s | %s | calls=%d rows=%d buffers=%d exec_ms=%.1f | per write: calls=%.2f rows=%.1f buffers=%.0f exec_ms=%.2f | rows/h at %d writes/h=%.0f",
+			label, name, cost.calls, cost.rows, cost.buffers, cost.ms, float64(cost.calls)/count, float64(cost.rows)/count,
+			float64(cost.buffers)/count, cost.ms/count, workloadHourly, float64(cost.rows)/count*workloadHourly)
+	}
 	for _, read := range factsReads {
-		cost := costs[read.name]
-		if read.tree {
-			treeRows += cost.rows
-		}
-		t.Logf("workload | %s | calls=%d rows=%d | calls/observation=%.2f rows/observation=%.1f | rows/h at %d observations/h=%.0f",
-			read.name, cost.calls, cost.rows, float64(cost.calls)/workloadObservations, float64(cost.rows)/workloadObservations,
-			workloadHourly, float64(cost.rows)/workloadObservations*workloadHourly)
+		line(read.name, costs[read.name])
 	}
-	t.Logf("workload | every statement of the database | calls=%d rows=%d buffers=%d | rows/observation=%.1f | rows/h at %d observations/h=%.0f",
-		total.calls, total.rows, total.buffers, float64(total.rows)/workloadObservations, workloadHourly,
-		float64(total.rows)/workloadObservations*workloadHourly)
-	t.Logf("workload | the reads of issues and legion_current | rows=%d rows/observation=%.1f rows/h=%.0f | %d observations in %s over %d issues",
-		treeRows, float64(treeRows)/workloadObservations, float64(treeRows)/workloadObservations*workloadHourly,
-		workloadObservations, took.Round(time.Millisecond), issues)
-	if bound := issues / 20; treeRows/workloadObservations > bound {
-		t.Errorf("the reads of issues and of legion_current answered %d rows an observation, over %d, a twentieth of the project's %d issues: the facts pass reads the project and not the trees it touches",
-			treeRows/workloadObservations, bound, issues)
-	}
+	line("every statement of the database", total)
+	t.Logf("%s | %d writes in %s", label, len(writes), took.Round(time.Millisecond))
+	return costs
 }
 
 // startWorkloadProcess runs the facts loop as one server process runs it (run): its own listener
@@ -201,32 +247,42 @@ func settleFacts(t *testing.T, pool *store.Pool, what string) {
 	testwait.Span(t, time.Second, "the passes either process owes after the page that reached the heads, which no row of the database announces")
 }
 
-// workloadCosts is each class of factsReads' calls and rows, and every statement's sum with the
-// shared blocks it hit and read, over the database since pg_stat_statements was reset.
-func workloadCosts(t *testing.T, pool *store.Pool) (map[string]statementCost, statementCost) {
+// workloadCost is what pg_stat_statements counted of one class of statement: its calls, the rows
+// they answered, the shared blocks they hit and read, and their execution time in milliseconds.
+type workloadCost struct {
+	calls, rows, buffers int64
+	ms                   float64
+}
+
+// add is the cost of both.
+func (c workloadCost) add(other workloadCost) workloadCost {
+	return workloadCost{calls: c.calls + other.calls, rows: c.rows + other.rows, buffers: c.buffers + other.buffers, ms: c.ms + other.ms}
+}
+
+// workloadCosts is each class of factsReads' cost, and every statement's sum, over the database
+// since pg_stat_statements was reset.
+func workloadCosts(t *testing.T, pool *store.Pool) (map[string]workloadCost, workloadCost) {
 	t.Helper()
 	rows, err := pool.Query(t.Context(), `
-		select regexp_replace(query, '\s+', ' ', 'g'), calls, rows, shared_blks_hit + shared_blks_read
+		select regexp_replace(query, '\s+', ' ', 'g'), calls, rows, shared_blks_hit + shared_blks_read, total_exec_time
 		from pg_stat_statements where dbid = (select oid from pg_database where datname = current_database())`)
 	if err != nil {
 		t.Fatalf("read pg_stat_statements: %v", err)
 	}
 	defer rows.Close()
-	costs := map[string]statementCost{}
-	var total statementCost
+	costs := map[string]workloadCost{}
+	var total workloadCost
 	read := 0
 	for rows.Next() {
 		var query string
-		var cost statementCost
-		if err := rows.Scan(&query, &cost.calls, &cost.rows, &cost.buffers); err != nil {
+		var cost workloadCost
+		if err := rows.Scan(&query, &cost.calls, &cost.rows, &cost.buffers, &cost.ms); err != nil {
 			t.Fatal(err)
 		}
 		read++
-		total.calls, total.rows, total.buffers = total.calls+cost.calls, total.rows+cost.rows, total.buffers+cost.buffers
+		total = total.add(cost)
 		if at := slices.IndexFunc(factsReads, func(one factsRead) bool { return one.matches.MatchString(query) }); at >= 0 {
-			held := costs[factsReads[at].name]
-			held.calls, held.rows, held.buffers = held.calls+cost.calls, held.rows+cost.rows, held.buffers+cost.buffers
-			costs[factsReads[at].name] = held
+			costs[factsReads[at].name] = costs[factsReads[at].name].add(cost)
 		}
 	}
 	if err := rows.Err(); err != nil {

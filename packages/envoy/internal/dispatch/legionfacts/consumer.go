@@ -77,7 +77,8 @@ const Freshness = time.Minute
 // rows and none of the rest of the project; metrics.ReadIssues then reads the issues of the trees
 // of the set the pass states by the same walk. Neither reads the project's issues or its daemon's
 // report of them whole, so a narrow pass's reads grow with the trees it touches and not with the
-// project (TestANarrowPassReadsOnlyTheTouchedTrees).
+// project (TestANarrowPassReadsOnlyTheTouchedTrees). A page that read a move of the admission block
+// touches the tree of every open issue (openRows), so its walk covers most of a project's trees.
 //
 // A page that reads a `tree` observation marks that issue moved, as it marks an issue whose
 // parent link moved (touch), so it makes the two reads of leftTrees over that issue's project:
@@ -408,7 +409,8 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // stamps included, and answers no key. Two processes are woken by every commit, and the one that
 // finds the lease held runs its pass a lease retry later, after the other's pass read the commit;
 // that pass is idle, and so leaves the cursor rows the other process wrote, by which that process
-// knows it still holds its issues' inputs (keptInputs.judge).
+// knows it still holds its issues' inputs (keptInputs.judge). A workflow write is the exception:
+// each process's own workflow feed hears it (WorkflowSignals), so both passes read a page.
 //
 // Each pass writes two Info lines, from which its length and how long its events waited for the
 // cursor can be read: `dispatch: Legion facts pass started`, with started, before its horizon
@@ -491,11 +493,17 @@ type idleProbe struct {
 // The probes, safe being the horizon the pass read (safeHorizon), are:
 //
 //   - the cursor rows (readCursors): rows stand, so the feeds were read before; the events
-//     cursor stands at or above safe; and no observation is held, the cursor of the observations
-//     read ahead standing at or below the observations cursor;
+//     cursor stands at or above safe; no observation is held, the cursor of the observations read
+//     ahead standing at or below the observations cursor (a held row also stands above the
+//     observations cursor, so the head probe below finds it too, except where a reset of the log
+//     brought its newest id back to that cursor); and the roll row holds the moment that page left
+//     in it, since another process's page that found a roll writes a later one, and a roll that
+//     ended owes the whole read that takes a project's record again (legionProjects);
 //   - the heads of the other two feeds (readFeedHeads): the newest observation is the observations
 //     cursor's, and the newest change is the change cursor's, with the moment it was recorded, so
 //     the change cursor cannot read lost (delivery.CursorLost): the change it rests on is in the log;
+//   - the delivery outbox (readChangesPending) holds no change row a drain has not moved, since a
+//     pass that reads a page drains it after its write (writePass) and an idle pass writes nothing;
 //   - the Legion settings (readSettingsMark), whose write brings a project in with no row of any
 //     feed (legion.PutSettings), as they stood on that page;
 //   - the registry's stamped builds (stampedBuilds), whose move ends a roll or a yield, as they
@@ -519,7 +527,8 @@ func idlePass(ctx context.Context, deps Deps, safe int64) (idleProbe, error) {
 		return idleProbe{}, err
 	}
 	probe := idleProbe{events: cursors.events}
-	if !committed || cursors.events < safe || cursors.observations.ahead > cursors.observations.through {
+	if !committed || cursors.events < safe || cursors.observations.ahead > cursors.observations.through ||
+		!cursors.rollAt.Equal(standing.rollAt) {
 		return probe, nil
 	}
 	heads, err := readFeedHeads(ctx, deps.Pool, safe, time.Time{})
@@ -529,6 +538,10 @@ func idlePass(ctx context.Context, deps Deps, safe int64) (idleProbe, error) {
 	if heads.observations.position != cursors.observations.through || heads.changes.position != cursors.changes.Seq ||
 		!sameMoment(heads.changes.at, cursors.changes.At) {
 		return probe, nil
+	}
+	pending, err := readChangesPending(ctx, deps.Pool)
+	if err != nil || pending {
+		return probe, err
 	}
 	settings, err := readSettingsMark(ctx, deps.Pool)
 	if err != nil || !settings.equal(standing.settings) {
@@ -864,7 +877,8 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 		for _, one := range projects {
 			settled = settled && !one.yielded
 		}
-		standing = &pageStanding{stamped: builds, settings: settings, settled: settled}
+		// The roll row holds the moment to the microsecond, as keptInputs.committed keeps it.
+		standing = &pageStanding{stamped: builds, settings: settings, settled: settled, rollAt: rollAt.Truncate(time.Microsecond)}
 	}
 	return pageRead{
 		from:      cursors,
@@ -980,12 +994,12 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 			taken:   work.taken,
 		}, nil
 	}
-	keys := slices.Sorted(maps.Keys(work.keys))
-	above, err := metrics.TreeLinksOf(ctx, pool, project, keys)
+	named := slices.Sorted(maps.Keys(work.keys))
+	above, err := metrics.TreeLinksOf(ctx, pool, project, named)
 	if err != nil {
 		return projectPass{}, err
 	}
-	keys, err = rowsToCompute(ctx, pool, project, keys, work.moved, work.repos, work.admission, above)
+	keys, err := rowsToCompute(ctx, pool, project, named, work.moved, work.repos, work.admission, above)
 	if err != nil {
 		return projectPass{}, err
 	}

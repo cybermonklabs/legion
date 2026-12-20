@@ -280,17 +280,20 @@ func ReadProject(ctx context.Context, pool *store.Pool, project string, now time
 // An issue's inputs come out the same either way, so the population, and the facts and filings
 // computed from it, are the ones a computation that keeps nothing reads (Kept, "rows").
 func ReadIssues(ctx context.Context, pool *store.Pool, project string, keys, filed []string, now time.Time, kept *Kept) (*Population, error) {
+	// seeds is what both scope walks start from, the keys and each filing's filer: the walk in the
+	// database that chooses the issues the read holds, and treeScopeKeys over those issues.
+	seeds := func(p *Population) []string { return slices.Concat(keys, p.filerKeys()) }
 	return read(ctx, pool, project, now, kept, readers{
 		filed: func(ctx context.Context, p *Population) error {
 			return p.readFiledIssues(ctx, pool, project, filed)
 		},
 		issues: func(ctx context.Context, tx pgx.Tx, p *Population) error {
-			return p.readScopeIssues(ctx, tx, project, slices.Concat(keys, p.filerKeys()), p.filedKeys())
+			return p.readScopeIssues(ctx, tx, project, seeds(p), p.filedKeys())
 		},
 		current: func(ctx context.Context, tx pgx.Tx, p *Population) (legion.Current, error) {
 			return legion.ReadCurrentOf(ctx, tx, project, p.Keys)
 		},
-		scope:  func(p *Population) []string { return p.treeScopeKeys(slices.Concat(keys, p.filerKeys())) },
+		scope:  func(p *Population) []string { return p.treeScopeKeys(seeds(p)) },
 		placed: func(p *Population, scope []string) []string { return p.placedKeys(scope) },
 		phaseWork: func(ctx context.Context, placed []string) (map[string]struct{}, error) {
 			return legion.PhaseWorkOf(ctx, pool, placed)
@@ -421,7 +424,9 @@ func (p *Population) readIssues(ctx context.Context, q store.Queryer, project st
 // project and reads none of its other issues:
 //
 //   - the scope of seeds (treeScopeKeys): each seed, every issue above it by the one tree step
-//     (legion.TreeAbove), and every issue below a reached issue by that step, however deep;
+//     (legion.TreeAbove), each issue whose reported tree names the key a seed's climb ends on by a
+//     reported tree where the project holds no issue of that key, and every issue below a reached
+//     issue by that step, however deep;
 //   - each filed issue of filed and every issue above it by the same step, which placedKeys
 //     climbs to place a filing's root (ProjectFilings);
 //   - every issue above an issue of the scope by the parent link alone, which the depth of an
@@ -438,13 +443,17 @@ func (p *Population) readIssues(ctx context.Context, q store.Queryer, project st
 // issue's root with the root of an issue outside the scope (the issue an ask's session works,
 // keepTreeAsks; the parent a filing was filed under, classify). The chain above an issue outside
 // the scope never enters it, whatever the read holds of the chain, since an issue whose step leads
-// into the scope is in the scope: the two roots differ in a whole read, and they differ here,
-// where an issue the read does not hold is its own root (legion.TreeChain). For the same reason
-// linkTrees places every issue the read holds outside the scope under a root outside it, so the
-// children of a scope issue are the whole read's, and the waiting line numbers an issue by its
-// index in the daemon's block, whatever the block names outside the scope (legion.NewWaitingLine).
+// into the scope is in the scope, and it never ends at the key outside the project a scope issue's
+// reported tree names, since an issue whose reported tree names that key is in the scope too: the
+// two roots differ in a whole read, and they differ here, where an issue the read does not hold is
+// its own root (legion.TreeChain). For the same reason linkTrees places every issue the read
+// holds outside the scope under a root outside it, so the children of a scope issue are the whole
+// read's, and the waiting line numbers an issue by its index in the daemon's block, whatever the
+// block names outside the scope (legion.NewWaitingLine).
+//
+// The walk is sent unnamed (scopeWalkMode), so Postgres plans it for its own seeds on every call.
 func (p *Population) readScopeIssues(ctx context.Context, q store.Queryer, project string, seeds, filed []string) error {
-	return p.readIssueRows(ctx, q, project, scopeIssuesStatement, project, seeds, filed)
+	return p.readIssueRows(ctx, q, project, scopeIssuesStatement, scopeWalkMode, project, seeds, filed)
 }
 
 // readIssueRows runs one of the two reads of issues, statement with args, which answer each
@@ -474,11 +483,12 @@ func (p *Population) readIssueRows(ctx context.Context, q store.Queryer, project
 }
 
 // issueProbe is one probe of issues' primary key for the issue a row of the walk names (key, an
-// expression of that row), within project $1: a lateral subquery with `limit 1`, which Postgres
-// does not pull up into a join, so it stays a nested loop whose inner side probes the primary key
-// once for each row of its outer side, whatever the statistics say of a recursive term's rows, as
-// legionfacts' sessionIssues probes issues (feeds.go). A key the project does not hold answers no
-// row, which ends the walk there.
+// expression of that row), within project $1, answering its key, parent link, creation and close,
+// the columns the walks keep of each issue (`issue.*`): a lateral subquery with `limit 1`, which
+// Postgres does not pull up into a join, so it stays a nested loop whose inner side probes the
+// primary key once for each row of its outer side, whatever the statistics say of a recursive
+// term's rows, as legionfacts' sessionIssues probes issues (feeds.go). A key the project does not
+// hold answers no row, which ends the walk there.
 func issueProbe(key string) string {
 	return `(select issue.key, issue.parent_key, issue.created_at, issue.closed_at from issues issue
 		where issue.key = ` + key + ` and issue.project_key = $1 limit 1)`
@@ -501,19 +511,23 @@ const treeStep = `(
 
 // scopeWalk is the walk both scope statements take over project $1 (readScopeIssues, TreeLinksOf):
 // climbed is each seed of $2 and each filed issue of $3 (seeded false), and every issue above
-// either by the tree step (treeStep); scope is climbed's seeds and the issues above them, and
-// every issue below a scope issue by the step, however deep: an issue whose reported tree names it
+// either by the tree step (treeStep); roots is each key a seed's climb ends on by a reported tree
+// that names no issue of the project, the root of a tree the daemon reports with no issue of it
+// here (treeScopeKeys says why the scope holds the issues below it); scope is climbed's seeds and
+// the issues above them, each issue whose reported tree names a root of roots, and every issue
+// below a scope issue by the step, however deep: an issue whose reported tree names it
 // (legion_current_tree_above, migration 20261220032530), and an issue whose parent link names it
 // and that reports no tree (issues_parent_key, migration 0032). Each keeps its parent link, its
 // creation and close, and the issue its step names (above). The walks stop at a key the project
 // does not hold (issueProbe), and at a key already reached, since `union` adds no row it holds, so
 // a chain that loops ends. Each issue reached costs a probe of issues' primary key and of
-// legion_current's, and each scope issue a range of each of the two indexes of the step down, which
-// `offset 0` keeps a lateral subquery, probed once for each scope issue, rather than a join.
+// legion_current's, each issue a seed's climb reached one probe of each more for roots, and each
+// scope issue and root a range of each index of the step down, which `offset 0` keeps a lateral
+// subquery, probed once for each, rather than a join.
 var scopeWalk = `
 	with recursive
 	climbed (key, parent_key, created_at, closed_at, above, seeded) as (
-		select issue.key, issue.parent_key, issue.created_at, issue.closed_at, step.above, given.seeded
+		select issue.*, step.above, given.seeded
 		from (
 			select seed.key, true from unnest($2::text[]) as seed (key)
 			union all
@@ -522,18 +536,42 @@ var scopeWalk = `
 		cross join lateral ` + issueProbe("given.key") + ` as issue
 		cross join lateral ` + treeStep + ` as step (above)
 		union
-		select issue.key, issue.parent_key, issue.created_at, issue.closed_at, step.above, climbed.seeded
+		select issue.*, step.above, climbed.seeded
 		from climbed
 		cross join lateral ` + issueProbe("climbed.above") + ` as issue
 		cross join lateral ` + treeStep + ` as step (above)
 	),
+	roots (key) as (
+		select distinct climbed.above
+		from climbed
+		where climbed.seeded
+			and climbed.above = (
+				select reported.value #>> '{}'
+				from legion_current reported
+				where reported.project = $1 and reported.issue_key = climbed.key and reported.field = 'tree'
+					and jsonb_typeof(reported.value) = 'string')
+			and (select true from issues issue where issue.key = climbed.above and issue.project_key = $1 limit 1) is null
+	),
 	scope (key, parent_key, created_at, closed_at, above) as (
-		select key, parent_key, created_at, closed_at, above from climbed where seeded
+		select key, parent_key, created_at, closed_at, above from (
+			select key, parent_key, created_at, closed_at, above from climbed where seeded
+			union all
+			select below.key, below.parent_key, below.created_at, below.closed_at, roots.key
+			from roots
+			cross join lateral (
+				select issue.*
+				from legion_current named
+				cross join lateral ` + issueProbe("named.issue_key") + ` as issue
+				where named.project = $1 and named.field = 'tree' and named.value #>> '{}' = roots.key
+					and jsonb_typeof(named.value) = 'string'
+				offset 0
+			) as below
+		) as given
 		union
 		select below.key, below.parent_key, below.created_at, below.closed_at, scope.key
 		from scope
 		cross join lateral (
-			select issue.key, issue.parent_key, issue.created_at, issue.closed_at
+			select issue.*
 			from legion_current named
 			cross join lateral ` + issueProbe("named.issue_key") + ` as issue
 			where named.project = $1 and named.field = 'tree' and named.value #>> '{}' = scope.key
@@ -555,28 +593,33 @@ var scopeWalk = `
 // creation and close, in key order.
 var scopeIssuesStatement = scopeWalk + `,
 	parents (key, parent_key, created_at, closed_at) as (
-		select issue.key, issue.parent_key, issue.created_at, issue.closed_at
+		select issue.*
 		from scope
 		cross join lateral ` + issueProbe("scope.parent_key") + ` as issue
 		union
-		select issue.key, issue.parent_key, issue.created_at, issue.closed_at
+		select issue.*
 		from parents
 		cross join lateral ` + issueProbe("parents.parent_key") + ` as issue
 	)
-	select distinct on (key) key, parent_key, created_at, closed_at
-	from (
-		select key, parent_key, created_at, closed_at from climbed
-		union all
-		select key, parent_key, created_at, closed_at from scope
-		union all
-		select key, parent_key, created_at, closed_at from parents
-	) as held
+	select key, parent_key, created_at, closed_at from climbed
+	union
+	select key, parent_key, created_at, closed_at from scope
+	union
+	select key, parent_key, created_at, closed_at from parents
 	order by key`
 
 // scopeLinksStatement is TreeLinksOf's read: the walk (scopeWalk) of its seeds alone, each scope
 // issue answered once with the issue its step names, "" for none.
 var scopeLinksStatement = scopeWalk + `
 	select key, coalesce(above, '') from scope order by key`
+
+// scopeWalkMode is how both scope statements are sent: unnamed, in one round trip
+// (pgx.QueryExecModeExec), so no connection keeps them as prepared statements and Postgres plans
+// each call for its own project and seeds. Under a generic plan the recursive terms' estimates put
+// the parents' union at millions of rows, and a review on Postgres 16 with INFRA's shape measured
+// the walk of one seed at 13.75 ms against 1.63 ms under the plan for its values; a connection's
+// statement cache could settle on that plan after its first calls.
+const scopeWalkMode = pgx.QueryExecModeExec
 
 // filedKeys is the filed issue of every filing the population read.
 func (p *Population) filedKeys() []string {
@@ -711,6 +754,16 @@ func (p *Population) filerKeys() []string {
 // that read a tree would then answer a narrow pass from a part of it and a whole-project pass
 // from the whole. It reads Issue.Tree, which read fills before it chooses the scope.
 //
+// A reported tree can name a key the population does not hold, an issue of another project or no
+// issue at all, and legion.TreeChain takes a reported tree whatever it names: every issue whose
+// chain ends at that key by a reported tree is in one tree with the seed, which a rule compares
+// (keepTreeAsks puts an ask on an issue opened by a session of another issue of its tree;
+// classify puts a filing under an issue of the filer's tree in that tree). So the walk descends
+// from such a key, reached by a seed's climb through a reported tree, to the issues whose reported
+// tree names it, though the key itself is no issue of the scope. A parent link to a key the
+// population does not hold joins no tree (legion.TreeChain stops below it), and the walk descends
+// from no such key.
+//
 // It walks the issues the population holds: every issue of the project in a whole read, and in a
 // narrow one the issues the database's walk of the same step chose (readScopeIssues), which
 // holds this scope whole and no issue outside it whose step leads into it, so the two walks
@@ -724,7 +777,11 @@ func (p *Population) treeScopeKeys(seeds []string) []string {
 			return
 		}
 		wanted[key] = true
-		if above, _ := legion.TreeAbove(issue.Key, legion.TreeNode{Tree: issue.Tree, Parent: issue.Parent}); above != "" {
+		above, fromParent := legion.TreeAbove(issue.Key, legion.TreeNode{Tree: issue.Tree, Parent: issue.Parent})
+		if above != "" && !fromParent && p.Issues[above] == nil {
+			wanted[above] = true
+		}
+		if above != "" {
 			reach(above)
 		}
 	}
@@ -732,13 +789,15 @@ func (p *Population) treeScopeKeys(seeds []string) []string {
 		reach(key)
 	}
 	// Every issue below a reached issue, however deep: the roots reached above carry their
-	// trees, which segment 4 and metric 4's children-per-root read.
+	// trees, which segment 4 and metric 4's children-per-root read. Below a key the population does
+	// not hold, which reach wants only where a reported tree named it, the walk takes the issues
+	// whose reported tree names it alone.
 	for added := true; added; {
 		added = false
 		for _, key := range p.Keys {
 			issue := p.Issues[key]
-			above, _ := legion.TreeAbove(issue.Key, legion.TreeNode{Tree: issue.Tree, Parent: issue.Parent})
-			if !wanted[key] && above != "" && wanted[above] {
+			above, fromParent := legion.TreeAbove(issue.Key, legion.TreeNode{Tree: issue.Tree, Parent: issue.Parent})
+			if !wanted[key] && above != "" && wanted[above] && (!fromParent || p.Issues[above] != nil) {
 				wanted[key], added = true, true
 			}
 		}
@@ -797,10 +856,11 @@ func (p *Population) placedKeys(scope []string) []string {
 // an issue nothing stands above: the links the Legion facts consumer climbs and descends to state
 // which stored rows a change to keys can move (legionfacts' rowsTouchedBy and leftTrees). The
 // issues are the scope of keys (treeScopeKeys), each seed, every issue above it by the one tree
-// step (legion.TreeAbove) and every issue below a reached issue by that step, so a climb from a key
-// and a descent from any issue of its tree read no link this map lacks. A key the project does not
-// hold, and an issue the project does not hold above a key, have no entry, so a walk that reaches
-// one stops.
+// step (legion.TreeAbove), each issue reported in the tree a seed's climb names where the project
+// holds no issue of that key, and every issue below a reached issue by that step, so a climb from a
+// key and a descent from any issue of its tree read no link this map lacks. A key the project does
+// not hold, and an issue the project does not hold above a key, have no entry, so a walk that
+// reaches one stops.
 //
 // It is one statement, the walk of the scope in the database (scopeWalk), so it reads the rows of
 // the trees of keys and none of the rest of the project, and it sends none where keys is empty.
@@ -809,7 +869,7 @@ func TreeLinksOf(ctx context.Context, q store.Queryer, project string, keys []st
 	if len(keys) == 0 {
 		return above, nil
 	}
-	rows, err := q.Query(ctx, scopeLinksStatement, project, keys, []string{})
+	rows, err := q.Query(ctx, scopeLinksStatement, scopeWalkMode, project, keys, []string{})
 	if err != nil {
 		return nil, fmt.Errorf("read the tree links of %d issues of %s: %w", len(keys), project, err)
 	}

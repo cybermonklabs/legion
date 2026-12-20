@@ -47,6 +47,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -193,7 +194,7 @@ var addedReads = []addedRead{
 		ends: "select key, coalesce(above, '') from scope order by key", times: 1,
 		why: "the links of the trees of the page's keys, where main read metrics.TreeLinks' links of the whole project"},
 	{read: "metrics' readScopeIssues", head: "with recursive climbed (key, parent_key, created_at, closed_at, above, seeded) as (",
-		ends: ") as held order by key", times: 1,
+		ends: "select key, parent_key, created_at, closed_at from parents order by key", times: 1,
 		why: "the issues of the trees of the set the pass states, where main read every issue of the project (readIssues)"},
 	{read: "legion.ReadCurrentOf, through metrics' readReported", head: normalizedSQL(`
 		select issue_key, field, nullif(value, 'null'::jsonb), observed_at
@@ -271,25 +272,27 @@ type passTables struct {
 }
 
 // newOneTree is a loop over SeedOneTree's history with WriteOneTreeCases' cases, on a database of
-// its own, whose first pass runs at oneTreeNow. It fails the test unless the history is one tree of
-// at least 54 issues, as the tree walk the scope of a pass climbs reads it (projectLinks).
+// its own, whose first pass runs at oneTreeNow, of testBuild (newOneTreeAs).
 func newOneTree(t *testing.T) (*consumer, legiontest.OneTreeCases) {
+	t.Helper()
+	return newOneTreeAs(t, testBuild)
+}
+
+// newOneTreeAs is newOneTree's loop of build. It fails the test unless the history is one tree of
+// at least 54 issues, as a whole read of the project places its issues (metrics.ReadProject and
+// TreeRoot, which main's commit holds too, so the file still records there).
+func newOneTreeAs(t *testing.T, build string) (*consumer, legiontest.OneTreeCases) {
 	t.Helper()
 	database := storetest.Open(t)
 	fixture := legiontest.SeedOneTree(t, database.Pool, oneTreeNow)
 	cases := legiontest.WriteOneTreeCases(t, database.Pool, fixture)
-	above := projectLinks(t, database.Pool, fixture.Project)
+	whole, err := metrics.ReadProject(t.Context(), database.Pool, fixture.Project, oneTreeNow)
+	if err != nil {
+		t.Fatalf("read %s whole: %v", fixture.Project, err)
+	}
 	root, inTree := fixture.Roots[0], 0
 	for _, key := range fixture.Keys {
-		top := key
-		for range fixture.Keys {
-			next := above[top]
-			if next == "" {
-				break
-			}
-			top = next
-		}
-		if top == root {
+		if whole.TreeRoot(key) == root {
 			inTree++
 		}
 	}
@@ -297,7 +300,7 @@ func newOneTree(t *testing.T) (*consumer, legiontest.OneTreeCases) {
 		t.Fatalf("%d issues of %s stand in the tree of %s, want SeedOneTree's one tree of at least 54", inTree, fixture.Project, root)
 	}
 	t.Logf("%s's history: %d issues, %d of them in the one tree of %s", fixture.Project, len(fixture.Keys), inTree, root)
-	return startConsumer(history{database: database, fixture: fixture, now: oneTreeNow}, testBuild, oneTreeNow), cases
+	return startConsumer(history{database: database, fixture: fixture, now: oneTreeNow}, build, oneTreeNow), cases
 }
 
 // narrowPass moves the loop's clock narrowAfter on, writes an event of the implementer of the

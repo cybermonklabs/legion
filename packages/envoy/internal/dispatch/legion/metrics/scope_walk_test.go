@@ -30,6 +30,8 @@ import (
 //     it; T-9 stands below T-8;
 //   - T-10 and T-11 are each other's parent, a chain that loops;
 //   - T-12 is reported in a tree of another project (OTHER-1), and T-16's parent is OTHER-1;
+//     T-18 is reported in that tree too, with T-19 below it by its parent link, so T-12, T-18
+//     and T-19 are one tree whose root no issue of TREES holds, and T-16 is no issue of it;
 //   - T-13's tree was T-1 and is now `null`, the daemon naming none any more; T-14's tree is a
 //     JSON number and T-15's the empty string, which name no tree either: all three stand below
 //     their parents (T-3, T-3 and T-2);
@@ -76,7 +78,7 @@ func scopeHistory(t *testing.T, unrelated int) *store.Store {
 	for _, one := range []struct{ key, parent string }{
 		{"T-1", ""}, {"T-2", "T-1"}, {"T-3", "T-2"}, {"T-4", ""}, {"T-5", "T-4"}, {"T-20", ""}, {"T-6", "T-2"},
 		{"T-7", "T-6"}, {"T-17", ""}, {"T-8", "T-1"}, {"T-9", "T-8"}, {"T-10", ""}, {"T-11", "T-10"},
-		{"T-12", ""}, {"T-13", "T-3"}, {"T-14", "T-3"}, {"T-15", "T-2"}, {"T-16", "OTHER-1"},
+		{"T-12", ""}, {"T-13", "T-3"}, {"T-14", "T-3"}, {"T-15", "T-2"}, {"T-16", "OTHER-1"}, {"T-18", ""}, {"T-19", "T-18"},
 	} {
 		issue(one.key, "TREES", one.parent)
 	}
@@ -86,6 +88,7 @@ func scopeHistory(t *testing.T, unrelated int) *store.Store {
 	tree("T-17", `"T-7"`)
 	tree("T-8", `"T-8"`)
 	tree("T-12", `"OTHER-1"`)
+	tree("T-18", `"OTHER-1"`)
 	tree("T-13", `"T-1"`)
 	tree("T-13", `null`)
 	tree("T-14", `5`)
@@ -113,7 +116,7 @@ func scopeHistory(t *testing.T, unrelated int) *store.Store {
 func scopeSeeds(whole *Population) [][]string {
 	seeds := [][]string{{"OTHER-1"}, {"NOPE-1"}, {"T-3", "T-9"}, {"T-7", "T-12"}, {"T-10", "T-16", "T-5"}}
 	for _, key := range whole.Keys {
-		if key[0] == 'T' {
+		if strings.HasPrefix(key, "T-") {
 			seeds = append(seeds, []string{key})
 		}
 	}
@@ -158,7 +161,11 @@ func parentsAbove(whole *Population, keys []string) map[string]bool {
 //   - a narrow read (ReadIssues) holds the scope and the parents above it alone, and its own
 //     treeScopeKeys, over the issues it holds, answers the same scope;
 //   - a narrow read places every issue of the scope under the root the whole read places it under,
-//     with the same children.
+//     with the same children;
+//   - a narrow read places every issue the whole read places under the root of an issue of the
+//     scope under that root too, which keepTreeAsks and classify compare with the root of an issue
+//     the narrow read may not hold: the issues of a tree whose root no issue of TREES holds (T-12,
+//     T-18 and T-19 under OTHER-1) among them.
 func TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject(t *testing.T) {
 	database := scopeHistory(t, 40)
 	ctx := t.Context()
@@ -167,6 +174,11 @@ func TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject(t *testing.T) {
 		t.Fatalf("read TREES whole: %v", err)
 	}
 	links := wholeLinks(whole)
+	for _, key := range []string{"T-12", "T-18", "T-19"} {
+		if root := whole.TreeRoot(key); root != "OTHER-1" {
+			t.Fatalf("the whole read puts %s under %s, want OTHER-1, so the history holds no tree whose root TREES does not hold", key, root)
+		}
+	}
 	walked := 0
 	for _, seeds := range scopeSeeds(whole) {
 		want := whole.treeScopeKeys(seeds)
@@ -204,8 +216,25 @@ func TestTheScopeWalkInTheDatabaseIsTheScopeOfTheWholeProject(t *testing.T) {
 			if got, root := narrow.TreeRoot(key), whole.TreeRoot(key); got != root {
 				t.Errorf("the narrow read of %v puts %s under %s, and the whole read under %s", seeds, key, got, root)
 			}
-			if got, children := narrow.Issues[key].Children, whole.Issues[key].Children; !slices.Equal(got, children) {
+			// A scope issue the narrow read does not hold is a failure to report, not a nil to
+			// dereference: a panic would end the test binary and every test after this one.
+			held := narrow.Issues[key]
+			if held == nil {
+				t.Errorf("the narrow read of %v holds no %s, an issue of its scope %v", seeds, key, want)
+				continue
+			}
+			if got, children := held.Children, whole.Issues[key].Children; !slices.Equal(got, children) {
 				t.Errorf("the narrow read of %v gives %s the children %v, and the whole read %v", seeds, key, got, children)
+			}
+		}
+		roots := map[string]bool{}
+		for _, key := range want {
+			roots[whole.TreeRoot(key)] = true
+		}
+		for _, key := range whole.Keys {
+			if root := whole.TreeRoot(key); roots[root] && narrow.TreeRoot(key) != root {
+				t.Errorf("the whole read puts %s under %s, the root of an issue of the scope %v of %v, and the narrow read under %s",
+					key, root, want, seeds, narrow.TreeRoot(key))
 			}
 		}
 		walked += len(want)
@@ -252,16 +281,14 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 		t.Fatalf("acquire a connection for the generic plans: %v", err)
 	}
 	defer connection.Release()
-	statements := []struct {
-		name, sql string
-		args      []any
-		types     []string
-		literals  []string
-	}{
-		{"scopeIssuesStatement", scopeIssuesStatement, []any{"TREES", seeds, []string{}},
-			[]string{"text", "text[]", "text[]"}, []string{"'TREES'", pgTextArrayLiteral(seeds), "'{}'::text[]"}},
-		{"scopeLinksStatement", scopeLinksStatement, []any{"TREES", seeds, []string{}},
-			[]string{"text", "text[]", "text[]"}, []string{"'TREES'", pgTextArrayLiteral(seeds), "'{}'::text[]"}},
+	// Both statements take the project, the seeds and no filed issue: the same values, under the plan
+	// for them and, as types and literals, under the generic plan.
+	args := []any{"TREES", seeds, []string{}}
+	types := []string{"text", "text[]", "text[]"}
+	literals := []string{"'TREES'", pgTextArrayLiteral(seeds), "'{}'::text[]"}
+	statements := []struct{ name, sql string }{
+		{"scopeIssuesStatement", scopeIssuesStatement},
+		{"scopeLinksStatement", scopeLinksStatement},
 	}
 	check := func(tb testing.TB, name, mode string, plan json.RawMessage) {
 		tb.Helper()
@@ -277,10 +304,10 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 		}
 	}
 	for at, statement := range statements {
-		custom := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_seqscan = off"}, statement.args...)
+		custom := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, statement.sql, []string{"set local enable_seqscan = off"}, args...)
 		check(t, statement.name, "the plan for its values", custom)
 		generic := explaintest.AnalyzedGenericPlan(t, ctx, connection, fmt.Sprintf("scope_walk_%d", at), statement.sql,
-			statement.types, statement.literals, "set local enable_seqscan = off")
+			types, literals, "set local enable_seqscan = off")
 		check(t, statement.name, "the generic plan", generic)
 		_, read := rowsReadByTable(t, custom)
 		t.Logf("%s from %v: the scope %v (%d issues held), read %d rows of issues and %d of legion_current, bound %d",
@@ -293,7 +320,7 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 		if _, err := tx.Exec(ctx, `drop index legion_current_tree_above`); err != nil {
 			t.Fatalf("drop legion_current_tree_above for the control: %v", err)
 		}
-		control := explaintest.AnalyzedPlanUnder(t, ctx, tx, statement.sql, []string{"set local enable_seqscan = off"}, statement.args...)
+		control := explaintest.AnalyzedPlanUnder(t, ctx, tx, statement.sql, []string{"set local enable_seqscan = off"}, args...)
 		if err := tx.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
 			t.Fatalf("roll the control back: %v", err)
 		}

@@ -1065,30 +1065,43 @@ func sameMoment(a, b *time.Time) bool {
 	return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
 }
 
-// settingsMark is where the Legion settings stand: how many projects name a daemon and when the
-// newest setting was written, nil for none. A setting's write moves it, whichever project it names
-// (legion.PutSettings sets updated_at to now(), and DeleteSettings takes a row away), and a write
-// that names a new project brings that project into the loop (legionProjects) with no row of any
-// feed, so a page records the mark it read before it read the projects (pageStanding) and an idle
-// pass reads it again (idlePass).
+// settingsMark is where the Legion settings stand: the projects that name a daemon, in order, and
+// when the newest setting was written, nil for none. A write that names a new project brings that
+// project into the loop (legionProjects) with no row of any feed, and a delete takes one out, so
+// each moves the list, whatever moment its transaction began at; a write that changes a project's
+// setting moves the newest moment (legion.PutSettings sets updated_at to now()). A page records the
+// mark it read before it read the projects (pageStanding) and an idle pass reads it again
+// (idlePass).
 type settingsMark struct {
-	count  int64
-	newest *time.Time
+	projects []string
+	newest   *time.Time
 }
 
 // equal is whether two marks are one.
 func (m settingsMark) equal(other settingsMark) bool {
-	return m.count == other.count && sameMoment(m.newest, other.newest)
+	return slices.Equal(m.projects, other.projects) && sameMoment(m.newest, other.newest)
 }
 
 // readSettingsMark reads where the Legion settings stand (settingsMark), one read of
 // legion_settings, which holds a row for each project that names a daemon.
 func readSettingsMark(ctx context.Context, q store.Queryer) (settingsMark, error) {
 	var mark settingsMark
-	if err := q.QueryRow(ctx, `select count(*), max(updated_at) from legion_settings`).Scan(&mark.count, &mark.newest); err != nil {
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(project order by project), '{}'), max(updated_at) from legion_settings`).
+		Scan(&mark.projects, &mark.newest); err != nil {
 		return settingsMark{}, fmt.Errorf("read the Legion settings' mark: %w", err)
 	}
 	return mark, nil
+}
+
+// readChangesPending is whether the delivery outbox (delivery_changes_pending) holds a change row
+// no drain has moved into the change log yet (delivery.DrainPending): a write's own drain failed,
+// or its process ended between its commit and its drain.
+func readChangesPending(ctx context.Context, q store.Queryer) (bool, error) {
+	var pending bool
+	if err := q.QueryRow(ctx, `select exists (select from delivery_changes_pending)`).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether the delivery outbox holds a change: %w", err)
+	}
+	return pending, nil
 }
 
 // CursorAge answers how long ago the consumer last read its feeds, as the oldest of the cursors'

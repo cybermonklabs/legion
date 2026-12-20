@@ -268,6 +268,9 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 	if root := named.TreeRoot("INFRA-7"); root != "INFRA-8" {
 		t.Fatalf("the open issue's tree root = %q, want the INFRA-8 the daemon named for it", root)
 	}
+	if named.Issues["INFRA-8"] == nil {
+		t.Fatalf("the read of INFRA-8 holds %v, without INFRA-8 itself", named.Keys)
+	}
 	if children := named.Issues["INFRA-8"].Children; len(children) != 1 || children[0] != "INFRA-7" {
 		t.Fatalf("INFRA-8's children = %v, want the issue whose tree it is", children)
 	}
@@ -277,7 +280,7 @@ func TestADaemonsTreeFieldNamesTheRootOfAnIssueTheReadDoesNotReach(t *testing.T)
 	if parent := named.Issues["INFRA-6"]; parent == nil || len(parent.Children) != 0 {
 		t.Fatalf("the read of INFRA-8 holds INFRA-6 as %+v, want the parent above INFRA-7 with no child of its own", parent)
 	}
-	if parent := read("INFRA-6"); parent.Issues["INFRA-7"] != nil || len(parent.Issues["INFRA-6"].Children) != 0 {
+	if parent := read("INFRA-6"); parent.Issues["INFRA-6"] == nil || parent.Issues["INFRA-7"] != nil || len(parent.Issues["INFRA-6"].Children) != 0 {
 		t.Fatalf("the read of INFRA-6 holds %v, and INFRA-7's tree is the INFRA-8 the daemon names, not its parent's", parent.Keys)
 	}
 }
