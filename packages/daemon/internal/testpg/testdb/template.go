@@ -100,6 +100,7 @@ func (s *Template) Main(prefix string, migrate func(context.Context, string) err
 	}
 	defer s.admin.Close()
 	s.drops.Wait()
+	profDump(s.admin)
 	for _, failure := range s.dropFails {
 		fmt.Fprintf(os.Stderr, "testdb: %s\n", failure)
 		if code == 0 {
@@ -134,6 +135,11 @@ func (s *Template) dropInBackground(name string) {
 		slotted := time.Now()
 		ctx, cancel := templateTeardownContext()
 		defer cancel()
+		var sessions, commits, hits, reads int64
+		var sessionTime float64
+		if err := s.admin.QueryRow(ctx, "select sessions, xact_commit, blks_hit, blks_read, session_time from pg_stat_database where datname = $1", name).Scan(&sessions, &commits, &hits, &reads, &sessionTime); err == nil {
+			fmt.Fprintf(os.Stderr, "PROFILE dbstat sessions=%d commits=%d hits=%d reads=%d session_ms=%.0f\n", sessions, commits, hits, reads, sessionTime)
+		}
 		if err := Drop(ctx, s.admin, name); err != nil {
 			s.dropMu.Lock()
 			s.dropFails = append(s.dropFails, fmt.Sprintf("drop the cloned database %s: %v", name, err))
@@ -145,6 +151,44 @@ func (s *Template) dropInBackground(name string) {
 
 func templateTeardownContext() (context.Context, context.CancelFunc) {
 	return context.WithDeadline(context.Background(), testwait.TeardownDeadline())
+}
+
+func profDump(admin *pgxpool.Pool) {
+	ctx := context.Background()
+	if _, err := admin.Exec(ctx, "create extension if not exists pg_stat_statements"); err != nil {
+		fmt.Fprintf(os.Stderr, "PROFILE pgss: %v\n", err)
+		return
+	}
+	rows, err := admin.Query(ctx, "select calls, round(total_exec_time::numeric,1), round(total_plan_time::numeric,1), left(regexp_replace(query, '\\s+', ' ', 'g'), 160) from pg_stat_statements order by total_exec_time + total_plan_time desc limit 60")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "PROFILE pgss: %v\n", err)
+		return
+	}
+	for rows.Next() {
+		var calls int64
+		var exec, plan float64
+		var q string
+		if rows.Scan(&calls, &exec, &plan, &q) == nil {
+			fmt.Fprintf(os.Stderr, "PROFILE pgss calls=%d exec_ms=%.1f plan_ms=%.1f q=%s\n", calls, exec, plan, q)
+		}
+	}
+	rows.Close()
+	var calls int64
+	var exec, plan float64
+	if admin.QueryRow(ctx, "select sum(calls)::bigint, sum(total_exec_time), sum(total_plan_time) from pg_stat_statements").Scan(&calls, &exec, &plan) == nil {
+		fmt.Fprintf(os.Stderr, "PROFILE pgss_total calls=%d exec_ms=%.0f plan_ms=%.0f\n", calls, exec, plan)
+	}
+	for _, q := range []string{
+		"select format('ckpt num_requested=%s num_done=%s write_ms=%s buffers=%s', num_requested, num_done, write_time, buffers_written) from pg_stat_checkpointer",
+		"select string_agg(format('%s/%s/%s reads=%s writes=%s extends=%s', backend_type, object, context, reads, writes, extends), '; ') from pg_stat_io where coalesce(reads,0)+coalesce(writes,0)+coalesce(extends,0) > 0",
+	} {
+		var line string
+		if err := admin.QueryRow(ctx, q).Scan(&line); err != nil {
+			fmt.Fprintf(os.Stderr, "PROFILE stat: %v\n", err)
+			continue
+		}
+		fmt.Fprintf(os.Stderr, "PROFILE stat %s\n", line)
+	}
 }
 
 func (s *Template) prepare(dsn string) error {
