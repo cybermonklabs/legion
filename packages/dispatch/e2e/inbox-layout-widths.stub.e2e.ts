@@ -1029,7 +1029,8 @@ const HEAD_AND_LAYOUTS = [
 
 for (const width of [1440, SPLIT_WIDTH] as const) {
   // Row 7 at the column's widths, with a mouse: the head, its controls and the divider take the
-  // design language's control height, spacing, type sizes and icon size.
+  // design language's control height, spacing and type sizes. Beside the column the head draws
+  // its controls as words, with no icon, so the icons audit reads nothing there, as it says.
   // SLOW(>=2s): one load with an item open, and every audit read over the head.
   oneQuestionTest(
     `the Inbox head and layouts pass the design audits at ${width} px @pr`,
@@ -1039,7 +1040,9 @@ for (const width of [1440, SPLIT_WIDTH] as const) {
       await expect(page.locator("[data-inbox-head]")).toBeVisible();
       await expect(page.getByTestId("inbox-pane-divider")).toBeVisible();
       await nextFrames(page);
-      await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts");
+      await expectDesignAudits(page, HEAD_AND_LAYOUTS, "the Inbox's head and layouts", {
+        nothingToRead: ["icons"],
+      });
     }
   );
 }
