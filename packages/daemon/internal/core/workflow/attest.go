@@ -1015,11 +1015,12 @@ func (st *stepping) settleAttestations() {
 // attestation at a step whose work does not stand, or stands and failed or requested changes, reads
 // its inputs again (rejoinAttester), whether or not its own work is on main, as main's settle does:
 // the rejoin sends none of its merged work back, since it implements nothing; and any other task that
-// waits for attestation passes it, at reviewing on a person's approval only where its reviewer's row
-// holds a report, a Commit or a Record, as the round reads a person's approval (pullRound): the rejoin
-// keeps of the row's report only what this settle's rejoin reads (rejoinedRow), so the report of the
-// round before it passes nothing. A task that implements and whose review holds no such approval
-// enters its review again (reenterReview), also where its step's work does not stand, so a person's
+// waits for attestation at a step whose work stands passes it, at reviewing on a person's approval
+// only where its reviewer's row holds a report, a Commit or a Record, as the round reads a person's
+// approval (pullRound): the rejoin keeps of the row's report only what this settle's rejoin reads
+// (rejoinedRow), so the report of the round before it passes nothing. A task that implements and
+// waits at a step whose work does not stand keeps waiting, but at reviewing it is settled as above:
+// where its review holds no such approval it enters that review again (reenterReview), so a person's
 // approval given before its reviewer reported decides that report. The wait of a task whose work is
 // on main is not held for its review. A running task that has not started (At 0, its first step not
 // yet entered) is not rejoined: its first start reads its inputs, and a rejoin in its place would
@@ -1060,6 +1061,9 @@ func (st *stepping) settlePass() {
 		// report (rejoinedRow).
 		if !implements(t) && (unstood || rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
 			st.rejoinAttester(ti)
+			continue
+		}
+		if unstood && step.Phase != Reviewing {
 			continue
 		}
 		// A merged task moves on; a review without an approval that decides the pull request's

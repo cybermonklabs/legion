@@ -744,14 +744,16 @@
 // nor rejects the new join, but for a person's approval on a row that held only a kept completion:
 // it waited for a report on the join the rejoin replaces, and stays held for the new join's. A
 // running task not yet started is not rejoined: its first start reads its inputs. Any other task
-// that waits for attestation moves on, carrying its row's report: one that implements also where its
-// step's work does not stand. At reviewing, where its work is not on main and its row holds no
-// approval of its pull request's head that decides the round (a person's approval also needs a
-// Commit or a Record), its wait ends and it enters its review again instead, with the reviewer's
-// start owed or held, and no pass counted. The entry clears its row as any entry does, but keeps a
-// person's approval on a reviewer row that holds no report: an unreported row (nonzero Completed and
-// no Commit or Record), or a row with no Completed, no Commit and no Record. That approval decides
-// the new reviewer's report where it approves the current head. The wait of a task whose work is on
+// that waits for attestation at a step whose work stands moves on, carrying its row's report. One
+// that implements and waits at a step whose work does not stand keeps waiting, but at reviewing it
+// is settled as one whose work stands: it moves on where its work is on main, and is entered again
+// as below otherwise. At reviewing, where its work is not on main and its row holds no approval of
+// its pull request's head that decides the round (a person's approval also needs a Commit or a
+// Record), its wait ends and it enters its review again instead, with the reviewer's start owed or
+// held, and no pass counted. The entry clears its row as any entry does, but keeps a person's
+// approval on a reviewer row that holds no report: an unreported row (nonzero Completed and no
+// Commit or Record), or a row with no Completed, no Commit and no Record. That approval decides the
+// new reviewer's report where it approves the current head. The wait of a task whose work is on
 // main is not held for its review.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes

@@ -6,13 +6,14 @@ import (
 	"testing"
 )
 
-// The settle leaves no task that runs and waits for its attestation, with its join ready, at a step
-// whose work does not stand (no completion, and no reviewer's own approval): one that implements
-// nothing rejoins its inputs, on main or not; one that implements has its review entered again, and
-// a person's approval its reviewer's row holds, given before any report, stays to decide the
-// reviewer's next report. The leancopy comparison replays the rejoin, the re-entry, the decided
-// report and the undecided re-entry (step_lean_test.go's unstood_* cases), so a change here changes
-// those cases' Go side too.
+// The settle of a task that runs and waits for its attestation, with its join ready, at a step whose
+// work does not stand (no completion, and no reviewer's own approval): one that implements nothing
+// rejoins its inputs, on main or not. One that implements and waits at its review has that review
+// entered again where its work is not on main, and a person's approval its reviewer's row holds,
+// given before any report, stays to decide the reviewer's next report; on main it moves on as a
+// merged task. At any other step it keeps waiting. The leancopy comparison replays the rejoin, the
+// re-entry, the decided report and the undecided re-entry (step_lean_test.go's unstood_* cases), so a
+// change here changes those cases' Go side too.
 
 func wuImpl() LineStep {
 	return LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
@@ -84,6 +85,25 @@ func wuReviewerReport() Report {
 
 func wuPersonsApproval() ReviewDecision {
 	return ReviewDecision{State: DecisionApproved, Head: "h1", Person: true}
+}
+
+// wuTesterGate is z as wuGate has it, but its line tests z at place 2, its gate step, then merges, and
+// its tester's row is claimed with no completion. The tester's pass of z at h1 stands as evidence, so
+// a move on from the tester would pass the gate into the merge.
+func wuTesterGate() State {
+	s := wuGate(ReviewDecision{})
+	s.Tasks[0].Line = []LineStep{wuImpl(), wuTest(), wuMerge()}
+	s.Runs[1] = Run{Task: "z", Place: 2, Role: Tester, Claim: "q", Entry: 1, Given: true, Phase: Testing}
+	s.Rows[1] = Row{Task: "z", Place: 2, Role: Tester, Claim: "q"}
+	return s
+}
+
+// wuGateOnMain is wuGate with the person's approval and z's own pull request merged to main.
+func wuGateOnMain() State {
+	s := wuGate(wuPersonsApproval())
+	s.PullRequest.State = PullRequestMerged
+	s.Tasks[0].PullState = PullRequestMerged
+	return s
 }
 
 // wuRejoined fails unless the settle sent m back to its tester, its first attesting place: running,
@@ -219,6 +239,28 @@ func TestWorkUnstoodTable(t *testing.T) {
 						z.At, z.State, z.Wait, z.Pass)
 				}
 			}},
+		// Catches the fall-through of work that does not stand at a step that is not a review: z
+		// implements and waits at its tester, its gate step, whose row is not completed, so it keeps
+		// waiting there and nothing is emitted, though a move on would pass its gate.
+		{name: "implementer_at_tester_keeps_waiting", start: wuTesterGate(), check: func(t *testing.T, s State, effects []Effect) {
+			if z := s.Tasks[0]; !reflect.DeepEqual(z, wuTesterGate().Tasks[0]) {
+				t.Errorf("the settle left z %+v; want it as it was, waiting at its tester, %+v", z, wuTesterGate().Tasks[0])
+			}
+			if len(effects) != 0 {
+				t.Errorf("the settle emitted %v; want nothing", effectKindsOf(effects))
+			}
+		}},
+		// z's own pull request merged to main: its review is not entered again, and z moves on by the
+		// rule of a merged task, with the person's approval and no report on its row: through its gate
+		// into its merge (place 3), where the merge already made is taken.
+		{name: "on_main_moves_on_into_merge", start: wuGateOnMain(), check: func(t *testing.T, s State, effects []Effect) {
+			if z := s.Tasks[0]; z.At != 3 || z.State != TaskVerifying || z.Wait != "" {
+				t.Errorf("the settle left z at %d, %s, wait %q; want it at its merge, place 3, verifying, no wait", z.At, z.State, z.Wait)
+			}
+			if kinds, want := effectKindsOf(effects), []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}; !reflect.DeepEqual(kinds, want) {
+				t.Errorf("the settle emitted %v; want %v", kinds, want)
+			}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

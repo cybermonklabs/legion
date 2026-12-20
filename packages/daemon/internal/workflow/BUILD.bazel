@@ -208,6 +208,7 @@ go_test(
         "claim_release_test.go",
         "claims_of_a_task_test.go",
         "clear_generation_test.go",
+        "clear_handoff_callers_test.go",
         "cleared_merge_test.go",
         "close_doors_test.go",
         "close_events_test.go",
