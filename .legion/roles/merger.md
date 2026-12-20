@@ -23,9 +23,9 @@
   A departure of this head with `Reason: it conflicts with main` goes to step 4 once `git merge-tree` of the head onto `main`'s tip shows the conflict; if it shows none and no staging still holds the pull requests before it, tell the architect, with the comment.
   A departure of this head with `Reason: this stacked pull request does not include its current lower layer` gets a merge of that layer, its base, into it, as step 4 says.
   A departure with any other `Reason:` and without the line `This unit is held until a new head.`, such as `the staging work was cancelled 3 times`, needs nothing: the bot tests the same head again.
-  Otherwise take step 1's cases, with this in place of steps 2 and 3: end each turn with the line `WAITING: Dispatch's merge bot merges <head>` until GitHub reports the pull request merged.
+  Otherwise take step 1's cases, with this in place of steps 2 and 3: call the `legion` tool's `declare_wait` once, with a `waiting_on` that names Dispatch's merge bot and the head, and end the turn.
   When step 1 reads the pull request merged, go to step 8, then call `handoff_complete` with the merged head.
-  The wait ends with the merge, not with a run of the `merge-bot` check, and the phase reminder, which comes until that completion, is the wake that reads the comments again.
+  The wait ends with the merge, not with a run of the `merge-bot` check: the end of each declared wait, at its `wake_at` or sooner at news, is the wake that reads the comments again, and while the pull request is not merged, declare a new one.
 
 - **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
   Read `legion-remote-test.md` beside it, and write no Job runner of your own.
