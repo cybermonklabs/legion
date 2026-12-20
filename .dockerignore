@@ -3,6 +3,7 @@
 **/node_modules
 **/dist
 **/build
+**/.lake
 **/coverage
 # Generated from committed OpenAPI entries; image builds generate their own copies.
 packages/contracts/schemas/dispatch-openapi.json

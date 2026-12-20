@@ -235,7 +235,11 @@ type Deps struct {
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is the place the deployment keeps files larger than an upload may be
+	// (cmd/dispatch: DISPATCH_LARGE_FILE_STORAGE); the refusal of such an upload names it
+	// (uploadTooLarge). Empty is a deployment that names none.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// StreamHeartbeat is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing once the caller no longer resolves, and a live socket
@@ -543,7 +547,9 @@ type DepsInput struct {
 	// SearchItemsWorkerRuns says the process runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
-	Files            files.Store
+	Files files.Store
+	// LargeFileStorage is DISPATCH_LARGE_FILE_STORAGE. See Deps.LargeFileStorage.
+	LargeFileStorage string
 	TestHooksEnabled bool
 	// StreamHeartbeat replaces the heartbeat of the document and live sockets
 	// (Deps.StreamHeartbeat). Zero keeps fifteen seconds; a test proving a connection closes
@@ -699,6 +705,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		SearchHedgeAfter:         input.SearchHedgeAfter,
 		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
 		Files:                    input.Files,
+		LargeFileStorage:         input.LargeFileStorage,
 		TestHooksEnabled:         input.TestHooksEnabled,
 		StreamHeartbeat:          heartbeat,
 		RouteRosterTTL:           input.RouteRosterTTL,
@@ -829,8 +836,8 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
-// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row of the
-// INFRA-979 tree), takes an Idempotency-Key, and a repeat under one is answered from the key
+// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row marked
+// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key
 // rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
 // PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
@@ -1334,7 +1341,7 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
 	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
 	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
-	// (packages/envoy/cmd/dispatch/README.md, "Keyed writes").
+	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
 	var decoder *v2Decoder
 	if route.decoded() {
 		decoder = mustV2Decoder(route)
@@ -2802,8 +2809,9 @@ type actorInput struct {
 // decodeJSON decodes r's body, one JSON value of at most maxJSONRequestBytes, into value. A member
 // value does not declare is ignored, because two builds of Dispatch serve one database while a
 // release rolls out, and a body a newer build's client sends can reach the older build.
-// cmd/dispatch/README.md, "Two builds at once", "Request bodies", says how a member whose loss
-// would change what a request does ships, and its exceptions. The ignored top-level members are
+// docs/site/src/content/docs/dispatch/server/processes.md, "Two builds at once", "Request bodies",
+// says how a member whose loss would change what a request does ships, and its exceptions. The
+// ignored top-level members are
 // logged at debug with the route (logUndeclaredMembers); the test hooks, which no other build
 // calls, refuse them instead (decodeJSONTestHook, and refuseUndeclaredMembers for a hook that
 // reads its body itself). A string the body holds anywhere that carries U+0000 is refused, naming

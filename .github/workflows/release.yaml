@@ -136,7 +136,9 @@ env:
     packages/envoy/cipheraddr/ packages/envoy/cipherclient/
     packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
-    packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
+    packages/envoy/internal/cipher/githubname/ packages/envoy/internal/cipher/oauthwire/
+    packages/envoy/internal/cipher/proof/ packages/envoy/internal/cipher/record/
+    packages/envoy/internal/cipherclient/
     packages/envoy/internal/clock/ packages/envoy/internal/contracts/ packages/envoy/internal/ctxlock/
     packages/envoy/internal/dispatch/bytelru/ packages/envoy/internal/dispatch/itemblocks/
     packages/envoy/internal/dispatch/memorybudget/ packages/envoy/internal/dispatch/model/ packages/envoy/internal/dispatch/pmdoc/
@@ -383,8 +385,8 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_envoy_build rendered, as legion_names says;
-  # publish's pi-envoy steps run only when it succeeded.
+  # The private-name check of the tarball pi_envoy_build packed and of the changelog entries it
+  # rendered, as legion_names says; publish's pi-envoy steps run only when it succeeded.
   pi_envoy_names:
     needs: pi_envoy_build
     if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
@@ -397,7 +399,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.pi_envoy_build.outputs.notes == 'true'
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -405,6 +406,11 @@ jobs:
         if: needs.pi_envoy_build.outputs.notes == 'true'
         with:
           artifact: pi-envoy-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - uses: ./.github/actions/private-names-packed-plugin
+        with:
+          artifact: pi-envoy-tarball
+          package: pi-envoy
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # The Legion Oh My Pi plugin, @sjawhar/pi-legion, built and published as @sjawhar/pi-envoy is.
@@ -496,8 +502,8 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_legion_build rendered, as legion_names
-  # says; publish's pi-legion steps run only when it succeeded.
+  # The private-name check of the tarball pi_legion_build packed and of the changelog entries it
+  # rendered, as legion_names says; publish's pi-legion steps run only when it succeeded.
   pi_legion_names:
     needs: pi_legion_build
     if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
@@ -510,7 +516,6 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.pi_legion_build.outputs.notes == 'true'
         with:
           sparse-checkout: .github
           persist-credentials: false
@@ -518,6 +523,11 @@ jobs:
         if: needs.pi_legion_build.outputs.notes == 'true'
         with:
           artifact: pi-legion-notes
+          private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
+      - uses: ./.github/actions/private-names-packed-plugin
+        with:
+          artifact: pi-legion-tarball
+          package: pi-legion
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
   # why: .github/ci-notes/release.md#what-claude_envoy_build-packs-and-why-it-builds-the-plugin-first

@@ -255,6 +255,14 @@ session row's title (`refill <set> <index> v<n>`) and an interest row's director
 subject captures, so no seeded record carries its variant in a topic. `refillrig register` asks for
 each session's own consumer, as a plugin does: the listener refuses a registration that asks for
 none unless it comes from `@sjawhar/pi-envoy` 14.1.0 or later, and the rig names no plugin.
+A registration the listener refuses with a `503` that says to ask again (one with a `Retry-After`,
+or `consumer_error`) is sent again after the answer's `Retry-After` (a second where it names none)
+for up to 10 s from its first refusal: a CI leg whose machine stalls for a few seconds under the
+load of other tests gets that answer from a listener whose bus did not answer within the
+registration's 3.5 s, and a plugin registers again after it. One stall catches only the
+registrations in flight, so a run with more refused registrations than its `-concurrency` (8)
+fails, as does a registration refused past the 10 s and any other refusal. A run that sent any
+registration again ends with a line that says how many and quotes the first refusal.
 
 A full run takes about ten minutes. Its Bazel target, `//packages/envoy/scripts:e2e_refill`, runs
 every scenario in the sandbox with `--binaries` on `:e2e_refill_binaries`, which Bazel builds, so
@@ -1996,7 +2004,7 @@ Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
+assignee (`internal/dispatch/store/README.md`), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
 its servers.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.

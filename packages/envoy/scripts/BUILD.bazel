@@ -314,6 +314,13 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The isolation test for telemetry-rig.sh (a stub go; no container and no network).
+harness_test(
+    name = "telemetry_rig_test",
+    src = "telemetry-rig.test.sh",
+    data = [":files"],
+)
+
 # Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
 # and store files; no NATS server, ClickHouse or network).
 harness_test(
@@ -534,6 +541,7 @@ filegroup(
     srcs = glob(["fixtures/github/*"]),
     visibility = [
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
     ],
 )
@@ -545,6 +553,7 @@ filegroup(
     visibility = [
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],
@@ -555,7 +564,10 @@ filegroup(
 filegroup(
     name = "files_fixtures_slack_any",
     srcs = glob(["fixtures/slack/*"]),
-    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/intake/receiver:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+    ],
 )
 
 # The paths the model manifest names (tools/models/internal/manifest), and the formal-model targets
