@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+    The leak guard's own read of what a push adds no longer waits until a signal when a partial
+    clone's promisor remote takes git's fetch and never answers. That read lets git fetch each
+    object the clone lacks from the promisor, and the fetch has no bound of its own. The read is
+    now stopped once, for 2 minutes, no git of it has written output or exited, no record has
+    reached the rules, and no pack has arrived from the promisor; a slow fetch that is still
+    receiving is not stopped. The push is refused as a setup failure, exit 2, that names the
+    promisor remote and the read that waited, for example `this partial clone's promisor remote,
+    origin, which git fetches each object the clone lacks from, sent nothing for 120 s: the parent
+    of commit 1a2b3c4's file notes.md could not be read: git cat-file ran 120 s and was stopped
+    after 120 s with no answer`. A deployment that names a shared public leak check still runs
+    that check first, and it reads the same push with no bound.
+time: 2026-12-20T08:20:34Z
+custom:
+    Issue: INFRA-6484

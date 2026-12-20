@@ -148,7 +148,9 @@ func PushName(remote string) string {
 // as held too. It reports a failed parent read without refusing the push.
 //
 // The records are scanned one at a time as they are read (pass), so the rule pass never holds the
-// push's whole content: a commit's files are read one at a time (Guard.fileLines).
+// push's whole content: a commit's files are read one at a time (Guard.fileLines). A read that
+// makes no progress for pushReadStallBound, as a partial clone's read waits on a promisor remote
+// that does not answer, is stopped and refuses the push as a setup failure (Guard.readPush).
 func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 	what := PushName(req.Remote)
 	check, err := g.sharedCheck(what)
@@ -203,7 +205,7 @@ func (g *Guard) Push(ctx context.Context, req PushRequest) error {
 		}
 	}
 	pass := rules.newPass(ctx)
-	if err := g.pushRecords(ctx, req, not, objects, parent, pass.add); err != nil && pass.err == nil {
+	if err := g.readPush(ctx, req, not, objects, parent, pass.add); err != nil && pass.err == nil {
 		return &SetupFailure{What: what, Why: "what the push adds could not be read", Err: err}
 	}
 	return pass.end(what)
@@ -297,6 +299,8 @@ func (g *Guard) pushRecords(ctx context.Context, req PushRequest, not string, ob
 	updates, err := g.pushCommits(ctx, req, not, parent)
 	var walk *parentWalkError
 	switch {
+	// A walk the watch stopped (Guard.readPush) ended the read, so it is not made again.
+	case stalledFor(err) > 0:
 	case errors.As(err, &walk):
 		// One diagnostic describes both failures if the parent read was partial and the walk
 		// with the remaining tips also fails. Cleanup can still report a separate failure.
