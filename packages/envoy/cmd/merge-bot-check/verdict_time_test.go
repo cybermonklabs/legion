@@ -74,9 +74,10 @@ func TestVerdictTimeHelpNamesItsEvidenceBeforeItsFlags(t *testing.T) {
 	}
 }
 
-// verdictTimeStandIn serves the pass fixture's facts as GitHub and Dispatch answer them. The
-// repository activity comes in two cursor pages, the second refused when failSecondPage is set; a
-// fork's activity comes in one page.
+// verdictTimeStandIn serves a fixture's facts as GitHub and Dispatch answer them. The repository
+// activity comes in two cursor pages, the second refused when failSecondPage is set; a fork's
+// activity comes in one page. An issue's pull request is a member of GET /api/v1/issues/{key}
+// alone, as Dispatch answers it: GET /api/v2/issues/{key} (IssueReadV2) carries none.
 func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage bool, byEnded *atomic.Int64) *httptest.Server {
 	t.Helper()
 	activity := fixture["activity"].([]any)
@@ -117,7 +118,9 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage boo
 			}
 			write(map[string]any{"items": fixture["events"], "total": nil, "limit": 1000, "offset": 0})
 		case strings.HasPrefix(path, "/api/v2/issues/"):
-			key := strings.TrimPrefix(path, "/api/v2/issues/")
+			write(map[string]any{"key": strings.TrimPrefix(path, "/api/v2/issues/")})
+		case strings.HasPrefix(path, "/api/v1/issues/"):
+			key := strings.TrimPrefix(path, "/api/v1/issues/")
 			answer := map[string]any{"key": key}
 			if pull := fixture["issue_pulls"].(map[string]any)[key]; pull != nil {
 				answer["pull_request"] = pull
@@ -188,15 +191,17 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage boo
 func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	for _, tc := range []struct {
 		name           string
+		fixture        string
 		failSecondPage bool
 		code           int
 		message        string
 	}{
-		{"complete", false, 0, "PASS"},
-		{"second activity page unreadable", true, 3, "activity"},
+		{"complete", "pass", false, 0, "PASS"},
+		{"second activity page unreadable", "pass", true, 3, "activity"},
+		{"a plan write with no journal row", "missing-plan-write", false, 1, "no journal row for dispatch result of #12"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			fixture := readFixture[map[string]any](t, "verdict-time", "pass")
+			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
 			var byEnded atomic.Int64
 			server := verdictTimeStandIn(t, fixture, tc.failSecondPage, &byEnded)
 			t.Setenv("DISPATCH_URL", server.URL)
