@@ -18,10 +18,10 @@ const planSinksHeldLine = "workflow: a plan with other than one task that no tas
 // generation that no task needs, where that plan has other than one and issue's merge is still
 // ahead (record.SinksHold, record.MergeAhead, record.HoldPlanSinks), and answers the hold's words
 // (record.PlanSinksWords) and whether issue is so held. Each refusal it answers logs one line
-// naming the issue and the plan's version (planSinksHeldLine). An issue whose copy is held for it
-// already is held as it stands; any other is written where its rows put it (writeIssue, whose one
-// function derives the hold: derivedStanding), the hold's beginning is marked (holdBegan) and its
-// architect is told the words, once, with what the hold does to its agents' reports
+// naming the issue and the plan's version (planSinksHeldLine). The issue is written where its rows
+// put it each time (writeIssue, whose one function derives the hold: derivedStanding), so rows that
+// moved past the hold leave it; an issue newly held has the hold's beginning marked (holdBegan) and
+// its architect is told the words, once, with what the hold does to its agents' reports
 // (record.PlanSinksNoticeWords). It is the one hold of such an issue: the workflow core's load
 // refuses to step one (workflowcore's Load), and so do the boot (holdSinksAtBoot), the carry of a
 // plan to a re-admitted orphan's generation (admit's readmit) and the first step (gateOpened). A
@@ -35,16 +35,14 @@ func (e *Engine) HoldForSinks(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if !held {
 		return "", false, nil
 	}
-	written := issue
-	if !record.HeldFor(issue, record.HoldPlanSinks) {
-		if written, err = e.writeIssue(ctx, tx, issue); err != nil {
-			return "", false, err
-		}
-		// Its rows put it at its merge, in verifying or at done, past where the hold stands
-		// (record.MergeAhead): it is left where they put it.
-		if !record.HeldFor(written, record.HoldPlanSinks) {
-			return "", false, nil
-		}
+	written, err := e.writeIssue(ctx, tx, issue)
+	if err != nil {
+		return "", false, err
+	}
+	// Its rows put it at its merge, in verifying or at done, past where the hold stands
+	// (record.MergeAhead): it is left where they put it.
+	if !record.HeldFor(written, record.HoldPlanSinks) {
+		return "", false, nil
 	}
 	words := record.PlanSinksWords(issue.Key, stored.Version, sinks)
 	e.logOnCommit(ctx, planSinksHeldLine, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version,
