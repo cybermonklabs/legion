@@ -6,10 +6,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The projects of the asks family's states: matrixAsks, public, and matrixAsksPrivate, private and
@@ -63,6 +65,10 @@ const matrixAskNearBound = "Near the bound: "
 // matrixAskResolvedReason is the reason brokerTestPerson resolved the setter's asks with.
 const matrixAskResolvedReason = "The matrix settled this elsewhere."
 
+// matrixAskBlockID is the block of the `:::ask` the fill writes into matrixAskHolder's spec, whose
+// ask a resolve writes its state back into (blockStateAtCall).
+const matrixAskBlockID = "matrix-resolved-block"
+
 // The project documents of matrixAsks the fill writes: one the creates ask on, and one an earlier
 // build's delete marked, with an ask on it.
 const (
@@ -87,6 +93,7 @@ var (
 	matrixAskApproval = map[string]string{"ask": "select id::text from asks where kind = 'approval' and issue_key = '" + matrixAskIssue(matrixAskHolder) + "'"}
 	matrixAskBounded  = map[string]string{"ask": "select id::text from asks where question like '" + matrixAskNearBound + "%'"}
 	matrixAskedSpec   = map[string]string{"artifact": "select id::text from artifacts where issue_key = '" + matrixAskIssue(matrixAskedIssue) + "' and is_primary"}
+	matrixAskOfBlock  = map[string]string{"ask": "select id::text from asks where block_id = '" + matrixAskBlockID + "'"}
 )
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
@@ -103,8 +110,9 @@ func TestCapabilityMatrixAsks(t *testing.T) {
 // fillCapabilityMatrixAsks files the asks family's states: its projects and issues, the asks the
 // cases target, one answered, two resolved by brokerTestPerson and one brokerTestSession follows,
 // the approval request a session opens on a document of matrixAskHolder, the project documents,
-// the delete mark of one of them, matrixAskClosedIssue closed and matrixAsksPrivate made private,
-// and then each case's lookup read once, so a lookup that finds no row fails here.
+// the delete mark of one of them, the block ask written into matrixAskHolder's spec once its
+// settlement indexes it, matrixAskClosedIssue closed and matrixAsksPrivate made private, and then
+// each case's lookup read once, so a lookup that finds no row fails here.
 func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixAsks, matrixAsksPrivate} {
 		requireTaken(t, "create project "+project, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
@@ -157,6 +165,18 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 	deleted := createProjectDocument(t, fill.handler, matrixAsks, matrixAskDeletedDocument, "# Deleted\n\nA document an earlier build deleted.\n")
 	open("/api/v1/artifacts/"+deleted.ID+"/asks", matrixAskOnDeleted)
 	markDeleted(t, fill.database, deleted.ID, 1)
+	var holderSpec string
+	if err := fill.database.Pool.QueryRow(fill.ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, matrixAskIssue(matrixAskHolder)).Scan(&holderSpec); err != nil {
+		return err
+	}
+	requireTaken(t, "write the block ask", fill.asPerson(t, http.MethodPost, "/api/v1/artifacts/"+holderSpec+"/edits", map[string]any{
+		"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": ":::ask{#" + matrixAskBlockID + "}\nWhich block ask does the matrix resolve?\n\n- Yes: Settled\n- No: Open\n:::\n"}},
+	}), http.StatusOK)
+	testwait.UntilPolling(t, 20*time.Millisecond, "the settlement to index the matrix's block ask", func() (int, bool) {
+		var indexed int
+		err := fill.database.Pool.QueryRow(fill.ctx, `select count(*) from asks where block_id = $1`, matrixAskBlockID).Scan(&indexed)
+		return indexed, err == nil && indexed == 1
+	})
 	requireTaken(t, "close "+matrixAskIssue(matrixAskClosedIssue), fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue), map[string]any{"status": "done"}), http.StatusOK)
 	tx, err := fill.database.Pool.Begin(fill.ctx)
 	if err != nil {
@@ -294,6 +314,9 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 	{tool: "dispatch_resolve_ask", state: "open",
 		lookup: matrixAskBy(matrixAskResolveOpen), policy: map[string]any{"kind": "resolved", "reason": "The matrix settled it."},
 		want: matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_resolve_ask", state: "block-ask",
+		lookup: matrixAskOfBlock, policy: map[string]any{"kind": "resolved", "reason": "The matrix settled the block."},
+		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
 	{tool: "dispatch_resolve_ask", state: "actor-of-another-session",
 		lookup: matrixAskBy(matrixAskResolveActor), policy: map[string]any{"kind": "retracted", "reason": "Asked in error.", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},

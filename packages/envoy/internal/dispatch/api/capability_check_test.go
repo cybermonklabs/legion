@@ -749,9 +749,81 @@ func (capabilityTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, _ pgx
 	trace.statements = append(trace.statements, capabilityStatement{sql: sql, inTx: status == 'T' || status == 'E'})
 }
 
-// callerResolutionWrite is a write the caller's own resolution makes: a broker token's spent
-// proof, a personal token's use, a signed-in person's own rows.
-var callerResolutionWrite = regexp.MustCompile(`(?i)\b(?:insert into|update)\s+(?:public\.)?(?:dpop_proofs|agent_tokens|agent_read_tokens|people|user_sessions)\b`)
+// callerResolutionWrites are the writes the caller's own resolution makes, each by its table and the
+// columns it writes: a broker token's spent proof (dpopreplay's insert into dpop_proofs), a personal
+// or read-only token's use (agentTokenUse), and a signed-in person's own row (peoplestore's Record,
+// and its Confirm and ConfirmSubject, which Membership.Confirm writes through its rule).
+var callerResolutionWrites = []resolutionWrite{
+	{table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
+	{table: "agent_tokens", columns: []string{"last_used_at"}},
+	{table: "agent_read_tokens", columns: []string{"last_used_at"}},
+	{table: "people", columns: []string{"email"}},
+	{table: "people", columns: []string{"confirmed_at", "refresh_token"}},
+}
+
+type resolutionWrite struct {
+	table   string
+	columns []string
+}
+
+var (
+	insertedColumns = regexp.MustCompile(`^insert into (?:public\.)?(\w+)(?: as \w+)? \(([^)]*)\)`)
+	updatedColumns  = regexp.MustCompile(`^update (?:public\.)?(\w+)(?: as \w+)? set (.*?)(?: where | returning |$)`)
+	conflictColumns = regexp.MustCompile(` do update set (.*?)(?: where | returning |$)`)
+)
+
+// callerResolutionWrite reports whether sql is one of callerResolutionWrites: a single-table insert
+// or update whose table and set of written columns are one entry's exactly, so another write of
+// the same table, such as a token's revoke, is not.
+func callerResolutionWrite(sql string) bool {
+	normalized := strings.ToLower(strings.Join(strings.Fields(sql), " "))
+	var table string
+	var columns []string
+	if match := insertedColumns.FindStringSubmatch(normalized); match != nil {
+		table = match[1]
+		for _, column := range strings.Split(match[2], ",") {
+			columns = append(columns, strings.TrimSpace(column))
+		}
+		if conflict := conflictColumns.FindStringSubmatch(normalized); conflict != nil {
+			columns = append(columns, assignedColumns(conflict[1])...)
+		}
+	} else if match := updatedColumns.FindStringSubmatch(normalized); match != nil {
+		table, columns = match[1], assignedColumns(match[2])
+	} else {
+		return false
+	}
+	slices.Sort(columns)
+	columns = slices.Compact(columns)
+	return slices.ContainsFunc(callerResolutionWrites, func(write resolutionWrite) bool {
+		return write.table == table && slices.Equal(write.columns, columns)
+	})
+}
+
+// assignedColumns is the column each assignment of a set list assigns, splitting the list at the
+// commas outside parentheses.
+func assignedColumns(list string) []string {
+	var columns []string
+	depth, start := 0, 0
+	assigned := func(assignment string) {
+		column, _, _ := strings.Cut(strings.TrimSpace(assignment), "=")
+		columns = append(columns, strings.TrimSpace(column))
+	}
+	for index, char := range list {
+		switch char {
+		case '(':
+			depth++
+		case ')':
+			depth--
+		case ',':
+			if depth == 0 {
+				assigned(list[start:index])
+				start = index + 1
+			}
+		}
+	}
+	assigned(list[start:])
+	return columns
+}
 
 func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 	t.Parallel()
@@ -780,7 +852,7 @@ func TestEveryReadOfACapabilityCheckRunsInOneReadOnlyTransaction(t *testing.T) {
 				t.Errorf("the check began %q, want a repeatable read, read only transaction", statements[begun].sql)
 			}
 			for _, statement := range statements[:begun] {
-				if writeStatement.MatchString(strings.ToLower(statement.sql)) && !callerResolutionWrite.MatchString(statement.sql) {
+				if writeStatement.MatchString(strings.ToLower(statement.sql)) && !callerResolutionWrite(statement.sql) {
 					t.Errorf("before its transaction the check wrote %q, which is no write of the caller's resolution", statement.sql)
 				}
 			}

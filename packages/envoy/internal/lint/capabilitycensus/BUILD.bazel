@@ -4,11 +4,13 @@ go_library(
     name = "capabilitycensus",
     srcs = [
         "capabilitycensus.go",
+        "held.go",
         "matrix.go",
         "read.go",
         "stops.go",
         "walk.go",
     ],
+    embedsrcs = ["stops_held.txt"],
     importpath = "github.com/sjawhar/envoy/internal/lint/capabilitycensus",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -24,10 +26,7 @@ go_library(
 go_analysis_test(
     name = "capabilitycensus_test",
     srcs = ["capabilitycensus_test.go"],
-    data = glob(["testdata/**"]) + [
-        # A census test stats each module file the analyzer's stops name.
-        "//packages/envoy:go_tree",  # keep
-    ],
+    data = glob(["testdata/**"]),
     embed = [":capabilitycensus"],
     deps = [
         "//packages/envoy/internal/lint/internal/linttest",

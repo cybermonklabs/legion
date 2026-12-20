@@ -3,6 +3,7 @@ package capabilitycensus
 import (
 	"fmt"
 	"maps"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -16,11 +17,22 @@ const apiTree = "github.com/sjawhar/envoy/internal/dispatch/api"
 // pass names the test pass of package api, where the rule is judged.
 const pass = "internal/dispatch/api [internal/dispatch/api.test]: "
 
+// held is census with the holdings the module of testdata pins, its stops_held.txt.
+func held(t *testing.T, census Census, module string) Census {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Join(analysistest.TestData(), module, "stops_held.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	census.Held = string(text)
+	return census
+}
+
 // planted is the planted module's census: one stop of each shape.
 var planted = Census{
-	Walk: map[string]string{
-		"api.visibleProjects":    "a viewer filter: it leaves out what the viewer may not read and refuses nothing",
-		"api.server.notifyLater": "work after the commit, which no step meets",
+	Walk: map[string]WalkStop{
+		"api.visibleProjects":    {Reason: "a viewer filter: its access predicate leaves out what the viewer may not read, and answers no not-found"},
+		"api.server.notifyLater": {Reason: "work after the commit, which no step meets"},
 	},
 	Sites: map[string]map[string]SiteStop{
 		"api.server.handleA":           {"PARENT_CONTENDED": {Count: 1, Reason: "only another writer's concurrent change decides it"}},
@@ -94,7 +106,7 @@ var persisting = []string{
 // refusal in a retry's literal, an entry a route stop names, or a method that renders an error.
 func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "blind"), newAnalyzer(planted), linttest.Unmatched, apiTree),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "blind"), newAnalyzer(held(t, planted, "blind")), linttest.Unmatched, apiTree),
 		reported(census, 169, routeA+": the route stop of api.refuseAfterAtCall ends the step at api.checkProvedByCI, which the route's judge does not name at-call"),
 		persisting[0],
 		reported(census, 179, "each covered route: the function literal at internal/dispatch/api/census.go:179 in api.server.refuseForeignSession 403 ACTOR_SESSION_MISMATCH, from routeLayers, is not reached from judgeStep"),
@@ -144,7 +156,7 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 // expression is reached, with the code it is named with.
 func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing.T) {
 	t.Parallel()
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(planted), linttest.Unmatched, apiTree),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, planted, "full")), linttest.Unmatched, apiTree),
 		persisting[0], persisting[1], persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
 		reported(census, 6, noMatrix),
 		reported(judges, 55, "api.server.judgeA names at-call api.writeRefusalDirectly, which takes an http.ResponseWriter"),
@@ -165,8 +177,8 @@ func TestAStaleStopIsReported(t *testing.T) {
 	t.Parallel()
 	stale := planted
 	stale.Walk = maps.Clone(planted.Walk)
-	stale.Walk["api.renamedAway"] = "gone"
-	stale.Walk["plantstore.Store.Renamed"] = "gone"
+	stale.Walk["api.renamedAway"] = WalkStop{Reason: "gone"}
+	stale.Walk["plantstore.Store.Renamed"] = WalkStop{Reason: "gone"}
 	stale.Sites = maps.Clone(planted.Sites)
 	stale.Sites["api.server.renamedAway"] = map[string]SiteStop{"ISSUE_CLOSED": {Count: 1, Reason: "gone"}}
 	stale.Sites["api.server.requireDocument"] = map[string]SiteStop{"NOT_FOUND": {Count: 2, Reason: "one of them gone"}}
@@ -178,7 +190,7 @@ func TestAStaleStopIsReported(t *testing.T) {
 	stale.Routes = maps.Clone(planted.Routes)
 	stale.Routes["POST /api/v2/plant/gone"] = map[string]RouteStop{}
 	stale.Routes[routeA] = withStops(planted.Routes[routeA], map[string]RouteStop{"api.renamedAway": {Reason: "gone"}})
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(stale), linttest.Unmatched, apiTree),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, stale, "full")), linttest.Unmatched, apiTree),
 		persisting[0], persisting[1],
 		reported(census, 259, "api.server.handleB: the site stop of its refusals of ISSUE_CLOSED counts 0, and it makes 0"),
 		reported(census, 259, "the site stop of api.server.handleB's function literal that makes ISSUE_CLOSED names 0 literals, want 1"),
@@ -200,6 +212,75 @@ func TestAStaleStopIsReported(t *testing.T) {
 	)
 }
 
+// counted is the census of the module of stops (testdata/stops): a stop of each shape, each beside
+// a refusal or a caller it does not hold.
+var counted = Census{
+	Walk: map[string]WalkStop{
+		"api.decodeBody":         {Reason: "the decoder judges the request's shape, and judgeStep decodes the step's body through it"},
+		"api.answerWriter.begin": {Reason: "the drain's answer to a body past the route's limit, which decodeBody refuses too"},
+		"api.server.settleKey":   {Reason: "the keyed layer judges the request's Idempotency-Key, which no step sends"},
+		"api.answerLimit":        {Reason: "the limit of a name, whose code its caller gives it"},
+		"api.server.storeTrees":  {Drops: DroppedByCallers, Reason: "a store whose failure each caller logs"},
+		"api.readBlocks":         {Drops: DropsOwn, Reason: "a count of blocks that drops the parse's error, and answers only its context's"},
+	},
+	Sites: map[string]map[string]SiteStop{
+		"api.server.createProject": {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
+	},
+	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
+	Routes: map[string]map[string]RouteStop{
+		"POST /api/v2/stops/b": {
+			"plantstore.Store.Stamp": {Reason: "no input of the step and no stored row can make it refuse"},
+		},
+	},
+}
+
+// Each stop holds only what it counts or Census.Held pins for it (testdata/stops), so each refusal
+// or caller planted beside one is reported: a second refusal inside a walk-stopped method, beneath
+// a route-stopped entry, of a site stop's code in its function and of a literal stop's code in its
+// literal; a refusal recoded under a walk stop; a new caller of a walk-stopped function; a refusal
+// inside a code writer; and a 403 beneath an entry a judge names at-call. A rule of a method beside
+// a walk-stopped one, of a function in the walk-stopped decoder's file, of the route layer that
+// runs that decoder, of a caller that passes a stopped function a 403 code, inside work an
+// errgroup runs, and of a 403 written with no code are reported too, and so are a caller that
+// returns the error of a function whose callers drop it, one that hands that error to a helper
+// whose error result may carry it, and a return of a callee's error by a function that drops the
+// errors of what it calls. A refusal in work handed to detached work is not.
+func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
+	t.Parallel()
+	const (
+		decode = "internal/dispatch/api/decode.go"
+		group  = "internal/dispatch/api/group.go"
+		keyed  = "internal/dispatch/api/keyed.go"
+		limits = "internal/dispatch/api/limits.go"
+		retry  = "internal/dispatch/api/retry.go"
+		trees  = "internal/dispatch/api/trees.go"
+		writer = "internal/dispatch/api/writer.go"
+		store  = "internal/dispatch/plantstore/store.go"
+		stopsA = "POST /api/v2/stops/a"
+		stopsB = "POST /api/v2/stops/b"
+		pinned = ". A stop holds only what Census.Held pins for it"
+	)
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stops"), newAnalyzer(held(t, counted, "stops")), linttest.Unmatched, apiTree),
+		handler(census, 110, stopsA, "api.server.handleA", "403 (no code)")+"; the handler makes it inline",
+		reported(census, 45, "the writer stop of api.writeErrorAt holds none of these; beneath it now api.writeErrorAt 400 INVALID_BODY (1)"+pinned),
+		reported(decode, 15, "each covered route: the function literal at internal/dispatch/api/decode.go:15 in api.server.readBody 403 ACTOR_SESSION_MISMATCH, from routeLayers, is not reached from judgeStep"),
+		reported(decode, 28, "the walk stop of api.decodeBody holds none of these; beneath it now caller api.previewBody (1)"+pinned),
+		handler(decode, 43, stopsB, "api.refuseForeignProject", "403 PROJECT_SCOPE"),
+		reported(group, 19, stopsB+": the function literal at internal/dispatch/api/group.go:19 in api.server.readBoth 403 PROJECT_SCOPE, from its handler, is not reached from its judge"),
+		reported(keyed, 7, "the walk stop of api.server.settleKey holds api.server.settleKey 409 ISSUE_CLOSED (1); beneath it now api.server.settleKey 409 PRECONDITION_FAILED (1)"+pinned),
+		handler(limits, 14, stopsB, "api.server.limitName", "403 PROJECT_SCOPE"),
+		reported(retry, 19, "the function literal at internal/dispatch/api/retry.go:19 in api.server.retryWrite: the site stop of its refusals of PARENT_CONTENDED counts 1, and it makes 2"),
+		reported(retry, 8, "api.server.createProject: the site stop of its refusals of PROJECT_EXISTS counts 1, and it makes 2"),
+		reported(trees, 26, "api.server.writeTrees calls api.server.storeTrees, whose walk stop says its callers drop its error, and returns it"),
+		reported(trees, 31, "api.server.wrapTrees calls api.server.storeTrees, whose walk stop says its callers drop its error, and hands it to api.wrapTreeStore, whose error result may carry it"),
+		reported(trees, 47, "api.readBlocks's walk stop says it drops the errors of what it calls, and this return answers an error other than nil or its context's Err()"),
+		reported(writer, 18, "the walk stop of api.answerWriter.begin holds none of these; beneath it now api.answerWriter.begin 409 ISSUE_CLOSED (1)"+pinned),
+		handler(writer, 28, stopsA, "api.answerWriter.refuseClosed", "409 ISSUE_CLOSED"),
+		reported(store, 16, stopsB+": the route stop of plantstore.Store.Stamp holds none of these; beneath it now plantstore.locked 409 PRECONDITION_FAILED (1)"+pinned),
+		reported(store, 33, "the at-call of plantstore.Store.Hold holds none of these; beneath it now plantstore.foreign 403 PROJECT_SCOPE (1)"+pinned),
+	)
+}
+
 // The verdict matrix (testdata/matrix): a rule with no state, a state that asks only a tool bound to
 // another route, a state that names a case no literal declares, and a case and a state entry the
 // census cannot read are reported; a state that asks a tool bound to the rule's route, one keyed by
@@ -208,20 +289,11 @@ func TestAStaleStopIsReported(t *testing.T) {
 func TestEachRuleWithNoStateInTheVerdictMatrixIsReported(t *testing.T) {
 	t.Parallel()
 	matrix := "internal/dispatch/api/capability_matrix_test.go"
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "matrix"), newAnalyzer(Census{}), linttest.Unmatched, apiTree),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "matrix"), newAnalyzer(held(t, Census{}, "matrix")), linttest.Unmatched, apiTree),
 		reported(matrix, 18, "a capabilityMatrixCase whose tool or state is not written"),
 		reported(matrix, 30, "the state of api.refuseOne names dispatch_a/ghost, which no capabilityMatrixCase literal declares"),
 		reported(matrix, 33, "POST /api/v2/m/b: the states of api.refuseFour (dispatch_a/one) ask no tool bound to this route"),
 		reported(matrix, 35, "a capabilityMatrixStates entry whose rule or state is not written"),
 		reported(census, 149, "POST /api/v2/m/a: api.refuseTwo has no state in a capabilityMatrixStates literal"),
 	)
-}
-
-// Each function and file Stops names is one of the module, so an entry whose file was moved fails
-// here as well as in the vet.
-func TestEveryFileStopNamesAFileOfTheModule(t *testing.T) {
-	t.Parallel()
-	for file := range Stops.Files {
-		linttest.RequireFiles(t, "capabilitycensus.Stops.Files", "internal/dispatch/api/"+file)
-	}
 }

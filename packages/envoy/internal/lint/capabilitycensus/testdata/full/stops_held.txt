@@ -1,0 +1,30 @@
+atcall api.checkProvedByCI	api.checkProvedByCI 409 CHECK_PROVED_BY_CI	1
+atcall api.refuseClosedIssue	api.refuseClosedIssue 409 ISSUE_CLOSED	1
+atcall api.server.decideBeneath	api.refuseBeneath 403 PROJECT_SCOPE	1
+atcall api.server.decideBeneath	api.server.decideBeneath 409 ISSUE_CLOSED	1
+atcall api.writeRefusalDirectly	api.writeRefusalDirectly 409 ISSUE_CLOSED	1
+atcall plantstore.Store.Stamp	plantstore.Store.Stamp 409 PRECONDITION_FAILED	1
+atcall plantstore.checker.Check	plantstore.checker.Check 409 ISSUE_CLOSED	1
+route PATCH /api/v2/plant/c api.refuseLateRule	api.refuseLateRule 409 ISSUE_CLOSED	1
+route PATCH /api/v2/plant/c api.refuseLateRule	caller api.server.handleC	1
+route PATCH /api/v2/plant/c plantstore.Store.Mark	caller api.server.handleC	1
+route PATCH /api/v2/plant/c plantstore.Store.Mark	plantstore.Store.Mark 409 ISSUE_CLOSED	1
+route POST /api/v2/plant/a api.refuseAfterAtCall	api.refuseAfterAtCall 409 ISSUE_CLAIMED	1
+route POST /api/v2/plant/a api.refuseAfterAtCall	caller api.server.handleA	1
+walk api.server.notifyLater	api.refuseNotified 409 ISSUE_CLOSED	1
+walk api.server.notifyLater	caller api.server.handleA	1
+walk api.visibleProjects	api.visibleProjects 404 (api.viewerReads)	1
+walk api.visibleProjects	caller api.server.handleA	1
+writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
+writer api.server.writeClaimError	api.server.writeClaimError 403 PROJECT_SCOPE	1
+writer api.server.writeClaimError	api.server.writeClaimError 409 ISSUE_CLAIMED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 400 ARTIFACT_LINKED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 400 LABELS_INPUT	2
+writer api.server.writeHandlerError	api.server.writeHandlerError 400 PARENT_INPUT	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 ALREADY_ACTIONED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 ISSUE_CLOSED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 PRECONDITION_FAILED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 SPEC_FORM	1
+writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1
+writer api.writeError	api.writeError a code it cannot read	1
+writer api.writeErrorAt	api.writeErrorAt a code it cannot read	1

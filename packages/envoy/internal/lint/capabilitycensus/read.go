@@ -6,6 +6,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"iter"
 	"maps"
 	"net/http"
 	"slices"
@@ -35,6 +36,12 @@ const (
 	handlerErrorName     = "api.server.writeHandlerError"
 	apiErrorName         = apiPath + ".apiError"
 	notFoundName         = "github.com/jackc/pgx/v5.ErrNoRows"
+	writeJSONName        = "api.WriteJSON"
+	// errgroupPath is the package whose Group runs each function its Go is given on a goroutine
+	// its caller waits for (Wait): the caller can answer with that function's error, through Wait
+	// or through what the function leaves in the caller's state, so the walk runs it as the
+	// caller's own work.
+	errgroupPath = "golang.org/x/sync/errgroup"
 
 	fromHandler = "its handler"
 	fromLayers  = "routeLayers"
@@ -72,7 +79,8 @@ var readReceivers = []string{
 }
 
 // code is one code a refusal answers, as apicode declares it: its /api/v2 and /api/v1 names and
-// its status; access names the access predicate whose false the write answers not found (404).
+// its status; access names the access predicate whose false the write answers not found (404). A
+// status written with no code (WriteJSON's) has no name.
 type code struct {
 	v2, v1 string
 	status int
@@ -88,6 +96,8 @@ func (c code) key() string {
 		return c.access
 	case c.v2 != "":
 		return c.v2
+	case c.v1 == "" && c.status != 0:
+		return strconv.Itoa(c.status)
 	}
 	return c.v1
 }
@@ -100,6 +110,8 @@ func (c code) String() string {
 		return "a code it cannot read"
 	case c.status == 0:
 		return c.key() + " (status from its call)"
+	case c.v2 == "" && c.v1 == "":
+		return strconv.Itoa(c.status) + " (no code)"
 	}
 	return strconv.Itoa(c.status) + " " + c.key()
 }
@@ -134,13 +146,12 @@ type node struct {
 	name string
 	fn   *program.Func
 	api  bool
-	// object, lit, body, at and file are an api function's syntax: object for a declared one, lit
-	// for a literal, the base name of its file.
+	// object, lit, body and at are an api function's syntax: object for a declared one, lit for a
+	// literal.
 	object *types.Func
 	lit    *ast.FuncLit
 	body   *ast.BlockStmt
 	at     token.Pos
-	file   string
 	// declaring is the declared function of package api that holds a literal.
 	declaring  *node
 	params     []*types.Var
@@ -263,8 +274,6 @@ func (r *reader) add(n *node) {
 func (r *reader) declare(files []*ast.File) {
 	bySite := map[report.Site]*node{}
 	for _, file := range files {
-		base := r.pass.Fset.File(file.Pos()).Name()
-		base = base[strings.LastIndex(base, "/")+1:]
 		literals := func(root ast.Node, declaring *node, where string) {
 			ast.Inspect(root, func(visited ast.Node) bool {
 				lit, ok := visited.(*ast.FuncLit)
@@ -274,7 +283,7 @@ func (r *reader) declare(files []*ast.File) {
 				site, _ := report.SiteOf(r.pass, lit.Pos())
 				n := &node{
 					name: fmt.Sprintf("the function literal at %s:%d in %s", site.Path, site.Line, where),
-					api:  true, lit: lit, body: lit.Body, at: lit.Pos(), file: base, declaring: declaring,
+					api:  true, lit: lit, body: lit.Body, at: lit.Pos(), declaring: declaring,
 				}
 				if signature, ok := r.pass.TypesInfo.TypeOf(lit).(*types.Signature); ok {
 					n.params, n.paramTypes = parameters(signature)
@@ -295,7 +304,7 @@ func (r *reader) declare(files []*ast.File) {
 					continue
 				}
 				site, _ := report.SiteOf(r.pass, decl.Pos())
-				n := &node{name: funcName(object), api: true, object: object, body: decl.Body, at: decl.Pos(), file: base}
+				n := &node{name: funcName(object), api: true, object: object, body: decl.Body, at: decl.Pos()}
 				n.params, n.paramTypes = parameters(object.Signature())
 				r.byObject[object] = n
 				bySite[site] = n
@@ -644,7 +653,7 @@ func (r *reader) readCalls(n *node) {
 			}
 		}
 		c := &call{site: site}
-		for callee := range copylockorder.Callees(site) {
+		for callee := range callees(site) {
 			if each := r.nodes[callee]; each != nil && !each.renders {
 				c.callees = append(c.callees, each)
 			}
@@ -659,15 +668,25 @@ func (r *reader) readCalls(n *node) {
 }
 
 // async reports whether a call hands the functions it is passed to another goroutine
-// (copylockorder.Callees): work a refusal of the request's never comes from.
+// (copylockorder.Callees): work a refusal of the request's never comes from. An errgroup.Group's
+// Go is not one (errgroupPath).
 func async(site *program.CallSite) bool {
 	name := site.Callee.Name[strings.LastIndex(site.Callee.Name, ".")+1:]
-	return name == "Go" || (name == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, site.Callee.Path))
+	return (name == "Go" && site.Callee.Path != errgroupPath) || (name == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, site.Callee.Path))
+}
+
+// callees is each function a call may run, as copylockorder.Callees reads it, and each function an
+// errgroup.Group's Go is passed, which runs as its caller's own work (errgroupPath).
+func callees(site *program.CallSite) iter.Seq[*program.Func] {
+	if site.Callee.Path == errgroupPath && site.Callee.Name[strings.LastIndex(site.Callee.Name, ".")+1:] == "Go" {
+		return site.Targets()
+	}
+	return copylockorder.Callees(site)
 }
 
 // readOwnCalls reads an api function's calls from its syntax, each matched to the call the
 // summary keeps at its place, and the literals its body declares that the walk enters with it:
-// each but one a go statement or an asynchronous call is handed.
+// each but one a go statement or an asynchronous call is handed (async).
 func (r *reader) readOwnCalls(n *node) {
 	var sites map[report.Site][]*program.CallSite
 	if n.fn != nil {
@@ -713,7 +732,7 @@ func (r *reader) readOwnCalls(n *node) {
 
 func (r *reader) asyncCall(c *ast.CallExpr) bool {
 	fn := r.calledFunc(c)
-	return fn != nil && (fn.Name() == "Go" || (fn.Name() == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, fn.Pkg().Path())))
+	return fn != nil && ((fn.Name() == "Go" && fn.Pkg().Path() != errgroupPath) || (fn.Name() == "AfterFunc" && slices.Contains(copylockorder.AfterFuncPackages, fn.Pkg().Path())))
 }
 
 // callOf is c with the functions it may run: those of the call the summary keeps at its place, but
@@ -747,7 +766,7 @@ func (r *reader) callOf(c *ast.CallExpr, sites map[report.Site][]*program.CallSi
 		}
 		return each
 	}
-	for callee := range copylockorder.Callees(each.site) {
+	for callee := range callees(each.site) {
 		if node := r.nodes[callee]; node != nil && !node.renders {
 			each.callees = append(each.callees, node)
 		}
@@ -1413,6 +1432,14 @@ func (r *reader) madeIn(n *node, root ast.Node) []made {
 						}
 					}
 					record(x.Pos(), ref)
+				}
+				return true
+			}
+			// A status read off refusalPair's second result is the refusal that call already is,
+			// and one the census cannot read is none.
+			if name == writeJSONName && fn.Pkg().Path() == apiPath && len(x.Args) > 1 {
+				if status := r.intConstant(x.Args[1]); status >= http.StatusBadRequest {
+					record(x.Pos(), codeRef{codes: []code{{status: status}}, param: -1})
 				}
 				return true
 			}

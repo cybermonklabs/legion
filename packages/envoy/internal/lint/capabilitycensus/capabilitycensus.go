@@ -25,7 +25,10 @@
 //
 // Stops is the census of where the rule stops, each entry with its reason; an entry that names a
 // function the program does not hold, or a route the census does not cover, is reported at the
-// package clause of the package it names, so a rename cannot leave one behind.
+// package clause of the package it names, so a rename cannot leave one behind. Each entry holds
+// only the refusals it counts: a walk or a route stop those in and beneath the function it names,
+// a site stop those of its code its function makes; one that holds another number is reported, so
+// a refusal added beneath a stop is a fault until a judge reaches it or the stop counts it.
 package capabilitycensus
 
 import (
@@ -33,6 +36,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,12 +105,20 @@ func judgePass(pass *analysis.Pass, table Census) error {
 		files:  files, tests: tests,
 		read: pass.ResultOf[routes.Analyzer].(*routes.Result),
 	}
-	c.report(c.judge(table))
+	findings, held := c.judge(table)
+	c.report(findings)
+	if path := os.Getenv(heldOutVar); path != "" {
+		return os.WriteFile(path, []byte(held.text()), 0o644)
+	}
 	return nil
 }
 
-// judge is everything the rule finds under census.
-func (c *checker) judge(table Census) []finding {
+// heldOutVar names the file the census writes the holdings it finds to (Census.Held), for a
+// maintainer to read against each stop's reason.
+const heldOutVar = "CAPABILITY_CENSUS_HELD_OUT"
+
+// judge is everything the rule finds under census, and what each stop holds.
+func (c *checker) judge(table Census) ([]finding, holdings) {
 	var findings []finding
 	for _, problem := range c.problems {
 		findings = append(findings, finding{message: problem})
@@ -117,7 +129,7 @@ func (c *checker) judge(table Census) []finding {
 	findings = append(findings, unread...)
 	judges, faults := c.judges()
 	findings = append(findings, faults...)
-	r := &run{c: c, stops: resolved, beneath: map[*node][]maker{}}
+	r := &run{c: c, stops: resolved, beneath: map[*node][]maker{}, walks: map[string]*walk{}}
 	layers := c.apiNode(routeLayersName)
 	if layers == nil {
 		findings = append(findings, finding{message: "the census finds no " + routeLayersName + ", whose wrappers every route's request meets: point it at the function that applies them"})
@@ -130,9 +142,12 @@ func (c *checker) judge(table Census) []finding {
 	reaches, faults := r.judgeReach(judges, step)
 	findings = append(findings, faults...)
 	findings = append(findings, r.unknown(inventory)...)
+	held, faults := r.holdings(table)
+	findings = append(findings, faults...)
+	findings = append(findings, r.drops(table)...)
 	findings = append(findings, r.census(rows, inventory, reaches, judges)...)
 	findings = append(findings, c.matrix(inventory, reaches)...)
-	return findings
+	return findings, held
 }
 
 // apiNode is package api's declared function of name ("api.server.judgeStep").
@@ -145,11 +160,11 @@ func (c *checker) apiNode(name string) *node {
 	return nil
 }
 
-// stops resolves census over the program: the writers' walk stops, the file and type stops as walk
-// stops of the functions they hold, and each literal stop as a site stop of the one literal that
-// makes its code; and the faults of a form or a literal stop the program no longer holds, and of
-// a site stop that counts none, or other than the refusals of its code its function or literal
-// makes.
+// stops resolves census over the program: the writers' walk stops, the table's walk stops, and
+// each literal stop as a site stop of the one literal that makes its code, with the writers whose
+// holdings Census.Held pins; and the faults of a form or a literal stop the program no longer
+// holds, and of a site stop that counts none, or other than the refusals of its code its function
+// or literal makes.
 func (c *checker) stops(table Census) (stops, []finding) {
 	var faults []finding
 	for _, name := range append(append(slices.Sorted(maps.Keys(codeWriters)), fixedWriters...), program.AccessPredicates...) {
@@ -171,21 +186,12 @@ func (c *checker) stops(table Census) (stops, []finding) {
 			walk[name] = "it writes one refusal of its own on every call, so its caller makes the refusal"
 		}
 	}
-	for _, n := range c.all {
-		if !n.api {
-			continue
-		}
-		if reason, stopped := table.Files[n.file]; stopped && n.object != nil {
-			walk[n.name] = reason
-		}
-		if parts := strings.Split(n.name, "."); n.object != nil && len(parts) == 3 {
-			if reason, stopped := table.Types[parts[1]]; stopped {
-				walk[n.name] = reason
-			}
-		}
+	writers := slices.Sorted(maps.Keys(walk))
+	if len(c.named["api.refusalPair"]) > 0 {
+		writers = append(writers, "api.refusalPair")
 	}
-	for name, reason := range table.Walk {
-		walk[name] = reason
+	for name, stop := range table.Walk {
+		walk[name] = stop.Reason
 	}
 	site := map[string]map[string]string{}
 	for name, codes := range table.Sites {
@@ -216,7 +222,7 @@ func (c *checker) stops(table Census) (stops, []finding) {
 		site[named[0].name] = map[string]string{stop.Code: stop.Reason}
 		faults = append(faults, c.miscounted(named[0], stop.Code, stop.Count)...)
 	}
-	return stops{walk: walk, site: site, route: table.Routes}, faults
+	return stops{walk: walk, site: site, route: table.Routes, writers: writers}, faults
 }
 
 // miscounted is the fault of a site stop of n's refusals of key that counts count where n's own

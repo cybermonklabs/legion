@@ -253,11 +253,11 @@ func (s *server) judgeAskState(ctx context.Context, q queryer, caller ruleCaller
 	}
 	switch body := step.decoded.body.(type) {
 	case answerAskStateInput:
-		return nil, s.judgeAskAnswer(ctx, q, caller, step, ask, body)
+		return s.judgeAskAnswer(ctx, q, caller, step, ask, body)
 	case resolveAskStateInput:
 		return s.judgeAskResolve(ctx, q, caller, step, ask, body)
 	case declineAskStateInput:
-		return nil, s.judgeAskDecline(ctx, q, caller, step, ask, body)
+		return s.judgeAskDecline(ctx, q, caller, step, ask, body)
 	}
 	return nil, fmt.Errorf("the check of PUT /api/v2/asks/{id}/state decoded its body as %T, which no state of an ask is", step.decoded.body)
 }
@@ -286,10 +286,10 @@ func (s *server) judgeAskTransition(ctx context.Context, q queryer, ask model.As
 // judgeAskResolve judges the resolved and the retracted arm as putAskStateV2 and recordResolution
 // make them: the writer, the no-op of the setter's repeat (resolveChangesNothing), which ends the
 // step allowed, the reason, then the transition and its Apply's author rule for an approval
-// request (approvalCloseRefusal). A step that leaves the reason out, from the setter whose reason
-// the no-op compares, is at-call: its call is a no-op where it sends the stored reason and meets
-// the refusal that follows where it sends another (judgeAskSetterAtCall). The resolution's writes
-// to the ask's block are stops of the census (writeClosedBlockState).
+// request (approvalCloseRefusal), and last the write of a block ask's state into its block
+// (writeClosedBlockState, blockStateAtCall). A step that leaves the reason out, from the setter
+// whose reason the no-op compares, is at-call: its call is a no-op where it sends the stored
+// reason and meets the refusal that follows where it sends another (judgeAskSetterAtCall).
 func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body resolveAskStateInput) (*ruleAtCall, error) {
 	writer, err := issueWriterOf(caller, body.Actor)
 	if err != nil {
@@ -315,7 +315,22 @@ func (s *server) judgeAskResolve(ctx context.Context, q queryer, caller ruleCall
 	if err != nil {
 		return nil, err
 	}
-	return nil, approvalCloseRefusal(locked, writer.actor, caller.credential.Holds(model.ScopePerson))
+	if err := approvalCloseRefusal(locked, writer.actor, caller.credential.Holds(model.ScopePerson)); err != nil {
+		return nil, err
+	}
+	return blockStateAtCall(locked), nil
+}
+
+// blockStateAtCall is a block ask's transition's write of the ask's state into its own `:::ask`
+// block (docs.Service.KeepAskBlockInStep), which loads the live document and is refused where the
+// state it leaves passes the document's bounds (the decode cap among them), which only the write
+// itself weighs. An ask with no block writes none, and is answered nothing here.
+func blockStateAtCall(ask model.Ask) *ruleAtCall {
+	if ask.BlockID == nil {
+		return nil
+	}
+	return ruleAtCallOf(apicode.CapExceededTooLarge,
+		"a block ask's state is written into its `:::ask` block in the live document, which only the call itself writes", (*docs.Service).KeepAskBlockInStep)
 }
 
 // judgeAskSetterAtCall is the refusal that follows the no-op of a resolve the setter repeats with
@@ -357,97 +372,106 @@ func askOwnerAtCall(err error, detail string) (*ruleAtCall, error) {
 
 // judgeAskDecline judges the declined arm as putAskStateV2 and recordDecline make it: the person,
 // the no-op of the decliner's repeat (declineChangesNothing), the acting session the body names,
-// the note's bound, then the transition and its Apply's refusal of an approval request.
-func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body declineAskStateInput) error {
+// the note's bound, then the transition, its Apply's refusal of an approval request and the write
+// of a block ask's state into its block (writeClosedBlockState, blockStateAtCall).
+func (s *server) judgeAskDecline(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body declineAskStateInput) (*ruleAtCall, error) {
 	person, err := askActingPerson(caller, step)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if declineChangesNothing(ask, body, person) {
-		return nil
+		return nil, nil
 	}
 	if _, err := actSessionOf(person, body.Actor); err != nil {
-		return err
+		return nil, err
 	}
 	if body.Reason != nil {
 		if err := askEventBodyRefusal("note", strings.TrimSpace(pmdoc.LineFeeds(*body.Reason))); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	locked, err := s.judgeAskTransition(ctx, q, ask, "ask.resolved", nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return declineKindRefusal(locked)
+	if err := declineKindRefusal(locked); err != nil {
+		return nil, err
+	}
+	return blockStateAtCall(locked), nil
 }
 
 // judgeAskAnswer judges the answered arm as putAskStateV2 and recordAnswer make it: the person, the
 // approve-only and approve-scope rules and the no-op of the answerer's repeat on an answered ask,
 // the acting session the body names, the text's bound and the preconditions, then the transition
 // and its Apply's rules. An approval request's answer is a review of the documents it names,
-// judged for the form of The Spec as the write judges it (approvalDocuments), with no lock.
-func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body answerAskStateInput) error {
+// judged for the form of The Spec as the write judges it (approvalDocuments), with no lock. Last
+// is the write of a block ask's state into its block (recordAnswer's WriteBlock, blockStateAtCall).
+func (s *server) judgeAskAnswer(ctx context.Context, q queryer, caller ruleCaller, step ruleStep, ask model.Ask, body answerAskStateInput) (*ruleAtCall, error) {
 	person, err := askActingPerson(caller, step)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	approveOnly := caller.credential != nil && caller.credential.ApproveOnly
 	if ask.State == "answered" && ask.Answer != nil {
 		if err := approveOnlyAnswerRefusal(approveOnly, ask.Kind); err != nil {
-			return err
+			return nil, err
 		}
 		if err := approvalAnswerRefusal(ask, person); err != nil {
-			return err
+			return nil, err
 		}
 		if answerChangesNothing(ask, body, person) {
-			return nil
+			return nil, nil
 		}
 	}
 	if person, err = actSessionOf(person, body.Actor); err != nil {
-		return err
+		return nil, err
 	}
 	text := body.Text
 	if text != nil {
 		lined := pmdoc.LineFeeds(*text)
 		if err := askEventBodyRefusal("text", lined); err != nil {
-			return err
+			return nil, err
 		}
 		text = &lined
 	}
 	editedAt, replacesAnswer, err := answerPreconditions(body.answerAskInput)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	locked, err := s.judgeAskTransition(ctx, q, ask, "ask.answered", replacesAnswer)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := approveOnlyAnswerRefusal(approveOnly, locked.Kind); err != nil {
-		return err
+		return nil, err
 	}
 	if err := approvalAnswerRefusal(locked, person); err != nil {
-		return err
+		return nil, err
 	}
 	if err := answerRefusal(locked, person, body.Selected, text, &answerRevision{EditedAt: editedAt}, replacesAnswer); err != nil {
-		return err
+		return nil, err
 	}
-	if locked.Kind != "approval" {
-		return nil
+	if locked.Kind == "approval" {
+		state, _, err := reviewFromAnswer(body.Selected, text)
+		if err != nil {
+			return nil, err
+		}
+		artifact, err := s.loadArtifact(ctx, q, locked.Approval.ArtifactID)
+		if err != nil {
+			return nil, err
+		}
+		lead := locked.Approval.Document(artifact.ID)
+		if lead == nil {
+			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", locked.ID, artifact.ID)
+		}
+		if _, err := s.deps.SpecForm.approvalDocuments(ctx, q, locked.Approval, *lead, state, unlockedSpecTerms); err != nil {
+			return nil, err
+		}
 	}
-	state, _, err := reviewFromAnswer(body.Selected, text)
-	if err != nil {
-		return err
-	}
-	artifact, err := s.loadArtifact(ctx, q, locked.Approval.ArtifactID)
-	if err != nil {
-		return err
-	}
-	lead := locked.Approval.Document(artifact.ID)
-	if lead == nil {
-		return fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", locked.ID, artifact.ID)
-	}
-	_, err = s.deps.SpecForm.approvalDocuments(ctx, q, locked.Approval, *lead, state, unlockedSpecTerms)
-	return err
+	// The call writes the block before it reviews an approval's documents (WriteBlock, then
+	// After): a step the review refuses is answered with that refusal, the call's answer unless
+	// its block write is refused first.
+	return blockStateAtCall(locked), nil
 }
 
 // judgeAskFollower judges a step of PUT and DELETE /api/v2/asks/{id}/followers/{session_id} as

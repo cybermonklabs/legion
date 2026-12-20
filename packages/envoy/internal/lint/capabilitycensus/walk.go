@@ -16,12 +16,14 @@ import (
 
 // stops are the census's stops resolved over the program: walk stops at a function, which the walk
 // does not enter; site stops at the refusals of one code one function or function literal makes,
-// keyed by its name and the code, past which the walk goes on; and route stops at a (route,
-// function) pair.
+// keyed by its name and the code, past which the walk goes on; route stops at a (route, function)
+// pair; and writers, the writers the walk does not enter and refusalPair, which no rule is. Each
+// walk, route and writer stop holds only what Census.Held pins for it (holdings).
 type stops struct {
-	walk  map[string]string
-	site  map[string]map[string]string
-	route map[string]map[string]RouteStop
+	walk    map[string]string
+	site    map[string]map[string]string
+	route   map[string]map[string]RouteStop
+	writers []string
 }
 
 // rule is one rule a route runs: the function that decides it, the codes it makes and where the
@@ -37,17 +39,20 @@ type rule struct {
 
 // reach is what one route's capability check reaches: judge from the judge declareCapabilityJudge
 // names for it, layers from judgeStep, each with every rule named at-call (atCall, each with every
-// code the judge gives it), which counts as reached.
+// code the judge gives it), which counts as reached; Census.Held pins what each such rule holds.
 type reach struct {
 	judge, layers map[string]bool
 	atCall        map[string][]code
 }
 
-// run is one reading of the program under one set of stops.
+// run is one reading of the program under one set of stops; walks is the walk from each route's
+// handler, and atCalls each rule a judge or judgeStep names at-call.
 type run struct {
 	c       *checker
 	stops   stops
 	beneath map[*node][]maker
+	walks   map[string]*walk
+	atCalls []string
 }
 
 // maker is a function of another package that makes a refusal under an entry.
@@ -100,6 +105,11 @@ func (w *walk) walk(n *node) {
 	if n == nil || w.visited[n] || w.run.stopped(w.route, n) {
 		return
 	}
+	w.enter(n)
+}
+
+// enter runs n, stopped or not, and walks what it calls.
+func (w *walk) enter(n *node) {
 	w.visited[n] = true
 	for _, c := range n.calls {
 		if c.atCall {
@@ -261,8 +271,9 @@ func (r *run) makersBeneath(entry *node) []maker {
 }
 
 // made is n's refusals with each code a parameter holds read at the call sites the walk reached,
-// less those a site stop names. A site stop holds only refusals whose code n's own body names,
-// the ones its count counts (madeOf), so a code a parameter brings is never held.
+// less those a site stop names, and each code n passes, at a call, to the parameter a stopped
+// function makes a refusal of (passed). A site stop holds only refusals whose code n's own body
+// names, the ones its count counts (madeOf), so a code a parameter brings is never held.
 func (w *walk) made(n *node) []made {
 	var refusals []made
 	for _, refusal := range n.refusals {
@@ -278,6 +289,46 @@ func (w *walk) made(n *node) []made {
 		}
 		if len(kept) > 0 {
 			refusals = append(refusals, made{at: refusal.at, codes: kept, param: -1})
+		}
+	}
+	return append(refusals, w.passed(n)...)
+}
+
+// passed is each refusal a stopped function of package api makes of a code its caller n passes
+// it, at n's call: the walk does not enter the stopped function, so the code is n's refusal, as a
+// writer's code is its caller's. A writer's and a constructor's are n's already (madeIn).
+func (w *walk) passed(n *node) []made {
+	var refusals []made
+	for _, c := range n.calls {
+		if c.expr == nil || c.called == nil {
+			continue
+		}
+		callee := w.run.c.byObject[c.called.Origin()]
+		if callee == nil || callee.inherits || !w.run.stopped(w.route, callee) || slices.Contains(w.run.stops.writers, callee.name) {
+			continue
+		}
+		var codes []code
+		for _, refusal := range callee.refusals {
+			if refusal.param < 0 || refusal.param >= len(c.expr.Args) {
+				continue
+			}
+			ref := w.run.c.classify(n, c.expr.Args[refusal.param])
+			switch {
+			case ref.skip:
+			case ref.param >= 0:
+				codes = unionCodes(codes, w.parameterCodes(n, ref.param, map[*node]bool{}))
+			default:
+				codes = unionCodes(codes, ref.codes)
+			}
+		}
+		var kept []code
+		for _, each := range codes {
+			if each.refuses() {
+				kept = append(kept, each)
+			}
+		}
+		if len(kept) > 0 {
+			refusals = append(refusals, made{at: c.expr.Pos(), codes: kept, param: -1})
 		}
 	}
 	return refusals
@@ -463,8 +514,10 @@ func (r rule) String(c *checker) string {
 // name as a walk stop, and from a route's handler no function a route stop names for that route,
 // since a route stop is a rule or an entry of the write that the step never meets, which
 // routeLayers' rules all come before; a site stop drops the refusals of its code its function
-// makes, and the walk goes on. It runs no work handed to another goroutine. routeLayers is read
-// once, since its walk is the same for every route.
+// makes, and the walk goes on. A stop holds only what its count or Census.Held says it does, or is
+// reported (miscounted, holdings). It runs no work handed to another goroutine, but the work an
+// errgroup.Group runs, which its caller waits for and whose error the caller can answer with.
+// routeLayers is read once, since its walk is the same for every route.
 func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 	var layerRules []rule
 	if layers != nil {
@@ -476,14 +529,17 @@ func (r *run) inventory(rows []row, layers *node) map[string][]rule {
 		if each.handler != nil {
 			handlers = []*node{each.handler}
 		}
-		inventory[each.name] = append(r.walkFrom(each.name, handlers...).rules(fromHandler, handlers), layerRules...)
+		w := r.walkFrom(each.name, handlers...)
+		r.walks[each.name] = w
+		inventory[each.name] = append(w.rules(fromHandler, handlers), layerRules...)
 	}
 	return inventory
 }
 
 // judgeReach is, for each route a judge names, what its judge reaches, and, under the empty route,
-// what judgeStep reaches, with every rule each names at-call; and the faults of those at-call names
-// and of the general route stops, whose at-call the route's judge must name.
+// what judgeStep reaches, with every rule each names at-call, which it keeps for its holdings
+// (atCalled); and the faults of those at-call names and of the general route stops, whose at-call
+// the route's judge must name.
 func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]reach, []finding) {
 	var faults []finding
 	reaches := map[string]reach{}
@@ -491,10 +547,12 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 	layers := step.reached()
 	reaches[""] = reach{layers: layers, atCall: step.atCallCodes()}
 	faults = append(faults, r.atCallFaults(step)...)
+	r.atCalled(step)
 	for _, route := range slices.Sorted(maps.Keys(judges)) {
 		w := r.walkFrom("", judges[route].node)
 		reaches[route] = reach{judge: w.reached(), layers: layers, atCall: w.atCallCodes()}
 		faults = append(faults, r.atCallFaults(w)...)
+		r.atCalled(w)
 	}
 	for _, route := range slices.Sorted(maps.Keys(r.stops.route)) {
 		for _, function := range slices.Sorted(maps.Keys(r.stops.route[route])) {
@@ -506,6 +564,17 @@ func (r *run) judgeReach(judges map[string]judge, judgeStep *node) (map[string]r
 		}
 	}
 	return reaches, faults
+}
+
+// atCalled keeps each rule w names at-call, whose holdings Census.Held pins.
+func (r *run) atCalled(w *walk) {
+	for _, at := range w.atCalls {
+		for _, named := range at.rules {
+			if !slices.Contains(r.atCalls, named.name) {
+				r.atCalls = append(r.atCalls, named.name)
+			}
+		}
+	}
 }
 
 // census compares, per route and by origin, the rules its write runs with what its capability

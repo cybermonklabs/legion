@@ -1,25 +1,23 @@
 package capabilitycensus
 
-import "maps"
+import (
+	_ "embed"
+	"maps"
+)
 
 // Census is where the rule stops, each stop with its reason: a stop is a function, a refusal or a
 // (route, function) pair the census does not count, because no step can meet it or no read can
-// judge it.
+// judge it. A stop holds only what its reason was written for: a site stop the refusals it counts,
+// and a walk, a route or a writer stop the lines Held pins for it, so a refusal or a caller added
+// beneath one cannot pass unseen.
 type Census struct {
 	// Walk are the functions of the server the walk does not enter, by name ("api.server.asOfGate").
-	Walk map[string]string
-	// Files are the files of package api whose declared functions the walk does not enter, by base
-	// name.
-	Files map[string]string
-	// Types are the types of package api whose methods the walk does not enter, by name.
-	Types map[string]string
+	Walk map[string]WalkStop
 	// Sites are the refusals the census does not count, by the function that makes them and their
 	// code; an access predicate's not-found is keyed by the predicate's name, and a function that
 	// resolves a path value by "" for each code it makes. A stop holds only as many refusals of its
-	// code as it counts, each one whose code the function's own body names, since its reason was
-	// written for those: a function that makes another number of them is reported, and a refusal
-	// whose code a parameter brings is counted as any other, so one added beside them cannot pass
-	// unseen.
+	// code as it counts, each one whose code the function's own body names: a refusal whose code a
+	// parameter brings is counted as any other.
 	Sites map[string]map[string]SiteStop
 	// Literals are the site stops at the refusals of a code that one function literal makes, named
 	// by the function that declares it and the code, since a literal's name holds its line.
@@ -27,7 +25,34 @@ type Census struct {
 	// Routes are the (route, function) pairs the census does not count on that route, by the route
 	// ("<METHOD> <pattern>") and the function.
 	Routes map[string]map[string]RouteStop
+	// Held pins what each walk, route, writer and at-call stop holds, one line per item:
+	// "<stop>\t<item>\t<count>", where the stop is "walk <name>", "route <METHOD pattern> <name>",
+	// "writer <name>" or "atcall <rule>" (a rule a judge names with ruleAtCallOf, which counts as
+	// reached), and the item is "<function> <code>", the refusals of that code the function makes
+	// in or beneath the stop, or "caller <function>", the calls of the stopped function a function
+	// makes: anywhere in the program for a walk stop, in the route's walk for a route stop, and
+	// none for a writer, which is called wherever a refusal is written, or for an at-call rule.
+	Held string
 }
+
+// WalkStop is a walk stop and why the census counts nothing in or beneath its function. Drops
+// marks one whose reason is that an error is dropped, which holds only while that is so (drops).
+type WalkStop struct {
+	Reason string
+	Drops  Drop
+}
+
+// Drop is how a stop whose reason is that an error is dropped drops it.
+type Drop int
+
+const (
+	// DropsOwn is a stopped function that drops the errors of what it calls: each of its own
+	// returns answers nil or its context's Err().
+	DropsOwn Drop = iota + 1
+	// DroppedByCallers is a stopped function whose callers drop its error: none returns it, wraps
+	// it, keeps it in a field or a value it builds, or hands it to an error writer.
+	DroppedByCallers
+)
 
 // SiteStop is a site stop: how many refusals of its code its function makes, and why the census
 // counts none of them.
@@ -46,54 +71,62 @@ type LiteralStop struct {
 
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair. AtCall names the
 // rule the route's judge names at-call that the step ends at, for a general route stop; it is
-// empty for an entry no input of the step and no stored row can make refuse.
+// empty for an entry no input of the step and no stored row can make refuse. Drops marks one
+// whose reason is that an error is dropped, as a walk stop's does.
 type RouteStop struct {
 	Reason, AtCall string
+	Drops          Drop
 }
 
 // Stops is the census of the server's routes.
 var Stops = Census{
 	Walk:     walkStops,
-	Files:    fileStops,
-	Types:    typeStops,
 	Sites:    siteStops,
 	Literals: literalStops,
 	Routes:   routeStops,
+	Held:     stopsHeld,
 }
 
-// fileStops are the files of package api whose functions the walk does not enter.
-var fileStops = map[string]string{
-	"decode_v2.go":     "the decoder judges the request's shape, and judgeStep decodes the step's body through it",
-	"display_trees.go": "the display trees of an answer's body, which shape what a reader reads and refuse nothing",
-	"text_trees.go":    "the display trees of an answer's body, which shape what a reader reads and refuse nothing",
-	"event_trees.go":   "the display trees of an answer's body, which shape what a reader reads and refuse nothing",
-}
+// stopsHeld is what each stop of Stops holds (Census.Held). CAPABILITY_CENSUS_HELD_OUT=<path>
+// makes the census write the lines it finds there, to be read against each stop's reason before
+// they replace these.
+//
+//go:embed stops_held.txt
+var stopsHeld string
 
-// typeStops are the types of package api whose methods the walk does not enter.
-var typeStops = map[string]string{
-	"drainingWriter":    "the body drain, which an interface call of a http.ResponseWriter method reaches, refuses nothing",
-	"displayTreeReader": "the display trees of an answer's body, which shape what a reader reads and refuse nothing",
-}
-
-// walkStops are the functions of the server the walk does not enter, but the writers and those
-// fileStops and typeStops name.
-var walkStops = map[string]string{
-	"api.checkGoingArguments":            "the tool schema judges the call's shape, which the capability route refuses 400 INVALID_BODY before any step",
-	"api.server.keyedWrites":             "the keyed layer judges the request's Idempotency-Key, which no step sends",
-	"api.server.refuseChangedLogin":      "it judges the request's Dispatch-Login header, which no step sends",
-	"api.server.withinGoingRun":          "a step is judged as the call made for no going run",
-	"api.server.asOfGate":                "it answers an as_of query, which the going call never sends",
-	"api.server.optionalActor":           "the caller's own resolution, which runs for the capability request itself",
-	"api.server.queueIssueComment":       "the system actor's comment of a status-change option, at a visibility the code fixes: the graph writes beneath it are over a node and words the server builds, and policy.actor reaches the words only as a code span cut to 64 runes",
-	"api.server.checkBlockAttributes":    "it makes no refusal of its own, only the results route reaches it, and every refusal beneath it comes from stored state no write of this server produces; the attributes it reads are what refuseCheckProvedByCI's at-call judges",
-	"api.server.missingDocumentAnswer":   "the not-found answer of a path target, which judgeStep answers at-call TARGET_NOT_READABLE where the target is missing or unreadable",
-	"api.seenBy":                         "a viewer filter: it leaves out of an answer's body what the caller may not read, and refuses nothing",
-	"docs.LoggedError":                   "it renders an error for the operator's log line, and refuses nothing",
-	"api.server.readThroughPullRequests": "it stores what GitHub says about a commit's pull requests after the result's own transaction committed; a failure is only logged",
-	"api.scanSearchRows":                 "it reads search hits into an answer's body, as the related-item check of a write's advice does after its commit, and refuses nothing",
-	"api.storedMarkdown":                 "the near-copy gate's reading of a spec as the store would hold it: markdown the parse or the render refuses is handed back as it came, so it refuses nothing",
-	"api.readDocumentBlocks":             "the advice's count of a document's blocks: markdown the parse refuses leaves the count out of the advice, so it refuses nothing",
-	"api.server.anchorBlock":             "the anchor's block position in a write's read-back: a document it cannot read leaves the answer without the position, and it returns only the request's own context error, so it refuses nothing",
+// walkStops are the functions of the server the walk does not enter, but the writers.
+var walkStops = map[string]WalkStop{
+	"api.checkGoingArguments":       {Reason: "the tool schema judges the call's shape, which the capability route refuses 400 INVALID_BODY before any step"},
+	"api.server.keyedWrites":        {Reason: "the keyed layer judges the request's Idempotency-Key, which no step sends"},
+	"api.server.refuseChangedLogin": {Reason: "it judges the request's Dispatch-Login header, which no step sends"},
+	"api.server.withinGoingRun":     {Reason: "a step is judged as the call made for no going run"},
+	"api.server.asOfGate":           {Reason: "it answers an as_of query, which the going call never sends"},
+	"api.server.optionalActor":      {Reason: "the caller's own resolution, which runs for the capability request itself"},
+	"api.server.queueIssueComment":  {Reason: "the system actor's comment of a status-change option, at a visibility the code fixes: the graph writes beneath it are over a node and words the server builds, and policy.actor reaches the words only as a code span cut to 64 runes"},
+	"api.server.checkBlockAttributes": {Reason: "it makes no refusal of its own and is reached only by the results route's resolution, before its transaction (resolveCheck) " +
+		"and in its redo with nothing held (recordResultWithFreshWords), so no live write of its own is open on the document and the closed-issue refusal of a " +
+		"write's fork read (joinRead, readFork, allowInjectOf) is never met; its other refusals (DOCUMENT_UNLOADABLE, DOC_SCHEMA, INVALID_MARKDOWN, " +
+		"REQUEST_TOO_LARGE) answer stored state no write of this server produces; the attributes it reads are what refuseCheckProvedByCI's at-call judges"},
+	"api.server.missingDocumentAnswer":   {Reason: "the not-found answer of a path target, which judgeStep answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"},
+	"api.seenBy":                         {Reason: "a viewer filter: its access predicate (access.CredentialCovers) leaves out of an answer's body what the caller may not read, and answers no not-found"},
+	"docs.LoggedError":                   {Reason: "it renders an error for the operator's log line, and refuses nothing"},
+	"api.server.readThroughPullRequests": {Drops: DropsOwn, Reason: "it stores what GitHub says about a commit's pull requests after the result's own transaction committed; a failure is only logged"},
+	"api.scanSearchRows": {Reason: "it reads search hits into an answer's body, as the related-item check of a write's advice does after its commit: a snippet's tree the parse refuses " +
+		"is logged and the hit answered with its plain tree, so it refuses nothing"},
+	"api.storedMarkdown":     {Drops: DropsOwn, Reason: "the near-copy gate's reading of a spec as the store would hold it: markdown the parse or the render refuses is handed back as it came, so it refuses nothing"},
+	"api.readDocumentBlocks": {Drops: DropsOwn, Reason: "the advice's count of a document's blocks: markdown the parse refuses leaves the count out of the advice, so it refuses nothing"},
+	"api.server.anchorBlock": {Drops: DropsOwn, Reason: "the anchor's block position in a write's read-back: a document it cannot read leaves the answer without the position, and it returns only the request's own context error, so it refuses nothing"},
+	"api.decodeV2Body":       {Reason: "the decoder judges the request's shape, and judgeStep decodes the step's body through it"},
+	"api.builtDisplayTree":   {Drops: DropsOwn, Reason: "it answers a text's display tree and drops any refusal of pmdoc.DisplayJSONOf's parse, so no refusal beneath it reaches an answer"},
+	"api.judgedDisplayExact": {Drops: DropsOwn, Reason: "it answers whether the parse takes a text whole and drops any refusal of pmdoc.DisplayExact's parse, so no refusal beneath it reaches an answer"},
+	"api.server.storeDisplayTreesIn": {Drops: DropsOwn, Reason: "it hands the store of the display trees of the texts a committed write stored to storeTreesDetached, " +
+		"detached work whose failure is logged, so no refusal beneath it is the call's answer"},
+	"api.server.storeEventDisplayTrees": {Drops: DropsOwn, Reason: "it hands the store of the display trees of the texts the published events carry to storeTreesDetached, " +
+		"detached work whose failure is logged, so no refusal beneath it is the call's answer"},
+	"api.displayTreeReader.storeOf": {Drops: DropsOwn, Reason: "it hands the store of the display trees a read built for itself to storeTreesDetached, " +
+		"detached work whose failure is logged, so no refusal beneath it is the call's answer"},
+	"api.drainingWriter.begin": {Reason: "the drain's answer to a body past the route's limit (BodyLimit), that limit's 413: judgeStep holds a step's JSON body to the same limit (decodeV2Body), " +
+		"and an upload's step comes in a capability request held to a JSON body's limit, below an upload's"},
 }
 
 // siteStops are the refusals of the server the census does not count, by the function that makes
@@ -185,14 +218,12 @@ var routeStops = map[string]map[string]RouteStop{
 	"POST /api/v2/issues/{key}/asks":       withStops(anchorWrites, askCreateStops),
 	"POST /api/v2/artifacts/{id}/asks":     withStops(anchorWrites, askCreateStops),
 	"PUT /api/v2/asks/{id}/state": {
-		"graphstore.QueueCaused":          {Reason: askTransitionReason},
-		"asks.Settled.Queue":              {Reason: askTransitionReason},
-		"docs.WriteAskResolution":         {Reason: askTransitionReason},
-		"docs.WriteAskResolutionAt":       {Reason: askTransitionReason},
-		"docs.Service.KeepAskBlockInStep": {Reason: storedDocumentReason},
-		"docs.Service.SettleCopiesOf":     {Reason: storedDocumentReason},
-		"docs.Ledger.Commit":              {Reason: askTransitionCommitReason},
-		"docs.Ledger.CommitReading":       {Reason: askTransitionCommitReason},
+		"graphstore.QueueCaused":    {Reason: askTransitionReason},
+		"asks.Settled.Queue":        {Reason: askTransitionReason},
+		"docs.WriteAskResolution":   {Reason: askTransitionReason},
+		"docs.WriteAskResolutionAt": {Reason: askTransitionReason},
+		"docs.Ledger.Commit":        {Reason: askTransitionCommitReason},
+		"docs.Ledger.CommitReading": {Reason: askTransitionCommitReason},
 		"specform.ExtractDocument": {Reason: "the form of The Spec an approval request's answer judges each document it names by (approvalDocuments, which the judge calls): " +
 			"its refusals are over stored version text the parser refuses, stored state no write of this server produces"},
 	},
@@ -249,14 +280,12 @@ var routeStops = map[string]map[string]RouteStop{
 	"POST /api/v2/agents/{session_id}/artifacts": uploadStops,
 }
 
-// approvalRequestStops are the entries POST /api/v2/artifacts/{id}/approval-requests reaches
-// that no input of a step and no row a write of this server stores can make refuse, or whose
-// refusal is no answer of the call.
+// approvalRequestStops are the entries and rules POST /api/v2/artifacts/{id}/approval-requests
+// reaches that no input of a step and no row a write of this server stores can make refuse, or
+// whose refusal is no answer of the call.
 var approvalRequestStops = map[string]RouteStop{
-	"docs.Service.Text":           {Reason: approvalCoverageReason},
-	"docs.Service.TextWithBlocks": {Reason: approvalCoverageReason},
-	"pmdoc.ParseRendering":        {Reason: approvalCoverageReason},
-	"pmdoc.Render":                {Reason: approvalCoverageReason},
+	"api.server.issueCoverage": {Drops: DroppedByCallers, Reason: "the coverage the answer carries, which approvalCoverage reads before the request's transaction: " +
+		"it logs a read of it that fails and records the request all the same, so no refusal of it is the call's answer"},
 	"specform.ExtractDocument": {Reason: "the form of The Spec's parse of the stored version text the request names, which the judge reaches through refuseSpecForm: " +
 		"it refuses only stored text the parser refuses, which no write of this server produces"},
 	"graphstore.QueueNodes":     {Reason: approvalNodesReason},
@@ -267,8 +296,6 @@ var approvalRequestStops = map[string]RouteStop{
 }
 
 const (
-	approvalCoverageReason = "the coverage the answer carries (approvalCoverage), read before the request's transaction: a read of it that fails is logged, " +
-		"and the request is recorded all the same, so no refusal of it is the call's answer"
 	approvalNodesReason  = "the request's node, its facts and its requester's follow (openApprovalAsk, renewApprovalAsk), over nodes and words the server builds"
 	approvalLedgerReason = "the ledger refuses only the document writes it applies, and an approval request queues none: " +
 		"the request is on no block and has no anchor"
@@ -359,7 +386,7 @@ const runOnlyReason = "a run-only graph write graphstore.PlanChangedForRun plans
 // route's end it shares a core with that no input of a step and no row a write of this server
 // stores can make refuse, or whose refusal is no answer of the call.
 var issuePatchStops = withStops(runOnlyWrites, map[string]RouteStop{
-	"docs.Service.SettleIssueDocuments": {Reason: "the settlement a close runs before its transaction (settleIssueBeforeClose): one still short is logged and the close goes on, so no refusal of it is the call's answer"},
+	"docs.Service.SettleIssueDocuments": {Drops: DroppedByCallers, Reason: "the settlement a close runs before its transaction (settleIssueBeforeClose): one still short is logged and the close goes on, so no refusal of it is the call's answer"},
 	"docs.WriteAskResolution":           {Reason: askTransitionReason},
 	"docs.WriteRestoredAsks":            {Reason: askTransitionReason},
 	"asks.Settled.Queue":                {Reason: askTransitionReason},
@@ -420,7 +447,10 @@ var messageCreateStops = map[string]RouteStop{
 	"graphstore.QueueReached": {Reason: "the node of the session the send of a targeted message's first attempt reached, " +
 		"which the send's settle writes once the message's transaction has committed"},
 	"api.server.recordPendingMessageDelivery": {Reason: "the claim of the send of a targeted message's first attempt once the " +
-		"message's transaction has committed, bound to attempt 1 (deliverMessageResuming): only an unbound Retry meets its 409 POST_DELETED"},
+		"message's transaction has committed, bound to attempt 1 (deliverMessageResuming): only an unbound Retry meets its 409 POST_DELETED; " +
+		"a keyed repeat's send (sendHeldMessageOn) carries no reply thread, so the claim re-reads the stored message's parent (loadMessageReplyThread), " +
+		"whose 400 MESSAGE_INPUT refuses only a parent the message's own insert validated, and no write of this server deletes a message or changes its " +
+		"issue_key, target or in_reply_to"},
 }
 
 // messageReplyStops are the entries and rules of a delivery reply that no input of a step and no
@@ -455,10 +485,7 @@ const (
 		"server builds from the attempt's own row (queueAnsweredDelivery)"
 )
 
-const (
-	askTransitionReason  = "a graph write of the ask transition (QueueCaused over the held facts, the asks' node writes), over a node and words the server builds"
-	storedDocumentReason = "an ask transition's write to the live document, whose 4xx answers a step can meet are only 409 DOCUMENT_UNLOADABLE and 409 DOC_NEWER_CONTENT over a stored document, which no write of this server produces"
-)
+const askTransitionReason = "a graph write of the ask transition (QueueCaused over the held facts, the asks' node writes), over a node and words the server builds"
 
 // askCreateStops are the entries of an ask create that no input of a step and no row a write of
 // this server stores can make refuse: the ask's node and the asker's follow, which the server
@@ -482,8 +509,9 @@ const (
 	askCreateNodesReason      = "the ask's node and the asker's follow, which the server builds from the ask it draws, the owner the path names and the writer it resolves; the ask's body sets no value of either"
 	askCreateCommitReason     = "the ledger commits a document only for an anchored ask, its snapshot, which the write reaches only past docs.Service.MarkQuote or docs.Service.VerifyMark, each named at-call on the anchor that reaches it; an unanchored ask commits none"
 	askRewordCommitReason     = "the ledger commits a document only for a block ask's reword, its block's text, which the write reaches only past docs.Service.SetAskBlockText, named at-call on a block ask; any other reword and a hand-on commit none"
-	askTransitionCommitReason = "the ledger commits the documents a transition writes: a block ask's block and its copies (docs.Service.KeepAskBlockInStep, docs.Service.SettleCopiesOf, stops of this route over a stored document) " +
-		"and an approval's reviews, whose refusals are those over a stored document no write of this server produces"
+	askTransitionCommitReason = "the ledger commits the documents a transition writes: a block ask's block, whose write (docs.Service.KeepAskBlockInStep) the judge " +
+		"names at-call on a block ask (blockStateAtCall), its copies, and an approval's reviews; the ledger's own refusals are those over a stored document " +
+		"no write of this server produces"
 	askFollowReason = "the follower's node and the followed_by the follow states on the ask's node, which the server builds from the path's ask and session; the route's body sets no value of either"
 )
 
