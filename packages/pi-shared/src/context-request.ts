@@ -86,24 +86,45 @@ export function messageKey(message: unknown): string {
 }
 
 /**
- * Whether the request is a side turn: Oh My Pi's `runEphemeralTurn` (a Dispatch BTW, the stop-time
- * self-check, `/btw`, the idle recap) converts `[...conversation, notice, ...history, prompt]`,
- * where the notice is a host `developer` message, the history `/btw`'s earlier questions and
- * answers, and the prompt a host user message.
+ * Where a side turn's own messages start: the index of its notice. Oh My Pi's `runEphemeralTurn`
+ * (a Dispatch BTW, the stop-time self-check, `/btw`, the idle recap) converts
+ * `[...conversation, notice, ...history, prompt]`, where the notice is a host `developer` message,
+ * the history `/btw`'s earlier questions, answers and image descriptions, and the prompt a host
+ * user message. Request-local messages other handlers add do not hide that boundary. A tool
+ * result or any other conversation role still ends the backward scan.
+ * Undefined when the request is no side turn.
  */
-export function isSideTurn(messages: readonly unknown[]): boolean {
-  if (hostText(messages.at(-1), "user") === undefined) return false;
-  for (let index = messages.length - 2; index >= 0; index -= 1) {
+export function sideTurnStart(messages: readonly unknown[]): number | undefined {
+  let prompt = messages.length - 1;
+  while (prompt >= 0 && isPerRequestMessage(messages[prompt])) prompt -= 1;
+  if (hostText(messages[prompt], "user") === undefined) return undefined;
+  for (let index = prompt - 1; index >= 0; index -= 1) {
     const message = messages[index];
     const role =
       typeof message === "object" && message !== null && "role" in message
         ? message.role
         : undefined;
-    if (role !== "user" && role !== "assistant") {
-      return hostText(message, "developer")?.includes(SIDE_TURN_NOTICE) === true;
+    if (hostText(message, "developer")?.includes(SIDE_TURN_NOTICE) === true) return index;
+    if (
+      role === "user" ||
+      role === "assistant" ||
+      isPerRequestMessage(message) ||
+      (role === "custom" &&
+        typeof message === "object" &&
+        message !== null &&
+        "customType" in message &&
+        message.customType === "image-attachment-description")
+    ) {
+      continue;
     }
+    return undefined;
   }
-  return false;
+  return undefined;
+}
+
+/** Whether the request is a side turn (`sideTurnStart`). */
+export function isSideTurn(messages: readonly unknown[]): boolean {
+  return sideTurnStart(messages) !== undefined;
 }
 
 /** Whether the request ends with Oh My Pi's handoff prompt, whose last message must stay that
