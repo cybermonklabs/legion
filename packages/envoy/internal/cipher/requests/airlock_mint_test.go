@@ -15,9 +15,11 @@ package requests_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -37,6 +39,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/kmssign/kmssigntest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
@@ -65,6 +68,10 @@ const (
 	// grantedSeconds is the lifetime every request of the rig names: an hour, the max-grant of
 	// the google-service-account and anthropic-federation secrets (policytest.FixtureMaxGrant).
 	grantedSeconds = 60 * 60
+	// mintRigAppID is the App the stored values of APP_KEY and KMS_APP_KEY name
+	// (policytest.TypeValue): one App, whose key the rig holds both in a github-app value and in
+	// the Cloud KMS stand-in.
+	mintRigAppID = 123456
 )
 
 // mintRigProfiles is the rig's profiles file: the kinds of policytest.Kinds, and the GitHub
@@ -73,8 +80,9 @@ const (
 // check must mint (secrets.Metadata.CheckMints), granted at once; APP_PROOFS is the same as
 // AUTO_PROOFS at human tier, so its request goes to the secret's owner and gets Create's check
 // mint first; AUTO_INSTALLATIONS is the installations of both accounts, AUTO_JWT the App's own JSON
-// Web Token, and INSTALLED_READ the stored tokens of INSTALLED_KEY. Every other secret of the rig is
-// behind its kind by its own proxy tag.
+// Web Token, AUTO_KMS_READ a bare token of standInOwner from KMS_APP_KEY, the same App signed for
+// by Cloud KMS, and INSTALLED_READ the stored tokens of INSTALLED_KEY. Every other secret of the
+// rig is behind its kind by its own proxy tag.
 var mintRigProfiles = policytest.KindsFile(
 	`{"name": "AUTO_READ", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
 	`{"name": "AUTO_PROOFS", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
@@ -84,6 +92,7 @@ var mintRigProfiles = policytest.KindsFile(
 	`{"name": "APP_PROOFS", "source": "APP_KEY", "tier": "human", "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
 	`{"name": "AUTO_INSTALLATIONS", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"}`,
 	`{"name": "AUTO_JWT", "source": "APP_KEY", "tier": "agent", "github": {"accounts": ["acme", "ada"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
+	`{"name": "AUTO_KMS_READ", "source": "KMS_APP_KEY", "tier": "agent", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}, "proxy": "github"}`,
 	`{"name": "INSTALLED_READ", "source": "INSTALLED_KEY", "tier": "agent", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}}, "proxy": "github"}`,
 )
 
@@ -122,6 +131,8 @@ type mintRig struct {
 	// tokenFile is the azure-login minter's projected token file, which does not exist: a
 	// release that read it would fail.
 	tokenFile string
+	// kms is the Cloud KMS stand-in, which signs for KMS_APP_KEY with the App's key.
+	kms *kmssigntest.Server
 
 	// caCert and caKey are the airlock authority's files, which every pod's proxy signs with, and
 	// trust the pool of its certificate, which a session's client trusts.
@@ -138,6 +149,7 @@ func newMintRig(t *testing.T) *mintRig {
 	r := &mintRig{st: storetest.Open(t), tokenFile: filepath.Join(t.TempDir(), "absent-projected-token")}
 	r.local = memory.New(
 		policytest.TypeSecret("APP_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
+		policytest.TypeSecret("KMS_APP_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubAppKMS, policytest.TypeValue(policy.TypeGitHubAppKMS)),
 		policytest.TypeSecret("INSTALLED_KEY", checkOperator, policy.TierAgent, policy.TypeGitHubInstallations, policytest.TypeValue(policy.TypeGitHubInstallations)),
 		policytest.Proxied(policytest.TypeSecret("LOGIN_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)), "example"),
 		policytest.Proxied(policytest.TypeSecret("SA_KEY", checkOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount)), "example"),
@@ -147,6 +159,9 @@ func newMintRig(t *testing.T) *mintRig {
 	)
 	r.policy = policytest.ProfiledCurrent(t, r.local, mintRigProfiles)
 	r.enrollmentID, r.key = newEnrollment(t, r.st)
+	appKey := mintRigAppKey(t)
+	r.kms = kmssigntest.Start(t)
+	r.kms.AddVersion(policytest.FixtureKMSKeyVersion, appKey)
 
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Hosts: []string{githubname.APIHost, "127.0.0.1"}})
 	if err != nil {
@@ -157,6 +172,7 @@ func newMintRig(t *testing.T) *mintRig {
 		GitHubStand: proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 			Installations:  map[string]int64{otherOwner: mintRigInstallationAcme, standInOwner: mintRigInstallationAda},
 			DistinctTokens: true,
+			AppKey:         &appKey.PublicKey,
 			Answer:         proxyrulestest.GitHubAnswer{Mode: proxyrulestest.GitHubTokensRefusedRepository, Repository: missingRepository},
 		}),
 		service: service,
@@ -181,8 +197,45 @@ func newMintRig(t *testing.T) *mintRig {
 	return r
 }
 
-// answer is the GitHub stand-in's answer, with the listing trouble the row set.
+// mintRigAppKey is the App's key that APP_KEY's stored value holds (policytest.TypeValue), which the
+// Cloud KMS stand-in signs with for KMS_APP_KEY and the GitHub stand-in checks the App's JSON Web
+// Tokens against.
+func mintRigAppKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	var value struct {
+		PrivateKey string `json:"private_key"`
+	}
+	if err := json.Unmarshal([]byte(policytest.TypeValue(policy.TypeGitHubApp)), &value); err != nil {
+		t.Fatalf("read the fixture's github-app value: %v", err)
+	}
+	block, _ := pem.Decode([]byte(value.PrivateKey))
+	if block == nil {
+		t.Fatal("the fixture's github-app value holds no PEM key")
+	}
+	key, err := x509.ParsePKCS1PrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatalf("read the fixture's App key: %v", err)
+	}
+	return key
+}
+
+// answer is the GitHub stand-in's answer, with the listing trouble the row set. GET /app, which the
+// stand-in answers with no body once the App's JSON Web Token checks, names the App, as GitHub's
+// does and as the check of a github-app-kms binding reads it, which signing a first token with
+// Cloud KMS makes (secrets' checkApp).
 func (r *mintRig) answer(w http.ResponseWriter, req *http.Request, seen proxyrulestest.Request) bool {
+	if seen.Method == http.MethodGet && seen.Path == "/app" {
+		checked := httptest.NewRecorder()
+		r.stand.answer(checked, req, seen)
+		if checked.Code != http.StatusOK {
+			w.WriteHeader(checked.Code)
+			_, _ = w.Write(checked.Body.Bytes())
+			return true
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]int64{"id": mintRigAppID})
+		return true
+	}
 	if seen.Method == http.MethodGet && seen.Path == "/app/installations" {
 		r.mu.Lock()
 		trouble := r.trouble
@@ -208,11 +261,14 @@ func (r *mintRig) listsWith(trouble listingTrouble) {
 }
 
 // machine is one pod's broker, as cmd/cipherd wires one: the production minter and metadata reader
-// of every type, each aimed at the rig's stand-ins, and the github-app give-back. Its
-// installations listing is its own, as each broker process holds its own. It has no airlock proxy
-// of its own: pod gives it one.
+// of every type, each aimed at the rig's stand-ins, and the two GitHub App give-backs. Its
+// installations listing and its Cloud KMS client's held App token are its own, as each broker
+// process holds its own. It has no airlock proxy of its own: pod gives it one.
 func (r *mintRig) machine() *requests.Machine {
-	app := secrets.GitHubApp{Base: r.stand.service.URL(), HTTP: r.standClient, Listings: &secrets.InstallationListings{}}
+	app := secrets.GitHubApp{
+		Base: r.stand.service.URL(), HTTP: r.standClient, Listings: &secrets.InstallationListings{},
+		KMS: &secrets.KMS{Signers: r.kms.Client()}, KMSKeyVersions: map[string]string{"KMS_APP_KEY": policytest.FixtureKMSKeyVersion},
+	}
 	installations := secrets.GitHubInstallations{}
 	login := secrets.GoogleLogin{TokenURL: r.elsewhere.URL}
 	serviceAccount := &secrets.GoogleServiceAccount{BaseURL: r.elsewhere.URL, Accounts: map[string]string{"SA_KEY": boundServiceAccount}}
@@ -231,13 +287,14 @@ func (r *mintRig) machine() *requests.Machine {
 		Replay: replayer(r.st), Log: slog.New(slog.DiscardHandler),
 		Minters: map[string]requests.TypeMinter{
 			policy.TypeGitHubApp:            {Mint: app.Mint, Metadata: app.Metadata},
+			policy.TypeGitHubAppKMS:         {Mint: app.MintKMS, Metadata: app.MetadataKMS},
 			policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
 			policy.TypeGoogleLogin:          {Mint: login.Mint, Metadata: login.Metadata},
 			policy.TypeGoogleServiceAccount: {Mint: serviceAccount.Mint, Metadata: serviceAccount.Metadata},
 			policy.TypeAnthropicFederation:  {Mint: federation.Mint, Metadata: federation.Metadata},
 			policy.TypeAzureLogin:           {Mint: azure.Mint, Metadata: azure.Metadata},
 		},
-		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
+		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack, policy.TypeGitHubAppKMS: app.GiveBackKMS},
 		AirlockProxyURL: "http://127.0.0.1:13381",
 		ProxyRoots:      func() string { return r.caPEM },
 	}
@@ -471,8 +528,14 @@ type metadataRow struct {
 	installations map[string]secrets.Installation
 }
 
-// metadataRows is a row for every type of policy.Types and for a stored object.
+// metadataRows is a row for every type of policy.Types and for a stored object. AUTO_KMS_READ is
+// first: its App is APP_KEY's, so after a github-app row its release would answer from the listing
+// that row left held, and sign nothing with Cloud KMS.
 var metadataRows = []metadataRow{
+	{
+		name: "AUTO_KMS_READ", secretType: policy.TypeGitHubAppKMS, slots: []string{requests.SlotValue},
+		proxyRead: true, installations: map[string]secrets.Installation{requests.SlotValue: {Account: standInOwner, ID: mintRigInstallationAda}},
+	},
 	{
 		name: "AUTO_INSTALLATIONS", secretType: policy.TypeGitHubApp,
 		slots:     []string{requests.GitHubSlot(otherOwner), requests.GitHubSlot(standInOwner)},
@@ -578,8 +641,9 @@ func pairDocument(t *testing.T, held requests.AirlockName) {
 // broker has a minter and a metadata reader of each type, as cmd/cipherd's typeMinters does
 // (TestTypeMinters); and the session's release of each row's name behind the airlock answers its
 // placeholders with no upstream asked for a credential: no token request, no revoke and no call
-// at any other type's upstream. Only a github-app row reads its App's installations listing, at
-// most once, which mints nothing: the broker holds the listing for the rows after it.
+// at any other type's upstream. Only a row of a GitHub App type, github-app or github-app-kms,
+// reads its App's installations listing, at most once, which mints nothing: the broker holds the
+// listing for the rows after it.
 func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 	t.Parallel()
 	covered := map[string]bool{}
@@ -601,14 +665,17 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 	for _, row := range metadataRows {
 		t.Run(row.name, func(t *testing.T) {
 			grantID := r.ask(t, m, row.name)
-			before := r.count()
+			before, signed := r.count(), len(r.kms.Asked())
 			released := r.release(t, m, grantID, row.name)
 			if len(released.Names[row.name].Slots) == 0 || released.Names[row.name].Value == "" {
 				t.Fatalf("the release of %s holds %+v; want its placeholders", row.name, released.Names[row.name])
 			}
 			r.requireMints(t, before, 0, 0, "after the session's release of "+row.name)
-			if listed := r.count().since(before).listings; listed > 1 || (listed == 1 && row.secretType != policy.TypeGitHubApp) {
-				t.Fatalf("the release of %s listed the App's installations %d times; want at most once, and only for a github-app", row.name, listed)
+			if listed := r.count().since(before).listings; listed > 1 || (listed == 1 && row.secretType != policy.TypeGitHubApp && row.secretType != policy.TypeGitHubAppKMS) {
+				t.Fatalf("the release of %s listed the App's installations %d times; want at most once, and only for a GitHub App type", row.name, listed)
+			}
+			if row.secretType == policy.TypeGitHubAppKMS && len(r.kms.Asked()) == signed {
+				t.Fatalf("the release of %s had Cloud KMS sign nothing; want its first metadata read to sign the App's token, which this row's place first in metadataRows gives it", row.name)
 			}
 		})
 	}

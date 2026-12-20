@@ -9,7 +9,9 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import {
   type CIResultsStack,
   DISPATCH_HOST,
@@ -65,17 +67,25 @@ const unservedFiles = temporaryDirectory("ci-results-unserved-spec");
 const lackingFiles = temporaryDirectory("ci-results-lacking-spec");
 /** The observed texts the rows below read from files, as a job's step writes its log. */
 const observedFiles = temporaryDirectory("ci-results-observed");
-/** How long a result grant of row A4's stack lasts, in seconds. Dispatch admits the results token
- *  only while the broker's introspection gives it a whole second of validity or more, and the
- *  broker counts that validity to a second before the token's expiry, which it reads in whole
- *  seconds (validFor, packages/envoy/internal/cipher/oauth/introspect.go): so a grant admits
- *  writes for its length less two to three seconds from the exchange. Nine leave the first write
- *  more than six seconds, room for a busy runner's exchange, CONNECT and introspection. */
-const SHORT_GRANT_SECONDS = 9;
-/** The stack of row A4, whose result grants last SHORT_GRANT_SECONDS, and the directory its gated
- *  step and the test hand each other files in. */
+/** The stack of row A4, whose result grants last {@link SHORT_GRANT_SECONDS}, and the directory
+ *  its gated step and the test hand each other files in. */
 const shortGrantDirectory = useCIResultsStackDirectory();
 const gates = temporaryDirectory("ci-results-gates");
+/**
+ * How long row A4's result grants last, from the exchange that `agent-secrets result-grant` makes
+ * before it runs the step. The step's first write must end inside the grant: it starts a `bun`
+ * process that loads the CLI, opens its tunnel, which the broker refuses once the grant has ended,
+ * and Dispatch then checks the token the broker minted for it, which ends with the grant. That is
+ * CPU work on a loaded runner, not a wait. On a 4-CPU arm64 machine with 112 busy loops pinned to
+ * the CPUs the test runs on, a 3 s grant failed all 40 first writes at the CONNECT, the slowest
+ * refused write ending 4.9 s after the test started the step; with 56 loops, a whole first write
+ * took at most 2.3 s from the exchange. Fifteen seconds is about three times the slowest of these.
+ *
+ * The broker reads token expiry in whole seconds and reserves a second in introspection's
+ * validity. Dispatch requires at least a whole second of that validity for admission, so the
+ * first write has two to three seconds less than the grant's full length.
+ */
+const SHORT_GRANT_SECONDS = 15;
 
 /** A job's step that runs the write its arguments give four times at once, each with its own
  *  observed text, all under the one grant of the `agent-secrets result-grant` it runs in, and
@@ -918,6 +928,8 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
   }, 60_000);
 
   test("A4: an ended grant ends the proxy's use", async () => {
+    // The deadline of the row's wait for the grant's end: its own timeout, below.
+    useRowGuard(180_000);
     if (stack === undefined) throw new Error("the CI results stack did not start");
     const live = stack;
     const at = "a4".repeat(20);
@@ -944,10 +956,15 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
       60_000
     );
     const storedFirst = (await live.results(at)).length;
-    // The grant's SHORT_GRANT_SECONDS run from the exchange, before the first write: a second more
-    // than that after the write ended, the grant has ended on the brokers' clock a second ago at
-    // least. Real time is the thing under test here, so the wait is real.
-    await Bun.sleep((SHORT_GRANT_SECONDS + 1) * 1_000);
+    // Read while the grant is live: the brokers' sweep deletes its row once it has ended.
+    const ends = await live.resultGrantEnds(204);
+    // Real time is the thing under test here, so the wait is real: the second write goes once
+    // this machine's clock, which the brokers' database compares the grant to, has passed the end
+    // the broker recorded at the exchange, and no sooner.
+    const end = Math.max(...ends);
+    await until("this machine's clock to pass the end the broker recorded for the grant", () =>
+      Date.now() > end ? Date.now() : false
+    );
     const mark = live.logMark();
     writeFileSync(join(gate, "go"), "");
     const ran = await step;
@@ -966,6 +983,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     expect({
       first,
       storedFirst,
+      grantEnds: ends.length,
       code: ran.code,
       tunnelRefused: said.includes("AIRLOCK_TUNNEL_REFUSED"),
       status: said.includes("407 Proxy Authentication Required"),
@@ -986,6 +1004,7 @@ describe.skipIf(!dispatchStackEnabled)("a result grant that ended ends the proxy
     }).toEqual({
       first: "0",
       storedFirst: 1,
+      grantEnds: 1,
       code: 1,
       tunnelRefused: true,
       status: true,

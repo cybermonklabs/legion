@@ -58,6 +58,7 @@ go_test(
         "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
         "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
         "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
+        "//packages/envoy/internal/cipherclient:testdata/github-actions-token.json",  # keep
     ],
     embed = [":boot"],
     services = ["postgres"],

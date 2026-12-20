@@ -51,7 +51,14 @@ type waitRig struct {
 
 func newWaitRig(t *testing.T, role claim.Role) *waitRig {
 	t.Helper()
-	rig := &waitRig{t: t, pool: migratedPool(t), now: waitMergedAt.Add(time.Minute)}
+	return newWaitRigOn(t, migratedPool(t), role)
+}
+
+// newWaitRigOn is newWaitRig whose store is pool, for a test whose run takes the pool's default of
+// task attestations (attestationPool).
+func newWaitRigOn(t *testing.T, pool *pgxpool.Pool, role claim.Role) *waitRig {
+	t.Helper()
+	rig := &waitRig{t: t, pool: pool, now: waitMergedAt.Add(time.Minute)}
 	rig.engine = New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
 		ProductionCheckBound: 48 * time.Hour, ProductionCheckRole: role, Clock: func() time.Time { return rig.now }}, nil)
 	rig.apply = applyFacts(t, rig.pool, rig.engine)

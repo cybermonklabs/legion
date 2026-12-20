@@ -58,6 +58,7 @@ go_test(
         "ended_request_test.go",
         "exchange_test.go",
         "export_test.go",
+        "grant_refusal_test.go",
         "held_deadline_test.go",
         "held_test.go",
         "identity_registry_test.go",

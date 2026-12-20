@@ -863,8 +863,8 @@ func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) er
 //
 // project is what the release read of the session's projects' repositories
 // (grantRelease.repositories). airlock says the airlock holds this name back, its value going to
-// the proxy or to nobody, which serves a value-token profile its scope's token (mintWith). Every
-// other release mints a value of its own.
+// the proxy or to nobody, which serves a github-app or github-app-kms value-token profile its
+// scope's token (mintWith). Every other release mints a value of its own.
 func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.Secret, project *projectRepositories, airlock bool) (secrets.Minted, mintedFrom, error) {
 	secretType, source, minted, err := m.readSource(g, served)
 	if err != nil {
@@ -907,10 +907,11 @@ func (m *Machine) minterOf(name, secretType string) (Minter, error) {
 // the value version request's stored value was read at (typeRequest).
 //
 // airlock says the airlock holds name back, its value going to the proxy or to nobody. Such a
-// release of a github-app secret's value-token profile (scopeKeyOf) is served the token of its
-// scope that an earlier release minted, while at least MintAgainBefore of it is left, and else
-// mints the token later releases of the scope are served (scopeTokens.serve), counted by
-// ScopeTokenReleases: the release's own checks have all run by now, and only its mint is shared.
+// release of a github-app or github-app-kms secret's value-token profile (scopeKeyOf) is served the
+// token of its scope that an earlier release minted, while at least MintAgainBefore of it is
+// left, and else mints the token later releases of the scope are served (scopeTokens.serve),
+// counted by ScopeTokenReleases: the release's own checks have all run by now, and only its mint
+// is shared.
 // The token is held for name and for the stored secret request reads (request.Source), a reread
 // of either of which drops it. Its mintedFrom says whether other releases hold its token
 // (mintedFrom.scope), and such a token is never given back. Every other release mints a value of
@@ -920,7 +921,7 @@ func (m *Machine) mintWith(ctx context.Context, mint Minter, name string, reques
 	var token secrets.Minted
 	var err error
 	outcome := ""
-	if key, keyed := scopeKeyOf(request.Type, request.Value, scope); airlock && keyed {
+	if key, keyed := scopeKeyOf(request.Type, request.Source, request.Value, scope); airlock && keyed {
 		var taken, shared bool
 		token, taken, shared, err = m.scopeTokens.serve(ctx, key, []string{name, request.Source}, m.clock().Now, func(minting context.Context) (secrets.Minted, error) {
 			return mint(minting, request)
