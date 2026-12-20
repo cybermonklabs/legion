@@ -107,14 +107,87 @@ def RunSends (o : OpenRun) (r : Report) : Prop :=
 
 instance (o : OpenRun) (r : Report) : Decidable (RunSends o r) := by unfold RunSends; infer_instance
 
-/-- M3, R17 and R34 (LEGION 2026-12-20 11:08:59Z): the report of the open run of the task's step is owed
-(`ReportOwed`'s clauses, on one open run), and the core's report step takes some completion that run can send
-(`Taken`, `ProofsBase.lean`: rules 1 to 16a and 9a pass it and rule 17 takes it, `report_taken`). An owed report every
-completion of whose run is refused is no move. -/
+/-- **The state Go loads for a report of `t`** (`corerun/workflowcore/load.go:150-152` at main c2d56297: a report
+event loads `subjectOf (reportTask s e.Report)`, whose `pullRequestRow` reads, `:664-680`, the pull request named by
+the latest run of the task's place, else the task's own, and `pullRequestOf`, `:682-700`, reads it into the state's one
+`pullRequest`). The copy carries, per task, only the task's own pull request (`Task.pull*`, loaded by `task`,
+`:277-284`, as `PullRequestRowOfTask`): its `state`, `head`, `mergeForward` and `mergedIntoIssueBase`. So for a report
+of `t` whose loaded pull request is already `t`'s (`s.pullRequest.task = t.id`) the state is `s` unchanged; otherwise
+the copy rebuilds `t`'s own pull request from its `pull*` fields, every other pull-request field (`draft`, `repo`,
+`number`, `branch`, `workingCopy`, `pushes`, merge state and mergeability, the check runs, the review requests, the read
+times, the conflict reads, and the review `decision`) at its default, and the issue's linked pull requests
+(`State.linked`, `subjectOf` `:356-362`) empty.
+
+**Limits (LEGION's option (a), the copy's single pull request).** Where the latest run of `t`'s place names a pull
+request other than `t`'s own (`pullRequestRow` reads the run's first, `t`'s own only where that place has no run), the
+copy holds only `t`'s own and so reconstructs that; and where the loaded pull request is `t`'s own but its record task
+is unset (`s.pullRequest.task = ""`, as a merge pull request may be), the match `s.pullRequest.task = t.id` fails and
+the copy rebuilds from `t.pull*` instead of keeping `s`. The defaulted fields (`decision`, merge state, checks) and the
+empty `linked` are harmless for `Taken`: the report step reads the pull request only through `state`, `head`,
+`mergeForward` and `mergedIntoIssueBase` (rule 14a `mergedForwardRefusal`, rule 14c `AttestRules.Settled`, rule 16a
+`NoPullMerge`; `Step.lean:217-259`), each of which the copy holds, and no refusal rule reads `linked`, the review
+`decision` of the state's pull request, its merge state, its checks or its draft flag. Rule 16b reads `t.pullState` and
+`t.pullHead` of the task, not the state's pull request, so it is unaffected. -/
+def loadFor (s : State) (t : Task) : State :=
+  if s.pullRequest.task = t.id then s
+  else { s with
+    pullRequest := { (default : PullRequest) with
+      task := t.id, state := t.pullState, head := t.pullHead,
+      mergeForward := t.pullMergeForward, mergedIntoIssueBase := t.pullMergedIntoIssueBase },
+    linked := [] }
+
+theorem loadFor_eq_self {s : State} {t : Task} (h : s.pullRequest.task = t.id) : loadFor s t = s := by
+  unfold loadFor; rw [if_pos h]
+
+theorem loadFor_tasks (s : State) (t : Task) : (loadFor s t).tasks = s.tasks := by unfold loadFor; split <;> rfl
+theorem loadFor_openRuns (s : State) (t : Task) : (loadFor s t).openRuns = s.openRuns := by
+  unfold loadFor; split <;> rfl
+theorem loadFor_rows (s : State) (t : Task) : (loadFor s t).rows = s.rows := by unfold loadFor; split <;> rfl
+theorem loadFor_runs (s : State) (t : Task) : (loadFor s t).runs = s.runs := by unfold loadFor; split <;> rfl
+theorem loadFor_generation (s : State) (t : Task) : (loadFor s t).generation = s.generation := by
+  unfold loadFor; split <;> rfl
+theorem loadFor_lingers (s : State) (t : Task) : (loadFor s t).lingers = s.lingers := by unfold loadFor; split <;> rfl
+theorem loadFor_owed (s : State) (t : Task) : (loadFor s t).owed = s.owed := by unfold loadFor; split <;> rfl
+theorem loadFor_attests (s : State) (t : Task) : (loadFor s t).attests = s.attests := by unfold loadFor; split <;> rfl
+theorem loadFor_applied (s : State) (t : Task) : (loadFor s t).applied = s.applied := by unfold loadFor; split <;> rfl
+theorem loadFor_entries (s : State) (t : Task) : (loadFor s t).entries = s.entries := by unfold loadFor; split <;> rfl
+
+theorem startOwed_loadFor {s : State} {t u : Task} : StartOwed (loadFor s t) u ↔ StartOwed s u := by
+  unfold StartOwed; rw [loadFor_owed]
+
+theorem runRolesAtSteps_loadFor {s : State} {t : Task} (h : RunRolesAtSteps s) : RunRolesAtSteps (loadFor s t) := by
+  intro o ho hg u hu hid hok
+  rw [loadFor_openRuns] at ho; rw [loadFor_generation] at hg; rw [loadFor_tasks] at hu
+  exact h o ho hg u hu hid hok
+
+theorem entriesApart_loadFor {s : State} {t : Task} (h : EntriesApart s) : EntriesApart (loadFor s t) := by
+  intro u hu v hv hr he hp
+  rw [loadFor_runs] at hu hv
+  exact h u hu v hv hr he hp
+
+theorem generationAbove_loadFor {s : State} {t : Task} (h : GenerationAbove s) : GenerationAbove (loadFor s t) := by
+  unfold GenerationAbove at h ⊢; rw [loadFor_generation]; exact h
+
+theorem namedTasks_loadFor {s : State} {t : Task} (h : NamedTasks s) : NamedTasks (loadFor s t) := by
+  unfold NamedTasks CaseRules.NoPlanRows at h ⊢; rw [loadFor_tasks]; exact h
+
+theorem openRunCurrent_loadFor {s : State} {t : Task} (h : OpenRunCurrent s) : OpenRunCurrent (loadFor s t) := by
+  intro o ho hg u hu hid hpl hi hso hacc
+  rw [loadFor_openRuns] at ho; rw [loadFor_generation] at hg; rw [loadFor_tasks] at hu
+  have hso' : ¬ StartOwed s u := fun h => hso (startOwed_loadFor.mpr h)
+  rw [loadFor_runs]
+  exact h o ho hg u hu hid hpl hi hso' hacc
+
+/-- M3, R17 and R34 (LEGION 2026-12-20 11:08:59Z, and option (a) of 14:46:47Z): the report of the open run of the task's
+step is owed (`ReportOwed`'s clauses, on one open run), and the core's report step, **on the state loaded for a report
+of `t`** (`loadFor`, so the run's refusal reads `t`'s own pull request as Go's loader does, not the last event's
+subject's), takes some completion that run can send (`Taken`, `ProofsBase.lean`: rules 1 to 16a and 9a pass it and rule
+17 takes it, `report_taken`). An owed report every completion of whose run `report` refuses on `t`'s own load is no
+move. -/
 def ReportOpen (s : State) (t : Task) : Prop :=
   ∃ o ∈ s.openRuns, o.task = t.id ∧ o.place = t.«at» ∧ o.generation = s.generation ∧
     ((rowAt s.rows t.id t.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport t) ∧
-    ∃ r, RunSends o r ∧ Taken s r
+    ∃ r, RunSends o r ∧ Taken (loadFor s t) r
 
 /-- **M3 asks more than it did** (LEGION 2026-12-20 11:08:59Z): an owed report that some completion of its run would
 end is an owed report (`ReportOwed`). -/

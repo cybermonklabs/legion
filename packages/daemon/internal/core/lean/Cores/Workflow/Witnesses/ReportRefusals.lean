@@ -346,6 +346,7 @@ theorem before_fix (reaches : Notice → Prop) : ¬ BeforeClosedNotice reaches a
     rw [after_eq] at ho
     have ho' : o = aRun := List.mem_singleton.mp ho
     subst ho'
+    rw [loadFor_eq_self (by decide +kernel)]
     exact refused)
   intro h
   cases h with
@@ -402,8 +403,9 @@ theorem control (reaches : Notice → Prop) :
     RunSends aRun done ∧ Taken before done ∧ ReportOpen before aTask ∧ NextMove reaches before aTask := by
   have hs : RunSends aRun done := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken before done := by decide +kernel
+  have hTL : Taken (loadFor before aTask) done := by decide +kernel
   have hO : ReportOpen before aTask :=
-    ⟨aRun, List.mem_singleton_self _, rfl, rfl, rfl, Or.inl (by decide +kernel), done, hs, hT⟩
+    ⟨aRun, List.mem_singleton_self _, rfl, rfl, rfl, Or.inl (by decide +kernel), done, hs, hTL⟩
   exact ⟨hs, hT, hO, .report (by decide) (by decide) hO⟩
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.Closed.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -538,6 +540,7 @@ theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after reviewer :
   rw [hruns] at ho
   have ho' : o = mRun := List.mem_singleton.mp ho
   subst ho'
+  rw [loadFor_eq_self (by decide +kernel)]
   exact refused
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.OnMain.stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -573,8 +576,9 @@ theorem control (reaches : Notice → Prop) :
     RunSends mRun failA ∧ Taken offMain failA ∧ ReportOpen offMain reviewer ∧ NextMove reaches offMain reviewer := by
   have hs : RunSends mRun failA := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken offMain failA := by decide +kernel
+  have hTL : Taken (loadFor offMain reviewer) failA := by decide +kernel
   have hO : ReportOpen offMain reviewer :=
-    ⟨mRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), failA, hs, hT⟩
+    ⟨mRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), failA, hs, hTL⟩
   exact ⟨hs, hT, hO, .report (by decide) (by decide) hO⟩
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.OnMain.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -733,8 +737,9 @@ theorem control (reaches : Notice → Prop) :
     RunSends bRun bPass ∧ Taken before bPass ∧ ReportOpen before bTask ∧ NextMove reaches before bTask := by
   have hs : RunSends bRun bPass := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken before bPass := by decide +kernel
+  have hTL : Taken (loadFor before bTask) bPass := by decide +kernel
   have hO : ReportOpen before bTask :=
-    ⟨bRun, by decide +kernel, rfl, rfl, rfl, Or.inl (by decide +kernel), bPass, hs, hT⟩
+    ⟨bRun, by decide +kernel, rfl, rfl, rfl, Or.inl (by decide +kernel), bPass, hs, hTL⟩
   exact ⟨hs, hT, hO, .report (by decide) (by decide) hO⟩
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.Running.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -885,6 +890,7 @@ theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after reviewer :
   rw [hruns] at ho
   have ho' : o = mRun := List.mem_singleton.mp ho
   subst ho'
+  rw [loadFor_eq_self (by decide +kernel)]
   exact refused
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.Headless.stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -945,8 +951,9 @@ theorem control (reaches : Notice → Prop) :
     exact ⟨by decide +kernel, by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
   have hs : RunSends mRun approve := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken headed approve := by decide +kernel
+  have hTL : Taken (loadFor headed reviewer) approve := by decide +kernel
   have hO : ReportOpen headed reviewer :=
-    ⟨mRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), approve, hs, hT⟩
+    ⟨mRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), approve, hs, hTL⟩
   exact ⟨hF, hs, hT, hO, .report (by decide) (by decide) hO⟩
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.Headless.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1042,6 +1049,7 @@ theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after reviewer :
   rw [hruns] at ho
   have ho' : o = mRun := List.mem_singleton.mp ho
   subst ho'
+  rw [loadFor_eq_self (by decide +kernel)]
   exact refused
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.ReviewOnMainRefused.stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1076,8 +1084,9 @@ theorem control (reaches : Notice → Prop) :
       NextMove reaches offMain { reviewer with pullState := PullRequestOpen } := by
   have hs : RunSends mRun OnMain.failA := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken offMain OnMain.failA := by decide +kernel
+  have hTL : Taken (loadFor offMain { reviewer with pullState := PullRequestOpen }) OnMain.failA := by decide +kernel
   have hO : ReportOpen offMain { reviewer with pullState := PullRequestOpen } :=
-    ⟨mRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), OnMain.failA, hs, hT⟩
+    ⟨mRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), OnMain.failA, hs, hTL⟩
   exact ⟨hs, hT, hO, .report (by decide) (by decide) hO⟩
 
 /--
@@ -1107,8 +1116,11 @@ def mergeOwed : State :=
     generation := 3, owner := "L-1/architect", tasks := [mergeTask], runningAgentsKnown := true, lastEffect := 2,
     pullRequest := { (default : PullRequest) with head := "hp" }, runs := [mergerRun], openRuns := [mergerOpenRun] }
 
+/-- `mergeOwed` with the merging task's own pull request open at `hp` (its record task named, so the report of `m` loads
+it, `loadFor`). -/
 def mergeOwedOpen : State :=
-  { mergeOwed with pullRequest := { (default : PullRequest) with head := "hp", state := PullRequestOpen } }
+  { mergeOwed with
+    pullRequest := { (default : PullRequest) with head := "hp", state := PullRequestOpen, task := "m" } }
 
 def mergerReport : Report :=
   { (default : Report) with
@@ -1131,14 +1143,14 @@ info: 'Workflow.Witnesses.ReportRefusals.NothingToMerge.configuration' depends o
 -/
 #guard_msgs in #print axioms configuration
 
-theorem refused : ∀ r, RunSends mergerOpenRun r → ¬ Taken mergeOwed r := by
+theorem refused : ∀ r, RunSends mergerOpenRun r → ¬ Taken (loadFor mergeOwed mergeTask) r := by
   intro r hr hT
   have hne : r.task ≠ "" := by rw [hr.1]; decide
-  obtain ⟨-, -, -, hst, hc⟩ := case_same mergeOwed (sameRun_of_sends hr) hne
+  obtain ⟨-, -, -, hst, hc⟩ := case_same (loadFor mergeOwed mergeTask) (sameRun_of_sends hr) hne
   apply hT.2
   refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))))))
-  refine ⟨?_, ?_, hr.2.1, rfl⟩
-  · change Case.current mergeOwed r = true
+  refine ⟨?_, ?_, hr.2.1, by decide +kernel⟩
+  · change Case.current (loadFor mergeOwed mergeTask) r = true
     rw [hc]
     decide +kernel
   · rw [hst]
@@ -1182,8 +1194,9 @@ theorem control (reaches : Notice → Prop) :
       NextMove reaches mergeOwedOpen mergeTask := by
   have hs : RunSends mergerOpenRun mergerReport := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken mergeOwedOpen mergerReport := by decide +kernel
+  have hTL : Taken (loadFor mergeOwedOpen mergeTask) mergerReport := by decide +kernel
   have hO : ReportOpen mergeOwedOpen mergeTask :=
-    ⟨mergerOpenRun, List.mem_singleton_self _, rfl, rfl, rfl, Or.inl (by decide +kernel), mergerReport, hs, hT⟩
+    ⟨mergerOpenRun, List.mem_singleton_self _, rfl, rfl, rfl, Or.inl (by decide +kernel), mergerReport, hs, hTL⟩
   exact ⟨hs, hT, hO, .report (by decide) (by decide) hO⟩
 
 /-- info: 'Workflow.Witnesses.ReportRefusals.NothingToMerge.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1263,29 +1276,39 @@ set_option pp.width 240 in
 /-- info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refused
 
-theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after task := by
-  have hruns : after.openRuns = [Closed.aRun] := by decide +kernel
-  refine not_nextMove_idle (by decide) (by decide) (by decide +kernel) (not_reportOpen ?_) (by decide) (by decide)
-    (by decide +kernel) (by decide +kernel) (ready_inputs_no_moves (by decide +kernel))
-  intro o ho _ _ _
-  rw [hruns] at ho
+/-- **The old M3 was false here**: had M3 read the completion on the unloaded fact result (`Taken after`, the copy
+before LEGION's option (a) of 2026-12-20 14:46:47Z), no completion of `a`'s run is taken — every one is refused
+`HANDOFF_NO_PULL_REQUEST` on the issue's pull request, which is `z`'s and closed (`refused`). So the copy before (a) left
+`a` with no report move. -/
+theorem old_m3_false :
+    ¬ ∃ o ∈ after.openRuns, o.task = task.id ∧ o.place = task.«at» ∧ o.generation = after.generation ∧
+      ((rowAt after.rows task.id task.«at» o.role).completed = 0 ∨ ¬ WaitsAfterReport task) ∧
+      ∃ r, RunSends o r ∧ Taken after r := by
+  rintro ⟨o, ho, h1, h2, h3, -, r, hr, hT⟩
+  rw [show after.openRuns = [Closed.aRun] from by decide +kernel] at ho
   have ho' : o = Closed.aRun := List.mem_singleton.mp ho
   subst ho'
-  exact refused
-
-set_option pp.width 240 in
-/-- info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.stuck' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stuck
-
-theorem not_progressing (reaches : Notice → Prop) : ¬ Progressing reaches after := fun hp =>
-  stuck reaches (hp (by decide +kernel) task ⟨by decide +kernel, by decide⟩)
+  exact refused r hr hT
 
 /--
-info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.not_progressing' depends on axioms: [propext,
+info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.old_m3_false' depends on axioms: [propext,
  Classical.choice,
  Quot.sound]
 -/
-#guard_msgs in #print axioms not_progressing
+#guard_msgs in #print axioms old_m3_false
+
+/-- **With option (a), `a` now moves by M3**: `loadFor` loads `a`'s own pull request (open at `h1`), so the report step
+takes `a`'s completion and the new M3 counts it, though the fact's loaded pull request is `z`'s and closed. This is the
+gap option (a) closes. -/
+theorem moves (reaches : Notice → Prop) : NextMove reaches after task := by
+  have hs : RunSends Closed.aRun Closed.done := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
+  have hTL : Taken (loadFor after task) Closed.done := by decide +kernel
+  have hO : ReportOpen after task :=
+    ⟨Closed.aRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), Closed.done, hs, hTL⟩
+  exact .report (by decide +kernel) (by decide +kernel) hO
+
+/-- info: 'Workflow.Witnesses.ReportRefusals.ForeignClosed.moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms moves
 
 theorem contracts : RunsContract before ∧ ActsOweRunOpen step before acts :=
   ⟨⟨by decide +kernel, by decide +kernel, by decide +kernel, openRunCurrent_of (by decide +kernel)⟩, trivial⟩
@@ -1300,8 +1323,9 @@ theorem control (reaches : Notice → Prop) :
     Taken scopedToTask Closed.done ∧ ReportOpen scopedToTask task ∧ NextMove reaches scopedToTask task := by
   have hs : RunSends Closed.aRun Closed.done := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken scopedToTask Closed.done := by decide +kernel
+  have hTL : Taken (loadFor scopedToTask task) Closed.done := by decide +kernel
   have hO : ReportOpen scopedToTask task :=
-    ⟨Closed.aRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), Closed.done, hs, hT⟩
+    ⟨Closed.aRun, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), Closed.done, hs, hTL⟩
   exact ⟨hT, hO, .report (by decide) (by decide) hO⟩
 
 set_option pp.width 240 in
@@ -1383,6 +1407,7 @@ theorem stuck (reaches : Notice → Prop) : ¬ NextMove reaches after task := by
   rw [hruns] at ho
   have ho' : o = run := List.mem_singleton.mp ho
   subst ho'
+  rw [loadFor_eq_self (by decide +kernel)]
   exact refused
 
 set_option pp.width 240 in
@@ -1412,8 +1437,9 @@ theorem control (reaches : Notice → Prop) :
       NextMove reaches recorded recordedTask := by
   have hs : RunSends run completion := ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩
   have hT : Taken recorded completion := by decide +kernel
+  have hTL : Taken (loadFor recorded recordedTask) completion := by decide +kernel
   have hO : ReportOpen recorded recordedTask :=
-    ⟨run, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), completion, hs, hT⟩
+    ⟨run, by decide +kernel, rfl, rfl, by decide +kernel, Or.inl (by decide +kernel), completion, hs, hTL⟩
   exact ⟨hs, hT, hO, .report (by decide) (by decide) hO⟩
 
 set_option pp.width 240 in
@@ -1486,17 +1512,18 @@ info: 'Workflow.Witnesses.ReportRefusals.RunningNoInput.input_refused' depends o
 -/
 #guard_msgs in #print axioms input_refused
 
-theorem tester_refused : ∀ r, RunSends testerRun r → ¬ Taken state r := by
+theorem tester_refused : ∀ r, RunSends testerRun r → ¬ Taken (loadFor state dependent) r := by
   intro r hr hT
   have hne : r.task ≠ "" := by rw [hr.1]; decide
-  obtain ⟨ht, -, -, -, hc⟩ := case_same state (sameRun_of_sends hr) hne
-  have hcur : Case.current state (sendOf testerRun) = true := by decide +kernel
-  have hw : (Case.task state (sendOf testerRun)).wait = "" := by decide +kernel
-  have hl : Case.late state r = false := late_idle (by rw [ht]; exact hw)
+  obtain ⟨ht, -, -, -, hc⟩ := case_same (loadFor state dependent) (sameRun_of_sends hr) hne
+  have hcur : Case.current (loadFor state dependent) (sendOf testerRun) = true := by decide +kernel
+  have hw : (Case.task (loadFor state dependent) (sendOf testerRun)).wait = "" := by decide +kernel
+  have hl : Case.late (loadFor state dependent) r = false := late_idle (by rw [ht]; exact hw)
   apply hT.2
   refine Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ?_))))
-  show AttestRules.attestCode state (Case.task state r) (Case.row state r) (Case.entry state r) r
-    (Case.current state r) (Case.late state r) ≠ ""
+  show AttestRules.attestCode (loadFor state dependent) (Case.task (loadFor state dependent) r)
+    (Case.row (loadFor state dependent) r) (Case.entry (loadFor state dependent) r) r
+    (Case.current (loadFor state dependent) r) (Case.late (loadFor state dependent) r) ≠ ""
   rw [hl, hc, hcur, ht]
   exact attestCode_running (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl (by decide +kernel)
 
@@ -1513,7 +1540,7 @@ theorem input_stuck (reaches : Notice → Prop) : ¬ NextMove reaches state inpu
   intro o ho hid _ _
   simp only [state, List.mem_cons] at ho
   rcases ho with rfl | rfl | ho
-  · exact input_refused
+  · rw [loadFor_eq_self (by decide +kernel)]; exact input_refused
   · exact False.elim ((by decide : testerRun.task ≠ input.id) hid)
   · exact absurd ho (by simp)
 

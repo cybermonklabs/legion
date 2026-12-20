@@ -97,11 +97,11 @@ theorem late_idle {s : State} {r : Report} (h : (Case.task s r).wait = "") : Cas
 /-- info: 'Workflow.Progress.SameRun.late_idle' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms late_idle
 
-/-- No owed report of `t` is open where the core refuses every completion of each open run at its place
-(`ReportOpen`). -/
+/-- No owed report of `t` is open where the core refuses every completion of each open run at its place, read on the
+state loaded for a report of `t` (`loadFor`, as `ReportOpen` reads it). -/
 theorem not_reportOpen {s : State} {t : Task}
     (h : ∀ o ∈ s.openRuns, o.task = t.id → o.place = t.«at» → o.generation = s.generation →
-      ∀ r, RunSends o r → ¬ Taken s r) : ¬ ReportOpen s t := by
+      ∀ r, RunSends o r → ¬ Taken (loadFor s t) r) : ¬ ReportOpen s t := by
   rintro ⟨o, ho, h1, h2, h3, -, r, hr, hT⟩
   exact h o ho h1 h2 h3 r hr hT
 
