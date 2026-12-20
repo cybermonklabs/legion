@@ -14,10 +14,20 @@ import (
 )
 
 // CloseComment is the comment a close row writes on pull request Number of Repo for Issue, as the
-// table close_comments (migration 20261220063322) holds it under Key (CloseCommentKey).
+// table close_comments (migration 20261220063322) holds it under Key (CloseCommentKey), with Digest,
+// the SHA-256 of its body in lower-case hex, which a rename of the repository makes the key again
+// from (RenameIssueRepository).
 type CloseComment struct {
-	Key, Issue, Repo string
-	Number           int
+	Key, Issue, Repo, Digest string
+	Number                   int
+}
+
+// NewCloseComment is the comment body on pull request number of repo, for issue.
+func NewCloseComment(issue, repo string, number int, body string) CloseComment {
+	digest := sha256.Sum256([]byte(body))
+	c := CloseComment{Issue: issue, Repo: repo, Number: number, Digest: hex.EncodeToString(digest[:])}
+	c.Key = closeCommentKey(repo, number, c.Digest)
+	return c
 }
 
 // CloseCommentKey is the key of the comment body on pull request number of repo: the SHA-256, in
@@ -26,14 +36,18 @@ type CloseComment struct {
 // close rows of one pull request with one comment write it once. A later release reads the rows
 // this one wrote by it, so its form never changes.
 func CloseCommentKey(repo string, number int, body string) string {
-	digest := sha256.Sum256([]byte(body))
+	return NewCloseComment("", repo, number, body).Key
+}
+
+// closeCommentKey is CloseCommentKey of the body whose SHA-256 is digest, in lower-case hex.
+func closeCommentKey(repo string, number int, digest string) string {
 	encoded, _ := json.Marshal(struct {
 		Repo   string `json:"repo"`
 		Number int    `json:"number"`
 		Method string `json:"method"`
 		Path   string `json:"path"`
 		Body   string `json:"body"`
-	}{strings.ToLower(repo), number, "POST", fmt.Sprintf("/issues/%d/comments", number), hex.EncodeToString(digest[:])})
+	}{strings.ToLower(repo), number, "POST", fmt.Sprintf("/issues/%d/comments", number), digest})
 	sum := sha256.Sum256(encoded)
 	return hex.EncodeToString(sum[:])
 }
@@ -69,8 +83,8 @@ func (s CloseCommentState) String() string {
 // it, so of two runs that admit one key at once one sends.
 func (s *Postgres) AdmitCloseComment(ctx context.Context, tx pgx.Tx, c CloseComment, now time.Time) (CloseCommentState, time.Time, error) {
 	describe := fmt.Sprintf("admit the close comment %s on %s#%d of %s", c.Key, c.Repo, c.Number, c.Issue)
-	if _, err := tx.Exec(ctx, `insert into close_comments (key, issue, repo, number) values ($1, $2, $3, $4) on conflict (key) do nothing`,
-		c.Key, c.Issue, c.Repo, c.Number); err != nil {
+	if _, err := tx.Exec(ctx, `insert into close_comments (key, issue, repo, number, body_digest) values ($1, $2, $3, $4, $5)
+		on conflict (key) do nothing`, c.Key, c.Issue, c.Repo, c.Number, c.Digest); err != nil {
 		return 0, time.Time{}, fmt.Errorf("%s: %w", describe, err)
 	}
 	var attempted time.Time
@@ -132,4 +146,42 @@ func (s *Postgres) ClearCloseCommentAttempt(ctx context.Context, tx pgx.Tx, key 
 		return fmt.Errorf("clear the refused attempt of the close comment %s: %w", key, err)
 	}
 	return nil
+}
+
+// renameCloseComments writes to over from, compared without case, on each close comment of issue,
+// with the key made again of to (closeCommentKey), since the close of a pull request after the
+// rename names the repository by to: a comment written under from is then found written, and none
+// is written again. A row another close already keeps under the new key is the one later closes
+// read, so the row under from is deleted instead. It answers how many rows it wrote or deleted.
+//
+// The marker of a send whose outcome is not known keeps the key it was sent under, so the read
+// after the rename looks for the new key's marker and misses it, and the comment is sent once more.
+func renameCloseComments(ctx context.Context, tx pgx.Tx, issue, from, to string) (int, error) {
+	describe := fmt.Sprintf("write %s over %s on the close comments of %s", to, from, issue)
+	rows, err := tx.Query(ctx, `select key, number, body_digest from close_comments where issue = $1 and lower(repo) = lower($2)`, issue, from)
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", describe, err)
+	}
+	type comment struct {
+		key, digest string
+		number      int
+	}
+	comments, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (comment, error) {
+		var c comment
+		return c, row.Scan(&c.key, &c.number, &c.digest)
+	})
+	if err != nil {
+		return 0, fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, c := range comments {
+		renamed := closeCommentKey(to, c.number, c.digest)
+		if _, err := tx.Exec(ctx, `delete from close_comments where key = $1 and exists (select 1 from close_comments where key = $2)`,
+			c.key, renamed); err != nil {
+			return 0, fmt.Errorf("%s: %w", describe, err)
+		}
+		if _, err := tx.Exec(ctx, `update close_comments set key = $2, repo = $3 where key = $1`, c.key, renamed, to); err != nil {
+			return 0, fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	return len(comments), nil
 }

@@ -304,7 +304,7 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 	if onto == branch {
 		return conflicts, false, github, repo, nil
 	}
-	joinHead, err := r.joinHead(ctx, github, repo, row, kept, heads, task, branch, onto, immutable)
+	joinHead, err := r.joinHead(ctx, github, repo, row, kept, heads, task, branch, onto)
 	if err != nil {
 		return nil, false, githubrest.Client{}, ghrepo.Repository{}, err
 	}
@@ -319,17 +319,19 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 }
 
 // joinHead is the commit the join branch onto is merged into branch, the branch of task, at: the one
-// the row kept (record.TaskBranch.Heads, under onto's name), else the one GitHub answers for onto
-// once the needs are merged into it, kept on the row under its lease before the merge is sent
+// the row kept (record.TaskBranch.Heads, under onto's name) while the row kept it beside heads, the
+// needs' heads this run joined (needHeads), else the one GitHub answers for onto once the needs are
+// merged into it, kept on the row beside heads, under its lease, before the merge is sent
 // (store.CheckpointTaskBranch). GitHub's merge API takes no idempotency key, but it answers a merge
 // whose head is a commit the base holds with nothing to merge and moves no ref, so a run of the row
 // after an answer that was lost merges nothing more, never a commit pushed to the join branch
-// since. It is kept beside heads, the needs' heads needHeads answered. Under task attestations
-// (immutable) those are the commits the plan records, each keyed by itself, which the row need not
-// keep, so it is kept beside kept alone. A join branch GitHub does not have when its head is read
-// is a plain error, no wait for a need's branch: the row's next run makes it again.
-func (r *outbox) joinHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept, heads map[string]string, task, branch, onto string, immutable bool) (string, error) {
-	if head := kept[onto]; head != "" {
+// since. Under task attestations a need's head is the commit its record holds, and an input that
+// passes again at another commit within the join's attempt changes it: the join head kept beside
+// the earlier commit no longer serves, and is read again once the new one is merged. A join branch
+// GitHub does not have when its head is read is a plain error, no wait for a need's branch: the
+// row's next run makes it again.
+func (r *outbox) joinHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept, heads map[string]string, task, branch, onto string) (string, error) {
+	if head := kept[onto]; head != "" && keepsEvery(kept, heads) {
 		return head, nil
 	}
 	head, err := ghbranch.Head(ctx, github, repo, onto)
@@ -340,29 +342,46 @@ func (r *outbox) joinHead(ctx context.Context, github githubrest.Client, repo gh
 	if !record.IsCommitID(head) {
 		return "", fmt.Errorf("read the head of the join branch %s: GitHub answered %q, which is no full commit id", onto, head)
 	}
-	keep := heads
-	if immutable {
-		keep = kept
-	}
-	keep = maps.Clone(keep)
+	keep := maps.Clone(heads)
 	if keep == nil {
 		keep = map[string]string{}
 	}
 	keep[onto] = head
-	var held, saved bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, saved, err = store.CheckpointTaskBranch(ctx, tx, row.ID, row.LeaseToken, keep)
-		return err
-	}); err != nil {
+	saved, err := r.keepTaskBranchHeads(ctx, row, keep)
+	if err != nil {
 		return "", err
-	}
-	if !held {
-		return "", fmt.Errorf("keep the join branch's head on task branch row %d of %s: %w", row.ID, row.Issue, record.ErrOutboxLeaseLost)
 	}
 	r.log.Info("outbox task branch keeps the join branch's head for its merge into the task's branch", "row", row.ID, "issue", row.Issue,
 		"task", task, "branch", branch, "join_head", head, "kept", saved)
 	return head, nil
+}
+
+// keepsEvery says whether kept holds each of heads at the same commit.
+func keepsEvery(kept, heads map[string]string) bool {
+	for key, head := range heads {
+		if kept[key] != head {
+			return false
+		}
+	}
+	return true
+}
+
+// keepTaskBranchHeads writes heads over the heads task branch row row keeps, under its lease
+// (store.CheckpointTaskBranch), and answers whether they were written: they are not where a newer
+// row of the task is queued. A lease the row no longer holds is record.ErrOutboxLeaseLost.
+func (r *outbox) keepTaskBranchHeads(ctx context.Context, row record.OutboxRow, heads map[string]string) (bool, error) {
+	var held, saved bool
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		held, saved, err = store.CheckpointTaskBranch(ctx, tx, row.ID, row.LeaseToken, heads)
+		return err
+	}); err != nil {
+		return false, err
+	}
+	if !held {
+		return false, fmt.Errorf("keep the heads on task branch row %d of %s: %w", row.ID, row.Issue, record.ErrOutboxLeaseLost)
+	}
+	return saved, nil
 }
 
 // needBranchMissing is a join that cannot end: GitHub has no branch, branch, of the need need, so
@@ -454,16 +473,9 @@ func (r *outbox) needHeads(ctx context.Context, github githubrest.Client, repo g
 	if !read {
 		return heads, nil
 	}
-	var held, saved bool
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		held, saved, err = store.CheckpointTaskBranch(ctx, tx, row.ID, row.LeaseToken, heads)
-		return err
-	}); err != nil {
+	saved, err := r.keepTaskBranchHeads(ctx, row, heads)
+	if err != nil {
 		return nil, err
-	}
-	if !held {
-		return nil, fmt.Errorf("keep the needs' heads on task branch row %d of %s: %w", row.ID, row.Issue, record.ErrOutboxLeaseLost)
 	}
 	if !saved {
 		r.log.Info("outbox task branch row has a newer row of its task; joins the needs as they stand, keeping no head", "row", row.ID, "issue", row.Issue)

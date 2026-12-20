@@ -23,9 +23,17 @@ import (
 func (rig *taskBranchRig) attestNeeds(t *testing.T, heads map[string]string, ids ...string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true); err != nil {
-			return err
-		}
+		return rig.records.MarkRunStarted(ctx, tx, taskBranchIssue.Key, 1, taskBranchIssue.Key, time.Now(), true)
+	}); err != nil {
+		t.Fatalf("start the run of %s under task attestations: %v", taskBranchIssue.Key, err)
+	}
+	rig.passAt(t, heads, ids...)
+}
+
+// passAt records each of the rig's tasks ids as passed at heads[id], its passed and joined head.
+func (rig *taskBranchRig) passAt(t *testing.T, heads map[string]string, ids ...string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, id := range ids {
 			if err := rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, 1, id), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskPassed); err != nil {
 				return err
@@ -39,7 +47,7 @@ func (rig *taskBranchRig) attestNeeds(t *testing.T, heads map[string]string, ids
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("record tasks %v as passed under task attestations: %v", ids, err)
+		t.Fatalf("record tasks %v as passed: %v", ids, err)
 	}
 }
 
@@ -60,7 +68,7 @@ func (rig *taskBranchRig) rawPayload(t *testing.T, id int64) string {
 // branch holds work of its own, as a start again finds it. GitHub makes the join's merge into d,
 // a commit is pushed to d.join, and the answer is lost. The row runs again and d's branch stays at
 // the first merge. A run under task attestations, where each need's head is the commit its record
-// holds and nothing of the needs is kept, keeps the join branch's head too.
+// holds, keeps the join branch's head beside those commits too.
 func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -131,14 +139,76 @@ func TestARetryMergesTheJoinHeadItsRowKept(t *testing.T) {
 			if _, err := fixturegit.Isolated(t, t.TempDir()).Try(rig.github.Dir(), "git", "merge-base", "--is-ancestor", moved, rig.github.Head(t, d)); err == nil {
 				t.Errorf("d's branch after the retry holds %s, pushed to %s after the first run's merge", moved, join)
 			}
-			want := map[string]string{join: joinHead}
-			if !tc.attested {
-				want[rig.branch(t, "a")], want[rig.branch(t, "c")] = a, c
+			want := map[string]string{join: joinHead, rig.branch(t, "a"): a, rig.branch(t, "c"): c}
+			if tc.attested {
+				want = map[string]string{join: joinHead, a: a, c: c}
 			}
 			if len(payloads) != 1 || !maps.Equal(payloads[0].Heads, want) {
 				t.Errorf("task d's rows after the first run = %+v, want one that keeps the heads %v", payloads, want)
 			}
 		})
+	}
+}
+
+// A kept join head serves a retry only while the needs it was made from are the needs the retry
+// joins: under task attestations an input that goes back to its implementer and passes again at
+// another commit, within the same join attempt, is joined at that commit. Task d needs a and c,
+// both passed. GitHub makes the join's merge into d and the answer is lost. Then a goes back to
+// running and passes again at a2. The row runs again, at most twice more, and d's branch holds a2.
+// The fault it catches is a retry that merges the join head kept before a2, which GitHub answers
+// with nothing to merge, so the check that d holds every input fails on every retry and the join
+// never ends.
+func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, twoNeeds...)
+	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+	c := rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	d := rig.branch(t, "d")
+	rig.attestNeeds(t, map[string]string{"a": a, "c": c}, "a", "c")
+	var mu sync.Mutex
+	lost := false
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" || lost || requestFields(t, r)["base"] != d {
+			return false
+		}
+		lost = true
+		if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated && made != http.StatusNoContent {
+			t.Errorf("GitHub's merge into %s before the lost answer = %d, want it made", d, made)
+		}
+		return true
+	})
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
+	if err := rig.execute(row); err == nil {
+		t.Fatal("the run whose merge into d's branch lost its answer = nil, want its failure, retried")
+	}
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return rig.records.MoveTask(ctx, tx, storedTaskID(t, tx, rig.records, taskBranchIssue.Key, 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning)
+	}); err != nil {
+		t.Fatalf("send task a back to its implementer: %v", err)
+	}
+	a2 := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a2\n"}, "a2")
+	rig.passAt(t, map[string]string{"a": a2}, "a")
+
+	var runs []error
+	for range 3 {
+		err := rig.execute(row)
+		runs = append(runs, err)
+		if err == nil {
+			break
+		}
+	}
+
+	if last := runs[len(runs)-1]; last != nil {
+		t.Fatalf("the row's runs after a passed again at %s = %v, want the join to end", a2, runs)
+	}
+	head := rig.github.Head(t, d)
+	if _, err := fixturegit.Isolated(t, t.TempDir()).Try(rig.github.Dir(), "git", "merge-base", "--is-ancestor", a2, head); err != nil {
+		t.Fatalf("d's branch %s after the join lacks %s, the commit a passed again at", head, a2)
 	}
 }
 

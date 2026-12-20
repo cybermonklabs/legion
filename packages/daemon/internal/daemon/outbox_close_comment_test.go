@@ -7,10 +7,10 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -19,24 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
-
-// testClock is a clock a test moves by hand, which the runner and the fake GitHub both read.
-type testClock struct {
-	mu sync.Mutex
-	at time.Time
-}
-
-func (c *testClock) now() time.Time {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.at
-}
-
-func (c *testClock) set(at time.Time) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.at = at
-}
 
 // closeRun is one run of a close row: when it runs, after the first, and what it answers.
 type closeRun struct {
@@ -128,10 +110,10 @@ func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 			t.Parallel()
 			rig := newTaskBranchRig(t, plannedTask{id: "a"})
 			t0 := time.Now().UTC().Truncate(time.Second)
-			clock := &testClock{at: t0}
-			closing := &closingGitHub{now: clock.now, behind: tc.behind, commentFault: tc.commentFault, closeFault: tc.closeFault}
+			clock := clocktest.New(t0)
+			closing := &closingGitHub{now: clock.Now, behind: tc.behind, commentFault: tc.commentFault, closeFault: tc.closeFault}
 			rig.pullRequestsOnGitHub(t, closing, rig.branch(t, "a"))
-			rig.runner.now = clock.now
+			rig.runner.now = clock.Now
 			comment := "Merged in #2."
 			if tc.rules {
 				rules, err := leakguard.LoadRules([]byte(leakguardtest.Rules))
@@ -145,7 +127,7 @@ func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 			row := mustOutboxRow(t, taskBranchIssue.Key, record.TaskPullRequestsClose{Generation: taskBranchIssue.Generation, Numbers: []int{1}, Comment: comment}, t0)
 
 			for i, run := range tc.runs {
-				clock.set(t0.Add(run.after))
+				clock.Set(t0.Add(run.after))
 				if tc.closedByAPerson && i == len(tc.runs)-1 {
 					person := githubrest.Client{Token: "a-person", API: githubrest.RepositoryAPI(rig.runner.githubAPI, ghrepo.MustParse("acme/widgets"))}
 					if err := person.Patch(context.Background(), "/pulls/1", map[string]string{"state": "closed"}, nil); err != nil {
@@ -179,6 +161,8 @@ func TestACloseCommentWhoseAnswerWasLostIsWrittenOnce(t *testing.T) {
 					if want := []string{"GET /repos/acme/widgets/pulls/1"}; !slices.Equal(during, want) {
 						t.Fatalf("run %d, at t0+%v, asked GitHub for %q, want only the read of the pull request: %q", i+1, run.after, during, want)
 					}
+				default:
+					t.Fatalf("run %d names the answer %q, which the test does not know", i+1, run.answers)
 				}
 			}
 

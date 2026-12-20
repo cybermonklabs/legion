@@ -3,7 +3,8 @@
 --
 -- close_comments holds one row for each comment, keyed by the operation: a SHA-256 of the
 -- repository, the pull request, the method, the path and the digest of the comment's body
--- (record.CloseCommentKey). The row is written before the comment is sent, so a close row that runs
+-- (record.CloseCommentKey). body_digest is that digest, which a rename of the repository makes the
+-- key again from. The row is written before the comment is sent, so a close row that runs
 -- again after an answer that was lost finds it: attempted_at is the latest send whose outcome is not
 -- known, posted_at the moment the comment was found written, with GitHub's comment_id where its
 -- answer named one. A send GitHub refused clears attempted_at. The comment carries the key's first
@@ -28,6 +29,7 @@ create table close_comments (
   issue text not null references issues (key) on delete cascade,
   repo text not null check (btrim(repo) <> ''),
   number integer not null check (number > 0),
+  body_digest text not null check (body_digest ~ '^[0-9a-f]{64}$'),
   attempted_at timestamptz,
   posted_at timestamptz,
   comment_id bigint check (comment_id > 0));

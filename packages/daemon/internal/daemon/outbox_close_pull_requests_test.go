@@ -40,9 +40,9 @@ type closingGitHub struct {
 	comments map[string][]closingComment
 	ids      int64
 	lists    int
-	// badSince is each since a read named that is no RFC 3339 time, which the fake refused.
-	badSince []string
-	seen     []string
+	// refusedSince is each since a read named that is no RFC 3339 time, which the fake refused.
+	refusedSince []string
+	seen         []string
 	// commentFault and closeFault answer the next comment and the next close, once.
 	commentFault, closeFault *closingFault
 }
@@ -150,7 +150,7 @@ func (g *closingGitHub) list(w http.ResponseWriter, r *http.Request, number stri
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if err != nil {
-		g.badSince = append(g.badSince, raw)
+		g.refusedSince = append(g.refusedSince, raw)
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = w.Write([]byte(`{"message":"Validation Failed: since"}`))
 		return true
@@ -190,7 +190,7 @@ func (g *closingGitHub) listed() int {
 func (g *closingGitHub) refusedSinces() []string {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return slices.Clone(g.badSince)
+	return slices.Clone(g.refusedSince)
 }
 
 // closed keeps the close of a pull request that r is, before the fake answers it, and the method and

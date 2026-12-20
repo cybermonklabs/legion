@@ -2,12 +2,15 @@ package record
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // closeCommentIssue writes the issue a close comment row names, which the table refers to.
@@ -32,7 +35,7 @@ func TestAdmitCloseCommentSendsOnceThenReadsFirst(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	closeCommentIssue(t, st, "LEGION-1")
-	comment := CloseComment{Key: CloseCommentKey("acme/widgets", 1, "Merged in #2."), Issue: "LEGION-1", Repo: "acme/widgets", Number: 1}
+	comment := NewCloseComment("LEGION-1", "acme/widgets", 1, "Merged in #2.")
 	t0 := time.Date(2026, 12, 20, 6, 0, 0, 123456789, time.UTC)
 	admit := func(c CloseComment, now time.Time) (CloseCommentState, time.Time) {
 		t.Helper()
@@ -73,7 +76,7 @@ func TestAdmitCloseCommentSendsOnceThenReadsFirst(t *testing.T) {
 		}
 	}
 
-	refused := CloseComment{Key: CloseCommentKey("acme/widgets", 1, "Task b was removed from the plan."), Issue: "LEGION-1", Repo: "acme/widgets", Number: 1}
+	refused := NewCloseComment("LEGION-1", "acme/widgets", 1, "Task b was removed from the plan.")
 	state, attempted = admit(refused, t0)
 	if state != CloseCommentSend {
 		t.Fatalf("the first admit of another comment = %v, want Send", state)
@@ -99,7 +102,7 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
 	closeCommentIssue(t, st, "LEGION-1")
-	comment := CloseComment{Key: CloseCommentKey("acme/widgets", 1, "Merged in #2."), Issue: "LEGION-1", Repo: "acme/widgets", Number: 1}
+	comment := NewCloseComment("LEGION-1", "acme/widgets", 1, "Merged in #2.")
 	t0 := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
 	inTx(t, st, func(tx pgx.Tx) {
 		_, attempted, err := records.AdmitCloseComment(ctx, tx, comment, t0)
@@ -130,20 +133,27 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 		})
 		second <- admitted{state, err}
 	}()
-	deadline := time.Now().Add(30 * time.Second)
-	for waiting := 0; waiting == 0; {
-		if err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-			t.Fatalf("read whether B waits for A's lock: %v", err)
+	var b admitted
+	returned := false
+	testwait.Eventually(t, "B's admit to wait for A's lock on the row, or to return", func() bool {
+		select {
+		case b = <-second:
+			returned = true
+			return true
+		default:
 		}
-		if waiting == 0 && time.Now().After(deadline) {
-			t.Fatal("B's admit never waited for A's lock on the row")
-		}
-		time.Sleep(10 * time.Millisecond)
+		var waiting int
+		err := st.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
+			where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
+	if returned {
+		t.Fatalf("B's admit answered %v, %v before A committed, want it to wait for A's lock on the row", b.state, b.err)
 	}
 	if err := a.Commit(ctx); err != nil {
 		t.Fatalf("commit A: %v", err)
 	}
-	b := <-second
+	b = testwait.Receive(t, "B's admit once A committed", second)
 	if b.err != nil {
 		t.Fatalf("B's admit: %v", b.err)
 	}
@@ -173,4 +183,84 @@ func TestCloseCommentKeyIsStable(t *testing.T) {
 	if other := CloseCommentKey("acme/widgets", 3, "Merged in #3."); other == want {
 		t.Errorf("the key of #3 = the key of #2, want each pull request its own")
 	}
+}
+
+// A rename of the repository moves each close comment of the issue onto the new name, its key made
+// again of it, so a close after the rename, which names the repository by its new name, finds the
+// comment it wrote before as written and writes none again. #4's comment was written under the old
+// name in another spelling. #5's was written under the old name too, and a close under the new name
+// already keeps it, unresolved: the rename keeps that row, the one later closes read, and drops the
+// old one. Another issue's comment on the old name is left as it is. The control: the keys of one
+// comment under the two names differ, so with no rename the close after it would write again.
+func TestARenameKeepsAWrittenCloseCommentWritten(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	const from, to = "sjawhar/legion", "cybermonklabs/legion"
+	closeCommentIssue(t, st, "LEGION-1")
+	closeCommentIssue(t, st, "LEGION-2")
+	t0 := time.Date(2026, 12, 20, 6, 0, 0, 0, time.UTC)
+	posted := func(c CloseComment) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			state, _, err := records.AdmitCloseComment(ctx, tx, c, t0)
+			must(t, err)
+			if state != CloseCommentSend {
+				t.Fatalf("the first admit of %s#%d = %v, want Send", c.Repo, c.Number, state)
+			}
+			must(t, records.RecordCloseComment(ctx, tx, c.Key, 42, t0))
+		})
+	}
+	posted(NewCloseComment("LEGION-1", "Sjawhar/Legion", 4, "Merged in #2."))
+	posted(NewCloseComment("LEGION-1", from, 5, "Merged in #2."))
+	posted(NewCloseComment("LEGION-2", from, 4, "Merged in #2."))
+	inTx(t, st, func(tx pgx.Tx) {
+		state, _, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("LEGION-1", to, 5, "Merged in #2."), t0)
+		must(t, err)
+		if state != CloseCommentSend {
+			t.Fatalf("the admit of #5 under %s before the rename = %v, want Send", to, state)
+		}
+	})
+	if CloseCommentKey(from, 4, "Merged in #2.") == CloseCommentKey(to, 4, "Merged in #2.") {
+		t.Fatalf("the key of one comment under %s and %s is one key, want two", from, to)
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		candidates, err := RenameCandidates(ctx, tx, "LEGION", from, []string{"LEGION-1"})
+		must(t, err)
+		if len(candidates) != 1 || candidates[0].Rows[RenameTableCloseComments] != 2 {
+			t.Fatalf("the rename candidates of LEGION-1 = %+v, want its two close comments on %s", candidates, from)
+		}
+		written, err := RenameIssueRepository(ctx, tx, "LEGION-1", from, to)
+		must(t, err)
+		if written.Rows[RenameTableCloseComments] != 2 {
+			t.Fatalf("the rename wrote %d close comments, want 2", written.Rows[RenameTableCloseComments])
+		}
+	})
+
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, tc := range []struct {
+			comment CloseComment
+			want    CloseCommentState
+		}{
+			{NewCloseComment("LEGION-1", to, 4, "Merged in #2."), CloseCommentPosted},
+			{NewCloseComment("LEGION-1", to, 5, "Merged in #2."), CloseCommentUnresolved},
+			{NewCloseComment("LEGION-2", from, 4, "Merged in #2."), CloseCommentPosted},
+		} {
+			state, _, err := records.AdmitCloseComment(ctx, tx, tc.comment, t0.Add(time.Hour))
+			must(t, err)
+			if state != tc.want {
+				t.Errorf("the admit of %s#%d of %s after the rename = %v, want %v", tc.comment.Repo, tc.comment.Number, tc.comment.Issue, state, tc.want)
+			}
+		}
+		var rows []string
+		got, err := tx.Query(ctx, `select issue || ' ' || repo || ' #' || number from close_comments order by issue, number, repo`)
+		must(t, err)
+		rows, err = pgx.CollectRows(got, pgx.RowTo[string])
+		must(t, err)
+		if want := []string{"LEGION-1 " + to + " #4", "LEGION-1 " + to + " #5", "LEGION-2 " + from + " #4"}; !slices.Equal(rows, want) {
+			t.Errorf("the close comments after the rename = %q, want %q", rows, want)
+		}
+	})
 }

@@ -40,14 +40,15 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 	if err := ghbranch.CheckComment(ctx, body, r.privateNameRules); err != nil {
 		return err
 	}
-	key := record.CloseCommentKey(repo.String(), number, body)
+	comment := record.NewCloseComment(issue, repo.String(), number, body)
+	key := comment.Key
 	id := key[:16]
 	now := r.now().UTC()
 	var state record.CloseCommentState
 	var attempted time.Time
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		state, attempted, err = r.records.AdmitCloseComment(ctx, tx, record.CloseComment{Key: key, Issue: issue, Repo: repo.String(), Number: number}, now)
+		state, attempted, err = r.records.AdmitCloseComment(ctx, tx, comment, now)
 		return err
 	}); err != nil {
 		return err
@@ -59,7 +60,7 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 		readAt := attempted.Add(closeCommentSettle)
 		if now.Before(readAt) {
 			r.log.Info("outbox close comment waits for the read of its earlier send", "row", row.ID, "issue", issue, "pullRequest", number,
-				"attempted_at", attempted, "read_at", readAt)
+				"marker", id, "attempted_at", attempted, "read_at", readAt)
 			return wait.Until(readAt, fmt.Sprintf("the comment on %s#%d was sent at %s with no answer known: its read waits until %s",
 				repo, number, attempted.Format(time.RFC3339), readAt.Format(time.RFC3339)))
 		}
@@ -72,7 +73,7 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 				return err
 			}
 			r.log.Info("outbox close comment found from an earlier send", "row", row.ID, "issue", issue, "pullRequest", number,
-				"comment_id", commentID, "attempted_at", attempted)
+				"marker", id, "comment_id", commentID, "attempted_at", attempted)
 			return nil
 		}
 		earlier := attempted
@@ -88,14 +89,14 @@ func (r *outbox) closeComment(ctx context.Context, row record.OutboxRow, issue s
 			return fmt.Errorf("send the comment on %s#%d again: another run sent it since", repo, number)
 		}
 		r.log.Info("outbox close comment sent again: no comment holds its key", "row", row.ID, "issue", issue, "pullRequest", number,
-			"attempted_at", attempted, "earlier_attempted_at", earlier)
+			"marker", id, "attempted_at", attempted, "earlier_attempted_at", earlier)
 	}
 	commentID, err := ghbranch.PostComment(ctx, github, repo, number, body, id, r.privateNameRules)
 	if err == nil {
 		if err := r.recordCloseComment(ctx, key, commentID, r.now().UTC()); err != nil {
 			return err
 		}
-		r.log.Info("outbox close comment written", "row", row.ID, "issue", issue, "pullRequest", number, "comment_id", commentID)
+		r.log.Info("outbox close comment written", "row", row.ID, "issue", issue, "pullRequest", number, "marker", id, "comment_id", commentID)
 		return nil
 	}
 	if writeOutcomeUnknown(err) {
