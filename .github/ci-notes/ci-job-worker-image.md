@@ -122,7 +122,7 @@ It restores the original `go.work` rather than the image build's copy that drops
 The root and module BUILD files export the module files the native Gazelle target reads.
 The context keeps only the go.mod, go.sum and BUILD.bazel of envoy-infra for this check; its source files stay excluded.
 MODULE.bazel reads every module named by `go.work` through go_deps.from_file; the BUILD.bazel of envoy-infra declares that package and exports its go.mod and go.sum labels to the root.
-The same shared context reaches the listener image's `COPY packages/envoy`, so its release push paths re-include exactly those three files after excluding the rest of envoy-infra.
+The listener image does not read this context: its build reads `packages/envoy/docker/Dockerfile.dockerignore`, which keeps envoy-infra's go.mod, go.sum and non-test Go sources and none of its BUILD files, and its release push paths name those files.
 The stage also keeps `.bun-version` and `.github/ci-tools.yaml`, which the native module's Bun repository rules name.
 `//packages/daemon:worker_image` holds every native check input, and `.dockerignore` keeps them all.
 Its daemon context already covers both check scripts and their expectation; the existing tools and module inputs cover the three Go tools.
