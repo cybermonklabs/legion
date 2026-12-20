@@ -41,8 +41,11 @@ func TestAFactWaitingOnTheBarrierHoldsNoIdentityKey(t *testing.T) {
 	}()
 	var waiter int32
 	if !testwait.Holds(testpg.BarrierWaitBound, testwait.Poll, func() bool {
+		// Advisory locks are per database, and the package's other tests wait on barriers of
+		// databases of their own: only a waiter in this test's database is the fact.
 		err := raw.QueryRow(ctx, `select coalesce(min(pid), 0) from pg_locks
-			where locktype = 'advisory' and not granted and classid = 1208004 and objsubid = 2 and pid <> $1`, holderPID).Scan(&waiter)
+			where locktype = 'advisory' and not granted and classid = 1208004 and objsubid = 2 and pid <> $1
+			and database = (select oid from pg_database where datname = current_database())`, holderPID).Scan(&waiter)
 		return err == nil && waiter != 0
 	}) {
 		_ = holder.Rollback(context.Background())
