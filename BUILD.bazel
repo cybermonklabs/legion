@@ -1187,7 +1187,6 @@ filegroup(
         "//packages/envoy/internal/lint/goingauthorrule:all_files",
         "//packages/envoy/internal/lint/headcuts:all_files",
         "//packages/envoy/internal/lint/headsreads:all_files",
-        "//packages/envoy/internal/lint/historytypes:all_files",
         "//packages/envoy/internal/lint/indexwriters:all_files",
         "//packages/envoy/internal/lint/internal/astread:all_files",
         "//packages/envoy/internal/lint/internal/linttest:all_files",

@@ -92,14 +92,6 @@ func scenarioFileTypes() map[string]reflect.Type {
 	}
 }
 
-// libraryInputTypes is the type of each input that a caller of the library gives: an Input of
-// Derive and deriveChecks, the FixtureHistory that a scenario gives as its History, the GitHistory
-// of a clone, and the units of WaitCycle. A type of the package that implements History is reached
-// through an interface, which no walk of the types enters, so the list names each one, and the
-// historytypes analyzer (internal/lint/historytypes) reports one that it does not name; a type of
-// a caller that implements History is the caller's.
-var libraryInputTypes = []reflect.Type{reflect.TypeFor[Input](), reflect.TypeFor[FixtureHistory](), reflect.TypeFor[GitHistory](), reflect.TypeFor[[]Unit]()}
-
 // structTypes is each struct type of this package that a value of type t holds, t itself first,
 // through pointers, slices, maps and members. It does not go into Tree, the spec files of
 // Input.Files, which Parse gives from the text of the files and Validate judges: a tree that the
