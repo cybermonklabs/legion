@@ -20,9 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The rows of this file hold WithReconnectWait and WithRequestWait to the values each option sets.
-// For each timer WithClock moves, a client given a clocktest.Fake arms
-// that timer on the fake, and the wait the timer ends is still pending, read off the fake
+// The rows of this file hold WithReconnectWait and WithRequestWait to the values each option sets,
+// and the jetstream handles of a client built without WithJetStreamDefaultTimeout to its request
+// wait. For each timer WithClock moves, a client given a clocktest.Fake arms that timer on the
+// fake, and the wait the timer ends is still pending, read off the fake
 // (requireArmed) and off what the wait would do next, while the fake stands just before the timer's
 // deadline; it ends once the fake reaches it. Each wait for a fact is testwait's or the fake's
 // (AwaitArmedAt), so a timer that is not on the fake fails its row naming the deadline the row
@@ -45,21 +46,19 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 		name string
 		// unowned opens the handle on a connection no client owns.
 		unowned bool
-		// want is the bound expected, and zero where it is the client's own request wait, which
-		// answered sets to the time left to the test's give-up.
-		want time.Duration
 	}{
 		{name: "without the option"},
-		{name: "on a connection no client owns", unowned: true, want: RequestTimeout},
+		{name: "on a connection no client owns", unowned: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			var (
 				conn *nats.Conn
 				js   nats.JetStreamContext
-				want = row.want
+				want time.Duration
 			)
 			if row.unowned {
+				want = RequestTimeout
 				conn = testnats.Connect(t, uri)
 				t.Cleanup(conn.Close)
 				var err error
@@ -73,9 +72,7 @@ func TestWithJetStreamDefaultTimeoutSetsTheDefaultOfEachHandlesJetStream(t *test
 				}
 				t.Cleanup(func() { closeClient(t, client) })
 				conn, js = client.Connection(), client.JS()
-				if want == 0 {
-					want = client.jetStreamWait()
-				}
+				want = client.jetStreamWait()
 			}
 			bucket := "jetstream_default_" + strings.NewReplacer(" ", "_").Replace(row.name)
 			kv, err := EnsureKeyValue(testwait.Context(t), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.MemoryStorage})
