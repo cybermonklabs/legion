@@ -51,6 +51,7 @@ After each report the test reads the session's `session_holds` row and the attem
 It also makes the live view's two reads as the person, as the web app makes them:
 
 - `GET /api/v1/agents/states?id=<session>`: its `held_count` and `held_reason` draw the session line while the count is positive and a reason is set.
+
 - `GET /api/v1/agents/<session>/messages`: the attempt's `held_reason` draws its held line.
   The test requires the attempt to read as sent, with no reply, receipt, withdrawal or reply reason, so the view draws that line exactly when `held_reason` is set.
 
@@ -59,6 +60,7 @@ With P's `proven_sessions` on:
 - `legion claude-bridge`, built from the checkout, runs behind a stand-in Claude Code under each credential.
   Each of its held reports with the pane's bearer is refused 403 `HELD_NOT_PROVEN`, and the bridge prints that refusal on the pane.
   Each of its held reports with the broker's token is answered 200.
+
 - The bridge's bodies for the session's held count, 4 and a clear, and for the attempt's hold, held and a clear, are posted under each credential to `POST /api/v2/agents/{session_id}/held-reports` and `POST /api/v2/messages/{id}/deliveries/{attempt}/held-reports`.
   The pane's posts are refused 403 `HELD_NOT_PROVEN` and leave the `session_holds` row and the attempt's `held_reason` as they were.
   While only the pane has reported, the live view shows no session line and no held line.
