@@ -263,10 +263,10 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 // with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
 // is one whose start was not delivered, which only a running task's place holds, and a later wait
 // takes its own moment. A passed task waits only for the verifying of another task
-// (StepWaitVerifying), and StepWaitNone ends that wait too. A wait with no moment, no wait with one,
-// a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt), a wait for a
-// verifying of a task that has not passed, another wait of a task that is not running and a task
-// the plan does not hold are refused, naming it.
+// (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
+// in place of its attestation. A wait with no moment, no wait with one, a wait of no kind (the wait
+// for a join is WaitForJoin's, which counts its attempt), another wait of a passed task, a wait of a
+// task that is neither running nor passed and a task the plan does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
@@ -278,7 +278,7 @@ func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, gen
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5,
 		agent_wait_effect = case when $6 then 0 else agent_wait_effect end
 		where issue = $1 and generation = $2 and task = $3
-		and (state = 'running' and $4 <> $7 or state = 'passed' and $4 in ('', $7))`,
+		and (state = 'running' or state = 'passed' and $4 in ('', $7))`,
 		issue, int64(generation), task, string(wait), at, wait == StepWaitNone, string(StepWaitVerifying))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)

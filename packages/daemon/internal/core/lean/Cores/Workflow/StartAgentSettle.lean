@@ -79,7 +79,7 @@ theorem calm_done {X Y : State} (hd : DoneEvery X.tasks Y.tasks) (hk : Y.running
   have hjX : j < X.tasks.length := hd.1 ▸ hj
   have hg : Y.tasks.getD j default = Y.tasks[j] := by
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
-  rcases hd.2.2 j with h | h
+  rcases hd.2.2 j with h | ⟨-, h⟩
   · rw [hg] at h
     rw [h] at hl ⊢
     exact ⟨_, getD_mem hjX, rfl, rfl, rfl, rfl, live_of rfl rfl rfl rfl rfl rfl ho hl⟩
@@ -260,29 +260,67 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     rw [hq'] at ho
     exact ho
 
-/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. One held
-while a task verifies (`waitVerifying`) passed, so it is no live start either. -/
+/-- A task held for a verifying starts nothing: it keeps its state, its hold and every start owed to it, and a held
+task that is a live start was one before the hold, since the verifying wait is no empty wait. -/
+theorem waitVerifying_calm (x : Stepping) (ti : Nat) : Calm x.s (waitVerifying x ti).s := by
+  rcases waitVerifying_cases x ti with e | ⟨-, e⟩
+  · rw [e]
+    exact Calm.refl _
+  · rw [e]
+    refine calm_set rfl rfl rfl rfl rfl (fun o h => h)
+      (fun hi hl _ => ⟨x.s.tasks.getD ti default, getD_mem hi, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩)
+    rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+    · exact absurd hw (by show WaitVerifying ≠ ""; decide)
+    · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+
+/-- The end of the waits for a verifying starts nothing: each task keeps its state, its hold and every start owed to
+it, and a released task that is a live start runs, so it waits for its attestation again, which is no empty wait. -/
+theorem releaseVerifying_calm (x : Stepping) : Calm x.s (releaseVerifying x).s := by
+  rw [releaseVerifying_eq]
+  split
+  · exact Calm.refl _
+  refine ⟨rfl, rfl, rfl, ?_, ?_⟩
+  · show ((x.s.tasks.map releasedTask).map (·.id)) = x.s.tasks.map (·.id)
+    rw [List.map_map]
+    congr 1
+    funext t
+    obtain ⟨w, hw⟩ := releasedTask_eq t
+    show (releasedTask t).id = t.id
+    rw [hw]
+  · intro u hu hl _
+    obtain ⟨u0, hu0, rfl⟩ := List.mem_map.mp hu
+    by_cases hv : (u0.wait != WaitVerifying) = true
+    · have he : releasedTask u0 = u0 := by unfold releasedTask; rw [if_pos hv]
+      rw [he] at hl ⊢
+      exact ⟨u0, hu0, rfl, rfl, rfl, rfl, hl⟩
+    · have he : releasedTask u0 =
+          { u0 with wait := if (u0.state == TaskRunning) = true then WaitAttestation else "" } := by
+        unfold releasedTask
+        rw [if_neg hv]
+      rw [he] at hl ⊢
+      have hwa : (if (u0.state == TaskRunning) = true then WaitAttestation else "") = WaitAttestation := by
+        rw [if_pos (by rw [(hl.1 : u0.state = TaskRunning)]; rfl)]
+      refine ⟨u0, hu0, rfl, rfl, rfl, rfl, ⟨hl.1, hl.2.1, ?_⟩⟩
+      rcases hl.2.2 with hw | ⟨o, ho, h4, h5, h6⟩
+      · have hw' : (if (u0.state == TaskRunning) = true then WaitAttestation else "") = "" := hw
+        rw [hwa] at hw'
+        exact absurd hw' (by show WaitAttestation ≠ ""; decide)
+      · exact Or.inr ⟨o, ho, h4, h5, h6⟩
+
+/-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
 theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
-  · by_cases hw : RejoinVerifyingFrame.Writes x ti
-    · rw [RejoinVerifyingFrame.waitVerifying_eq x ti hw]
-      refine calm_set rfl rfl rfl rfl rfl (fun o h => h) ?_
-      rintro - ⟨h1, -, -⟩ -
-      have h2 : (x.s.tasks.getD ti default).state = TaskRunning := h1
-      rw [hw.1] at h2
-      exact absurd h2 (by decide)
-    · rw [RejoinVerifyingFrame.waitVerifying_noop x ti hw]
-      exact Calm.refl _
-  · split
-    · exact Calm.refl _
-    · rw [clearRejoinedRound_eq, mootOwed_eq]
-      refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
-      rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
-      · exact absurd hw waitJoin_ne
-      · have hf := (List.mem_filter.1 ho).2
-        simp [hot] at hf
+  · exact Calm.refl _
+  split
+  · exact waitVerifying_calm x ti
+  · rw [clearRejoinedRound_eq, mootOwed_eq]
+    refine calm_set rfl rfl rfl rfl rfl (fun o h => (List.mem_filter.1 h).1) ?_
+    rintro - ⟨-, -, hw | ⟨o, ho, hot, -⟩⟩ -
+    · exact absurd hw waitJoin_ne
+    · have hf := (List.mem_filter.1 ho).2
+      simp [hot] at hf
 
 /-- One pass of the settle of the attestations keeps the invariant, where every move on keeps it. -/
 theorem settlePass_keeps_of
@@ -354,11 +392,13 @@ theorem returnLacking_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (retu
     unfold lackingStep
     split
     · rename_i hc
-      have hi : lastImplementation (lackingTask q t) ≠ 0 := by
-        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
-        exact hc.2
-      rw [← returnInput_moved]
-      exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
+      split
+      · exact calm_keeps (waitVerifying_calm q _) hq
+      · have hi : lastImplementation (lackingTask q t) ≠ 0 := by
+          simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
+          exact hc.2
+        rw [← returnInput_moved]
+        exact returnInput_keeps _ _ _ _ _ (index_lt_of_implementation hi) hq
     · split
       · exact calm_keeps (rejoin_calm q _) hq
       · exact hq
@@ -369,10 +409,10 @@ theorem settle_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
-  show AgentInv (returnLacking
-    (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none)))).s
+  show AgentInv (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
+    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).s
   exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleAttestations_keeps_of hmove _ h))))
+    (settleAttestations_keeps_of hmove _ (calm_keeps (releaseVerifying_calm _) h)))))
 
 end StartAgentSettle
 

@@ -134,7 +134,7 @@ theorem window_edge_only :
   obtain ⟨hv, hc, hx, hab, hm, hne, hatt, hfm, hak, hb, hn, hbF, hopen, hno⟩ := key
   have mb : ∀ reaches, NextMove reaches w7 (w7.tasks.getD 1 default) := fun _ =>
     NextMove.waitsOn hab (WaitsFor.verifyingAttester hm hne hatt AttestReach.self hx hc hfm (Or.inr hv))
-      (NextMove.waitsVerifying hm (Or.inr hv) hm hv)
+      (NextMove.heldByVerifying (Or.inr hv) ⟨_, hm, hv⟩)
   refine ⟨fun reaches _ x ⟨hxm, hF⟩ => ?_, fun reaches x h hxm hF => ?_⟩
   · rcases hopen x hxm hF with rfl | rfl
     · exact mb reaches
@@ -233,7 +233,7 @@ theorem gate_alone_edge_only :
   obtain ⟨hv, hc, hx, hab, hm, hne, hatt, hfm, hak, hb, hn, hbF, hopen, hno⟩ := key
   have mb : ∀ reaches, NextMove reaches g6 (g6.tasks.getD 1 default) := fun _ =>
     NextMove.waitsOn hab (WaitsFor.verifyingAttester hm hne hatt AttestReach.self hx hc hfm (Or.inr hv))
-      (NextMove.waitsVerifying hm (Or.inr hv) hm hv)
+      (NextMove.heldByVerifying (Or.inr hv) ⟨_, hm, hv⟩)
   refine ⟨fun reaches _ x ⟨hxm, hF⟩ => ?_, fun reaches x h hxm hF => ?_⟩
   · rcases hopen x hxm hF with rfl | rfl
     · exact mb reaches

@@ -5,7 +5,7 @@ import Cores.Workflow.VerifyingStill
 
 LEGION's (B') (Envoy 2026-12-20 00:57:40Z): nothing re-attests while a task verifies (`rejoinAttester`'s guard), and a
 task the guard holds has as its next move the end of the issue's verifying. The guard records the reason in the task
-(`waitVerifying`: its wait is `WaitVerifying`), and `NextMove.waitsVerifying` reads it, naming the merge task that
+(`waitVerifying`: its wait is `WaitVerifying`), and `NextMove.heldByVerifying` reads it, with the merge task that
 verifies.
 
 The two cases the guard holds, each at the `Settle` that closes a fact while `m`, the merge task, verifies:
@@ -93,8 +93,8 @@ theorem unread_waits :
 
 /-- `t`'s next move is the end of `m`'s verifying, whatever notices reach. -/
 theorem unread_moves (reaches : Notice → Prop) : NextMove reaches unreadPost (unreadPost.tasks.getD 1 default) :=
-  NextMove.waitsVerifying (v := unreadPost.tasks.getD 2 default) unread_waits.2.2.2.2.2.2.2.1.1
-    (Or.inl unread_waits.2.2.2.2.2.1) (by decide +kernel) unread_waits.2.2.2.2.2.2.1
+  NextMove.heldByVerifying (Or.inl unread_waits.2.2.2.2.2.1)
+    ⟨unreadPost.tasks.getD 2 default, by decide +kernel, unread_waits.2.2.2.2.2.2.1⟩
 
 /-- The planted fault: `t` held by the guard with no recorded reason, the state the copy's settle left before (B'), has
 no next move. -/
@@ -132,8 +132,8 @@ theorem stale_waits :
     ⟨by decide +kernel, by decide +kernel⟩, by decide +kernel⟩
 
 theorem stale_moves (reaches : Notice → Prop) : NextMove reaches stalePost (stalePost.tasks.getD 1 default) :=
-  NextMove.waitsVerifying (v := stalePost.tasks.getD 2 default) stale_waits.2.2.2.2.2.2.1.1
-    (Or.inl stale_waits.2.2.2.2.1) (by decide +kernel) stale_waits.2.2.2.2.2.1
+  NextMove.heldByVerifying (Or.inl stale_waits.2.2.2.2.1)
+    ⟨stalePost.tasks.getD 2 default, by decide +kernel, stale_waits.2.2.2.2.2.1⟩
 
 theorem stale_unrecorded_stalls (reaches : Notice → Prop) :
     ¬ NextMove reaches (unrecorded stalePost 1) ((unrecorded stalePost 1).tasks.getD 1 default) :=

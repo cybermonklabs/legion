@@ -57,7 +57,7 @@ theorem control :
 theorem refutes : ¬ RejoinsIn UnreadGateAttesterCase passedOnlyPass := by
   intro h
   obtain ⟨hu, -, -, -, hp, hne⟩ := control
-  have hr := h gateCase gateCase_contract 1 (by decide) hu (by decide +kernel)
+  have hr := h gateCase gateCase_contract 1 (by decide) hu
   rw [hp] at hr
   exact hne hr.symm
 

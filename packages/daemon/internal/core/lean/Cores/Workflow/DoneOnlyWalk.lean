@@ -593,6 +593,10 @@ theorem KeepsDone.joinCarried {a x : Stepping} (h : KeepsDone a x) : KeepsDone a
   ok_unfold [Workflow.joinCarried]
   repeat' kd_step
 
+theorem KeepsDone.releaseVerifying {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
+  repeat' kd_step
+
 theorem KeepsDone.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsDone a x) :
     KeepsDone a (endOverRuns x starting) := by
   ok_unfold [Workflow.endOverRuns]
@@ -826,7 +830,10 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       show KeepsDone a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsDone.returnMoved hp
+      · split
+        -- while a task verifies the pass holds the task: the wait writes only its wait
+        · exact KeepsDone.waitVerifying hp
+        · exact KeepsDone.returnMoved hp
       · split
         · exact KeepsDone.rejoinAttester hp
         · exact hp

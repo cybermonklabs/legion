@@ -573,6 +573,10 @@ theorem KeepsPast.joinCarried {a x : Stepping} (h : KeepsPast a x) : KeepsPast a
   ok_unfold [Workflow.joinCarried]
   repeat' kp_step
 
+theorem KeepsPast.releaseVerifying {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
+  repeat' kp_step
+
 theorem KeepsPast.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsPast a x) :
     KeepsPast a (endOverRuns x starting) := by
   ok_unfold [Workflow.endOverRuns]
@@ -739,7 +743,8 @@ theorem KeepsPast.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
     (KeepsPast.enter (KeepsPast.put (KeepsPast.leftFrom h) rfl rfl (TaskPast.notDone (h.task _) rfl hs))
       (EnterPast.notDone (KeepsPast.fresh_id h id) rfl hs)))
 
-/-- The settle's last pass returns or rejoins tasks, and makes none done. -/
+/-- The settle's last pass returns or rejoins tasks, and makes none done; while a task verifies it holds the task it
+would return, which writes its wait alone (`waitVerifying`). -/
 theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -748,7 +753,9 @@ theorem KeepsPast.returnLacking {a x : Stepping} (h : KeepsPast a x) : KeepsPast
       show KeepsPast a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsPast.returnMoved hp
+      · split
+        · exact KeepsPast.waitVerifying hp
+        · exact KeepsPast.returnMoved hp
       · split
         · exact KeepsPast.rejoinAttester hp
         · exact hp

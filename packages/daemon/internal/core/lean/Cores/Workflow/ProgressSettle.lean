@@ -353,9 +353,8 @@ theorem rejoinAttester_past (st : Stepping) (ti : Nat) (h : st.s.tasks.length �
   simp only [Id.run, hd]
   have h1 : (stepAt (default : Task) (firstAttesting default)).2 = false := by decide
   split
-  · exact RejoinVerifyingFrame.waitVerifying_noop st ti fun hw =>
-      absurd (RejoinVerifyingFrame.writes_lt hw) (Nat.not_lt.mpr h)
-  · (try simp [h1]) <;> rfl
+  · rfl
+  · simp [h1] at *
 
 /-- The place a return sends a task to is a step of its line. -/
 theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h : InvAt P st.s) {k : Nat}
@@ -364,7 +363,8 @@ theorem lastImplementation_step {P : List (String × Int64)} {st : Stepping} (h 
   ((Rows.lastImplementation_spec _ (h.1.1.2.2 _ (getD_mem hk))).1 h0).1
 
 /-- **The settle's last pass keeps the invariant**, given what a return (`returnMoved`, the copy's `returnInput`) and a
-rejoin (`rejoinAttester`) keep. -/
+rejoin (`rejoinAttester`) keep; while a task verifies it holds a task it would return (`waitVerifying`), which keeps the
+invariant (`ProgressEntry.waitVerifying_keeps`). -/
 theorem returnLacking_keeps_of
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →
       (taskIndex st.s.tasks id).1 < st.s.tasks.length →
@@ -382,6 +382,8 @@ theorem returnLacking_keeps_of
     unfold lackingStep
     split
     · rename_i hc
+      split
+      · exact ProgressEntry.waitVerifying_keeps hb _
       have h0 : lastImplementation (b.s.tasks.getD (taskIndex b.s.tasks t.id).1 default) ≠ 0 := by
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hc
         exact hc.2
@@ -426,7 +428,8 @@ theorem eventKeeps_settle_of
   rw [hpend]
   unfold settle at hid ⊢
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := e.«at» } := ProgressEntry.Keeps.start h
-  have h1 := endOverRuns_keeps (starting := none) (hSA P _ h0) (fun x hx => hx) (fun p hp => by cases hp)
+  have h1 := endOverRuns_keeps (starting := none) (hSA P _ (ProgressEntry.releaseVerifying_keeps h0)) (fun x hx => hx)
+    (fun p hp => by cases hp)
   exact (returnLacking_keeps_of hRM hRJ (joinCarried_keeps (releaseHeldRetro_keeps_of hE h1))).invAt hid
 
 /-- info: 'Workflow.ProgressSettle.eventKeeps_settleStart' depends on axioms: [propext, Classical.choice, Quot.sound] -/

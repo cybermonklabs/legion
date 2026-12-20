@@ -148,28 +148,31 @@ theorem noVer_waitVerifying {x : Stepping} (h0 : NoVer x.s.tasks) (j : Nat) : No
   unfold waitVerifying
   dsimp only
   split
-  · exact noVer_put h0 (noVer_getD h0 j)
   · exact h0
+  · exact noVer_put h0 (noVer_getD h0 j)
 
 /-- A rejoin writes no verifying task: it writes the rejoined task running, or records a verifying wait. -/
 theorem noVer_rejoin (x : Stepping) (j : Nat) (h0 : NoVer x.s.tasks) : NoVer (rejoinAttester x j).s.tasks := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
+  · exact h0
+  split
   · exact noVer_waitVerifying h0 j
-  · split
-    · exact h0
-    · rw [(SettleFrame.same_emit _ _).1, (SettleFrame.same_clearRejoinedRound _ _ _ _).1]
-      refine noVer_put ?_ (by show TaskRunning ≠ TaskVerifying; decide)
-      rw [(SettleFrame.same_mootOwed _ _ _).1]
-      exact h0
+  · rw [(SettleFrame.same_emit _ _).1, (SettleFrame.same_clearRejoinedRound _ _ _ _).1]
+    refine noVer_put ?_ (by show TaskRunning ≠ TaskVerifying; decide)
+    rw [(SettleFrame.same_mootOwed _ _ _).1]
+    exact h0
 
 theorem fine_rejoin {x : Stepping} (h : Fine x.s.tasks) (j : Nat) : Fine (rejoinAttester x j).s.tasks := by
   rcases h with h0 | ⟨hd, hc⟩
   · exact Or.inl (noVer_rejoin x j h0)
-  · rw [SettleAttest.rejoin_verifying x j hc.any]
-    have hW := wholeV_waitVerifying x j
-    exact Or.inr ⟨allDone_mono (mono_wholeV hW) hd, calm_wholeV hW hc⟩
+  · rcases SettleAttest.rejoin_of_verifying x j hc.any with e | e
+    · rw [e]
+      exact Or.inr ⟨hd, hc⟩
+    · rw [e]
+      have hW := wholeV_waitVerifying x j
+      exact Or.inr ⟨allDone_mono (mono_wholeV hW) hd, calm_wholeV hW hc⟩
 
 /-- A hold's end enters the task again at its own place, here a step place. -/
 theorem noVer_endHold (st : Stepping) (ti : Nat) (reason : String) (w : StepRecord)

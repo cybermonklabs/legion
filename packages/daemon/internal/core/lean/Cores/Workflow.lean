@@ -93,6 +93,8 @@ import Cores.Workflow.Faults.MergedHeadProves
 import Cores.Workflow.LackingRules
 import Cores.Workflow.Faults.LackingWaits
 import Cores.Workflow.Faults.GateWaits
+import Cores.Workflow.Faults.HeldWithoutWait
+import Cores.Workflow.SettleHolds
 import Cores.Workflow.Faults.OnMainHolds
 import Cores.Workflow.Witnesses.MergedGate
 import Cores.Workflow.MergedGate

@@ -2154,15 +2154,13 @@ theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
 
 theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
 
-/-- The rejoin held while a task verifies (`waitVerifying`) writes only one task's wait: the effects, the owed tasks and
-every line stay. -/
+/-- The wait for a verifying writes one task's wait: no obligation opens, closes or is withdrawn. -/
 theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (waitVerifying st ti) := by
-  by_cases hw : RejoinVerifyingFrame.Writes st ti
-  · rw [RejoinVerifyingFrame.waitVerifying_eq st ti hw]
-    exact ok_update h
-      (C5Frames.lines_putTask h.lines (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
-  · rw [RejoinVerifyingFrame.waitVerifying_noop st ti hw]
-    exact h
+  unfold Workflow.waitVerifying
+  split
+  · exact h
+  · exact ok_update h (C5Frames.lines_putTask h.lines
+      (C5Frames.linked_of_fields (C5Frames.linked_getD h.lines ti) rfl rfl))
 
 /-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
 (`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
@@ -2172,13 +2170,15 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split
-  · exact Ok.waitVerifying h
-  split
   · exact h
   · rename_i hg
+    split
+    · exact Ok.waitVerifying h
     have hg' : implements (st.s.tasks.getD ti default) = false ∧
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
-      simpa using hg
+      revert hg
+      cases implements (st.s.tasks.getD ti default) <;>
+        cases (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 <;> simp
     have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
       refine ⟨hev, ha, hl, ?_⟩
       rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩
@@ -2652,6 +2652,8 @@ theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventS
     unfold lackingStep
     split
     · rename_i hcond
+      split
+      · exact Ok.waitVerifying hp
       have h0 : lastImplementation (lackingTask p t) ≠ 0 := by
         simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hcond
         exact hcond.2
@@ -3127,7 +3129,7 @@ theorem taken_ok (hT : Taken s e.report) (he : e.kind = EventReport) :
   simp only [C5Reach.ids] at hid
   refine ⟨by rw [hid]; exact hd, fun ha hl T hT' hs hwt => ?_⟩
   rcases hw T hT' hs hwt with ⟨t0, ht0, hid0, hat, hs0, hw0⟩ | ⟨hid0, hat⟩
-  · exact Or.inl ⟨he, hT, Or.inr (Or.inr ⟨hok.settings.1 ▸ ha, hok.settings.2 ▸ hl, t0, ht0, hid0, hs0, hw0,
+  · exact Or.inl ⟨he, hT, Or.inr (Or.inr ⟨hok.settings.1 ▸ ha, hok.settings.2 ▸ hl, t0, ht0, hid0, hs0, Or.inl hw0,
       by rw [hat]⟩)⟩
   · exact Or.inl ⟨he, hT, Or.inl ⟨hid0, Or.inl (by rw [hat])⟩⟩
 
@@ -3836,16 +3838,63 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-/-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
-made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
+/-- The end of the waits for a verifying, where no task verifies: each writes one task's wait, and no obligation opens,
+closes or is withdrawn. -/
+theorem Ok.releaseVerifying {st : Stepping} (h : Ok s e A st) : Ok s e A (releaseVerifying st) := by
+  unfold Workflow.releaseVerifying
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (Ok s e A) h fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hb
+  · exact ok_update hb (C5Frames.lines_putTask hb.lines
+      (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))
+
+/-- The stepping a `Settle` hands its attestation pass (`releaseVerifying` of the input, LEGION's ruling (a),
+INFRA-3570) meets that pass's contract: each task it moves on ran and waited for its attestation, or for a verifying the
+release ended, in the input. -/
+theorem settleOK_released {t : Core.Time} (he : e.kind = EventSettle) :
+    SettleOK s e (releaseVerifying { s, effects := [], «at» := t }) := by
+  intro hd
+  rw [releaseVerifying_eq]
+  split
+  · exact ⟨hd, fun ha hl T hT hs hw =>
+      Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, Or.inl hw, rfl⟩⟩)))⟩
+  · refine ⟨?_, fun ha hl T hT hs hw => ?_⟩
+    · show ((s.tasks.map releasedTask).map (·.id)).Nodup
+      have hm : (s.tasks.map releasedTask).map (·.id) = s.tasks.map (·.id) := by
+        rw [List.map_map]
+        congr 1
+        funext x
+        obtain ⟨w, hw⟩ := releasedTask_eq x
+        show (releasedTask x).id = x.id
+        rw [hw]
+      rw [hm]
+      exact hd
+    · obtain ⟨T0, hT0, rfl⟩ := List.mem_map.mp hT
+      obtain ⟨w, hw0⟩ := releasedTask_eq T0
+      have hs0 : T0.state = TaskRunning := by rw [hw0] at hs; exact hs
+      refine Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T0, hT0, by rw [hw0], hs0, ?_, by rw [hw0]⟩⟩)))
+      by_cases hv : (T0.wait != WaitVerifying) = true
+      · have hr : releasedTask T0 = T0 := by simp only [releasedTask, hv, ↓reduceIte]
+        rw [hr] at hw
+        exact Or.inl hw
+      · right
+        simpa using hv
+
+/-- A `Settle`'s effects: the waits for a verifying end where no task verifies, the attestations settle, the runs over
+end, the held tasks are released, the joins made again, and the tasks whose own head's read lacks an input return
+(`doc.go`, "A Settle at time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
-  have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩)))⟩) (Or.inr he)
+  have h1 := Ok.settleAttestations (Ok.releaseVerifying h0) (settleOK_released he) (Or.inr he)
   have h2 := Ok.endOverRuns (starting := none) h1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
-    exact (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1
+    exact (SettleFrame.settled_settle _ (by rw [releaseVerifying_ids]; exact hd)).2.2.1.trans
+      (releaseVerifying_ids _)
   exact (Ok.returnLacking (Ok.joinCarried h3) he).good
 
 /-! ### A run's end, on the pass -/

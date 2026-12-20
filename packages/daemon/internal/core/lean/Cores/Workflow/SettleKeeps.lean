@@ -390,7 +390,12 @@ theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step
 
 /-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone. -/
 theorem Kept.waitVerifying {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (waitVerifying st ti) := by
-  rw [RejoinVerifyingFrame.waitVerifying_frame]; exact h
+  kept_unfold [Workflow.waitVerifying]
+  repeat' kept_step
+
+theorem Kept.releaseVerifying {st : Stepping} (h : Kept a st) : Kept a (Workflow.releaseVerifying st) := by
+  kept_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' kept_step
 
 theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
   kept_unfold [Workflow.rejoinAttester]

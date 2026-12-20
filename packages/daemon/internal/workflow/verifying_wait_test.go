@@ -15,15 +15,16 @@ import (
 // attests m walks through real moves to its merge step (walkedMergeBesideTasks), and a person's merge
 // of m's own pull request takes the issue into verifying beside the other tasks. Then a's passed head
 // moves, so the join of its attester is stale, and a fact runs the settle (applyInTx, which writes only
-// the issue's record). The copy's Witnesses/VerifyingWait.lean and G1SE.DoneInputsProof's
-// fact_finish_unread and fact_pull_then_merge hold the same cases.
+// the issue's record). The copy states the hold in LackingRules.lean (RejoinRecordsHold,
+// HeldRecorded), and Faults/HeldWithoutWait.lean refutes a hold that records no wait.
 //
 //   - t, a passed tester of a: the guard holds its rejoin, and t records why: its step waits for the
 //     verifying (record.StepWaitVerifying), saved by the apply and loaded back as the core's wait.
 //   - k, a done tester of a: the guard skips its rerun; k is finished and records no wait.
 //
 // When the verifying ends (the issue's own state no longer verifying, so the loader reads m done),
-// the next settle rejoins the held attester, which then waits for its join.
+// the next settle rejoins the held attester, and reruns the done one, whose own evidence of a is
+// stale (rerunsDone); each then waits for its join.
 func TestATaskTheVerifyingHoldsWaitsForItAndMovesWhenItEnds(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

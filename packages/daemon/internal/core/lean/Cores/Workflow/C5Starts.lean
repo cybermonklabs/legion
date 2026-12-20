@@ -755,7 +755,8 @@ theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int6
 /-- The hold while a task verifies (`waitVerifying`) writes one task's wait alone. -/
 theorem KeepsStarts.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (waitVerifying x ti) := by
-  rw [RejoinVerifyingFrame.waitVerifying_frame]; exact h
+  ok_unfold [Workflow.waitVerifying]
+  repeat' keeps_step
 
 theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (rejoinAttester x ti) := by
@@ -784,6 +785,10 @@ theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : Ke
 
 theorem KeepsStarts.joinCarried {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
+  repeat' keeps_step
+
+theorem KeepsStarts.releaseVerifying {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseVerifying x) := by
+  ok_unfold [Workflow.releaseVerifying]
   repeat' keeps_step
 
 theorem KeepsStarts.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h : KeepsStarts a x) :
@@ -878,7 +883,9 @@ theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : Keeps
     show KeepsStarts a (lackingStep x.s t p)
     unfold lackingStep
     split
-    · exact KeepsStarts.returnMoved hp
+    · split
+      · exact KeepsStarts.waitVerifying hp
+      · exact KeepsStarts.returnMoved hp
     · split
       · exact KeepsStarts.rejoinAttester hp
       · exact hp
@@ -1094,7 +1101,9 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
+      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations
+        (KeepsStarts.releaseVerifying (KeepsStarts.refl _)))))))
+      (by rfl) (by rfl)
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

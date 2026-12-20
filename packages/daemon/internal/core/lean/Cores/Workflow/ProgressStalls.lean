@@ -137,14 +137,14 @@ theorem stalls_static {s : State} {tm : Core.Time} {t : Task} (hc : factOf step 
 
 /-! ## Reading no next move -/
 
-/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent, for a join or for a
-verifying, verifies, or has its read due: every case but M6 needs one of these of its own task (`needsWait` and
-`startReady` need it unstarted, so idle), and M6 needs a next move of another task of `s`. By induction on `NextMove`,
-so a cycle of waits (M6) has no next move. -/
+/-- No task of `s` has a next move where no task of `s` waits for nothing, for its agent or for a join, has its read due,
+or is held by a verifying (waits for one, or verifies, while a task verifies): every case but M6 needs one of these of
+its own task (`needsWait` and `startReady` need it unstarted, so idle), and M6 needs a next move of another task of
+`s`. By induction on `NextMove`, so a cycle of waits (M6) has no next move. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
       ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
-      ¬ (x.wait = WaitVerifying ∨ x.state = TaskVerifying)) :
+      ¬ ((x.wait = WaitVerifying ∨ x.state = TaskVerifying) ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying)) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
@@ -158,7 +158,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
-  | waitsVerifying _ hw => exact fun hm => (h _ hm).2.2.2.2 hw
+  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2 ⟨hw, hv⟩
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
@@ -192,7 +192,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hM hq.2.1
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
-  | waitsVerifying _ hw' =>
+  | heldByVerifying hw' =>
     rcases hw' with hw' | hw'
     · rw [hw] at hw'; exact absurd hw' (by decide +kernel)
     · rw [hs] at hw'; exact absurd hw' (by decide +kernel)
@@ -233,17 +233,21 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | mergeQueued hq => exact hOp hq.2.2
   | needsWait hu => exact h0 hu.2.2
   | startReady _ hu => exact h0 hu.2.2
-  | waitsVerifying _ hw' =>
+  | heldByVerifying hw' =>
     rcases hw' with hw' | hw'
     · rw [hw] at hw'; exact absurd hw' (by decide +kernel)
     · rw [hs] at hw'; exact absurd hw' (by decide +kernel)
 
-/-- A task that is neither idle, waiting for its agent, for a join nor for a verifying, does not verify, whose read is
-not due, and that waits for no other task (the decidable `WaitsForCases` false of every task), has no next move
-(`not_nextMove`, `Progress.lean`), whatever notices reach. -/
+/-- A task that is neither idle, waiting for its agent nor for a join, whose read is not due, that waits for no other
+task (the decidable `WaitsForCases` false of every task) and that no verifying holds, has no next move
+(`not_nextMove`, `Progress.lean`), whatever notices reach. The last premise `hV` excludes the case `heldByVerifying`
+(the task waits for a verifying, or verifies, while a task of `s` verifies); where it is not given, `decide +kernel`
+decides it on the concrete state. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
-    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) (hV : ¬ (t.wait = WaitVerifying ∨ t.state = TaskVerifying)) :
+    (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
+    (hV : ¬ ((t.wait = WaitVerifying ∨ t.state = TaskVerifying) ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) :=
+      by decide +kernel) :
     ∀ reaches, ¬ NextMove reaches s t :=
   fun _ => not_nextMove hI hA hJ hR hW hV
 

@@ -5,16 +5,17 @@ import (
 	"testing"
 )
 
-// The copy's Witnesses/VerifyingWait.lean holds these states. While m, the merge task, verifies,
-// nothing re-attests: t, a reviewer of x that passed, is held where the settle would rejoin it. It
-// records why it waits (its wait is the verifying), so its next move, the end of that verifying, is
-// read from the task; once m's verifying ends, the next settle rejoins t, which ends that wait.
+// While m, the merge task, verifies, nothing re-attests: t, a reviewer of x that passed, is held
+// where the settle would rejoin it. It records why it waits (its wait is the verifying), so its next
+// move, the end of that verifying, is read from the task; once m's verifying ends, the next settle
+// rejoins t, which ends that wait. The copy states the hold in LackingRules.lean (RejoinRecordsHold,
+// HeldRecorded), and Faults/HeldWithoutWait.lean refutes a hold that records no wait.
 //
-//   - unread (G1SE's fact_finish_unread): t passed with no run in the generation, so no read of its
-//     head can be asked; the settle finishes x, and its last pass would rejoin t (rejoinsUnread).
-//   - stale (G1SE's fact_pull_then_retro): x's own pull request merged at a new head x9, so t's join
-//     of x1 is stale; the settle's pass would rejoin t, inside the loop whose quiet test counts the
-//     wait (verifyingWaits).
+//   - unread: t passed with no run in the generation, so no read of its head can be asked; the
+//     settle finishes x, and its last pass would rejoin t (rejoinsUnread).
+//   - stale: x's own pull request merged at a new head x9, so t's join of x1 is stale; the
+//     attestation settle's pass would rejoin t, inside the loop whose quiet test counts the wait
+//     (verifyingWaits).
 func TestATaskTheVerifyingGuardHoldsWaitsForTheVerifying(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -79,4 +80,48 @@ func verifyingWaitState(x Task) State {
 		},
 		Evidence: []Attestation{{Task: "x", Attester: "t", Position: 1, Verdict: VerdictPass, SourceHead: "x1", ReadHead: "t1"}},
 	}
+}
+
+// A running task the guard holds waits for the verifying too (LEGION's ruling (a), INFRA-3570): r
+// reviews x, runs and waits for its attestation at a step whose work stands and failed, so the
+// settle would rejoin it (rejoinAttester's waiting case); while m verifies, r records that the
+// verifying holds it, and no join is asked. Once m's verifying ends, the next settle gives r its
+// attestation wait back (releaseVerifying) and rejoins it, as it would have without the hold: r
+// waits for its join, and its join is asked. The control is the same state with m done from the
+// start: the first settle rejoins r.
+func TestARunningTaskTheVerifyingGuardHoldsWaitsForTheVerifyingAndRejoinsWhenItEnds(t *testing.T) {
+	t.Parallel()
+	joins := func(effects []Effect) bool {
+		return slices.ContainsFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "r" })
+	}
+	held, effects := Step(verifyingRunningState(TaskVerifying), NewSettle(400))
+	if r := held.Tasks[1]; r.State != TaskRunning || r.Wait != WaitVerifying || joins(effects) {
+		t.Fatalf("while m verifies r = %+v, effects %v; want r running, waiting for m's verifying, not rejoined", r, kindsOf(effects))
+	}
+
+	held.Tasks[2].State = TaskDone
+	after, effects := Step(held, NewSettle(500))
+	if r := after.Tasks[1]; r.State != TaskRunning || r.Wait != WaitJoin || r.At != 1 || !joins(effects) {
+		t.Errorf("after m's verifying ended r = %+v, effects %v; want r rejoined at its step, waiting for its join", r, kindsOf(effects))
+	}
+
+	control, effects := Step(verifyingRunningState(TaskDone), NewSettle(400))
+	if r := control.Tasks[1]; r.Wait != WaitJoin || !joins(effects) {
+		t.Errorf("control, m done: r = %+v, effects %v; want r rejoined by the first settle", r, kindsOf(effects))
+	}
+}
+
+// verifyingRunningState is verifyingWaitState with r in place of t: r reviews x, joined at x1, runs
+// at its one step and waits for its attestation there, its reviewer's row completed with a failed
+// verdict; m stands in the state given.
+func verifyingRunningState(m TaskState) State {
+	s := verifyingWaitState(verifyingWaitX("x1"))
+	s.Tasks[1] = Task{ID: "r", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: "LEG-7/reviewer", Attests: true, Type: TypeReview}},
+		At: 1, State: TaskRunning, Wait: WaitAttestation, Needs: []string{"x"}, JoinedHead: "x1",
+		JoinedInputs: []Input{{Key: "x", Head: "x1"}}}
+	s.Tasks[2].Needs = []string{"r"}
+	s.Tasks[2].State = m
+	s.Rows = []Row{{Task: "r", Place: 1, Role: Reviewer, Claim: "LEG-7/reviewer", Commit: "r1", Verdict: VerdictFail, Completed: 300}}
+	s.Evidence = nil
+	return s
 }

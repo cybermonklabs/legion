@@ -22,10 +22,8 @@ def VerdictRead : String := "read"
 def WaitJoin : String := "join"
 def WaitAgent : String := "agent"
 def WaitAttestation : String := "attestation"
-/-- Go's `WaitVerifying`: a passed task whose rejoin the verifying of another task holds (`rejoinAttester`'s guard,
-`waitVerifying`, `Step.lean`). Nothing re-attests while a task verifies (LEGION, 2026-12-18 15:08Z and 2026-12-19
-22:55:48Z); the task records that the verifying holds it, so its next move, the end of that verifying, is read from the
-task (LEGION's (B'), 2026-12-20 00:57:40Z). -/
+/-- Go's `WaitVerifying`: what a passed task waits for while another task verifies, the end of that verifying, since
+nothing re-attests or returns it until then (`aTaskVerifies`, `waitVerifying`). -/
 def WaitVerifying : String := "verifying"
 
 def EffectTell : EffectKind := "tell"
@@ -50,6 +48,19 @@ def stepsPassed (t : Task) : Bool :=
 
 def isDone (t : Task) : Bool :=
   t.state == TaskVerifying || t.state == TaskDone
+
+/-- Go's `aTaskVerifies`: a task of `tasks` verifies, the done task that merges while its issue's close waits. While one
+does, nothing re-attests or returns an input; the next change does it (LEGION's rule, INFRA-3570). So the settle rejoins
+no attester (`rejoinAttester`), its last pass returns no task (`returnLacking`), and a passed task either would move
+records the verifying it waits for (`waitVerifying`). -/
+def aTaskVerifies (tasks : List Task) : Bool :=
+  tasks.any fun t => t.state == TaskVerifying
+
+/-- No task of `tasks` verifies where each of them is in another state. -/
+theorem aTaskVerifies_eq_false {tasks : List Task} :
+    aTaskVerifies tasks = false ↔ ∀ t ∈ tasks, t.state ≠ TaskVerifying := by
+  unfold aTaskVerifies
+  simp [List.any_eq_false]
 
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which

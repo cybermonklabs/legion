@@ -7,8 +7,8 @@ A rejoin sends a task that implements nothing back to its first attesting place,
 keeps the task's id, needs, line and heads, and its steps no longer stand passed. Every reader the settle of the
 attestations decides by reads a task's steps passed only to require them: a join is ready only where each input
 passed, a need is done only where it is done or passed and on main, an attester covers its inputs only where they
-passed. While a task verifies, the rejoin instead holds a passed task waiting for that verifying (`Waited`,
-`waitVerifying`, LEGION's (B')): only its wait changes, and no reader of another task reads a wait. So where the tasks
+passed. While a task verifies, the rejoin instead holds a passed task, or one that waits for its attestation, waiting
+for that verifying (`Waited`, `waitVerifying`): only its wait changes, and no reader of another task reads a wait. So where the tasks
 `b` are the tasks `a` with some tasks rejoined or held so (`RejoinLe a b`), each of those readers that holds on `b`
 holds on `a`: a ready join, the same join there (`joinInputs_rej`), the needs done (`inputsDone_rej`), an attestation
 complete (`complete_rej`) and an open gate (`gateOpen_rej`). The step of the settle's fixpoint that a pass moving no
@@ -35,13 +35,12 @@ theorem rejoined_isDone (t : Task) : isDone (Rejoined t) = false := by
 theorem rejoined_inputDone (t : Task) : inputDone (Rejoined t) = false := by
   simp [inputDone, standsOnMain, rejoined_isDone, rejoined_stepsPassed]
 
-/-- A task held waiting for a verifying (`waitVerifying`, LEGION's (B') of 2026-12-20 00:57:40Z): only its wait
-changes. -/
+/-- A task held waiting for a verifying (`waitVerifying`): only its wait changes. -/
 def Waited (t : Task) : Task := { t with wait := WaitVerifying }
 
 /-- What `waitVerifying` leaves of a task: the task, or the task held waiting for the verifying. -/
-theorem waitedTask_cases (t : Task) : waitedTask t = t ∨ waitedTask t = Waited t := by
-  unfold waitedTask
+theorem verifyingHeld_cases (t : Task) : verifyingHeld t = t ∨ verifyingHeld t = Waited t := by
+  unfold verifyingHeld
   split
   · exact Or.inr rfl
   · exact Or.inl rfl

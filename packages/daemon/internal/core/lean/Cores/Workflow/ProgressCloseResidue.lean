@@ -290,7 +290,7 @@ theorem verifying_moves :
     · exact absurd hatt (by decide +kernel)
     · exact hV ⟨Or.inr rfl, verMerge, by rw [hl]; simp, rfl⟩
   · have hu : NextMove reaches verifyingStale verMerge :=
-      NextMove.waitsVerifying (v := verMerge) (by rw [hl]; simp) (Or.inr rfl) (by rw [hl]; simp) rfl
+      NextMove.heldByVerifying (Or.inr rfl) ⟨verMerge, by rw [hl]; simp, rfl⟩
     intro _ x ⟨hx, hF⟩
     rw [hl, List.mem_cons, List.mem_singleton] at hx
     rcases hx with rfl | rfl
@@ -383,7 +383,7 @@ theorem w1_staleJoin :
   rw [hl, List.mem_cons, List.mem_cons, List.mem_singleton] at hx
   rcases hx with rfl | rfl | rfl
   · exact absurd hF (by decide +kernel)
-  · exact NextMove.waitsVerifying (v := verifyingM) (by rw [hl]; simp) (Or.inl rfl) (by rw [hl]; simp) rfl
+  · exact NextMove.heldByVerifying (Or.inl rfl) ⟨verifyingM, by rw [hl]; simp, rfl⟩
   · exact absurd hF (by decide +kernel)
 
 /-- **Planted fault of the recorded reason: the hold with an empty wait.** `staleJoinVerifying` is the state the close
@@ -428,7 +428,7 @@ theorem w2_unread :
   rw [hl, List.mem_cons, List.mem_cons, List.mem_singleton] at hx
   rcases hx with rfl | rfl | rfl
   · exact absurd hF (by decide +kernel)
-  · exact NextMove.waitsVerifying (v := verifyingM) (by rw [hl]; simp) (Or.inl rfl) (by rw [hl]; simp) rfl
+  · exact NextMove.heldByVerifying (Or.inl rfl) ⟨verifyingM, by rw [hl]; simp, rfl⟩
   · exact absurd hF (by decide +kernel)
 
 /-- **Planted fault of the recorded reason, for the unread attester.** `unreadJoin` as the close left it before (B'):

@@ -232,7 +232,7 @@ theorem no_move {reaches : Notice → Prop} {s : State}
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
-  | waitsVerifying _ hw => exact fun hm => (h _ hm).2.2.2.2 hw
+  | heldByVerifying hw _ => exact fun hm => (h _ hm).2.2.2.2 hw
 
 /-- An issue that wants agents with an open task that has no next move does not progress
 (`Cx.not_progressing_of`). -/

@@ -604,8 +604,8 @@ func TestWaitingAttesterDoesNotRejoinWhileAnotherTaskVerifies(t *testing.T) {
 					}
 				}
 				if verifying {
-					if c.State != TaskRunning || c.Wait != WaitAttestation || c.JoinAttempt != 1 || joins != 0 {
-						t.Errorf("c = %+v, joins = %d; want waiting without rejoin while m verifies", c, joins)
+					if c.State != TaskRunning || c.Wait != WaitVerifying || c.JoinAttempt != 1 || joins != 0 {
+						t.Errorf("c = %+v, joins = %d; want waiting for m's verifying without rejoin while m verifies", c, joins)
 					}
 				} else if c.State != TaskRunning || c.Wait != WaitJoin || c.JoinAttempt != 2 || joins != 1 {
 					t.Errorf("c = %+v, joins = %d; want rejoin when nothing verifies", c, joins)

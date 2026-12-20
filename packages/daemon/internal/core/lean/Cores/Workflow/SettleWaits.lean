@@ -280,17 +280,17 @@ theorem rejoin_task (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
+  · exact Or.inl rfl
+  split
   · by_cases h : RejoinVerifyingFrame.Writes st j
     · rw [RejoinVerifyingFrame.waitVerifying_getD_self st j h]
       exact Or.inr (Or.inr rfl)
     · rw [RejoinVerifyingFrame.waitVerifying_noop st j h]
       exact Or.inl rfl
-  · split
-    · exact Or.inl rfl
-    · right; left
-      rw [Rows.emit_tasks, (same_clearRejoinedRound _ _ _ _).1]
-      dsimp only
-      rw [putTask_getD (by rw [Rows.mootOwed_tasks]; exact hj)]
+  · right; left
+    rw [Rows.emit_tasks, (same_clearRejoinedRound _ _ _ _).1]
+    dsimp only
+    rw [putTask_getD (by rw [Rows.mootOwed_tasks]; exact hj)]
 
 /-- One pass of the settle leaves each task it holds running and waiting for its attestation as it found it. -/
 theorem waits_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : Waits st (settlePass st) := by

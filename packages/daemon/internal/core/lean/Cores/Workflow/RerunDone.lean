@@ -32,7 +32,7 @@ set_option linter.unusedSimpArgs false
 theorem rerunsDone_iff (s : State) (t : Task) :
     rerunsDone s t = true ↔ t.state = TaskDone ∧ implements t = false ∧
       (joinInputs s.tasks t).2 = true ∧ (stepAt t (firstAttesting t)).2 = true ∧ ownEvidenceStale s t = true ∧
-      s.outOfWorkflow = false ∧ s.tasks.any (fun u => u.state == TaskVerifying) = false := by
+      s.outOfWorkflow = false ∧ aTaskVerifies s.tasks = false := by
   unfold rerunsDone
   simp only [Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, and_assoc]
 
@@ -40,17 +40,14 @@ theorem rerunsDone_iff (s : State) (t : Task) :
 theorem rerunsDone_guard {s : State} {t : Task} (h : rerunsDone s t = true) :
     s.outOfWorkflow = false ∧ ∀ u ∈ s.tasks, u.state ≠ TaskVerifying := by
   obtain ⟨-, -, -, -, -, ho, hv⟩ := (rerunsDone_iff s t).mp h
-  refine ⟨ho, fun u hu he => ?_⟩
-  have : s.tasks.any (fun u => u.state == TaskVerifying) = true := List.any_eq_true.mpr ⟨u, hu, by simp [he]⟩
-  rw [hv] at this
-  exact Bool.noConfusion this
+  exact ⟨ho, aTaskVerifies_eq_false.mp hv⟩
 
 theorem rejoined_verifying (t : Task) : (Rejoined t).state ≠ TaskVerifying := by
   show TaskRunning ≠ TaskVerifying
   decide
 
-theorem any_verifying_rej {a b : List Task} (h : RejoinLe a b)
-    (hb : b.any (fun u => u.state == TaskVerifying) = true) : a.any (fun u => u.state == TaskVerifying) = true := by
+theorem any_verifying_rej {a b : List Task} (h : RejoinLe a b) (hb : aTaskVerifies b = true) :
+    aTaskVerifies a = true := by
   obtain ⟨u, hu, hv⟩ := List.any_eq_true.mp hb
   obtain ⟨i, hi, hiu⟩ := List.getElem_of_mem hu
   have hbi : b.getD i default = u := by simp [List.getD_eq_getElem?_getD, hi, hiu]
@@ -69,13 +66,12 @@ theorem any_verifying_rej {a b : List Task} (h : RejoinLe a b)
 /-- A rejoin that keeps every verifying task makes no task one the rerun takes: it makes no join ready and keeps every
 stale read. -/
 theorem rerunsDone_rej {sa sb : State} (h : Rej sa sb) (ho : sb.outOfWorkflow = sa.outOfWorkflow)
-    (hv : sa.tasks.any (fun u => u.state == TaskVerifying) = true →
-      sb.tasks.any (fun u => u.state == TaskVerifying) = true) (t : Task)
+    (hv : aTaskVerifies sa.tasks = true → aTaskVerifies sb.tasks = true) (t : Task)
     (hb : rerunsDone sb t = true) : rerunsDone sa t = true := by
   obtain ⟨h1, h2, h4, h5, h6, h7, h8⟩ := (rerunsDone_iff sb t).mp hb
   refine (rerunsDone_iff sa t).mpr ⟨h1, h2, joinReady_rej h.tasks t h4, h5,
     by rw [← ownEvidenceStale_rej h t]; exact h6, by rw [← ho]; exact h7, ?_⟩
-  cases hva : sa.tasks.any (fun u => u.state == TaskVerifying)
+  cases hva : aTaskVerifies sa.tasks
   · rfl
   · rw [hv hva] at h8; exact Bool.noConfusion h8
 
@@ -138,7 +134,8 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
       simp
     have hti : taskIndex x.s.tasks t.id = (pre.length, true) := by
       rw [← hxt]; exact taskIndex_nodup hxN hlen
-    have hxv : rerunsDone s0 t = true → (x.s.tasks.any fun u => u.state == TaskVerifying) = false := fun hr => by
+    have hxv : rerunsDone s0 t = true → aTaskVerifies x.s.tasks = false := fun hr => by
+      unfold aTaskVerifies
       rw [hx, List.any_append, any_verifying_rerunOf, ← List.any_append, hl]
       exact ((rerunsDone_iff s0 t).mp hr).2.2.2.2.2.2
     obtain ⟨m, hm, hma⟩ := he
@@ -149,8 +146,8 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
         obtain ⟨-, hi, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
         rw [hti]
         dsimp only
-        rw [rejoin_full x pre.length (hxv hr) (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)]
-        show x.s.tasks.set pre.length (Rejoined (x.s.tasks.getD pre.length default)) = _
+        rw [rejoin_full x pre.length (by rw [hxt]; exact hi) (by rw [hxt]; exact hok),
+          rejoinedFrom_tasks (hxv hr)]
         rw [hxt, hx]
         simp [rerunOf, hr, List.set_append_right]
       · rename_i hr
@@ -162,9 +159,8 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
         obtain ⟨-, hi, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
         rw [hti]
         dsimp only
-        rw [rejoin_full x pre.length (hxv hr) (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)]
-        simp only [rejoinedFrom]
-        rw [hs]
+        rw [rejoin_full x pre.length (by rw [hxt]; exact hi) (by rw [hxt]; exact hok),
+          (rejoinedFrom_quiet x pre.length (hxv hr)).1, hs]
         try rfl
       · exact hs
     · unfold rerunStep
@@ -174,7 +170,7 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
         rw [hti]
         dsimp only
         obtain ⟨-, l, hl', hj⟩ :=
-          rejoin_exact x pre.length hlen (hxv hr) (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)
+          rejoin_exact x pre.length hlen (by rw [hxt]; exact hi) (by rw [hxt]; exact hok) (hxv hr)
         rw [hxt] at hj
         refine ⟨m ++ l, by rw [hl', hm, List.append_assoc], fun u hu hur => ?_⟩
         rcases List.mem_append.mp hu with hu | hu
@@ -198,7 +194,7 @@ theorem rerun_fold (s0 : State) (e0 : List Effect) (hN : (s0.tasks.map (·.id)).
 rejoins is done, and none verifies while it runs (`rerunsDone`'s guard). -/
 theorem rerun_fold_inv (s0 : State) (hN : (s0.tasks.map (·.id)).Nodup) (I : Stepping → Prop)
     (hR : ∀ x ti, I x → ti < x.s.tasks.length → (x.s.tasks.getD ti default).state = TaskDone →
-      (x.s.tasks.any fun u => u.state == TaskVerifying) = false → I (rejoinAttester x ti)) :
+      aTaskVerifies x.s.tasks = false → I (rejoinAttester x ti)) :
     ∀ (rest pre : List Task) (x : Stepping), pre ++ rest = s0.tasks → x.s.tasks = pre.map (rerunOf s0) ++ rest →
       I x → I (rest.foldl (rerunStep s0) x)
   | [], _, _, _, _, h => h
@@ -213,7 +209,8 @@ theorem rerun_fold_inv (s0 : State) (hN : (s0.tasks.map (·.id)).Nodup) (I : Ste
       simp
     have hti : taskIndex x.s.tasks t.id = (pre.length, true) := by
       rw [← hxt]; exact taskIndex_nodup hxN hlen
-    have hxv : rerunsDone s0 t = true → (x.s.tasks.any fun u => u.state == TaskVerifying) = false := fun hr => by
+    have hxv : rerunsDone s0 t = true → aTaskVerifies x.s.tasks = false := fun hr => by
+      unfold aTaskVerifies
       rw [hx, List.any_append, any_verifying_rerunOf, ← List.any_append, hl]
       exact ((rerunsDone_iff s0 t).mp hr).2.2.2.2.2.2
     refine rerun_fold_inv s0 hN I hR rest (pre ++ [t]) _ (by rw [List.append_assoc]; exact hl) ?_ ?_
@@ -223,8 +220,8 @@ theorem rerun_fold_inv (s0 : State) (hN : (s0.tasks.map (·.id)).Nodup) (I : Ste
         obtain ⟨-, hi, -, hok, -⟩ := (rerunsDone_iff s0 t).mp hr
         rw [hti]
         dsimp only
-        rw [rejoin_full x pre.length (hxv hr) (by rw [hxt]; exact hi) (by rw [hxt]; exact hok)]
-        show x.s.tasks.set pre.length (Rejoined (x.s.tasks.getD pre.length default)) = _
+        rw [rejoin_full x pre.length (by rw [hxt]; exact hi) (by rw [hxt]; exact hok),
+          rejoinedFrom_tasks (hxv hr)]
         rw [hxt, hx]
         simp [rerunOf, hr, List.set_append_right]
       · rename_i hr
@@ -240,7 +237,7 @@ theorem rerun_fold_inv (s0 : State) (hN : (s0.tasks.map (·.id)).Nodup) (I : Ste
 /-- A property every rejoin of a done task keeps, where no task verifies, the rerun keeps. -/
 theorem rerunDone_inv_done (I : Stepping → Prop)
     (hR : ∀ x ti, I x → ti < x.s.tasks.length → (x.s.tasks.getD ti default).state = TaskDone →
-      (x.s.tasks.any fun u => u.state == TaskVerifying) = false → I (rejoinAttester x ti))
+      aTaskVerifies x.s.tasks = false → I (rejoinAttester x ti))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : I st) : I (rerunDone st) := by
   unfold rerunDone
   split
@@ -365,7 +362,7 @@ theorem rerunsDone_default (s : State) : rerunsDone s default = false := by
   · have := ((rerunsDone_iff s _).mp h).1
     exact absurd this (by decide)
 
-theorem rerunOf_verifying {s0 : State} (hv : s0.tasks.any (fun u => u.state == TaskVerifying) = true) (t : Task) :
+theorem rerunOf_verifying {s0 : State} (hv : aTaskVerifies s0.tasks = true) (t : Task) :
     rerunOf s0 t = t := by
   unfold rerunOf
   cases h : rerunsDone s0 t
@@ -382,8 +379,7 @@ theorem rerunDone_clear (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
     ∀ j, rerunsDone (rerunDone st).s ((rerunDone st).s.tasks.getD j default) = false := by
   obtain ⟨ht, -, -⟩ := rerunDone_tasks st hN hg
   have hR := rerunDone_rej st hN
-  have hv : st.s.tasks.any (fun u => u.state == TaskVerifying) = true →
-      (rerunDone st).s.tasks.any (fun u => u.state == TaskVerifying) = true := fun hv => by
+  have hv : aTaskVerifies st.s.tasks = true → aTaskVerifies (rerunDone st).s.tasks = true := fun hv => by
     rw [ht, List.map_congr_left (fun t _ => rerunOf_verifying hv t), List.map_id']
     exact hv
   intro j
@@ -448,11 +444,11 @@ theorem still_clear (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) (ha : x.
     · exact rejoined_rerunsDone _ _
     · split
       · rename_i hh
-        cases hb : rerunsDone (settlePass x).s (waitedTask ((finishAttested x).s.tasks.getD j default))
+        cases hb : rerunsDone (settlePass x).s (verifyingHeld ((finishAttested x).s.tasks.getD j default))
         · rfl
         · exfalso
           have h8 := ((rerunsDone_iff _ _).mp hb).2.2.2.2.2.2
-          rw [hver, hh.2] at h8
+          rw [hver, hh.2.2] at h8
           exact Bool.noConfusion h8
       cases hb : rerunsDone (settlePass x).s ((finishAttested x).s.tasks.getD j default)
       · rfl

@@ -272,15 +272,15 @@ theorem WholeV.trans {a b c : Stepping} (h1 : WholeV a b) (h2 : WholeV b c) : Wh
 theorem wholeV_of_whole {a b : Stepping} (h : SettleFrame.Whole a b) : WholeV a b :=
   ⟨h.1.2.2.1, fun i => FinOrDone.of_dos (h.2 i)⟩
 
-theorem finKey_waitedTask (t : Task) : finKey (SettleAttest.waitedTask t) = finKey t := by
-  unfold SettleAttest.waitedTask
+theorem finKey_verifyingHeld (t : Task) : finKey (verifyingHeld t) = finKey t := by
+  unfold verifyingHeld
   split <;> rfl
 
 theorem finKey_waitVerifying (x : Stepping) (n i : Nat) :
     finKey ((waitVerifying x n).s.tasks.getD i default) = finKey (x.s.tasks.getD i default) := by
   by_cases hi : i = n
   · subst hi
-    rw [SettleAttest.waitVerifying_getD_waited, finKey_waitedTask]
+    rw [SettleAttest.waitVerifying_getD_waited, finKey_verifyingHeld]
   · rw [RejoinVerifyingFrame.waitVerifying_getD_ne x n i hi]
 
 theorem wholeV_waitVerifying (x : Stepping) (n : Nat) : WholeV x (waitVerifying x n) :=
@@ -334,7 +334,8 @@ theorem settleBody_calm (F : State) (b : Stepping) (a : Task)
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
-    | (rw [SettleAttest.rejoin_verifying _ _ hv]; exact ⟨_, rfl, Or.inr ⟨_, rfl⟩⟩)
+    | (rcases SettleAttest.rejoin_of_verifying _ _ hv with e | e <;> rw [e] <;>
+        first | exact ⟨_, rfl, Or.inl rfl⟩ | exact ⟨_, rfl, Or.inr ⟨_, rfl⟩⟩)
     | (exfalso; exact ha (SettleFrame.guard_bools (by assumption)).1)
 
 theorem settlePass_calm (st : Stepping) (hc : Calm st.s.tasks) : WholeV st (settlePass st) := by
@@ -730,9 +731,10 @@ theorem returnLacking_mono (st : Stepping) (hc : Calm st.s.tasks) (hN : (st.s.ta
       rw [hoth j (by rw [hidx]; exact hji)]
       exact hb.2 j hj
     · split
-      · rw [SettleAttest.rejoin_verifying _ _ hv]
-        exact ⟨(RejoinVerifyingFrame.waitVerifying_ids _ _).trans hb.1,
-          fun j hj => (finKey_waitVerifying _ _ j).trans (hb.2 j hj)⟩
+      · rcases SettleAttest.rejoin_of_verifying _ _ hv with e | e <;> rw [e]
+        · exact hb
+        · exact ⟨(RejoinVerifyingFrame.waitVerifying_ids _ _).trans hb.1,
+            fun j hj => (finKey_waitVerifying _ _ j).trans (hb.2 j hj)⟩
       · exact hb
 
 theorem joinCarried_map {β : Type} (B : Stepping) (f : Task → β) (hf : ∀ t, f (SettleKeeps.joinedTask t) = f t) :

@@ -6,8 +6,8 @@ import Cores.Workflow.SettlePasses
 `Workflow.settle_moves` states a relation between one pass of the settle (`settlePass`, which `settleAttestations`
 repeats until a pass changes nothing) and its input `st`: `MovesBody st out`
 (`Acceptance.Settle.MovesBody`, beside `settle_moves`; `Acceptance.Settle.settleMovesFor_copy` checks it is the
-statement word for word). `settle_passes` reads each pass of its first pass as `AttestationsSettled st out`, which is
-`SettleKeeps.Kept st out ∧ MovesBody st out`.
+statement word for word). `settle_passes` reads each pass of its attestations settle as `AttestationsSettled st out`,
+which is `SettleKeeps.Kept st out ∧ MovesBody st out`.
 
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settlePass` meets both, so each holds
@@ -91,7 +91,7 @@ theorem settle_moves_iff {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup)
   subst h
   exact settle_moves st hN
 
-/-- `AttestationsSettled`, the first pass of `settle_passes`, fixes its output. -/
+/-- `AttestationsSettled`, each pass of `settle_passes`' attestations settle, fixes its output. -/
 theorem settled_determines {st A A' : Stepping} (hA : AttestationsSettled st A) (hA' : AttestationsSettled st A') :
     A = A' :=
   settle_moves_determines (moves_of_settled hA) (moves_of_settled hA')
@@ -155,16 +155,12 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
-/-- `SettleStep` before the restatement, its rejoin read as the copy's rejoin reads it now (no rejoin while a task of
-`X` verifies: the task is held waiting for that verifying, `waitVerifying`, LEGION's (B') of 2026-12-20 00:57:40Z),
-which the restatement did not touch. -/
+/-- `SettleStep` before the restatement. -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   ((RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) →
-    ((stepAt T (firstAttesting T)).2 = true → (X.s.tasks.any fun t => t.state == TaskVerifying) = false →
-      Y = rejoinedFrom X k) ∧
-    ((stepAt T (firstAttesting T)).2 = false → (X.s.tasks.any fun t => t.state == TaskVerifying) = false → Y = X) ∧
-    ((X.s.tasks.any fun t => t.state == TaskVerifying) = true → Y = waitVerifying X k)) ∧
+    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
+    ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
   (¬ (RejoinsIdle st.s T ∨ RejoinsWaiting st.s T) → ¬ SettleAttest.MovesOn st.s T → Y = X)
 
@@ -174,8 +170,8 @@ def OldAttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Pr
   let T := st.s.tasks.getD j default
   (T.state = TaskPassed → AttestationComplete s T → outT = { T with state := TaskDone, wait := "" }) ∧
   ((RejoinsIdle s T ∨ RejoinsWaiting s T) → (stepAt T (firstAttesting T)).2 = true →
-    ((settleAt st j).s.tasks.any fun t => t.state == TaskVerifying) = false →
-    outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = false → outT = Rejoined T ∧ AsksJoin T m) ∧
+    (aTaskVerifies (settleAt st j).s.tasks = true → DoneOrSame (verifyingHeld T) outT)) ∧
   (SettleAttest.MovesOn s T → (¬ GateRead T ∨ GateOpensAt (settleAt st j) j) →
     EndsStep s T m ∧ OldMovedOn st j outT (st.effects ++ m)) ∧
   (SettleAttest.MovesOn s T → GateRead T → ¬ GateOpensAt (settleAt st j) j →
@@ -201,7 +197,7 @@ def OldMovesBody (st out : Stepping) : Prop :=
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id))) ∨
-           ((st.s.tasks.getD j default).state = TaskPassed ∧
+           (holdable (st.s.tasks.getD j default) = true ∧
             out.s.tasks.getD j default = { st.s.tasks.getD j default with wait := WaitVerifying })) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
@@ -303,17 +299,19 @@ theorem step_attests {st : Stepping} {k : Nat} {X Y : Stepping} (h : SettleStep 
   unfold SettleStep at h
   dsimp only at h
   by_cases hr : RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)
-  · cases hv : (X.s.tasks.any fun t => t.state == TaskVerifying)
-    · cases hok : (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2
-      · have e := (h.1 hr).2.1 hok hv
-        subst e
-        rfl
-      · have e := (h.1 hr).1 hok hv
-        subst e
-        rfl
-    · have e := (h.1 hr).2.2 hv
+  · cases hok : (stepAt (st.s.tasks.getD k default) (firstAttesting (st.s.tasks.getD k default))).2
+    · have e := (h.1 hr).2 hok
       subst e
-      rw [RejoinVerifyingFrame.waitVerifying_frame]
+      rfl
+    · have e := (h.1 hr).1 hok
+      subst e
+      -- while a task verifies the rejoin is the wait for it, which writes one task's wait
+      by_cases hv : aTaskVerifies X.s.tasks = true
+      · rw [rejoinedFrom_verifying X k hv]
+        rcases waitVerifying_cases X k with e | ⟨-, e⟩ <;> rw [e] <;> try rfl
+      · unfold rejoinedFrom
+        simp only [hv, Bool.false_eq_true, ↓reduceIte]
+        try rfl
   · by_cases hm : SettleAttest.MovesOn st.s (st.s.tasks.getD k default)
     · have hM := h.2.1 hm
       unfold MovedStep at hM
@@ -347,7 +345,7 @@ theorem oldMovedOn_of {st : Stepping} {k : Nat} {outT : Task} {effs : List Effec
 
 theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h : AttestRule st j outT m) :
     OldAttestRule st j outT m := by
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
   exact ⟨h1, h2, fun a b => ⟨(h3 a b).1, oldMovedOn_of (h3 a b).2⟩, h4, h5, h6, h7⟩
 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/

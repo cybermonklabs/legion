@@ -84,6 +84,8 @@
       "Cores.Workflow.Faults.MergeTakenOffMain",
       "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
+      "Cores.Workflow.Faults.FinishDoneUnpassed",
+      "Cores.Workflow.Faults.PassLosesWitness",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
       "Cores.Workflow.HeldRelease",
@@ -95,6 +97,7 @@
       "Cores.Workflow.Faults.ProgressLinkedRejection",
       "Cores.Workflow.Faults.ProgressMergedGateWaits",
       "Cores.Workflow.Faults.ProgressUnreadWaits",
+      "Cores.Workflow.Faults.ReleaseForgotten",
       "Cores.Workflow.Progress",
       "Cores.Workflow.ProgressAttestPass",
       "Cores.Workflow.ProgressAvailable",
@@ -974,6 +977,16 @@
       "name": "Workflow.LackingRules.returnLacking_returns",
       "module": "Cores.Workflow.LackingRules",
       "test": "TestLean_LackingRules_returnLacking_returns"
+    },
+    {
+      "name": "Workflow.LackingRules.returnLacking_holds",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_returnLacking_holds"
+    },
+    {
+      "name": "Workflow.LackingRules.rejoinAttester_records",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_rejoinAttester_records"
     },
     {
       "name": "Workflow.LackingRules.gate_shut_on_lacking",
@@ -9405,6 +9418,56 @@
       "test": "TestLean_Faults_GateWaits_refutes",
       "valid": "Workflow.Faults.GateWaits.control",
       "valid_test": "TestLean_Faults_GateWaits_control"
+    },
+    {
+      "id": "held-without-wait-pass",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldWithoutWait",
+      "refutes": "Workflow.LackingRules.returnLacking_holds",
+      "witness": "Workflow.Faults.HeldWithoutWait.refutes_pass",
+      "test": "TestLean_Faults_HeldWithoutWait_refutes_pass",
+      "valid": "Workflow.Faults.HeldWithoutWait.control_pass",
+      "valid_test": "TestLean_Faults_HeldWithoutWait_control_pass"
+    },
+    {
+      "id": "held-without-wait-rejoin",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldWithoutWait",
+      "refutes": "Workflow.LackingRules.rejoinAttester_records",
+      "witness": "Workflow.Faults.HeldWithoutWait.refutes_rejoin",
+      "test": "TestLean_Faults_HeldWithoutWait_refutes_rejoin",
+      "valid": "Workflow.Faults.HeldWithoutWait.control_rejoin",
+      "valid_test": "TestLean_Faults_HeldWithoutWait_control_rejoin"
+    },
+    {
+      "id": "release-forgotten-close-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReleaseForgotten",
+      "refutes": "Workflow.Progress.Close.close_verifying",
+      "witness": "Workflow.Faults.ReleaseForgotten.refutes",
+      "test": "TestLean_Faults_ReleaseForgotten_refutes",
+      "valid": "Workflow.Faults.ReleaseForgotten.control",
+      "valid_test": "TestLean_Faults_ReleaseForgotten_control"
+    },
+    {
+      "id": "pass-loses-witness",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PassLosesWitness",
+      "refutes": "Workflow.settle_soFar",
+      "witness": "Workflow.Faults.PassLosesWitness.refutes",
+      "test": "TestLean_Faults_PassLosesWitness_refutes",
+      "valid": "Workflow.Faults.PassLosesWitness.control",
+      "valid_test": "TestLean_Faults_PassLosesWitness_control"
+    },
+    {
+      "id": "finish-done-unpassed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishDoneUnpassed",
+      "refutes": "Workflow.finishAttested_tasks",
+      "witness": "Workflow.Faults.FinishDoneUnpassed.refutes",
+      "test": "TestLean_Faults_FinishDoneUnpassed_refutes",
+      "valid": "Workflow.Faults.FinishDoneUnpassed.control",
+      "valid_test": "TestLean_Faults_FinishDoneUnpassed_control"
     },
     {
       "id": "on-main-holds",

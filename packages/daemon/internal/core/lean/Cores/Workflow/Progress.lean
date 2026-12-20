@@ -39,10 +39,11 @@ lemmas, `ProgressRelease.lean`):
   a queue entry still for 180 minutes on the controller's list). LEGION, 2026-12-17 23:07Z.
 - M6 `needsWait` and M9 `startReady` (R7): a task that has not started waits on a need that can move, or, every need
   done, the engine starts it (Main, 2026-12-18).
-- M10 `waitsVerifying` (LEGION's (B'), 2026-12-20): a task a verifying holds waits for that verifying's end: a passed
-  task whose rejoin the verifying holds, its wait naming the reason (`WaitVerifying`), or a finished attester an open
-  task waits on (M6 through `WaitsFor.verifyingAttester`) that verifies or that the verifying holds: the owner's wait
-  1, named in the statement.
+- M10 `heldByVerifying`: it waits for the verifying that holds its rejoin or its return (`WaitVerifying`), or it
+  verifies, and a task verifies, so its move is the end of that verifying: the owner's decided wait 1
+  (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e), merged work with a check not yet passed, on the
+  controller's hourly list for 24 hours. An open task whose attestation reaches a finished attester that verifies or
+  that the verifying holds waits on it (M6 through `WaitsFor.verifyingAttester`), named in the statement.
 
 `Progressing` is the guarantee. The input's contract (`Contract`), the writes the engine may make between events
 (`EngineWrite`) and the contract on a fact's acts and close (`FactActs`, `CloseOK`) are its hypotheses, each with the
@@ -182,7 +183,7 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- LEGION's (B'), 2026-12-20 00:57:40Z: an attester that reads an id `t`'s attestation reads has not covered it, and
   is finished and held by a verifying: it verifies itself, or it waits for the verifying that holds its rejoin
   (`WaitVerifying`). No rerun or rejoin takes it while a task verifies (`rejoinAttester`, `rerunsDone`), so `t` waits
-  for that verifying's end, which is the attester's move (M10). -/
+  for that verifying's end, which is the attester's move (M10, `heldByVerifying`). -/
   | verifyingAttester {u : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id →
       u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
       attesterCovered s u = false → Finished u = true → (u.wait = WaitVerifying ∨ u.state = TaskVerifying) →
@@ -281,18 +282,18 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
   | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
-  /-- M10 (LEGION's (B'), Envoy 2026-12-20 00:57:40Z): the task waits for the end of the verifying of the task `v`, the
-  merge task: nothing re-attests while a task verifies, and the guard (`rejoinAttester`, `waitVerifying`) records the
-  reason in a passed task's wait (`WaitVerifying`), so a read of the task names what holds it; the task that verifies
-  waits for its own verifying's end. An open task never verifies, so of an open task this reads the recorded wait; a
-  finished one is read here only through an open task's wait on it (M6, `WaitsFor.verifyingAttester`). The wait for
-  verifying's end is the owner's wait 1, merged work with a check not yet passed (24 hours),
-  dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e: the owner decided it gets no program code or proofs
-  and goes on the controller's hourly list; that answer is the approval for naming this case in the statement (as
-  t-g1-rr names its GitHub wait). The close core proves safety only (origin/infra-6532/close-core ca7ff338), and no
-  bound is added (the owner declined option b3). -/
-  | waitsVerifying {t v : Task} : t ∈ s.tasks → (t.wait = WaitVerifying ∨ t.state = TaskVerifying) → v ∈ s.tasks →
-      v.state = TaskVerifying → NextMove reaches s t
+  /-- M10 (LEGION's rule and ruling (a), INFRA-3570; LEGION's (B'), Envoy 2026-12-20 00:57:40Z): the verifying holds it.
+  It passed, or runs and waited for its attestation, and now waits for the verifying that holds its rejoin or its
+  return (`WaitVerifying`, Go's `waitVerifying`), or it is the task that verifies; and a task verifies. The settle
+  after that verifying ends gives a held task back its wait (`releaseVerifying`). An open task never verifies, so of an
+  open task this reads the recorded wait; a finished one is read here only through an open task's wait on it (M6,
+  `WaitsFor.verifyingAttester`). Its move is the end of that verifying: the owner's decided wait 1
+  (dispatch://INFRA-3570/ask/d5dc55fd-17f2-4dea-82fb-7a42afd35a1e), merged work with a check not yet passed, which stands
+  on the controller's hourly list for 24 hours; the owner decided it gets no program code or proofs, and that answer is
+  the approval for naming this case in the statement (as t-g1-rr names its GitHub wait). The close core proves safety
+  only (origin/infra-6532/close-core ca7ff338), and no bound is added (the owner declined option b3). -/
+  | heldByVerifying {t : Task} : (t.wait = WaitVerifying ∨ t.state = TaskVerifying) →
+      (∃ u ∈ s.tasks, u.state = TaskVerifying) → NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
 its open tasks. -/
@@ -406,34 +407,117 @@ def IdleCarried (s : State) (t : Task) : Prop :=
       onMainByOwnPullRequest t = true ∧ s.closeHeld = true)) ∨
     t.«at» = 0
 
-/-- What each task carries: a state the core writes, a wait it writes (of a passed task, only the wait for a verifying,
-`waitVerifying`), a running task at a step, a passed task or a wait
+/-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
 `returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). -/
+for its agent (a held start, M2). A task the verifying guard holds (`holdable`, `waitVerifying`) waits for the verifying,
+running or passed, and carries what it carried before the hold: the plan attests, and a running one merges if it
+implements, as it did while it waited for its attestation, which the end of the hold gives back (`releasedTask`). -/
 def Carried (s : State) (t : Task) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation) ∨
-      t.state = TaskPassed ∧ t.wait = WaitVerifying) ∧
+      (t.state = TaskRunning ∨ t.state = TaskPassed) ∧ t.wait = WaitVerifying) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
-    (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
+    (t.state = TaskPassed ∨ t.wait = WaitAttestation ∨ t.wait = WaitVerifying → s.attests = true) ∧
     (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
-    (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
+    (t.wait = WaitAttestation ∨ t.state = TaskRunning ∧ t.wait = WaitVerifying → implements t = true →
+      merges t = true) ∧
     (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
 
-/-- A passed task that carries what it must still does where it waits for the verifying (`waitVerifying`), read in any
-state of the same `attests`: `Carried` admits that wait of a passed task, and reads no other field the write changes. -/
-theorem carried_waitVerifying {s s' : State} {t : Task} (h : Carried s t) (hp : t.state = TaskPassed)
-    (ha : s'.attests = s.attests) : Carried s' { t with wait := WaitVerifying } := by
-  obtain ⟨h1, -, -, h4, h5, -⟩ := h
-  refine ⟨h1, Or.inr (Or.inr ⟨hp, rfl⟩), fun hr => absurd (hp.symm.trans hr) (by decide),
-    fun _ => ha.trans (h4 (Or.inl hp)), h5,
-    fun hw => absurd (show WaitVerifying = WaitAttestation from hw) (by decide),
-    fun hi => absurd (hp.symm.trans hi.1) (by decide), fun hi => absurd (hp.symm.trans hi.1) (by decide),
-    fun hr => absurd (hp.symm.trans hr) (by decide)⟩
+/-- A task the verifying guard holds (`holdable`: passed, or running and waiting for its attestation) carries, waiting
+for the verifying, what it carried, in any state whose plan attests as it did: it is neither idle nor waiting for its
+agent, so no other field of the state is read. -/
+theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable T = true)
+    (ha : s'.attests = s.attests) : Carried s' { T with wait := WaitVerifying } := by
+  obtain ⟨c1, -, c3, c4, c5, c6, -, -, -⟩ := h
+  have hst : T.state = TaskPassed ∨ T.state = TaskRunning ∧ T.wait = WaitAttestation := by
+    unfold holdable at hh
+    simpa only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] using hh
+  have hne : WaitVerifying ≠ ("" : String) := by decide
+  refine ⟨c1, Or.inr (Or.inr ⟨?_, rfl⟩), fun hr => Or.inl ?_, fun _ => ?_, c5, fun hw hi => ?_,
+    fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+    fun _ hw => absurd (show WaitVerifying = WaitAgent from hw) (by decide)⟩
+  · rcases hst with hp | ⟨hr, -⟩
+    · exact Or.inr hp
+    · exact Or.inl hr
+  · rcases hst with hp | ⟨-, hw⟩
+    · exact absurd (hp.symm.trans hr) (by decide)
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hw] at hw'; exact absurd hw' (by decide)
+  · rw [ha]
+    rcases hst with hp | ⟨-, hw⟩
+    · exact c4 (Or.inl hp)
+    · exact c4 (Or.inr (Or.inl hw))
+  · rcases hw with hw | ⟨hr, -⟩
+    · exact absurd (show WaitVerifying = WaitAttestation from hw) (by decide)
+    · rcases hst with hp | ⟨-, hwa⟩
+      · exact absurd (hp.symm.trans hr) (by decide)
+      · exact c6 (Or.inl hwa) hi
+
+/-- A task that waits for a verifying, as the end of the hold leaves it (`releasedTask`: running and waiting for its
+attestation again, or passed and waiting for nothing), carries what it must in any state whose plan attests as it did:
+it is neither idle nor waiting for its agent, so no other field of the state is read. -/
+theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wait = WaitVerifying)
+    (ha : s'.attests = s.attests) : Carried s' (releasedTask T) := by
+  obtain ⟨c1, c2, c3, c4, c5, c6, -, -, -⟩ := h
+  have hrp : T.state = TaskRunning ∨ T.state = TaskPassed := by
+    rcases c2 with hw | ⟨-, hw | hw | hw⟩ | ⟨hs, -⟩
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · rw [hv] at hw; exact absurd hw (by decide)
+    · exact hs
+  have hrel : releasedTask T =
+      { T with wait := if (T.state == TaskRunning) = true then WaitAttestation else "" } := by
+    unfold releasedTask
+    rw [if_neg (by simp [hv])]
+  rw [hrel]
+  rcases hrp with hr | hp
+  · have hif : (if (T.state == TaskRunning) = true then WaitAttestation else "") = WaitAttestation := by
+      rw [hr]; decide
+    rw [hif]
+    have hne : WaitAttestation ≠ ("" : String) := by decide
+    refine ⟨c1, Or.inr (Or.inl ⟨hr, Or.inr (Or.inr rfl)⟩), fun _ => Or.inl ?_, fun _ => ?_, c5,
+      fun _ hi => c6 (Or.inr ⟨hr, hv⟩) hi, fun hi => absurd hi.2 hne, fun hi => absurd hi.2 hne,
+      fun _ hw => absurd (show WaitAttestation = WaitAgent from hw) (by decide)⟩
+    · rcases c3 hr with hs | ⟨-, hw'⟩
+      · exact hs
+      · rw [hv] at hw'; exact absurd hw' (by decide)
+    · rw [ha]; exact c4 (Or.inr (Or.inr hv))
+  · have hif : (if (T.state == TaskRunning) = true then WaitAttestation else "") = "" := by
+      rw [hp]; decide
+    rw [hif]
+    have hnr : T.state ≠ TaskRunning := by rw [hp]; decide
+    refine ⟨c1, Or.inl rfl, fun hr => absurd hr hnr, fun _ => ?_, c5, fun hw _ => ?_,
+      fun hi => absurd hi.1 hnr, fun hi => absurd hi.1 hnr, fun hr => absurd hr hnr⟩
+    · rw [ha]; exact c4 (Or.inl hp)
+    · rcases hw with hw | ⟨hr, -⟩
+      · exact absurd (show ("" : String) = WaitAttestation from hw) (by decide)
+      · exact absurd hr hnr
+
+/-- The end of the hold leaves a task that waits for no verifying as it was. -/
+theorem releasedTask_of_ne {T : Task} (hv : T.wait ≠ WaitVerifying) : releasedTask T = T := by
+  unfold releasedTask
+  rw [if_pos (by simp [hv])]
+
+/-- The end of the hold leaves no task waiting for a verifying. -/
+theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying := by
+  unfold releasedTask
+  split
+  · rename_i h
+    simpa using h
+  · show (if (t.state == TaskRunning) = true then WaitAttestation else "") ≠ WaitVerifying
+    split <;> decide
+
+/-- Every task carries in its own state what the end of the hold leaves of it. -/
+theorem Carried.released_self {s : State} {T : Task} (h : Carried s T) : Carried s (releasedTask T) := by
+  by_cases hv : T.wait = WaitVerifying
+  · exact h.released hv rfl
+  · rw [releasedTask_of_ne hv]; exact h
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -626,13 +710,16 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | verifyingAttester _ h1 h2 _ _ h5 h6 h7 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨h1, h2, h5, h6, h7⟩))))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent, a join or a verifying, does not verify,
-whose read is not due and that waits for no other task (the decidable test `WaitsForCases` false of every task): the
-form each refutation of progress reads. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due, that waits
+for no other task (the decidable test `WaitsForCases` false of every task) and that no verifying holds: the form each
+refutation of progress reads. The last premise `hV` excludes the case `heldByVerifying` (the task waits for a
+verifying, or verifies, while a task of `s` verifies); where it is not given, `decide +kernel` decides it on the
+concrete state. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
-    (hV : ¬ (t.wait = WaitVerifying ∨ t.state = TaskVerifying)) :
+    (hV : ¬ ((t.wait = WaitVerifying ∨ t.state = TaskVerifying) ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) :=
+      by decide +kernel) :
     ¬ NextMove reaches s t := by
   intro h
   cases h with
@@ -646,7 +733,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
   | startReady _ hu _ => exact hI hu.idle
-  | waitsVerifying _ hw _ _ => exact hV hw
+  | heldByVerifying hw hv => exact hV ⟨hw, hv⟩
 
 /-- A task that verifies is finished. -/
 theorem finished_of_verifying {t : Task} (h : t.state = TaskVerifying) : Finished t = true := by
@@ -672,10 +759,10 @@ theorem waits_reach_finished {s : State} {t u : Task} (hw : WaitsFor s t u) (ht 
   · exact ⟨t, ht, u, hw, hF⟩
 
 /-- **Every next move waits, at some link, on a finished task**, where no task of `s` waits for nothing, for its agent,
-for a join or for a verifying, and none has its read due: the cases that read the task itself fail, M10 reads only a
-task that verifies, and M6 leads to a task that moves. Only `WaitsFor.verifyingAttester` leads to a finished task
-(`waitsFor_finished`), so without it no task of `s` that does not verify has a next move: the planted fault of that edge
-(LEGION's (B')). -/
+for a join or for a verifying, and none has its read due: the cases that read the task itself fail, M10
+(`heldByVerifying`) reads only a task that verifies, and M6 leads to a task that moves. Only
+`WaitsFor.verifyingAttester` leads to a finished task (`waitsFor_finished`), so without it no task of `s` that does not
+verify has a next move: the planted fault of that edge (LEGION's (B')). -/
 theorem moves_through_finished {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
       ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧ x.wait ≠ WaitVerifying) :
@@ -693,7 +780,7 @@ theorem moves_through_finished {reaches : Notice → Prop} {s : State}
   | mergeQueued hq => exact fun hm => absurd hq.1 (h _ hm).1
   | needsWait hu => exact fun hm => absurd hu.idle (h _ hm).1
   | startReady _ hu => exact fun hm => absurd hu.idle (h _ hm).1
-  | waitsVerifying _ hw => exact fun hm => hw.elim (fun h' => absurd h' (h _ hm).2.2.2.2) Or.inl
+  | heldByVerifying hw => exact fun hm => hw.elim (fun h' => absurd h' (h _ hm).2.2.2.2) Or.inl
 
 end Progress
 end Workflow

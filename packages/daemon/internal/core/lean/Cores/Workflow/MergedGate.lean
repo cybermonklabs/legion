@@ -88,7 +88,7 @@ theorem finishAttested_pull (st : Stepping) (j : Nat) :
     ((finishAttested st).s.tasks.getD j default).id = (st.s.tasks.getD j default).id ∧
     onMainByOwnPullRequest ((finishAttested st).s.tasks.getD j default) =
       onMainByOwnPullRequest (st.s.tasks.getD j default) := by
-  rcases (finishAttested_tasks st).2.2 j with h | h <;> rw [h] <;> exact ⟨rfl, rfl⟩
+  rcases (finishAttested_tasks st).2.2 j with h | ⟨-, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
 
 /-- From every stepping whose task ids are distinct, on a plan that attests: a task that waits for attestation, as at
 the merge's gate (its line merges, its place is its last step, a place of its line after it; elsewhere the pass holds

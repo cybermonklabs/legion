@@ -4,7 +4,6 @@ import Cores.Workflow.ProofsReturn
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.C5
 import Cores.Workflow.SettleAttest
-import Cores.Workflow.RejoinVerifyingFrame
 
 /-!
 # What the close's `AgentAvailable` and the settle's last pass write (INFRA-6532)
@@ -397,10 +396,9 @@ theorem Fields.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {st
   rw [clearRejoinedRound_eq]
   exact h
 
-/-- The wait for a verifying writes only a task's wait (`RejoinVerifyingFrame.waitVerifying_frame`). -/
 theorem Fields.waitVerifying {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (waitVerifying st ti) := by
-  rw [RejoinVerifyingFrame.waitVerifying_frame]
-  exact h
+  fields_unfold [Workflow.waitVerifying]
+  repeat' fields_step
 
 theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (rejoinAttester st ti) := by
   fields_unfold [Workflow.rejoinAttester]
