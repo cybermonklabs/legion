@@ -21,6 +21,12 @@ LOOPSEED_DB = [
     "TestReplaySeedReadsPublicUnderAShadowingUserSchema",
 ]
 
+# The test that reads and writes Dispatch's store through storetest.Open (lists_test.go): it needs
+# the Postgres server loadtest_test does not start, so loadtest_test skips it and
+# loadtest_listseed_db_test runs it against the server its services start.
+# keep
+LISTSEED_DB = ["TestTheListSeedWritesTheSizesItIsAsked"]
+
 go_library(
     name = "loadtest_lib",
     srcs = [
@@ -258,7 +264,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(ALONE + LOOPSEED_DB),
+        anchored(ALONE + LOOPSEED_DB + LISTSEED_DB),
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/listener",  # keep
@@ -267,8 +273,9 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",  # keep
     ],
     embed = [":loadtest_lib"],
-    # It starts no server and skips LOOPSEED_DB, which loadtest_seed_db_test runs by hand; the
-    # variable stays empty so no other row finds a server.
+    # It starts no server and skips LOOPSEED_DB, which loadtest_seed_db_test runs by hand, and
+    # LISTSEED_DB, which loadtest_listseed_db_test runs; the variable stays empty so no other row
+    # finds a server.
     # oidcmint_test.go runs the listener Bazel built, not a host go build of it (cmdtest's
     # ENVOY_TEST_BINARIES).
     env = {
@@ -350,6 +357,20 @@ go_test_part(
         "ci-excluded",
         "manual",
     ],
+)
+
+# LISTSEED_DB, against the Postgres server its services start (DISPATCH_TEST_DATABASE_URL): on
+# GitHub Actions storetest.Open fails a test that finds no server, so loadtest_test cannot run it.
+# keep
+go_test_part(
+    name = "loadtest_listseed_db_test",
+    of = "loadtest_test",
+    args = [
+        "-test.run",
+        anchored(LISTSEED_DB),
+    ],
+    env = {},
+    services = ["postgres"],
 )
 
 # The shell harnesses of loadtest, loadtest/cluster and loadtest/vm. The cluster and vm harnesses
