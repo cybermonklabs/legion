@@ -556,11 +556,9 @@ func (d *decided) admit(bound batchBound, index int, bytes, entries int64) bool 
 // batchBytes states, and against its entries what decider.entries gives it, the count batchEntries
 // states (decided.admit). The first event after the first whose count would take either total
 // past its bound ends the events decided, and the next batch starts at it. That first cut counts
-// each spec by its stored vector (specStoredEntriesSQL), which reads no markdown; the batch then
-// counts the specs of the events it admitted exactly, under the statement bound of their bytes,
-// and cuts again where those counts take the entries past the bound (decider.exactSpecs). Only an
-// event decided is warned of, so the batch that writes an event warns of it once, and Cut counts
-// the versions decided alone.
+// each spec by its stored vector; the batch then counts the specs it admitted exactly and can cut
+// again (decider.exactSpecs). Only an event decided is warned of, so the batch that writes an
+// event warns of it once, and Cut counts the versions decided alone.
 //
 // logger takes the warnings. The first event whose payload a rule cannot read
 // (errUnreadablePayload) ends the events decided too, where the bound has not ended them before
@@ -637,6 +635,7 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 	}
 	d := &decider{tx: tx, logger: logger, rules: rules, stored: stored, batch: map[item]*version{}, specs: texts,
 		tokens: map[uint64]struct{}{}}
+	n := len(events)
 	for index, e := range events {
 		v, starts, err := d.start(ctx, e)
 		if err != nil {
@@ -648,7 +647,8 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 		}
 		entries := d.entries(v, starts)
 		if !d.out.admit(bound, index, size, entries) {
-			return d.exactSpecs(ctx, bound, index, nil)
+			n, unreadable = index, nil
+			break
 		}
 		d.held = append(d.held, d.warnings...)
 		d.warnings = d.warnings[:0]
@@ -661,57 +661,12 @@ func decideVersions(ctx context.Context, tx pgx.Tx, logger *slog.Logger, rules *
 		}
 		d.counted = append(d.counted, counted)
 	}
-	return d.exactSpecs(ctx, bound, read, unreadable)
-}
-
-// countedEvent is what an event the first cut of decideVersions admitted counts: its bytes, its
-// entries with its spec's stored count, the spec that count read, and the versions, the cut
-// versions and the held warnings of the batch through it, which a later cut keeps.
-type countedEvent struct {
-	bytes, entries          int64
-	spec                    specVersion
-	hasSpec                 bool
-	versions, cut, warnings int
-}
-
-// exactSpecs ends a batch whose first cut took its first n events. That cut counted each spec by
-// its stored vector (specStoredEntriesSQL), which can hold fewer lexemes than the insert writes.
-// So it raises the statement bound to the bytes of the n events, which hold each spec's markdown
-// (decider.size), counts their specs exactly in one statement (countSpecEntries), and admits the n
-// events again with each spec at the larger of its two counts. No count falls, so the batch ends
-// at or before the first cut, and its first event stays in it. It logs the warnings of the events
-// kept and answers what they decided, how many they are, and unreadable where all n stay.
-func (d *decider) exactSpecs(ctx context.Context, bound batchBound, n int, unreadable error) (decided, int, error) {
-	var specs []specVersion
-	named := map[specVersion]bool{}
-	for _, c := range d.counted {
-		if c.hasSpec && !named[c.spec] {
-			named[c.spec] = true
-			specs = append(specs, c.spec)
-		}
+	kept, err := d.exactSpecs(ctx, bound)
+	if err != nil {
+		return decided{}, 0, err
 	}
-	if len(specs) > 0 {
-		if _, err := d.tx.Exec(ctx, batchStatementQuery, statementTimeout(d.out.Bytes)); err != nil {
-			return decided{}, 0, fmt.Errorf("bound the count of %d specs: %w", len(specs), err)
-		}
-		exact, err := countSpecEntries(ctx, d.tx, specs)
-		if err != nil {
-			return decided{}, 0, err
-		}
-		var again decided
-		for index, c := range d.counted {
-			entries := c.entries
-			if c.hasSpec {
-				entries += max(exact[c.spec]-d.specs[c.spec].entries, 0)
-			}
-			if !again.admit(bound, index, c.bytes, entries) {
-				kept := d.counted[index-1]
-				d.out.Versions, d.out.Cut, d.held = d.out.Versions[:kept.versions], kept.cut, d.held[:kept.warnings]
-				n, unreadable = index, nil
-				break
-			}
-		}
-		d.out.Bytes, d.out.Entries = again.Bytes, again.Entries
+	if kept < n {
+		n, unreadable = kept, nil
 	}
 	for _, w := range d.held {
 		d.logger.Warn(w.message, w.args...)
@@ -881,11 +836,12 @@ func (d *decider) firstSeq(kind, id string, seq int32) int32 {
 	return seq
 }
 
-// warn holds a warning of the event being decided until flush logs it, once the event is known
-// to be in the batch: an event the bound leaves to the next batch is warned of by that batch.
-// Each warning the decider logs of an event goes through it, from the code that decides the
-// version (start and what it calls), since that code runs for the first event the bound leaves
-// out too.
+// warn holds a warning of the event being decided until the event is known to be in the batch: an
+// event the bound leaves to the next batch is warned of by that batch. decideVersions logs the
+// warnings of the events it keeps after its last cut (held, decider.exactSpecs), and decideReread
+// each event's as it admits it (flush). Each warning the decider logs of an event goes through
+// it, from the code that decides the version (start and what it calls), since that code runs for
+// the first event the bound leaves out too.
 func (d *decider) warn(message string, args ...any) {
 	d.warnings = append(d.warnings, warning{message: message, args: args})
 }
@@ -975,106 +931,6 @@ func (v *version) spec() (specVersion, bool) {
 		return specVersion{}, false
 	}
 	return specVersion{artifact: *v.SpecArtifactID, number: *v.SpecVersion}, true
-}
-
-// specText is what a batch measures of a version of a primary document (readSpecVersions): the
-// bytes of its markdown and the lexemes of its stored vector (specStoredEntriesSQL), 0 where no
-// such version is or it holds none, and when it was made, nil where no such version is.
-type specText struct {
-	bytes, entries int64
-	made           *time.Time
-}
-
-// specVersionsQuery measures each primary document version ($1 its documents' ids and $2 its
-// numbers): the bytes of its markdown, read from the column's own length, the lexemes of its
-// stored vector (specStoredEntriesSQL), and when it was made. A version that is not there is
-// answered with 0 bytes, 0 entries and a null time.
-const specVersionsQuery = `
-	select s.artifact_id, s.number, coalesce(octet_length(v.markdown), 0), ` + specStoredEntriesSQL + `, v.created_at
-	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
-	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
-
-// specStoredEntriesSQL is what the first cut of a batch counts for the primary document version v
-// (readSpecVersions, readIssueRows): the lexemes of its stored vector, artifact_versions.search,
-// which reads no markdown, and none where no vector is stored. A version stored before migration
-// 20261121060636 keeps the vector its trigger made then, which can hold fewer lexemes than the
-// insert writes, so the batch counts the specs it admits again with specEntriesSQL
-// (decider.exactSpecs).
-const specStoredEntriesSQL = `coalesce(length(v.search), 0)`
-
-// specEntriesSQL is the lexemes of the primary document version v that the spec's part of an
-// issue's vector holds (issue_search_vector, 20261121060636): the length of the vector
-// search_vector makes of the version's markdown through search_document_text, Postgres's bound
-// on one vector included. It parses the whole markdown, so a batch counts it only of the specs it
-// admitted, whose bytes bound the statement (decider.exactSpecs). A version with no markdown
-// counts null, which the readers take as none.
-const specEntriesSQL = `length(search_vector('', search_document_text(v.markdown)))`
-
-// specEntriesQuery counts each primary document version ($1 its documents' ids and $2 its
-// numbers) exactly (specEntriesSQL); a version that is not there counts 0.
-const specEntriesQuery = `
-	select s.artifact_id, s.number, coalesce(` + specEntriesSQL + `, 0)
-	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
-	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
-
-// readSpecVersions measures specs in tx, in one statement (specVersionsQuery): each of them is in
-// the map.
-func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[specVersion]specText, error) {
-	texts := make(map[specVersion]specText, len(specs))
-	if len(specs) == 0 {
-		return texts, nil
-	}
-	artifacts, numbers := specArrays(specs)
-	rows, err := tx.Query(ctx, specVersionsQuery, artifacts, numbers)
-	if err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var key specVersion
-		var text specText
-		if err := rows.Scan(&key.artifact, &key.number, &text.bytes, &text.entries, &text.made); err != nil {
-			return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-		}
-		texts[key] = text
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	return texts, nil
-}
-
-// countSpecEntries counts the lexemes of specs in tx exactly, in one statement (specEntriesQuery):
-// each of them is in the map.
-func countSpecEntries(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[specVersion]int64, error) {
-	artifacts, numbers := specArrays(specs)
-	rows, err := tx.Query(ctx, specEntriesQuery, artifacts, numbers)
-	if err != nil {
-		return nil, fmt.Errorf("count the lexemes of %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	defer rows.Close()
-	counts := make(map[specVersion]int64, len(specs))
-	for rows.Next() {
-		var key specVersion
-		var entries int64
-		if err := rows.Scan(&key.artifact, &key.number, &entries); err != nil {
-			return nil, fmt.Errorf("count the lexemes of %d versions of the issues' primary documents: %w", len(specs), err)
-		}
-		counts[key] = entries
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("count the lexemes of %d versions of the issues' primary documents: %w", len(specs), err)
-	}
-	return counts, nil
-}
-
-func specArrays(specs []specVersion) ([]string, []int32) {
-	artifacts := make([]string, len(specs))
-	numbers := make([]int32, len(specs))
-	for index, key := range specs {
-		artifacts[index], numbers[index] = key.artifact, key.number
-	}
-	return artifacts, numbers
 }
 
 const latestVersionsQuery = `

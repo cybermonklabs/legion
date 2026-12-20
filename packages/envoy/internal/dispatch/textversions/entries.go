@@ -8,12 +8,11 @@ import (
 	"unicode/utf8"
 )
 
-// entries is what the version an event starts counts against batchEntries at a batch's first cut,
-// as batchEntries states. An issue's spec counts the lexemes of its stored vector, which the
-// batch read beside its bytes (readSpecVersions, readIssueRows), since its markdown stays in the
-// database until the insert reads it, and the batch counts the specs it admits exactly before it
-// ends (decider.exactSpecs); a lexeme of the key or the title that the spec holds too counts
-// twice, where the issue's vector holds it once.
+// entries is what the version an event starts counts against batchEntries, as batchEntries
+// states. An issue's spec counts from the entries the batch read beside its bytes
+// (readSpecVersions, readIssueRows), since its markdown stays in the database until the insert
+// reads it; a lexeme of the key or the title that the spec holds too counts twice, where the
+// issue's vector holds it once.
 func (d *decider) entries(v version, starts bool) int64 {
 	switch {
 	case !starts:

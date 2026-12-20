@@ -18,6 +18,7 @@ go_library(
         "restore.go",
         "rules.go",
         "run.go",
+        "specs.go",
         "specvectors.go",
         "textversions.go",
     ],

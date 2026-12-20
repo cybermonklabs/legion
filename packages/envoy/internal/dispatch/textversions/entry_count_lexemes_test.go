@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // serverLexemes is the length of the vector the fill's insert makes of a post's text on database
@@ -179,45 +180,67 @@ func TestASpecVersionStoredInAnEarlierVectorFormCountsTheLexemesTheInsertWrites(
 	}
 }
 
-// TestABatchOfManyLargeSpecVersionsReadsWithinItsStatementBound writes largeSpecIssues issues,
-// each with a spec of path-shaped words of about largeSpecBytes, and decides their creates in one
-// batch under a statement bound of largeSpecBound, with a bound on bytes that admits the first
-// event alone. The parse of every spec the events name takes Postgres several times that bound;
-// the batch's first cut reads only the specs' bytes and stored vectors, and it parses only the
-// spec it admits, under the bound its bytes set. So Postgres ends no statement of the decision
-// (57014, query_canceled), and the batch counts at least the lexemes the insert writes for its
-// issue.
-func TestABatchOfManyLargeSpecVersionsReadsWithinItsStatementBound(t *testing.T) {
+// TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits decides the creates of parsedSpecIssues issues
+// in one batch bound to 1 byte, which admits the first alone, and counts the parses of their specs:
+// the calls of search_vector (plpgsql, 0087) that pg_stat_xact_user_functions reads in the
+// decision's transaction, less what it read before the decision, on a connection that counts the
+// calls of plpgsql functions (track_functions = 'pl'). The first cut reads each spec's bytes and
+// stored vector, which parses nothing, and the exact count parses the admitted spec alone
+// (decider.exactSpecs), so a fill of history whose events name hundreds of large specs parses
+// only what its byte bound admits. Postgres lets a session set track_functions only where its
+// login is a superuser or holds that right, so the test skips without it, except on GitHub
+// Actions, where it fails (testdb.SkipOutsideCI).
+func TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedProject(t, database)
 	broker := events.NewBroker()
 	ctx := t.Context()
-	line := "See /the/route and /a/of/x.go at host.example.com/one/two, alpha_beta_gamma v1.2.3\n"
-	spec := "# Spec\n\n" + strings.Repeat(line, largeSpecBytes/len(line))
 	var created []int64
-	for n := 1; n <= largeSpecIssues; n++ {
-		created = append(created, createIssue(t, database, broker, n, fmt.Sprintf("Rotate the keys %d", n), spec))
+	for n := 1; n <= parsedSpecIssues; n++ {
+		created = append(created, createIssue(t, database, broker, n, fmt.Sprintf("Rotate the keys %d", n), earlierFormSpec))
 	}
 	batch := readBatch(t, database, created[0]-1, created[len(created)-1])
 	var written int64
 	if err := database.Pool.QueryRow(ctx, `select length(issue_search_vector($1, $2, $3))`,
-		textversionstest.Project+"-1", "Rotate the keys 1", spec).Scan(&written); err != nil {
+		textversionstest.Project+"-1", "Rotate the keys 1", earlierFormSpec).Scan(&written); err != nil {
 		t.Fatalf("read the lexemes the insert writes for ACME-1: %v", err)
 	}
 
-	tx, _ := textversionstest.BeginTransaction(t, database)
+	conn, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, `set track_functions = 'pl'`); err != nil {
+		var pgError *pgconn.PgError
+		if errors.As(err, &pgError) && pgError.Code == "42501" {
+			testdb.SkipOutsideCI(t, "the test database's login, %s, may not set track_functions: %v", conn.Config().User, err)
+		}
+		t.Fatalf("count the calls of plpgsql functions: %v", err)
+	}
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(ctx, batchStatementQuery, largeSpecBound); err != nil {
-		t.Fatalf("bound the decision's statements: %v", err)
+	parses := func(when string) int64 {
+		t.Helper()
+		var calls int64
+		if err := tx.QueryRow(ctx, `
+			select coalesce(sum(calls), 0)::bigint from pg_stat_xact_user_functions
+			 where schemaname = 'public' and funcname = 'search_vector'`).Scan(&calls); err != nil {
+			t.Fatalf("read the parses %s: %v", when, err)
+		}
+		return calls
 	}
+	before := parses("before the decision")
 	got, n, err := decideVersions(ctx, tx, slog.New(slog.DiscardHandler), &currentRules, batch, batchBound{bytes: 1, entries: batchEntries})
-	var pgError *pgconn.PgError
-	if errors.As(err, &pgError) && pgError.Code == "57014" {
-		t.Fatalf("Postgres ended a statement of the decision of %d creates under its bound of %s (57014): %v", len(batch), largeSpecBound, err)
-	}
 	if err != nil {
 		t.Fatalf("decide the batch: %v", err)
+	}
+	if calls := parses("after the decision") - before; calls != 1 {
+		t.Errorf("the decision of %d creates bound to 1 byte parsed %d specs; want 1, the spec of the create it admits", len(batch), calls)
 	}
 	if n != 1 || got.Entries < written {
 		t.Errorf("the batch bound to 1 byte decided %d events and %d entries; want ACME-1's create alone, at least the %d lexemes the insert writes for it",
@@ -225,12 +248,6 @@ func TestABatchOfManyLargeSpecVersionsReadsWithinItsStatementBound(t *testing.T)
 	}
 }
 
-// largeSpecIssues, largeSpecBytes and largeSpecBound size
-// TestABatchOfManyLargeSpecVersionsReadsWithinItsStatementBound: the test server parses about
-// 4 MB of the spec's words a second, so all the specs, 8 MB, take it about 2 s, eight times the
-// bound, and one spec about 50 ms.
-const (
-	largeSpecIssues = 32
-	largeSpecBytes  = 256 << 10
-	largeSpecBound  = "250ms"
-)
+// parsedSpecIssues is how many creates TestABatchParsesOnlyTheSpecsOfTheEventsItAdmits decides:
+// a batch that parsed every spec its events name would parse that many, not 1.
+const parsedSpecIssues = 32

@@ -55,10 +55,8 @@ const (
 	// rules count them as they decide (decideVersions, decider.entries): a post or an ask counts
 	// the distinct lexemes of its body, at least as many as Postgres's english parser gives
 	// (keywordEntries), and an issue those of its key and its title and those of the primary
-	// document version it names: first the lexemes of the version's stored vector, which the
-	// rules read beside its bytes, and then, for the versions of the events that cut admits, the
-	// lexemes of the vector the insert makes of the markdown (specEntriesSQL,
-	// decider.exactSpecs); an event that starts no version counts none. They end the batch as the
+	// document version it names, as the vector the insert makes of its markdown holds them
+	// (decider.exactSpecs); an event that starts no version counts none. They end the batch as the
 	// bytes do, at the first event after the first that would take it past batchEntries, so a
 	// version that counts more is a batch alone.
 	batchEvents = 500
@@ -356,8 +354,9 @@ const (
 	batchBoundsQuery = `select set_config('lock_timeout', '5s', true),
 	       set_config('idle_in_transaction_session_timeout', '10s', true),
 	       set_config('statement_timeout', $1, true)`
-	// batchStatementQuery sets each statement's time once the rules have decided the batch and
-	// counted its bytes ($1), before its insert, the statement that makes the vectors; a batch
+	// batchStatementQuery sets each statement's time from the bytes of the batch the rules
+	// admitted ($1): before the exact count of its specs (decider.exactSpecs), and once the rules
+	// have decided the batch, before its insert, the statement that makes the vectors; a batch
 	// that holds no text keeps the time batchBoundsQuery set, which is the same.
 	batchStatementQuery = `select set_config('statement_timeout', $1, true)`
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
