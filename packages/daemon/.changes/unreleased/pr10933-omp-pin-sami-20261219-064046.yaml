@@ -29,7 +29,10 @@ body: |-
     writer starts, stops or moves waits until roster calls pause (100 ms quiet, at most 1 s).
   - Oh My Pi's local SQLite stores (memories, prompt history, stats, Mnemopi, cached credential
     entries) answer each query through a key or an index. An existing store gets its new indexes
-    in the background once its write lock is free; until then it answers as before.
+    in the background once its write lock is free; until then it answers as before. A known limit
+    of this release: when it stores a Mnemopi fact again, it leaves stale postings in that store's
+    `fts_facts_trigram` index, so a word-part search can match a fact by text it no longer holds;
+    a later release repairs the index when it opens the store.
   - A built-in provider whose `baseUrl` points at a gateway, such as the operator route's
     `anthropic` and `openai` in `deploy/kubernetes/operator-route/models.yml`, keeps the catalog's
     context window, output cap, input types and reasoning levels where the gateway's model list
@@ -37,8 +40,9 @@ body: |-
     or whitespace `baseUrl` now means unset.
   - At a `max_output_tokens` cut, an OpenAI Responses or Codex turn runs a tool call only when the
     call's own stream events prove it finished and no other call shares its item id, call id or
-    output index; otherwise the turn ends at `length`. The agent loop asks again at most three
-    times in a row after such a cut turn.
+    output index; otherwise the turn ends at `length`. When such a cut leaves tool calls that Oh My
+    Pi answered as not run, and the turn's deadline has not passed, the agent loop asks again, at
+    most three times in a row; a cut with no tool call gets no such continuation.
 
   The SQL session store is unchanged from the previous pin (`sql-session-storage.ts` and
   `docs/session.md` are the same at `…162745` and `…064046`), so a deployment already on
