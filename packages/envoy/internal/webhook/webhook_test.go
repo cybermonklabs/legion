@@ -39,14 +39,19 @@ func (m *mockPublisher) PublishEachWithin(_ context.Context, item contracts.Enve
 	return m.err
 }
 
-// mockRecorder records CIRecorder calls for test assertions.
+// mockRecorder records CIRecorder calls for test assertions. heldHeads is what RecordHeld answers
+// for a delivery that names no pull request, the records a store changed of its commit, and
+// heldErr its error, which a store answers beside the heads it changed before the failed write.
 type mockRecorder struct {
 	calls      []contracts.CIObservation
 	suiteCalls []contracts.CIObservation
 	eventCalls []contracts.SuiteEventObservation
+	heldCalls  []contracts.CIObservation
+	heldHeads  []contracts.CIHead
 	err        error
 	suiteErr   error
 	eventErr   error
+	heldErr    error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
@@ -62,6 +67,11 @@ func (m *mockRecorder) RecordSuite(_ context.Context, observation contracts.CIOb
 func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts.SuiteEventObservation) error {
 	m.eventCalls = append(m.eventCalls, observation)
 	return m.eventErr
+}
+
+func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
+	m.heldCalls = append(m.heldCalls, observation)
+	return m.heldHeads, m.heldErr
 }
 
 // filterDate and filterTime are the date and time fields the listener's webhook alarm filters

@@ -149,11 +149,27 @@ differ, it shows which top-level member differs. It is empty when a member's nam
 body is not a JSON object. Each successful
 CI observation store logs `github recorded` with
 `delivery`, `target_id`, `kind`, `repository`, `object_id`, `head_sha`, `status` and `conclusion`.
+A `check_run` or completed `check_suite` delivery that names no pull request (GitHub lists only
+open pull requests on a check run, so a run that ends or is rerun after its pull request merges
+names none) goes onto every record the listener already holds of that commit, under any spelling
+of the repository; it makes no record. Each record it changes logs one `github recorded` line with
+the same fields, plus `number`, that record's pull request, and `held="true"`; a record that
+already holds the run changes nothing and logs no line, and a record past its bounds keeps none
+of it: its refusal logs `github ci record refused` (or `github ci suite record refused`), the line
+the webhook-refused alarm counts, and the delivery goes on to the commit's other records and its
+envelope. While the listener's copy of the CI records cannot be served (until it has
+read them whole after a start, and whenever it has stopped following them for longer than its
+2-minute stale bound), such a delivery is answered 503 (`github ci record failed`, or
+`github ci suite record failed` for a suite) and publishes nothing, a finished default-branch
+job's envelope included, so it is asked for again.
 Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
 A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
 and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A failed delivery
+number of successful stores, including zero when all observations were ignored. A delivery that
+names no pull request is `published` where it published an envelope (a finished Actions job of the
+default branch), else `ci-recorded` with `records`, the number of held records it changed, where it
+changed at least one, else `ignored`. A failed delivery
 logs no outcome, though it can have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 
