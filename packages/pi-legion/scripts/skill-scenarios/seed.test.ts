@@ -1299,9 +1299,10 @@ describe("tester-proof", () => {
   });
 
   // Catches: an implement record under the run's session (which the daemon would take as the
-  // tester's own), a body re-encoded on the way, a fixture that forgets the record's version, a
-  // seed that leaves the tester no implementer result to judge, or a result recorded before its
-  // session holds the implementer role, which Dispatch stores under no role.
+  // tester's own), a body re-encoded on the way, a fixture that forgets the record's version or
+  // the session and report the daemon's task names with it, a seed that leaves the tester no
+  // implementer result to judge, or a result recorded before its session holds the implementer
+  // role, which Dispatch stores under no role.
   test("records the implement handoff and the implementer's result, under its own UUIDv7 session", async () => {
     const dir = freshDir("seed");
     const file = path.join(dir, "fixture.json");
@@ -1344,7 +1345,12 @@ describe("tester-proof", () => {
     expect(seedDispatch.IMPLEMENTER.id).toMatch(uuidV7);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
       issue: worldIssueKey(2),
-      implement: { id: dispatch.handoffs[0]?.id, version: 1 },
+      implement: {
+        id: dispatch.handoffs[0]?.id,
+        version: 1,
+        session: seedDispatch.IMPLEMENTER.id,
+        report: JSON.stringify(body),
+      },
     });
   });
 

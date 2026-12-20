@@ -23,7 +23,8 @@ runs:
         esac
         bash "$GITHUB_ACTION_PATH/install.sh" --pins >> "$GITHUB_OUTPUT"
 
-    # why: .github/ci-notes/ci-caches.md#the-zsh-packages
+    # The cache entry, not the second download source, keeps an outage of ports.ubuntu.com from
+    # failing the job: Launchpad is Canonical's too, so one outage can reach both.
     - name: Restore the zsh packages
       id: cache
       if: steps.zsh.outputs.pins != ''
