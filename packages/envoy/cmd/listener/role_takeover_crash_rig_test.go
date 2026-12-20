@@ -78,6 +78,9 @@ type crashRig struct {
 	// lane is a session's own connection, which publishes on role lanes and stores raw messages.
 	lane *natsgo.Conn
 	hold atomic.Pointer[func(contracts.Envelope)]
+	// holdTo, when set, is the hold of the forwards to one subject (holdForwardTo), which the
+	// listener's forward passes after hold.
+	holdTo atomic.Pointer[func(subject string, item contracts.Envelope)]
 	// storeOffsets is, for each forward of the listener's that the stream stored, by its stream
 	// sequence, how far the row's clock ran ahead of the stream's when it did (recordStore).
 	storeOffsets sync.Map
@@ -181,6 +184,9 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, bound holdBound) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
+		}
+		if hold := rig.holdTo.Load(); hold != nil {
+			(*hold)(subject, item)
 		}
 		if unsent := rig.unsent.Load(); unsent != nil {
 			if err := (*unsent)(item); err != nil {
@@ -627,6 +633,28 @@ func (rig *crashRig) holdForwardOf(matches func(contracts.Envelope) bool) (held 
 		<-gate
 	}
 	rig.hold.Store(&hold)
+	release = func() { releaseOnce.Do(func() { close(gate) }) }
+	rig.t.Cleanup(release)
+	rig.releaseGates = append(rig.releaseGates, release)
+	return waiting, release
+}
+
+// holdForwardTo is holdForwardOf for every forward to subject whose envelope matches. A role
+// message's forwards to two holders carry one envelope (roleForward.forwarded) unless the message
+// names a mention key, so the subject alone tells the forward to one holder from the other's. It
+// replaces the holdForwardTo set before it for every forward that starts after it; a forward that
+// already waits in that earlier hold waits there until its own release.
+func (rig *crashRig) holdForwardTo(subject string, matches func(contracts.Envelope) bool) (held <-chan struct{}, release func()) {
+	waiting, gate := make(chan struct{}), make(chan struct{})
+	var heldOnce, releaseOnce sync.Once
+	hold := func(to string, item contracts.Envelope) {
+		if to != subject || !matches(item) {
+			return
+		}
+		heldOnce.Do(func() { close(waiting) })
+		<-gate
+	}
+	rig.holdTo.Store(&hold)
 	release = func() { releaseOnce.Do(func() { close(gate) }) }
 	rig.t.Cleanup(release)
 	rig.releaseGates = append(rig.releaseGates, release)

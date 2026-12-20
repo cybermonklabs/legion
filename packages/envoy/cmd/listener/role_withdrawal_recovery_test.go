@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -150,6 +151,7 @@ func runWithdrawalRecoveryCases(t *testing.T) {
 	for _, name := range []string{"late duplicate winner the holder read", "late duplicate winner the holder has not read"} {
 		t.Run(name, func(t *testing.T) { runLateDuplicateWinner(t, name == "late duplicate winner the holder read") })
 	}
+	t.Run("marked_late_recovery_winner", runMarkedLateRecoveryWinner)
 }
 
 // runTimedOriginalRecovery recovers a withdrawn prompt original its holder's subject holds with
@@ -542,6 +544,296 @@ func runLateDuplicateWinner(t *testing.T, alreadyRead bool) {
 	}
 	if copies := countStoredMatching(t, cfg.client, bus.KeptRoleSubject(role), anyStored); copies != 0 {
 		t.Fatalf("recovery stored %d kept-lane copies of the accepted late winner, want none", copies)
+	}
+}
+
+// runMarkedLateRecoveryWinner recovers a withdrawn prompt original F through its relay while the
+// role moves from holder, which recovery resolved, to next and back. That resolution is held while
+// next claims the role and the clock passes the resolution's fence, so the replacement W stores
+// late on holder's subject and the late-forward rule marks it (withdrawLateForward). Recovery's
+// forward past W to next stores nothing and the relay gives F back. holder claims the role again,
+// and the relay's next recovery of F meets W as its forward's duplicate. holder's relay sends no
+// late frame whose mark stands (relayFrameWithdrawn), so the message reaches holder only past W:
+// holder's consumer receives it once and never W, and F is acknowledged only after that
+// replacement is stored.
+func runMarkedLateRecoveryWinner(t *testing.T) {
+	rig := newCrashRig(t)
+	const origin, holder, next, role = "ses_marked_original", "ses_marked_holder", "ses_marked_next", "marked-winner"
+	rig.gone(origin)
+	rig.gone(holder)
+	rig.gone(next)
+	cfg, ctx := rig.cfg(), testwait.Context(t)
+	setTakeoverFaults(t, cfg, takeoverFaultSet{skipClaimHandover: func(string) bool { return true }})
+	rig.claim(rig.away, origin, role)
+	item, original := indexOriginal(t, cfg.client, origin, role)
+	indexFixture(t, cfg.client, cfg.takeoverFaults, original, nil)
+	rig.claim(rig.away, holder, role)
+	ackFloor := func() uint64 {
+		t.Helper()
+		info, err := rig.consumers.Info(ctx, origin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.AckFloor.Stream
+	}
+
+	resolving, resolve := make(chan struct{}), make(chan struct{})
+	letResolve := sync.OnceFunc(func() { close(resolve) })
+	defer letResolve()
+	redelivered, reread := make(chan struct{}), make(chan struct{})
+	letReread := sync.OnceFunc(func() { close(reread) })
+	defer letReread()
+	var paused sync.Once
+	var reads atomic.Int32
+	setTakeoverFaults(t, cfg, takeoverFaultSet{
+		skipClaimHandover: func(string) bool { return true },
+		recoveryHolderLive: func(r, h string) {
+			if r == role && h == holder {
+				paused.Do(func() {
+					close(resolving)
+					<-resolve
+				})
+			}
+		},
+		beforeRelayRead: func(s string, seq uint64) {
+			if s == origin && seq == original.Sequence && reads.Add(1) == 2 {
+				close(redelivered)
+				<-reread
+			}
+		},
+	})
+	var winner atomic.Uint64
+	var failNext atomic.Bool
+	var failed atomic.Int32
+	rig.unsentOf(func(forwarded contracts.Envelope) error {
+		if forwarded.PayloadSummary != item.PayloadSummary || !failNext.CompareAndSwap(true, false) {
+			return nil
+		}
+		failed.Add(1)
+		return fmt.Errorf("%w: the flush after the publish failed", bus.ErrForwardNotStored)
+	})
+	met, proceed := make(chan struct{}), make(chan struct{})
+	letProceed := sync.OnceFunc(func() { close(proceed) })
+	defer letProceed()
+	var meeting sync.Once
+	var replaced struct {
+		sync.Mutex
+		seq, floor uint64
+		err        error
+	}
+	rig.afterStoreOf(func(forwarded contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if forwarded.PayloadSummary != item.PayloadSummary {
+			return ack, nil
+		}
+		w := winner.Load()
+		switch {
+		case w == 0 && !ack.Duplicate:
+			winner.Store(ack.Sequence)
+			failNext.Store(true)
+		case ack.Duplicate && ack.Sequence == w:
+			meeting.Do(func() {
+				close(met)
+				<-proceed
+			})
+		case !ack.Duplicate && ack.Sequence > w:
+			replaced.Lock()
+			if replaced.seq == 0 {
+				replaced.seq = ack.Sequence
+				if info, err := rig.consumers.Info(ctx, origin); err != nil {
+					replaced.err = err
+				} else {
+					replaced.floor = info.AckFloor.Stream
+				}
+			}
+			replaced.Unlock()
+		}
+		return ack, nil
+	})
+
+	old := rig.relayed(origin, answerDone)
+	testwait.Receive(t, "recovery's live holder snapshot of "+holder+" before its resolution returns", resolving)
+	rig.claim(rig.away, next, role)
+	rig.clock.advance(takeoverRecordLife + time.Minute)
+	letResolve()
+	testwait.Receive(t, "the original's next delivery to its relay, once recovery's forward past W stored nothing", redelivered)
+	w := winner.Load()
+	if w == 0 {
+		t.Fatalf("recovery stored no replacement on %s's subject", holder)
+	}
+	stored, err := readStoredAt(ctx, cfg.client, contracts.LegacyAgentSubject(holder), w)
+	if err != nil {
+		t.Fatalf("read W at %d on %s's subject: %v", w, holder, err)
+	}
+	if !frameStoredLate(item, cfg.takeoverFaults.frameStoredAt(stored.Subject, stored.Sequence, stored.Time)) {
+		t.Fatalf("W at %d on %s's subject was not stored late", w, holder)
+	}
+	if marks := legacyWithdrawalMarks(t, rig, role, item.EventID); marks != 1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks of W, want the late-forward rule's one", marks)
+	}
+	if got := failed.Load(); got != 1 {
+		t.Fatalf("recovery's forward past W to %s failed %d times, want once", next, got)
+	}
+	if copies := copiesOn(rig, next, item.EventID); len(copies) != 0 {
+		t.Fatalf("%s's subject holds %d copies of the message, want none: recovery's one forward past W stored nothing", next, len(copies))
+	}
+	if floor := ackFloor(); floor >= original.Sequence {
+		t.Fatalf("the original was acknowledged though its recovery past W failed: floor=%d original=%d", floor, original.Sequence)
+	}
+	rig.claim(rig.away, holder, role)
+	if got := rig.holder(role); got != holder {
+		t.Fatalf("the claim of %s names %q, want %s back", role, got, holder)
+	}
+	letReread()
+	testwait.Receive(t, "the next recovery's forward to "+holder+" to meet W as its duplicate", met)
+	if floor := ackFloor(); floor >= original.Sequence {
+		t.Fatalf("the original was acknowledged before its next recovery settled: floor=%d original=%d", floor, original.Sequence)
+	}
+	letProceed()
+	awaitAcked(t, rig.consumers, origin, original.Sequence)
+	if got := framesOf(rig.throughMarker(old, origin), item.PayloadSummary); len(got) != 0 {
+		t.Fatalf("the withdrawn original reached its old recipient: %v", frameEvents(got))
+	}
+	stand := rig.relayed(holder, answerDone)
+	got := framesOf(rig.throughHandover(stand, holder, role), item.PayloadSummary)
+	if len(got) != 1 || got[0].item.EventID != item.EventID || got[0].seq == w {
+		t.Fatalf("%s's consumer received the message %d times %v, want event %s exactly once, never the marked W at %d", holder, len(got), frameEvents(got), item.EventID, w)
+	}
+	replaced.Lock()
+	defer replaced.Unlock()
+	if replaced.err != nil || replaced.seq != got[0].seq || replaced.floor >= original.Sequence {
+		t.Fatalf("the delivered replacement at %d: stored at %d with the original's floor at %d (%v), want it stored before the original at %d was acknowledged",
+			got[0].seq, replaced.seq, replaced.floor, replaced.err, original.Sequence)
+	}
+}
+
+// TestAFreshLateWinnerTheLaneMarksOutlivesALaneCrash holds a role message pinned to B, has a
+// recovery store a fresh late replacement W that the lane then marks, and crashes the lane before
+// its next step. The lane's forward to B stores nothing and leaves its outcome unknown, so the
+// lane pins the message to B. A relay's recovery of the message's withdrawn prompt original on A's
+// subject resolves B and stores W on B's subject under the lane's own forward id: late by the
+// message's age, prompt for the recovery's own resolution, so recovery accepts it unmarked. Before
+// recovery reads W's receipt, B hands the role back and loses its session record, and C claims the
+// role from no claim, which writes no takeover record. The lane's next attempt meets W as its
+// forward's duplicate on the subject of a holder with no record and marks W (withdrawPinnedCopy).
+// The lane then crashes: its forward to C waits in the rig's forward, and no stop, keep or settle
+// of the forwarder runs. Recovery acknowledges the original, B returns, and another listener
+// sweeps the role's kept lane. With the forward to C still held, the row reads what owns the
+// message - a keep, another path, or nothing - and counts its deliveries to B and C under its
+// event id, since a count after the release would include the forward a crash never makes. The
+// message must reach a holder at least once.
+func TestAFreshLateWinnerTheLaneMarksOutlivesALaneCrash(t *testing.T) {
+	t.Parallel()
+	rig := newCrashRig(t)
+	const a, b, c, role, message = "ses_freshlate_a", "ses_freshlate_b", "ses_freshlate_c", "fresh-late", "a lane message whose fresh late winner the lane marks"
+	cfg, ctx := rig.cfg(), testwait.Context(t)
+	subjectA, subjectB, subjectC := contracts.LegacyAgentSubject(a), contracts.LegacyAgentSubject(b), contracts.LegacyAgentSubject(c)
+	rig.gone(a)
+	rig.gone(b)
+	if recorder := rig.claimThrough(rig.away, b, role, lateForwardProcess); recorder.Code != http.StatusOK {
+		t.Fatalf("%s claims %s: status %d %s; want 200", b, role, recorder.Code, recorder.Body.String())
+	}
+	next := rig.relayed(c, answerDone)
+
+	var forwardsToB atomic.Int32
+	retried, releaseRetry := rig.holdForwardTo(subjectB, func(item contracts.Envelope) bool {
+		return item.PayloadSummary == message && item.KeptAt == nil && forwardsToB.Add(1) == 2
+	})
+	var unsent atomic.Bool
+	unsent.Store(true)
+	rig.unsentOf(func(item contracts.Envelope) error {
+		if item.PayloadSummary != message || item.KeptAt != nil || !unsent.CompareAndSwap(true, false) {
+			return nil
+		}
+		return fmt.Errorf("%w: the flush after the publish failed", bus.ErrForwardNotStored)
+	})
+	var winner atomic.Uint64
+	var laneMetW atomic.Bool
+	stored, resume := make(chan struct{}), make(chan struct{})
+	letResume := sync.OnceFunc(func() { close(resume) })
+	defer letResume()
+	rig.afterStoreOf(func(item contracts.Envelope, ack bus.StoredAck) (bus.StoredAck, error) {
+		if item.PayloadSummary != message || item.KeptAt != nil {
+			return ack, nil
+		}
+		switch {
+		case !ack.Duplicate && winner.CompareAndSwap(0, ack.Sequence):
+			close(stored)
+			<-resume
+		case ack.Duplicate && ack.Sequence == winner.Load():
+			laneMetW.Store(true)
+		}
+		return ack, nil
+	})
+
+	item := rig.onLane(role, message)
+	testwait.Receive(t, "the lane's forward once more to "+b+" after its first forward's outcome was unknown", retried)
+	// The message's withdrawn prompt original on a's subject, as the lane forwards it there: an
+	// explicitly identified fixture with its index fact.
+	forward := roleForward{item: item, sessionID: a}
+	ack, err := cfg.client.PublishStoredAck(ctx, subjectA, forward.forwarded(), forward.msgID(subjectA))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := readStoredAt(ctx, cfg.client, subjectA, ack.Sequence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexFixture(t, cfg.client, cfg.takeoverFaults, original, nil)
+	rig.clock.advance(lateFrameAge + time.Minute)
+	rig.relayed(a, answerDone)
+	testwait.Receive(t, "recovery's replacement W on "+b+"'s subject, before recovery reads its receipt", stored)
+	w := winner.Load()
+	frame, err := readStoredAt(ctx, cfg.client, subjectB, w)
+	if err != nil {
+		t.Fatalf("read W at %d on %s's subject: %v", w, b, err)
+	}
+	if !frameStoredLate(item, cfg.takeoverFaults.frameStoredAt(frame.Subject, frame.Sequence, frame.Time)) {
+		t.Fatalf("W at %d on %s's subject was not stored late by the message's age", w, b)
+	}
+	releaseRoleThrough(t, rig.away, rig.harness.registry, b, role, lateForwardProcess)
+	deleteSessionRecord(t, rig, b)
+	rig.claim(rig.mux, c, role)
+	if records, err := cfg.client.TakeoverRecords(ctx, role); err != nil || len(records) != 0 {
+		t.Fatalf("%s's claim from no claim left takeover records %+v (%v), want none", c, records, err)
+	}
+	crashed, _ := rig.holdForwardTo(subjectC, func(item contracts.Envelope) bool { return item.PayloadSummary == message })
+	unsent.Store(true)
+	releaseRetry()
+	testwait.Receive(t, "the lane's forward to "+c+" once it marked W, the step its crash never makes", crashed)
+	if !laneMetW.Load() {
+		t.Fatalf("the lane's pinned forward to %s did not meet W at %d as its duplicate", b, w)
+	}
+	if marks := legacyWithdrawalMarks(t, rig, role, item.EventID); marks != 1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks of W, want the lane's one", marks)
+	}
+	letResume()
+	awaitAcked(t, rig.consumers, a, original.Sequence)
+
+	back := startSessionStandIn(t, rig.url, b, answerDone)
+	rig.register(rig.mux, b, "epoch-2")
+	rig.sweep(rig.anotherListener(), role)
+	toB := framesOf(rig.throughMarker(back, b), message)
+	floorB := processedAckFloor(t, rig, b)
+	toC := framesOf(rig.throughHandover(next, c, role), message)
+	delivered := 0
+	for _, frame := range append(append([]relayedFrame(nil), toB...), toC...) {
+		if frame.item.EventID == item.EventID {
+			delivered++
+		}
+	}
+	kept := keptCopiesOf(t, rig, role, item.EventID)
+	owner := "nothing"
+	switch {
+	case kept > 0:
+		owner = fmt.Sprintf("a keep: %d copies of the message on %s's kept lane", kept, role)
+	case delivered > 0:
+		owner = fmt.Sprintf("another path: %d deliveries, to %s %v and to %s %v", delivered, b, frameEvents(toB), c, frameEvents(toC))
+	}
+	t.Logf("with the lane's forward to %s held: the message %s reached a holder %d times (%s %v, %s %v); owner: %s. W at %d on %s's subject, %d withdrawal marks of it, %s's consumer acknowledged through %d, %d copies on %s's subject, the original at %d acknowledged",
+		c, item.EventID, delivered, b, frameEvents(toB), c, frameEvents(toC), owner, w, b,
+		legacyWithdrawalMarks(t, rig, role, item.EventID), b, floorB, len(copiesOn(rig, c, item.EventID)), c, original.Sequence)
+	if delivered == 0 {
+		t.Fatalf("the message %s reached no holder after the lane crashed between W's mark and its forward to %s: owner %s", item.EventID, c, owner)
 	}
 }
 
