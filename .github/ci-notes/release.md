@@ -20,8 +20,17 @@ module it links, so it holds no write scope and no secret, uploads what it made 
 and ends in a tripwire (`release-push.sh no-credential`) that fails when a credential is reachable
 from it anyway. Each build job's names job, between it and publish, checks what that build hands
 publish for private names with the deployment's term list, which no build job holds: the changelog
-entries publish writes into the release's body, and claude_envoy_names the two plugins' packed
-builds too.
+entries publish writes into the release's body and, for each plugin, the packed tarball publish
+hands npm.
+The Pi tarballs hold public upstream text that the check's committed rules mistake for private
+names, so `check-private-names.sh` lets two audited units of it pass, keyed by their packed paths,
+and nothing else. The first is the NATS client's property in `packages/pi-envoy/dist/envoy.js`,
+once, and only while it stands in the 62 bytes the client compiles to; a version stamp elsewhere
+in that bundle does not matter. The second is the listed matches of the company's capitalized
+word in six files of the compound-engineering package that pi-legion bundles, only while each
+file's whole bytes are the audited ones. A Bun or NATS change to those 62 bytes, or a
+compound-engineering update that changes one of the six files, fails that package's names job
+until a person approves a new inventory in the script. Neither unit excuses a term of the list.
 A names job runs no dependency code, and publish runs a package's release only when its names job
 succeeded. The publish job holds the credentials and runs no dependency code: only
 release-push.sh, git, gh, jq, sha256sum, npm (view, and publish of a handed tarball) and the

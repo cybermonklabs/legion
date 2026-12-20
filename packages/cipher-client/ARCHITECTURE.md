@@ -11,7 +11,7 @@ This package has no `AGENTS.md` or `README.md`.
 
 - Identity sources: a pod's projected token, a Compute Engine machine's metadata token, a workload identity pool, a GitHub Actions run, a person's sign-in, and a device login for a machine with no platform identity.
 
-- Sign-ins: where a person's sign-in on this machine lives, which person a session acts for, and when a sign-in this machine cannot renew is passed over for the machine's own identity.
+- Sign-ins: where a person's sign-in on this machine lives, which person a session acts for, the sign-in client that renews it, which the environment names or else the machine's settings file `~/.config/agent-secrets/config` (`src/settings-file.ts`), read as `agent-secrets` reads it, and when a sign-in this machine cannot renew is passed over for the machine's own identity.
 
 - Proof: the one RFC 9449 signer, which also signs the broker's own session proof.
 

@@ -58,7 +58,7 @@ var (
 )
 
 // ValidSlot reports whether slot may name a pod enrollment's slot: one of several independent
-// identities in one pod, such as a Legion role and its generation. The empty slot is the
+// identities in one pod, such as a Legion claim's agent and its generation. The empty slot is the
 // enrollment's one identity and is not a slot value.
 func ValidSlot(slot string) bool {
 	return slotPattern.MatchString(slot)

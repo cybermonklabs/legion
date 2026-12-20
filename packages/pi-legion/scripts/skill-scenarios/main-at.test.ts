@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { MAIN_ACTIVITY, MainAtRefusal, mainAtFrom } from "./case-patch";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { githubToken, MAIN_ACTIVITY, MainAtRefusal, mainAtFrom } from "./case-patch";
 import type { Fetch } from "./production-dispatch";
 
 type Push = {
@@ -206,4 +207,29 @@ test("mainAt reads the pages back to the moment and no further", async () => {
   asked.length = 0;
   await mainAt("2026-11-16T15:45:00Z");
   expect(asked).toEqual([MAIN_ACTIVITY, pageUrl(1), pageUrl(2), pageUrl(3), pageUrl(4)]);
+});
+
+// GitHub answers 60 reads an hour from one address with no token and 5,000 on one, and the stage
+// reads a page of main's activity for each case it stages.
+// Control: mainAtFrom sends the same headers whatever the environment holds.
+test("the read of main's activity carries the environment's GitHub token, and no authorization where it sets none", async () => {
+  const sentBy = async (env: Record<string, string | undefined>) => {
+    const sent: (string | null)[] = [];
+    const answer = githubActivity(NOV_16);
+    const read: Fetch = async (url, init) => {
+      sent.push(new Headers(init.headers).get("authorization"));
+      return answer(url, init);
+    };
+    await mainAtFrom(read, githubToken(env))("2026-11-16T15:45:00Z");
+    return sent;
+  };
+  const own = fixtureSecret("gh");
+  const actions = fixtureSecret("actions");
+  expect(await sentBy({ GH_TOKEN: own, GITHUB_TOKEN: actions })).toEqual(
+    Array(5).fill(`Bearer ${own}`)
+  );
+  expect(await sentBy({ GH_TOKEN: "", GITHUB_TOKEN: actions })).toEqual(
+    Array(5).fill(`Bearer ${actions}`)
+  );
+  expect(await sentBy({})).toEqual(Array(5).fill(null));
 });
