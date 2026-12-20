@@ -4,11 +4,12 @@ body: |-
   the request alone, never from the placeholder it carries. For a grant of routed GitHub secrets
   (a profile's `serves`), and for a github-app name of no `serves`, it reads the account from the
   `Cipher-Repository` header (which it still removes before forwarding), the REST path, the GraphQL
-  names, a search's `repo:`/`org:`/`user:` qualifiers, and, only when none of them names one, the
-  repository of each node id of a type GitHub keeps inside one repository (a pull request, an issue,
-  their reviews and comments, and the like), which it asks GitHub for with `GET /repositories/{id}`
-  under each routed secret in turn and holds per pod; a node id of any other type, a ProjectV2's or
-  a team's, names none. A GraphQL body is read once, up to a mebibyte, in time linear in its size.
+  names, a search's `repo:`/`org:`/`user:` qualifiers, and, beside them, the repository of each node
+  id of a type GitHub keeps inside one repository (a pull request, an issue, their reviews and
+  comments, and the like), at most 8 of them, which it asks GitHub for with `GET /repositories/{id}`
+  under each routed secret in turn and holds per pod for the token that read it; a node id of any
+  other type, a ProjectV2's or a team's, names none. A GraphQL body is read once, up to a mebibyte,
+  in time linear in its size. The chooser runs for GitHub's own hosts alone.
   The call goes under the one routed secret whose `serves` covers that repository. A call that
   names no repository is refused 400 `GITHUB_ACCOUNT_UNNAMED`,
   one that names two accounts 400 `GITHUB_ACCOUNTS_MIXED`, a repository id no routed secret can read

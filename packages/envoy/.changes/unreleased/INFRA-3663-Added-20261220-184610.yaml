@@ -1,0 +1,18 @@
+kind: Added
+body: |-
+  A routed name whose value is a stored token is held at its writes, and its reads go as routed:
+  a `GET` or `HEAD`, or a GraphQL document of no mutation, goes under the token by the header or a
+  repository it names. Any other REST call must name a repository its `serves` covers in its path
+  (`/repos/OWNER/REPO/…`, or git's `/OWNER/REPO`), never by `Cipher-Repository` alone and never on
+  an account's route; a GraphQL mutation must be its document's one operation, name a repository
+  other than by the header, and hold no node id whose repository the broker does not read; a
+  GraphQL body the broker does not read is refused. Each is 403 `GITHUB_REPOSITORY_NOT_SERVED`.
+  An allow row of `POST` may name `"operation": "query"`: a request such rows alone admit goes out
+  only when its body is a GraphQL document of one operation, a query, and is refused 403
+  `REQUEST_NOT_ALLOWED` otherwise, so a read-only GitHub profile carries `gh`'s GraphQL reads. The
+  profiles file refuses an App profile's `serves` entry of one repository (an App serves each
+  account whole, `OWNER/*`) and a `serves` beside `github.repositories`. The pod keeps an owner
+  lookup's answer for the token GitHub showed it to, not the secret's name.
+time: 2026-12-20T18:46:10Z
+custom:
+  Issue: INFRA-3663

@@ -1032,7 +1032,10 @@ So a revoke of a read profile's grant withholds its write sibling too.
 A profile's `serves` names the GitHub repositories the airlock proxy chooses that secret for, each
 `OWNER/*` (every repository of the owner) or `OWNER/REPO`, compared without regard to case; such a
 profile is *routed*. The profiles file is refused for `serves` beside `github.value` `token` or
-`app`, an entry of another shape, an entry of an owner `github.accounts` does not name, an empty
+`app`, an entry of another shape, an entry of an owner `github.accounts` does not name, an App
+profile's entry of one repository (its installation token reaches every repository the
+installation reaches on the account, so an App profile serves each account whole, `OWNER/*`), an
+entry beside `github.repositories`, an empty
 list, a routed profile with no `requesters` of its own (its source's requesters tag is not in the
 file, so whom it serves could not be checked; a profile with no `serves` is held to nothing new),
 and two routed profiles that serve one repository (`acme/*` and `acme/a`, or one entry twice) for a
@@ -2160,7 +2163,14 @@ credential of it may go and how it goes in, for every secret of the kind:
 - `allow` (optional): rows of a method and a `pathPrefix`. A prefix holds a path that equals it or
   continues it at a `/`, so `/storage-limit` holds `/storage-limit/7` and not
   `/storage-limitX`. With no `allow`, any method and path on the kind's hosts; an empty list
-  allows nothing. A kind's row names no host.
+  allows nothing. A kind's row names no host. A row of `POST` may name `"operation": "query"`, as
+  `{"method": "POST", "pathPrefix": "/graphql", "operation": "query"}` does: where a request's
+  rows admit it by such rows alone, the proxy reads its body and forwards it only when it is a
+  GraphQL document of one operation, a query, and refuses a mutation, a second operation, a
+  subscription and a body it cannot read `403 REQUEST_NOT_ALLOWED`. So a read-only GitHub profile
+  of `GET` and `HEAD` rows carries `gh`'s GraphQL reads (`gh repo view`, `gh pr list`, `gh pr
+  view`, `gh issue view`) and no write. The load refuses another operation, and one on a method
+  but `POST`.
 - `ways` (at least one): how a credential of the kind goes into a call: `swap` (a stored value
   swapped in), `mint` (a token the broker mints and swaps in), `sign` (an AWS key pair, signed
   with again), `exchange` (an Entra identity, exchanged at Microsoft's token endpoint) or `dpop`.
@@ -2189,8 +2199,9 @@ A profile may narrow its one source further with an `allow` of its own: the prox
 request only when the kind's `allow` and the profile's `allow` both allow it, so a profile narrows
 its kind and never widens it. A profile's row may name a `host`, which must be one of its kind's
 hosts, and then allows the request on that host alone. Each policy load refuses a profile row that
-no row of its kind covers (same method, no host or the same host, and a prefix that the kind's
-prefix holds at a `/`: `profile-allow-outside-kind`) and a row whose host the kind does not bind
+no row of its kind covers (same method, no host or the same host, no operation or the same
+operation, and a prefix that the kind's prefix holds at a `/`: `profile-allow-outside-kind`) and a
+row whose host the kind does not bind
 (`profile-allow-host`). The narrowing must also be in the store: a profile with an `allow` whose
 source does not carry the tag `proxy-narrowed=true` is refused (`profile-allow-not-narrowed`), and
 a secret tagged `proxy-narrowed=true` is served through exactly one profile, which has an `allow`.
@@ -2493,17 +2504,32 @@ never the placeholder it carries: the `Cipher-Repository: OWNER/REPO` header (wh
 then the path (`/repos/{owner}/{repo}/…`, `/orgs/{owner}`, `/users/{owner}`, `/repositories/{id}/…`
 on an API host, and git's `/{owner}/{repo}` on `github.com`), then the owners and repositories a
 GraphQL document and its variables name, and the `repo:`, `org:` and `user:` qualifiers of a
-search, and only when none names one, the node ids the request holds of the types GitHub keeps
-inside one repository (a pull request, an issue, their reviews and comments), whose repository's
-owner it asks GitHub once and keeps. It then uses the one name of the grant whose `serves` covers
-that repository (a name of no `serves` covers each account it holds a placeholder for), with the
-installation token of that account. A request it cannot place is refused, and nothing reaches
-GitHub: `400 GITHUB_ACCOUNT_UNNAMED` when the request names no account, a node id of another type
-or of the legacy form included (the answer says to name the repository with `-R OWNER/REPO` or the
-header), `400 GITHUB_ACCOUNTS_MIXED` when it names two, `400 GITHUB_REPOSITORY_UNKNOWN` for a
-repository id GitHub answers 404 under every name of the grant, `403 GITHUB_REPOSITORY_NOT_SERVED`
-when no name of the grant serves the repository, and `400 GITHUB_REPOSITORY_SERVED_TWICE` when two
-do; each answer names the repository and the names it read. GitHub's Event Streams (`gh event`)
+search, and beside them the node ids the request holds of the types GitHub keeps inside one
+repository (a pull request, an issue, their reviews and comments), whose repository's owner it
+asks GitHub once for each token and keeps for that token. It then uses the one name of the grant
+whose `serves` covers that repository (a name of no `serves` covers each account it holds a
+placeholder for), with the installation token of that account. A request it cannot place is
+refused, and nothing reaches GitHub: `400 GITHUB_ACCOUNT_UNNAMED` when the request names no
+account, a node id of another type or of the legacy form included (the answer says to name the
+repository with `-R OWNER/REPO` or the header), or names more than 8 repositories by node id,
+`400 GITHUB_ACCOUNTS_MIXED` when it names two accounts, a node id's among them,
+`400 GITHUB_REPOSITORY_UNKNOWN` for a repository id GitHub answers 404 under every name of the
+grant, `403 GITHUB_REPOSITORY_NOT_SERVED` when no name of the grant serves the repository, and
+`400 GITHUB_REPOSITORY_SERVED_TWICE` when two do; each answer names the repository and the names
+it read. An App profile's `serves` names each account whole, `OWNER/*`, since its installation
+token reaches every repository the installation reaches there. A routed name whose value is a
+stored token, such as a person's token of public repositories, reaches everything its account
+reaches, so for it writes are the boundary and reads are not. A read (a `GET` or `HEAD`, or a
+GraphQL document of no mutation) goes under it as routed above, by the header or a repository it
+names, and reads what the token reads. Any other REST call must name a repository its `serves`
+covers in its path (`/repos/{owner}/{repo}/…`, or git's `/{owner}/{repo}` on `github.com`),
+never by the header alone and never on an account's route; a GraphQL mutation must be its
+document's one operation, name a repository other than by the header, and hold no node id whose
+repository the broker does not read (a project's, a user's, an organization's, a team's); and a
+GraphQL body the broker does not read is refused, since it cannot tell a read from a write. Each
+is `403 GITHUB_REPOSITORY_NOT_SERVED`, naming the part refused. An installation token needs none
+of this: GitHub refuses it on another installation's repository. The profile's `allow` holds
+either as it holds every call. GitHub's Event Streams (`gh event`)
 go the same way: a create (`POST /event-subscriptions`) names its repository by its body's
 `resource_url`, a pull request's URL, and the broker records which name, slot and installation
 made the subscription, in the store every broker pod reads; a later call by the subscription's id
