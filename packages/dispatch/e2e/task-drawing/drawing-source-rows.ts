@@ -37,14 +37,13 @@ function heldSource(root: Locator, what: string): Promise<string> {
 const WORKER_CHUNK = /\/assets\/markdown-parse\.worker[^/]*\.js(\?.*)?$/;
 const SERIALIZER_CHUNK = /\/assets\/markdown-serializer[^/]*\.js(\?.*)?$/;
 
-/** The pending fallback of `askId`'s short row in the Inbox of the page `open` loads: every
+/** The pending fallback of `askId`'s short row in the Inbox of a page of `context`: every
  *  display tree is stripped from `context`'s answers, so the preview parses in the browser, and
  *  the parse worker's chunk is held until `release`, or until a read here fails. Answers the exact
  *  source the preview holds while its parse is owed, and how many requests for the chunk the route
  *  held. */
 async function pendingFallback(
   context: BrowserContext,
-  open: (path: string) => Promise<Page>,
   askId: string,
   what: string
 ): Promise<{
@@ -62,7 +61,7 @@ async function pendingFallback(
       await workerHeld;
       await route.continue();
     });
-    const page = await open("/");
+    const page = await pageOf(context, "/");
     const preview = inboxRow(page, askId).locator("[data-markdown-preview]");
     await expect(preview, `${what}: the preview owes its parse`).toHaveAttribute(
       "data-markdown-pending"
@@ -77,13 +76,12 @@ async function pendingFallback(
   }
 }
 
-/** The failed fallback of `askId`'s short row in the Inbox of the page `open` loads: the drawing
+/** The failed fallback of `askId`'s short row in the Inbox of a page of `context`: the drawing
  *  engine's chunk is refused, with the tab's three recovery reloads spent from its first script
  *  on, as `recordTabReloads` of e2e/shell.ts spends them, so the refusal reloads nothing. Answers
  *  the exact source the preview holds, and how many requests for the chunk the route refused. */
 async function failedFallback(
   context: BrowserContext,
-  open: (path: string) => Promise<Page>,
   askId: string,
   what: string
 ): Promise<{ readonly held: string; readonly serializerRequestsRefused: number }> {
@@ -99,7 +97,7 @@ async function failedFallback(
     refused += 1;
     await route.abort();
   });
-  const page = await open("/");
+  const page = await pageOf(context, "/");
   const preview = inboxRow(page, askId).locator("[data-markdown-preview]");
   await expect(preview, `${what}: the preview's drawing failed`).toHaveAttribute(
     "data-markdown-fallback"
@@ -125,12 +123,7 @@ export async function pendingSourceRow(browser: Browser, testInfo: TestInfo): Pr
   const alice = await asUser(browser, "alice");
   let release = () => {};
   try {
-    const pending = await pendingFallback(
-      alice,
-      (path) => pageOf(alice, path),
-      ask.id,
-      "pending fallback"
-    );
+    const pending = await pendingFallback(alice, ask.id, "pending fallback");
     release = pending.release;
     expect(pending.held, "pending fallback: the preview holds the question's exact source").toBe(
       fixture.markdown
@@ -171,7 +164,6 @@ export async function failedSourceRow(browser: Browser, testInfo: TestInfo): Pro
   try {
     const { held, serializerRequestsRefused } = await failedFallback(
       alice,
-      (path) => pageOf(alice, path),
       ask.id,
       "failed fallback"
     );

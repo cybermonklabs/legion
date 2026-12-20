@@ -16,7 +16,7 @@
  *
  * The forms are the four corpus files of the plan's "Fixtures": checked and unchecked, before a
  * heading and before a quote. The negative shapes are those of "Drawing predicate cases", each of
- * which must keep pinned main's drawing: another value in the form's place, words before or after
+ * which must still show its comment: another value in the form's place, words before or after
  * the comment, the comment in a later paragraph, in an ordinary item and in a plain paragraph. A
  * shape the published write refuses is seeded by the authenticated test hook with its exact bytes
  * and the generator's tree, after the refusal is recorded (`e2e/task-drawing/seed.ts`).
@@ -605,7 +605,7 @@ test("task drawing/headline: the reference picker's ask row projects its matched
 
 // SLOW(>=2s): a comment, a message and a broadcast written, the Conversation and the Broadcasts
 // page drawn from their trees, and then again with every display tree taken out.
-test("task drawing/body-controls: comment, message and broadcast bodies keep the comment-dropping display reading they have at pinned main", async ({
+test("task drawing/body-controls: comment, message and broadcast bodies keep the comment-dropping display reading", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(180_000);
@@ -614,7 +614,7 @@ test("task drawing/body-controls: comment, message and broadcast bodies keep the
   const evidence = new RowEvidence(testInfo, "task drawing/body-controls");
   for (const { kind, tree } of written) {
     expect(tree, `the ${kind}'s write answered its body tree`).toBeDefined();
-    // DisplayBody already leaves every comment out, at pinned main as at the head.
+    // DisplayBody already leaves every comment out.
     expect(
       htmlOccurrences((tree as DocumentJSON | undefined) ?? { type: "doc" }),
       `the ${kind}'s body tree holds no html node`

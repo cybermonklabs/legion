@@ -4,8 +4,8 @@
  * method step
  *
  * The rows of the task-comment drawing plan (task `drawing-proof`) that hold more than one surface
- * at a time, each on one production mount of "Drawing surfaces and input modes". The compact
- * comparison contexts use Dispatch A; both processes serve the head in this run.
+ * at a time, each on one production mount of "Drawing surfaces and input modes". Every page is
+ * Dispatch A's; both processes serve the head in this run.
  *
  * - **Reference.** A compact surface shows no box, so the head's words are held to the head drawing
  *   a separate copy of the same answer with only the qualifying comment atom removed, and its
@@ -20,18 +20,18 @@
  *   every step holds each `html` node's drawing to the predicate read off the editor's own tree,
  *   and each hidden comment's mark to the editor's selection.
  *
- * The editor, version, source-fallback, body and graph-excerpt reads are the one-process file's
- * (`task-comment-drawing.e2e.ts`), which calls the same row helpers. A negative shape of "Drawing
- * predicate cases", of which the reference takes nothing out, draws as the reference does and
- * shows each of its comments.
+ * A negative shape of "Drawing predicate cases", of which the reference takes nothing out, draws
+ * as the reference does and shows each of its comments. The editor, version, source-fallback,
+ * body and graph-excerpt reads are the one-process file's (`task-comment-drawing.e2e.ts`); this
+ * file holds the compact surfaces and the transitions, which need two processes serving the head.
  */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-import { baseUrl, createIssue } from "./api";
+import { createIssue } from "./api";
 import { binaryB, webDistOf } from "./harness-processes";
 import { searchPath } from "./search";
-import { expectPageBuild, formAtom, ordinalAtom } from "./task-drawing/builds";
+import { closeBuilds, formAtom, openBuilds, ordinalAtom, pageAt } from "./task-drawing/builds";
 import {
   answerFormFixture,
   formFixtures,
@@ -47,7 +47,6 @@ import {
   inboxQuestion,
   openPickerAskRow,
 } from "./task-drawing/mounts";
-import { closeBuilds, openBuilds, pageAt } from "./task-drawing/reference-builds";
 import { askRow, type SearchCases, searchRow } from "./task-drawing/reference-rows";
 import {
   askFixtures,
@@ -89,18 +88,12 @@ import {
 import { htmlOccurrences } from "./task-drawing/trees";
 import { expect, type Page, test } from "./test";
 
-// Some shared row helpers use the round-robin proxy without pinning a process. Run them only
-// when both processes serve this tree, as in CI's dashboard run, not a cross-build run.
+// Seeding writes go through the round-robin proxy, so either process may take them; run only when
+// both processes serve this tree, as in CI's dashboard run.
 test.skip(
   binaryB !== undefined || webDistOf("a") !== webDistOf("b"),
   "requires both Dispatch processes to serve this tree"
 );
-
-// The database reset is the `test` this file imports (e2e/test.ts); the round-robin proxy's log,
-// which `expectPageBuild` reads, is not in the database, so it is cleared here.
-test.beforeEach(async () => {
-  expect((await fetch(new URL("/_proxy/reset", baseUrl), { method: "POST" })).status).toBe(204);
-});
 
 // SLOW(>=2s): thirteen asks, two contexts, and each ask's card picked on each.
 test("task drawing/block-small against the reference: the card question draws as the head draws its tree without the form's comment", async ({
@@ -259,9 +252,9 @@ test("task drawing/inline-fragment against the reference: the hover card draws t
   );
   try {
     const path = `/issues/${sourceKey}/conversation`;
-    const head = await pageAt(builds.head, "a", path);
+    const head = await pageAt(builds.head, path);
     const answers = watchAnswers(head, (read) => read.endsWith("/text"));
-    const reference = await pageAt(builds.reference, "a", path);
+    const reference = await pageAt(builds.reference, path);
     const carried: Carried[] = [];
     for (const target of targets) {
       const name = target.fixture.name;
@@ -355,7 +348,6 @@ test("task drawing/headline against the reference: the picker's ask row projects
       expect(drawn, `${name}: the head projects what it projects of the reference`).toBe(referred);
       evidence.add({ case: name, head: drawn, reference: referred });
     }
-    await expectPageBuild(head, "a");
     expectConsumed(await paintInputs(head), "plainLines", carried);
     evidence.add({ references: builds.taken });
   } finally {

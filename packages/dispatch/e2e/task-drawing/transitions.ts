@@ -31,7 +31,7 @@ import { type Browser, type BrowserContext, type CDPSession, expect, type Page }
 import { type DocWire, installDocWire, updateOf, type WireFrame } from "../witness/doc-wire";
 import { frameOf, manifestOf, schemaQuery } from "../witness/room-probe";
 import { pendingIn, treeOf } from "../witness/shadow";
-import { expectPageBuild, headContext } from "./builds";
+import { headContext } from "./builds";
 import type { DrawingFixture } from "./fixtures";
 import { holdsForm, placeCaretInTask, readStep, type StepReading } from "./keys";
 import { openLiveDocument } from "./mounts";
@@ -153,7 +153,6 @@ export async function seededEditor(
       `${fixture.name}: the first sync answer is the full fixture tree before any key`
     ).toEqual(comparable(fixture.tree, ids));
     await openLiveDocument(head, seeded.issueKey);
-    await expectPageBuild(head, "a");
     await expect(documentEditor(head)).toHaveAttribute("contenteditable", "true");
     return { close: () => context.close(), head, ids, key: seeded.issueKey };
   } catch (error) {

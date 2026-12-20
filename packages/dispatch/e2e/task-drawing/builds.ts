@@ -1,10 +1,8 @@
-/** The contexts the rows of `task-comment-drawing.multiprocess.e2e.ts` draw in, and the
- *  reference a compact row holds the head's drawing to.
+/** The two contexts a compact row of `task-comment-drawing.multiprocess.e2e.ts` draws in, and the
+ *  reference it holds the head's drawing to.
  *
  *  Every context is pinned whole to Dispatch A (`dispatch-e2e-process`), so each page and its
- *  reads go to one process of this tree, whatever Dispatch B runs, and each page's build is read
- *  back from the entry chunk it loaded and from the round-robin proxy's log of who served its
- *  assets (`e2e/round-robin-proxy.ts`).
+ *  reads go to one process.
  *
  *  The reference is the head drawing a separate copy of the same answer with only the qualifying
  *  comment atom removed. A route of the reference's context alone reads the real answer, clones
@@ -17,15 +15,10 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { baseUrl } from "../api";
-import {
-  type DispatchProcess,
-  entryChunkOf,
-  processPinCookie,
-  webDistOf,
-} from "../harness-processes";
-import type { ProxiedRequest } from "../round-robin-proxy";
-import { type Browser, type BrowserContext, expect, type Page } from "../test";
+import { processPinCookie } from "../harness-processes";
+import type { Browser, BrowserContext, Page } from "../test";
 import { signIn } from "../users";
+import { probeContext } from "./rows";
 import { formInputOf, htmlOccurrences, type TreePath, withoutCommentAt } from "./trees";
 
 /** A context signed in as `login`, whose every request, page and socket goes to Dispatch A. */
@@ -36,24 +29,39 @@ export async function headContext(browser: Browser, login = "alice"): Promise<Br
   return context;
 }
 
-/** Every request the proxy relayed since the row's reset, with the process that answered it. */
-async function proxiedRequests(origin: string): Promise<ProxiedRequest[]> {
-  return (await (await fetch(new URL("/_proxy/requests", origin))).json()) as ProxiedRequest[];
+/** The two contexts a compact row draws in: the head's on the real answers, probed for its
+ *  drawing functions' inputs, and the head's on the reference answers, with what the reference's
+ *  routes took out. */
+export interface Builds {
+  readonly head: BrowserContext;
+  readonly reference: BrowserContext;
+  readonly taken: ReferenceTaken[];
 }
 
-/** Asserts `page` runs `build`'s own page: the entry chunk it loaded is the one that build's
- *  `index.html` names, and every relay of that entry chunk the proxy logged in the row went to
- *  `build`'s process. */
-export async function expectPageBuild(page: Page, build: DispatchProcess): Promise<void> {
-  const loaded = await page
-    .locator('head > script[type="module"][src^="/assets/"]')
-    .getAttribute("src");
-  expect(loaded, `the page is ${build}'s build`).toBe(entryChunkOf(webDistOf(build)));
-  const served = (await proxiedRequests(new URL(page.url()).origin)).filter(
-    (request) => request.path === loaded
-  );
-  expect(served.length, `the proxy relayed ${loaded}`).toBeGreaterThan(0);
-  expect(served.filter((request) => request.upstream !== build)).toEqual([]);
+export async function openBuilds(
+  browser: Browser,
+  targets: readonly ReferenceTarget[],
+  words: readonly string[]
+): Promise<Builds> {
+  const head = await headContext(browser);
+  await probeContext(head, words);
+  const reference = await headContext(browser);
+  const taken = await serveReference(reference, targets);
+  return { head, reference, taken };
+}
+
+export async function closeBuilds(builds: Builds): Promise<void> {
+  // A picker can still have a routed search response in flight when its assertion finishes.
+  // Let each route finish reading its response before closing the context that owns it.
+  await builds.reference.unrouteAll({ behavior: "wait" });
+  await Promise.all([builds.head.close(), builds.reference.close()]);
+}
+
+/** A page of `context` at `path`. */
+export async function pageAt(context: BrowserContext, path: string): Promise<Page> {
+  const page = await context.newPage();
+  await page.goto(path);
+  return page;
 }
 
 /** What a reference route took out of one answer: its path, the field, the atom's path, and the

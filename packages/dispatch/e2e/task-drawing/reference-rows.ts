@@ -7,11 +7,17 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { searchPath } from "../search";
 import { type Browser, expect, type Locator, type Page, type TestInfo } from "../test";
-import { formAtom, ordinalAtom, type ReferenceTarget } from "./builds";
+import {
+  closeBuilds,
+  formAtom,
+  openBuilds,
+  ordinalAtom,
+  pageAt,
+  type ReferenceTarget,
+} from "./builds";
 import { answerStartShown, expectAnswerStart } from "./excerpts";
 import { type DrawingFixture, originCase } from "./fixtures";
 import { openSearch, searchOption } from "./mounts";
-import { closeBuilds, openBuilds, pageAt } from "./reference-builds";
 import {
   answerTrees,
   type Carried,
@@ -63,10 +69,10 @@ export async function askRow(
   const evidence = new RowEvidence(testInfo, row);
   const builds = await openBuilds(browser, questionReferences(asks), FIXTURE_WORDS);
   try {
-    const head = await pageAt(builds.head, "a", "/");
+    const head = await pageAt(builds.head, "/");
     const answers = watchAnswers(head, (path) => path.startsWith("/api/v1/"));
     await head.reload();
-    const reference = await pageAt(builds.reference, "a", "/");
+    const reference = await pageAt(builds.reference, "/");
     for (const ask of asks) {
       const name = ask.fixture.name;
       const drawn = await read(head, ask);
@@ -158,10 +164,10 @@ export async function searchRow(
   });
   const builds = await openBuilds(browser, targets, [ORIGIN_QUERY, ...words]);
   try {
-    const head = await pageAt(builds.head, "a", "/");
+    const head = await pageAt(builds.head, "/");
     const headAnswers = watchAnswers(head, (path) => searchPath(new URL(path, "http://x/")));
     const headDialog = await openSearch(head, ORIGIN_QUERY);
-    const referencePage = await pageAt(builds.reference, "a", "/");
+    const referencePage = await pageAt(builds.reference, "/");
     const referenceDialog = await openSearch(referencePage, ORIGIN_QUERY);
     const carried: Carried[] = [];
     const snippets: Carried[] = [];

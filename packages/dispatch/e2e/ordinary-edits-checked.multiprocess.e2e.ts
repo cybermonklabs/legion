@@ -789,7 +789,7 @@ test("two concurrent body-row deletions, from pages on one process and then on t
 });
 
 // SLOW(>=2s): the deletions on both placements, with a restart of both processes for each fresh load.
-test("two concurrent body-row deletions remain applied on each room, fresh load and API read after both processes restart", async ({
+test("two concurrent body-row deletions remain applied on each room and fresh load after both processes restart", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(420_000);
