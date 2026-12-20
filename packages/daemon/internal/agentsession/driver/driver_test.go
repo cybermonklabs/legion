@@ -25,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	core "github.com/sjawhar/legion/daemon/internal/core/agentsession"
@@ -132,6 +133,70 @@ func TestAPausedDriverWritesNothingAndTheNextDriverAttachesItsTool(t *testing.T)
 	}
 	if n := strings.Count(string(data), "run\n"); n != 1 {
 		t.Fatalf("the tool ran %d times, want once", n)
+	}
+}
+
+// notStarting is an executor whose every call never runs: Run answers as an executor that killed
+// the call while it was starting does, with a not_started result in the log.
+type notStarting struct{ log *sessionlog.PG }
+
+// notStartedNote is the line an executor writes for a call whose tool never ran.
+const notStartedNote = "the tool did not run: its executor ended before it released the tool"
+
+func (n notStarting) Run(ctx context.Context, run executor.Run) error {
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, event.ToolResult{
+		CallID: run.Call, Status: event.StatusNotStarted, Result: event.TextResult(notStartedNote, true)})
+	if err != nil {
+		return err
+	}
+	_, err = n.log.AppendResult(ctx, run.Session, ev)
+	return err
+}
+
+func (notStarting) Kill(context.Context, executor.Kill) error { return nil }
+
+func (notStarting) Reconcile(context.Context, executor.Reconcile) (executor.Reconciliation, error) {
+	return executor.Reconciliation{}, nil
+}
+
+// A call its executor killed while it was starting ends not_started: the core closes the call, the
+// model reads that the tool did not run, and the turn ends. Control: a driver that cannot read a
+// not_started result stops the session, and the turn never ends.
+func TestANotStartedCallEndsItsTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agent("coder", "You code.")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if res := req.results(); len(res) > 0 {
+			return say("the tool said " + res[0].text), nil
+		}
+		return calls(toolCall{"call_1", "bash", `{"command":"printf never"}`}), nil
+	}
+	r.start("driver", func(c *Config) {
+		c.Executor = func(context.Context, string) (executor.Commander, error) { return notStarting{r.log}, nil }
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "run it")
+	end := r.await(sid, "turn 1 to end", turnEnded(1))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeDone {
+		t.Fatalf("turn 1 ended %s, want done", b.Code)
+	}
+	var results []event.ToolResult
+	for _, ev := range r.events(sid) {
+		switch ev.Kind {
+		case event.KindToolStarted:
+			t.Errorf("seq %d: a tool_started for a call that never ran", ev.Seq)
+		case event.KindToolResult:
+			results = append(results, decode[event.ToolResult](t, ev))
+		}
+	}
+	if len(results) != 1 || results[0].Status != event.StatusNotStarted {
+		t.Fatalf("the results are %+v, want one not_started", results)
+	}
+	seen := r.model.seen()
+	last := seen[len(seen)-1].results()
+	if len(last) != 1 || !last[0].isError || last[0].text != notStartedNote {
+		t.Fatalf("the model read the call's result as %+v, want the note that the tool did not run", last)
 	}
 }
 

@@ -79,7 +79,11 @@ func (s *session) translate(ev event.Event) (core.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		return core.ToolResult{Seq: ev.Seq, Call: core.CallID(b.CallID), Status: resultStatus(b.Status)}, nil
+		status, err := resultStatus(b.Status)
+		if err != nil {
+			return nil, err
+		}
+		return core.ToolResult{Seq: ev.Seq, Call: core.CallID(b.CallID), Status: status}, nil
 	case event.KindCancelApplied:
 		b, err := event.Decode[event.CancelApplied](ev.Body)
 		if err != nil {
@@ -234,18 +238,24 @@ func corePlacement(p event.Placement) core.Placement {
 	return core.PlaceExecutor
 }
 
-func resultStatus(s event.ResultStatus) core.ResultStatus {
+// resultStatus is the core's status for a tool_result's; a status the driver does not know is an
+// error, not an ok result.
+func resultStatus(s event.ResultStatus) (core.ResultStatus, error) {
 	switch s {
+	case event.StatusOK:
+		return core.ResultOK, nil
 	case event.StatusError:
-		return core.ResultError
+		return core.ResultError, nil
 	case event.StatusCancelled:
-		return core.ResultCancelled
+		return core.ResultCancelled, nil
 	case event.StatusTimeout:
-		return core.ResultTimeout
+		return core.ResultTimeout, nil
 	case event.StatusMayHaveRun:
-		return core.ResultMayHaveRun
+		return core.ResultMayHaveRun, nil
+	case event.StatusNotStarted:
+		return core.ResultNotStarted, nil
 	}
-	return core.ResultOK
+	return 0, fmt.Errorf("no tool result status %q", s)
 }
 
 var turnCodes = []struct {
