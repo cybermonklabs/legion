@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
@@ -28,16 +29,22 @@ func fromTheDaemon(t *testing.T, w http.ResponseWriter, r *http.Request, bearer 
 }
 
 // dispatchBoard starts a Dispatch board, closed when the test ends, and answers its URL. The board
-// serves handler to each request that carries the daemon's Dispatch bearer (workflowDispatchToken)
-// and answers any other request 404 (fromTheDaemon). Every Dispatch board of daemon_test.go starts
-// here.
+// answers the daemon's whoami for a token the package's broker minted (scratchBroker.answersWhoami),
+// serves handler to each request that presents the token the broker minted for a daemon's own
+// session (legion-daemon:<P>) under DPoP, as a daemon on dispatch_token_broker presents it, and
+// answers any other request 404, as fromTheDaemon answers a stranger. Every Dispatch board of
+// daemon_test.go starts here.
 func dispatchBoard(t *testing.T, handler http.HandlerFunc) string {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if fromTheDaemon(t, w, r, workflowDispatchToken) {
+	broker := sharedScratchBroker()
+	server := httptest.NewServer(broker.answersWhoami(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if answer, minted := broker.presented(r); minted && strings.HasPrefix(answer.Session, dispatch.DaemonSession("")) {
 			handler(w, r)
+			return
 		}
-	}))
+		t.Logf("a stand-in answered 404 to %.16q %.200q, which carries no credential of the daemon's", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+	})))
 	t.Cleanup(server.Close)
 	return server.URL
 }
@@ -63,7 +70,7 @@ func workflowBranchGitHub(t *testing.T, answer func() (int, string)) *branchGitH
 // another process's bearer, with the daemon's token under another scheme, with more after the
 // daemon's token, and with a prefix of it. A Dispatch board (dispatchBoard) does not reach its
 // handler. The dequeue rig's GitHub takes no hold of a held read and counts no read of the pull
-// request or of its reviews, the counts TestADequeuedPullRequestReachesItsMerger reads. Its Envoy
+// request, the count TestADequeuedPullRequestReachesItsMerger reads. Its Envoy
 // listener counts no refusal on a merger's topic no session holds and delivers nothing on one a
 // session holds. The moved issue's GitHub (workflowBranchGitHub) records no create of a branch,
 // the record TestAnIssueMovedWhileBootListsIsStillAdmitted reads. The first row's request is the
@@ -87,9 +94,12 @@ func TestAStandInAnswersARequestWithoutTheDaemonsCredential404(t *testing.T) {
 	pull := github.url + "/repos/" + startedAgainRepo + "/pulls/301"
 
 	type stand struct{ name, token, method, url, body string }
-	dispatch := stand{"a Dispatch board", workflowDispatchToken, http.MethodGet, board + "/computeMetadata/v1/instance/service-accounts/default/identity", ""}
+	// The daemon's own Dispatch credential is the token the package's broker mints for its session,
+	// presented under DPoP; a stranger presents workflowDispatchToken, the panes' bearer, which no
+	// board serves.
+	daemonToken := sharedScratchBroker().mint(dispatch.DaemonSession("ACME"), "ACME", true, "stand-in-jkt")
+	board404 := stand{"a Dispatch board", workflowDispatchToken, http.MethodGet, board + "/computeMetadata/v1/instance/service-accounts/default/identity", ""}
 	heldRead := stand{"the dequeue rig's GitHub at a held read", workflowAppToken, http.MethodGet, pull, ""}
-	reviews := stand{"the dequeue rig's GitHub at the reviews", workflowAppToken, http.MethodGet, pull + "/reviews", ""}
 	refusal := stand{"the dequeue rig's Envoy listener on an unheld merger's topic", dequeueEnvoyToken, http.MethodPost,
 		cfg.EnvoyURL + "/v1/messages/publish", `{"topic":"` + unheld + `","message":"m"}`}
 	delivery := stand{"the dequeue rig's Envoy listener on a held merger's topic", dequeueEnvoyToken, http.MethodPost,
@@ -106,6 +116,9 @@ func TestAStandInAnswersARequestWithoutTheDaemonsCredential404(t *testing.T) {
 		if authorization != "" {
 			request.Header.Set("Authorization", authorization)
 		}
+		if strings.HasPrefix(authorization, "DPoP ") {
+			request.Header.Set("DPoP", "a-proof-the-stand-in-does-not-check")
+		}
 		response, err := client.Do(request)
 		if err != nil {
 			t.Fatalf("%s %s with Authorization %q: %v", s.method, s.url, authorization, err)
@@ -114,7 +127,7 @@ func TestAStandInAnswersARequestWithoutTheDaemonsCredential404(t *testing.T) {
 		return response.StatusCode
 	}
 
-	for _, s := range []stand{dispatch, heldRead, reviews, refusal, delivery, branch} {
+	for _, s := range []stand{board404, heldRead, refusal, delivery, branch} {
 		for _, stranger := range []struct{ name, authorization string }{
 			{"with no credential", ""},
 			{"with another process's bearer", "Bearer another-process-token-not-a-secret"},
@@ -130,14 +143,14 @@ func TestAStandInAnswersARequestWithoutTheDaemonsCredential404(t *testing.T) {
 		}
 	}
 	type counted struct {
-		handler, reads, reviewReads, heldReads int
-		holdSet                                bool
-		refusals, deliveries, creates          int
+		handler, reads, heldReads     int
+		holdSet                       bool
+		refusals, deliveries, creates int
 	}
 	counts := func() counted {
 		github.mu.Lock()
 		p := github.pulls[issue.number]
-		c := counted{handler: int(reached.Load()), reads: p.reads, reviewReads: p.reviewReads, heldReads: p.heldReads, holdSet: p.hold != nil}
+		c := counted{handler: int(reached.Load()), reads: p.reads, heldReads: p.heldReads, holdSet: p.hold != nil}
 		github.mu.Unlock()
 		c.refusals, c.deliveries, c.creates = listener.refused(unheld), len(listener.accepted(held)), len(branches.created())
 		return c
@@ -145,9 +158,13 @@ func TestAStandInAnswersARequestWithoutTheDaemonsCredential404(t *testing.T) {
 	if got, want := counts(), (counted{holdSet: true}); got != want {
 		t.Errorf("after the strangers' requests the stand-ins counted %+v, want %+v", got, want)
 	}
-	for _, s := range []stand{dispatch, reviews, refusal, delivery, branch} {
+	if status := send(t, board404, "Bearer "+workflowDispatchToken); status != http.StatusNotFound {
+		t.Errorf("a Dispatch board answered the panes' bearer %d, want 404: a daemon on dispatch_token_broker never presents it", status)
+	}
+	for _, s := range []stand{refusal, delivery, branch} {
 		send(t, s, "Bearer "+s.token)
 	}
+	send(t, board404, "DPoP "+daemonToken)
 	// The daemon's own read of the held pull request waits for the hold, which is released once it
 	// holds the read.
 	go func() {
@@ -161,7 +178,7 @@ func TestAStandInAnswersARequestWithoutTheDaemonsCredential404(t *testing.T) {
 		release()
 	}()
 	send(t, heldRead, "Bearer "+heldRead.token)
-	if got, want := counts(), (counted{handler: 1, reads: 1, reviewReads: 1, heldReads: 1, refusals: 1, deliveries: 1, creates: 1}); got != want {
+	if got, want := counts(), (counted{handler: 1, reads: 1, heldReads: 1, refusals: 1, deliveries: 1, creates: 1}); got != want {
 		t.Errorf("after the daemon's own requests the stand-ins counted %+v, want %+v", got, want)
 	}
 }
