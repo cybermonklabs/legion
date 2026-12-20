@@ -20,8 +20,8 @@ sign-off mark is written.
   `copy_refuses`: the copy refuses SIGNOFF_JOIN_WAITING and changes neither X nor the rows.
 - `refutes`: the refusal statement (`SignOffEvent.SignOffRefusal`) refuses the plant.
 - `control`: once X's join landed (on a plan that attests, its joined head `jx`), the plant and the copy are the same
-  sign-off, taken; X's pass records `jx` as its passed head, and the pass's re-settle asks X's join again, since that
-  record leaves its join no longer current (INFRA-6532 S4).
+  sign-off, taken; X's pass records `jx` as its passed head, and the attestation settle after the pass asks X's join
+  again, since that record leaves its join no longer current (INFRA-6532 S4).
 -/
 
 namespace Workflow.Faults.SignOffBeforeJoin
@@ -94,9 +94,9 @@ def joined : State :=
                            tasks := [taskA, taskX "" "jx"] }
 
 /-- **Control**: after the join the plant and the copy are the same sign-off, taken; X's pass records `jx` as its
-passed head, and the pass's re-settle joins X again at its first attesting place (INFRA-6532 S4): the sign-off records
-the accepted step's head as X's joined head, which leaves its join no longer current, and the same pass asks it again
-(`resettleMoved`, Go's `settleSignOffs`). -/
+passed head, and the attestation settle after the pass joins X again at its first attesting place (INFRA-6532 S4): the
+sign-off records the accepted step's head as X's joined head, which leaves its join no longer current, and the sign-offs
+run to rest ask it again (`settleSignOffsToRest`, Go's at 812d36f2). -/
 theorem control :
     stepBefore joined (NewSignOff 300 "x") = step joined (NewSignOff 300 "x") ∧
       (step joined (NewSignOff 300 "x")).2.all (·.kind != EffectRefuse) = true ∧

@@ -90,7 +90,7 @@ theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event
   obtain ⟨A', S', B', C', D', hA', hS', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
   have hAA : A' = A := settled_determines hA' hA
   subst hAA
-  have hSS : S' = S := SignOffRules.signOffs_unique hS' hS
+  have hSS : S' = S := SettleDetermined.signOffsRested_unique hS' hS
   subst hSS
   have hB1 : B = _ := hB
   have hB2 : B' = _ := hB'

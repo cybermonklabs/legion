@@ -1397,6 +1397,7 @@ var r3cWorkflowSettleDetermined = leanlink.NewTheorems("../../lean", "Cores.Work
 	"Workflow.SettleDetermined.settle_moves_iff",
 	"Workflow.SettleDetermined.settle_moves_is_the_copy",
 	"Workflow.SettleDetermined.settled_determines",
+	"Workflow.SettleDetermined.signOffsRested_unique",
 	"Workflow.SettleDetermined.settled_is_the_copy",
 	"Workflow.SettleDetermined.soloOut_writes",
 	"Workflow.SettleDetermined.solo_copy",
@@ -1581,6 +1582,10 @@ func TestLean_SettleDetermined_settle_moves_is_the_copy(t *testing.T) {
 
 func TestLean_SettleDetermined_settled_determines(t *testing.T) {
 	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.settled_determines")
+}
+
+func TestLean_SettleDetermined_signOffsRested_unique(t *testing.T) {
+	r3cWorkflowSettleDetermined.Check(t, "Workflow.SettleDetermined.signOffsRested_unique")
 }
 
 func TestLean_SettleDetermined_settled_is_the_copy(t *testing.T) {
@@ -1862,30 +1867,16 @@ func TestLean_SignOffCases_attesting_moves_silently(t *testing.T) {
 	s4SignOffCases.Check(t, "Workflow.SignOffCases.attesting_moves_silently")
 }
 
-var s4C5SignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5", "Workflow.Ok.settleSignOffs")
+var s4C5SignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5", "Workflow.Ok.settleSignOffsToRest")
 
-func TestLean_Ok_settleSignOffs(t *testing.T) { s4C5SignOffs.Check(t, "Workflow.Ok.settleSignOffs") }
-
-var s4C5SettleSignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle", "Workflow.AddsOwes.settleSignOffs")
-
-func TestLean_AddsOwes_settleSignOffs(t *testing.T) {
-	s4C5SettleSignOffs.Check(t, "Workflow.AddsOwes.settleSignOffs")
+func TestLean_Ok_settleSignOffsToRest(t *testing.T) {
+	s4C5SignOffs.Check(t, "Workflow.Ok.settleSignOffsToRest")
 }
 
-var s4FaultsSignOffNoResettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffNoResettle",
-	"Workflow.Faults.SignOffNoResettle.differs", "Workflow.Faults.SignOffNoResettle.refutes",
-	"Workflow.Faults.SignOffNoResettle.copy_meets")
+var s4C5SettleSignOffs = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle", "Workflow.AddsOwes.settleSignOffsToRest")
 
-func TestLean_Faults_SignOffNoResettle_differs(t *testing.T) {
-	s4FaultsSignOffNoResettle.Check(t, "Workflow.Faults.SignOffNoResettle.differs")
-}
-
-func TestLean_Faults_SignOffNoResettle_refutes(t *testing.T) {
-	s4FaultsSignOffNoResettle.Check(t, "Workflow.Faults.SignOffNoResettle.refutes")
-}
-
-func TestLean_Faults_SignOffNoResettle_copy_meets(t *testing.T) {
-	s4FaultsSignOffNoResettle.Check(t, "Workflow.Faults.SignOffNoResettle.copy_meets")
+func TestLean_AddsOwes_settleSignOffsToRest(t *testing.T) {
+	s4C5SettleSignOffs.Check(t, "Workflow.AddsOwes.settleSignOffsToRest")
 }
 
 var s4FaultsSignOffIgnored = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SignOffIgnored",

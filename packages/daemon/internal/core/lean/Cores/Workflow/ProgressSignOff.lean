@@ -101,7 +101,7 @@ theorem eventKeeps_signOff : EventKeeps step EventSignOff := by
 /-- info: 'Workflow.ProgressSignOff.signOffLoop_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms signOffLoop_of
 /--
-info: 'Workflow.ProgressSignOff.grows_settleSignOffsToRestToRest' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.ProgressSignOff.grows_settleSignOffsToRest' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms grows_settleSignOffsToRest
 /--

@@ -1137,9 +1137,6 @@ MODULES = {
     "Cores.Workflow.Faults.SignOffMutants": [
         "Cores.Workflow.SignOffRules",
     ],
-    "Cores.Workflow.Faults.SignOffNoResettle": [
-        "Cores.Workflow.SignOffRules",
-    ],
     "Cores.Workflow.Faults.SignOffRefused": [
         "Cores.Workflow.SignOffJoined",
     ],
@@ -1577,6 +1574,7 @@ MODULES = {
     "Cores.Workflow.SettlePasses": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleKeeps",
+        "Cores.Workflow.SignOffRestEnds",
         "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.SettleRerun": [
@@ -1592,6 +1590,7 @@ MODULES = {
     ],
     "Cores.Workflow.SignOffEvent": [
         "Cores.Workflow.C5Frames",
+        "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.SignOffEventCases": [
@@ -1605,6 +1604,12 @@ MODULES = {
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.WaitsFrame",
+    ],
+    "Cores.Workflow.SignOffRestEnds": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.CaseRules",
+        "Cores.Workflow.Proofs",
+        "Cores.Workflow.ProofsReturn",
     ],
     "Cores.Workflow.SignOffRules": [
         "Cores.Workflow.AcceptedMark",
@@ -1679,6 +1684,9 @@ MODULES = {
     "Cores.Workflow.UnreadRules": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.WaitsFrame": [
+        "Cores.Workflow.ProofsSettle",
+    ],
     "Cores.Workflow.Witnesses.DoneInputs": [
         "Cores.Workflow.Proofs",
     ],
@@ -1720,9 +1728,6 @@ MODULES = {
     "Cores.Workflow.Witnesses.ReachFinishedOnMain": [
         "Cores.Workflow.ProgressStalls",
     ],
-    "Cores.Workflow.WaitsFrame": [
-        "Cores.Workflow.ProofsSettle",
-    ],
     "Cores.Workflow.Witnesses.ReachMergeMissing": [
         "Cores.Workflow.ProgressStalls",
     ],
@@ -1739,7 +1744,7 @@ MODULES = {
     "Cores.Workflow.Witnesses.SignOffSettleUnfixed": [
         "Cores.Workflow.ProgressCloseLacking",
         "Cores.Workflow.ProgressStalls",
-        "Cores.Workflow.SignOffRules",
+        "Cores.Workflow.SettleDetermined",
     ],
     "Cores.Workflow.Witnesses.StationaryMove": [
         "Cores.Workflow.SettlePasses",
@@ -1894,7 +1899,6 @@ ENTRIES = {
             "Cores.Workflow.Faults.ProgressMergedGateWaits",
             "Cores.Workflow.Faults.ProgressUnreadWaits",
             "Cores.Workflow.Faults.RerunWithdrawsOwe",
-            "Cores.Workflow.Faults.SignOffNoResettle",
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
@@ -1946,6 +1950,8 @@ ENTRIES = {
             "Cores.Workflow.ProgressWrites",
             "Cores.Workflow.RejoinRound",
             "Cores.Workflow.SettleRerun",
+            "Cores.Workflow.SignOffRest",
+            "Cores.Workflow.SignOffRestEnds",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",
             "Cores.Workflow.StartAgentRelease",

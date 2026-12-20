@@ -58,7 +58,7 @@ theorem copy_same (s : State) : step s junk = step s (NewSettle 300) :=
 /-- The plant meets `SettlePassesAt` as it stood, read at `NewSettle t`: there it is the copy. -/
 theorem old_holds : ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
     ∃ A A' B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffRules.SignOffsSettled A A' ∧
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ SettlePasses.SignOffsRested A A' ∧
         RunsEnded none A' B ∧ HeldReleased B C ∧ JoinedAgain C D ∧
         plant s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) := by
   intro s t hN
@@ -74,7 +74,7 @@ theorem refutes : ¬ SettlePassesAt plant := by
   have hA0 : A = { s := startState, effects := [], «at» := 300 } := hidle (Or.inl rfl)
   subst hA0
   have hA'0 : A' = { s := startState, effects := [], «at» := 300 } :=
-    SignOffRules.signOffs_none hA' (by decide +kernel)
+    signOffsRested_none hA' (by decide +kernel)
   subst hA'0
   have hfin : ∀ k, k < startState.tasks.length → ¬ HeldAtRetro (startState.tasks.getD k default) := by
     decide +kernel

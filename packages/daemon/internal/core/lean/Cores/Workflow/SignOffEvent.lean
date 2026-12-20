@@ -1,4 +1,5 @@
 import Cores.Workflow.SignOffRules
+import Cores.Workflow.SettlePasses
 import Cores.Workflow.C5Frames
 
 /-!
@@ -8,7 +9,7 @@ Written in the copy first. Today the engine judges the owner's sign-off (`signOf
 `workflow/engine.go:3935-3960`) and moves its task (`signOff`, 3809-3851, through `transition` on `TriggerSignOff`).
 The copy makes both the core's: the event `sign_off` (`EventSignOff`, the task it names in `Event.signOffTask`, "" for
 none) is judged by `signOffJudged` and, where nothing refuses it, writes the acceptance's row and runs the settle's
-sign-off pass (`settleSignOffs`). The route calls the same `step` on a State loaded read-only for its refusal before it
+sign-off pass run to rest (`settleSignOffsToRest`). The route calls the same `step` on a State loaded read-only for its refusal before it
 writes in Dispatch: one rule, called twice (LEGION's plan, row 4).
 
 Two statements, over every state whose tasks' ids are distinct:
@@ -22,8 +23,9 @@ Two statements, over every state whose tasks' ids are distinct:
   approval, an open Dispatch child). A refused sign-off changes nothing but the effect counter and
   emits its refusal alone: nothing moves.
 - `SignOffApplied`: a sign-off nothing refuses (`Accepted`) writes the acceptance's row (`signedOffRow`) and is then the
-  settle's sign-off pass (`SignOffRules.SignOffsSettled`), the rule a `Settle` runs; an acceptance that is the task's
-  first step included (Go's `signOff` has no early return).
+  settle's sign-offs run to rest (`SettlePasses.SignOffsRested`: the sign-off pass, and while it changes the stepping on a
+  plan that attests, the attestation settle and the pass again), the rule a `Settle` runs; an acceptance that is the
+  task's first step included (Go's `signOff` has no early return).
 
 `judged_of_refused`, `refused_of_judged`, `judged_of_accepted` and `accepted_of_judged` read the judgement as the
 statement does; `signOff_refusal` and `signOff_applied` prove the copy's `step` meets both statements.
@@ -107,15 +109,16 @@ def SignOffRefusal (f : State → Event → State × List Effect) : Prop :=
                                  refuse := { status := 409, code, words } }])
 
 /-- The apply statement over a step function `f`: at every state whose tasks' ids are distinct and every event of kind
-`sign_off`, a sign-off nothing refuses, of the task `T`, is the settle's sign-off pass (`SignOffsSettled`) on the state
-with the acceptance's row written (`signedOffRow`: completed at the event's time, keeping a completion it holds); an
-acceptance that is the task's first step included (Go's `signOff` has no early return). -/
+`sign_off`, a sign-off nothing refuses, of the task `T`, is the settle's sign-offs run to rest (`SignOffsRested`) on the
+state with the acceptance's row written (`signedOffRow`: completed at the event's time, keeping a completion it holds);
+an acceptance that is the task's first step included (Go's `signOff` has no early return). -/
 def SignOffApplied (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event) (T : Task), e.kind = EventSignOff → (s.tasks.map (·.id)).Nodup →
     Accepted s e.signOffTask T →
       ∃ out : Stepping,
-        SignOffsSettled { s := { s with rows := putRow s.rows (signedOffRow s T e.«at») }, effects := [], «at» := e.«at» }
-          out ∧ f s e = (out.s, out.effects)
+        SettlePasses.SignOffsRested
+          { s := { s with rows := putRow s.rows (signedOffRow s T e.«at») }, effects := [], «at» := e.«at» } out ∧
+          f s e = (out.s, out.effects)
 
 /-! ## Lists -/
 
@@ -535,7 +538,7 @@ theorem signOff_applied : SignOffApplied step := by
   unfold signOff
   simp only [h1, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte]
   rw [hg]
-  exact ⟨_, signOffs_settled _ hN, rfl⟩
+  exact ⟨_, signOffsRested_copy _ hN, rfl⟩
 
 /-- info: 'Workflow.SignOffEvent.judged_of_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms judged_of_refused

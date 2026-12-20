@@ -1,6 +1,7 @@
 import Cores.Workflow.SettleAttest
 import Cores.Workflow.SettleKeeps
 import Cores.Workflow.SignOffRules
+import Cores.Workflow.SignOffRestEnds
 
 /-!
 # The six passes of a `Settle`, in the order doc.go gives them
@@ -12,7 +13,7 @@ line of the retro beside the merge) is released; then, where the tree does not l
 then, on an attesting plan, each task whose own head's read lacks an input or cannot be read returns or is rejoined
 (`returnLacking`, `LackingRules.lean`). `settle_passes` states that a `Settle` is these six passes in this order, each
 one from the stepping the one before it left: `AttestationsSettled` (what `settle_moves` states, keeping the time, the
-open runs and the settings), `SignOffsSettled`, `RunsEnded`, `HeldReleased`, `JoinedAgain` and `returnLacking`. A
+open runs and the settings), `SignOffsRested`, `RunsEnded`, `HeldReleased`, `JoinedAgain` and `returnLacking`. A
 release enters the task's place as a move enters it (`Entry` of Proofs.lean), and a hold that still holds the task is
 told as a move tells it.
 -/
@@ -100,6 +101,17 @@ def AttestationsSettled (st A : Stepping) : Prop :=
     (st.s.attests = true → st.s.lingers = false →
       (∀ j, j < st.s.tasks.length → SettleAttest.AttestRule st j (A.s.tasks.getD j default) m) ∧
       SettleAttest.SettleChain st A)
+
+/-- doc.go's second pass from `st`, the owner's sign-offs run to rest (Go's `settleSignOffsToRest`,
+`core/workflow/settle.go`, INFRA-6532 S4): rounds `0` to `n`, round `k` from `X k`. Each round is the sign-off pass
+(`SignOffsSettled`) to `Y k`; where it changed the stepping on a plan that attests, the round after starts from the
+attestation settle of what it left (`AttestationsSettled`); the last round changed nothing or the plan does not attest,
+and its stepping is `out`. The rounds end (`SignOffRestEnds.rested`). -/
+def SignOffsRested (st out : Stepping) : Prop :=
+  ∃ (n : Nat) (X Y : Nat → Stepping), X 0 = st ∧ Y n = out ∧
+    (∀ k, k ≤ n → SignOffRules.SignOffsSettled (X k) (Y k)) ∧
+    (∀ k, k < n → Y k ≠ X k ∧ (Y k).s.attests = true ∧ AttestationsSettled (Y k) (X (k + 1))) ∧
+    (Y n = X n ∨ (Y n).s.attests = false)
 
 /-- The settle that does nothing does not settle `completeCase`: its passed task's attestation is complete, and the
 rule makes it done. -/
@@ -421,12 +433,85 @@ end SettlePasses
 
 open SettleRules SettleKeeps SettlePasses SignOffRules
 
+/-! ## The sign-offs run to rest -/
+
+/-- The copy's settle of the attestations meets its rule, where the tasks' ids are distinct. -/
+theorem attestationsSettled_copy (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    AttestationsSettled st (settleAttestations st) :=
+  ⟨SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl st), settle_moves st hN⟩
+
+/-- The rounds the copy runs within a bound past the measure meet the rule. -/
+theorem signOffsRested_rounds : ∀ (m : Nat) (x : Stepping), (x.s.tasks.map (·.id)).Nodup →
+    SignOffRestEnds.measure x < m → SignOffsRested x (signOffRounds m x)
+  | 0, _, _, h => absurd h (Nat.not_lt_zero _)
+  | m + 1, x, hN, h => by
+    have hS := signOffs_settled x hN
+    have hp := SignOffRestEnds.measure_pass x hN
+    have hids := SignOffRest.signOffLoop_ids x hN
+    have hun := SignOffRestEnds.settleSignOffs_unmoved x hN
+    have hmv := SignOffRestEnds.settleSignOffs_moved x hN
+    unfold signOffLoop at hS hids
+    simp only [signOffRounds]
+    generalize hq : settleSignOffs x = q at hS hp hids hun hmv ⊢
+    obtain ⟨out, moved⟩ := q
+    dsimp only at hS hp hids hun hmv ⊢
+    split
+    · rename_i hc
+      simp only [Bool.and_eq_true] at hc
+      rw [hc.1] at hp
+      simp only [↓reduceIte] at hp
+      have hNo : (out.s.tasks.map (·.id)).Nodup := by rw [hids]; exact hN
+      have hNs : ((settleAttestations out).s.tasks.map (·.id)).Nodup := by
+        rw [(SettleFrame.settled_settle out hNo).2.2.1]; exact hNo
+      have hs := SignOffRestEnds.measure_settle out hNo
+      obtain ⟨n, X, Y, hX0, hYn, hset, hgo, hend⟩ :=
+        signOffsRested_rounds m (settleAttestations out) hNs (by omega)
+      refine ⟨n + 1, fun k => match k with | 0 => x | k + 1 => X k, fun k => match k with | 0 => out | k + 1 => Y k,
+        rfl, hYn, ?_, ?_, hend⟩
+      · intro k hk
+        cases k with
+        | zero => exact hS
+        | succ k => exact hset k (by omega)
+      · intro k hk
+        cases k with
+        | zero =>
+          refine ⟨hmv hc.1, hc.2, ?_⟩
+          show AttestationsSettled out (X 0)
+          rw [hX0]
+          exact attestationsSettled_copy out hNo
+        | succ k => exact hgo k (by omega)
+    · rename_i hc
+      refine ⟨0, fun _ => x, fun _ => out, rfl, rfl, fun _ _ => hS, fun _ hk => absurd hk (Nat.not_lt_zero _), ?_⟩
+      cases hm : moved
+      · exact Or.inl (hun hm)
+      · rw [hm] at hc
+        right
+        simpa using hc
+
+/-- **The copy's sign-offs run to rest meet the rule**, where the tasks' ids are distinct. -/
+theorem signOffsRested_copy (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) :
+    SignOffsRested x (settleSignOffsToRest x) :=
+  signOffsRested_rounds _ x hN (by have := SignOffRestEnds.measure_le x; omega)
+
+/-- Where no task stands signed off, the rule's sign-offs run to rest change nothing. -/
+theorem signOffsRested_none {st out : Stepping} (h : SignOffsRested st out)
+    (hn : ∀ k < st.s.tasks.length, ¬ SignedOff st.s (st.s.tasks.getD k default)) : out = st := by
+  obtain ⟨n, X, Y, hX0, hYn, hset, hgo, -⟩ := h
+  have h0 : Y 0 = X 0 := by
+    have := hset 0 (Nat.zero_le _)
+    rw [hX0] at this ⊢
+    exact signOffs_none this hn
+  cases n with
+  | zero => rw [← hYn, h0, hX0]
+  | succ n => exact absurd h0 (hgo 0 (by omega)).1
+
 /-! ## A `Settle` -/
 
 /--
 doc.go "A Settle at time t": the attestations settle (`AttestationsSettled`: what `settle_moves` states, keeping the
 event's time, `OpenRuns` and the settings); then each task signed off at its owner's acceptance moves on, or waits at
-the merge's gate for its attestation, unless a hold on the acceptance refuses it (`SignOffsSettled`, INFRA-6532 S4);
+the merge's gate for its attestation, unless a hold on the acceptance refuses it, and while that changes the stepping on
+a plan that attests, the attestations settle again and the sign-offs again (`SignOffsRested`, INFRA-6532 S4);
 then each open run that is over ends, in `OpenRuns`' order (`RunsEnded`); then each task held for its children at its
 retro, or at its
 merge on the line of the retro beside the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false
@@ -441,20 +526,20 @@ rule `LackingRules.returnLacking_spec` states). Each pass works on the stepping 
 -/
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A A' B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsSettled A A' ∧ RunsEnded none A' B ∧
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsRested A A' ∧ RunsEnded none A' B ∧
         HeldReleased B C ∧ JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
   have hK := SettleKeeps.Kept.settleAttestations (SettleKeeps.Kept.refl { s, effects := [], «at» := t })
   obtain ⟨h1, h2, h3, h4, m, h5, h6⟩ := settle_moves { s, effects := [], «at» := t } hN
   have hNA : ((settleAttestations { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup := by
     rw [h4]
     exact hN
-  have hS := signOffs_settled (settleAttestations { s, effects := [], «at» := t }) hNA
+  have hS := signOffsRested_copy (settleAttestations { s, effects := [], «at» := t }) hNA
   have hR := runsEnded_endOverRuns (settleSignOffsToRest (settleAttestations { s, effects := [], «at» := t })) none
   have hNB : ((endOverRuns (settleSignOffsToRest (settleAttestations { s, effects := [], «at» := t })) none).s.tasks.map
       (·.id)).Nodup := by
     rw [hR]
     show ((settleSignOffsToRest (settleAttestations { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
-    rw [(signOffs_frame _ hNA).1]
+    rw [SignOffRestEnds.rest_ids _ hNA]
     exact hNA
   exact ⟨_, _, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hS, hR, heldReleased_releaseHeldRetro _ hNB,
     joinedAgain_joinCarried _, rfl⟩
@@ -465,14 +550,14 @@ event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
     ∃ A A' B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ SignOffsSettled A A' ∧ RunsEnded none A' B ∧
+      AttestationsSettled { s, effects := [], «at» := e.«at» } A ∧ SignOffsRested A A' ∧ RunsEnded none A' B ∧
         HeldReleased B C ∧ JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
 theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effect} (h : SettlePassesAt f) (s : State)
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ A A' B C D : Stepping,
-      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsSettled A A' ∧ RunsEnded none A' B ∧
+      AttestationsSettled { s, effects := [], «at» := t } A ∧ SignOffsRested A A' ∧ RunsEnded none A' B ∧
         HeldReleased B C ∧ JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
   h s (NewSettle t) rfl hN
 

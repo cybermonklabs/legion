@@ -180,7 +180,7 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   obtain ⟨hK, hidle, -, -, -, -, -, -, -⟩ := hA
   have hA0 : A = { s := s0, effects := [], «at» := 300 } := hidle (Or.inl rfl)
   subst hA0
-  have hA'0 : A' = { s := s0, effects := [], «at» := 300 } := SignOffRules.signOffs_none hA' (by decide +kernel)
+  have hA'0 : A' = { s := s0, effects := [], «at» := 300 } := signOffsRested_none hA' (by decide +kernel)
   subst hA'0
   have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel
   obtain ⟨hDe, -⟩ := SettlePasses.later_effects hK rfl hB hC hD hfin

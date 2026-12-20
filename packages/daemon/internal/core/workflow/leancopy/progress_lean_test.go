@@ -96,18 +96,20 @@ func TestLean_Faults_ProgressUnreadWaits_control(t *testing.T) {
 	progressModFaultsProgressUnreadWaits.Check(t, "Workflow.Faults.ProgressUnreadWaits.control")
 }
 
+var progressModSignOffRest = leanlink.NewTheorems("../../lean", "Cores.Workflow.SignOffRest",
+	"Workflow.SignOffRest.settleAttestations_of")
+
+func TestLean_SignOffRest_settleAttestations_of(t *testing.T) {
+	progressModSignOffRest.Check(t, "Workflow.SignOffRest.settleAttestations_of")
+}
+
 var progressModProgressAttestPass = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressAttestPass",
-	"Workflow.ProgressReport.settle_keeps_of",
 	"Workflow.ProgressReport.settle_preserves",
 	"Workflow.ProgressReport.settleAttestations_keeps_of",
 	"Workflow.ProgressReport.settleAttestations_grows_of",
 	"Workflow.ProgressReport.settleAttestations_keeps",
 	"Workflow.ProgressReport.grows_acceptedMove",
 	"Workflow.ProgressReport.acceptedMove_keeps")
-
-func TestLean_ProgressReport_settle_keeps_of(t *testing.T) {
-	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_keeps_of")
-}
 
 func TestLean_ProgressReport_settle_preserves(t *testing.T) {
 	progressModProgressAttestPass.Check(t, "Workflow.ProgressReport.settle_preserves")
@@ -1412,17 +1414,17 @@ func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
 }
 
 var progressModProgressSignOff = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressSignOff",
-	"Workflow.ProgressSignOff.settleSignOffs_of",
-	"Workflow.ProgressSignOff.settleSignOffs_keeps",
+	"Workflow.ProgressSignOff.signOffLoop_of",
+	"Workflow.ProgressSignOff.settleSignOffsToRest_keeps",
 	"Workflow.ProgressSignOff.signOff_cases",
 	"Workflow.ProgressSignOff.eventKeeps_signOff")
 
-func TestLean_ProgressSignOff_settleSignOffs_of(t *testing.T) {
-	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_of")
+func TestLean_ProgressSignOff_signOffLoop_of(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.signOffLoop_of")
 }
 
-func TestLean_ProgressSignOff_settleSignOffs_keeps(t *testing.T) {
-	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffs_keeps")
+func TestLean_ProgressSignOff_settleSignOffsToRest_keeps(t *testing.T) {
+	progressModProgressSignOff.Check(t, "Workflow.ProgressSignOff.settleSignOffsToRest_keeps")
 }
 
 func TestLean_ProgressSignOff_signOff_cases(t *testing.T) {
@@ -1715,8 +1717,10 @@ func TestLean_Witnesses_ReachMergeMissing_control_own_head_only(t *testing.T) {
 var progressModWitnessesSignOffSettleUnfixed = leanlink.NewTheorems("../../lean",
 	"Cores.Workflow.Witnesses.SignOffSettleUnfixed",
 	"Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations",
-	"Workflow.Witnesses.SignOffSettleUnfixed.readings_differ",
-	"Workflow.Witnesses.SignOffSettleUnfixed.signOff_records",
+	"Workflow.Witnesses.SignOffSettleUnfixed.readings_agree",
+	"Workflow.Witnesses.SignOffSettleUnfixed.differs",
+	"Workflow.Witnesses.SignOffSettleUnfixed.refutes",
+	"Workflow.Witnesses.SignOffSettleUnfixed.copy_meets",
 	"Workflow.Witnesses.SignOffSettleUnfixed.control",
 	"Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
 
@@ -1724,12 +1728,20 @@ func TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations(t *testin
 	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations")
 }
 
-func TestLean_Witnesses_SignOffSettleUnfixed_readings_differ(t *testing.T) {
-	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.readings_differ")
+func TestLean_Witnesses_SignOffSettleUnfixed_readings_agree(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.readings_agree")
 }
 
-func TestLean_Witnesses_SignOffSettleUnfixed_signOff_records(t *testing.T) {
-	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.signOff_records")
+func TestLean_Witnesses_SignOffSettleUnfixed_differs(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.differs")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_refutes(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.refutes")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_copy_meets(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.copy_meets")
 }
 
 func TestLean_Witnesses_SignOffSettleUnfixed_control(t *testing.T) {
