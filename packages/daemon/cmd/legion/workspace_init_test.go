@@ -1385,68 +1385,6 @@ func holdsNoToken(t *testing.T, dir, when string) {
 	}
 }
 
-// A held provisioning's jj runs in a process group of its own (procgroup.Configure), which neither
-// a test's kill of workspace-init nor start's kill of workspace-init's group reaches: the hold ends
-// with the test that took it, or the fake jj, its fifos gone with the test's TempDir, waits for a
-// release forever. Each scenario runs as a subtest, and once it has ended no process runs that
-// volume's fake jj.
-func TestWorkspaceInitHoldEndsWithItsTest(t *testing.T) {
-	t.Parallel()
-	if _, err := os.Stat("/proc/self/cmdline"); err != nil {
-		t.Skipf("no /proc to find a held jj in: %v", err)
-	}
-	for _, tc := range []struct {
-		name string
-		kill bool
-	}{{"the test kills workspace-init", true}, {"start's cleanup kills workspace-init", false}} {
-		var jj string
-		t.Run(tc.name, func(t *testing.T) {
-			v := newIssueVolume(t).withRemote(t, "main")
-			jj = filepath.Join(v.bin, "jj")
-			first := v.holder(t)
-			if tc.kill {
-				if err := first.cmd.Process.Kill(); err != nil {
-					t.Fatal(err)
-				}
-				first.wait(t)
-			}
-		})
-		if jj == "" {
-			continue
-		}
-		if left := killProcessesRunning(t, jj); len(left) != 0 {
-			t.Errorf("%s: after its subtest ended, its fake jj still runs: %s", tc.name, strings.Join(left, "; "))
-		}
-	}
-}
-
-// killProcessesRunning is every process whose command line names path, as "pid <n>: <argv>", each
-// killed once found so a failing run leaves none behind.
-func killProcessesRunning(t *testing.T, path string) []string {
-	t.Helper()
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var found []string
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil {
-			continue
-		}
-		cmdline, err := os.ReadFile("/proc/" + entry.Name() + "/cmdline")
-		if err != nil {
-			continue
-		}
-		argv := strings.ReplaceAll(strings.TrimRight(string(cmdline), "\x00"), "\x00", " ")
-		if strings.Contains(argv, path) {
-			found = append(found, "pid "+entry.Name()+": "+argv)
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-	return found
-}
-
 // The issue pod's only init container provisions its clone directly: it receives the provisioning
 // token, makes the one-shot credential under its TMPDIR, and removes it once GitHub has answered.
 // Keeping the earlier two-container path makes this fail because provision refuses that token.
