@@ -60,11 +60,15 @@ var mainIssueRows = []string{
 // Every keyword reader of an issue's vector that this release changed answers over its rows what
 // main's statement answers over main's rows (mainIssueRows), row for row, rank and score for rank
 // and score: the related-item check's keyword stage (R1), the duplicate check's scores (R2), the
-// related-terms probe (R4) and the term statistics' items (R6). The rows hold a spec-only hit, a
-// title hit, a done issue, an issue of another project, a stale stored vector, a spec row near the
-// tsvector limit (crafted: a null spec row beside a whole row) and an issue whose whole vector
-// passes the single-row bound, narrowed before the cutover, and are compared in four states: before
-// the cutover (that one narrowed, the rest whole), after it with one row more narrowed, after the
+// related-terms probe (R4) and the term statistics' items (R6). R1's legs are read in search's
+// weighted keyword statement too (searchQueryBody over searchKeywordLegsSQL, the statement the
+// split measures), for a search that names the narrowed issue by key, so the arm of the issues a
+// query names runs as well as the arm of its matches; main's side is the same statement over
+// main's frozen legs (mainAt4975SearchKeywordLegs). The rows hold a spec-only hit, a title hit, a
+// done issue, an issue of another project, a stale stored vector, a spec row near the tsvector
+// limit (crafted: a null spec row beside a whole row) and an issue whose whole vector passes the
+// single-row bound, narrowed before the cutover, and are compared in four states: before the
+// cutover (that one narrowed, the rest whole), after it with one row more narrowed, after the
 // narrowing, and after issue-search-widen with a spec version its swap catches up, where main's
 // statements, a build before this one's, read the rows as they stand: each holds its whole vector,
 // the stale one as it was stored.
@@ -110,6 +114,11 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsThroughTheNarrowingAndTheWiden(t
 	lexemes, weights := []string{"zebrafish", "north"}, []float64{2.5, 1.5}
 	relatedKeyword := []any{"'zebrafish' | 'north'", "EQL", suggestionSearchDepth, "zebrafish north", headlineOptions,
 		0, contracts.SearchKindDepth, searchFusionK, lexemes, weights}
+	weightedKeyword := func(legs string) string {
+		return searchQOpener(9, false) + searchQueryBody(legs, searchFusedSQL, "", searchSeenParam)
+	}
+	namingWide := searchQueryArguments(ctx, searchParameters{text: "zebrafish", project: "EQL", limit: searchDefaultLimit,
+		viewer: everyProjectViewer, ownKeys: []string{"EQL-6"}})
 	items := func(statement string) string {
 		return `select coalesce(search::text, '<null>') from (` + strings.ReplaceAll(statement, "{project}", "$1::text") + `) items`
 	}
@@ -130,6 +139,10 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsThroughTheNarrowingAndTheWiden(t
 				[]any{"EQL", []string{"zebrafish", "north", "sleep", "slept", "limit"}, "", (*string)(nil)}, nil, false, "zebrafish"},
 			{"R6, the term statistics' items", items(searchTermItemsSQL), items(searchTermItemsBeforeSnapshotsSQL),
 				[]any{"EQL"}, nil, false, "'zebrafish':"},
+			// A page row prints its kind, its owner's kind and its issue together, so this is EQL-6's
+			// own row and not its spec document's.
+			{"R1's legs in search's weighted keyword statement, EQL-6 named by key", weightedKeyword(searchKeywordLegsSQL),
+				weightedKeyword(mainAt4975SearchKeywordLegs), namingWide, nil, false, "issueissueEQL-6"},
 		} {
 			main := reader.main
 			if main == nil {

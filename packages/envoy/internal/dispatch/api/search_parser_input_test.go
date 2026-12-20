@@ -6,14 +6,15 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // joinedRun is a run of more underscore-joined segments (letters, digits, dots or hyphens, each
@@ -74,30 +75,19 @@ func parserEntries(t *testing.T, ctx context.Context, database *store.Store) []p
 	return entries
 }
 
-// recordParserInput connects to database with a search_path that puts, ahead of pg_catalog, a
-// function of the same signature for each of parserEntries. Each sends every text, json or jsonb
-// it is given, and the PL/pgSQL call stack that gave it, as a notice, then answers what
+// recordParserInput writes into database, in a schema of its own, a function of the same
+// signature for each of parserEntries, and answers a store on database whose every connection
+// puts that schema ahead of pg_catalog on its search_path. Each function sends every text, json or
+// jsonb it is given, and the PL/pgSQL call stack that gave it, as a notice, then answers what
 // pg_catalog's own answers. A notice reaches the client when it is raised, so a call whose
 // subtransaction rolls back, as search_vector's does for a vector too long, is recorded too. A
-// call by a bare name resolves through the search_path, so on that connection every path that
-// hands text to the parser by a bare name hands it to the recorder first; a call qualified with
-// pg_catalog, and text @@ query, an operator, pass it by, which the shape test refuses. take
-// answers the calls since its last call.
-func recordParserInput(t *testing.T, ctx context.Context, database *store.Store) (conn *pgx.Conn, take func() []parserCall) {
+// call by a bare name resolves through the search_path, so on that store every path that hands
+// text to the parser by a bare name hands it to the recorder first, a statement the store's own
+// code sends among them; a call qualified with pg_catalog, and text @@ query, an operator, pass it
+// by, which the shape test refuses. take answers the calls since its last call.
+func recordParserInput(t *testing.T, ctx context.Context, database *store.Store) (recording *store.Store, take func() []parserCall) {
 	t.Helper()
 	const hint = "parser input"
-	var calls []parserCall
-	config := database.Pool.Config().ConnConfig.Copy()
-	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-		if notice.Hint == hint {
-			calls = append(calls, parserCall{body: notice.Message, stack: notice.Detail})
-		}
-	}
-	conn, err := pgx.ConnectConfig(ctx, config)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	testcleanup.Add(t, func() { conn.Close(context.Background()) })
 	statements := []string{`create schema parser_input`}
 	for _, entry := range parserEntries(t, ctx, database) {
 		var params, args, records []string
@@ -129,13 +119,26 @@ func recordParserInput(t *testing.T, ctx context.Context, database *store.Store)
 		   %s
 		 end $$`, entry.name, strings.Join(params, ", "), returns, strict, strings.Join(records, "\n\t\t   "), answer))
 	}
-	statements = append(statements, `set search_path = parser_input, public, pg_catalog`)
 	for _, statement := range statements {
-		if _, err := conn.Exec(ctx, statement); err != nil {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("record the parser's input: %s: %v", statement, err)
 		}
 	}
-	return conn, func() []parserCall {
+	var mu sync.Mutex
+	var calls []parserCall
+	recording = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "parser_input, public, pg_catalog"
+		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
+			if notice.Hint == hint {
+				mu.Lock()
+				defer mu.Unlock()
+				calls = append(calls, parserCall{body: notice.Message, stack: notice.Detail})
+			}
+		}
+	})
+	return recording, func() []parserCall {
+		mu.Lock()
+		defer mu.Unlock()
 		taken := calls
 		calls = nil
 		return taken
@@ -171,7 +174,9 @@ func callerFunctions(stack string) []string {
 // of its shape, outermost first in the call stack, and fails when one of them handed none: a
 // recorder that sees nothing passes nothing. Every row's text also holds a plain run of 600
 // segments, so a path that hands the parser its text raw fails too, the comment, ask and message
-// triggers among them, which remove no ask block.
+// triggers among them, which remove no ask block. A version of an issue's spec writes the issue's
+// vectors in the owed write it leaves (store.Store.WriteOwedIssueSearch), which a row runs on the
+// recording store as the server's worker runs it.
 func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -190,7 +195,7 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 		t.Fatalf("seed the project, the issue and its documents: %v", err)
 	}
 
-	conn, take := recordParserInput(t, ctx, database)
+	recording, take := recordParserInput(t, ctx, database)
 
 	// Forty blocks between runs of fifteen segments, which a removal after search_text joins into
 	// one run of 600; then a plain run of 600, which reaches the parser whole if a path reads the
@@ -199,28 +204,34 @@ func TestSearchHandsTheParserNoRunJoinedAcrossAnAskBlock(t *testing.T) {
 	// A title that holds a plain run of 400, which the duplicate check reads for its snippet too.
 	retitled := "Parser input, retitled " + strings.Repeat("a_", 400)
 	const insertVersion = `insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, $2, '[]')`
+	exec := func(statement string, args ...any) func(*testing.T) {
+		return func(t *testing.T) {
+			if _, err := recording.Pool.Exec(ctx, statement, args...); err != nil {
+				t.Fatalf("run it: %v", err)
+			}
+		}
+	}
 	for _, row := range []struct {
-		name      string
-		statement string
-		args      []any
-		callers   []string
+		name    string
+		run     func(*testing.T)
+		callers []string
 	}{
-		{"a document version", insertVersion, []any{notesID, text}, []string{"artifact_versions_search"}},
-		{"a version of an issue's spec", insertVersion, []any{specID, text}, []string{"artifact_versions_search", "artifact_versions_issues_search"}},
-		{"a retitle of an issue with that spec", `update issues set title = $1 where key = 'PARSE-1'`, []any{retitled}, []string{"issues_search"}},
-		{"a comment", `insert into comments (issue_key, author, body) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"comments_search"}},
-		{"an ask", `insert into asks (issue_key, author, question) values ('PARSE-1', '` + actor + `', $1)`, []any{text}, []string{"asks_search"}},
-		{"a message", `insert into messages (issue_key, author, body) values ('PARSE-1', '{"kind":"session","id":"s1"}', $1)`, []any{text}, []string{"messages_search"}},
+		{"a document version", exec(insertVersion, notesID, text), []string{"artifact_versions_search"}},
+		{"a version of an issue's spec", exec(insertVersion, specID, text), []string{"artifact_versions_search"}},
+		{"the issue search write that version owes", func(t *testing.T) { storetest.WriteOwedIssueSearch(t, recording) },
+			[]string{"issue_search_vector", "issue_spec_vector"}},
+		{"a retitle of an issue with that spec", exec(`update issues set title = $1 where key = 'PARSE-1'`, retitled), []string{"issues_search"}},
+		{"a comment", exec(`insert into comments (issue_key, author, body) values ('PARSE-1', '`+actor+`', $1)`, text), []string{"comments_search"}},
+		{"an ask", exec(`insert into asks (issue_key, author, question) values ('PARSE-1', '`+actor+`', $1)`, text), []string{"asks_search"}},
+		{"a message", exec(`insert into messages (issue_key, author, body) values ('PARSE-1', '{"kind":"session","id":"s1"}', $1)`, text), []string{"messages_search"}},
 		// A statement's own call to search_vector has search_vector outermost.
-		{"the related-item picker", relatedTermsSQL, []any{"PARSE", text, "", nil, "Parser input"}, []string{"search_vector"}},
+		{"the related-item picker", exec(relatedTermsSQL, "PARSE", text, "", nil, "Parser input"), []string{"search_vector"}},
 		// The issue's own title, so the issue is a candidate, its spec is compared and its title read.
-		{"the duplicate check", duplicateEqualLexemesQuery, []any{"PARSE", retitled, text, []string{}}, []string{"search_vector"}},
+		{"the duplicate check", exec(duplicateEqualLexemesQuery, "PARSE", retitled, text, []string{}), []string{"search_vector"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			take()
-			if _, err := conn.Exec(ctx, row.statement, row.args...); err != nil {
-				t.Fatalf("run it: %v", err)
-			}
+			row.run(t)
 			recorded := take()
 			handed := map[string]bool{}
 			for _, call := range recorded {

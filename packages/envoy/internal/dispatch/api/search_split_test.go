@@ -310,22 +310,55 @@ const (
 	searchSplitHeadDocumentWhere = "where a.kind = 'doc' and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null) and v.search @@ q.tsq"
 )
 
+// The two issue arms' from list and the start of their where clause as main wrote them and as the
+// head writes them: the head's arms join each issue's spec row and rank on the issue's effective
+// vector (issue_search_effective, migration 20261220105300), and its matches arm takes its
+// candidates from both GINs, the spec row's only for an issue whose own row is narrowed
+// (buildSearchKeywordLegs).
+const (
+	searchSplitHeadIssueEffective = `
+    left join issue_spec_search s on s.issue_key = i.key
+    cross join lateral (select issue_search_effective(i.search, s.search) as search) e`
+	searchSplitMainIssueMatch = `
+    from issues i, q
+   where i.search @@ q.tsq and not`
+	searchSplitHeadIssueMatch = `
+    from q, issues i` + searchSplitHeadIssueEffective + `
+   where i.key in (select h.key from issues h where h.search @@ q.tsq
+                   union
+                   select hs.issue_key from issue_spec_search hs join issues h on h.key = hs.issue_key
+                    where hs.search @@ q.tsq and not issue_search_whole(h.search))
+     and not`
+	searchSplitMainIssueNamed = `
+    from q, unnest(q.own_keys) as named(key), issues i
+   where`
+	searchSplitHeadIssueNamed = `
+    from q, unnest(q.own_keys) as named(key), issues i` + searchSplitHeadIssueEffective + `
+   where`
+)
+
 // searchSplitHeadClauses are the clauses by which the head's keyword legs differ from main's
 // frozen legs, each as main wrote it and as the head writes it, with the number of arms that
-// carry it: the document arm's where clause, and each arm's project scope (searchProjectScope.of),
-// beside which the head tests whether the caller may read the row's project - ofReadable in the
-// two issue arms, the document arm and the message arm, and ofOwnedReadable in the comment and
-// ask arms, whose rows can belong to no project. Those tests read q.viewer, which main's
-// statements do not bind.
+// carry it: the document arm's where clause; the two issue arms' read of the issue's effective
+// vector, in their from lists and the matches arm's candidates, and in their rank, which legs built
+// rank-free do not carry (ranked); and each arm's project scope (searchProjectScope.of), beside
+// which the head tests whether the caller may read the row's project - ofReadable in the two issue
+// arms, the document arm and the message arm, and ofOwnedReadable in the comment and ask arms,
+// whose rows can belong to no project. Those tests read q.viewer, which main's statements do not
+// bind.
 var searchSplitHeadClauses = []struct {
 	main, head string
 	arms       int
+	ranked     bool
 }{
-	{searchSplitMainDocumentWhere, searchSplitHeadDocumentWhere, 1},
-	{searchOneProject.of("i.project_key"), searchOneProject.ofReadable("i.project_key"), 3},
-	{searchOneProject.of("p.key"), searchOneProject.ofReadable("p.key"), 1},
+	{searchSplitMainDocumentWhere, searchSplitHeadDocumentWhere, 1, false},
+	{searchSplitMainIssueMatch, searchSplitHeadIssueMatch, 1, false},
+	{searchSplitMainIssueNamed, searchSplitHeadIssueNamed, 1, false},
+	{searchKeywordRank("i.search"), searchKeywordRank("e.search"), 2, true},
+	{searchOneProject.of("i.project_key"), searchOneProject.ofReadable("i.project_key"), 3, false},
+	{searchOneProject.of("p.key"), searchOneProject.ofReadable("p.key"), 1, false},
 	{searchOneProject.of("coalesce(i.project_key, p.key)"),
-		searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 2},
+		searchOneProject.ofOwnedReadable("coalesce(i.project_key, p.key)", "a.session_id"), 2, false},
 }
 
 // searchSplitHeadLegsOfMain is legs, main's, with each of the head's clauses
@@ -339,12 +372,16 @@ func searchSplitHeadLegsOfMain(t *testing.T, legs string) string {
 	return legs
 }
 
-// searchSplitMainLegsOfHead is legs, the head's, with each of main's clauses
-// (searchSplitHeadClauses) back in place of the head's: searchSplitHeadLegsOfMain undone, which
-// holds legs to carrying each of the head's clauses in exactly as many arms as the table names.
+// searchSplitMainLegsOfHead is legs, the head's built rank-free, with each of main's clauses
+// (searchSplitHeadClauses) but the rank's back in place of the head's: searchSplitHeadLegsOfMain
+// undone, which holds legs to carrying each of the head's clauses in exactly as many arms as the
+// table names.
 func searchSplitMainLegsOfHead(t *testing.T, legs string) string {
 	t.Helper()
 	for _, clause := range searchSplitHeadClauses {
+		if clause.ranked {
+			continue
+		}
 		legs = searchSplitSwapClause(t, "the head's rank-free legs", legs, clause.head, clause.main, clause.arms)
 	}
 	return legs
@@ -415,10 +452,10 @@ func searchSplitStatements(t *testing.T) map[string]map[string]searchSplitSQL {
 
 // TestTheSplitHoldsTheHeadsKeywordLegsToMains runs searchSplitStatements' hold of the head's
 // keyword legs to main's frozen legs, which allows the head's clauses alone
-// (searchSplitHeadClauses): the deleted-document clause, and the test of the caller's access to
-// the row's project beside each arm's project scope. It needs no database and no script
-// directory, so a change of the legs is caught in every run and not only where the split's
-// scripts are written (TestSearchReadSplitScript).
+// (searchSplitHeadClauses): the deleted-document clause, the issue arms' read of the effective
+// vector, and the test of the caller's access to the row's project beside each arm's project
+// scope. It needs no database and no script directory, so a change of the legs is caught in every
+// run and not only where the split's scripts are written (TestSearchReadSplitScript).
 func TestTheSplitHoldsTheHeadsKeywordLegsToMains(t *testing.T) {
 	t.Parallel()
 	searchSplitStatements(t)
