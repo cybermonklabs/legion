@@ -48,7 +48,7 @@ jobs:
           path: candidate
           persist-credentials: false
 
-      - name: Check no file of the head names the private deployment repository, company, internal host, tailnet host, or a term of the deployment's own list
+      - name: Check no file of the head names the private deployment repository, company, internal host, or a term of the deployment's own list
         env:
           PRIVATE_NAME_TERMS: ${{ secrets.PRIVATE_NAME_TERMS }}
           PRIVATE_NAME_SCAN_ROOT: ${{ github.workspace }}/candidate

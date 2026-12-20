@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for the fifth rule of `check-private-names.sh`, the deployment's own term list
+# Tests for the fourth rule of `check-private-names.sh`, the deployment's own term list
 # (PRIVATE_NAME_TERMS), and for the masking and event handling that came with it: a planted term
 # refused in a line and in a path, in any case and by grep's own case folding, its absence passing;
 # a path, a named target and another command's message masked so the log never prints a term or a
@@ -255,22 +255,20 @@ check "xtrace in SHELLOPTS: fails on its hits" "$(is "$status" 1)"
 check "xtrace in SHELLOPTS: prints no spelling of a term" "$(is "$(names_planted "$out")" false)"
 
 echo "case: an allowed host of the committed rules is no exception for a term"
-# Each line passes the committed rules: a reserved example host, a host under the reserved example
-# tailnet, and the NATS client's property in the bundle that vendors it.
+# Each line passes the committed rules: a reserved example host, and the NATS client's property in
+# the bundle that vendors it, each an exception to the host rule.
 root=$(fixture term-allowed-hosts)
 allowed_example="flax.$internal.$example_host_suffix"
-allowed_tailnet="mill.$tailnet_example.$tailnet_suffix"
 allowed_property="this.$internal.drain"
-printf 'Point it at %s.\nOr at %s.\n' "$allowed_example" "$allowed_tailnet" > "$root/docs/notes.md"
+printf 'Point it at %s.\n' "$allowed_example" > "$root/docs/notes.md"
 mkdir -p "$root/$(dirname "$vendored_nats")"
 printf '        %s(sv);\n' "$allowed_property" > "$root/$vendored_nats"
 git -C "$root" add docs "$vendored_nats"
 run_check "$root"
-check "under the placeholder list, all three pass" "$(is "$status" 0)"
-run_check_as pull_request "$(printf '%s\n' "$allowed_example" "$allowed_tailnet" "$allowed_property")" "$root"
+check "under the placeholder list, both pass" "$(is "$status" 0)"
+run_check_as pull_request "$(printf '%s\n' "$allowed_example" "$allowed_property")" "$root"
 check "listed as terms, they fail" "$(is "$status" 1)"
 check "the reserved example host is named" "$(contains "$out" "docs/notes.md:1: names a term of the deployment's own list")"
-check "the example tailnet host is named" "$(contains "$out" "docs/notes.md:2: names a term of the deployment's own list")"
 check "the vendored property is named" "$(contains "$out" "$vendored_nats:1: names a term of the deployment's own list")"
 
 echo "case: the built docs site, scanned as docs-pages.yaml's site_names job scans it"

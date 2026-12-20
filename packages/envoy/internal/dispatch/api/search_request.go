@@ -181,6 +181,15 @@ func (p searchParameters) ranksFirstAtACut() bool {
 	return !p.filtered() && len(p.queryReading().words) > 0 && !p.stopWordsOnly
 }
 
+// wordsAloneAtACut reports whether a search is at a cut and every kind it ranks keeps no meaning
+// arm there: documents, comments or both (searchKinds.hasMeaningArm). Such a search answers by
+// its keyword statement at the cut with no meaning slot, no embedding call and no degraded marker
+// (runSearch), and unless it asked for keywords alone that statement inlines its query
+// (runKeywordSearch).
+func (p searchParameters) wordsAloneAtACut() bool {
+	return p.versions != nil && !p.kinds.hasMeaningArm()
+}
+
 // queryReading is this search's text read as its words (searchReading), which the search route
 // reads once for the whole request (the search handler sets reading from the text it has just
 // validated) and every later reader of it takes from here: the snippet window's first term

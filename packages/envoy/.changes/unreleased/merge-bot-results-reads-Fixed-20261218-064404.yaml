@@ -1,0 +1,23 @@
+kind: Fixed
+body: |-
+  The merge bot's read of an issue's results at a pull request's head now answers each check CI
+  proves (`ci_check`) from the merge window's snapshot of that pull request, and lists no check run
+  at GitHub. It used to list the check runs of every open head of the issue, for each ready pull
+  request at each changed judgement, on each Dispatch process: about 10,000 calls an hour on one
+  installation in the busiest hours, each repeating a check the bot had just made at the same head.
+
+  A check whose run the snapshot holds failed or running fails, one whose run concluded success
+  passes, and every other answer fails closed, as a run that proves nothing does. A commit status
+  named like the check, a head commit that also heads a pull request of the issue in another
+  repository, and a snapshot of another head fail closed too. The results routes and the bot's read
+  that names no commit, made where a check names branches, list check runs as before; where that
+  read holds the asked pull request as a subject of a check CI proves, its answer decides the check.
+
+  The window's snapshot of a pull request now carries the contexts of the commit statuses at its
+  checks' head. Each bot step that read issues' results for the window's judgements logs
+  `dispatch: merge bot: read the issues' results` with its reads, its failed reads, and `ci_heads`,
+  the heads a listing would have listed. Neither the read when a staging run ends nor the landing's
+  read again before each merge is counted.
+time: 2026-12-18T06:44:04Z
+custom:
+    Issue: INFRA-3663

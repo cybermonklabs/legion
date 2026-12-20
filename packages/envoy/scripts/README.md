@@ -843,6 +843,39 @@ it presents `--service-token-file`, and `--no-credential` presents nothing.
 `CALLOUT_CHECK_GRANT_ALL=1`, a service granting every session's channel, fails line 2, and
 a hub that never drops the killed broker's connection fails line 6.
 
+## clickhouse-identity-rig.sh
+
+Runs check `c-broker-identity`: the event store's reader, Redpanda Connect, reading ClickHouse's two
+durables through the identity the NATS auth service admits it by, the CONNECT user `clickhouse`
+and an issuer-signed NATS user JWT as its password, on a throwaway three-server cluster that keeps
+every client in the global account behind the auth callout (`calloutd`, the broker's decision
+code), and writing into `events.bus` on a ClickHouse server. The notification stream comes from
+`testnatsstream.Provision` and ClickHouse's durable from the listener's own create
+(`bus.Client.EnsureClickHouseDurable`). It checks that the reader reads through each round of
+server restarts (`RIG_RESTART_ROUNDS`, `RIG_RESTART_SIGNAL`, `RIG_REFUSE_RECONNECT`), then counts
+in the store every message published across the restarts and a credential rotation (a restart of
+the reader with a new JWT, as a rotation restarts its Deployment), once the durable's 60 s
+acknowledgement wait has passed since the latest of the last id, the last disruption and the last
+row stored. Each message is counted by its rows in `events.bus` and in `rig.keyed`, a table keyed
+by the owner's id as the typed views keep it: the count passes with none missing, none unread and
+each read message one row in the keyed table (`one row per owner's id: N of N`); a second raw row
+is reported, and fails it only with `RIG_COUNT_RAW=1`. The background publisher must still be
+publishing when it is stopped, which a control shows the check can see. Two controls must fail:
+the durable recreated with deliver policy new while messages are published, which leaves some
+unread, and a JWT left to expire. It shows that a pull from another identity's durable draws
+nothing, runs the negative control Verification writes (calloutd answering ClickHouse with the
+other identity's grant, `-clickhouse-grant`), and judges the subjects the reader sent, from the
+servers' trace logs, against `natsgrant.ClickHouse`. With `RIG_INBOX_INQUIRY=1` it also runs the
+inbox inquiry, no step of the check: Redpanda Connect takes no inbox prefix, so its grant
+subscribes `_INBOX.>`.
+
+It needs a ClickHouse server that reads `$RIG_DIR/clickhouse/config.d` (linked into its own
+`config.d` once `$RIG_DIR/clickhouse/ready` exists), serves its native port on 127.0.0.1:9000 and
+stops at `$RIG_DIR/done`, so it runs as a build Job with ClickHouse beside it; `calloutd`,
+`clickhouserig` (`internal/testnats/cmd/`), `nats-server` and `redpanda-connect` come from `RIG_*`
+variables. Each line is PASS, FAIL or UNKNOWN, and the last counts them.
+`clickhouse-identity-rig.test.sh` holds the store judge and the arguments to recorded files.
+
 ## backend-count.sh
 
 Counts, for each test it names, the runs that passed on each store the registry holds: the
@@ -1557,8 +1590,12 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   behind or beside the commit makes it false; a connection that names no build, a server that does
   not answer, a census that moved between its pages (a count that changed, or a page that does not
   begin with the connection the page before ended on, which a connection closing below the pages
-  read shifts at an unchanged count) and one with no connection but its own make it unknown. It
-  never reads port 8222.
+  read shifts at an unchanged count) and one with no connection but its own make it unknown. The
+  event store's reader, Redpanda Connect, is judged by its user, `clickhouse/<user key>`, which the
+  auth callout gives no other client (`natscallout`'s `decideClickHouse`): it names no build, as no
+  program but Legion's and its plugins' can, and builds no subject, reading only its durables, which
+  (b) judges; a census of no connection but its own and the reader's is unknown. It never reads port
+  8222.
 - **(a3) The publishers**: every user of the hub that may publish a notification subject runs a
   listener pin at or after `--new-form-commit`. The users are read from the hub's `auth.conf`, the
   key of the one ConfigMap the `--hub-statefulset`'s pods mount that holds it, in the shape
@@ -1959,7 +1996,7 @@ Without `--repo`, the script refuses a commit that is not an ancestor of `HEAD`.
 A full build also refuses a commit older than the release `legion-envoy-v30.11.0`, the oldest build either test
 can run as the earlier side: that release carries migration 0117, from which two builds share one
 database, and migration 20261111210103, after which every project it creates must name a default
-assignee (`cmd/dispatch/README.md`, "Database migrations"), serves on a socket handed to it, which
+assignee (`internal/dispatch/store/README.md`), serves on a socket handed to it, which
 the browser harness holds for it, and knows the one dev sign-in cookie key that run gives both of
 its servers.
 `<dir>` must be absent or empty, or already hold a complete build of the same commit in the requested mode, which the script leaves as it is.
@@ -2007,20 +2044,21 @@ packages/envoy/scripts/dispatch-build-prepare.sh builder <build>
 ```
 
 `<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest `legion-envoy-v*`
-release in main's history), `first-rollout` or `base` (the commits `dispatch-build-pins.txt`
-pins; the first-rollout tag must still name its pinned commit), or `same` (`HEAD`). `resolve`
-prints the full sha with `build-dispatch-build.sh --resolve`'s refusals. `prepare` writes the build
-into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names restored cache entries (a
-colon-separated list), it copies the entry whose `COMMIT` is the resolved commit and lets
-`build-dispatch-build.sh` check the copy, building instead where the copy is incomplete; with no
-such entry it builds. `builder` is the step of `//packages/envoy/scripts:dispatch_previous_build`
-and `:dispatch_first_rollout_build`. All three need `origin/main` and the release tags fetched,
-and run from the checkout, never a runfiles copy.
+release in main's history), `first-rollout`, `base`, `retry-rollback` or `rank-first` (the commits
+`dispatch-build-pins.txt` pins; the first-rollout tag must still name its pinned commit), or `same`
+(`HEAD`). `resolve` prints the full sha with `build-dispatch-build.sh --resolve`'s refusals.
+`prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
+restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
+commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
+incomplete; with no such entry it builds. `builder` is the step of
+`//packages/envoy/scripts:dispatch_previous_build` and `:dispatch_first_rollout_build`. All three
+need `origin/main` and the release tags fetched, and run from the checkout, never a runfiles copy.
 
-`dispatch-build-pins.txt` holds the first-rollout and base commits. The two-build targets and
-the steps with id `builds` of `.github/workflows/ci.yaml` and of `.github/workflows/ci-caches.yaml`'s
-`dispatch-builds` fill (through `dispatch-build-prepare.sh resolve`) all read it, so the fill keys
-each entry by the commit the targets look for.
+`dispatch-build-pins.txt` holds the first-rollout, base, retry-rollback and rank-first commits.
+The two-build targets and the steps with id `builds` of `.github/workflows/ci.yaml` and of
+`.github/workflows/ci-caches.yaml`'s `dispatch-builds` fill (through
+`dispatch-build-prepare.sh resolve`) all read it, so the fill keys each entry by the commit the
+targets look for.
 
 `dispatch_build_test` (`defs.bzl`) makes one scenario a test of its own: an `sh_test` that runs
 `dispatch-build-test.sh`, which prepares each build the scenario reads into `$TEST_TMPDIR`, then

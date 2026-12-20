@@ -121,6 +121,8 @@ func TestTheBootTokensMigrationKeepsOnlyTheHashesReplacedAfterIt(t *testing.T) {
 	st := emptyStore(t)
 	migrateThrough(t, st, previous)
 	applyVersion(t, st, claimPodReplacementHoldVersion)
+	applyVersion(t, st, deliveryShimRecordVersion)
+	applyVersion(t, st, claimStartObligationVersion)
 	c := tmuxClaim("claim-worker")
 	for generation := uint64(1); generation <= 2; generation++ {
 		c.Generation, c.BootTokenHash = generation, supervise.HashBootToken(fmt.Sprintf("generation %d", generation))

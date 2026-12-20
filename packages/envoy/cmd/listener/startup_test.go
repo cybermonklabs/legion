@@ -47,7 +47,7 @@ func TestTheV1APIIsServedWhileAnotherTaskHoldsTheDurable(t *testing.T) {
 		role      = "bind-window-role"
 	)
 	uri := testnats.URL(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -181,7 +181,7 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		role      = "two-tasks-role"
 		messages  = 64
 	)
-	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{testnats.URL(t)}, append([]bus.ConnectOption{bus.WithReplicas(1)}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("connect bus: %v", err)
 	}
@@ -881,7 +881,7 @@ func TestTheListenerServesWithoutTheTaskBucketsReads(t *testing.T) {
 	}
 	subject := contracts.LegacyAgentSubject(sessionID)
 	item := listenerTestEnvelope(subject, "no-task-reads")
-	if _, err := js.Publish(subject, marshalListenerEnvelope(t, item)); err != nil {
+	if _, err := js.Publish(subject, marshalListenerEnvelope(t, item), natsgo.Context(testwait.Context(t))); err != nil {
 		t.Fatalf("store a message for the session: %v", err)
 	}
 	requireFrames(t, standIn.receive(t, 1), item)

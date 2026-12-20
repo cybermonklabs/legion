@@ -31,6 +31,7 @@ import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
@@ -1381,17 +1382,22 @@ describe("the dispatch CLI", () => {
   });
 
   // The CLI asks a route no build answered three more times, 1, 2 and 4 s apart (jittered), before
-  // it says so: the test waits those seconds.
-  test("answers against a Dispatch without the route says its build is older than the answers route, exit 1", async () => {
-    const { code, stdout } = await run(["answers"], omp);
-    expect(code).toBe(1);
-    expect(stdout).toBe(
-      `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
-    );
-    expect(requests.map((request) => request.path)).toEqual(
-      Array(4).fill("/api/v1/agents/ses-1/answers")
-    );
-  });
+  // it says so: the test waits those seconds, past Bun's 5000 ms default, so the row takes
+  // test:main's guard of its own and a bare `bun test` of this file holds it too.
+  test(
+    "answers against a Dispatch without the route says its build is older than the answers route, exit 1",
+    async () => {
+      const { code, stdout } = await run(["answers"], omp);
+      expect(code).toBe(1);
+      expect(stdout).toBe(
+        `This Dispatch (http://127.0.0.1:${server.port}) has no answers route yet: its build is older than the answers route.\n`
+      );
+      expect(requests.map((request) => request.path)).toEqual(
+        Array(4).fill("/api/v1/agents/ses-1/answers")
+      );
+    },
+    TEST_MAIN_GUARD_MS
+  );
 
   test("an unknown flag is refused in command syntax, with an example", async () => {
     const { code, stdout } = await run(["message", "--issue", "X", "--isue", "Y"], omp);

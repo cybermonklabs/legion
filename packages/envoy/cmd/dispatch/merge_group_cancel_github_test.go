@@ -103,7 +103,8 @@ func (r groupCancelRequest) branch() string {
 // GitHub has deleted it), a compare (diverged, so no head is merged), the force-cancel (202), the
 // primary App's identity, its installations (none) and its webhook's deliveries (none), and 404
 // to anything else. It answers every request with the rate headers GitHub sends, and records it.
-// It answers the lookup of B's run groupCancelLookupLatency late and every other request at once.
+// It answers the lookup of B's run (its read by its ID, or a listing of B's branch)
+// groupCancelLookupLatency late and every other request at once.
 type groupCancelGitHub struct {
 	t      *testing.T
 	server *httptest.Server
@@ -140,6 +141,13 @@ func (g *groupCancelGitHub) add(runs ...groupCancelRun) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.runs = append(g.runs, runs...)
+}
+
+// workflowRuns is every run of the workflow, in the order added.
+func (g *groupCancelGitHub) workflowRuns() []groupCancelRun {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.runs)
 }
 
 // sent is every request the fake was sent, in order.
@@ -198,7 +206,7 @@ func (g *groupCancelGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	header.Set("X-RateLimit-Used", strconv.FormatInt(groupCancelRateLimit-req.Remaining, 10))
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(g.reset, 10))
 	header.Set("X-RateLimit-Resource", "core")
-	if req.Kind == "list" && req.Query.Get("branch") == groupB.branch() {
+	if req.Kind == "list" && req.Query.Get("branch") == groupB.branch() || req.Kind == "run" && req.Run == groupBRun {
 		select {
 		case <-time.After(groupCancelLookupLatency):
 		case <-r.Context().Done():
