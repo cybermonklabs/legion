@@ -48,14 +48,14 @@ cp "${head_envoy}/${probe}" "$base_probe"
 DISPATCH_READS_QUERY_SALT="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
 export DISPATCH_READS_QUERY_SALT
 
-# One analyze of the copy, before both builds, so the two plan the queries on the same statistics
-# (analyze samples at random); each build's test then skips its own.
-psql "$DISPATCH_BENCH_DATABASE_URL" -v ON_ERROR_STOP=1 -q -c analyze
-export DISPATCH_READS_ANALYZED=1
-
+# The base build, which runs first, drains the copy's search_items queue and then analyzes
+# (TestSearchReadsOnCorpus), so the statistics are taken after the queue is drained; the head
+# build reuses them (DISPATCH_READS_ANALYZED) and skips its own, so the two plan the queries on the
+# same statistics without an analyze between them. The script runs no psql, so no copy URL reaches
+# a command line.
 measure() {
-  local name="$1" envoy="$2"
-  if ! (cd "${envoy}/internal/dispatch/api" && "${workdir}/${name}.test" -test.run '^TestSearchReadsOnCorpus$' -test.count=1 -test.timeout=30m -test.v) \
+  local name="$1" envoy="$2" analyzed="${3:-}"
+  if ! (cd "${envoy}/internal/dispatch/api" && DISPATCH_READS_ANALYZED="$analyzed" "${workdir}/${name}.test" -test.run '^TestSearchReadsOnCorpus$' -test.count=1 -test.timeout=30m -test.v) \
     >"${workdir}/${name}.log" 2>&1; then
     printf '%s did not finish its measurement; its last lines:\n' "$name" >&2
     grep -v -E '^\s*$' "${workdir}/${name}.log" | grep -E -- '--- (FAIL|SKIP)|reads:|search_reads_corpus_test.go:|panic' | head -20 >&2
@@ -65,7 +65,7 @@ measure() {
 }
 
 measure base "$base_envoy"
-measure head "$head_envoy"
+measure head "$head_envoy" 1
 
 python3 - "${workdir}/base.reads" "${workdir}/head.reads" <<'PY'
 import re, sys

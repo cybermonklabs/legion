@@ -85,8 +85,10 @@ func TestSearchReadsOnCorpus(t *testing.T) {
 	if response := searchRequest(t, handler, url.Values{"q": {"reads"}, "keywords_only": {"true"}}.Encode()); response.Code != http.StatusOK {
 		t.Fatalf("the search that drains the queue: status=%d", response.Code)
 	}
-	// The script runs one analyze before both builds and sets DISPATCH_READS_ANALYZED, so the two
-	// builds plan the queries on the same statistics; run directly, the test analyzes itself.
+	// Analyze after the drain, so the statistics cover the drained search_items. The compare script
+	// runs the base build first with DISPATCH_READS_ANALYZED unset, so it analyzes here, and the
+	// head build with it set, so the head skips and reuses the base's statistics; the two then plan
+	// on the same statistics with no analyze between them. Run directly, the test analyzes itself.
 	if os.Getenv("DISPATCH_READS_ANALYZED") == "" {
 		if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 			t.Fatalf("analyze the corpus database: %v", err)
