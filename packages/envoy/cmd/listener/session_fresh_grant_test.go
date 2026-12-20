@@ -45,7 +45,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 		if !delivery.consumers.Fresh() {
 			t.Fatal("the session-consumer connection did not take the listener client's fresh mode")
 		}
-		outcome, refusal, unlock := delivery.consumerFor(ctx, listenerwire.SubscribeRequest{
+		outcome, refusal, unlock := delivery.consumerFor(ctx, nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
 		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
