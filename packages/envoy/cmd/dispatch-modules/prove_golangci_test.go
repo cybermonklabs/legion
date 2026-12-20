@@ -273,7 +273,7 @@ done
 		if err != nil {
 			t.Fatal(err)
 		}
-		call := regexp.MustCompile(`^dir=\S+/run([12])/packages/envoy GOWORK=off args=run -c \.golangci-boundaries\.yml --enable-only depguard --output\.json\.path /\S+\.json --output\.text\.path stderr( \./\S+)+$`)
+		call := regexp.MustCompile(`^dir=\S+/run([12])/packages/envoy GOWORK=off args=run -c (\.golangci-(?:boundaries|crossing)\.yml) --enable-only depguard --output\.json\.path /\S+\.json --output\.text\.path stderr( \./\S+)+$`)
 		var runs []string
 		for line := range strings.Lines(strings.TrimSpace(string(data))) {
 			m := call.FindStringSubmatch(strings.TrimSpace(line))
@@ -281,10 +281,10 @@ done
 				t.Errorf("the stub ran as %q; want golangci-lint run over the run's fixture packages in its tree's packages/envoy, with GOWORK=off and depguard alone", line)
 				continue
 			}
-			runs = append(runs, m[1])
+			runs = append(runs, m[1]+" "+m[2])
 		}
-		if !slices.Equal(runs, []string{"1", "2"}) {
-			t.Errorf("the stub ran for the runs %v; want once for each run's default build context", runs)
+		if want := []string{"1 " + lintFile, "1 " + crossingFile, "2 " + lintFile, "2 " + crossingFile}; !slices.Equal(runs, want) {
+			t.Errorf("the stub ran for the runs and lint files %v; want %v, once with each lint file for each run's default build context", runs, want)
 		}
 		if !strings.Contains(string(data), " ./internal/dispatch/zzprove/loadtestp/zzpairs") {
 			t.Errorf("the stub's runs %s pass no pattern of %s", data, pairs)

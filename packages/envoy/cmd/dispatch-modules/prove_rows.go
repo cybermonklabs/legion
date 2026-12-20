@@ -188,6 +188,14 @@ func (pl *proofPlanner) namedRows() []namedRow {
 		at(2, kindUsecase, "use case zzbeta", usecases+"zzbeta/zzbeta.go", pgxImport, []string{usecasePrefix + "zzbeta"}, "usecases"),
 		at(2, kindUsecase, "use case zzgroup/zzop", usecases+"zzgroup/zzop/zzop.go", pgxImport, []string{usecasePrefix + "zzgroup-zzop"}, "usecases"),
 		at(2, kindGenerated, "generated file of graph", scratchDir("graph")+"/zzgenerated/zz_generated.go", "./internal/dispatch/zzprove/appp", order("graph"), "graph", "app"),
+		// The crossing rules over a file and a test file of each side: the code that stays imports a
+		// package that lib holds under internal/, and one of lib's outside it; asks imports the
+		// package of the code that stays.
+		at(2, kindCrossing, "a file of the code that stays", stayRoot+"/zzstay.go", "./internal/dispatch/zzprove/libp", []string{stayRule}, "lib"),
+		at(2, kindCrossing, "a file of the code that stays", stayRoot+"/zzstay.go", "./dispatchwire", nil, "lib"),
+		at(2, kindCrossing, "a test file of the code that stays", stayRoot+"/zzstay_test.go", "./internal/dispatch/zzprove/libp", []string{stayRule}, "lib"),
+		from(2, kindCrossing, "asks", "zzcrossing", rowImport(stayRoot), []string{reachesRule}),
+		at(2, kindCrossing, "a test file of asks", scratchDir("asks")+"/zzcrossing/zzcrossing_test.go", rowImport(stayRoot), []string{reachesRule}, "asks"),
 	}
 	for _, c := range contractPlaces {
 		file, want := pl.moduleDir(c.module, c.prefer)+"/contract/contract.go", []string{contractPrefix + c.module}

@@ -22,8 +22,8 @@ import (
 
 // notificationStreamName is the stream the server reads and names: the start check and the
 // presence watcher log it (stream_presence.go), registerStreamMetric labels its sample with it,
-// and healthzHandler reports it in missing_streams. startup_healthz.go names it because its
-// import of internal/bus is one that .golangci-boundaries.yml excludes, and stream_presence.go
+// and healthzHandler reports it in missing_streams. startup_healthz.go names it because a line of
+// cmd/dispatch-modules/crossing.txt allows its import of internal/bus, and stream_presence.go
 // imports no internal/bus.
 const notificationStreamName = bus.Stream
 

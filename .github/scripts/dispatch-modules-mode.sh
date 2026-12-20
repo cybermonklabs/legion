@@ -4,15 +4,17 @@
 # or `check`, the arguments of `go run ./cmd/dispatch-modules` in packages/envoy.
 #
 # check holds the committed lint rules, the lint's package list and the baseline to what the module
-# notes decide. check --exact also holds them to the bytes `write` makes. The choice:
+# notes decide, and dispatch-boundary.sh adds --base to either. check --exact also holds them to the
+# bytes `write` makes. The choice:
 #   * pull_request, a move: the diff from the first parent of the commit the run checked out adds a
 #     file tools/moves/registry/<id>/manifest.json, and that commit holds
 #     tools/moves/registry/registry_test.go, whose TestRegistryMoves holds each registry directory
 #     a head adds to its map applied to its merge base (tools/moves/README.md). check: a move's map
 #     renames the generated entries and runs no write, so its bytes may differ from write's where
 #     its decisions do not.
-#   * pull_request, no move, and that diff changes packages/envoy/.golangci-boundaries.yml or
-#     packages/envoy/internal/dispatch/tables/lint-packages.txt: check --exact.
+#   * pull_request, no move, and that diff changes packages/envoy/.golangci-boundaries.yml,
+#     packages/envoy/.golangci-crossing.yml or packages/envoy/internal/dispatch/tables/lint-packages.txt:
+#     check --exact.
 #   * pull_request, any other change: check.
 #   * merge_group and every other event: check.
 #   * a run with no base (the no-base fact CI_COMPARISON_KIND=none): check, whatever the event.
@@ -61,18 +63,19 @@ fi
 # The paths below are the repository's, whichever directory of the checkout the script runs from.
 cd "$(git rev-parse --show-toplevel)"
 config=packages/envoy/.golangci-boundaries.yml
+crossing=packages/envoy/.golangci-crossing.yml
 list=packages/envoy/internal/dispatch/tables/lint-packages.txt
 registry_test=tools/moves/registry/registry_test.go
 
 head=$(git rev-parse --verify 'HEAD^{commit}')
-unknown="so whether the change is a move, or changes $config or $list, is unknown"
+unknown="so whether the change is a move, or changes $config, $crossing or $list, is unknown"
 if ! parent=$(git rev-parse --verify --quiet "$head^1^{commit}"); then
   echo "::error file=.github/scripts/dispatch-modules-mode.sh::$head, the commit this pull_request run checked out, has no first parent this checkout can read, $unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history" >&2
   exit 2
 fi
 
 manifests=$(git diff --name-only --no-renames --diff-filter=A "$parent" "$head" -- ':(glob)tools/moves/registry/*/manifest.json')
-outputs=$(git diff --name-only --no-renames "$parent" "$head" -- "$config" "$list")
+outputs=$(git diff --name-only --no-renames "$parent" "$head" -- "$config" "$crossing" "$list")
 held=$(git ls-tree --name-only "$head" -- "$registry_test")
 change="this pull_request run's change from $parent, the first parent of $head,"
 
@@ -88,6 +91,6 @@ elif [ -n "$outputs" ]; then
   echo "dispatch-modules mode: check --exact: $change changes ${outputs//$'\n'/ and }, and $move" >&2
   echo check --exact
 else
-  echo "dispatch-modules mode: check: $change changes neither $config nor $list" >&2
+  echo "dispatch-modules mode: check: $change changes none of $config, $crossing and $list" >&2
   echo check
 fi

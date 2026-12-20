@@ -40,6 +40,7 @@ const (
 	kindGenerated    = "generated file"
 	kindUsecasePgx   = "use case's zz_pgx.go"
 	kindContractHTTP = "contract's zz_http.go"
+	kindCrossing     = "crossing"
 )
 
 // proofRow is one row of the proof: a file that it plants in one run's tree, the imports it plants

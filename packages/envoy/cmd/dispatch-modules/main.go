@@ -1,24 +1,31 @@
-// Command dispatch-modules makes Dispatch's lint of the module order from the module notes under
+// Command dispatch-modules makes Dispatch's lint of the module order and of the crossing between
+// Dispatch's code and the code that stays in packages/envoy, from the module notes under
 // .dispatch/architecture, and holds the committed lint to them. Run it from packages/envoy:
 //
 //	go run ./cmd/dispatch-modules write
-//	go run ./cmd/dispatch-modules check [--exact]
+//	go run ./cmd/dispatch-modules check [--exact] [--base <commit>]
 //	go run ./cmd/dispatch-modules patterns
 //	go run ./cmd/dispatch-modules prove [--golangci-lint <path> | --rows]
 //
-// write prints the depguard rules that the module notes and the source tree make, and an exclusion
-// for each line of cmd/dispatch-modules/baseline.txt, between the marker comments of
-// .golangci-boundaries.yml; writes internal/dispatch/tables/lint-packages.txt whole; and rewrites
-// baseline.txt with its lines sorted. It changes no byte of .golangci-boundaries.yml outside the
-// markers.
+// write prints the module rules, and an exclusion for each line of cmd/dispatch-modules/baseline.txt,
+// between the marker comments of .golangci-boundaries.yml; prints the three crossing rules, and an
+// exclusion for each line of cmd/dispatch-modules/crossing.txt, between those of
+// .golangci-crossing.yml; writes internal/dispatch/tables/lint-packages.txt whole; and rewrites
+// baseline.txt, crossing.txt and cmd/dispatch-modules/shared-kits.txt with their lines sorted. It
+// changes no byte of the two lint files outside the markers.
 //
 // check writes nothing. It fails on the notes' order problems; on a Go file that does not parse;
-// on a Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module holds; where
-// the committed list and write's cover different packages that the lint must load; where the
-// committed sections decide a file otherwise than write's rules and exclusions; and on a refused
-// import that no line of the baseline holds. It prints a warning, which leaves its status as it
-// is, for what a move leaves and the next write drops. check --exact also fails where a byte of a
-// generated section, of the list or of the sorted baseline differs from write's.
+// on a non-test Go file under internal/dispatch, a cmd/dispatch* or dispatchwire that no module
+// holds; where the committed list and write's cover different packages that the lint must load;
+// where the committed sections of either lint file decide a file otherwise than write's rules and
+// exclusions; on a refused import that no line of the baseline or of the crossing list holds; on a
+// line of the crossing list that no import needs; and on a kit that no file of Dispatch's code
+// imports. It reads the imports of every Go file of packages/envoy, test files and infra/ among
+// them, whatever its build constraint. It prints a warning, which leaves its status as it is, for
+// what a move leaves and the next write drops. check --exact also fails where a byte of a
+// generated section, of the list or of a sorted list differs from write's. --base also fails on a
+// line of the crossing list or a kit name that the base commit's list does not hold, but for a
+// one-for-one rename by a move map the head adds.
 //
 // patterns prints each pattern of the committed lint-packages.txt that covers a package that go's
 // ... wildcard loads, in the list's order: the lint's input.
@@ -26,13 +33,13 @@
 // prove plants the proof's rows in two scratch trees, each a copy of the notes and of the tracked
 // files of packages/envoy, makes each tree's rules with write's code, and gives each row its
 // expected set from Refusals. It checks with go list that each planted file loads, runs
-// golangci-lint's depguard over each tree's fixture packages, and fails where the report and a row's
-// expected set differ, or where a named row's literal, Rules and write's rules, or a planted file
-// disagree. It takes golangci-lint from PATH, or the executable that --golangci-lint names (the
-// golangci-lint //.github/scripts:dispatch_boundary installs), and refuses one whose release is
-// not GolangciVersion of tools/quality/internal/tools/golangci.go, whether that executable is the
-// stock build or a custom build of that release. prove --rows prints the rows and runs neither go
-// list nor golangci-lint. prove writes nothing in the checkout.
+// golangci-lint's depguard over each tree's fixture packages with each lint file, and fails where
+// the reports and a row's expected set differ, or where a named row's literal, Rules and write's
+// rules, or a planted file disagree. It takes golangci-lint from PATH, or the executable that
+// --golangci-lint names (the golangci-lint //.github/scripts:dispatch_boundary installs), and
+// refuses one whose release is not GolangciVersion of tools/quality/internal/tools/golangci.go,
+// whether that executable is the stock build or a custom build of that release. prove --rows prints
+// the rows and runs neither go list nor golangci-lint. prove writes nothing in the checkout.
 package main
 
 import (
@@ -48,14 +55,19 @@ import (
 const usage = `usage: go run ./cmd/dispatch-modules <command>, from packages/envoy
 
 commands:
-  write           print the module rules and the baseline's exclusions into .golangci-boundaries.yml,
-                  write internal/dispatch/tables/lint-packages.txt, and sort cmd/dispatch-modules/baseline.txt
-  check [--exact] compare what the committed outputs decide with what write makes, writing nothing;
-                  --exact also compares their bytes
+  write           print the module rules and the baseline's exclusions into .golangci-boundaries.yml and
+                  the crossing rules and the crossing list's exclusions into .golangci-crossing.yml, write
+                  internal/dispatch/tables/lint-packages.txt, and sort cmd/dispatch-modules/baseline.txt,
+                  crossing.txt and shared-kits.txt
+  check [--exact] [--base <commit>]
+                  compare what the committed outputs decide with what write makes, writing nothing;
+                  --exact also compares their bytes and refuses a crossing line no import needs, and
+                  --base refuses a crossing line or a kit that the commit's list does not hold
   patterns        print the patterns of internal/dispatch/tables/lint-packages.txt that cover a package
   prove           plant the proof's rows in two scratch trees, check that each loads, run golangci-lint's
-                  depguard over them and hold its report to each row's expected refusals; --golangci-lint
-                  <path> names the executable (else golangci-lint on PATH), and --rows only prints the rows
+                  depguard over them with each lint file and hold its reports to each row's expected
+                  refusals; --golangci-lint <path> names the executable (else golangci-lint on PATH), and
+                  --rows only prints the rows
 `
 
 // commands are the subcommands, each run with the working directory and its own arguments.

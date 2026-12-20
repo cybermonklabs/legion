@@ -22,9 +22,9 @@ import (
 // renameMap applies to the fixture at root a file_rename map of the package directory
 // packages/envoy/<from>, and everything under it, to packages/envoy/<to>: it moves each file, and
 // substitutes from with to, matched at path boundaries, in each Go file (its imports), each note
-// and the three outputs, as the map's non_go_targets with from as its symbol. The map's other
+// and write's outputs, as the map's non_go_targets with from as its symbol. The map's other
 // matches, the source path and the old import path, each end in from, so the one substitution
-// renames every form that the notes, the two outputs and the baseline hold. It runs no write.
+// renames every form that the notes, the lint files, the lists and the kits hold. It runs no write.
 // check reads no package clause, which the map also renames where the last element changes.
 func renameMap(t *testing.T, root, from, to string) {
 	t.Helper()
@@ -50,7 +50,7 @@ func renameMap(t *testing.T, root, from, to string) {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, tables.ArchitectureDir+"/") || name == fixtureLint || name == fixtureList || name == fixtureBase {
+		if strings.HasSuffix(name, ".go") || strings.HasPrefix(name, tables.ArchitectureDir+"/") || slices.Contains(writeOutputFiles, name) {
 			text = substitutePath(text, from, to)
 		}
 		target := name
@@ -242,13 +242,18 @@ func namedRowModules() map[string]*moduleSpec {
 
 // namedRowFiles are the files of that fixture: a package for each claim but the wire kit's, the
 // packages below claims, the shared packages and the packages of test support that the named rows
-// import, the notes of internal/clock and internal/weborigin, and a go.mod that replaces pgx and
-// nats.go with modules of one empty package each, so that go list loads every row offline.
+// import, the kits among them listed and imported by a test file of cmd/dispatch, the notes of
+// internal/clock and internal/weborigin, and a go.mod that replaces pgx and nats.go with modules of
+// one empty package each, so that go list loads every row offline.
 func namedRowFiles() map[string]string {
 	files := map[string]string{
 		tables.ArchitectureDir + "/clock.md":       "---\npaths:\n  - '" + tables.EnvoyTree + "/internal/clock'\n---\nA note.\n",
 		tables.ArchitectureDir + "/weborigin.md":   "---\npaths:\n  - '" + tables.EnvoyTree + "/internal/weborigin'\n---\nA note.\n",
 		tables.EnvoyTree + "/cmd/dispatch/main.go": "package main\n",
+		tables.EnvoyTree + "/cmd/dispatch/kits_test.go": "package main\n\nimport (\n\t_ \"" + fixtureMod + "/internal/clock\"\n\t_ \"" + fixtureMod +
+			"/internal/contracts\"\n\t_ \"" + fixtureMod + "/internal/explaintest\"\n\t_ \"" + fixtureMod + "/internal/pglisten\"\n\t_ \"" +
+			fixtureMod + "/internal/weborigin\"\n)\n",
+		fixtureKits: "internal/clock\ninternal/contracts\ninternal/explaintest\ninternal/pglisten\ninternal/weborigin\n",
 		tables.EnvoyTree + "/go.mod": "module " + fixtureMod + "\n\ngo 1.26\n\nrequire (\n\t" + pgxImport + " v5.0.0\n\t" + natsImport + " v1.0.0\n)\n\n" +
 			"replace (\n\t" + pgxImport + " => ./zzstub/pgx\n\t" + natsImport + " => ./zzstub/nats\n)\n",
 		tables.EnvoyTree + "/zzstub/pgx/go.mod":   "module " + pgxImport + "\n\ngo 1.26\n",
@@ -468,16 +473,17 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		gitIn(t, root, "commit", "--quiet", "-m", "the move")
 
 		_, exact := checkBoth(t, root)
-		requireFailure(t, exact, baselineFile+" differs from its lines sorted", lintFile+": the rules section differs", lintFile+": the exclusions section differs")
+		requireFailure(t, exact, baselineFile+" differs from its lines sorted", lintFile+": the rules section differs", lintFile+": the exclusions section differs",
+			crossingFile+": the rules section differs")
 		if strings.Contains(exact.stderr, lintPackagesFile+" differs") {
 			t.Errorf("%s; want the list unnamed: the moved package has no pattern of its own", exact)
 		}
 		status, stdout, stderr := runCommandOutput(t, root, "write")
-		if want := "wrote " + lintFile + "\nwrote " + baselineFile + "\n"; status != 0 || stdout != want {
+		if want := "wrote " + lintFile + "\nwrote " + crossingFile + "\nwrote " + baselineFile + "\n"; status != 0 || stdout != want {
 			t.Fatalf("write exits %d, says %q, %q; want 0 and %q", status, stdout, stderr, want)
 		}
-		if got, want := gitIn(t, root, "status", "--porcelain"), " M "+fixtureLint+"\n M "+fixtureBase+"\n"; got != want {
-			t.Errorf("git status after write gives %q, want %q: the lint file and the baseline", got, want)
+		if got, want := gitIn(t, root, "status", "--porcelain"), " M "+fixtureLint+"\n M "+fixtureCrossing+"\n M "+fixtureBase+"\n"; got != want {
+			t.Errorf("git status after write gives %q, want %q: the two lint files and the baseline", got, want)
 		}
 		gitIn(t, root, "commit", "--quiet", "-a", "-m", "write's outputs after the move")
 
@@ -866,25 +872,29 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		t.Parallel()
 		root := carryBase(t, nodesBase, nil)
 		nodesCarry(t, root)
-		// The rules that lack the package are those whose lists write's model gives its entry.
+		// The rules that lack the package are those whose lists write's model gives its entry, each
+		// lint file's named apart.
 		m := writtenModel(t, root)
 		entry := own + "graphstore/nodes$"
-		var lacking []string
+		lacking := map[string][]string{}
 		for _, r := range m.Rules {
+			file := lintFileOf(r.Name)
 			if slices.Contains(r.Deny, entry) {
-				lacking = append(lacking, r.Name+"'s deny list")
+				lacking[file] = append(lacking[file], r.Name+"'s deny list")
 			}
 			if slices.Contains(r.Allow, entry) {
-				lacking = append(lacking, r.Name+"'s allow list")
+				lacking[file] = append(lacking[file], r.Name+"'s allow list")
 			}
 		}
-		if len(lacking) < 3 {
-			t.Fatalf("write's model gives %s to %v; want the rules of the modules outside graph's closure and lib's allow list", entry, lacking)
+		if len(lacking[lintFile]) < 3 || len(lacking[crossingFile]) != 2 {
+			t.Fatalf("write's model gives %s to %v; want the rules of the modules outside graph's closure and lib's allow list, and the two crossing rules", entry, lacking)
 		}
 		check, exact := checkBoth(t, root)
 		for _, r := range []checkResult{check, exact} {
-			requireFailure(t, r, section+"the package "+nodes+" has no entry "+entry+" in the committed "+strings.Join(lacking, ", ")+
-				", which write's model holds: write has not run since the package was added")
+			for _, file := range lintFiles {
+				requireFailure(t, r, file+", "+rulesSection.name+": the package "+nodes+" has no entry "+entry+" in the committed "+strings.Join(lacking[file], ", ")+
+					", which write's model holds: write has not run since the package was added")
+			}
 		}
 	})
 
@@ -945,8 +955,9 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 	zzaccess := claimPath("identity/zzaccess")
 	accessLine := "internal/dispatch/access internal/dispatch/model dispatch-module-order-projects INFRA-7502"
 	zzaccessLine := "internal/dispatch/identity/zzaccess internal/dispatch/model dispatch-module-order-identity INFRA-7502"
-	// emptyingCarry gives the preparation's head's committed rules and the carry's head.
-	emptyingCarry := func(t *testing.T) (map[string]rule, string) {
+	// emptyingCarry gives the preparation's head's committed rules, by lint file, and the carry's
+	// head.
+	emptyingCarry := func(t *testing.T) (map[string]map[string]rule, string) {
 		root := carryBase(t, map[string]string{
 			claimPath("access/access.go"): "package access\n\n" + importLine("internal/dispatch/model") + "\ntype Grant struct{ Item model.Item }\n",
 			fixtureBase:                   accessLine + "\n",
@@ -954,7 +965,10 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 		prepare(t, root, zzaccess, zzaccessLine)
 		check, _ := checkBoth(t, root)
 		requirePasses(t, check, unused(zzaccessLine, "no import needs it"))
-		prepared, _ := readFixtureLint(t, root)
+		prepared := map[string]map[string]rule{}
+		for _, name := range lintFiles {
+			prepared[name], _ = readFixtureFile(t, root, tables.EnvoyTree+"/"+name)
+		}
 		carry(t, root, map[string]string{zzaccess + "/grant.go": "package zzaccess\n\n" + importLine("internal/dispatch/model") + "\ntype Grant struct{ Item model.Item }\n"},
 			claimPath("access/access.go"))
 		return prepared, root
@@ -971,19 +985,21 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 			unused(accessLine, "write makes no rule dispatch-module-order-projects"),
 		}
 		var holding []string
-		for name, r := range prepared {
-			for _, list := range []struct {
-				name    string
-				entries []string
-			}{{"deny", r.Deny}, {"allow", r.Allow}} {
-				if slices.Contains(list.entries, entry) {
-					holding = append(holding, name)
-					want = append(want, "warning: stale entry: "+section+"the committed rule "+name+" holds the "+list.name+" entry "+entry+", and "+claimPath("access")+" holds no importable package")
+		for file, rules := range prepared {
+			for name, r := range rules {
+				for _, list := range []struct {
+					name    string
+					entries []string
+				}{{"deny", r.Deny}, {"allow", r.Allow}} {
+					if slices.Contains(list.entries, entry) {
+						holding = append(holding, name)
+						want = append(want, "warning: stale entry: "+file+", "+rulesSection.name+": the committed rule "+name+" holds the "+list.name+" entry "+entry+", and "+claimPath("access")+" holds no importable package")
+					}
 				}
 			}
 		}
 		slices.Sort(holding)
-		for _, name := range []string{orderPrefix + "lib", orderPrefix + "platform", libEnvoyRule} {
+		for _, name := range []string{orderPrefix + "lib", orderPrefix + "platform", libEnvoyRule, reachesRule, stayRule} {
 			if !slices.Contains(holding, name) {
 				t.Errorf("the preparation's rules that hold %s are %v; want %s among them", entry, holding, name)
 			}
@@ -998,23 +1014,25 @@ func TestAPreparedCarryPassesCheck(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
+		// file is the lint file whose sections edit rewrites.
+		file string
 		edit func(*testing.T) func([]rule, []exclusion) ([]rule, []exclusion)
 		want string
 	}{
-		{"a committed extra exact entry for a package of a claimed directory", func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
+		{"a committed extra exact entry for a package of a claimed directory", fixtureLint, func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
 			return editRule(t, orderPrefix+"identity", func(r *rule) { r.Deny = append(r.Deny, own+"text$") })
 		}, section + "the committed rule dispatch-module-order-identity holds the deny entry " + own + "text$, and write's rule does not"},
-		{"a committed extra allow entry for a live shared package outside the walk", func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
+		{"a committed extra allow entry for a live shared package outside the walk", fixtureLint, func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
 			return editRule(t, libEnvoyRule, func(r *rule) { r.Allow = append(r.Allow, fixtureMod+"/internal/pglisten$") })
 		}, section + "the committed rule " + libEnvoyRule + " holds the allow entry " + fixtureMod + "/internal/pglisten$, and write's rule does not"},
-		{"a stale entry under a prefix entry of its list", func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
+		{"a stale entry under a prefix entry of its list", fixtureCrossing, func(t *testing.T) func([]rule, []exclusion) ([]rule, []exclusion) {
 			return editRule(t, cipherRule, func(r *rule) { r.Deny = append(r.Deny, fixtureMod+"/internal/cipher/zzgone$") })
-		}, section + "the committed rule " + cipherRule + " holds the deny entry " + fixtureMod + "/internal/cipher/zzgone$, and write's rule does not"},
+		}, crossingFile + ", " + rulesSection.name + ": the committed rule " + cipherRule + " holds the deny entry " + fixtureMod + "/internal/cipher/zzgone$, and write's rule does not"},
 	} {
 		t.Run("that carry's head with "+tc.name, func(t *testing.T) {
 			t.Parallel()
 			_, root := emptyingCarry(t)
-			editSections(t, root, tc.edit(t))
+			editFileSections(t, root, tc.file, tc.edit(t))
 			check, _ := checkBoth(t, root)
 			requireFailure(t, check, tc.want)
 		})

@@ -6,7 +6,7 @@ Agent sessions reach the first two through `@legion/envoy-client`; the daemon ca
 
 ## Parts
 
-The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals (Invariants).
+The three share one module, which pins their dependency versions, and one image; the module is no component boundary, and a lint refuses Dispatch a new import of Envoy's internals and the code that stays a new import of Dispatch's (Invariants).
 
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
@@ -80,7 +80,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The daemon, another Go module, cannot import `internal/`, so a package it needs sits at this module's root, as `listenerwire` does, which every Go client of the listener's `/v1` API uses.
 
-- Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
+- Dispatch's code, every path a Dispatch module note claims and the trees that move to `dispatch/` with it though no note claims them yet (`dispatchTrees` in `cmd/dispatch-modules`), imports no package under `internal/` but Dispatch's own and a shared kit's; the code that stays in `packages/envoy`, `infra/` included, imports none of Dispatch's packages under `internal/`; and both hold for test files and for a file of any build constraint (`.golangci-crossing.yml`).
+  A shared kit is a package that two or more products import and none owns, listed in `cmd/dispatch-modules/shared-kits.txt`.
+  Each import across that line is allowed only by its line of `cmd/dispatch-modules/crossing.txt`, one for each importing file and imported package, and that list and the list of shared kits only shrink.
+  Each of Dispatch's packages imports only what its module note allows, and Dispatch's server uses none of the bus client's raw NATS handles, except where `.golangci-boundaries.yml` lists an exclusion: those files still break the module order or use a raw handle.
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.
 

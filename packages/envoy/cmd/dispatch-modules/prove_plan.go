@@ -29,6 +29,10 @@ const (
 	// fileOnlyModule is run 2's scratch module note, dispatch-zzfileonly, whose one claim is its
 	// events file: a module whose only source is a claimed file.
 	fileOnlyModule = "zzfileonly"
+	// stayRoot is a scratch package of the code that stays: under internal/ and outside every
+	// claim, so the crossing rules read its files as no Dispatch file, and its name does not end in
+	// test.
+	stayRoot = tables.EnvoyTree + "/internal/zzprovestay"
 )
 
 // scratchDir is module m's scratch claim.

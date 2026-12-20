@@ -5,7 +5,9 @@ go_library(
     srcs = [
         "baseline.go",
         "check.go",
+        "crossing.go",
         "depguard.go",
+        "kits.go",
         "lintfile.go",
         "main.go",
         "model.go",
@@ -16,6 +18,7 @@ go_library(
         "prove_plan.go",
         "prove_rows.go",
         "prove_tree.go",
+        "shrink.go",
         "write.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/dispatch-modules",
@@ -55,8 +58,8 @@ go_test(
     data = glob(["testdata/**"]) + [
         # The tests of the real checkout (realEnvoy) read the module notes, and walk packages/envoy
         # through tables.TreePackages and tables.LintPackages: its go.mod, cmd/dispatch-modules'
-        # baseline.txt, internal/dispatch/tables/lint-packages.txt, .golangci-boundaries.yml and
-        # each Go file's name, build constraint and imports.
+        # baseline.txt, crossing.txt and shared-kits.txt, internal/dispatch/tables/lint-packages.txt,
+        # the two lint files and each Go file's name, build constraint and imports.
         "//:dispatch_architecture",  # keep
         "//packages/envoy:tree",  # keep
     ],
@@ -72,12 +75,14 @@ go_test(
     ],
 )
 
-# The baseline that check and prove read, for the boundary check
+# The baseline, the crossing list and the kit list that check and prove read, for the boundary check
 # (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
         "baseline.txt",
+        "crossing.txt",
+        "shared-kits.txt",
     ],
     visibility = [
         "//.github/scripts:__pkg__",

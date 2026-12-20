@@ -23,21 +23,42 @@ type rule struct {
 }
 
 // exclusion is the entry of linters.exclusions.rules that write makes for depguard from one line
-// of the baseline: a regular expression over the importing package's own files, relative to
-// packages/envoy, and one over depguard's message for that one import.
+// of the baseline or of the crossing list: a regular expression over the importing package's own
+// files, or over the importing file alone for a crossing rule, relative to packages/envoy, and one
+// over depguard's message for that one import.
 type exclusion struct {
 	Path string
 	Text string
 }
 
-// model is what write makes from the module notes, the source tree and the baseline.
+// model is what write makes from the module notes, the source tree, the two lists and the kits.
 type model struct {
-	Rules      []rule
-	Exclusions []exclusion
-	// Baseline is the baseline's lines, sorted.
-	Baseline []baselineLine
+	Rules []rule
+	// Exclusions are the exclusions of the baseline's lines, and CrossingExclusions those of the
+	// crossing list's, each in its list's order.
+	Exclusions, CrossingExclusions []exclusion
+	// Baseline and Crossing are the lines of the baseline and of the crossing list, sorted.
+	Baseline, Crossing []baselineLine
+	// Kits are the names of kitsFile, sorted.
+	Kits []string
 	// Patterns are the patterns of lint-packages.txt, from tables.LintPackages.
 	Patterns []string
+}
+
+// sections gives the rules and the exclusions that write prints between the markers of the lint
+// file named file: the crossing rules and the crossing list's exclusions in crossingFile, every
+// other rule and the baseline's exclusions in lintFile.
+func (m *model) sections(file string) ([]rule, []exclusion) {
+	var rules []rule
+	for _, r := range m.Rules {
+		if lintFileOf(r.Name) == file {
+			rules = append(rules, r)
+		}
+	}
+	if file == crossingFile {
+		return rules, m.CrossingExclusions
+	}
+	return rules, m.Exclusions
 }
 
 // buildModel reads the repository and makes write's model. It refuses a note set that the reader
@@ -60,14 +81,23 @@ func buildModel(repo repository) (*model, error) {
 
 // makeModel makes write's model from the module notes that set holds, whatever their order
 // problems, so that check can name those problems and still compare the outputs with it. It
-// refuses a baseline that its parser refuses and a set of rules that depguard would not read as
+// refuses a list that its parser refuses and a set of rules that depguard would not read as
 // written.
 func makeModel(repo repository, set *tables.Set) (*model, error) {
 	baseline, err := readBaseline(repo.envoy, set)
 	if err != nil {
 		return nil, err
 	}
-	g, err := newGenerator(set, os.DirFS(repo.root), repo.modulePath)
+	crossing, err := readCrossing(repo.envoy, set)
+	if err != nil {
+		return nil, err
+	}
+	fsys := os.DirFS(repo.root)
+	kits, err := readKits(fsys)
+	if err != nil {
+		return nil, err
+	}
+	g, err := newGenerator(set, fsys, repo.modulePath, kits)
 	if err != nil {
 		return nil, err
 	}
@@ -79,10 +109,11 @@ func makeModel(repo repository, set *tables.Set) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &model{Rules: rules, Exclusions: g.exclusions(baseline), Baseline: baseline, Patterns: patterns}, nil
+	return &model{Rules: rules, Exclusions: g.exclusions(baseline), CrossingExclusions: g.exclusions(crossing),
+		Baseline: baseline, Crossing: crossing, Kits: kits, Patterns: patterns}, nil
 }
 
-// generator makes the rules from the module notes and the source tree.
+// generator makes the rules from the module notes, the source tree and the kits.
 type generator struct {
 	set        *tables.Set
 	fsys       fs.FS
@@ -102,11 +133,16 @@ type generator struct {
 	testSupport []string
 	// contracts are each module's packages named contract directly under a directory it claims.
 	contracts map[string][]string
+	// kits are the kits' directories, repository-relative, sorted.
+	kits []string
 }
 
-func newGenerator(set *tables.Set, fsys fs.FS, modulePath string) (*generator, error) {
+func newGenerator(set *tables.Set, fsys fs.FS, modulePath string, kits []string) (*generator, error) {
 	g := &generator{set: set, fsys: fsys, modulePath: modulePath, claims: map[string][]tables.ModuleClaim{},
 		importable: map[string]bool{}, held: map[string][]string{}, contracts: map[string][]string{}}
+	for _, kit := range kits {
+		g.kits = append(g.kits, tables.EnvoyTree+"/"+kit)
+	}
 	pkgs, err := set.TreePackages()
 	if err != nil {
 		return nil, fmt.Errorf("walk %s: %w", tables.EnvoyTree, err)
@@ -155,12 +191,13 @@ func newGenerator(set *tables.Set, fsys fs.FS, modulePath string) (*generator, e
 
 // rules makes every rule, in the order of the notes: for each module, its order rule (with
 // dispatch-lib-envoy-packages after lib's), its contract rule and, for usecases, its use cases'
-// rules; then the wire-family rule, the Cipher rule and the test-support rule. It makes no rule
-// with no deny and no allow entry, which refuses nothing and which depguard refuses to load ("must
-// have an Allow and/or Deny package list"): no order rule of a module whose closure holds every
-// module that holds a package, and no test-support rule in a tree with no package of test support.
-// It fails where a rule would have no positive files entry and where an entry of a list sorts
-// under a prefix entry of the same list.
+// rules; then the wire-family rule and the test-support rule; then the crossing rules. It makes no
+// rule with no deny and no allow entry, which refuses nothing and which depguard refuses to load
+// ("must have an Allow and/or Deny package list"): no order rule of a module whose closure holds
+// every module that holds a package, no test-support rule in a tree with no package of test
+// support, and no dispatch-internal-from-dispatch-only where no module holds a package under
+// internal/. It fails where a rule would have no positive files entry and where an entry of a list
+// sorts under a prefix entry of the same list.
 func (g *generator) rules() ([]rule, error) {
 	var rules []rule
 	var problems []error
@@ -180,7 +217,7 @@ func (g *generator) rules() ([]rule, error) {
 			rules = append(rules, usecases...)
 		}
 	}
-	for _, fixed := range []func() (rule, bool){g.wireRule, g.cipherRule, g.testSupportRule} {
+	for _, fixed := range []func() (rule, bool){g.wireRule, g.testSupportRule, g.reachesRule, g.cipherRule, g.stayRule} {
 		if r, ok := fixed(); ok {
 			rules = append(rules, r)
 		}
@@ -413,18 +450,6 @@ func (g *generator) wireRule() (rule, bool) {
 		Allow: []string{gostd, root + "$", root + "/"}, Deny: []string{"net/http$", "net/http/"}}, true
 }
 
-// cipherRule is dispatch-cipher-published-only, over every claim of every module: it denies
-// Cipher's packages.
-func (g *generator) cipherRule() (rule, bool) {
-	files := g.allPositiveFiles()
-	if len(files) == 0 {
-		return rule{}, false
-	}
-	cipher, token := g.importPath(tables.EnvoyTree+"/internal/cipher"), g.importPath(tables.EnvoyTree+"/internal/ciphertoken")
-	return rule{Name: cipherRule, ListMode: "lax", Files: append(files, "!$test"),
-		Deny: []string{cipher + "$", cipher + "/", token + "$", token + "/"}}, true
-}
-
 // testSupportRule is dispatch-test-support-from-tests-only, over every claim of every module but
 // the directories of test support: it denies each importable package of test support of this Go
 // module, one exact entry each, those that a module holds first. rules drops it where it denies
@@ -472,12 +497,16 @@ func (g *generator) allPositiveFiles() []string {
 	return files
 }
 
-// exclusions makes one exclusion from each baseline line, in the lines' order.
-func (g *generator) exclusions(baseline []baselineLine) []exclusion {
-	exclusions := make([]exclusion, 0, len(baseline))
-	for _, line := range baseline {
+// exclusions makes one exclusion from each line of a list, in the lines' order.
+func (g *generator) exclusions(lines []baselineLine) []exclusion {
+	exclusions := make([]exclusion, 0, len(lines))
+	for _, line := range lines {
+		path := "^" + regexp.QuoteMeta(line.Importer) + `/[^/]+\.go$`
+		if crossingRule(line.Rule) {
+			path = "^" + regexp.QuoteMeta(line.Importer) + "$"
+		}
 		exclusions = append(exclusions, exclusion{
-			Path: "^" + regexp.QuoteMeta(line.Importer) + `/[^/]+\.go$`,
+			Path: path,
 			Text: "^" + regexp.QuoteMeta(depguardMessage(baselineImportPath(g.fsys, g.modulePath, line.Imported), line.Rule)),
 		})
 	}
@@ -569,28 +598,12 @@ func prefixesOver(entry string, prefixes []string) []string {
 // filesEntry is a claim's files entry: **/<dir>/**.go for a directory, **/<dir>/*.go for the
 // wire root, and **/<file> for a file claim, escaped where the claim is read literally and as
 // written where it is a glob. A claim outside packages/envoy, of a file that is not Go or of test
-// files alone has none: no rule decides its files.
+// files alone has none: no module rule decides its files.
 func filesEntry(c tables.ModuleClaim) (string, bool) {
-	if _, ok := tables.EnvoyRel(c.Path); !ok {
+	if c.Kind != tables.DirectoryClaim && !tables.IsNonTestGo(c.Path) {
 		return "", false
 	}
-	switch c.Kind {
-	case tables.DirectoryClaim:
-		if c.Path == tables.WireRoot {
-			return packageFiles(c.Path), true
-		}
-		return treeFiles(c.Path), true
-	case tables.GlobClaim:
-		if !tables.IsNonTestGo(c.Path) {
-			return "", false
-		}
-		return "**/" + c.Path, true
-	default:
-		if !tables.IsNonTestGo(c.Path) {
-			return "", false
-		}
-		return "**/" + escapeGlob(c.Path), true
-	}
+	return crossingEntry(c)
 }
 
 // treeFiles are the files of a directory and every directory below it. The entry holds no
