@@ -17,8 +17,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
-// ErrLostAnswer is what a LostAnswerTx's Commit answers once the commit has landed: the row is
-// committed and the caller is told it is not, the one way a take leaves a row that no hold renews.
+// ErrLostAnswer is what a double's take commit answers once the commit has landed (LostAnswers, or
+// a double of a test's own that holds the take): the row is committed and the caller is told it is
+// not, the one way a take leaves a row that no hold renews.
 var ErrLostAnswer = errors.New("the take's commit answer never reached this process")
 
 // ErrFailedLapse is what a double answers for the unanswered lapse a FirstLapse fails.
@@ -34,11 +35,11 @@ func IsUnansweredLapse(sql string) bool {
 	return strings.HasPrefix(sql, "with lapsed as") && strings.Contains(sql, "insert into duty_holds")
 }
 
-// LostAnswerTx is a take's transaction whose Commit commits, on a context the caller's end cannot
+// lostAnswerTx is a take's transaction whose Commit commits, on a context the caller's end cannot
 // cancel, and then answers ErrLostAnswer.
-type LostAnswerTx struct{ pgx.Tx }
+type lostAnswerTx struct{ pgx.Tx }
 
-func (tx LostAnswerTx) Commit(ctx context.Context) error {
+func (tx lostAnswerTx) Commit(ctx context.Context) error {
 	if err := tx.Tx.Commit(context.WithoutCancel(ctx)); err != nil {
 		return err
 	}
@@ -58,7 +59,7 @@ func (f *FirstLapse) Fails(sql string) bool {
 // Failed reports whether the first unanswered lapse has been failed.
 func (f *FirstLapse) Failed() bool { return f.failed.Load() }
 
-// LostAnswers is a take pool each of whose takes commits with its answer lost (LostAnswerTx). The
+// LostAnswers is a take pool each of whose takes commits with its answer lost (lostAnswerTx). The
 // take then lapses its row (duty.LapseHeldBy); with FailFirstLapse set, the first such lapse fails
 // (Lapse), so the take returns duty.ErrTakeUnsettled and leaves a committed row that no hold renews
 // or frees until a retry of the lapse.
@@ -73,7 +74,7 @@ func (l *LostAnswers) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, 
 	if err != nil {
 		return nil, err
 	}
-	return LostAnswerTx{Tx: tx}, nil
+	return lostAnswerTx{Tx: tx}, nil
 }
 
 func (l *LostAnswers) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {

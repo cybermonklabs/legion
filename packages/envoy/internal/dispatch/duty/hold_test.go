@@ -34,8 +34,8 @@ const takeIdleTestOff = time.Hour
 const takeIdleShort = 100 * time.Millisecond
 
 // mustTakeHold takes holdName for holder on db and fails the test when it is refused. The hold is
-// released when the test ends. It turns the take's idle-transaction bound off unless the caller
-// set one, since no caller of this helper targets that bound (duty.HoldOptions.TakeIdle).
+// released when the test ends. It sets a long idle-transaction bound (takeIdleTestOff) unless the
+// caller set one, since no caller of this helper targets that bound (duty.HoldOptions.TakeIdle).
 func mustTakeHold(t *testing.T, db duty.Takes, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
 	t.Helper()
 	if opts.TakeIdle == 0 {

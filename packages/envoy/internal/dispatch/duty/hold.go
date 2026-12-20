@@ -217,11 +217,10 @@ func TryHold(ctx context.Context, db Takes, name string, holder uuid.UUID, opts 
 // takeIdleDefault limits how long a stalled transaction can hold a row lock after its last
 // statement. The outbox renews every second, the shortest production renewal, so 500 ms leaves
 // half that interval for the holder's renewal after PostgreSQL ends the stalled transaction. A
-// test that does not target it turns it off with HoldOptions.TakeIdle.
+// test that does not target it sets a long HoldOptions.TakeIdle.
 const takeIdleDefault = 500 * time.Millisecond
 
-// takeBoundsQuery is the begin query that sets the take transaction's idle bound. A zero duration
-// turns the bound off, as PostgreSQL reads `idle_in_transaction_session_timeout = '0'`.
+// takeBoundsQuery is the begin query that sets the take transaction's idle bound.
 func takeBoundsQuery(idle time.Duration) string {
 	return fmt.Sprintf("begin; set local idle_in_transaction_session_timeout = '%dms'", idle.Milliseconds())
 }

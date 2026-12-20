@@ -40,7 +40,8 @@ const takeIdleShortDelivery = 100 * time.Millisecond
 
 // A take ended by PostgreSQL's idle-transaction bound is retried after a warning, not logged as a
 // delivery error. An unrelated database error stays at ERROR. The idle row targets the bound, so it
-// sets a short one of its own and runs alone; the other row does not target it and turns it off.
+// sets a short one of its own and runs alone; the other row does not target it and keeps
+// tuningFor's long bound.
 func TestAnIntakeLogsAnIdleTakeTimeoutAsAWarning(t *testing.T) {
 	// Not parallel: its idle row sets a short idle bound (takeIdleShortDelivery) and waits out
 	// PostgreSQL's idle-transaction timer on the take's backend, which another test's load beside
