@@ -364,11 +364,13 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The ways back of the handoff report's, the plan roles' and the plan's migrations drop columns
-	// this release's read of a phases row names, so they run once the reads above are done; the
-	// earlier release's writes name neither those columns nor the plan's tables, so the store is the
-	// same as had they run first. The handoff report's runs first, as the newest of them; then plan
-	// roles': plan_roles has a foreign key to issue_plans, which rollBackOwnersPlans drops.
+	// The ways back of F3's two migrations, the handoff report's, the plan roles' and the plan's
+	// migrations drop columns this release's reads of a phases row and a plan name, so they run once
+	// the reads above are done; the earlier release's writes name neither those columns nor the
+	// plan's tables, so the store is the same as had they run first. F3's run first, as the newest,
+	// then the handoff report's; then plan roles': plan_roles has a foreign key to issue_plans, which
+	// rollBackOwnersPlans drops.
+	r.rollBackCurrentReadColumns()
 	r.rollBackHandoffReport()
 	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
@@ -509,6 +511,21 @@ func (r *stepRecordsRig) rollBackHandoffReport() {
 	r.exec(headerWayBack(r.t, handoffReportMigration))
 }
 
+// currentReadColumnMigrations are 20261219232358_main_failure_defect and
+// 20261219223239_passed_head_on_base, newest first: they add phases and plan_tasks columns this
+// release's reads of a phases row and of a plan name, so their ways back are deferred, as
+// handoffReportMigration's is.
+var currentReadColumnMigrations = []int{20261219232358, 20261219223239}
+
+// rollBackCurrentReadColumns runs the ways back of currentReadColumnMigrations after the
+// current-record reads finish, before rollBackHandoffReport, newest first.
+func (r *stepRecordsRig) rollBackCurrentReadColumns() {
+	r.t.Helper()
+	for _, version := range currentReadColumnMigrations {
+		r.exec(headerWayBack(r.t, version))
+	}
+}
+
 // rollBackPlanRoles removes plan_roles and phases.reviewed_heads after the current-record reads
 // finish and before rollBackOwnersPlans drops issue_plans, which plan_roles references.
 // Deleting its migration row makes the roll forward recreate the table and column.
@@ -582,9 +599,13 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		return nil
 	}
 	roles, handoffReport := wayBackOf(r.t, planRolesMigration), headerWayBack(r.t, handoffReportMigration)
+	deferred := []string{roles, handoffReport}
+	for _, version := range currentReadColumnMigrations {
+		deferred = append(deferred, headerWayBack(r.t, version))
+	}
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
-		if block == roles || block == handoffReport {
-			return nil // roles and the handoff report run after the current-record reads finish.
+		if slices.Contains(deferred, block) {
+			return nil // these run after the current-record reads finish.
 		}
 		return apply(block)
 	})
