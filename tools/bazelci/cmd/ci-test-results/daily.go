@@ -743,9 +743,10 @@ func reconcile(parts map[string]*reportPart, a gh.Artifact, attempt int, inv run
 		if a.WorkflowRun.ID != run.ID || r.Run.ID != run.ID || r.Run.Repository != run.Repository.FullName || r.Run.HeadRepository != head ||
 			r.Run.HeadSHA != run.HeadSHA || r.Run.HeadBranch != run.HeadBranch || r.Run.Event != run.Event || r.Run.Workflow != run.Path ||
 			r.Run.Workflow != workflowCI || r.Run.Attempt < 1 || r.Run.Attempt > attempt || attempt > run.RunAttempt {
-			return reconciled{}, fmt.Errorf("%sthe report names run %d attempt %d (%s, %s at %s of %s, %s), and GitHub's API names run %d to attempt %d (%s, %s at %s of %s, %s) for %s",
-				dir, r.Run.ID, r.Run.Attempt, r.Run.Event, r.Run.HeadBranch, r.Run.HeadSHA, r.Run.HeadRepository, r.Run.Workflow,
-				run.ID, run.RunAttempt, run.Event, run.HeadBranch, run.HeadSHA, head, run.Path, a.Name)
+			// The reason names no branch: interval.json and the reading's manifest keep it.
+			return reconciled{}, fmt.Errorf("%sthe report names run %d attempt %d (%s at %s of %s, %s), and GitHub's API names run %d to attempt %d (%s at %s of %s, %s) for %s",
+				dir, r.Run.ID, r.Run.Attempt, r.Run.Event, r.Run.HeadSHA, r.Run.HeadRepository, r.Run.Workflow,
+				run.ID, run.RunAttempt, run.Event, run.HeadSHA, head, run.Path, a.Name)
 		}
 		if len(p.rows) > 0 && len(r.Sources) == 0 {
 			return reconciled{}, fmt.Errorf("%sthe report holds %d row(s) and declares no source", dir, len(p.rows))

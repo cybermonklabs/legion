@@ -1337,6 +1337,28 @@ func TestAStagingPushFromAForkIsNotRead(t *testing.T) {
 	}
 }
 
+// A staging push's report whose branch GitHub's API contradicts is set aside with its reason, and
+// the reason, which interval.json and the reading's manifest keep, names neither branch.
+func TestAReportSetAsideForAnotherBranchNamesNeitherBranch(t *testing.T) {
+	t.Parallel()
+	const staging, reported = "automation/merge-bot/019404f0-0000-7000-8000-000000000003/1", "legion/ACME-3.report-branch"
+	f, client := newFake(t)
+	f.runs[1] = ghRun(1, "push", staging, offMain, "failure", cutoff.Add(-15*time.Hour))
+	files := f.reportFiles(f.runs[1], 1)
+	rewrite(t, files, func(r *resultReport) { r.Run.HeadBranch = reported })
+	f.add(501, "ci-results-1", 1, cutoff.Add(-14*time.Hour), false, files)
+	iv, upload := readDay(t, client)
+	if len(iv.Record.Reports) != 0 || len(iv.Record.Superseded) != 1 || iv.Record.Superseded[0].Artifact.ID != 501 ||
+		!strings.Contains(iv.Record.Superseded[0].Reason, "GitHub's API names run 1") || len(iv.Record.Runs) != 1 || iv.Record.Runs[0].Excluded {
+		t.Errorf("reports %v, superseded %+v, runs %+v; want the admitted run's report 501 set aside, naming what GitHub's API names", iv.Record.Reports, iv.Record.Superseded, iv.Record.Runs)
+	}
+	for _, branch := range []string{staging, reported} {
+		if got := holding(upload, branch); len(got) != 0 {
+			t.Errorf("%v hold the branch %s", got, branch)
+		}
+	}
+}
+
 // The reading records its token's hourly limit and what remained of it from GitHub's first
 // answer, in collection.json and the reading's manifest.
 func TestTheReadingRecordsItsTokensFirstRateHeaders(t *testing.T) {
