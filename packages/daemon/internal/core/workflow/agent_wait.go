@@ -46,12 +46,19 @@ func startIdentity(s State, t Task, step LineStep, claim string) agentIdentity {
 
 // agentRunning says whether a task other than except runs a step under the agent identity. A merge
 // is a step as any other: its merger runs under its agent and is busy while it runs (LEGION's rule
-// of 2026-12-18, agreed 03:02Z as one rule, with no special case for a merge).
+// of 2026-12-18, agreed 03:02Z as one rule, with no special case for a merge). A task that stands
+// at its merge for good runs nothing there (standsMergedElsewhere), so it occupies no agent, though
+// the record lists it among the running steps (record.RunningOf).
 func agentRunning(s State, except string, identity agentIdentity) bool {
 	if s.RunningAgentsKnown {
 		for _, running := range s.RunningAgents {
-			if running.Task != except && !running.ChildrenHeld &&
-				agentsMatch(identity, agentIdentity{planned: running.Agent, claim: running.ClaimAgent}) {
+			if running.Task == except || running.ChildrenHeld {
+				continue
+			}
+			if i, ok := taskIndex(s.Tasks, running.Task); ok && standsMergedElsewhere(s.Tasks[i]) {
+				continue
+			}
+			if agentsMatch(identity, agentIdentity{planned: running.Agent, claim: running.ClaimAgent}) {
 				return true
 			}
 		}
@@ -65,7 +72,7 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 			step, ok = stepAt(task, place)
 		}
 		if !ok || task.ID == except || (task.State != TaskRunning && task.State != TaskHeld && task.State != TaskHeldForChildren) ||
-			task.Wait != "" || task.AgentHeldByChildren || step.Owner {
+			task.Wait != "" || task.AgentHeldByChildren || step.Owner || standsMergedElsewhere(task) {
 			continue
 		}
 		if agentsMatch(identity, agentOfStep(step, claimOf(s, task, place))) {
@@ -73,6 +80,17 @@ func agentRunning(s State, except string, identity agentIdentity) bool {
 		}
 	}
 	return false
+}
+
+// standsMergedElsewhere says whether t stands at its merge with its own pull request merged into
+// another issue's branch, not held for its children. That merge moves nothing and starts no merger
+// (enterReady), and only a person or the controller ending the issue moves the task
+// (workflow/resume.go). A task held for its children there occupies its last implementation agent
+// for its retro instead (rememberHeldRetroAgent).
+func standsMergedElsewhere(t Task) bool {
+	step, ok := stepAt(t, t.At)
+	return ok && t.State != TaskHeldForChildren && step.Phase == Merging && t.PullState == PullRequestMerged &&
+		t.PullMergedIntoIssueBase
 }
 
 func (st *stepping) forgetRunningAgent(task string) {

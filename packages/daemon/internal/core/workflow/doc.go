@@ -671,7 +671,9 @@
 // instead of being entered where another task runs under either the same logical agent or the
 // same claim agent, or already waits for one; it never waits for another agent of the issue. A
 // retro's agent is the implementer, who does one step at a time, and a merge's is its merger, who
-// runs one merge at a time (LEGION's rule of 2026-12-18 03:02Z).
+// runs one merge at a time (LEGION's rule of 2026-12-18 03:02Z). A task that stands at its merge
+// with its own pull request merged into another issue's branch, not held for its children, runs
+// nothing there and never moves on by itself, so it occupies no agent, though RunningAgents lists it.
 // Its old completion is cleared, T's Wait becomes "agent",
 // await_agent keeps the start and opens its bounded start obligation, and the move's phase-finished
 // notice follows; no entry rises and no task is owed until the agent is free.
