@@ -8,6 +8,7 @@ package delivery
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"time"
@@ -189,20 +190,34 @@ type PullRequestFile struct {
 }
 
 // The bounds of GitHub's listing of a pull request's files: a page holds at most 100 files, and
-// the listing at most 3000.
+// the listing at most 3000. A page of 100 whose patches together pass the bound a page is read
+// within is read again as pages of pullRequestFilesSmallPage.
 const (
-	pullRequestFilesPage = 100
-	PullRequestFilesMost = 3000
+	pullRequestFilesPage      = 100
+	pullRequestFilesSmallPage = 10
+	PullRequestFilesMost      = 3000
 )
 
 // ListPullRequestFiles lists the files of pull request number of owner/repo, via GET
 // /repos/{owner}/{repo}/pulls/{number}/files, following each next page GitHub names up to
 // PullRequestFilesMost, the most GitHub lists, each page under a token of its own as every read of
-// more than one page asks (readGitHubPage), and waiting between its tries on waits. A caller tells
+// more than one page asks (readGitHubPage), and waiting between its tries on waits. Where a page of
+// 100 passes githubapp.PullRequestFilesResponseLimit, it lists the files again from the first page,
+// pullRequestFilesSmallPage to a page, keeping none of the first listing; a page of those that
+// still passes the bound ends it with *githubapp.PullRequestFilesPageTooLargeError. A caller tells
 // a list GitHub cut short from the pull request's ChangedFiles.
 func ListPullRequestFiles(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]PullRequestFile, error) {
+	files, err := listPullRequestFiles(ctx, waits, client, owner, repo, number, pullRequestFilesPage)
+	var tooLarge *githubapp.PullRequestFilesPageTooLargeError
+	if errors.As(err, &tooLarge) {
+		files, err = listPullRequestFiles(ctx, waits, client, owner, repo, number, pullRequestFilesSmallPage)
+	}
+	return files, err
+}
+
+func listPullRequestFiles(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number, perPage int) ([]PullRequestFile, error) {
 	var files []PullRequestFile
-	err := client.ListPullRequestFiles(ctx, owner, repo, number, PullRequestFilesMost/pullRequestFilesPage, pageRetry(waits), func(body []byte) error {
+	err := client.ListPullRequestFiles(ctx, owner, repo, number, perPage, PullRequestFilesMost/perPage, pageRetry(waits), func(body []byte) error {
 		var listed []PullRequestFile
 		if err := json.Unmarshal(body, &listed); err != nil {
 			return err

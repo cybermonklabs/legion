@@ -60,9 +60,8 @@
 # a pull request that is not a draft, when a draft is marked ready, and on the merge queue's group,
 # where it runs over every pull request the group lands, which find-pr-payload.sh finds; that
 # job's own check run carries the verdict as pr-title on each. It runs in pr-title.yaml when a pull
-# request is edited, the event ci.yaml does not run on
-# (.github/ci-notes/ci-job-targets.md#routes-and-events says why it runs on no
-# other); its tests are in check-private-names.test.sh, and those of the term list in
+# request is edited, the one event ci.yaml does not run on, so an edit of the text is checked with
+# no run of CI; its tests are in check-private-names.test.sh, and those of the term list in
 # check-private-names-terms.test.sh.
 # check-private-names.sh takes PRIVATE_NAME_TERMS, the deployment's own list,
 # PRIVATE_NAME_PUBLIC_ONLY and GITHUB_EVENT_NAME from this script's environment. Those two jobs run
@@ -329,13 +328,17 @@ else
   # The reads need commits alone: `git log --no-mailmap` reads no .mailmap, which in a bare clone
   # it would take from HEAD's tree. They run with GIT_NO_LAZY_FETCH=1: the clone is partial, so a
   # read that met a missing object would fetch it by itself, the event's head with every tree of
-  # its history, and the fetch by id would never run. A read that fails, or a list whose records
-  # do not all parse or do not add up to `git rev-list --count`, is UNKNOWN: refused with exit 2,
-  # never passed.
+  # its history, and the fetch by id would never run. The clone runs no automatic maintenance
+  # (maintenance.auto=false): a fetch can start it in the background, where it writes into the
+  # clone (a commit-graph, say) after the fetch returns, and a write that overlaps the EXIT trap's
+  # removal can make the removal fail, which would replace the run's exit code. A read that fails,
+  # or a list whose records do not all parse or do not add up to `git rev-list --count`, is
+  # UNKNOWN: refused with exit 2, never passed.
   echo "check-pr-text: GitHub's GraphQL comparison of $base_ref with $head listed $compare_read" \
     "commits, so git reads them instead"
   clone="$work/clone.git"
   if ! git clone -q --bare --filter=tree:0 --single-branch --no-tags --branch "$base_ref" \
+    -c maintenance.auto=false \
     "${GITHUB_SERVER_URL:-https://github.com}/$repository" "$clone" 2> "$work/git-error"; then
     git_unknown "$base_ref's history"
   fi
