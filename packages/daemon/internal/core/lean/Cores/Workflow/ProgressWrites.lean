@@ -393,14 +393,16 @@ structure Keeps (s s' : State) : Prop where
   len : s'.tasks.length = s.tasks.length
   tasks : ∀ k, Same (s'.tasks.getD k default) (s.tasks.getD k default)
   pull : ∀ k, SamePull (s'.tasks.getD k default) (s.tasks.getD k default)
+  raised : s'.runs = s.runs
 
 /-- A write of no field `Carried` reads. -/
 theorem Keeps.same {s s' : State} (hg : s'.generation = s.generation) (ha : s'.ownArchitect = s.ownArchitect)
     (hat : s'.attests = s.attests) (ho : s'.owed = s.owed) (hr : s'.openRuns = s.openRuns)
-    (hw : s'.agentWaiters = s.agentWaiters) (hc : s'.closeHeld = s.closeHeld) (ht : s'.tasks = s.tasks) :
+    (hw : s'.agentWaiters = s.agentWaiters) (hc : s'.closeHeld = s.closeHeld) (ht : s'.tasks = s.tasks)
+    (hrn : s'.runs = s.runs := by first | rfl | assumption) :
     Keeps s s' :=
   ⟨hg, ha, hat, ho, hr, hw, hc, by rw [ht], fun _ => by rw [ht]; exact Same.refl _,
-    fun _ => by rw [ht]; exact SamePull.refl _⟩
+    fun _ => by rw [ht]; exact SamePull.refl _, hrn⟩
 
 theorem ledger_keeps {P E : List (String × Int64)} {s s' : State} (hK : Keeps s s')
     (hE : ∀ x, x ∉ E → x ∉ P) (hL : Ledger P s) : Ledger E s' := by
@@ -418,14 +420,14 @@ theorem ledger_keeps {P E : List (String × Int64)} {s s' : State} (hK : Keeps s
   exact carried_keeps hK.gen hK.arch hK.attests hK.owed (run_kept (fun r hr => hK.runs ▸ hr) hK.gen hS)
     (fun r hr => hK.runs ▸ hr) hK.waiters hK.closeHeld (C5Frames.taskIndex_ids (ids_of_same hK.len hK.tasks) _)
     (hK.tasks _) hS (hK.pull k)
-    (Ledger.carried hL (getD_mem hkl) hnP)
+    (Ledger.carried hL (getD_mem hkl) hnP) hK.raised
 
 /-- The answer of a read (main's E1, `answeredTask`) writes the task's joined inputs and the inputs its read compared
 alone. -/
 theorem keeps_readAnswer (s : State) (i : Nat) (inputs : List Input) (digest : String) :
     Keeps s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest)) :=
   ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, List.length_set, rel_set Same.refl ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
-    rel_set SamePull.refl ⟨rfl, rfl⟩⟩
+    rel_set SamePull.refl ⟨rfl, rfl⟩, rfl⟩
 
 /-- The running steps are read by no clause of `Carried`. -/
 theorem keeps_snapshot (s : State) (ra : List AgentOccupant) : Keeps s { s with runningAgents := ra } :=
@@ -438,7 +440,7 @@ theorem keeps_wanted (s : State) (out : Bool) : Keeps s { s with outOfWorkflow :
 /-- The engine's ancestry read writes each task's `passedHeadOnMain` alone. -/
 theorem keeps_ancestry {s : State} {tasks : List Task} (h : AncestryWrite s tasks) : Keeps s { s with tasks } := by
   obtain ⟨hlen, ht⟩ := h
-  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, hlen, fun k => ?_, fun k => ?_⟩
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, hlen, fun k => ?_, fun k => ?_, rfl⟩
   · show Same (tasks.getD k default) (s.tasks.getD k default)
     by_cases hk : k < tasks.length
     · rw [(ht k hk).1]; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
@@ -921,7 +923,7 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
       · refine Or.inr (Or.inr (Or.inr fun hs => ?_))
         rcases hs with ho | ⟨w, hm, h1, -, -⟩ | ⟨r, hm, h1, h2, h3⟩ | ⟨r, hm, -⟩
         · exact hob ho
-        · exact (hwr.1 w hm) h1
+        · exact (hwr w hm).1 h1
         · exact hrun ⟨r, hm, h2, h3, h1⟩
         · rw [hruns] at hm; exact absurd hm (List.not_mem_nil)
 
