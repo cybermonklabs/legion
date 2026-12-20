@@ -17,9 +17,10 @@ type Settings struct {
 	Replicas    int
 	MaxBytes    int64
 	Environment func(string) (string, bool)
-	// RequestWait is the provisioning client's request wait (bus.WithRequestWait), which also bounds
-	// its read of the configuration back. A test hands the time left to its give-up, so a server a
-	// loaded machine answers late fails no provisioning; no deployment sets it.
+	// RequestWait is the provisioning client's request wait (bus.WithRequestWait) and its start's
+	// hang guard (bus.WithStartHangGuard), which also bound its read of the configuration back. A
+	// test hands the time left to its give-up, so a server a loaded machine answers late fails no
+	// provisioning; no deployment sets it.
 	RequestWait time.Duration
 }
 
@@ -43,7 +44,7 @@ func Provision(urls []string, s Settings) (natsgo.StreamConfig, error) {
 		opts = append(opts, bus.WithEnvironment(s.Environment))
 	}
 	if s.RequestWait != 0 {
-		opts = append(opts, bus.WithRequestWait(s.RequestWait))
+		opts = append(opts, bus.WithRequestWait(s.RequestWait), bus.WithStartHangGuard(s.RequestWait))
 	}
 	client, err := bus.ConnectOwningStream(urls, opts...)
 	if err != nil {

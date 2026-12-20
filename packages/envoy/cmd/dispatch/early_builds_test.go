@@ -46,10 +46,8 @@ func declaredCheckoutBuild(t testing.TB, name string) (string, bool) {
 // TestMergeGroupCancelInTwoDispatchProcesses, then the native-receipt reader when that smoke is
 // selected, so the builds can run beside the serial tests but not beside each other. Each test
 // takes its binary from cmdtest's memo, waits there for a build still in flight, or builds it
-// itself where it asks first; a test that asks while its build still runs under nice stops that
-// build, which runs again without nice from what the stopped build left in the build cache, and
-// waits for it (cmdtest's builtBinary.ask). It also starts the shared App-key fixture when one of
-// the merge-group cancel's three process tests is selected.
+// itself if it asks first. It also starts the shared App-key fixture when one of the merge-group
+// cancel's three process tests is selected.
 // The returned function waits for every started build and the key generation to finish.
 func startDispatchEarlyBuilds() func() {
 	// Without a database URL, these tests skip at storetest.Open before they ask for a binary.

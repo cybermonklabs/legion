@@ -530,7 +530,7 @@ func TestAMessageOfTheStoreASettingNamedBeforeCallsForTheOwedRead(t *testing.T) 
 			t.Fatalf("let INFRA's cursor go: %v", err)
 		}
 		testwait.Until(t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d while the read the burst called for waits for the daemon", last), func() (string, bool) {
-			info, err := rig.consumerInfoOn(rig.reading)
+			info, err := rig.durableInfoOn(rig.reading)
 			if err != nil {
 				return err.Error(), false
 			}

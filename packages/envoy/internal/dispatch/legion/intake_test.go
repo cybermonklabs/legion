@@ -3,6 +3,7 @@ package legion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -600,7 +601,7 @@ func (r *intakeRig) runIntake(intake *Intake, client *bus.Client) {
 	var info *natsgo.ConsumerInfo
 	testwait.Until(r.t, "the intake to bind its durable to a deliver subject of its own", func() (string, bool) {
 		var err error
-		if info, err = r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable); err != nil {
+		if info, err = r.consumerInfoOn(r.reading); err != nil {
 			return err.Error(), false
 		}
 		return fmt.Sprintf("%+v", info), info.PushBound && info.Config.DeliverSubject != previous
@@ -827,11 +828,12 @@ func (r *intakeRig) state() rigState {
 }
 
 // readState is state for a reading inside a wait: it reads the durable on the rig's reading
-// context and returns that read's error. It fails the test where the rig's intakes handled more
-// wakes than wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot wait for.
+// context and returns that read's error. It fails the test where NATS answers that the durable or
+// its stream is not there (durableInfoOn), and where the rig's intakes handled more wakes than
+// wakeUp sent: a wake sent on the rig's wake itself is one quiet cannot wait for.
 func (r *intakeRig) readState() (rigState, error) {
 	r.t.Helper()
-	info, err := r.consumerInfoOn(r.reading)
+	info, err := r.durableInfoOn(r.reading)
 	if err != nil {
 		return rigState{}, err
 	}
@@ -1030,7 +1032,7 @@ func (r *intakeRig) settled() {
 	r.t.Helper()
 	last := r.lastStreamSeq()
 	testwait.Until(r.t, fmt.Sprintf("the intake to acknowledge every message through stream sequence %d", last), func() (string, bool) {
-		info, err := r.publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchLegionStateDurable)
+		info, err := r.consumerInfoOn(r.reading)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -1137,6 +1139,19 @@ func (r *intakeRig) consumerInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, e
 	return info, nil
 }
 
+// durableInfoOn is consumerInfoOn for a reading of the durable once the rig's intake has made it.
+// NATS's answer that the durable or its stream is not there is no read that failed but the state
+// the wait judges: read again until the give-up, it would fail the test late, or pass it on a
+// durable that went and came back. So it fails the test at once, as consumerInfo does.
+func (r *intakeRig) durableInfoOn(ctx context.Context) (*natsgo.ConsumerInfo, error) {
+	r.t.Helper()
+	info, err := r.consumerInfoOn(ctx)
+	if errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, natsgo.ErrStreamNotFound) {
+		r.t.Fatal(err)
+	}
+	return info, err
+}
+
 // awaitDeferredCalls waits up to 5 s for the intake's clock to have deferred at least want calls,
 // and fails the test with why, the step that should have deferred one, if it has not.
 func (r *intakeRig) awaitDeferredCalls(want int, why string) {
@@ -1241,7 +1256,8 @@ func (r *intakeRig) publishMessage(project string, message map[string]any) {
 }
 
 // publishEnvelope publishes envelope on its topic as the listener's publish route does, through
-// the call bus.Client.Publish makes (PublishAckWithin, bounded by the client's publish bound), and
+// the call bus.Client.Publish makes (PublishAckWithin, whose acknowledgement wait ends at the
+// give-up through the publisher's acknowledgement clock), and
 // records the stream sequence the stream acknowledged it at (stored), so quiet waits for the
 // durable to take it (rigState.received), and signals the rig's changes once it has. An
 // acknowledgement with no sequence, a publish over core NATS, is an error: quiet could not wait for

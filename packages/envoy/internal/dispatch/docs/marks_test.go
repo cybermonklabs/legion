@@ -990,7 +990,7 @@ func TestMarkOnlyUpdateSweepsUnrecordedMarksWithoutCanonicalizingLegacyTable(t *
 	// the wait ends on the swept mark, bounded by the test binary's deadline alone.
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "the settlement after the mark's TTL to sweep the unrecorded mark", func() (string, bool) {
-		tree, err := readLiveTree(reading, service, artifactID)
+		tree, err := readLiveTree(t, reading, service, artifactID)
 		if err != nil {
 			return err.Error(), false
 		}

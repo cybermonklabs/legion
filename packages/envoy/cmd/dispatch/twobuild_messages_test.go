@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -373,8 +374,9 @@ func readIntakeDecision(p *dispatchProcess, cursor *int) bool {
 // waitForIntakeDecision waits for this process's next terminal events-intake decision, a forbidden
 // bind among them, so the caller's ownership assertion judges it. A changed binding, read every
 // bindingCheckEvery, also ends the wait rather than hiding a failed ownership assertion behind the
-// missing next refusal; a check that fails is tried again at the next, and the give-up prints its
-// error.
+// missing next refusal; a check that fails to read is tried again at the next, and the give-up
+// prints its error, while NATS's answer that the durable or its stream is not there fails the test
+// at once (failOnAnswer).
 func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when string, bindingChanged func(context.Context) (bool, error)) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
@@ -390,6 +392,7 @@ func waitForIntakeDecision(t *testing.T, p *dispatchProcess, cursor int, when st
 			if changed {
 				return withOutput[string]{}, true
 			}
+			failOnAnswer(t, err)
 			bindingRead = failedBindingCheck(err)
 		}
 		return readWith("no terminal decision yet"+bindingRead, p.Output), false
@@ -406,10 +409,11 @@ func failedBindingCheck(err error) string {
 }
 
 // waitForIntakeHoldRenewal observes one holder/token until its expiry advances a whole TTL.
-// Ownership changes return to the caller's original assertion first; a replaced hold that assertion
-// cannot explain is an error, never an observation of renewal. A read of the hold that fails inside
-// the wait, a vanished hold's among them, or a check of the binding that fails, is tried again, and
-// the give-up prints its error.
+// Ownership changes return to the caller's original assertion first; a vanished or replaced hold
+// that assertion cannot explain is an error, never an observation of renewal. A read of the hold
+// that fails inside the wait, or a check of the binding that fails to read, is tried again, and the
+// give-up prints its error; NATS's answer that the durable or its stream is not there fails the
+// test at once (failOnAnswer).
 func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged func(context.Context) (bool, error)) error {
 	t.Helper()
 	read := func(ctx context.Context) (holder, token string, expiresAt time.Time, err error) {
@@ -437,9 +441,14 @@ func waitForIntakeHoldRenewal(t *testing.T, pool *store.Pool, bindingChanged fun
 			if changed {
 				return "", true
 			}
+			failOnAnswer(t, checkErr)
 			bindingRead = failedBindingCheck(checkErr)
 		}
 		previousExpiry = expiresAt
+		if errors.Is(err, pgx.ErrNoRows) {
+			observationErr = fmt.Errorf("the events intake's hold of holder %s token %q vanished before its renewal: %w", holder, token, err)
+			return "", true
+		}
 		if err != nil {
 			return fmt.Sprintf("read the events intake's hold during its renewal: %v%s", err, bindingRead), false
 		}

@@ -443,8 +443,9 @@ func getJSON(t *testing.T, p *dispatchProcess, path string, into any) []byte {
 	return answer
 }
 
-// tryGetJSON is getJSON for a wait's reading: it reads on ctx and answers the request's error, a
-// status other than 200, or the decode's error as its error.
+// tryGetJSON is getJSON for a wait's reading: it reads on ctx and answers the request's error as
+// its error, and a status other than 200 or a body that does not decode as an answerError
+// (failOnAnswer).
 func tryGetJSON(ctx context.Context, p *dispatchProcess, path string, into any) ([]byte, error) {
 	answer, err := p.tryCallWithin(ctx, http.MethodGet, path, "", http.StatusOK)
 	if err != nil {
@@ -452,7 +453,7 @@ func tryGetJSON(ctx context.Context, p *dispatchProcess, path string, into any) 
 	}
 	if into != nil {
 		if err := json.Unmarshal(answer, into); err != nil {
-			return nil, fmt.Errorf("decode GET %s: %w: %s", path, err, answer)
+			return nil, answerError{fmt.Errorf("decode GET %s: %w: %s", path, err, answer)}
 		}
 	}
 	return answer, nil

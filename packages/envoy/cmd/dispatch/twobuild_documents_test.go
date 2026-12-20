@@ -332,8 +332,8 @@ func (b *twoBuilds) fleet(t *testing.T) fleetNumbers {
 	return numbers
 }
 
-// tryFleet is fleet for a wait's reading: it reads on ctx, and answers a failed read or an empty
-// registry as its error.
+// tryFleet is fleet for a wait's reading: it reads on ctx, and answers a failed read as its error
+// and an empty registry as an answerError (failOnAnswer).
 func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
 	var numbers fleetNumbers
 	if err := b.database.Pool.QueryRow(ctx, `
@@ -344,7 +344,7 @@ func (b *twoBuilds) tryFleet(ctx context.Context) (fleetNumbers, error) {
 		return fleetNumbers{}, fmt.Errorf("read the live fleet's schema numbers: %w", err)
 	}
 	if numbers.live == 0 {
-		return fleetNumbers{}, errors.New("the registry holds no live server process, so there is no fleet to admit a page by")
+		return fleetNumbers{}, answerError{errors.New("the registry holds no live server process, so there is no fleet to admit a page by")}
 	}
 	return numbers, nil
 }
@@ -991,6 +991,7 @@ func requireApprovalCarriedAcrossBuilds(t *testing.T, writer, reader documentSid
 		reader.name, writer.name, dispatchTestLogin, approval.Version), func() (withOutput[string], bool) {
 		reviews = nil
 		if _, err := tryGetJSON(reading, writer.process, "/api/v1/artifacts/"+artifactID+"/reviews", &reviews); err != nil {
+			failOnAnswer(t, err)
 			return readWith(err.Error(), reader.process.Output), false
 		}
 		return readWith(fmt.Sprintf("%+v", reviews), reader.process.Output), len(reviews) > 1 && reviews[0].State == "approved" && reviews[0].Version > approval.Version &&
@@ -1046,6 +1047,7 @@ func waitForBlockAsk(t *testing.T, p *dispatchProcess, issueKey, blockID string)
 	testwait.Until(t, fmt.Sprintf("an ask to be indexed from the block %s of %s", blockID, issueKey), func() (string, bool) {
 		var asks []blockAsk
 		if _, err := tryGetJSON(reading, p, "/api/v1/issues/"+issueKey+"/asks?state=all", &asks); err != nil {
+			failOnAnswer(t, err)
 			return err.Error(), false
 		}
 		for _, ask := range asks {
@@ -1685,7 +1687,9 @@ func requireEachTriggerOwesTheDocument(t *testing.T, builds *twoBuilds, writer, 
 		var version *int
 		if err := builds.database.Pool.QueryRow(reading,
 			`select version from document_block_versions where artifact_id = $1::uuid`, issueTwice).Scan(&version); err != nil {
-			return fmt.Sprintf("read the block index of %s: %v", issueTwice, err), false
+			err = fmt.Errorf("read the block index of %s: %w", issueTwice, err)
+			failOnAnswer(t, err)
+			return err.Error(), false
 		}
 		if version == nil {
 			return "no version indexed", false

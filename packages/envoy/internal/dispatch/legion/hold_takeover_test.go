@@ -2,6 +2,7 @@ package legion
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -796,7 +798,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	// The wait ends at the message's finish or at a hand-back of it after the write, whichever comes
 	// first, so a product that hands it back once more is told from state, not by a wait that ends.
 	testwait.Until(t, "the old daemon's held message to be finished, or to go back to the stream once more", func() (string, bool) {
-		info, err := rig.consumerInfoOn(rig.reading)
+		info, err := rig.durableInfoOn(rig.reading)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -815,6 +817,9 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	// new daemon follows it while the new URL is unverified.
 	testwait.Until(t, "the new daemon's starting read to fail, owing INFRA's read for retry", func() (string, bool) {
 		c, err := cursorOn(rig.reading, rig.database, "INFRA")
+		if errors.Is(err, pgx.ErrNoRows) {
+			t.Fatal(err)
+		}
 		if err != nil {
 			return err.Error(), false
 		}
@@ -836,7 +841,7 @@ func TestASettingNamingAnotherDaemonFinishesTheOldDaemonsMessagesWithNoRead(t *t
 	later := rig.lastStreamSeq()
 	testwait.Until(t, "the later message of the old daemon's store to be finished, or to go back to the stream", func() (string, bool) {
 		handedBack := slices.ContainsFunc(rig.logRecords(heldLine), func(line map[string]any) bool { return line["streamSeq"] == float64(later) })
-		info, err := rig.consumerInfoOn(rig.reading)
+		info, err := rig.durableInfoOn(rig.reading)
 		if err != nil {
 			return err.Error(), false
 		}

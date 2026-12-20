@@ -352,9 +352,10 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 	return text
 }
 
-// tryDocumentText is documentText under ctx, answering a transport error, a status other than 200
-// or an answer it cannot decode as its error: a wait's reading passes the wait's reading context
-// (testwait.ReadingContext) and returns the error into the reading.
+// tryDocumentText is documentText under ctx, answering a transport error as its error, and a
+// status other than 200 or an answer it cannot decode as an answerError: a wait's reading passes
+// the wait's reading context (testwait.ReadingContext), fails on an answer (failOnAnswer) and
+// returns a failed read into the reading.
 func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string) (string, error) {
 	path := "/api/v1/artifacts/" + artifactID + "/text"
 	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
@@ -362,13 +363,13 @@ func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string
 		return "", fmt.Errorf("GET %s: %w", path, err)
 	}
 	if answer.status != http.StatusOK {
-		return "", fmt.Errorf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)
+		return "", answerError{fmt.Errorf("GET %s: status %d, want %d: %s", path, answer.status, http.StatusOK, answer.body)}
 	}
 	var document struct {
 		Markdown string `json:"markdown"`
 	}
 	if err := json.Unmarshal(answer.body, &document); err != nil {
-		return "", fmt.Errorf("decode the document's text: %w: %s", err, answer.body)
+		return "", answerError{fmt.Errorf("decode the document's text: %w: %s", err, answer.body)}
 	}
 	return document.Markdown, nil
 }
@@ -429,14 +430,17 @@ func streamHead(t *testing.T, js natsgo.JetStreamContext) uint64 {
 // floor at what it has delivered, by consumer sequence and by stream sequence. Every message
 // published by then has been handled and acknowledged once, and the take-over left none behind.
 // when names the moment for a failure, which prints the consumer info last read, or what kept it
-// from being read, and buffers.
+// from being read, and buffers. NATS's answer that the durable or its stream is not there fails
+// the test at once (failOnAnswer).
 func waitForDurableDrained(t *testing.T, buffers func() string, js natsgo.JetStreamContext, durable, when string) {
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("%s to have nothing pending and nothing awaiting acknowledgement %s", durable, when), func() (withOutput[string], bool) {
 		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
 		if err != nil {
-			return readWith(fmt.Sprintf("read %s: %v", durable, err), lazyText(buffers)), false
+			err = fmt.Errorf("read %s: %w", durable, err)
+			failOnAnswer(t, err)
+			return readWith(err.Error(), lazyText(buffers)), false
 		}
 		return readWith(fmt.Sprintf("%d pending and %d awaiting acknowledgement, its ack floor at consumer %d of stream %d against %d of %d delivered",
 				info.NumPending, info.NumAckPending, info.AckFloor.Consumer, info.AckFloor.Stream, info.Delivered.Consumer, info.Delivered.Stream),

@@ -1981,9 +1981,7 @@ var twoBuildCLIDir string
 // testlimits.MaxProcessesAtOnce Dispatch processes at once, no fewer than
 // testlimits.FewestProcesses, and TestMain sizes dispatchSlots at the processes the take allows,
 // before any test reads it. A copy run as the server makes neither template and takes no slot: it
-// runs main and exits before RunProcesses. Once the tests have ended, it stops each selected build
-// no test asked for (cmdtest.StopUnaskedBuilds) before it waits for them.
-// Only TestMain makes a server of a copy a test starts:
+// runs main and exits before RunProcesses. Only TestMain makes a server of a copy a test starts:
 // without it, such a copy runs the tests, each of which starts copies that run them again.
 // dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
 // TestACopyStartedAsTheServerRunsMain and TestACopyStartedAsTheIAPFixtureRunsTheRealEntry fail in
@@ -2012,7 +2010,6 @@ func TestMain(m *testing.M) {
 				return m.Run()
 			}, issueSessionsBootTemplate, restoreTemplate)
 		})
-		cmdtest.StopUnaskedBuilds()
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {

@@ -1316,7 +1316,7 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 	afterWebsocket := memorySnapshot(t, "after websocket "+key, from, func(t *testing.T, h *memoryHarness) struct{} {
 		server := h.start(t)
 		if rollWindow {
-			other := registerOtherBuild(t, context.Background(), h.database.Pool.Config().ConnString(), earlierBuildStamp, "")
+			other := registerOtherBuild(t, testwait.Context(t), h.database.Pool.Config().ConnString(), earlierBuildStamp, "")
 			defer other.stop()
 		}
 		peak := server.peakAboveIdle(t, func() { server.loadOverWebsocket(t, artifactID) })
@@ -1373,7 +1373,8 @@ func (p *memoryServer) tryColdTextReads(artifactID string, readers int) error {
 }
 
 // blockAsks are the ids of the asks settlement indexes from the blocks ask-0 to ask-<count-1> of
-// the issue's spec, in that order, once it has indexed every one.
+// the issue's spec, in that order, once it has indexed every one. A request that fails is sent
+// again; an answer other than 200, or one that does not decode, fails the test at once.
 func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []string {
 	t.Helper()
 	var ids []string
@@ -1387,7 +1388,7 @@ func (p *memoryServer) blockAsks(t *testing.T, issueKey string, count int) []str
 			BlockID *string `json:"block_id"`
 		}
 		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &asks) != nil {
-			return fmt.Sprintf("list the issue's asks: status %d body %.300s", answer.status, answer.body), false
+			t.Fatalf("list the issue's asks: status %d body %.300s", answer.status, answer.body)
 		}
 		byBlock := map[string]string{}
 		for _, ask := range asks {

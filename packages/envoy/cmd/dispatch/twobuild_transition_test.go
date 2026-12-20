@@ -67,7 +67,8 @@ func openPageEditor(t *testing.T, server *dispatchProcess, artifactID string, pa
 // waitForThePreviousBuildToLeaveTheFleet reads the registry, through the shared wait, until the
 // current build's process is the only live row, and returns how long that took. It counts rows
 // rather than reading their numbers, since a previous build that registers this build's own
-// numbers leaves the fleet's numbers as they were.
+// numbers leaves the fleet's numbers as they were. A registry with no live row fails the test at
+// once (failOnAnswer).
 func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) time.Duration {
 	t.Helper()
 	started := time.Now()
@@ -75,6 +76,7 @@ func waitForThePreviousBuildToLeaveTheFleet(t *testing.T, builds *twoBuilds) tim
 	testwait.Until(t, "the "+builds.previousName()+" to leave the fleet: the registry to hold one live row", func() (string, bool) {
 		fleet, err := builds.tryFleet(reading)
 		if err != nil {
+			failOnAnswer(t, err)
 			return err.Error(), false
 		}
 		return fmt.Sprintf("%d live rows %s after its stop", fleet.live, time.Since(started)), fleet.live == 1
@@ -101,6 +103,7 @@ func requireEditLands(t *testing.T, server *dispatchProcess, artifactID, want, w
 	testwait.Until(t, fmt.Sprintf("the edit made through the writable socket %s to land: the current build to render %q", when, want), func() (string, bool) {
 		got, err := server.tryDocumentText(reading, artifactID)
 		if err != nil {
+			failOnAnswer(t, err)
 			return err.Error(), false
 		}
 		return got, got == want

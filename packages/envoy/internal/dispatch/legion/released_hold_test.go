@@ -30,10 +30,11 @@ func (r *intakeRig) windowed(readWindow time.Duration) {
 
 // finishedThrough reports whether the intake has acknowledged every message through stream sequence
 // seq, and holds none. The waits ask it inside their readings, so a failed read of the durable
-// answers that the intake has not.
+// answers that the intake has not; NATS's answer that the durable or its stream is not there fails
+// the test at once (durableInfoOn).
 func (r *intakeRig) finishedThrough(seq uint64) func() bool {
 	return func() bool {
-		info, err := r.consumerInfoOn(r.reading)
+		info, err := r.durableInfoOn(r.reading)
 		return err == nil && info.AckFloor.Stream >= seq && info.NumAckPending == 0 && info.NumPending == 0
 	}
 }

@@ -85,7 +85,7 @@ func savedVersion(t *testing.T, database *store.Store, artifactID string) int {
 // storedMarkdown is the stored document's rendering, the one every reload of it reads.
 func storedMarkdown(t *testing.T, database *store.Store, artifactID string) string {
 	t.Helper()
-	markdown, err := readStoredMarkdown(context.Background(), database, artifactID)
+	markdown, err := readStoredMarkdown(t, context.Background(), database, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,15 +93,18 @@ func storedMarkdown(t *testing.T, database *store.Store, artifactID string) stri
 }
 
 // readStoredMarkdown is storedMarkdown for a reading inside a wait: it reads under ctx, the wait's
-// reading context, and answers its error rather than fail the test.
-func readStoredMarkdown(ctx context.Context, database *store.Store, artifactID string) (string, error) {
-	tree, err := readPersistedProofTree(ctx, database, artifactID)
+// reading context, and returns a load that failed rather than fail the test. A stored document
+// that does not render is the state the wait judges, and fails t at once, as one that does not
+// decode does (readPersistedProofTree).
+func readStoredMarkdown(t *testing.T, ctx context.Context, database *store.Store, artifactID string) (string, error) {
+	t.Helper()
+	tree, err := readPersistedProofTree(t, ctx, database, artifactID)
 	if err != nil {
 		return "", err
 	}
 	markdown, err := renderTree(tree)
 	if err != nil {
-		return "", fmt.Errorf("render the stored document: %w", err)
+		t.Fatalf("render the stored document: %v", err)
 	}
 	return markdown, nil
 }

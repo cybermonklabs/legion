@@ -1898,6 +1898,27 @@ type lazyText func() string
 
 func (text lazyText) String() string { return text() }
 
+// answerError is the error a try helper returns for an answer the test judges, rather than for a
+// read that failed: a status other than the one asked for, a body or a stored value that does not
+// decode, a registry with no live row. A wait's reading hands it to failOnAnswer.
+type answerError struct{ error }
+
+func (e answerError) Unwrap() error { return e.error }
+
+// failOnAnswer fails t at once where err is an answer the test judges: an answerError, or an
+// answer that a row, a durable or its stream is not there (pgx.ErrNoRows,
+// natsgo.ErrConsumerNotFound, natsgo.ErrStreamNotFound). An answer is a fact about the state the
+// wait judges: read again until the give-up, it would fail the test late, or pass it on a state
+// that went and came back. A wait's reading calls it before it returns err into the reading, so
+// only a read that failed is read again.
+func failOnAnswer(t *testing.T, err error) {
+	t.Helper()
+	if errors.As(err, new(answerError)) || errors.Is(err, pgx.ErrNoRows) ||
+		errors.Is(err, natsgo.ErrConsumerNotFound) || errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatal(err)
+	}
+}
+
 // dispatchOptions is what a test varies about the Dispatch process it starts. Its zero value is
 // the shutdown tests' process: no NATS, no DISPATCH_SIGNING_KEY, the default settle delay.
 type dispatchOptions struct {
@@ -2291,14 +2312,15 @@ func (p *dispatchProcess) tryCall(method, path, body string, status int) ([]byte
 }
 
 // tryCallWithin is tryCall under ctx: a wait's reading passes the wait's reading context
-// (testwait.ReadingContext) and returns the error into the reading.
+// (testwait.ReadingContext) and returns the error into the reading, where a status other than
+// status is an answerError (failOnAnswer).
 func (p *dispatchProcess) tryCallWithin(ctx context.Context, method, path, body string, status int) ([]byte, error) {
 	answer, err := p.trySendWithin(ctx, method, path, body, asUser(dispatchTestLogin))
 	if err != nil {
 		return nil, fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	if answer.status != status {
-		return nil, fmt.Errorf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)
+		return nil, answerError{fmt.Errorf("%s %s: status %d, want %d: %s", method, path, answer.status, status, answer.body)}
 	}
 	return answer.body, nil
 }

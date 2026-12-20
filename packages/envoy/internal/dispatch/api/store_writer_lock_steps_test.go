@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -1850,7 +1851,7 @@ func (r *storeWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx,
 // waitQueued waits for the write's backend to queue behind holder, read through holder's own
 // connection (storetest.QueuedBehind). A write that answers first never waited at the step, and
 // fails naming it; the wait for one that never queues reads the statement it runs, which is
-// somewhere the step is not.
+// somewhere the step is not, and a backend pg_stat_activity no longer lists fails the test at once.
 func (r *storeWriterRig) waitQueued(t *testing.T, holder pgx.Tx, backend uint32, done <-chan error, what string) {
 	t.Helper()
 	var answer error
@@ -1871,6 +1872,9 @@ func (r *storeWriterRig) waitQueued(t *testing.T, holder pgx.Tx, backend uint32,
 			return "queued", true
 		}
 		running, err := r.runningStatement(ctx, backend)
+		if errors.Is(err, pgx.ErrNoRows) {
+			t.Fatalf("%s: %v", what, err)
+		}
 		if err != nil {
 			return err.Error(), false
 		}

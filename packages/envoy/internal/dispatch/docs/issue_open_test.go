@@ -227,7 +227,7 @@ func TestClosingAnIssueOnOneProcessClosesEveryProcessesRoomsAndReopeningMakesThe
 	reading := testwait.ReadingContext(t)
 	storedHolds := func(text string) func() (readOrError[string], bool) {
 		return func() (readOrError[string], bool) {
-			stored, err := readStoredMarkdown(reading, database, artifactID)
+			stored, err := readStoredMarkdown(t, reading, database, artifactID)
 			return readOrError[string]{Read: stored, Err: err}, err == nil && strings.Contains(stored, text)
 		}
 	}

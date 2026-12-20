@@ -242,8 +242,9 @@ func (p *dispatchProcess) residentRooms(t *testing.T) []string {
 }
 
 // tryResidentRooms is residentRooms under ctx, answering what kept it from reading the rooms as its
-// error: a wait's reading passes the wait's reading context (testwait.ReadingContext) and returns
-// the error into the reading.
+// error, and a status other than 200 or a body that does not decode as an answerError: a wait's
+// reading passes the wait's reading context (testwait.ReadingContext), fails on an answer
+// (failOnAnswer) and returns a failed read into the reading.
 func (p *dispatchProcess) tryResidentRooms(ctx context.Context) ([]string, error) {
 	answer, err := p.tryCallWithin(ctx, http.MethodGet, "/api/v1/artifacts/_test/rooms", "", http.StatusOK)
 	if err != nil {
@@ -253,7 +254,7 @@ func (p *dispatchProcess) tryResidentRooms(ctx context.Context) ([]string, error
 		Rooms []string `json:"rooms"`
 	}
 	if err := json.Unmarshal(answer, &listed); err != nil {
-		return nil, fmt.Errorf("decode the resident rooms: %w: %s", err, answer)
+		return nil, answerError{fmt.Errorf("decode the resident rooms: %w: %s", err, answer)}
 	}
 	return listed.Rooms, nil
 }
@@ -2187,6 +2188,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 		for _, event := range []string{firstEvent, secondEvent} {
 			at, ok, err := eventPublishedAt(reading, pair.database, event)
 			if err != nil {
+				failOnAnswer(t, err)
 				return err.Error(), false
 			}
 			if ok {
@@ -2252,7 +2254,8 @@ func commentEventID(t *testing.T, database *store.Store, commentID string) strin
 
 // eventPublishedAt is when the event of event id dispatch-<row> was marked published, and false
 // while it is not, read under ctx. It answers what kept it from reading as its error, which a
-// wait's reading returns into the reading.
+// wait's reading returns into the reading; an event with no row answers pgx.ErrNoRows, on which
+// the reading fails (failOnAnswer).
 func eventPublishedAt(ctx context.Context, database *store.Store, eventID string) (time.Time, bool, error) {
 	row, err := strconv.ParseInt(strings.TrimPrefix(eventID, "dispatch-"), 10, 64)
 	if err != nil {
@@ -3839,7 +3842,9 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		pair.requireNoneExited(t, fmt.Sprintf("before %s acknowledged the envelope published on %s", durable, subject))
 		info, err := js.ConsumerInfo(bus.Stream, durable, natsgo.Context(reading))
 		if err != nil {
-			return readWith(fmt.Sprintf("read %s: %v", durable, err), outputs{{"A", pair.a}, {"B", pair.b}}), false
+			err = fmt.Errorf("read %s: %w", durable, err)
+			failOnAnswer(t, err)
+			return readWith(err.Error(), outputs{{"A", pair.a}, {"B", pair.b}}), false
 		}
 		drained := info.NumPending == 0 && info.NumAckPending == 0 &&
 			info.AckFloor.Consumer == info.Delivered.Consumer && info.AckFloor.Stream == info.Delivered.Stream
@@ -5904,9 +5909,10 @@ func storedText(t *testing.T, pair *dispatchPair, artifactID string) string {
 	return text
 }
 
-// tryStoredText is storedText under ctx, answering what kept it from reading or folding the
-// updates as its error: a wait's reading passes the wait's reading context
-// (testwait.ReadingContext) and returns the error into the reading.
+// tryStoredText is storedText under ctx, answering what kept it from reading the updates as its
+// error, and an update that does not fold as an answerError: a wait's reading passes the wait's
+// reading context (testwait.ReadingContext), fails on an answer (failOnAnswer) and returns a
+// failed read into the reading.
 func tryStoredText(ctx context.Context, pair *dispatchPair, artifactID string) (string, error) {
 	rows, err := pair.database.Pool.Query(ctx,
 		`select update from doc_updates where artifact_id = $1 order by version`, artifactID)
@@ -5921,7 +5927,7 @@ func tryStoredText(ctx context.Context, pair *dispatchPair, artifactID string) (
 			return "", fmt.Errorf("scan a stored update of %s: %w", artifactID, err)
 		}
 		if err := crdt.ApplyUpdateV1(document, update, nil); err != nil {
-			return "", fmt.Errorf("apply a stored update of %s: %w", artifactID, err)
+			return "", answerError{fmt.Errorf("apply a stored update of %s: %w", artifactID, err)}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -5941,6 +5947,7 @@ func (p *dispatchPair) storedCaughtUpWith(t *testing.T, artifactID string, edito
 		held := markdown(editor)
 		stored, err := tryStoredText(reading, p, artifactID)
 		if err != nil {
+			failOnAnswer(t, err)
 			return fmt.Sprintf("that copy reads %q, the store: %v", held, err), false
 		}
 		return fmt.Sprintf("that copy reads %q, the store reads %q", held, stored), held == stored
@@ -6182,7 +6189,8 @@ func latestSeq(t *testing.T, pair *dispatchPair, issueKey string) int {
 
 // versionActorsSince is the actor of each artifact.version event of the issue after seq, in order:
 // one per version a settlement or a write minted. It reads under ctx and answers what kept it from
-// reading as its error, which a wait's reading returns into the reading.
+// reading as its error, which a wait's reading returns into the reading, and an actor that does
+// not decode as an answerError (failOnAnswer).
 func versionActorsSince(ctx context.Context, pair *dispatchPair, issueKey string, seq int) ([]model.Actor, error) {
 	rows, err := pair.database.Pool.Query(ctx, `
 		select actor::text from events
@@ -6201,7 +6209,7 @@ func versionActorsSince(ctx context.Context, pair *dispatchPair, issueKey string
 			return nil, fmt.Errorf("scan a version's actor: %w", err)
 		}
 		if err := json.Unmarshal([]byte(encoded), &actor); err != nil {
-			return nil, fmt.Errorf("decode a version's actor %s: %w", encoded, err)
+			return nil, answerError{fmt.Errorf("decode a version's actor %s: %w", encoded, err)}
 		}
 		actors = append(actors, actor)
 	}
@@ -6505,6 +6513,7 @@ func TestTwoEditorsOnTwoProcessesSeeEachOthersEditsAndCursorsLive(t *testing.T) 
 			}
 			actors, err := versionActorsSince(reading, pair, issueKey, baseline)
 			if err != nil {
+				failOnAnswer(t, err)
 				return err.Error(), false
 			}
 			return fmt.Sprintf("versions credited to %+v; settlement owed: %t", actors, owed), !owed && len(actors) > 0
@@ -6739,7 +6748,7 @@ type closingAskIssue struct {
 // TestClosingAnIssueWithdrawsItsOpenAsksAndReopeningRestoresThem proves.
 func openClosingAskIssue(t *testing.T, pair *dispatchPair, project, title string) closingAskIssue {
 	t.Helper()
-	registerOtherBuild(t, context.Background(), pair.databaseURL(t), earlierBuildStamp, "")
+	registerOtherBuild(t, testwait.Context(t), pair.databaseURL(t), earlierBuildStamp, "")
 	issueKey, artifactID := pair.a.createIssueIn(t, project, title, closingAskSpec)
 	var askID string
 	for deadline := time.Now().Add(10 * time.Second); askID == ""; time.Sleep(50 * time.Millisecond) {
@@ -7150,6 +7159,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 		testwait.Until(t, "bob's delete to be stored once the refused write rolled back", func() (string, bool) {
 			text, err := pair.a.tryDocumentText(reading, artifactID)
 			if err != nil {
+				failOnAnswer(t, err)
 				return err.Error(), false
 			}
 			return fmt.Sprintf("the document reads %q", text), !strings.Contains(text, "pear")
@@ -7182,6 +7192,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 			testwait.Until(t, "A to drop the room the earlier write's publish loaded, so the judged write forks cold", func() (string, bool) {
 				rooms, err := pair.a.tryResidentRooms(reading)
 				if err != nil {
+					failOnAnswer(t, err)
 					return err.Error(), false
 				}
 				return fmt.Sprintf("A holds the rooms %q", rooms), !slices.Contains(rooms, artifactID)

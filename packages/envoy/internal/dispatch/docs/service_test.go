@@ -6635,7 +6635,7 @@ func removeBlockIDs(node *pmdoc.Node) {
 
 func persistedProofTree(t *testing.T, database *store.Store, artifactID string) *pmdoc.Node {
 	t.Helper()
-	tree, err := readPersistedProofTree(context.Background(), database, artifactID)
+	tree, err := readPersistedProofTree(t, context.Background(), database, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -6643,19 +6643,22 @@ func persistedProofTree(t *testing.T, database *store.Store, artifactID string) 
 }
 
 // readPersistedProofTree is persistedProofTree for a reading inside a wait: it reads under ctx and
-// returns its error, which the wait prints at its give-up.
-func readPersistedProofTree(ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
+// returns a load that failed, which the wait prints at its give-up. A stored document that does
+// not decode or does not read as a tree is no read that failed but the state the wait judges, and
+// fails t at once.
+func readPersistedProofTree(t *testing.T, ctx context.Context, database *store.Store, artifactID string) (*pmdoc.Node, error) {
+	t.Helper()
 	loaded, err := NewPgVersioned(database).Load(ctx, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("load persisted document: %w", err)
 	}
 	doc := crdt.New()
 	if err := crdt.ApplyUpdateV1(doc, loaded.Update, nil); err != nil {
-		return nil, fmt.Errorf("decode persisted document: %w", err)
+		t.Fatalf("decode persisted document: %v", err)
 	}
 	tree, err := treeOf(doc)
 	if err != nil {
-		return nil, fmt.Errorf("read persisted document: %w", err)
+		t.Fatalf("read persisted document: %v", err)
 	}
 	return tree, nil
 }
@@ -6669,7 +6672,7 @@ func waitForPersistedProofText(t *testing.T, database *store.Store, artifactID, 
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	testwait.Until(t, fmt.Sprintf("the stored document to read %q", want), func() (string, bool) {
-		tree, err := readPersistedProofTree(reading, database, artifactID)
+		tree, err := readPersistedProofTree(t, reading, database, artifactID)
 		if err != nil {
 			return err.Error(), false
 		}
@@ -6720,16 +6723,18 @@ func browserReplaceText(t *testing.T, service *Service, artifactID, markdown str
 // inside the Apply that loads and holds the room.
 func liveTree(t *testing.T, service *Service, artifactID string) *pmdoc.Node {
 	t.Helper()
-	tree, err := readLiveTree(context.Background(), service, artifactID)
+	tree, err := readLiveTree(t, context.Background(), service, artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return tree
 }
 
-// readLiveTree is liveTree for a reading inside a wait: it reads under ctx and returns its error,
-// which the wait prints at its give-up.
-func readLiveTree(ctx context.Context, service *Service, artifactID string) (*pmdoc.Node, error) {
+// readLiveTree is liveTree for a reading inside a wait: it reads under ctx and returns a read of
+// the room that failed, which the wait prints at its give-up. A live document that does not read
+// as a tree is no read that failed but the state the wait judges, and fails t at once.
+func readLiveTree(t *testing.T, ctx context.Context, service *Service, artifactID string) (*pmdoc.Node, error) {
+	t.Helper()
 	var tree *pmdoc.Node
 	var readErr error
 	err := service.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
@@ -6739,7 +6744,7 @@ func readLiveTree(ctx context.Context, service *Service, artifactID string) (*pm
 		return nil, fmt.Errorf("read live document: %w", err)
 	}
 	if readErr != nil {
-		return nil, fmt.Errorf("read live tree: %w", readErr)
+		t.Fatalf("read live tree: %v", readErr)
 	}
 	return tree, nil
 }
@@ -6845,7 +6850,7 @@ func waitForDocumentVersion(t *testing.T, database *store.Store, artifactID stri
 	reading := testwait.ReadingContext(t)
 	var settled model.Version
 	testwait.Until(t, fmt.Sprintf("version %d of the document to settle", number), func() (string, bool) {
-		version, ok, err := loadDocumentVersion(reading, database, artifactID, number)
+		version, ok, err := loadDocumentVersion(t, reading, database, artifactID, number)
 		if err != nil {
 			return fmt.Sprintf("load document version: %v", err), false
 		}
@@ -6863,7 +6868,11 @@ func waitForDocumentVersion(t *testing.T, database *store.Store, artifactID stri
 	return settled
 }
 
-func loadDocumentVersion(ctx context.Context, database *store.Store, artifactID string, number int) (model.Version, bool, error) {
+// loadDocumentVersion is the document's version number, and false while the document has none.
+// It returns a read that failed; authors that do not decode are the state the caller's wait
+// judges, and fail t at once.
+func loadDocumentVersion(t *testing.T, ctx context.Context, database *store.Store, artifactID string, number int) (model.Version, bool, error) {
+	t.Helper()
 	var version model.Version
 	var authors []byte
 	err := database.Pool.QueryRow(ctx, `
@@ -6877,7 +6886,7 @@ func loadDocumentVersion(ctx context.Context, database *store.Store, artifactID 
 		return model.Version{}, false, err
 	}
 	if err := json.Unmarshal(authors, &version.Authors); err != nil {
-		return model.Version{}, false, err
+		t.Fatalf("decode the authors of version %d: %v", number, err)
 	}
 	return version, true, nil
 }
