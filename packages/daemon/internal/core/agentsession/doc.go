@@ -1,0 +1,75 @@
+// Package agentsession is the pure core of a harness session: Step decides from the session's
+// State and one Event (an event of the session's log, as ids, or one of the driver's own) what the
+// driver does next, as Effects. It reads no clock, database, network or random source and starts no
+// goroutine. Admit and Accept are the two rules outside Step that the Lean copy proves too: the
+// gateway acknowledges an input with the seq of the entry it reached, and the log commits a fenced
+// write only under the head's epoch before its lease expires.
+//
+// The Lean copy is internal/core/lean/Cores/AgentSession; internal/core/agentsession/leancopy
+// compares the two after each event.
+//
+// # How the driver uses Step
+//
+// Decisions and facts. A decision is an effect the driver writes to the log fenced by its epoch
+// (StartTurn, PlanTool, ApplyCancel, MarkMayHaveRun, EndTurn, Compact, EndSession,
+// PublishChildEnd), and the model_reply the driver writes after a CallModel. Step applies a
+// decision to the state when it emits it, and the decision's own log event confirms it
+// (TurnStarted, ToolPlanned, CancelApplied, ToolResult, TurnEnded, Checkpoint, SessionEnded,
+// ChildEndPublished; a model_reply is fed as Reply). The State keeps each decision not yet
+// confirmed, so Recovered can emit it again.
+//
+// Order. The driver feeds the log's events in seq order, its own decisions included, as they read
+// from the log: after a write it feeds the events below the write's seq that it has not fed, then
+// the write's. Step ignores an event whose seq is not above State.Seq, so an event fed twice is
+// applied once; ToolStarted and ToolResult still move their call forward, as facts about a call.
+//
+// Effects. The driver carries out a step's effects in order, and stops at the first fenced write
+// that fails: the lease is lost, and it feeds LeaseLost, after which Step emits nothing. A Run
+// returns once the executor's fenced tool_started committed or failed, so the driver reads no later
+// event before the call it runs has started or failed.
+//
+// Acquire. On acquire the driver decodes the newest checkpoint's core_state with Init (an empty
+// one is a new session: it then feeds Opened with the session's parent from the head row), feeds
+// every event after the checkpoint's covers_to_seq and discards their effects, since each was
+// carried out by an earlier holder or is still owed. It then reconciles the unfinished calls with
+// the executor and feeds Recovered once, whose lists may be empty. Recovered emits every decision
+// not yet confirmed and the outstanding work: StartTurn of a turn still starting, ApplyCancel of a
+// cancel not yet applied, PlanTool of a call still planning, RunTool of a planned call the executor
+// holds no live or exited process of (no tool_started is in the log, so it never started), Attach
+// of each live or exited call (and KillTool under a cancel), MarkMayHaveRun of a started call the
+// executor holds no record of or the driver did not list, CallModel of a model step whose reply is
+// not in, EndTurn, Compact (while its boundary still splits no call), EndSession and
+// PublishChildEnd.
+//
+// Turns. A wake Input starts a turn when none runs, and otherwise waits: it joins the running turn
+// at its next model call, or starts the next turn. A quiet Input changes nothing; the model sees it
+// at its next call. A Reply with calls plans them; one with none ends the turn when Final, unless
+// a wake input waits, which takes another model call; a Reply that is not Final and has no calls
+// takes another model call (a paused turn). A Reply with a Fault ends the turn with the fault's
+// code. When the last open call of a step gets its result, the turn calls the model again. EndTurn
+// lists every input the turn took: those of its StartTurn and each one a later model call took.
+//
+// Calls. RunTool is emitted only once tool_planned is in, and never for a call the state knows as
+// started, marked may-have-run or done. A ToolStarted or ToolResult for a call the state does not
+// know is remembered as done, so no later reply runs that id. The state remembers each call until
+// the checkpoint that covers its result.
+//
+// Cancel. CancelRequested applies to the turn starting or running when Step reads it, and is a
+// no-op otherwise: ApplyCancel lists the calls that may have a process, KillTool kills each, and
+// the turn ends cancelled once no call is open. No call of that turn runs after it. A cancel_applied
+// closes each call of the turn that never started; a started one closes with its own result.
+//
+// Compaction. ContextFull asks for a checkpoint by its method. Step chooses CoversTo, the newest
+// seq that splits no call (no call's reply at or before it with its result after it, or none), and
+// emits nothing when no such seq is above the newest checkpoint's, or while a Compact waits for its
+// checkpoint. The checkpoint's core_state is the State after the event at CoversTo.
+//
+// Sessions. A child session (Opened with a parent) ends when its first turn ends: EndSession with
+// the turn's code, then PublishChildEnd once session_ended is in. A root session does not end in
+// this release.
+//
+// Saved schedules. internal/core/agentsession/leancopy/testdata/schedules holds runs of events
+// (*.sched, one event per line, as leancopy.FormatSchedule writes and ParseSchedule reads): the
+// simulation tests write the events their driver fed to Step there, and TestStepAgreesWithLean runs
+// each against the Lean copy.
+package agentsession
