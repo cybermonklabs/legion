@@ -9,7 +9,8 @@ R42); `Faults/Hold*.lean` plants each against guarantee 5 (`NoObsoleteHold.lean`
 (`TaskHeld`) stays for the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept until INFRA-3570 p-agents (B),
 and the stop of a lost role or model (`StopLostRole`, `EngineWrite.stopTask`, `workflow/engine_phase_start.go:454`),
 kept until p-agents (A) (LEGION 2026-12-18 15:01Z, `Task.stopCause`); and, by LEGION's ruling of 2026-12-19, for a stop
-whose cause the record does not name, which the loader never guesses and whose move is one notice to the controller.
+whose cause the record does not name (`StopUnknown`), which the loader never guesses and whose move is one notice to
+the controller.
 The proof's invariant keeps no held task (`NoHolds`, `Progress.lean`); the statement does not assume that
 (`ProgressStated.lean`), and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a held task at the fact's first
 state or after one of its writes: that branch is a `sorry` naming the owner's stop (plan task t-g1-stop), the lost
@@ -34,21 +35,13 @@ namespace Holds
 
 /-! ## Deciding the statement's parts -/
 
-instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
-  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
-    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
-
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 instance (s : State) : Decidable (Rows.Contract s) := by unfold Rows.Contract; infer_instance
 instance (s : State) : Decidable (OneMerge s) := by unfold OneMerge; infer_instance
 instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_instance
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
-instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
-instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
 instance (P : List (String × Int64)) (s : State) : Decidable (Ledger P s) := by unfold Ledger; infer_instance
 instance (s : State) : Decidable (Occupants s) := by unfold Occupants; infer_instance
 instance (s : State) : Decidable (NoHolds s) := by unfold NoHolds; infer_instance
@@ -298,6 +291,7 @@ theorem write_keeps_unheld {s s' : State} {P Q R : List (String × Int64)} (hw :
   | moved m _ => exact Or.inl h
   | clearHandoff id rows linked _ => exact Or.inl h
   | stopTask i hi hu => exact Or.inr ⟨i, hi, hu, rfl⟩
+  | releaseLegacyMerge i hi hheld _ _ _ => exact absurd hheld (hI.2.1 _ (Writes.getD_mem hi))
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry

@@ -351,7 +351,11 @@ theorem standing_implementing {t : Task} (h : standing t = Implementing) :
     · rfl
   · simp only [hs, Bool.false_eq_true, ↓reduceIte] at h
     exfalso
-    repeat' split at h <;> exact absurd h (by decide)
+    split at h
+    · exact absurd h (by decide)
+    · split at h
+      · exact absurd h (by decide)
+      · exact absurd h (by decide)
 
 /-- The held completion's end as a refusal (`endHold`) of a running task at `ti`, at a step of its line: the task, its
 wait cleared and its count of returns raised, is written exempt and entered again at its place (`enter_keeps`); its
@@ -392,7 +396,7 @@ theorem eventKeeps_pullRequest_of
   rw [step_pullRequest hk] at hid ⊢
   have hpend : pendAfter P e = P := by simp [pendAfter, hk, EventAwaitAgent, EventSettleStart, EventPullRequest]
   rw [hpend]
-  have hpr := hok.2.2.2.2 hk
+  have hpr := hok.2.2.2.2.1 hk
   -- the predicate the event's answer meets, held opaque so that `split` does not reach under its binder
   obtain ⟨Q, hQ⟩ : ∃ Q : State × List Effect → Prop,
       ∀ R, Q R ↔ ∃ st : Stepping, R = (st.s, st.effects) ∧ ProgressEntry.Keeps P st := ⟨_, fun _ => Iff.rfl⟩

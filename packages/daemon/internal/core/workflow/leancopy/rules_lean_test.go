@@ -1720,7 +1720,8 @@ func TestLean_Faults_HoldLinger_refutes(t *testing.T) {
 }
 
 var faultsHoldRetroChildren = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldRetroChildren",
-	"Workflow.Faults.HoldRetroChildren.control", "Workflow.Faults.HoldRetroChildren.refutes")
+	"Workflow.Faults.HoldRetroChildren.control", "Workflow.Faults.HoldRetroChildren.refutes",
+	"Workflow.Faults.HoldRetroChildren.fires_child_open", "Workflow.Faults.HoldRetroChildren.refutes_child_open")
 
 func TestLean_Faults_HoldRetroChildren_control(t *testing.T) {
 	faultsHoldRetroChildren.Check(t, "Workflow.Faults.HoldRetroChildren.control")
@@ -1728,6 +1729,15 @@ func TestLean_Faults_HoldRetroChildren_control(t *testing.T) {
 
 func TestLean_Faults_HoldRetroChildren_refutes(t *testing.T) {
 	faultsHoldRetroChildren.Check(t, "Workflow.Faults.HoldRetroChildren.refutes")
+}
+
+// The retro held while a Dispatch child is open (today's `retroHoldOf`, its open-child branch), planted back.
+func TestLean_Faults_HoldRetroChildren_fires_child_open(t *testing.T) {
+	faultsHoldRetroChildren.Check(t, "Workflow.Faults.HoldRetroChildren.fires_child_open")
+}
+
+func TestLean_Faults_HoldRetroChildren_refutes_child_open(t *testing.T) {
+	faultsHoldRetroChildren.Check(t, "Workflow.Faults.HoldRetroChildren.refutes_child_open")
 }
 
 var faultsHoldRestingRoots = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldRestingRoots",
@@ -1775,7 +1785,9 @@ func TestLean_Faults_HoldTreeWaits_refutes(t *testing.T) {
 }
 
 var faultsHoldHeldState = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.HoldHeldState",
-	"Workflow.Faults.HoldHeldState.control", "Workflow.Faults.HoldHeldState.refutes")
+	"Workflow.Faults.HoldHeldState.control", "Workflow.Faults.HoldHeldState.refutes",
+	"Workflow.Faults.HoldHeldState.control_stopped", "Workflow.Faults.HoldHeldState.control_unknown",
+	"Workflow.Faults.HoldHeldState.contract_refuses")
 
 func TestLean_Faults_HoldHeldState_control(t *testing.T) {
 	faultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.control")
@@ -1785,17 +1797,86 @@ func TestLean_Faults_HoldHeldState_refutes(t *testing.T) {
 	faultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.refutes")
 }
 
-// A report of a role with no place on its task, current by its phase alone, planted back: it refutes the guarantee,
-// and its control is the copy's not-current path.
+// The owner's, the lost role's and the unknown stop are each a reason for the held state; the loader's contract refuses
+// any other cause.
+func TestLean_Faults_HoldHeldState_control_stopped(t *testing.T) {
+	faultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.control_stopped")
+}
+
+func TestLean_Faults_HoldHeldState_control_unknown(t *testing.T) {
+	faultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.control_unknown")
+}
+
+func TestLean_Faults_HoldHeldState_contract_refuses(t *testing.T) {
+	faultsHoldHeldState.Check(t, "Workflow.Faults.HoldHeldState.contract_refuses")
+}
+
+// A failed step with no step to return to, stopped instead of run again (today's `stopUnreturned`), planted back: it
+// refutes the guarantee, and its control is the copy running that step again.
+var faultsStopUnreturned = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StopUnreturned",
+	"Workflow.Faults.StopUnreturned.control", "Workflow.Faults.StopUnreturned.refutes",
+	"Workflow.Faults.StopUnreturned.not_foreign")
+
+func TestLean_Faults_StopUnreturned_control(t *testing.T) {
+	faultsStopUnreturned.Check(t, "Workflow.Faults.StopUnreturned.control")
+}
+
+func TestLean_Faults_StopUnreturned_refutes(t *testing.T) {
+	faultsStopUnreturned.Check(t, "Workflow.Faults.StopUnreturned.refutes")
+}
+
+func TestLean_Faults_StopUnreturned_not_foreign(t *testing.T) {
+	faultsStopUnreturned.Check(t, "Workflow.Faults.StopUnreturned.not_foreign")
+}
+
+// The guarantee's second exclusion (`ForeignRow`) on this branch: the copy's own step, taking a report of another role
+// as current by its phase alone or reading a pull request event on the implementer's row of another role's step, breaks
+// the loader's contract (`refutes*`); the decided rules (LEGION 2026-12-18 03:24Z and 03:02Z) keep it (`control*`).
 var faultsCurrentNoPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CurrentNoPlace",
-	"Workflow.Faults.CurrentNoPlace.control", "Workflow.Faults.CurrentNoPlace.refutes")
+	"Workflow.Faults.CurrentNoPlace.reaches", "Workflow.Faults.CurrentNoPlace.reaches_placed",
+	"Workflow.Faults.CurrentNoPlace.reaches_pull", "Workflow.Faults.CurrentNoPlace.refutes",
+	"Workflow.Faults.CurrentNoPlace.refutes_placed", "Workflow.Faults.CurrentNoPlace.refutes_pull",
+	"Workflow.Faults.CurrentNoPlace.control", "Workflow.Faults.CurrentNoPlace.control_placed",
+	"Workflow.Faults.CurrentNoPlace.control_pull", "Workflow.Faults.CurrentNoPlace.control_own")
+
+func TestLean_Faults_CurrentNoPlace_reaches(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.reaches")
+}
+
+func TestLean_Faults_CurrentNoPlace_reaches_placed(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.reaches_placed")
+}
+
+func TestLean_Faults_CurrentNoPlace_reaches_pull(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.reaches_pull")
+}
+
+func TestLean_Faults_CurrentNoPlace_refutes(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.refutes")
+}
+
+func TestLean_Faults_CurrentNoPlace_refutes_placed(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.refutes_placed")
+}
+
+func TestLean_Faults_CurrentNoPlace_refutes_pull(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.refutes_pull")
+}
 
 func TestLean_Faults_CurrentNoPlace_control(t *testing.T) {
 	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.control")
 }
 
-func TestLean_Faults_CurrentNoPlace_refutes(t *testing.T) {
-	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.refutes")
+func TestLean_Faults_CurrentNoPlace_control_placed(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.control_placed")
+}
+
+func TestLean_Faults_CurrentNoPlace_control_pull(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.control_pull")
+}
+
+func TestLean_Faults_CurrentNoPlace_control_own(t *testing.T) {
+	faultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.control_own")
 }
 
 var regNoObsoleteHoldSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldSettle",
@@ -1807,7 +1888,8 @@ func TestLean_NoObsoleteHold_settle_leaves(t *testing.T) {
 
 var regNoObsoleteHoldHand = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldHand",
 	"Workflow.NoObsoleteHold.Hand.hand_on_leaves",
-	"Workflow.NoObsoleteHold.Hand.close_act_keeps")
+	"Workflow.NoObsoleteHold.Hand.close_act_keeps",
+	"Workflow.NoObsoleteHold.Hand.avail_act_keeps")
 
 func TestLean_NoObsoleteHold_Hand_hand_on_leaves(t *testing.T) {
 	regNoObsoleteHoldHand.Check(t, "Workflow.NoObsoleteHold.Hand.hand_on_leaves")
@@ -1817,16 +1899,8 @@ func TestLean_NoObsoleteHold_Hand_close_act_keeps(t *testing.T) {
 	regNoObsoleteHoldHand.Check(t, "Workflow.NoObsoleteHold.Hand.close_act_keeps")
 }
 
-var regFaultsCurrentNoPlace = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.CurrentNoPlace",
-	"Workflow.Faults.CurrentNoPlace.refutes_placed",
-	"Workflow.Faults.CurrentNoPlace.control_placed")
-
-func TestLean_Faults_CurrentNoPlace_refutes_placed(t *testing.T) {
-	regFaultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.refutes_placed")
-}
-
-func TestLean_Faults_CurrentNoPlace_control_placed(t *testing.T) {
-	regFaultsCurrentNoPlace.Check(t, "Workflow.Faults.CurrentNoPlace.control_placed")
+func TestLean_NoObsoleteHold_Hand_avail_act_keeps(t *testing.T) {
+	regNoObsoleteHoldHand.Check(t, "Workflow.NoObsoleteHold.Hand.avail_act_keeps")
 }
 
 var regNoObsoleteHoldContract = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldContract",
@@ -1837,10 +1911,10 @@ func TestLean_NoObsoleteHold_contract_kept(t *testing.T) {
 }
 
 var regNoObsoleteHoldContractReport = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldContractReport",
-	"Workflow.NoObsoleteHold.pull_move_stands")
+	"Workflow.NoObsoleteHold.pull_moveStands")
 
-func TestLean_NoObsoleteHold_pull_move_stands(t *testing.T) {
-	regNoObsoleteHoldContractReport.Check(t, "Workflow.NoObsoleteHold.pull_move_stands")
+func TestLean_NoObsoleteHold_pull_moveStands(t *testing.T) {
+	regNoObsoleteHoldContractReport.Check(t, "Workflow.NoObsoleteHold.pull_moveStands")
 }
 
 var regNoObsoleteHoldProof = leanlink.NewTheorems("../../lean", "Cores.Workflow.NoObsoleteHoldProof",
@@ -2701,4 +2775,90 @@ func TestLean_UnmergedHeads_Witness_held_merged_carried(t *testing.T) {
 
 func TestLean_UnmergedHeads_Witness_controls(t *testing.T) {
 	unmergedHeads.Check(t, "Workflow.UnmergedHeads.Witness.controls")
+}
+
+// The boot's conversion of a merge held for its children: the copy statement, its no-op controls, the kernel-checked
+// witnesses, and the planted conversion that owes the merger without its matching entry.
+var legacyMerge = leanlink.NewTheorems("../../lean", "Cores.Workflow.LegacyMerge",
+	"Workflow.LegacyMerge.step_convert",
+	"Workflow.LegacyMerge.convert_is_live_entry",
+	"Workflow.LegacyMerge.convert_noop",
+	"Workflow.LegacyMerge.convert_again_of_owed",
+	"Workflow.LegacyMerge.skipped_row_kept",
+	"Workflow.LegacyMerge.pendAfter_convert",
+	"Workflow.LegacyMerge.release_is_write",
+	"Workflow.LegacyMerge.convert_owes_merger",
+	"Workflow.LegacyMerge.convert_twice",
+	"Workflow.LegacyMerge.convert_entries_below",
+	"Workflow.LegacyMerge.skipped_kept",
+	"Workflow.LegacyMerge.await_is_not_the_conversion")
+
+func TestLean_LegacyMerge_step_convert(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.step_convert")
+}
+
+func TestLean_LegacyMerge_convert_is_live_entry(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.convert_is_live_entry")
+}
+
+func TestLean_LegacyMerge_convert_noop(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.convert_noop")
+}
+
+func TestLean_LegacyMerge_convert_again_of_owed(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.convert_again_of_owed")
+}
+
+func TestLean_LegacyMerge_skipped_row_kept(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.skipped_row_kept")
+}
+
+func TestLean_LegacyMerge_pendAfter_convert(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.pendAfter_convert")
+}
+
+func TestLean_LegacyMerge_release_is_write(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.release_is_write")
+}
+
+func TestLean_LegacyMerge_convert_owes_merger(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.convert_owes_merger")
+}
+
+func TestLean_LegacyMerge_convert_twice(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.convert_twice")
+}
+
+func TestLean_LegacyMerge_convert_entries_below(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.convert_entries_below")
+}
+
+func TestLean_LegacyMerge_skipped_kept(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.skipped_kept")
+}
+
+func TestLean_LegacyMerge_await_is_not_the_conversion(t *testing.T) {
+	legacyMerge.Check(t, "Workflow.LegacyMerge.await_is_not_the_conversion")
+}
+
+var faultsLegacyMergeUnmatched = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.LegacyMergeUnmatched",
+	"Workflow.Faults.LegacyMergeUnmatched.fires",
+	"Workflow.Faults.LegacyMergeUnmatched.refutes_live",
+	"Workflow.Faults.LegacyMergeUnmatched.refutes_entries",
+	"Workflow.Faults.LegacyMergeUnmatched.control")
+
+func TestLean_Faults_LegacyMergeUnmatched_fires(t *testing.T) {
+	faultsLegacyMergeUnmatched.Check(t, "Workflow.Faults.LegacyMergeUnmatched.fires")
+}
+
+func TestLean_Faults_LegacyMergeUnmatched_refutes_live(t *testing.T) {
+	faultsLegacyMergeUnmatched.Check(t, "Workflow.Faults.LegacyMergeUnmatched.refutes_live")
+}
+
+func TestLean_Faults_LegacyMergeUnmatched_refutes_entries(t *testing.T) {
+	faultsLegacyMergeUnmatched.Check(t, "Workflow.Faults.LegacyMergeUnmatched.refutes_entries")
+}
+
+func TestLean_Faults_LegacyMergeUnmatched_control(t *testing.T) {
+	faultsLegacyMergeUnmatched.Check(t, "Workflow.Faults.LegacyMergeUnmatched.control")
 }

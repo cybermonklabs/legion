@@ -86,9 +86,11 @@ theorem run_keeps_progress_of {stepFn : State → Event → State × List Effect
 theorem fact_keeps_progress_step_of (hR : EventKeeps step EventReport) (hD : EventKeeps step EventDelivered)
     (hP : EventKeeps step EventPullRequest) (hA : EventKeeps step EventAgentAvailable)
     (hW : EventKeeps step EventAwaitAgent) (hS : EventKeeps step EventSettle)
-    (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint) :
+    (hT : EventKeeps step EventSettleStart) (hO : EventKeeps step EventWorkPoint)
+    (hC : EventKeeps step EventConvertLegacyMerge) :
     FactKeepsInv step :=
-  fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO) writeKeeps factKeepsKept_step closeProgress_step
+  fact_keeps_progress_of (allEventsKeep_step hR hD hP hA hW hS hT hO hC) writeKeeps factKeepsKept_step
+    closeProgress_step
 
 end Progress
 end Workflow
