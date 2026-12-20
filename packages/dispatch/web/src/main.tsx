@@ -18,6 +18,7 @@ import {
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { loadRum, readRumConfig } from "./lib/rum";
+import { diagWatchAskQueries } from "./lib/refreads-diag";
 import { preloadRouteAt } from "./route-table";
 import "./styles.css";
 
@@ -29,6 +30,7 @@ notifyManager.setScheduler(oneTaskNotifications());
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,
 // never on a window focus, a reconnect or a refresh of the live feed (`api/query-client.ts`).
 const queryClient = new DispatchQueryClient({ defaultOptions: { queries: APP_QUERY_DEFAULTS } });
+diagWatchAskQueries(queryClient);
 
 const root = document.getElementById("root");
 if (root === null) {

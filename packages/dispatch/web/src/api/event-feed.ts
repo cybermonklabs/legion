@@ -8,6 +8,7 @@ import {
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
 import { invalidateGitHubSnippets } from "../features/refs/github-snippets";
+import { diagNote } from "../lib/refreads-diag";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
@@ -179,6 +180,7 @@ export function useEventFeed({
       }
       flush = window.setTimeout(() => {
         flush = undefined;
+        diagNote("flush", { all: pendingAll, targets: pending.length });
         const targets = pendingAll ? undefined : dedupeRefreshTargets(pending);
         pendingAll = false;
         pending = [];
@@ -267,6 +269,7 @@ export function useEventFeed({
         // reader of it (`activity-model`, `event-refresh`) narrows on the type to read the
         // payload, which the route table carries as `unknown`.
         const event = raw as DispatchEvent;
+        diagNote("event", { id, type: event.type });
         if (event.type === "github_repository.invalidated") {
           invalidateGitHubSnippets(
             event.payload.every_repository ? undefined : event.payload.repository_ids

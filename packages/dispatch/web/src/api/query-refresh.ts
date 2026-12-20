@@ -7,6 +7,7 @@ import {
 } from "@tanstack/react-query";
 
 import { queryScreenState } from "../features/shell/useQueriesOnScreen";
+import { describeFn, diagNote, diagObservers } from "../lib/refreads-diag";
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
 
@@ -269,6 +270,17 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   const query = queryClient.getQueryCache().get(hash);
   if (requestedAt === undefined || query === undefined) {
     return;
+  }
+  if (query.queryKey[0] === "ask" || query.queryKey[0] === "ask-thread") {
+    const described = describeFn(query.options.queryFn);
+    diagNote("drive", {
+      active: query.isActive(),
+      fetchStatus: query.state.fetchStatus,
+      gathered: described.gathered,
+      hash,
+      host: described.host ?? null,
+      observers: diagObservers(query.observers),
+    });
   }
   const started = state.started.get(hash);
   if (started !== undefined && started > requestedAt) {

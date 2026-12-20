@@ -6,6 +6,7 @@ import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
 import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
+import { DiagAskHost } from "../../lib/refreads-diag";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
@@ -229,16 +230,18 @@ export function MarginAskCard({
       data-margin-item={ask.id}
       data-margin-section={section}
     >
-      <MarginReadTogether gathered={section === "needs-you"}>
-        <AskCard
-          ask={ask}
-          artifactSlug={artifactSlug}
-          documentLink={false}
-          markRead
-          owner={owner.kind === "document" ? owner : undefined}
-          variant="compact"
-        />
-      </MarginReadTogether>
+      <DiagAskHost.Provider value={`margin-${section}`}>
+        <MarginReadTogether gathered={section === "needs-you"}>
+          <AskCard
+            ask={ask}
+            artifactSlug={artifactSlug}
+            documentLink={false}
+            markRead
+            owner={owner.kind === "document" ? owner : undefined}
+            variant="compact"
+          />
+        </MarginReadTogether>
+      </DiagAskHost.Provider>
     </div>
   );
 }

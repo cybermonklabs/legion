@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef } from "react";
 
 import { replaceQueryData } from "../../api/query-client";
 import type { Ask, AskRead } from "../../api/types";
+import { DiagAskHost, diagHost } from "../../lib/refreads-diag";
 import { getAskThread as readAskThread } from "../ask-body/ask-writes";
 import { useReadsTogether } from "../refs/reference-reads-together";
 import { askQuery, readTogetherOptions } from "../refs/reference-target";
@@ -68,6 +69,8 @@ export function useAskThreadRead({
       threadBeforeSeed.fetchStatus !== "idle"
   );
   const together = useReadsTogether();
+  const threadRead = () => getAskThread(ask.id);
+  diagHost(threadRead, useContext(DiagAskHost) ?? "unmarked");
   const threadQuery = useQuery<AskRead, Error>(
     readTogetherOptions(
       {
@@ -75,7 +78,7 @@ export function useAskThreadRead({
         initialData: refreshInitialThread ? undefined : initialThread,
         initialDataUpdatedAt: refreshInitialThread ? undefined : initialThreadUpdatedAt,
         queryKey: ["ask-thread", ask.id],
-        queryFn: () => getAskThread(ask.id),
+        queryFn: threadRead,
         staleTime: Number.POSITIVE_INFINITY,
         // Every event that refreshes the ask's own key (`askQuery`) refreshes this thread too, and
         // claim, route and assignee moves refresh the thread alone, so its answer may stand for the
