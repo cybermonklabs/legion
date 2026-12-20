@@ -117,7 +117,50 @@ func AttestationID(issue string, generation int64, task, attester string, place 
 // the node holds the write's fact whole; a write below them sets nothing. A value outside its form
 // is refused ErrAttestationInput and writes nothing.
 func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, actor model.Actor, at time.Time) (Attestation, error) {
-	return Attestation{}, fmt.Errorf("the attestation of %s is not recorded yet", write.Issue)
+	id, stated, err := write.attributes()
+	if err != nil {
+		return Attestation{}, err
+	}
+	if _, _, err := putNode(ctx, tx, nodeWrite{
+		kind: KindAttestation, id: id, issue: write.Issue, stated: stated, makes: true, actor: actor, at: at,
+		replaces: func(held map[string]json.RawMessage) ([]string, error) {
+			heldAttempt, attempted, err := heldNumber(held, AttributeAttempt)
+			if err != nil {
+				return nil, fmt.Errorf("decode the attempt of attestation %s: %w", id, err)
+			}
+			heldEntry, _, err := heldNumber(held, AttributeEntry)
+			if err != nil {
+				return nil, fmt.Errorf("decode the entry of attestation %s: %w", id, err)
+			}
+			if !attempted || cmp.Or(cmp.Compare(write.Attempt, heldAttempt), cmp.Compare(write.Entry, heldEntry)) < 0 {
+				return nil, nil
+			}
+			var differing []string
+			for _, attribute := range stated {
+				if !slices.Contains(attestationFact, attribute.name) {
+					continue
+				}
+				text, err := heldValueText(held, attribute.name)
+				if err != nil {
+					return nil, fmt.Errorf("decode the %s of attestation %s: %w", attribute.name, id, err)
+				}
+				if text != attribute.text {
+					differing = append(differing, attribute.name)
+				}
+			}
+			return differing, nil
+		},
+	}); err != nil {
+		return Attestation{}, err
+	}
+	read, err := readAttestations(ctx, tx, write.Issue, &id)
+	if err != nil {
+		return Attestation{}, err
+	}
+	if len(read) != 1 {
+		return Attestation{}, fmt.Errorf("the read of %s answers %d attestations of id %s, which this write holds", write.Issue, len(read), id)
+	}
+	return read[0], nil
 }
 
 // IssueAttestations answers every attestation of one issue, of every generation, in the order of
@@ -125,7 +168,7 @@ func PutAttestation(ctx context.Context, tx pgx.Tx, write AttestationWrite, acto
 // none. It reads the `part_of` tuples into the issue through workflow_tuples_inbound, as the reads
 // of runs do, and the newest value tuple of each attestation for its writer and its moment.
 func IssueAttestations(ctx context.Context, q store.Queryer, issueKey string) ([]Attestation, error) {
-	return nil, nil
+	return readAttestations(ctx, q, issueKey, nil)
 }
 
 // readAttestations reads the attestations of issue as IssueAttestations answers them, only the one

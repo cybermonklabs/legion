@@ -20,9 +20,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"The actor must be session legion-daemon:<PROJECT> of the issue's project, or session legion-daemon:<P> of " +
 			"another project's daemon whose broker token holds legion-status, names P and proves that session (403 STEP_WRITER otherwise). " +
 			"Before the airlock a bearer caller names its own session, so a caller whose credential proves no session " +
-			"and acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
-			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
-			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
+			"and acts for no person, such as the shared token, can name the session of the issue's project's daemon. " +
+			stepAssigneeText + "A broker token that proves the session of the issue's " +
 			"project's daemon writes only while it holds legion-status. A closed issue takes a write too, and no write appends an issue event. Answers 200 the " +
 			"record as it stands after the write, " + stepRecordText + "; a body every field of which the record " +
 			"holds as sent answers the record and writes nothing. A value outside its form is 400 STEP_INPUT naming " +

@@ -142,6 +142,12 @@ func stepWriteRefusals() []apicode.Refusal {
 	}
 }
 
+// attestationWriteRefusals are the refusals of the attestation write (requireIssueDaemon,
+// putIssueAttestation): a value outside its form under a step write's code, and its writer.
+func attestationWriteRefusals() []apicode.Refusal {
+	return []apicode.Refusal{undeclaredKeyRefusal, issueMissingRefusal, stepInputInvalidRefusal, stepWriterRefusal}
+}
+
 // issuePinnedAuthority is the authority of GET /api/v2/issues's pinned=true (authorities_v2.go):
 // the pins are one person's, so reading them needs the person scope.
 var issuePinnedAuthority = authorityRule{
