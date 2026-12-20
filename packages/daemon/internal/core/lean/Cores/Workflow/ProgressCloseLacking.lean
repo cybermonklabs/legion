@@ -13,7 +13,8 @@ import Cores.Workflow.ProgressSettle
 
 `closeFact step s at mid post` is `Settle`, the engine's acts `mid`, `AgentAvailable` at the generation the settle
 leaves, then the engine's acts `post` (`Fact.closeFact`). The settle is
-`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))` (`Step.lean:1013-1016`).
+`returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))`
+(`Step.lean`, `settle`).
 This file reads:
 
 * `closeFact_eq`: the close as the last pass of the settle (`returnLacking`) of the state the passes before it leave,

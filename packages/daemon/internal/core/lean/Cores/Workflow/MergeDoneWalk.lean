@@ -1219,7 +1219,8 @@ theorem KeepsMain.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
       rw [hid, ← h.index, Rows.taskIndex_getD_self]
       exact hT)))
 
-/-- The settle's last pass returns or rejoins tasks, and makes none verifying or done. -/
+/-- The settle's last pass returns or rejoins tasks, and makes none verifying or done; while a task verifies it holds
+the task it would return, which writes its wait alone (`waitVerifying`). -/
 theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (returnLacking x) := by
   rw [returnLacking_eq]
   split
@@ -1228,7 +1229,9 @@ theorem KeepsMain.returnLacking {a x : Stepping} (h : KeepsMain a x) : KeepsMain
       show KeepsMain a (lackingStep x.s t p)
       unfold lackingStep
       split
-      · exact KeepsMain.returnMoved hp
+      · split
+        · exact KeepsMain.waitVerifying hp
+        · exact KeepsMain.returnMoved hp
       · split
         · exact KeepsMain.rejoinAttester hp
         · exact hp
