@@ -432,6 +432,7 @@ GROUPS = [
         "TestTheReadBudgetFollowsTheGoMemoryLimit",
         "TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord",
         "TestTheRestoresFinderListsNoWorkOfARetiredSpec",
+        "TestTheServerStreamReaderTellsARevokedPagesEndsApart",
         "TestTheSettlementAfterAReopenCreditsTheEditorTheClosedSettlementSaved",
         "TestTheSettlementTreeReadOfARoomOutsideTheSchemaRefusesItAsTheReadPointDoes",
         "TestTheStoredRowsOfARoomFoldToItsDocumentWhenAPeerUpdateParks",
@@ -458,6 +459,7 @@ GROUPS = [
         "TestWritingIssueAskStatesMarksABlockRepeatingAnAsksIDByItsPlace",
         "TestWritingIssueAskStatesOnARunTheCloseCutsStoresNothing",
         "TestWritingIssueAskStatesReachesTheAsksBlocksAndTheirCopiesAlone",
+        "TestXidAssigningSQLKnowsWhatTakesATransactionId",
     ],
     [
         "TestABatchAnswersForTheBlocksItsUpdateRewroteInPassing",
@@ -782,6 +784,7 @@ GROUPS = [
         "TestTheIndexPassesAreStoreWritersAndNoRepairExists",
         "TestTheNextBuildsFleetProcessWaitsForNoOwnerLock",
         "TestTheRebuildAStoredHistoryYgoRefusesIsOfferedRestoresTheDocument",
+        "TestTheRoomAppendXidCheckRedsOnAFedSequence",
         "TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction",
         "TestTheSettlementTreeReadWalksTheRoomUnderItsReadLock",
         "TestTheStoreTakesOneBrowserUpdateItsRoomTook",

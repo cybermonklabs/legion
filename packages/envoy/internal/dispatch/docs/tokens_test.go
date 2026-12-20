@@ -33,7 +33,7 @@ func separateTokens(t *testing.T, tree *pmdoc.Node) (map[string]string, error) {
 	return tokens, nil
 }
 
-// parseTokenTree parses markdown into the tree a test plants its block ids and values in. The ids
+// parseTokenTree parses markdown into the tree a test plants its block ids in. The ids
 // the parse mints are removed, so every id in the tree is one the test chose.
 func parseTokenTree(t *testing.T, markdown string) *pmdoc.Node {
 	t.Helper()
@@ -51,7 +51,7 @@ func setBlockID(node *pmdoc.Node, id string) {
 }
 
 // validTokenTree is tree validated as the read cache validates it, for the reads that take a
-// validated tree (documentTokens, assembleRenderedBlocks, buildDocumentRead).
+// validated tree.
 func validTokenTree(t *testing.T, tree *pmdoc.Node) pmdoc.ValidDocument {
 	t.Helper()
 	valid, err := pmdoc.ValidateDocument(tree, "BlockPathsAndTableRows")

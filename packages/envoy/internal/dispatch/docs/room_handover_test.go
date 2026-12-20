@@ -28,9 +28,10 @@ import (
 // lost all three: the person's keystrokes were credited to nobody, and the version that carried
 // them listed no author for them.
 //
-// Each path that closes a room and settles its record itself has a row. The first two are
-// closeReservedRoom's (a settlement whose room's stored history was replaced, and the catch-up's
-// close of such a room); the last two are evictRoom's (Evict and a failed room's eviction).
+// Each path but Quiesce, which only the browser-test hook calls, that closes a room and settles
+// its record itself has a row. The first two are closeReservedRoom's (a settlement whose room's
+// stored history was replaced, and the catch-up's close of such a room); the last two are
+// evictRoom's (Evict and a failed room's eviction).
 func TestAForcedCloseKeepsTheBrowserThatJoinedWhileItRan(t *testing.T) {
 	t.Parallel()
 	bob := model.Actor{Kind: "user", ID: "bob"}

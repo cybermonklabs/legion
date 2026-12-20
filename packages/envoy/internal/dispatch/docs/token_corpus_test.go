@@ -83,7 +83,7 @@ func tokenCorpusMark(node, parent *pmdoc.Node, texts *int) {
 			"id": "c-" + strconv.Itoa(n), "by": "user:corpus", "at": int64(1700000000 + n),
 		})
 		if err != nil {
-			panic(err) // tokenCorpusDoc records fixture construction errors in the dump.
+			panic(err) // tokenCorpusDoc returns a fixture construction error as its own.
 		}
 		marks = append(marks, mark)
 		if parent.Type != "code_block" {

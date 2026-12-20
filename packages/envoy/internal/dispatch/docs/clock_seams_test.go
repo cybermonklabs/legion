@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,6 +162,27 @@ func TestTheCompactionQueueWaitsOnItsClock(t *testing.T) {
 	fake.Advance(time.Nanosecond)
 	if room := testwait.Receive(t, "the queue to check the noted room once the fake reached its time", stepped); room != "room" {
 		t.Fatalf("the queue checked %q, want the noted room", room)
+	}
+}
+
+// A room query's wait is roomQueryWait unless a test sets one: wait, a bound of its own, or
+// waitEach, asked again at each ask ahead of wait.
+func TestARoomQueryWaitAskedAtEachAskOverridesTheFixedOne(t *testing.T) {
+	t.Parallel()
+	queries := &roomQueries{}
+	if got := queries.answerWait(); got != roomQueryWait {
+		t.Fatalf("a query with no wait set waits %v, want roomQueryWait, %v", got, roomQueryWait)
+	}
+	queries.wait = 3 * time.Second
+	if got := queries.answerWait(); got != 3*time.Second {
+		t.Fatalf("a query with its wait set to 3s waits %v", got)
+	}
+	var asked atomic.Int32
+	queries.waitEach = func() time.Duration {
+		return time.Duration(asked.Add(1)) * time.Minute
+	}
+	if first, second := queries.answerWait(), queries.answerWait(); first != time.Minute || second != 2*time.Minute {
+		t.Fatalf("a query asking its wait at each ask waited %v then %v, want 1m then 2m: waitEach asked each time, ahead of wait", first, second)
 	}
 }
 
