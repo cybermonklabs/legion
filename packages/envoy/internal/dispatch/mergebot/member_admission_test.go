@@ -2,6 +2,7 @@ package mergebot
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -26,12 +27,13 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 	held := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.Held}}}}
 	for _, mode := range []string{ModeStage, ModeLand} {
 		for _, tc := range []struct {
-			name  string
-			heads []mergewindow.HeadVerdict
-			fact  string
+			name    string
+			heads   []mergewindow.HeadVerdict
+			fact    string
+			landing string
 		}{
-			{"held", held, string(LeftOutHeld)},
-			{"absent", nil, "no merge window admission at this head"},
+			{"held", held, string(LeftOutHeld), "is not ready: held"},
+			{"absent", nil, "no merge window admission at this head", "has no current window admission"},
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -44,8 +46,8 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
 				}
-				if err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0]); err == nil {
-					t.Fatal("landing recheck admitted #1, want a refusal")
+				if err := b.landingMemberReady(t.Context(), s, b.latest[repo], s.Members[0]); err == nil || !strings.Contains(err.Error(), tc.landing) {
+					t.Fatalf("landing recheck = %v, want a refusal naming %q", err, tc.landing)
 				}
 			})
 		}
