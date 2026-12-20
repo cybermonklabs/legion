@@ -67,6 +67,7 @@ end;
 $$;
 create trigger issues_history_capture after insert on public.events for each row
   when (new.type in (
+    'access_group.changed',
     'architecture.sync_failed', 'architecture.synced', 'artifact.approved',
     'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed',
     'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed',

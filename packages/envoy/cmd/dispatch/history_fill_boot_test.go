@@ -8,9 +8,9 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -29,9 +29,9 @@ const (
 )
 
 // TestTheServerServesWhileAHistoryFillRuns boots a server on a database whose history fills are owed
-// and wait (store.RunHistoryFills, which the boot starts and waits for none of). The database is
-// migrated through the migration before the first fill's progress row (openBeforeTheHistoryFills)
-// and holds an issue whose creating event was stored with every history's trigger off, as an event
+// and wait (store.RunHistoryFills, which the boot starts and waits for none of). The database holds
+// every migration but the history fills' progress rows (openBeforeTheHistoryFills) and holds an
+// issue whose creating event was stored with every history's trigger off, as an event
 // stored before the triggers is (seedIssueBeforeTheHistories). A transaction that took its id before
 // the boot is held open, so the progress rows the boot's migrations write record a migration_xid
 // newer than it, and every fill waits for it. With that transaction open, the server logs that the
@@ -114,49 +114,49 @@ func requireHistoryFillBootIssue(t *testing.T, when string, answer httpAnswer) {
 	}
 }
 
-// openBeforeTheHistoryFills is a store this tree's runner migrated through the newest migration
-// before the first history fill's progress row: the store a deployment of the release before the
-// fills holds, with the histories' tables and triggers, which a later Migrate, as the next
-// release's boot runs it, brings to the progress rows, and with the search indexes that release's
-// boot built (store.BuildSearchIndexes). A boot that found them missing would build them before it
-// serves, and each concurrent build waits for every older snapshot, the test's held transaction
-// among them, for up to pgmigrate.IndexBuildLockTimeout.
+// openBeforeTheHistoryFills is a store this tree's runner migrated with every embedded migration but
+// the history fills' progress rows: the store a deployment of the release before the fills holds,
+// with the histories' tables and triggers, which a later Migrate, as the next release's boot runs
+// it, brings to the progress rows alone, and with the search indexes that release's boot built
+// (store.BuildSearchIndexes). A boot that found another migration pending that builds an index
+// concurrently, or found the search indexes missing, would build them before it serves, and each
+// concurrent build waits for every older snapshot, the test's held transaction among them, for up
+// to pgmigrate.IndexBuildLockTimeout.
 func openBeforeTheHistoryFills(t *testing.T) *store.Store {
 	t.Helper()
-	entries, err := fs.ReadDir(store.Migrations(), "migrations")
+	embedded := store.Migrations()
+	entries, err := fs.ReadDir(embedded, "migrations")
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	versions := make([]int, 0, len(entries))
-	first := 0
+	fills := make(map[string]bool, len(store.HistoryEntities))
+	for _, entity := range store.HistoryEntities {
+		fills[entity+"_history_fill.up.sql"] = true
+	}
+	set := fstest.MapFS{}
+	left := 0
 	for _, entry := range entries {
-		digits, name, _ := strings.Cut(entry.Name(), "_")
-		version, err := strconv.Atoi(digits)
+		if _, name, _ := strings.Cut(entry.Name(), "_"); fills[name] {
+			left++
+			continue
+		}
+		data, err := fs.ReadFile(embedded, "migrations/"+entry.Name())
 		if err != nil {
-			t.Fatalf("%s names no version: %v", entry.Name(), err)
+			t.Fatalf("read the embedded migration %s: %v", entry.Name(), err)
 		}
-		versions = append(versions, version)
-		if name == store.HistoryEntities[0]+"_history_fill.up.sql" {
-			first = version
-		}
+		set["migrations/"+entry.Name()] = &fstest.MapFile{Data: data}
 	}
-	if first == 0 {
-		t.Fatalf("no embedded migration creates the progress row of the %s history fill", store.HistoryEntities[0])
+	if left != len(store.HistoryEntities) {
+		t.Fatalf("the embedded migrations hold %d history fills' progress rows, want one for each of the %d histories", left, len(store.HistoryEntities))
 	}
-	before := 0
-	for _, version := range versions {
-		if version < first {
-			before = max(before, version)
-		}
-	}
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforeTheHistoryFills)", before), func(databaseURL string) error {
+	return storetest.OpenFrom(t, "this tree's runner, every migration but the history fills' progress rows (openBeforeTheHistoryFills)", func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		if err := database.MigrateThrough(ctx, before); err != nil {
+		if err := database.MigrateSet(ctx, set); err != nil {
 			return err
 		}
 		if _, err := database.BuildSearchIndexes(ctx); err != nil {

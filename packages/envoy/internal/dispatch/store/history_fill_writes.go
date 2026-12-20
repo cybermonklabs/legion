@@ -7,6 +7,7 @@ package store
 // selects, and a type added to contracts later gets a row only once a migration replaces those
 // triggers (README.md, typed history).
 const historyEveryType = `
+    'access_group.changed',
     'architecture.sync_failed', 'architecture.synced', 'artifact.approved',
     'artifact.changes_requested', 'artifact.created', 'artifact.human_edited', 'artifact.removed',
     'artifact.renamed', 'artifact.restored', 'artifact.version', 'ask.anchor_refreshed',
