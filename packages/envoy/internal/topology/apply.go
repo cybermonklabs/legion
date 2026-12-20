@@ -65,9 +65,9 @@ func (e *UnansweredWrite) Error() string { return e.Err.Error() }
 
 func (e *UnansweredWrite) Unwrap() error { return e.Err }
 
-// unanswered returns err as an UnansweredWrite carrying changes where the hub answered it
+// unansweredWrite returns err as an UnansweredWrite carrying changes where the hub answered it
 // ErrCodeTemporarilyUnavailable, and err itself otherwise.
-func unanswered(err error, changes ...Change) error {
+func unansweredWrite(err error, changes ...Change) error {
 	if isAPIError(err, ErrCodeTemporarilyUnavailable) {
 		return &UnansweredWrite{Changes: changes, Err: err}
 	}
@@ -139,7 +139,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 	}
 	if !found {
 		if err := makeStream(ctx, conn, store.Config()); err != nil {
-			return nil, nil, unanswered(err, Change{Stream: name})
+			return nil, nil, unansweredWrite(err, Change{Stream: name})
 		}
 		changes := []Change{{Stream: name}}
 		for _, consumer := range store.Consumers {
@@ -148,7 +148,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 			}
 			change, err := makeConsumer(ctx, conn, name, consumer)
 			if err != nil {
-				return changes, nil, unanswered(err, Change{Stream: name, Consumer: consumer.Config.Durable})
+				return changes, nil, unansweredWrite(err, Change{Stream: name, Consumer: consumer.Config.Durable})
 			}
 			changes = append(changes, change)
 		}
@@ -168,7 +168,7 @@ func applyStore(ctx context.Context, conn Requester, store topology.Store, names
 			err = request(ctx, conn, streamUpdateSubject(name), body, nil)
 		}
 		if err != nil {
-			return nil, refusals, unanswered(fmt.Errorf("update %s: %w", named(name, ""), err), changes...)
+			return nil, refusals, unansweredWrite(fmt.Errorf("update %s: %w", named(name, ""), err), changes...)
 		}
 	}
 	for _, consumer := range store.Consumers {
@@ -196,7 +196,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 		}
 		change, err := makeConsumer(ctx, conn, stream, consumer)
 		if err != nil {
-			return nil, nil, unanswered(err, Change{Stream: stream, Consumer: durable})
+			return nil, nil, unansweredWrite(err, Change{Stream: stream, Consumer: durable})
 		}
 		return []Change{change}, nil, nil
 	}
@@ -217,7 +217,7 @@ func applyConsumer(ctx context.Context, conn Requester, stream string, streamRep
 			return nil, refusals, fmt.Errorf("update %s: it vanished after the read; nothing was made under its name: %w", named(stream, durable), err)
 		}
 		if err != nil {
-			return nil, refusals, unanswered(fmt.Errorf("update %s: %w", named(stream, durable), err), changes...)
+			return nil, refusals, unansweredWrite(fmt.Errorf("update %s: %w", named(stream, durable), err), changes...)
 		}
 	}
 	return changes, refusals, nil
