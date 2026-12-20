@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -112,13 +114,13 @@ func newMNWRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, githubA
 	r := &mnwRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), seen: &outboxFactHandler{},
 		notices: &outboxPublisher{}, now: mnwStart()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: r.clock}, quietLogger())
+		Linger: time.Hour, Clock: r.clock}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 4, mnwProject, quietLogger())
 	r.admission.UseClock(r.clock)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, mnwProject), r.engine, r.admission, r.seen}
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: client, notices: r.notices, handlers: r.handlers,
 		tokens: outboxTokens{}, githubAPI: githubAPI, dispatchProject: mnwProject, project: mnwToken, stateDir: t.TempDir(), now: r.clock,
-		engine: r.engine}
+		engine: r.engine, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock}
 	r.w = &workflowRuntime{pool: r.pool, records: r.records, handlers: r.handlers, dispatch: client, dispatchProject: mnwProject,
 		bootID: "mnw-boot", gatedSteps: config.DesignGateRootIssues.Steps(), log: quietLogger()}
 	return r
@@ -153,10 +155,12 @@ func (r *mnwRig) at(at time.Time) {
 	r.now = at
 }
 
-// transact runs write in a transaction of its own and fails the test on its error.
+// transact runs write in a transaction of its own and fails the test on its error. The transaction
+// counts in facts, as the daemon's record writes do, so a write in it may take the fact lock
+// (a tree's lifecycle among them).
 func (r *mnwRig) transact(write func(ctx context.Context, tx pgx.Tx) error) {
 	r.t.Helper()
-	if err := store.TransactWith(r.ctx, r.pool, pgx.TxOptions{}, write); err != nil {
+	if err := store.TransactWith(pg.InClass(r.ctx, pg.ClassFacts), r.pool, pgx.TxOptions{}, write); err != nil {
 		r.t.Fatalf("write the record: %v", err)
 	}
 }

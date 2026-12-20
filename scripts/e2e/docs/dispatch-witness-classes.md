@@ -29,7 +29,7 @@ It also requires six explicit paths there: `packages/dispatch/e2e/api.ts`, `pack
 These are witness specs and helpers, their unit tests, the test API, reset and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
 The sorted set writes `overlay-files.txt` and selects `overlay.patch`, the exact source-to-harness diff for those paths.
 The driver fetches an explicit source or harness commit when the checkout does not hold it, then resolves the set.
-It uses `.github/scripts/fetch-depth-if-shallow.sh` so a fetch deepens a shallow clone without making a full clone shallow.
+The fetch takes no depth, so it never makes a whole clone shallow, and it leaves file contents out (`--filter=blob:none`): git fetches each file from origin as a later read names it.
 A missing required path is refused with exit `2`, naming that path in `source.log`.
 A reconstruction failure stops before building anything that could be labelled as the requested source.
 

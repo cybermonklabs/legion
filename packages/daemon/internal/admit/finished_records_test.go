@@ -137,7 +137,7 @@ func TestAFactReadsAsManyRowsWhateverNumberOfFinishedRecordsTheProjectKeeps(t *t
 		for i, tc := range facts {
 			counter.sent.Store(0)
 			counter.rows.Store(0)
-			if _, err := intake.ApplyFact(context.Background(), counted, tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
+			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(counted), tc.source, fmt.Sprintf("fact-%d", i), tc.fact, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", tc.name, err)
 			}
 			// A fact that owes its pass (Apply's pass rule) is counted with the owed pass, which

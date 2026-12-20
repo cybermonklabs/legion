@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -132,7 +132,7 @@ func (a *Admission) continueChange(ctx context.Context, tx pgx.Tx, stored record
 	if started == nil {
 		return nil
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.log.Info("admission: a request on a merged issue starts its next change", "issue", started.Key, "tree", started.Tree,
 			"generation", started.Generation, "from_tree", oldTree)
 	})

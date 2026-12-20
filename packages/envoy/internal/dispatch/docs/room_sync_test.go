@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // newListenerHub is service's process listener as cmd/dispatch builds it: a pglisten.Hub on a
@@ -126,7 +127,7 @@ func TestEveryProcessesRoomSyncListenerIsAMemberUntilItStops(t *testing.T) {
 }
 
 // The sender is what a request uses to reach the other processes while it holds a transaction of
-// the shared pool, so it must take no connection of that pool (store.ErrNestedAcquire) and its
+// the shared pool, so it must take no connection of that pool (poolguard.ErrNestedAcquire) and its
 // notification must go out at once, not at the transaction's commit. Here the caller's context
 // refuses a second shared connection, each send reaches the other process's handler before the
 // transaction ends, and the transaction then rolls back, which would have dropped a notification
@@ -142,13 +143,13 @@ func TestTheRoomSyncSenderReachesTheOtherProcessFromInsideATransaction(t *testin
 	listenerB.awareness = func(_ context.Context, payload string) { heard <- payload }
 	runRoomSync(t, listenerB)
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the request's transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := database.Pool.Exec(ctx, `select 1`); !errors.Is(err, store.ErrNestedAcquire) {
+	if _, err := database.Pool.Exec(ctx, `select 1`); !errors.Is(err, poolguard.ErrNestedAcquire) {
 		t.Fatalf("a second shared connection inside the transaction = %v, want ErrNestedAcquire: the guard this test leans on is not armed", err)
 	}
 	send := func(when, payload string) {

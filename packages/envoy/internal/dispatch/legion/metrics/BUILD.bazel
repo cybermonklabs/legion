@@ -8,6 +8,7 @@ go_library(
         "compute.go",
         "folds.go",
         "grow.go",
+        "kept.go",
         "population.go",
         "segments.go",
         "timeline.go",
@@ -20,6 +21,7 @@ go_library(
         "//packages/envoy/internal/dispatch/legion",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/workflowstore",
+        "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -37,6 +39,7 @@ go_test(
         "golden_folds_test.go",
         "grow_test.go",
         "issue_sessions_test.go",
+        "kept_test.go",
         "main_reads_oracle_test.go",
         "observations_oracle_test.go",
         "observed_partition_test.go",

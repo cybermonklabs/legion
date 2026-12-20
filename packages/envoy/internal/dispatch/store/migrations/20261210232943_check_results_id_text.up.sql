@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261210232943_check_results_id_text.up.sql sha256:145162b1aeb0c87210782b2ce33ac68cb8f575c20e52416aec54dbd7bbcdd796
 -- 20261210232943_check_results_id_text.up.sql
 --
 -- The index behind every read of a recorded result by the text of its id, the address
@@ -20,6 +21,9 @@
 -- lock, so no read and no write of the table waits for it. It is a performance index: no
 -- constraint depends on it, and the release before it reads and writes the table as it did. A
 -- failed concurrent build leaves an INVALID index of this name on check_results, which the runner
--- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.
+-- drops with DROP INDEX CONCURRENTLY and builds again on the next attempt
+-- (pgmigrate.ExecNonTransactional). The build itself still waits for the table's writers and for
+-- older snapshots, each lock wait bounded by pgmigrate.IndexBuildLockTimeout. It rewrites no row
+-- of check_results.
 create index concurrently if not exists check_results_id_text
     on check_results ((id::text));

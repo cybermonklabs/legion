@@ -64,7 +64,7 @@ export type RunEnd = "republished" | "own" | "no-reply";
  *
  * It counts no starts against ends, because the two need not pair: a manual compaction of a
  * running run takes the session off the agent's events before it aborts that run, so that run's
- * end never comes (`session/session-maintenance.ts:1674-1677`).
+ * end never comes (`session/session-maintenance.ts:1675-1678`).
  */
 export function createRunEnds() {
   /** The last message of the newest end, while the host went on from that end and no run started

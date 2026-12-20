@@ -20,7 +20,7 @@
 #                   plugins through; LEGION_OMP_PATH, an executable Oh My Pi, which every pane
 #                   runs; the panes' model, which live_rig_model reads from MODEL (below); and the
 #                   nats-server LEGION_E2E_NATS_BIN names, or live-daemon-proof.sh's pin
-#                   (nats_version) installed with `go install` into a GOBIN of the run's own
+#                   (nats_version) built into a directory of the run's own
 #                   (require_nats_server, live_daemon_proof's too). It notes `go version`,
 #                   `$LEGION_OMP_PATH --version` and `nats-server --version`.
 #   pinned-listener the two pins of packages/daemon/internal/testenvoy/pinned.go: the listener
@@ -45,7 +45,8 @@
 #                   (envoy-listener, grants.json and driver), the run fetches and builds nothing
 #                   and takes the listener and the grants from it, held to the same pins.
 #   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
-#                   or LIVE_RIG_PREBUILT's driver where that is set.
+#                   or LIVE_RIG_PREBUILT's driver where that is set. LEGION_E2E_RACE=1 requires
+#                   a driver built with -race and records its build information.
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
 #                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
@@ -229,9 +230,62 @@ live_rig_cleanup() {
     "$proof_label e2e: FAIL at $check after $((SECONDS - started))s (evidence: $evidence)"
 }
 
+live_rig_prepare_driver() {
+  local driver=$1 evidence=$2 build_info
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+    cp "$LIVE_RIG_PREBUILT/driver" "$driver" || fail "could not take the prebuilt driver"
+    chmod 0755 "$driver" || fail "could not make the prebuilt driver executable"
+  else
+    build_daemon_driver "$driver" || fail "the driver did not build"
+  fi
+  if [ "${LEGION_E2E_RACE:-}" = 1 ]; then
+    go version -m "$driver" >"$evidence/driver-buildinfo.txt" || fail "could not read the driver's build information"
+    build_info=$(<"$evidence/driver-buildinfo.txt")
+    [[ $build_info == *'-race=true'* ]] || fail "the requested race detector is absent from the driver's build information"
+  fi
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+    note "took the driver a build Job built with -tags e2e from $LIVE_RIG_PREBUILT"
+  elif [ "${LEGION_E2E_RACE:-}" = 1 ]; then
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e -race"
+  else
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  fi
+}
+
+# live_rig_subtest_pattern SCRIPT TEST NAME... -- ARG... prints the go test -run pattern an entry
+# script hands live_rig_proof: TEST with no ARG, or with one ARG that is one of the NAMEs, the
+# subtest of TEST it names (TEST/^ARG$). Any other ARG, or more than one, prints SCRIPT's usage,
+# the NAMEs as its one optional argument, and returns 2, the exit of an input of the caller's.
+live_rig_subtest_pattern() {
+  local script=$1 test=$2 name
+  local -a names=()
+  shift 2
+  while [ "$#" -gt 0 ] && [ "$1" != -- ]; do
+    names+=("$1")
+    shift
+  done
+  [ "$#" -eq 0 ] || shift
+  local usage
+  usage="usage: $script [$(IFS='|'; printf '%s' "${names[*]}")]"
+  if [ "$#" -eq 0 ]; then
+    printf '%s\n' "$test"
+    return 0
+  fi
+  if [ "$#" -eq 1 ]; then
+    for name in "${names[@]}"; do
+      if [ "$1" = "$name" ]; then
+        printf '%s/^%s$\n' "$test" "$1"
+        return 0
+      fi
+    done
+  fi
+  echo "$usage" >&2
+  return 2
+}
+
 live_rig_proof() {
   local slug=$2 pattern=$3 expect=${5:-pass} wanted=${6:-either} test_name nats_bin choice
-  local base model_id key_from name repo listener_from grants_from build_info changed missing leftovers removed
+  local base model_id key_from name repo listener_from grants_from changed missing leftovers removed
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
@@ -320,8 +374,9 @@ live_rig_proof() {
     for name in envoy-listener grants.json driver; do
       [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
     done
-    cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" && chmod 0755 "$work/envoy-listener" ||
+    cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" ||
       fail "could not take the prebuilt listener from $LIVE_RIG_PREBUILT"
+    chmod 0755 "$work/envoy-listener" || fail "could not make the prebuilt listener executable"
     listener_from="prebuilt in $LIVE_RIG_PREBUILT" grants_from="prebuilt in $LIVE_RIG_PREBUILT"
   else
     repo=$work/pinned
@@ -396,13 +451,7 @@ EOF
   pass
 
   begin driver
-  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
-    cp "$LIVE_RIG_PREBUILT/driver" "$driver" && chmod 0755 "$driver" || fail "could not take the prebuilt driver"
-    note "took the driver a build Job built with -tags e2e from $LIVE_RIG_PREBUILT"
-  else
-    build_daemon_driver "$driver" || fail "the driver did not build"
-    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
-  fi
+  live_rig_prepare_driver "$driver" "$evidence"
   pass
 
   begin proof

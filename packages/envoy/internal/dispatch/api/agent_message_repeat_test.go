@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // agentSessions is the registry the keyed-send tests' fake listener answers: two sessions that
@@ -682,7 +683,7 @@ func TestASendThatLostItsKeyCommitsNothing(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `update request_keys set attempt = 2`); err != nil {
 		t.Fatalf("take the key over: %v", err)
 	}
-	slow := context.WithValue(store.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
+	slow := context.WithValue(poolguard.WithTransactionTracking(context.Background()), requestKeyClaimKey{},
 		requestKeyClaim{login: "alice", key: "slow", attempt: 1})
 	target := "session:s1"
 	delivery := "btw"

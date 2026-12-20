@@ -7,37 +7,71 @@ load("//bazel/bun:defs.bzl", "bun_script_test")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
-# Checks that read only the files of the tree.
+# Checks that read the whole tree: each looks for its files at any path (a Dockerfile, an
+# action.yml, a Bun install, a tool address in CI's reach), so its data is every file, and a file
+# that a narrower list left out would pass unread.
 _TREE_CHECKS = {
     # "Check every Bun install reads .bun-version"
     "check_bun_version": ["check-bun-version.sh"],
-    # "Check the browser image's Playwright is the one bun.lock resolves"
-    "check_playwright_version": ["check-playwright-version.sh"],
     # "Check frozen Bun installs copy every workspace manifest"
     "check_bun_workspace_manifests": ["check-bun-workspace-manifests.sh"],
-    # "Check every manifest names the one exact zod"
-    "check_zod_version": ["check-zod-version.sh"],
-    # "Check the saved gh help is the worker image's gh"
-    "check_gh_version": ["check-gh-version.sh"],
-    # "Check the gitleaks the release lane fetches is the one the daemon links"
-    "check_gitleaks_version": ["check-gitleaks-version.sh"],
-    # "Check every image a CI job fetches is a row of .github/ci-images.yaml", the tree mode, which
-    # makes no network read; the package mode is check_ci_images_package (families/images.bzl).
-    "check_ci_images_tree": [
-        "check-ci-images.sh",
-        "tree",
-    ],
     # "Check every tool asset of .github/ci-tools.yaml agrees with its pin"
     "check_ci_tools": ["check-ci-tools.sh"],
     # "Check every remote action is pinned to a commit SHA, every setup-go step reads Go from
     # go.dev, and every buildx step skips the builder's teardown"
     "check_action_pins": ["check-action-pins.sh"],
-    # "Check every fireEvent call of the Dispatch suite carries its own reason"
-    "check_fireevent_reasons": ["check-fireevent-reasons.sh"],
-    # "Check every reading of a reader's place and every scroll write goes through one module"
-    "check_readers_place": ["check-readers-place.sh"],
-    # "Check the release workflows keep credentials out of jobs that run dependency code"
-    "check_release_credentials": ["check-release-credentials.sh"],
+}
+
+# Checks that read the files and directories their scripts name, each with those files as its
+# data, so a change to any other file leaves its result cached. A named file a target lacks is a
+# missing label, which fails the build; a directory is a package's glob of the files the script
+# reads under it, which fails the build when it matches none; a workspace manifest missing from
+# //:bun_install_inputs fails check-zod-version.sh by name; and a local action of a release
+# workflow missing from check_release_credentials's data is one the check cannot read, which it
+# refuses in a credentialed job.
+_FILE_CHECKS = {
+    # "Check the browser image's Playwright is the one bun.lock resolves"
+    "check_playwright_version": ("check-playwright-version.sh", [
+        "ci_images.py",
+        "//:.github/ci-images.yaml",
+        "//:.github/docker/browser.Dockerfile",
+        "//:bun.lock",
+    ]),
+    # "Check every manifest names the one exact zod": package.json and each workspace's manifest.
+    "check_zod_version": ("check-zod-version.sh", ["//:bun_install_inputs"]),
+    # "Check the saved gh help is the worker image's gh"
+    "check_gh_version": ("check-gh-version.sh", [
+        "//packages/daemon:docker/worker.Dockerfile",
+        "//packages/daemon/cmd/legion:testdata/gh-help/VERSION",
+    ]),
+    # "Check the gitleaks the release lane fetches is the one the daemon links"
+    "check_gitleaks_version": ("check-gitleaks-version.sh", [
+        "release-push.sh",
+        "//packages/daemon:go.mod",
+    ]),
+    # "Check every fireEvent call of the Dispatch suite carries its own reason": the web app's
+    # TypeScript.
+    "check_fireevent_reasons": ("check-fireevent-reasons.sh", ["//packages/dispatch:reads_github_scripts"]),
+    # "Check every reading of a reader's place and every scroll write goes through one module":
+    # the web app's and the editor's TypeScript.
+    "check_readers_place": ("check-readers-place.sh", [
+        "//packages/dispatch:reads_github_scripts",
+        "//packages/proof-editor:reads_github_scripts",
+    ]),
+    # "Check the release workflows keep credentials out of jobs that run dependency code": the
+    # workflows, the local actions the five it reads use, and the modules it imports.
+    "check_release_credentials": ("check-release-credentials.sh", [
+        "check-private-names.sh",
+        "release-push.sh",
+        "shell_commands.py",
+        "workflow_conditions.py",
+        "//:github_workflows",
+        "//.github/actions/install-changie:all_files",
+        "//.github/actions/install-pulumi:all_files",
+        "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/actions/private-names-release-notes:all_files",
+        "//.github/actions/setup-bun:all_files",
+    ]),
 }
 
 # Checks that also ask git about the checkout (`git ls-files`, HEAD's tree), which a copy is not.
@@ -56,6 +90,13 @@ _CHECKOUT_CHECKS = {
     ],
     # "Check every tracked path has a quality class"
     "quality_class_census": ["quality-class-census.sh"],
+    # "Check every image a CI job fetches names ghcr.io/cybermonklabs/legion/ci by digest", the tree
+    # mode, which makes no network read; the package mode is check_ci_images_package
+    # (families/images.bzl).
+    "check_ci_images_tree": [
+        "check-ci-images.sh",
+        "tree",
+    ],
 }
 
 def tree_checks_targets():
@@ -63,7 +104,8 @@ def tree_checks_targets():
     # Job test-arm64: the private-name check. Its merge-group case runs the pr-title step's script,
     # pr-title-check.sh, with the find-pr-payload.sh that one runs for the payloads, the
     # merge-group-entries.sh that one runs for the group's pull requests, and the
-    # edited-migrations-base.sh that one runs, which fetches through fetch-depth-if-shallow.sh.
+    # edited-migrations-base.sh that one runs, in a checkout the history step
+    # (fetch-main-history.sh) made whole.
     harness_test(
         name = "check_private_names_test",
         src = "check-private-names.test.sh",
@@ -72,7 +114,7 @@ def tree_checks_targets():
             "check-private-names.sh",
             "check-private-names-test-lib.sh",
             "edited-migrations-base.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "find-pr-payload.sh",
             "gh-read.sh",
             "merge-group-entries.sh",
@@ -81,17 +123,24 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: the private-name check's term list.
-    harness_test(
+    # Job test-arm64: the private-name check's term list. Its audited-match cases copy six files of
+    # the compound-engineering package from the install the Bun runner puts in the target's copy
+    # (bazel/bun/runner.sh), so they read the files bun.lock pins.
+    bun_script_test(
         name = "check_private_names_terms_test",
-        src = "check-private-names-terms.test.sh",
+        command = [
+            "bash",
+            ".github/scripts/check-private-names-terms.test.sh",
+        ],
         data = [
             "check-pr-text.sh",
             "check-private-names.sh",
+            "check-private-names-terms.test.sh",
             "check-private-names-test-lib.sh",
             "gh-read.sh",
             "test-lib.sh",
         ],
+        directory = "",
     )
 
     # Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the
@@ -177,6 +226,7 @@ def tree_checks_targets():
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
+            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )
@@ -213,14 +263,13 @@ def tree_checks_targets():
     )
 
     # Job test-arm64: the Dispatch lint's choice of check or check --exact (fixture git remotes; no
-    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first,
-    # fetches through fetch-depth-if-shallow.sh.
+    # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
     harness_test(
         name = "dispatch_modules_mode_test",
         src = "dispatch-modules-mode.test.sh",
         data = [
             "dispatch-modules-mode.sh",
-            "fetch-depth-if-shallow.sh",
+            "fetch-main-history.sh",
             "test-lib.sh",
         ],
     )
@@ -237,6 +286,14 @@ def tree_checks_targets():
             src = command[0],
             args = command[1:],
             data = ["//:tree"],
+            tools = ["pyyaml"],
+        )
+
+    for name, (src, data) in _FILE_CHECKS.items():
+        tool_harness_test(
+            name = name,
+            src = src,
+            data = data,
             tools = ["pyyaml"],
         )
 
@@ -263,8 +320,8 @@ def tree_checks_targets():
         ],
     )
 
-    # Job test-arm64: "Check no file names the private deployment repository, company, internal host
-    # or tailnet host", over every file git tracks, with the rules the script spells alone
+    # Job test-arm64: "Check no file names the private deployment repository, company or internal
+    # host", over every file git tracks, with the rules the script spells alone
     # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
     harness_test(
         name = "check_private_names",
@@ -323,7 +380,8 @@ def tree_checks_targets():
     # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
     # every shell file the change adds or edits with ShellCheck at error severity", each a target of
     # its own. Both compare the change with its base, LEGION_BASE_SHA, which with-legion-base.sh
-    # hands each, after fetching the commit where the checkout lacks it (requires-network); with no
+    # hands each once it has checked that the checkout holds the commit; git fetches a file of the
+    # base that the blobless checkout lacks as it reads it (requires-network). With no
     # LEGION_BASE_SHA each fails, naming it, but where the run carries the no-base fact
     # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
     harness_test(
@@ -336,7 +394,6 @@ def tree_checks_targets():
         checkout = True,
         data = [
             "check-daemon-api-contract.sh",
-            "fetch-depth-if-shallow.sh",
             "//:tree",
         ],
         env_inherit = [
@@ -350,8 +407,11 @@ def tree_checks_targets():
     )
 
     # ShellCheck runs in the pinned image (shellcheck-changed.sh says which), through the runner's
-    # Docker, which pulls it from the package: requires-network. slow: it measures above 600 s
-    # uncached in .github/ci/test-times.json, so pull requests leave it out.
+    # Docker, which pulls it from the package: requires-network. The script runs one ShellCheck for
+    # each of the machine's CPUs, so the target reserves all four of a leg's runner (cpu:4): Bazel
+    # 8.9.0 counts a CPU request at 0.6 to admit it (ResourceManager.java), so it starts beside at
+    # most one running one-CPU action and starts no other until it ends. Four at once over the
+    # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     harness_test(
         name = "shellcheck_changed",
         timeout = "long",
@@ -362,15 +422,14 @@ def tree_checks_targets():
         ],
         checkout = True,
         data = [
-            "fetch-depth-if-shallow.sh",
             "shellcheck-changed.sh",
             "//:tree",
         ],
         env_inherit = ["LEGION_BASE_SHA"],
         tags = [
+            "cpu:4",
             "no-sandbox",
             "requires-network",
-            "slow",
         ],
     )
 
@@ -386,8 +445,6 @@ def tree_checks_targets():
         checkout = True,
         data = [
             "dispatch-modules-mode.sh",
-            # dispatch-modules-mode.sh fetches the first parent of the run's commit through it.
-            "fetch-depth-if-shallow.sh",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,
@@ -404,6 +461,8 @@ def tree_checks_targets():
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
             "//packages/envoy/internal/dispatch:tree",
+            # The module the script builds golangci-lint from.
+            "//tools:pinned_golangci_lint",
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],

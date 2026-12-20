@@ -49,6 +49,11 @@ description: >-
   commit read them too, harmlessly: they are plain options that a Bazel over any tree accepts, and
   `info`, `query` and `mod` run no sandboxed action.
 
+  In a job whose `test-docker` input is 'true' (a job that runs requires-docker tests), it also
+  starts the Docker those tests get, with the network around it closed
+  (.github/actions/setup-bazel/test-docker.sh), and exports LEGION_TEST_DOCKER_HOST and
+  LEGION_TEST_NET_CGROUP.
+
   In a job that builds or tests (`restore-cache` is not 'false'), it reads and writes the remote
   cache in R2 when the run is not from a fork and its four R2 inputs (`cache-r2-endpoint`,
   `cache-r2-bucket`, `cache-r2-access-key-id` and `cache-r2-secret-access-key`) are all set; no
@@ -104,6 +109,13 @@ inputs:
     description: >-
       'true' to export GOCACHE, GOMODCACHE and GOROOT from the host `go env` into $GITHUB_ENV
       for Bazel no-sandbox tests that invoke the host go command.
+    required: false
+    default: "false"
+  test-docker:
+    description: >-
+      'true' in a job that runs requires-docker tests (bazel/sh/defs.bzl): start the Docker of
+      their own, which cannot pull, and close the network around it and them
+      (test-docker.sh). Other jobs start no second daemon.
     required: false
     default: "false"
   restore-cache:
@@ -240,6 +252,8 @@ runs:
     - if: inputs.restore-cache != 'false'
       name: Allow linux-sandbox's user namespaces
       shell: bash
+      env:
+        TEST_DOCKER: ${{ inputs.test-docker }}
       run: |
         set -euo pipefail
         sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -259,6 +273,22 @@ runs:
           fi
         done
         echo "setup-bazel: user namespaces allowed for linux-sandbox"
+        # The Docker a requires-docker test gets, and the cgroup whose network the rules close
+        # (test-docker.sh says what each of them stops), in a job that runs such tests. A runner
+        # without dockerd gets neither and runs no such test. The cgroup is a writable path of the
+        # sandbox, since the test joins it from inside (bazel/tools/with-tools.sh); the two
+        # settings, which the test inherits, are in its key, and its images are its declared inputs.
+        if [ "$TEST_DOCKER" = true ]; then
+          settings=$(bash "$GITHUB_ACTION_PATH/test-docker.sh" start)
+          if [ -n "$settings" ]; then
+            printf '%s\n' "$settings" >> "$GITHUB_ENV"
+            cgroup=$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=//p')
+            echo "build --sandbox_writable_path=/sys/fs/cgroup$cgroup" >> "$HOME/.bazelrc"
+            printf 'setup-bazel: the test Docker answers on %s; %s\n' \
+              "$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_DOCKER_HOST=//p')" \
+              "$(printf '%s\n' "$settings" | sed -n 's/^LEGION_TEST_NET_CGROUP=/a requires-docker test joins the cgroup /p')"
+          fi
+        fi
 
     # The shared repository cache for this OS and architecture (.github/workflows/ci-caches.yaml's
     # bazel-repository job saves it under this key). At the exact commit a fill saved (a branch

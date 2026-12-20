@@ -7,6 +7,7 @@ package capabilitiestest
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
@@ -71,8 +72,9 @@ const ClaudeCodePackageJSON = `{
 `
 
 // ClaudeCodeLock is the pin's package-lock.json, cut to what a pod's install of it reads: the
-// root package recording the pin, and @anthropic-ai/claude-code and the linux-x64 package whose
-// binary that install runs, each at the pinned version with its sha512 integrity.
+// root package recording the pin, and @anthropic-ai/claude-code and the per-platform packages
+// whose binary that install runs on an x86_64 or an aarch64 machine (ClaudeCodePlatforms), each
+// at the pinned version with its sha512 integrity.
 const ClaudeCodeLock = `{
   "name": "legion-worker-claude-code",
   "lockfileVersion": 3,
@@ -89,8 +91,15 @@ const ClaudeCodeLock = `{
       "resolved": "https://registry.npmjs.org/@anthropic-ai/claude-code/-/claude-code-2.1.310.tgz",
       "integrity": "sha512-EySpBwaocdU1nc9r7JH+GOlnMsbXc764d3HX7NL8fr7qqdxz2MiXI9hqf/rzeE/XgU23HHFltIqhb+Fq6G1CVw==",
       "optionalDependencies": {
+        "@anthropic-ai/claude-code-linux-arm64": "2.1.310",
         "@anthropic-ai/claude-code-linux-x64": "2.1.310"
       }
+    },
+    "node_modules/@anthropic-ai/claude-code-linux-arm64": {
+      "version": "2.1.310",
+      "resolved": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.310.tgz",
+      "integrity": "sha512-iAukGiGmsInasuW34o4ExD8Gqh3b/CPUp6kjxsWIBT8tFBrVFxtWGfI7wfRy3owWrbuRekBCaHQFMiI2ddWUpA==",
+      "optional": true
     },
     "node_modules/@anthropic-ai/claude-code-linux-x64": {
       "version": "2.1.310",
@@ -101,6 +110,32 @@ const ClaudeCodeLock = `{
   }
 }
 `
+
+// ClaudeCodePlatform is a per-platform package ClaudeCodeLock locks: its name and the integrity
+// the lock gives it.
+type ClaudeCodePlatform struct {
+	Package, Integrity string
+}
+
+// ClaudeCodePlatforms are ClaudeCodeLock's per-platform packages by the GOARCH of the machine a
+// pod's install runs that package's binary on, spelled here from the feature rather than read
+// from internal/capabilities.
+var ClaudeCodePlatforms = map[string]ClaudeCodePlatform{
+	"amd64": {"@anthropic-ai/claude-code-linux-x64", "sha512-CuzpJrMBbqaR3+1SiLrBtPV3w/cFvcqBfhe9kNskzZ2Fm6KXa7v0l7tM+Ln6l5QLb79WoU0CcacXnYtsygbe6A=="},
+	"arm64": {"@anthropic-ai/claude-code-linux-arm64", "sha512-iAukGiGmsInasuW34o4ExD8Gqh3b/CPUp6kjxsWIBT8tFBrVFxtWGfI7wfRy3owWrbuRekBCaHQFMiI2ddWUpA=="},
+}
+
+// ThisMachinesClaudeCodePlatform is the entry of ClaudeCodePlatforms for the GOARCH the test
+// runs on, the package `legion probe-image` run here holds the pin to. A machine with neither
+// fails the test: the probe refuses every pin there.
+func ThisMachinesClaudeCodePlatform(t testing.TB) ClaudeCodePlatform {
+	t.Helper()
+	platform, ok := ClaudeCodePlatforms[runtime.GOARCH]
+	if !ok {
+		t.Fatalf("no Claude Code package runs on GOARCH %s", runtime.GOARCH)
+	}
+	return platform
+}
 
 // ClaudeRoot creates a scratch plugin tree for boot probes at the given daemon API contract.
 func ClaudeRoot(t testing.TB, contract string) string {

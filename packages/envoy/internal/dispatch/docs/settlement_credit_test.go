@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // An ask block a session writes just before its issue closes - inside the settle delay, so no
@@ -250,7 +251,7 @@ func TestClosingAnIssueOnATrackedContextPersistsEveryDocumentsCredit(t *testing.
 				t.Fatalf("close the documents' issue: %v", err)
 			}
 			// What the room-sync lane hands it (roomSync.register).
-			service.issueOpenChanged(store.WithTransactionTracking(ctx), "DOC-1")
+			service.issueOpenChanged(poolguard.WithTransactionTracking(ctx), "DOC-1")
 
 			var persisted int
 			if err := database.Pool.QueryRow(ctx, `
@@ -755,7 +756,7 @@ func TestAnUploadsFullReleaseClearsTheDurableRowOfAPendingAuthorItWasNeverCredit
 	`, artifactID, nextNumber, "First.\n\nSecond, uploaded.\n", []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version row: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}}, "First.\n\nSecond, uploaded.\n")
+	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload transaction: %v", err)
 	}
@@ -818,7 +819,7 @@ func TestAnUploadsFullReleaseKeepsABrowserEditCreditedWhileItsTransactionWasOpen
 	`, artifactID, nextNumber, "First.\n\nSecond, uploaded.\n", []model.Actor{uploader}); err != nil {
 		t.Fatalf("insert the upload's version row: %v", err)
 	}
-	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}}, "First.\n\nSecond, uploaded.\n")
+	ledger.WroteVersion(artifactID, model.Version{Number: nextNumber, Authors: []model.Actor{uploader}})
 	if err := ledger.Commit(ctx); err != nil {
 		t.Fatalf("commit the upload transaction: %v", err)
 	}

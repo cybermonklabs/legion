@@ -11,12 +11,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -133,7 +133,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			} else {
 				err = errors.New("the token is not 64 lowercase hex characters")
 			}
-		case apierrors.IsNotFound(err):
+		case fault.Kubernetes(fault.KubeSecretGet, err).Class == fault.Gone:
 			err = nil
 		}
 		if err != nil {
@@ -267,7 +267,7 @@ func (r *Runtime) refreshProvisioningToken(ctx context.Context, pod *corev1.Pod,
 			}
 			return
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			failed(err)
 			return
 		}
@@ -559,8 +559,14 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		served := servedLayout(pod, slot, repo, bundle)
 		written, ok := served[owner]
-		if !ok {
+		if !ok && (launcher != claim.RoleController || write.launched != nil || len(served) == 0) {
 			return slotCredential{}, role, fmt.Errorf("the credential holds no directory for the Secret's default owner %s", owner)
+		}
+		if !ok {
+			// The controller's default owner has no live repository left: the bundle is the
+			// owners the project's are still of (appauth.ControllerCredential), which are
+			// written, and the default's directory keeps what it holds.
+			written = served[bundle.Default]
 		}
 		wrote := slotCredential{owner: owner, app: written.App}
 		if write.launched != nil {
@@ -616,7 +622,7 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			}
 			return wrote, role, nil
 		}
-		if !apierrors.IsConflict(err) || retried {
+		if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
 			return slotCredential{}, role, err
 		}
 	}

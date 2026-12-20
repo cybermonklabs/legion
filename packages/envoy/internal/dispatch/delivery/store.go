@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -562,6 +563,11 @@ func firstShipCompletion(repo, jobNames, applyStep, created string) string {
 // rather than updating it is correct here because a task PR is never in the population at
 // all -- storing it with some "excluded" flag would be a second representation of "not
 // population" alongside "the row does not exist", which is the one this schema already has.
+//
+// A pull request whose row this deletes leaves the delivery population and appends no event: it
+// does not change issue. Where it has a head row (pull_request_heads), that row stays and the
+// AttributionEventType events keep following it; where it has none, its last AttributionEventType
+// stands as its last move until a first head row's write appends the next (attributionBefore).
 func DeletePullRequest(ctx context.Context, pool *store.Pool, repo string, number int) error {
 	_, err := pool.Exec(ctx, `delete from delivery_pull_requests where repo = $1 and number = $2`, repo, number)
 	return err
@@ -699,6 +705,9 @@ func scanRun(row pgx.Row, extra ...any) (DeliveryRun, error) {
 // reconcile pass that reads it already concluded both write through here, and the later,
 // more-complete write simply wins — there is no ordering to get wrong because every write states
 // the run's whole current fields, not a delta.
+// A write that changes run_attempt, a known one to another or to or from none, also sets
+// jobs_complete to false and jobs_complete_attempt to null: the stored jobs were read for the
+// attempt before, and no listing of the new attempt has proved them (UpsertRunJobs).
 func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 	var conclusion *string
 	if run.Conclusion != nil {
@@ -721,7 +730,10 @@ func UpsertRun(ctx context.Context, pool *store.Pool, run DeliveryRun) error {
 			url = excluded.url,
 			head_branch = excluded.head_branch,
 			event = excluded.event,
-			run_attempt = excluded.run_attempt
+			run_attempt = excluded.run_attempt,
+			jobs_complete = delivery_runs.jobs_complete and delivery_runs.run_attempt is not distinct from excluded.run_attempt,
+			jobs_complete_attempt = case when delivery_runs.run_attempt is not distinct from excluded.run_attempt
+				then delivery_runs.jobs_complete_attempt end
 	`, run.Repo, run.RunID, string(run.Kind), run.PRNumber, run.HeadSHA, run.HeadCommitAt, run.StartedAt, run.CreatedAt, run.CompletedAt, conclusion, run.URL, run.HeadBranch, run.Event, run.RunAttempt)
 		return err
 	})
@@ -754,27 +766,42 @@ func ScanJob(row pgx.Row) (DeliveryRunJob, error) {
 // The write then stores nothing, so its caller reports the listing as lost rather than stored.
 var ErrRunGone = errors.New("the run is not stored")
 
+// ErrRunAttemptMoved is UpsertRunJobs' answer when the run's stored run_attempt is not the attempt
+// whose jobs its caller read: the run's write of another attempt landed after the caller read the
+// run. The write then stores nothing, so its caller reports the listing as lost rather than
+// stored, and a read of the stored attempt writes that attempt's jobs.
+var ErrRunAttemptMoved = errors.New("the run's stored attempt is not the attempt read")
+
 // UpsertRunJobs writes every job of one run, keyed on (repo, run_id, name): a job's own identity
 // is its name, since GitHub does not number jobs and a run never repeats one within the attempt
 // intake and reconcile keep. The run's row must already be stored: where no delivery_runs row has
 // repo and runID, it writes nothing and answers ErrRunGone.
+// attempt is the run_attempt whose jobs the caller read, nil where GitHub named none. The write
+// stores the jobs and records attempt in jobs_complete_attempt only where attempt is still the
+// row's run_attempt, read under the row's lock; where it is not, a write of another attempt of the
+// run landed after the caller read the run, so it writes nothing, no job and no mark, and answers
+// ErrRunAttemptMoved. So jobs_complete and jobs_complete_attempt mark the attempt the row names,
+// since UpsertRun clears both whenever run_attempt changes. No read takes jobs_complete_attempt:
+// a release that writes jobs with no attempt and keeps jobs_complete across a re-run may run beside
+// this one, and its writes can leave a mark standing over another attempt's jobs.
 // complete is whether this listing came from GitHub after every listed job finished: until a
 // complete listing lands, the backfill keeps listing the run's jobs (ListRunIDsSkippingJobs). A
 // complete listing with a running job is a caller bug and is refused before anything is written.
-// A read never undoes a later one: a finished job is never replaced by an unfinished one, and
-// jobs_complete never goes back to false, so a read taken while the run ran that lands after the
-// run's end changes nothing. Reaching here means ListWorkflowRunJobs just succeeded for this run,
-// so this also clears jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful listing is
-// itself the "it is fetchable after all" signal, the same way a successful UpsertPullRequest
-// clears unfetchable_at/unfetchable_reason.
+// A read never undoes a later one of its attempt: a finished job is never replaced by an
+// unfinished one, and jobs_complete never goes back to false while run_attempt holds, so a read
+// taken while the run ran that lands after the run's end changes nothing. Reaching here means
+// ListWorkflowRunJobs just succeeded for this run, so a write of the row's attempt also clears
+// jobs_unfetchable_at/jobs_unfetchable_reason to null: a successful listing is itself the "it is
+// fetchable after all" signal, the same way a successful UpsertPullRequest clears
+// unfetchable_at/unfetchable_reason.
 //
 // One statement locks the run for no key update, then upserts its jobs in name order, then takes
 // the change log's advisory lock in its triggers (lockChangesStatement). Its primary query, which
-// answers whether it found the run, reads the locked run, and Postgres runs it before the writes
-// of its WITH list. The insert reads the locked run too, so it cannot reach a job row first.
-// Taking the run first keeps the order of the previous release.
+// answers whether it found the run and whether the run is still at attempt, reads the locked run,
+// and Postgres runs it before the writes of its WITH list. The insert reads the locked run too, so
+// it cannot reach a job row first. Taking the run first keeps the order of the previous release.
 // Sorting by name also keeps this write from cycling with a transaction that locks job rows alone.
-func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, jobs []DeliveryRunJob, complete bool) error {
+func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int64, attempt *int, jobs []DeliveryRunJob, complete bool) error {
 	if complete {
 		for _, job := range jobs {
 			if jobUnfinished(job) {
@@ -825,20 +852,23 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 	}
 	// An empty listing (GitHub has not created a running run's jobs yet) writes the run row alone:
 	// its arrays are empty, and the jobs' upsert inserts nothing.
-	var found bool
+	var found, current bool
 	return appliedOnce(ctx, pool, effectRunJobs, func(q dbWriter) error {
 		if err := q.QueryRow(ctx, `
 		with locked as materialized (
-			select repo, run_id from delivery_runs where repo = $1 and run_id = $2 for no key update
+			select repo, run_id, run_attempt from delivery_runs where repo = $1 and run_id = $2 for no key update
+		), read_attempt as materialized (
+			select repo, run_id from locked where run_attempt is not distinct from $10::integer
 		), run as (
 			update delivery_runs r
-			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9
-			from locked
-			where r.repo = locked.repo and r.run_id = locked.run_id
+			set jobs_unfetchable_at = null, jobs_unfetchable_reason = null, jobs_complete = r.jobs_complete or $9,
+				jobs_complete_attempt = $10::integer
+			from read_attempt
+			where r.repo = read_attempt.repo and r.run_id = read_attempt.run_id
 		), job_rows as (
 			insert into delivery_run_jobs (repo, run_id, name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
-			select locked.repo, locked.run_id, job.name, job.started_at, job.completed_at, job.conclusion, job.apply_step, job.apply_step_conclusion
-			from locked cross join unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[])
+			select read_attempt.repo, read_attempt.run_id, job.name, job.started_at, job.completed_at, job.conclusion, job.apply_step, job.apply_step_conclusion
+			from read_attempt cross join unnest($3::text[], $4::timestamptz[], $5::timestamptz[], $6::text[], $7::text[], $8::text[])
 				as job (name, started_at, completed_at, conclusion, apply_step, apply_step_conclusion)
 			order by job.name collate "C"
 			on conflict (repo, run_id, name) do update set
@@ -849,15 +879,25 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 				apply_step_conclusion = excluded.apply_step_conclusion
 			where delivery_run_jobs.completed_at is null or excluded.completed_at is not null
 		)
-		select exists (select 1 from locked)
-	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete).Scan(&found); err != nil {
+		select exists (select 1 from locked), exists (select 1 from read_attempt)
+	`, repo, runID, names, started, completed, conclusions, steps, stepConclusions, complete, attempt).Scan(&found, &current); err != nil {
 			return fmt.Errorf("write the jobs of run %d: %w", runID, err)
 		}
 		if !found {
 			return fmt.Errorf("write the jobs of run %d of %s: %w", runID, repo, ErrRunGone)
 		}
+		if !current {
+			return fmt.Errorf("write the jobs of attempt %s of run %d of %s: %w", attemptText(attempt), runID, repo, ErrRunAttemptMoved)
+		}
 		return nil
 	})
+}
+
+func attemptText(attempt *int) string {
+	if attempt == nil {
+		return "unknown"
+	}
+	return strconv.Itoa(*attempt)
 }
 
 // JobsComplete reports whether one GitHub jobs listing proves that every listed job has finished.
@@ -886,6 +926,18 @@ func RunTracked(ctx context.Context, q store.Queryer, repo string, runID int64) 
 	var tracked bool
 	err := q.QueryRow(ctx, `select exists(select 1 from delivery_runs where repo = $1 and run_id = $2)`, repo, runID).Scan(&tracked)
 	return tracked, err
+}
+
+// StoredRunAttempt is the run_attempt repo's run runID's row names, nil where GitHub named none,
+// and ErrRunGone where no row of the run is stored: the attempt a jobs read whose caller read no
+// run of GitHub writes its listing as of (JobIntake.read, UpsertRunJobs).
+func StoredRunAttempt(ctx context.Context, q store.Queryer, repo string, runID int64) (*int, error) {
+	var attempt *int
+	err := q.QueryRow(ctx, `select run_attempt from delivery_runs where repo = $1 and run_id = $2`, repo, runID).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("read the attempt of run %d of %s: %w", runID, repo, ErrRunGone)
+	}
+	return attempt, err
 }
 
 // MarkRunJobsUnfetchable records that repo's run_id's job listing answered a permanent 404

@@ -52,8 +52,8 @@ func TestRegistryMoves(t *testing.T) {
 
 // registryReport checks the range the run names (TestRegistryMoves says how), and fails a range it
 // cannot hold the checkout to: a mode with no base or head, a mode the check has not, or, in head
-// mode, which reads the checkout's head, a head that is not the one the run names. CI's
-// ci-leg.sh validates and fetches the selected base into the checkout.
+// mode, which reads the checkout's head, a head that is not the one the run names. In CI, the
+// leg's history step puts the selected base in the checkout, and ci-leg.sh validates it there.
 func registryReport(ctx context.Context) (check.Report, error) {
 	mode, named := os.LookupEnv("REGISTRY_MODE")
 	if !named {
