@@ -60,6 +60,13 @@ var someProfiles = policytest.KindsFile(
 		`"github": {"accounts": ["acme", "ada", "beta"], "permissions": {"contents": "read", "metadata": "read"}}, "serves": ["acme/proofs", "beta/*"]}`,
 )
 
+// nowhereProfiles is GITHUB_NOWHERE alone, a routed App profile of ROUTED_APP on ada and zed,
+// neither of which the stand-in's App is installed on.
+var nowhereProfiles = policytest.KindsFile(
+	`{"name": "GITHUB_NOWHERE", "source": "` + routedSource + `", "requesters": ["` + checkOperator + `"], ` +
+		`"github": {"accounts": ["ada", "zed"], "permissions": {"contents": "read", "metadata": "read"}}, "serves": ["ada/*", "zed/*"]}`,
+)
+
 // newRoutedFixture is a broker on a database of its own serving the profiles file of ROUTED_APP,
 // its github-app minter and give-back aimed at the stand-in, which is installed on acme
 // (routedAcme) and beta (routedBeta) and mints a token of its own for every token request. It is
@@ -68,7 +75,7 @@ func newRoutedFixture(t *testing.T, file string) *scopeFixture {
 	t.Helper()
 	st := storetest.Open(t)
 	app := policytest.Proxied(policytest.TypeSecret(routedSource, checkOperator, policy.TierAgent, policy.TypeGitHubApp, scopeAppValue(t, "123456", "")), "github")
-	app.Tags[policy.TagGitHubOwners] = "acme ada beta"
+	app.Tags[policy.TagGitHubOwners] = "acme ada beta zed"
 	f := &scopeFixture{store: &numberedVersions{Store: memory.New(app), numbers: map[string]map[string]string{}}}
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
 	if err != nil {
@@ -268,6 +275,28 @@ func TestATargetOutsideARoutedProfilesServesIsRefused(t *testing.T) {
 		if !errors.Is(err, requests.ErrTargetRefused) || !strings.Contains(err.Error(), row.named) || !strings.Contains(err.Error(), "serves") {
 			t.Errorf("Create of GITHUB_SOME for %s = %v; want ErrTargetRefused naming %s and what the profile serves", row.location, err, row.named)
 		}
+	}
+}
+
+// TestARoutedReleaseLeavesOutAnAccountTheAppIsNotInstalledOn: as an installations mint leaves out
+// an account the App has no installation on, a routed release has no slot of it: GITHUB_SOME, on
+// acme, ada and beta, with the App installed on acme and beta, answers their two slots and mints
+// their two tokens. A routed profile on no account the App is installed on is refused as such a
+// mint is (secrets.ErrMintNoInstallation), in one line naming each account.
+//
+// The named revert: join each account's refusal as it is, and the refusal is a line for each.
+func TestARoutedReleaseLeavesOutAnAccountTheAppIsNotInstalledOn(t *testing.T) {
+	t.Parallel()
+	some := newRoutedFixture(t, someProfiles)
+	grantID, _ := routedGrant(t, some, "GITHUB_SOME")
+	want := []string{requests.GitHubSlot("acme"), requests.GitHubSlot("beta")}
+	if got := slices.Sorted(maps.Keys(routedValue(t, some, grantID, "GITHUB_SOME").Slots)); !slices.Equal(got, want) || some.mints() != 2 {
+		t.Errorf("the release of GITHUB_SOME answered the slots %q after %d mints; want %q after two", got, some.mints(), want)
+	}
+	nowhere := newRoutedFixture(t, nowhereProfiles)
+	grantID, _ = routedGrant(t, nowhere, "GITHUB_NOWHERE")
+	if _, _, err := nowhere.AirlockValues(t.Context(), grantID); !errors.Is(err, secrets.ErrMintNoInstallation) || !strings.Contains(err.Error(), "has no installation on ada, nor on zed") {
+		t.Errorf("the release of GITHUB_NOWHERE answered %v; want the App's refusal as having no installation on ada, nor on zed", err)
 	}
 }
 
