@@ -3,8 +3,9 @@ package api
 // 20261219222820 failed-inputs-on-main-stand: in a run with task attestations,
 // `POST /legion/v1/handoff/complete` no longer answers `409 FAILED_INPUTS_ON_MAIN` (entry
 // 20261217042417). A testing or review completion that fails a task whose work is already on main
-// (its own pull request merged into the issue's base, or its passed head on that base), an
-// implementing task failed by its own tester or reviewer included, is taken, spends its key, and its
+// (its own pull request merged, and not into another issue's branch, or its passed head an
+// ancestor of the head of the issue's base branch), an implementing task failed by its own tester
+// or reviewer included, is taken, spends its key, and its
 // failure stands. No return can take merged work back, so for each failed task on main the issue
 // records a defect of kind `defect` at the completing role and the head the completion names, whose
 // text names that task and holds the completion's record and summary; the owning architect is told
