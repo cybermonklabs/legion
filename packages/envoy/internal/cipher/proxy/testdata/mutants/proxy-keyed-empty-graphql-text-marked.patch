@@ -1,0 +1,15 @@
+# proxy-keyed-empty-graphql-text-marked: a GraphQL comment or review with no text is marked, as the REST
+# one must not be.
+# must fail: TestWriteClassTable
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_graphql.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_graphql.go
+@@ -139,7 +139,7 @@
+ 			break
+ 		}
+ 	}
+-	if in.subject == "" || in.text == "" || utf8.RuneCountInString(in.text)+writeMarkerRunes > githubCommentRunes {
++	if in.subject == "" || utf8.RuneCountInString(in.text)+writeMarkerRunes > githubCommentRunes {
+ 		return false
+ 	}
+ 	in.clientMutationID = member["clientMutationId"]

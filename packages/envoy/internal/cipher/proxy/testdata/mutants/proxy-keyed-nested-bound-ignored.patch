@@ -1,0 +1,15 @@
+# proxy-keyed-nested-bound-ignored: a review thread's comments before the 20 read are taken for none, so a
+# review comment the read missed is posted a second time.
+# must fail: TestAReviewCommentPastTheThreadsReadIsUnknown
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_look.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_look.go
+@@ -441,7 +441,7 @@
+ 				return o.ID, false
+ 			}
+ 		}
+-		return "", read.PageInfo.HasPreviousPage && len(read.Nodes) > 0 && !read.Nodes[0].CreatedAt.Before(since)
++		return "", false && read.PageInfo.HasPreviousPage && len(read.Nodes) > 0 && !read.Nodes[0].CreatedAt.Before(since)
+ 	default:
+ 		var o object
+ 		if json.Unmarshal(node, &o) == nil && o.Body != nil && carriesMarker(*o.Body, attempt) {

@@ -1,0 +1,15 @@
+# proxy-keyed-oversized-replayed: an answer too large to keep is replayed to a joined write as its status
+# with no body, which gh cannot read, in place of 409 GITHUB_WRITE_OUTCOME_UNKNOWN.
+# must fail: TestAnAnswerTooLargeToKeepIsNeverReplayed
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -236,7 +236,7 @@
+ 			}
+ 		}
+ 		if (open.State == store.GitHubWriteDone || open.State == store.GitHubWriteRefused || open.State == store.GitHubWriteUndelivered) &&
+-			open.AnswerStatus != 0 && open.AnswerBody == nil {
++			open.AnswerStatus != 0 && open.AnswerBody == nil && false { // MUTANT: an answer not kept is replayed.
+ 			// GitHub's answer was larger than the broker keeps (keyedBodyBound): it is kept as its
+ 			// status alone, which gh cannot read as GitHub's answer.
+ 			return t.unknown(out, open, "GitHub's answer to the identical attempt "+open.Attempt+" was larger than the 1 MiB the broker keeps of an answer, so it cannot be given again")

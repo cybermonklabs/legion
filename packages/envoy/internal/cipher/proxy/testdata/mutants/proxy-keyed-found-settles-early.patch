@@ -1,0 +1,15 @@
+# proxy-keyed-found-settles-early: a found answer is settled done before it reaches gh, so the same write run
+# again after a failed copy of it is a new attempt, and the comment is made twice.
+# must fail: TestAFoundAnswerThatNeverReachedGhIsReplayed
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -491,7 +491,7 @@
+ func (t *githubKeyedTransport) found(out *http.Request, found *writeFound) (*http.Response, error) {
+ 	t.result.writeOutcome = writeOutcomeFound
+ 	t.sent = true
+-	t.answer = &keptAnswer{status: found.status, body: found.body, objectURL: found.objectURL}
++	t.settleClaimed(out, store.GitHubWriteOutcome{State: store.GitHubWriteDone, Status: found.status, Body: found.body, ObjectURL: found.objectURL}) // MUTANT: settled done before it reaches gh.
+ 	t.verdict = verdictMade
+ 	return keyedAnswer(out, found.status, found.body), nil
+ }

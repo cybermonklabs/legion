@@ -5,14 +5,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -858,8 +858,8 @@
- 	// grant, and the grant's where the user names none, as the call's line names it.
+@@ -861,7 +861,7 @@
+ 	// that do not share the grant's session.
  	var keyed *githubKeyedTransport
  	if info.host == s.gitHubAPIHost && r.Method != http.MethodGet && r.Method != http.MethodHead && s.writeKeys != nil {
 -		session := info.caller.session
--		if session == "" {
 +		session := info.grant.SessionID // MUTANT: the key names the grant's session, never the caller's.
-+		if session == "" && false {
+ 		if session == "" {
  			session = info.grant.SessionID
  		}
- 		keyed = &githubKeyedTransport{keys: s.writeKeys, clock: s.clock, base: transport, result: result, log: s.log, graphql: graphql, call: githubKeyedCall{

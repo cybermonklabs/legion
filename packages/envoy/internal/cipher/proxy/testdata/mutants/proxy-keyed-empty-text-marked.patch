@@ -1,0 +1,15 @@
+# proxy-keyed-empty-text-marked: a REST comment, review or issue with no text is marked, so a blank comment
+# GitHub refuses is made, and a review or issue sent with no text gets a hidden one.
+# must fail: TestWriteClassTable
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_class.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_class.go
+@@ -264,7 +264,7 @@
+ 			return nil
+ 		}
+ 	}
+-	if text == "" || utf8.RuneCountInString(text)+writeMarkerRunes > githubCommentRunes {
++	if utf8.RuneCountInString(text)+writeMarkerRunes > githubCommentRunes {
+ 		return nil
+ 	}
+ 	return func(attempt string) ([]byte, error) {
