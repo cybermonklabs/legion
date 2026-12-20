@@ -358,7 +358,7 @@ happy_page() {
 }
 
 # outer_page: one attempt of a run in which ci.yaml is itself a called workflow, as the jobs API
-# named run 46163941895's when the approval job of the Large PR lanes workflow called ci.yaml, so
+# named run 46163941895's when the approval job of another workflow called ci.yaml, so
 # every job of the run was named under `approval / `, ci.yaml's own as `approval / <job>` or
 # `approval / <job> / <its job>` and this workflow's as `approval / <caller> / <job>`. Beside this
 # lane's jobs it holds sibling callers' legs and the pull-request lane's ask-card job under the
@@ -490,6 +490,21 @@ check "and so are the other caller's" \
   "$(is "$(jq -r '[.[] | select(.id == 19 or .id == 20)] | length' "$work/out.json")" 0)"
 check "prints no ::error:: line" "$(is "$(errors)" 0)"
 immediate_jobs=$(job_records)
+
+echo "case: the layout job is a blob leg under its target's project name, under any caller depth"
+fixture 0
+page "51|dispatch-browser / layout|failure" \
+  "52|approval / dispatch-browser / layout|cancelled" \
+  "53|dispatch-browser-pr / layout|failure" \
+  "54|dispatch-browser / layout extra|failure"
+drive jobs "$work/out.json" "$caller"
+check "exits 0" "$(is "$status" 0)"
+check "keeps this caller's two layout jobs and no other" \
+  "$(is "$(jq -c 'map(.id) | sort' "$work/out.json")" '[51,52]')"
+check "the layout job reads alone-chromium-layout and keeps its failed conclusion" \
+  "$(is "$(field 51 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout failure')"
+check "and under an outer caller keeps its cancelled conclusion" \
+  "$(is "$(field 52 '"\(.leg) \(.conclusion)"')" 'alone-chromium-layout cancelled')"
 
 echo "case: the route is this run's attempt endpoint"
 # The same drive: what the stand-in recorded is what the script asked GitHub for.

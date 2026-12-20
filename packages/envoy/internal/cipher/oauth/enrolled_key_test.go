@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -42,7 +43,10 @@ type enrolledBox struct {
 // enrols a box it starts for that session (enroll.Service.Create): the name is then person's.
 func (f *signInFixture) enrolsBox(t *testing.T, key *ecdsa.PrivateKey, session string) enrolledBox {
 	t.Helper()
-	svc := &enroll.Service{Store: &store.Store{Pool: f.pool}, Lease: time.Hour, Sessions: f.store}
+	svc, err := enroll.New(&enroll.Service{Store: &store.Store{Pool: f.pool}, Lease: time.Hour, Sessions: f.store}, requests.PendingEnder{})
+	if err != nil {
+		t.Fatalf("enroll.New: %v", err)
+	}
 	operator := person
 	cred := enroll.Credential{ID: uuid.MustParse(f.newCredential(t)), Operator: &operator, Host: "example-host"}
 	enr, err := svc.Create(context.Background(), cred, enroll.Enrollment{
@@ -89,7 +93,7 @@ func TestABoxWritesUnderItsSessionNameWithTheKeyItsPersonEnrolled(t *testing.T) 
 	f.enrolsBox(t, box, session)
 
 	token := f.exchanged(t, f.boxTrade(t, signInMachine, session), box)
-	answer, err := f.provider.Introspect(context.Background(), token)
+	answer, err := f.provider.IntrospectAs(context.Background(), token, testReader)
 	if err != nil {
 		t.Fatalf("Introspect: %v", err)
 	}
@@ -274,7 +278,7 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 	ctx := context.Background()
 
 	token := f.exchanged(t, f.boxTrade(t, signInMachine, session), key)
-	answer, err := f.provider.Introspect(ctx, token)
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !answer.Active || answer.Held || answer.Person != "" {
 		t.Fatalf("Introspect of the box's token before the hold = %+v, %v; want active, not held and naming no person", answer, err)
 	}
@@ -282,7 +286,7 @@ func TestTheHoldersDispatchHoldStopsTheBoxsTokens(t *testing.T) {
 	d.hold(person)
 	status, body := f.exchange(t, f.boxTrade(t, signInMachine, session), key)
 	refusedTheName(t, status, body, session)
-	answer, err = f.provider.Introspect(ctx, token)
+	answer, err = f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !answer.Active || !answer.Held || answer.Person != "" {
 		t.Fatalf("Introspect of the box's earlier token while Dispatch holds %s = %+v, %v; want active and held, naming no person", person, answer, err)
 	}
@@ -317,7 +321,7 @@ func TestOnlyTheEnrolledKeyAsksTheHoldersHold(t *testing.T) {
 		t.Fatalf("the lapsed name %s is held by %q after a trade without the key, want %q: main's rule gives a lapsed name to its claimant", lapsed, got, want)
 	}
 	d.hold(person)
-	answer, err := f.provider.Introspect(ctx, token)
+	answer, err := f.provider.IntrospectAs(ctx, token, testReader)
 	if err != nil || !answer.Active || answer.Held {
 		t.Fatalf("Introspect of the keyless trade's token while Dispatch holds %s = %+v, %v; want active and not held: the trade was not the holder's key", person, answer, err)
 	}

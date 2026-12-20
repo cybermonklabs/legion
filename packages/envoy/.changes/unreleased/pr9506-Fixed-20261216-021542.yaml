@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  The merge bot runs a staging again, instead of splitting its group, when a job
+  failed first in a step of the runner's own (Initialize containers, where a
+  registry login for the job's service images fails, Stop containers, Complete
+  job, or a setup step's Post step) or in an upload of evidence earlier steps
+  wrote (Keep this leg's evidence, Upload the go test events), which GitHub's
+  artifact service fails. When the job's work ran before that step and a step
+  after it failed, as Judge this leg does on a red leg, the failure is the
+  job's own and the group splits.
+time: 2026-12-16T02:15:42Z
+custom:
+  Issue: pr9506
