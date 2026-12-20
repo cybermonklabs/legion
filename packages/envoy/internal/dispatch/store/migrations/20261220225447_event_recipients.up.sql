@@ -1,0 +1,63 @@
+-- 20261220225447_event_recipients.up.sql
+--
+-- event_recipients holds the static recipients of each event: one row for each event and
+-- addressee, a session (addressee_kind 'session', addressee its id) or a role ('role', its name),
+-- with why the event goes there (reason), the row's place among the event's destinations in the
+-- order the outbox sends them (place), whether the event is a person's of the five types
+-- of model.PersonWordsEventTypesSQL (person_words), whether the write wrote the row at the event's
+-- commit (at_commit, false for a row of the outbox's lookup path or of the catch-up pass) and the
+-- event's created_at (event_at). A row records a decision and holds no send state. The write that
+-- appends an event writes its rows in the event's own transaction; the outbox sends a marked event
+-- to them with no recipient lookup, and the answers view (sessionanswers) reads a session's rows.
+-- No writer makes the states the two named checks refuse: a row of the reason 'published', which
+-- the catch-up pass writes from published_destinations, which names no route, is never written at
+-- the event's commit, and a role is an addressee only of an issue's route or of an answer's party.
+-- event_recipients_session serves the answers view's read of a session's rows of a person's words
+-- by time, and holds no row that read cannot list; event_recipients_unlisted serves the deletion
+-- pass, which reads the rows that read cannot list. Both are built plainly here, on a new and empty
+-- table.
+--
+-- event_recipients_written is the mark: one row for each event this build appends, written by the
+-- event's own insert statement, and none for an event an older build appended, whose recipients
+-- the outbox still finds through its lookups. It is a table of its own, not a column of events,
+-- since adding a column takes ACCESS EXCLUSIVE on events.
+--
+-- event_recipients_catch_up is the catch-up pass's cursor: one row, which the first pass that
+-- computes a bound inserts, holding the published_at and the id of the last event the pass passed.
+--
+-- None of the three has a foreign key or a trigger of its own; the triggers of
+-- 20261220225448_event_recipients_truncated empty them with events.
+--
+-- Expand only: three new tables with their indexes, and no change to an existing table, so this
+-- migration locks no existing table. The release before this one neither reads nor writes any of
+-- them (cmd/dispatch/README.md, "Database migrations"). Rolling back past it is an image rollback
+-- alone; the .down.sql drops the three tables.
+create table event_recipients (
+    event_id bigint not null,
+    addressee_kind text not null check (addressee_kind in ('session', 'role')),
+    addressee text not null,
+    reason text not null check (reason in ('route', 'claimant', 'credit', 'author', 'follower', 'answer-party', 'previous-claimant', 'published')),
+    place bigint not null,
+    person_words boolean not null,
+    at_commit boolean not null,
+    event_at timestamptz not null,
+    primary key (event_id, addressee_kind, addressee),
+    constraint event_recipients_published_check check (reason <> 'published' or not at_commit),
+    constraint event_recipients_role_check check (addressee_kind = 'session' or reason in ('route', 'answer-party'))
+);
+
+create index event_recipients_session on event_recipients (addressee, event_at)
+    where addressee_kind = 'session' and person_words;
+
+create index event_recipients_unlisted on event_recipients (event_id)
+    where addressee_kind = 'role' or not person_words;
+
+create table event_recipients_written (
+    event_id bigint primary key
+);
+
+create table event_recipients_catch_up (
+    one boolean primary key default true constraint event_recipients_catch_up_one_check check (one),
+    published_at timestamptz not null,
+    event_id bigint not null
+);

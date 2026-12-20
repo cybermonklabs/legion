@@ -446,9 +446,14 @@ func TestAPersonsCommentOnAnIssueNobodyRoutesOrClaimsReachesItsSpecsSessions(t *
 // breakDocumentCredits makes every version of the document artifactID names list its authors as a
 // JSON string, which threadreach.DocumentCreditsSQL's jsonb_array_elements refuses: every
 // recipient query that reads the document's credits then fails, as a query failing in the store
-// does.
+// does. The shape guard of artifact_versions.authors refuses that value, so it is dropped first,
+// in this test's own database alone.
 func breakDocumentCredits(t *testing.T, database *store.Store, artifactID string) {
 	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		`drop trigger if exists artifact_versions_authors_shape on artifact_versions`); err != nil {
+		t.Fatalf("drop the shape guard of artifact_versions.authors: %v", err)
+	}
 	if _, err := database.Pool.Exec(context.Background(),
 		`update artifact_versions set authors = '"not a list"'::jsonb where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("break the credits of document %s: %v", artifactID, err)

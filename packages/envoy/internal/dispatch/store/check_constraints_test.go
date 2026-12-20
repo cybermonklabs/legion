@@ -91,6 +91,8 @@ var checkKinds = map[string]checkClass{
 	"delivery_runs.delivery_runs_kind_check":                       words("delivery.DeliveryRunKinds", goWords(&delivery.DeliveryRunKinds), false),
 	"design_gates.design_gates_step_check":                         reserving(words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false), "The decisions step leaves retired design_gates rows in place. This build's reads ignore them.", "decisions"), // kept for one release: check-narrowings
 	"embedding_window_states.embedding_window_states_kind_check":   words("embedqueue.WindowCoverageKinds", embedqueue.WindowCoverageKinds, false),
+	"event_recipients.event_recipients_addressee_kind_check":       words("model.EventRecipientKinds", goWords(&model.EventRecipientKinds), false),
+	"event_recipients.event_recipients_reason_check":               words("model.EventRecipientReasons", goWords(&model.EventRecipientReasons), false),
 	"github_connections.github_connections_state_check":            words("store.GitHubConnectionStates: the states the store's statements write and its readers compare against", goWords(&store.GitHubConnectionStates), false),
 	"github_read_attempts.github_read_attempts_read_check":         words("githubreads.Reads", func() []string { return stringsOf(githubreads.Reads()) }, false),
 	"github_repository_visibility.github_repository_visibility_visibility_check": words(
@@ -256,6 +258,9 @@ var checkKinds = map[string]checkClass{
 	"embeddings_project_key_backfill.embeddings_project_key_backfill_singleton_check": singleton,
 	"embeddings_rate_limit.embeddings_rate_limit_id_check":                            singleton,
 	"event_horizon.event_horizon_id_check":                                            singleton,
+	"event_recipients.event_recipients_published_check":                               rowInvariant,
+	"event_recipients.event_recipients_role_check":                                    rowInvariant,
+	"event_recipients_catch_up.event_recipients_catch_up_one_check":                   singleton,
 	"events.events_one_owner":                                                         rowInvariant,
 	"github_connections.github_connections_check":                                     rowInvariant,
 	"github_connections.github_connections_check2":                                    rowInvariant,

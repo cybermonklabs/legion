@@ -907,6 +907,9 @@ func TestAnActorThatDoesNotDecodeFailsTheRead(t *testing.T) {
 		exec("store comment author "+author, `update comments set author = $1::jsonb where id = $2`, author, comment.ID)
 		fails("a comment whose author is "+author, commentRef)
 	}
+	// The shape guard of artifact_versions.authors refuses both values, so they are stored with it
+	// dropped, in this test's own database alone.
+	exec("drop the shape guard of artifact_versions.authors", `drop trigger artifact_versions_authors_shape on artifact_versions`)
 	for _, authors := range []string{`{"kind": "user", "id": "alice"}`, `[1]`} {
 		exec("store spec authors "+authors, `update artifact_versions set authors = $1::jsonb where artifact_id = $2`, authors, issue.PrimaryArtifactID)
 		fails("a spec whose latest version's authors are "+authors, specRef)
