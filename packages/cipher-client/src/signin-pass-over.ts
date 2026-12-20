@@ -52,14 +52,16 @@ export function unrenewable(
  * broker nothing, or the broker at `brokerUrl` answers {@link ENROLLMENT_SELF_PATH}, asked with a
  * session proof of that enrollment signed with the sign-in's box key, that the enrollment is not
  * live. A 2xx answer is a live enrollment (false). Any other answer, a redirect among them (Go's
- * client reads none as the broker's), or no answer within {@link ENROLLMENT_CHECK_MS}, is thrown,
- * naming this check, its status and the broker's code and never its text: the check could not
- * say, and a session must not act as the machine where a person may still be signed in to act.
+ * client reads none as the broker's), or no answer within {@link ENROLLMENT_CHECK_MS} or before
+ * `signal` stops it, is thrown, naming this check, its status and the broker's code and never its
+ * text: the check could not say, and a session must not act as the machine where a person may
+ * still be signed in to act.
  */
 export async function enrollmentEnded(
   brokerUrl: string,
   record: Pick<SignInRecord, "person" | "box_key" | "enrollment_id">,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  signal?: AbortSignal
 ): Promise<boolean> {
   if (record.enrollment_id === "") return true;
   const url = withoutTrailingSlashes(holdUrlUserinfo(brokerUrl)) + ENROLLMENT_SELF_PATH;
@@ -71,7 +73,10 @@ export async function enrollmentEnded(
     "GET",
     url
   );
-  const deadline = AbortSignal.timeout(ENROLLMENT_CHECK_MS);
+  const signals = [AbortSignal.timeout(ENROLLMENT_CHECK_MS), signal].filter(
+    (one) => one !== undefined
+  );
+  const deadline = AbortSignal.any(signals);
   let answer: Response;
   try {
     answer = await fetchImpl(url, {

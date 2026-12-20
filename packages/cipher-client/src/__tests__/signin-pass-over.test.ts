@@ -18,6 +18,7 @@ import { boxes, CLIENT_ID, MACHINE_SESSION, signedIn, stubIssuer } from "../../t
 import { type BrokerEnvironment, brokerTokenClient } from "../environment";
 import { ENROLLMENT_SELF_PATH, enrollmentEnded } from "../signin-pass-over";
 import { SIGNIN_CLIENT_ID_VAR, SIGNIN_CLIENT_SECRET_FILE_VAR } from "../signins";
+import { BrokerTradeFailedError } from "../token-errors";
 import {
   FORM_LAUNCHER_CREDENTIAL,
   FORM_LAUNCHER_CREDENTIAL_DECLINED,
@@ -222,26 +223,34 @@ test.each([
   }
 );
 
-test("a redirect is no answer of the broker's, whatever its body says: the check is refused, its target is asked nothing, and nothing trades", async () => {
-  const target = standIn({ status: 401, body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" } });
-  const broker = standIn({
-    status: 302,
-    body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" },
-    headers: { Location: `${target.url}${ENROLLMENT_SELF_PATH}` },
-  });
-  const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
-  const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
-  const refusal = await brokerTokenClient(env).then(
-    () => null,
-    (error: unknown) => error as Error
-  );
-  expect(refusal?.message).toBe(
-    `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): HTTP 302, a redirect, which this check does not follow`
-  );
-  expect(broker.checks()).toHaveLength(1);
-  expect(target.seen).toHaveLength(0);
-  expect(broker.trades()).toHaveLength(0);
-});
+// The redirect names a second stand-in that says not live: a check that followed it would pass the
+// sign-in over, so only a check that reads no redirect passes these rows.
+test.each([[302], [307]])(
+  "a redirect (%d) is no answer of the broker's, whatever its body says: the check is refused, its target is asked nothing, and nothing trades",
+  async (status) => {
+    const target = standIn({
+      status: 401,
+      body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" },
+    });
+    const broker = standIn({
+      status,
+      body: { code: "ENROLLMENT_NOT_LIVE", error: "not live" },
+      headers: { Location: `${target.url}${ENROLLMENT_SELF_PATH}` },
+    });
+    const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
+    const env = unconfigured(await box(broker.url, "https://accounts.example", [record]));
+    const refusal = await brokerTokenClient(env).then(
+      () => null,
+      (error: unknown) => error as Error
+    );
+    expect(refusal?.message).toBe(
+      `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): HTTP ${status}, a redirect, which this check does not follow`
+    );
+    expect(broker.checks()).toHaveLength(1);
+    expect(target.seen).toHaveLength(0);
+    expect(broker.trades()).toHaveLength(0);
+  }
+);
 
 test("a code that is not one word of the broker's form is left out of the refusal", async () => {
   const broker = standIn({
@@ -276,8 +285,45 @@ test.each([["ECONNREFUSED"], ["ConnectionRefused"]])(
       `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): ${code}`
     );
     expect(refusal?.message).not.toContain("broker.invalid");
+    // The class a session's notice prints whole (envoy-client's `tradeFailureReason`), where any
+    // other error prints as "Error (message withheld)".
+    expect(refusal).toBeInstanceOf(BrokerTradeFailedError);
   }
 );
+
+// A broker that sends a refusal's headers and part of its body, then stalls: the body is cut off
+// when the check stops (here by its caller, sooner than ENROLLMENT_CHECK_MS), and the refusal says
+// it timed out rather than reading the cut-off body as a bare status.
+test("a check whose answer's body stalls is refused naming the timeout, not the status", async () => {
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch: () =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"code":"ENROLLMENT_NOT_LI'));
+          },
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      ),
+  });
+  stops.push(() => server.stop(true));
+  const record = await signedIn(PERSON, { enrollment_id: ENROLLMENT });
+  const refusal = await enrollmentEnded(
+    `http://127.0.0.1:${server.port}`,
+    record,
+    fetch,
+    AbortSignal.timeout(300)
+  ).then(
+    () => null,
+    (error: unknown) => error as Error
+  );
+  expect(refusal?.message).toBe(
+    `ask the broker whether ${PERSON}'s sign-in holds a live enrollment, since this machine cannot renew it (GET ${ENROLLMENT_SELF_PATH}): TimeoutError (message withheld)`
+  );
+  expect(refusal).toBeInstanceOf(BrokerTradeFailedError);
+});
 
 test("a sign-in made with another client than this machine has, holding no enrollment, is passed over", async () => {
   const broker = standIn({ status: 200, body: {} });
