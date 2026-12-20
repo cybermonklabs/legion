@@ -100,7 +100,8 @@ const shortDeadline = 4 * time.Second
 // RequestTimeout waits (left) is half of what is left, where the shared give-up would leave a
 // millisecond, and Context's deadline lies between halfway to the deadline and the deadline,
 // where testwait.Context's has passed. A fact that never holds fails until at its end, halfway to
-// the deadline and not before, naming what it waited for and testDeadline.
+// the deadline and not before, naming what it waited for and testDeadline. A deadline that has
+// already passed puts the wait's end at that deadline itself, never after it.
 func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 	// Not parallel: a tight wall-clock bound: its waits end halfway to a deadline shortDeadline away,
 	// and its receive fails when the machine holds its goroutine 100 ms, as a test running beside it
@@ -161,6 +162,18 @@ func TestTheWaitsOnAServersOwnFactEndHalfwayToAShortDeadline(t *testing.T) {
 		if !strings.Contains(never.message, want) {
 			t.Errorf("the wait on a fact that never holds failed with %q, want it to say %q", never.message, want)
 		}
+	}
+
+	// A deadline that has already passed, as a stall before the wait begins leaves it: the wait's
+	// end is that deadline itself, never after it, so a check that a failure names no moment past
+	// the deadline the call was given holds whatever the stall was (testDeadline clamps what is
+	// left at zero). The wait gives up at once either way; the clamp decides only the moment the
+	// failure names, which TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline reads.
+	passed := time.Now().Add(-time.Second)
+	stalled := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: passed}
+	if stalledEnd := boundOf(stalled); !stalledEnd.bounded || !stalledEnd.end.Equal(passed) {
+		t.Errorf("a wait whose deadline passed a second ago ends at %s (bounded %t), want the deadline itself, %s",
+			stalledEnd, stalledEnd.bounded, passed.Format(time.RFC3339Nano))
 	}
 }
 
@@ -360,12 +373,25 @@ func (f *fatalRecorder) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+// recordsOwnFailure marks fatalRecorder as a selfRecorder: its Fatalf records the message, so
+// gaveUp need not copy it to stderr.
+func (f *fatalRecorder) recordsOwnFailure() {}
+
 func (f *fatalRecorder) Deadline() (time.Time, bool) {
 	if timed, ok := f.TB.(interface{ Deadline() (time.Time, bool) }); ok {
 		return timed.Deadline()
 	}
 	return time.Time{}, false
 }
+
+// deadlineRecorder is fatalRecorder with a test binary deadline of its own, given when the handle is
+// made, which testDeadline and the shared wait read in place of the test's.
+type deadlineRecorder struct {
+	*fatalRecorder
+	deadline time.Time
+}
+
+func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
 
 // A test gets one account however often it asks, so every connection it makes reaches the streams
 // any other made; a subtest gets an account of its own, where none of its parent's streams is.

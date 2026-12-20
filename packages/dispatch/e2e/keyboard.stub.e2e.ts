@@ -275,11 +275,41 @@ boardTest(
       "Board",
       "Writing",
     ]);
-    // Writing, after the page's scopes, names the keys that move a list item and the two ways out
-    // of a list; they are no keymap bindings, so each always applies.
+    // Writing, after the page's scopes, lists 15 rows that are no keymap bindings, so each always
+    // applies: its keys in order, and each list key by its label.
     const writing = dialog.getByRole("region", { exact: true, name: "Writing" });
-    await expect(writing.getByRole("listitem")).toHaveCount(4);
+    await expect(writing.getByRole("listitem")).toHaveCount(15);
+    await expect(writing.locator("kbd")).toHaveText([
+      "Ctrl+Enter",
+      "Enter",
+      "Enter",
+      "Shift+Enter",
+      "/",
+      "!",
+      "@",
+      "#",
+      "[[",
+      "Enter",
+      "Shift+Enter",
+      "Enter",
+      "Shift+Enter",
+      "Tab",
+      "Shift+Tab",
+      "Control+M",
+      "Tab",
+      "Control+M",
+      "Shift+Tab",
+    ]);
+    await expect(writing.locator('li[data-enabled="true"]')).toHaveCount(15);
     for (const [label, keys] of [
+      [
+        "With the cursor in or after a list item's words, end the line there and start the next item with the line's indent and quote marks, its outer markers written as spaces of their width, and its last marker: a number counts on, and a task gets an empty box. Shift+Enter in the live view's box and the new issue page's bottom box",
+        ["Enter", "Shift+Enter"],
+      ],
+      [
+        "With the cursor at the end of a list item that holds only its marker, end the list: the line keeps only its quote marks, and the cursor goes to a new line below that starts with them. Shift+Enter in the live view's box and the new issue page's bottom box",
+        ["Enter", "Shift+Enter"],
+      ],
       ["Indent a list item", ["Tab"]],
       ["Outdent a list item", ["Shift+Tab"]],
       ["Leave a list to the next control", ["Control+M", "Tab"]],

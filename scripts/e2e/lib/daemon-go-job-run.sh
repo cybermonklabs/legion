@@ -5,7 +5,10 @@ set -euo pipefail
 
 daemon_go_results() {
   local log=$1 names=$2 module=$3
-  jq -nr --argjson names "$names" --arg module "$module" '
+  # A step's names can pass the 128 KiB cap on one argument once written as JSON, so jq reads them
+  # from a file.
+  jq -nr --slurpfile names <(printf '%s' "$names") --arg module "$module" '
+    $names[0] as $names |
     def package_name:
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
@@ -118,7 +121,7 @@ daemon_go_main() {
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT -u CONFIG go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }

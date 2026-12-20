@@ -240,8 +240,8 @@ func TestTheEndOfAJoinForATaskHeldByChildrenStartsNothingUntilReturn(t *testing.
 // carried to the new generation holds no held start and every task of it joins as it would with no
 // child open: version 2 adds f beside the owner a, whose join is queued at generation 1 and has
 // not ended, and the re-admission of the issue clears the wait and carries its run to generation 2
-// (record.Store.CarryPlan). The settle of that fact runs joinAgain, which queues f's join at
-// generation 2:
+// (record.Store.CarryPlan). The settle of that fact has the workflow core join its carried waits
+// (joinCarried), which queues f's join at generation 2:
 //
 //   - an unrelated task at a new generation joins and starts while the child is open: the end of
 //     that join starts f's implementer once, the child still open, and a at generation 2 stands at

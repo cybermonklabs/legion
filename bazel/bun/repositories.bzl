@@ -154,10 +154,10 @@ def _bun_install_impl(rctx):
     rctx.delete(cache)
     rctx.delete(home)
 
-    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's package.json,
+    # The runner (bazel/bun/runner.sh) finds node_modules beside this repository's workspaces.txt,
     # and each workspace's own node_modules under the directories this file lists.
     rctx.file("workspaces.txt", "".join([workspace + "\n" for workspace in workspaces]))
-    rctx.file("BUILD.bazel", """exports_files(["package.json"], visibility = ["//visibility:public"])
+    rctx.file("BUILD.bazel", """exports_files(["package.json", "workspaces.txt"], visibility = ["//visibility:public"])
 """)
 
 def _normalize(path):
