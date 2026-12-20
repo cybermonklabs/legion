@@ -1,12 +1,15 @@
 package wrapped
 
 import (
+	"bytes"
 	"flag"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -105,5 +108,58 @@ func TestServicesTools(t *testing.T) {
 	conn.Close()
 	if os.Getenv("LEGION_DEADLINE_END") == "" {
 		t.Fatal("whole-run deadline missing")
+	}
+}
+
+// underSampler reports whether a process above this one runs bazel/tools/race_memory.py, the
+// sampler of a target's memory cap. The walk ends at the first process of the PID namespace.
+func underSampler(t *testing.T) bool {
+	t.Helper()
+	for pid := os.Getppid(); pid > 1; {
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil {
+			t.Fatalf("read the command of process %d: %v", pid, err)
+		}
+		if bytes.Contains(cmdline, []byte("race_memory.py")) {
+			return true
+		}
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			t.Fatalf("read the parent of process %d: %v", pid, err)
+		}
+		// The parent is the second field after the command, which ends at the last ')'.
+		fields := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if len(fields) < 2 {
+			t.Fatalf("process %d: no parent in %q", pid, stat)
+		}
+		parent, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatalf("process %d: parent %q: %v", pid, fields[1], err)
+		}
+		pid = parent
+	}
+	return false
+}
+
+// TestMemoryCap runs in the capped fixtures of contract.bzl: the test binary runs under the
+// sampler, with its cap and the target's own env.
+func TestMemoryCap(t *testing.T) {
+	userEnv(t)
+	if got := os.Getenv("RACE_MEM_LIMIT_KB"); got != "8388608" {
+		t.Errorf("RACE_MEM_LIMIT_KB = %q, want the target's cap 8388608", got)
+	}
+	if !underSampler(t) {
+		t.Error("no process above the test runs race_memory.py, so its cap is not enforced")
+	}
+}
+
+// TestNoMemoryCap runs in a part of a capped base that names no cap of its own.
+func TestNoMemoryCap(t *testing.T) {
+	userEnv(t)
+	if got := os.Getenv("RACE_MEM_LIMIT_KB"); got != "" {
+		t.Errorf("RACE_MEM_LIMIT_KB = %q, inherited from the part's base", got)
+	}
+	if underSampler(t) {
+		t.Error("the part runs under race_memory.py, a cap it inherited from its base")
 	}
 }

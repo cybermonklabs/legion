@@ -24,13 +24,17 @@ const (
 	GapBodyOmitted = "body_omitted"
 	// GapGone: GitHub answered 404 or 410 to a read of the run or suite itself.
 	GapGone = "gone"
-	// GapSuiteMissing: a stored run names a suite the record does not hold, while the newest
-	// workflow-run attempt of that suite the record holds is stored completed.
+	// GapSuiteMissing: a suite's completion is owed. The newest workflow-run attempt of the suite
+	// the record holds is stored completed, and either a stored run names the suite and the record
+	// does not hold it, or the record holds it not completed by that attempt (CurrentCompletion
+	// false).
 	GapSuiteMissing = "suite_missing"
 	// GapSuiteRunning: the suite runs (plan D15's running-suite gap): a stored run names a suite
 	// the record does not hold and the newest attempt of that suite it holds is not completed (or
-	// none is held), or the record holds the suite but not completed by its newest attempt
-	// (CurrentCompletion false: in progress, or completed by an earlier attempt). GitHub sends a
+	// none is held), or the record holds the suite not completed by its newest attempt
+	// (CurrentCompletion false: in progress, or completed by an earlier attempt) and that attempt is
+	// not stored completed. A held suite of another App that no stored run names is no gap: GitHub
+	// queues one on every push for each App that may write checks (Suite.canHold). GitHub sends a
 	// GitHub Actions suite's check_suite only once it completes, so this gap is normal while the
 	// suite runs.
 	GapSuiteRunning = "suite_running"
@@ -243,7 +247,9 @@ const runPlacements = `select r.check_run_id, coalesce(j.run_attempt, r.listed_a
 //     workflow-run attempt of the suite the record holds is not completed, else GapSuiteMissing);
 //   - a GitHub Actions suite with no workflow-run attempt, or whose attempts do not run from 1
 //     without a hole (the run keeps its newest 100, so a suite holding 100 counts from its oldest);
-//   - a suite held but not completed by its newest attempt (GapSuiteRunning: CurrentCompletion);
+//   - a suite held but not completed by its newest attempt (CurrentCompletion), where it is GitHub
+//     Actions' or names no App, or a stored run names it: GapSuiteMissing where that attempt is
+//     stored completed, else GapSuiteRunning;
 //   - a suite completed by its newest attempt and short of its runs (ShortOf);
 //   - a suite stored from a marker with no read since, or gone;
 //   - a status context stored from a marker with no later status of it since (GapBodyOmitted);
@@ -427,13 +433,33 @@ func (h *Head) readSuites(ctx context.Context, q store.Queryer, repo, sha string
 		}
 		switch {
 		case !CurrentCompletion(s, *h):
-			h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteRunning})
+			if s.canHold() || slices.Contains(named, s.ID) {
+				h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: s.notCurrentReason()})
+			}
 		case ShortOf(s, *h):
 			h.Missing = append(h.Missing, Gap{SuiteID: s.ID, Reason: GapSuiteShort})
 		}
 	}
 	h.Missing = append(h.Missing, marks...)
 	return nil
+}
+
+// canHold reports whether a suite that has not completed keeps the head from being whole while no
+// stored run names it: GitHub Actions' suite, or one that names no App (contracts.GithubSuiteCanHold).
+// GitHub makes every other App that may write checks a suite on every push, queued until that App
+// adds a run, so such a suite with no run is no CI result of the head.
+func (s Suite) canHold() bool {
+	return s.AppID == 0 || contracts.GithubSuiteCanHold(strconv.FormatInt(s.AppID, 10))
+}
+
+// notCurrentReason is the gap of a held suite whose completion is not current: GapSuiteMissing
+// where its newest workflow-run attempt is stored completed, so its completion is owed, else
+// GapSuiteRunning.
+func (s Suite) notCurrentReason() string {
+	if w := s.Workflow; w != nil && len(w.Attempts) > 0 && w.Attempts[len(w.Attempts)-1].Completed {
+		return GapSuiteMissing
+	}
+	return GapSuiteRunning
 }
 
 // attemptsGap is the gap of a GitHub Actions suite's attempts, "" where they are whole: none

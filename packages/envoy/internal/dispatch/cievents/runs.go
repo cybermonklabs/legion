@@ -139,19 +139,12 @@ type runRow struct {
 	ID, RepositoryID int64
 	Repo, HeadSHA    string
 	runState
+	rowFacts
 	Unresolved                      bool
 	UnresolvedAt                    *time.Time
 	BodyOmitted, Gone               bool
-	FirstStoredAt                   time.Time
-	FirstDeliveryAt, LastDeliveryAt *time.Time
-	LastMessageAt                   time.Time
-	ReadAt                          *time.Time
-	ReadStatus                      *int32
-	ReadPhase                       *string
 	ReadBoundary, ReadBoundaryEpoch *int64
 	ReadBoundaryAt                  *time.Time
-	StreamSeq, StreamEpoch          int64
-	Delivery                        string
 	Stub                            bool
 	ListedAttempt                   *int16
 }
@@ -265,36 +258,26 @@ func (r *runRow) served() served {
 	}
 }
 
-// incoming is one check_run message as the handler applies it.
+// incoming is one check_run message as the handler applies it: its lane facts and the run it
+// names.
 type incoming struct {
+	laneFacts
 	id     int64
 	repo   string // owner/repo, as the message spells it
 	repoID int64  // 0 where the message names none (a marker, a repair answer)
 	sha    string
 
-	marker   bool   // a marker of a delivery whose body the lane left out
-	delivery bool   // a GitHub delivery (or its marker, or its replay)
-	fields   object // the run's members, nil where the message carries no state of it
-
-	read       *cievidence.ReadPoint // a repair answer's read, nil for a delivery
-	readAt     time.Time
-	readStatus int32
-	readPhase  string
-	listed     int16 // the attempt a suite's runs listing placed the run in, 0 for any other message
-
-	epoch       int64
-	seq         int64
-	publishedAt time.Time
-	claim       string
+	marker bool   // a marker of a delivery whose body the lane left out
+	fields object // the run's members, nil where the message carries no state of it
+	listed int16  // the attempt a suite's runs listing placed the run in, 0 for any other message
 }
 
 // incomingOf reads msg: a repair answer of one run, a marker, or a GitHub delivery.
 func incomingOf(msg Message) (incoming, error) {
-	in := incoming{epoch: msg.StreamEpoch, seq: int64(msg.StreamSeq), publishedAt: msg.PublishedAt.UTC(), claim: clean(msg.ID)}
+	in := incoming{laneFacts: laneFactsOf(msg)}
 	if r := msg.Repair; r != nil {
 		return in.ofRepair(r)
 	}
-	in.delivery = true
 	var top object
 	if err := json.Unmarshal([]byte(msg.Envelope.Payload), &top); err != nil {
 		return incoming{}, fmt.Errorf("decode the payload: %w", err)
@@ -334,8 +317,6 @@ func (in incoming) ofRepair(r *contracts.CIRepair) (incoming, error) {
 		return incoming{}, fmt.Errorf("the answer names %s %d, no check run", r.Kind, r.ObjectID)
 	}
 	in.id, in.repo, in.sha = r.ObjectID, clean(r.Repo), clean(r.HeadSHA)
-	in.read = &cievidence.ReadPoint{Boundary: r.Boundary, BoundaryEpoch: r.BoundaryEpoch, ReadAt: r.ReadAt.UTC()}
-	in.readAt, in.readStatus, in.readPhase = r.ReadAt.UTC(), int32(r.Status), clean(r.Phase)
 	if r.Status != 200 || r.TooLarge || len(r.Body) == 0 {
 		return in, nil
 	}
@@ -388,11 +369,10 @@ func (in incoming) withRun(checkRun object, want int64) (incoming, error) {
 func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 	next := held
 	if !found {
-		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, FirstStoredAt: in.publishedAt,
-			LastMessageAt: in.publishedAt}
+		next = runRow{ID: in.id, RepositoryID: in.repoID, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
 		if in.fields == nil && !in.marker {
 			next.Stub = true
-			in.observe(&next, true)
+			in.observe(&next.rowFacts, true)
 		}
 	}
 	if in.fields != nil || in.marker {
@@ -404,33 +384,20 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 	if next.HeadSHA == "" {
 		next.HeadSHA = in.sha
 	}
-	next.LastMessageAt = latest(next.LastMessageAt, in.publishedAt)
 	if in.listed > 0 && (next.ListedAttempt == nil || *next.ListedAttempt < in.listed) {
 		next.ListedAttempt = new(in.listed)
 	}
-	if in.delivery {
-		next.FirstDeliveryAt = earliestOf(next.FirstDeliveryAt, in.publishedAt)
-		next.LastDeliveryAt = latestOf(next.LastDeliveryAt, in.publishedAt)
-		next.Gone = false
+	if gone, keep := in.note(&next.rowFacts); !keep {
+		next.Gone = gone
 	}
-	if in.read != nil && (next.ReadAt == nil || !in.readAt.Before(*next.ReadAt)) {
-		next.ReadAt, next.ReadStatus, next.ReadPhase = &in.readAt, &in.readStatus, nullText(in.readPhase)
-		switch {
-		case in.readStatus == 200:
-			next.Gone = false
-		case (in.readStatus == 404 || in.readStatus == 410) && in.readPhase != contracts.RepairPhaseToken:
-			next.Gone = true
-		}
-	}
-	if in.read != nil && in.fields != nil && next.BodyOmitted &&
-		positionAtOrBefore(held.StreamEpoch, held.StreamSeq, in.read.BoundaryEpoch, int64(in.read.Boundary)) {
+	if in.fields != nil && next.BodyOmitted && in.readsAfterMarker(held.rowFacts) {
 		next.BodyOmitted = false
 	}
 
 	switch {
 	case in.marker:
 		next.BodyOmitted = true
-		in.observe(&next, !found)
+		in.observe(&next.rowFacts, !found)
 	case in.fields != nil:
 		state := merge(held.runState, in.fields)
 		if !found || held.Status == "" {
@@ -438,7 +405,7 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 			in.takeState(&next, state)
 			break
 		}
-		incomingRun := (&runRow{ID: in.id, runState: state, StreamSeq: in.seq, StreamEpoch: in.epoch}).checkRun()
+		incomingRun := (&runRow{ID: in.id, runState: state, rowFacts: rowFacts{StreamSeq: in.seq, StreamEpoch: in.epoch}}).checkRun()
 		incomingRun.Read = in.read
 		order := cievidence.CompareRun(held.checkRun(), incomingRun)
 		if order == cievidence.Newer && in.read != nil && held.ReadBoundary != nil && !held.Unresolved &&
@@ -458,13 +425,13 @@ func (in incoming) onto(held runRow, found bool) (*runRow, bool) {
 			} else {
 				// A delivery of the same observation takes its position, not its state: a read
 				// settles the run only once it began after the state was last observed.
-				in.observe(&next, false)
+				in.observe(&next.rowFacts, false)
 			}
 		case cievidence.Unresolved:
 			next.Unresolved, next.UnresolvedAt = true, &in.publishedAt
 			if in.read == nil {
 				// A read settles the run only once it began after every differing completion.
-				in.observe(&next, false)
+				in.observe(&next.rowFacts, false)
 			}
 		}
 	}
@@ -482,25 +449,7 @@ func (in incoming) takeState(next *runRow, state runState) {
 		in.setPoint(next)
 	}
 	// While the run is body_omitted, its position stays at or after the marker's.
-	in.observe(next, !next.BodyOmitted)
-}
-
-// observed is the stream position at which the message observed the run: a delivery's own, or a
-// read answer's boundary, the stream's position when the read began (D19).
-func (in incoming) observed() (epoch, seq int64) {
-	if in.read != nil {
-		return in.read.BoundaryEpoch, int64(in.read.Boundary)
-	}
-	return in.epoch, in.seq
-}
-
-// observe moves next's stream position, and its claim with it, to where the message observed the
-// run: always where back is true, else only where that is later than the position held.
-func (in incoming) observe(next *runRow, back bool) {
-	epoch, seq := in.observed()
-	if back || positionAfter(epoch, seq, next.StreamEpoch, next.StreamSeq) {
-		next.StreamEpoch, next.StreamSeq, next.Delivery = epoch, seq, in.claim
-	}
+	in.observe(&next.rowFacts, !next.BodyOmitted)
 }
 
 // readBeganBefore reports whether the read answer's read began before held's state was last

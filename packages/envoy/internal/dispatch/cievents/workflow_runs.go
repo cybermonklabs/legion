@@ -8,12 +8,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // workflowRunEffect is the workflow_run handler's claim of a message in applied_deliveries.
@@ -421,7 +421,7 @@ func (in incomingAttempt) merge(held attemptState) attemptState {
 	run := in.fields
 	_ = run.number("check_suite_id", &s.CheckSuiteID)
 	if run.text("path", &s.Path) == nil {
-		s.Path = cutBytes(s.Path, maxPathBytes)
+		s.Path, _ = text.HeadBytes(s.Path, maxPathBytes)
 	}
 	_ = run.text("event", &s.Event)
 	_ = run.text("status", &s.Status)
@@ -443,16 +443,4 @@ func (in incomingAttempt) merge(held attemptState) attemptState {
 		s.UpdatedAt = utc(updated)
 	}
 	return s
-}
-
-// cutBytes is s cut to at most limit bytes, on a UTF-8 boundary.
-func cutBytes(s string, limit int) string {
-	if len(s) <= limit {
-		return s
-	}
-	cut := limit
-	for cut > 0 && !utf8.RuneStart(s[cut]) {
-		cut--
-	}
-	return s[:cut]
 }
