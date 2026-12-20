@@ -70,8 +70,8 @@ def dispatch_build_test(
         inner's Go timeout is what is left of it once the builds are prepared, which
         bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
-      env_inherit: variables the tests read from the leg, beyond the two the preparation reads
-        (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
+      env_inherit: variables the tests read from the leg, beyond the ones the preparation reads
+        (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
       tags: the target's tags; no-sandbox among them.
       tools: tools of bazel/tools/defs.bzl's TOOLS that with-tools.sh readies before the runner:
         bun and bun_checkout for a scenario whose tests bundle or run this tree's dispatch
@@ -107,6 +107,8 @@ def dispatch_build_test(
     args += ["$(rootpath %s)" % inner] + inner_args
 
     inherited = list(env_inherit)
+    if "LEGION_BASE_SHA" not in inherited:
+        inherited.append("LEGION_BASE_SHA")
     if [build for build in builds.values() if build != "same"] or base:
         inherited.append("DISPATCH_BUILD_CACHE")
     if "previous" in builds.values():

@@ -600,8 +600,14 @@ go_test_part(
 
 # The real-server grant rows (test_groups.bzl's NATS_GRANT_SERVERS), apart from daemon_test's other
 # tests: they start nats-server containers of the two hub releases through the image helper, which
-# needs the host's Docker socket, so this part runs outside the sandbox with no service. It reads
-# no Postgres, and the two empty URLs keep the job's NATS from it.
+# needs the host's Docker socket, so this part runs outside the sandbox (no-sandbox, which a service
+# owner keeps: bazel/go/services.bzl's service_test_tags). Both rows open a database on a Postgres
+# server of the part's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
+# (testdb.RequireUnderBazel). It reads no server a job runs: not daemon_test's job Postgres
+# (job_services, which needs a service of the target's own: bazel/go/services.bzl's
+# job_services_error), nor the job's NATS; a server of its own also lets a run without the job's
+# LEGION_TEST_PG_DSN run both rows. env_inherit drops daemon_test's LEGION_TEST_OMP, which neither
+# row runs.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
@@ -614,15 +620,13 @@ go_test_part(
     deadline = 900,
     env = _DAEMON_TEST_ENV | {
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
-        "LEGION_TEST_NATS_MONITOR_URL": "",
-        "LEGION_TEST_NATS_URL": "",
     },  # keep
     env_inherit = [],
-    services = [],
+    job_services = [],
+    services = ["postgres"],
     shared = True,
     tags = [
         "no-sandbox",
-        "requires-network",
         "x86_64",
     ],
 )
@@ -749,7 +753,7 @@ with_tools_test(
     job_services = ["postgres"],
     services = ["nats_jetstream"],
     # no-sandbox keeps this service owner outside the sandbox (bazel/go/services.bzl's
-    # service_test_tags names it as the one such owner): its chain builds cmd/legion with the host's
+    # service_test_tags names it as one such owner): its chain builds cmd/legion with the host's
     # go from the checkout and runs the declared Claude Code under the runner's HOME. A prebuilt
     # //packages/daemon/cmd/legion (LEGION_TEST_BUILD_LEGION) and no checkout read let it run in the
     # sandbox, and the exception goes.
