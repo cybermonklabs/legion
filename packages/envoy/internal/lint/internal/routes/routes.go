@@ -138,6 +138,7 @@ var Unmodelled = map[string]map[string]string{
 		"AbsentFields":            "the members its answer at a past time can leave out",
 		"Freshness":               "its freshness class",
 		"Deadline":                "its deadline class",
+		"ProjectScopedCallers":    "that every caller holds a project-scoped credential, which the route tour reads",
 	},
 }
 

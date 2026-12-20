@@ -27,6 +27,7 @@ var _ = moduleRoutes("dispatch-legion",
 	"GET /api/v2/projects/{key}/legion/daemon",
 	"GET /api/v2/projects/{key}/legion/observations",
 	"GET /api/v2/projects/{key}/plans",
+	"POST /api/v2/projects/{key}/legion-outages",
 	"PUT /api/v1/issues/{key}/steps/{id}/commit-set",
 	"PUT /api/v1/projects/{key}/legion/daemon",
 	"PUT /api/v2/issues/{key}/plans/{id}",
@@ -56,6 +57,20 @@ var _ = AddReadRowDriveCopies(map[string]driveCopy{
 	"GET /api/v2/projects/{key}/legion/observations": {from: "GET /api/v1/projects/{key}/legion/observations"},
 	"GET /api/v2/projects/{key}/plans":               {from: "GET /api/v1/projects/{key}/plans"},
 	"GET /api/v2/issues/{key}/step-tasks":            {from: "GET /api/v1/issues/{key}/steps", target: "/api/v2/issues/$issue/step-tasks"},
+})
+
+var _ = AddV2CreateCalls(map[string]v2CreateCall{
+	// The outage route opens the project's one outage issue, with its spec, and records the
+	// obligation as a comment on it. Only /api/v2 serves it (declareRow, onlyV2), and only the
+	// project's own proven daemon may call it, so a join is sent as the daemon of the fixture's
+	// project, held to a 2xx, and the issue, its spec and the comment are held to their nodes.
+	"POST /api/v2/projects/{key}/legion-outages": {
+		postCall: postCall{succeeds: true, body: map[string]any{
+			"action": "join", "item": 1, "effect": 1, "kind": "step",
+			"subject": "LOCK-1/a/1/tester/1", "episode": 1, "last_error": "launch refused",
+		}},
+		daemon: true,
+	},
 })
 
 var _ = AddGoingMutatingRoutesWithNoTool([]string{
@@ -189,5 +204,40 @@ func stepsTourSteps() []tourStep {
 			},
 			Missing: []tourMissing{{Param: "key", Value: "NOPE", Code: apicode.ProjectNotFound}},
 		},
+	}
+}
+
+var _ = AddTourSteps("legion-outages", legionOutagesTourSteps)
+
+// legionOutagesTourSteps are the route tour's step of the dedicated outage route: a project's own
+// proven daemon opens the project's one outage issue with a join. The daemon credential is a broker
+// token proving session legion-daemon:<key>, naming the project, holding legion-status.
+func legionOutagesTourSteps() []tourStep {
+	return []tourStep{
+		{
+			Method: http.MethodPost, Pattern: "/projects/{key}/legion-outages", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				project := tour.project(t)
+				return outageByItsDaemon(t, tour, project, map[string]any{
+					"action": "join", "item": 1, "effect": 1, "kind": "step",
+					"subject": project + "-9/a/1/tester/1", "episode": 1, "last_error": "no start error is recorded",
+				})
+			},
+			Missing: []tourMissing{{Param: "key", Value: "NOPE-404", Code: apicode.ProjectScope}},
+		},
+	}
+}
+
+// outageByItsDaemon is a request to key's outage route as key's own proven daemon.
+func outageByItsDaemon(t *testing.T, tour *routeTour, key string, body map[string]any) tourRequest {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	token := "a-tour-outage-daemon-token-" + key
+	answer := liveDaemonTokenOf(caller.jkt, key)
+	tour.brokerTokens.Says(token, answer)
+	return tourRequest{
+		Path: map[string]string{"key": key},
+		Body: body,
+		As:   tourCaller{Token: token, Broker: caller},
 	}
 }

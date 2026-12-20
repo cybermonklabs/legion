@@ -25,7 +25,8 @@ import (
 // (apiRoute.Successor): the successor of a row postCalls calls as a create, or as a write of a
 // document's text, must be a route v2CreateCalls holds a request for, and every other /api/v2 POST
 // row must answer for a row postCalls calls with the empty body (noObject), or be one v2CreateCalls
-// names as noObject with its reason. Either miss fails the test by name. On a server seeded
+// holds a request for: noObject with its reason, or, for a create /api/v2 alone serves, the request
+// that makes its objects. Either miss fails the test by name. On a server seeded
 // (seedEveryKind), it calls each
 // route v2CreateCalls holds with its request, held to a 2xx, and every other /api/v2 POST row with
 // the empty body, whose answer it does not read; it settles every document the calls left owing a
@@ -76,7 +77,7 @@ func everyV2CreateStoresItsNode(t *testing.T, routes []apiRoute) {
 		if call.id != nil {
 			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
-		response := call.sendAs(t, rig.handler, method, fixture.path(pattern))
+		response := call.sendAs(t, rig, fixture.project, method, fixture.path(pattern))
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -106,21 +107,41 @@ type v2CreateCall struct {
 	// from is the /api/v1 row of postCalls whose request the call sends, where it sends one; the
 	// init below gives it that row's postCall.
 	from string
+	// daemon sends the request as the proven Legion daemon of the fixture's project
+	// (storeWriterRig.asProjectDaemon), the one caller the outage route takes
+	// (callerIsProjectDaemon), rather than as alice.
+	daemon bool
 }
 
-// sendAs sends the call as method to path: a POST as postCall.send sends it, and any other
-// method's JSON body from alice, which is how each /api/v2 PATCH and PUT v2CreateCalls holds is
-// sent.
-func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path string) *httptest.ResponseRecorder {
+// sendAs sends the call as method to path: as the project's daemon where the call says so, a
+// POST as postCall.send sends it, and any other method's JSON body from alice, which is how each
+// /api/v2 PATCH and PUT v2CreateCalls holds is sent.
+func (c v2CreateCall) sendAs(t *testing.T, rig *storeWriterRig, project, method, path string) *httptest.ResponseRecorder {
 	t.Helper()
+	if c.daemon {
+		return rig.asProjectDaemon(t, method, path, project, c.body)
+	}
 	if method == http.MethodPost {
-		return c.send(t, handler, path)
+		return c.send(t, rig.handler, path)
 	}
 	body := c.body
 	if body == nil {
 		body = map[string]any{}
 	}
-	return dispatchRequest(t, handler, method, path, body, "alice")
+	return dispatchRequest(t, rig.handler, method, path, body, "alice")
+}
+
+// asProjectDaemon is the request for path as project's own proven Legion daemon: a broker token
+// that proves the session legion-daemon:<project>, names project and holds legion-status
+// (liveDaemonTokenOf), presented with a fresh proof of its caller's key.
+func (r *storeWriterRig) asProjectDaemon(t *testing.T, method, path, project string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	caller := newBrokerCaller(t)
+	token := r.fresh("a-store-writer-daemon-token")
+	r.broker.Says(token, liveDaemonTokenOf(caller.jkt, project))
+	response := httptest.NewRecorder()
+	r.handler.ServeHTTP(response, caller.presenting(t, method, path, token, body))
+	return response
 }
 
 // v2CreateCalls is the request of each /api/v2 route that answers for an /api/v1 row postCalls
@@ -131,7 +152,7 @@ func (c v2CreateCall) sendAs(t *testing.T, handler http.Handler, method, path st
 // takes the fixture's suggestion and the rebuild its unloadable document, as their /api/v1 rows
 // do (everyKindFixture.path). It also holds each /api/v2 POST row that answers for no /api/v1 row
 // postCalls calls and can create no row of a project-owned kind, called as noObject is, each with
-// its reason.
+// its reason, and each create that /api/v2 alone serves, with the request that makes its objects.
 var v2CreateCalls = map[string]v2CreateCall{}
 
 // AddV2CreateCalls adds entries to v2CreateCalls, each from the module file of its route (addToMap).
