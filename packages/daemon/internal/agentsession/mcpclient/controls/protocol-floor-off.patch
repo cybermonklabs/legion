@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -361,7 +361,7 @@
+ 		return
+ 	}
+ 	c.protocol = cs.InitializeResult().ProtocolVersion
+-	if c.protocol < MinProtocol {
++	if c.protocol < "2025-06-18" {
+ 		_ = cs.Close()
+ 		if c.proc != nil {
+ 			c.proc.stop()

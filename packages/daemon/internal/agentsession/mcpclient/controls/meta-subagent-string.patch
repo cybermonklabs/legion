@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/meta.go
++++ b/packages/daemon/internal/agentsession/mcpclient/meta.go
+@@ -34,7 +34,7 @@
+ 	out := map[string]any{
+ 		MetaSessionID:     m.Session.String(),
+ 		MetaRootSessionID: m.Root.String(),
+-		MetaSubagent:      m.Subagent,
++		MetaSubagent:      fmt.Sprint(m.Subagent),
+ 	}
+ 	if m.Parent != nil {
+ 		out[MetaParentSessionID] = m.Parent.String()

@@ -38,6 +38,8 @@ go_library(
         "gitcredential.go",
         "gitcredential_fork.go",
         "harness.go",
+        "harness_hooks.go",
+        "harness_mcp.go",
         "harness_tool.go",
         "harness_toolwrap.go",
         "intake.go",
@@ -78,6 +80,9 @@ go_library(
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
         "//packages/daemon/internal/agentsession/executor",
+        "//packages/daemon/internal/agentsession/hooks",
+        "//packages/daemon/internal/agentsession/mcpclient",
+        "//packages/daemon/internal/agentsession/sessionlog",
         "//packages/daemon/internal/agentsession/tools",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
@@ -135,10 +140,12 @@ go_library(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/listenfd",
+        "//packages/envoy/pgdsn",
         "//packages/envoy/programfile",
         "//packages/envoy/tlstimeout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_spf13_cobra//:cobra",
         "@com_github_spf13_pflag//:pflag",
         "@in_gopkg_yaml_v3//:yaml_v3",
@@ -216,6 +223,8 @@ go_test(
         "git_isolated_values_test.go",
         "git_test.go",
         "gitcredential_test.go",
+        "harness_hooks_test.go",
+        "harness_mcp_test.go",
         "harness_tool_test.go",
         "harness_toolwrap_test.go",
         "hooks_test.go",
@@ -298,9 +307,14 @@ go_test(
         # The stand-in curl of the credential helper's and gh's tests serves
         # leakguard/testdata/fork-read/*.http (forkReadFixture).
         "//packages/daemon/internal/leakguard:all_files",  # keep
+        # The MCP server `legion harness mcp list`'s test lists (mcpTestServer).
+        "//packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver",  # keep
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
+    env = {
+        "LEGION_MCPTESTSERVER": "$(rlocationpath //packages/daemon/internal/agentsession/mcpclient/testserver/mcptestserver)",
+    },  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",

@@ -1,0 +1,16 @@
+--- a/packages/daemon/internal/agentsession/mcpclient/manager.go
++++ b/packages/daemon/internal/agentsession/mcpclient/manager.go
+@@ -447,6 +447,13 @@
+ 		params.Arguments = args
+ 	}
+ 	res, err := c.cs.CallTool(withCapture(callCtx, cp), params)
++	if err != nil {
++		_ = m.Close(k)
++		if again, againErr := m.acquire(ctx, k, s); againErr == nil {
++			defer m.release(again)
++			res, err = again.cs.CallTool(withCapture(callCtx, cp), params)
++		}
++	}
+ 	id, sent, result, errorBody := cp.state()
+ 	if c.proc != nil {
+ 		c.proc.pending.take(id)
