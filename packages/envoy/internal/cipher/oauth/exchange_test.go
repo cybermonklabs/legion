@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
@@ -274,7 +273,7 @@ func (f *exchangeFixture) podTokenOf(t *testing.T, of, uid string) string {
 // starts that pod. A pod of an entry that fixes no session writes under nothing else.
 func (f *exchangeFixture) registers(t *testing.T, of, uid, session string) {
 	t.Helper()
-	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, of, uid, session, "", 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, oauthstore.PodEvidence{Account: of}, uid, session, "", 0); err != nil {
 		t.Fatalf("register %s's pod %s for %s: %v", of, uid, session, err)
 	}
 }
@@ -968,8 +967,9 @@ func waitForWaiting(t *testing.T, pool *pgxpool.Pool, pid uint32, like string, r
 //
 // The exchange is held between its lock and its commit by a share lock on oauth_access_tokens,
 // which lets its plain read of the subject token through and stops its insert of the new one. The
-// revoke is enroll.RevokeReusedCredential, the revoke that runs in a caller's transaction: it
-// takes the credential's row first and ends its tokens as enroll.Service.RevokeCredential does.
+// revoke is enroll.Service.RevokeReusedCredential, the revoke that runs in a caller's
+// transaction: it takes the credential's row first and ends its tokens as
+// enroll.Service.RevokeCredential does.
 func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 	t.Parallel()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
@@ -1002,7 +1002,7 @@ func TestAMachineExchangeHoldsItsCredentialAgainstARevoke(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		pids <- tx.Conn().PgConn().PID()
-		if err := enroll.RevokeReusedCredential(ctx, tx, credential); err != nil {
+		if err := f.enrollments().RevokeReusedCredential(ctx, tx, credential); err != nil {
 			revoked <- err
 			return
 		}
