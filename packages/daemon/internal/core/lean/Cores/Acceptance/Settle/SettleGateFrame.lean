@@ -200,7 +200,8 @@ theorem planted_moves_rejected :
   · obtain ⟨h1, h2⟩ := key _ h; exact (chain_rejects h1 h2).2.2.2.2.2.2.2 rfl
 
 /-- The later passes of the copy's `Settle`, run on a planted first pass's output at `gateBase`. -/
-def later (out : Stepping) : Stepping := returnLacking (joinCarried (releaseHeldRetro (endOverRuns out none)))
+def later (out : Stepping) : Stepping :=
+  returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffs out) none)))
 
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
 left, so the `Settle` keeps each planted field, which no held move writes. -/
@@ -219,7 +220,9 @@ theorem planted_passes_rejected :
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
-    obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    obtain ⟨A, A', B, C, D, hA, hA', hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    have hc := settled_chain (moves_of_settled hA)
+    rw [hA'.1 (Or.inl (gate_kept hc.1).2.2.2.1)] at hB
     rw [settleWith_patched_at gateBase out rfl] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)

@@ -144,6 +144,18 @@ func (c composedCore) ComposedStep(ctx context.Context, tx pgx.Tx, subject strin
 	return next, effects, nil
 }
 
+// BeforeSave hands the workflow core its part of the composed step's effects before SaveAt saves
+// (Core.BeforeSave).
+func (c composedCore) BeforeSave(ctx context.Context, tx pgx.Tx, subject string, effects []composed.WorkflowEffect) error {
+	own := make([]workflow.Effect, 0, len(effects))
+	for _, e := range effects {
+		if e.Part == composed.PartWorkflow && e.Issue == subject {
+			own = append(own, e.Workflow)
+		}
+	}
+	return c.Core.BeforeSave(ctx, tx, subject, own)
+}
+
 // SaveAt persists the project table, the issue state, the live projection of each obligation and
 // the cancellation of ended points in the same transaction as the effects.
 func (c composedCore) SaveAt(ctx context.Context, tx pgx.Tx, subject string, at core.Time, was, next composed.WorkflowState) error {
@@ -371,9 +383,13 @@ func (c composedCore) startErrorOf(ctx context.Context, tx pgx.Tx, project strin
 	return issue, text, found, nil
 }
 
+// readProject is project's saved composed state (decodeProjectState). A project no apply has yet
+// locked holds no row (LockComposition creates it, '{}'), and reads as that empty table, as a read of
+// the state before any apply (corerun.Runner.StateIn) finds it.
 func (c composedCore) readProject(ctx context.Context, tx pgx.Tx, project string) (composed.WorkflowState, error) {
-	var body []byte
-	if err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body); err != nil {
+	body := []byte("{}")
+	err := tx.QueryRow(ctx, `select state from core_obligation_tables where core = $1 and project = $2`, Name, project).Scan(&body)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return composed.WorkflowState{}, err
 	}
 	state, err := decodeProjectState(body)

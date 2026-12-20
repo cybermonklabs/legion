@@ -89,7 +89,7 @@ func (g *codecGen) state() workflow.State {
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
-		RunningAgents: codecList(g, (*codecGen).agentOccupant)}
+		RunningAgents: codecList(g, (*codecGen).agentOccupant), AwaitingPerson: g.flag(), OwnState: g.text()}
 }
 
 func (g *codecGen) mergerReceipt() workflow.MergerReceipt {
@@ -222,7 +222,7 @@ func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
 func (g *codecGen) event() workflow.Event {
 	return workflow.Event{Kind: workflow.EventKind(g.text()), At: core.Time(g.num()), Report: g.report(),
 		Effect: core.EffectID(g.num()), Point: g.workPoint(), PullRequest: g.pullRequestEvent(),
-		AgentGeneration: g.num()}
+		AgentGeneration: g.num(), SignOffTask: g.text()}
 }
 
 func (g *codecGen) workPoint() workflow.WorkPoint {
@@ -293,7 +293,7 @@ func (g *codecGen) message() workflow.Message {
 func (g *codecGen) owe() workflow.Owe {
 	return workflow.Owe{Claim: g.text(), Role: g.text(), Task: g.text(), Place: g.num(),
 		Phase: workflow.Phase(g.text()), Entry: g.num(), MovedBack: g.flag(), Report: g.handoff(),
-		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag()}
+		Reason: g.text(), Failed: g.failedInput(), Resent: g.flag(), FromAgentWait: g.flag(), Accepted: g.num()}
 }
 
 func (g *codecGen) failedInput() workflow.FailedInput {

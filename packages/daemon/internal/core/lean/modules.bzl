@@ -465,6 +465,10 @@ MODULES = {
     ],
     "Cores.Tree.State": [],
     "Cores.Workflow": [
+        "Cores.Workflow.AcceptedMark",
+        "Cores.Workflow.AcceptedOnly",
+        "Cores.Workflow.AcceptedPlace",
+        "Cores.Workflow.AcceptedPlaceCases",
         "Cores.Workflow.AwaitAgentRepeat",
         "Cores.Workflow.C5",
         "Cores.Workflow.C5Answers",
@@ -480,7 +484,9 @@ MODULES = {
         "Cores.Workflow.DoneOnlyStep",
         "Cores.Workflow.DoneOnlyWalk",
         "Cores.Workflow.EntryZeroRuns",
+        "Cores.Workflow.Faults.AcceptedUnnamed",
         "Cores.Workflow.Faults.AttestNamesOnly",
+        "Cores.Workflow.Faults.AttestSignOffTold",
         "Cores.Workflow.Faults.AttestWaitKeepsOwed",
         "Cores.Workflow.Faults.AttesterUnreadWaits",
         "Cores.Workflow.Faults.AttestingApprovalRefused",
@@ -573,6 +579,10 @@ MODULES = {
         "Cores.Workflow.Faults.SettleReleaseFirst",
         "Cores.Workflow.Faults.SettleStartOpens",
         "Cores.Workflow.Faults.SettleStartRetro",
+        "Cores.Workflow.Faults.SignOffHoldFirst",
+        "Cores.Workflow.Faults.SignOffIgnored",
+        "Cores.Workflow.Faults.SignOffMovesHeld",
+        "Cores.Workflow.Faults.SignOffMutants",
         "Cores.Workflow.Faults.SilentAnswers",
         "Cores.Workflow.Faults.SilentRound",
         "Cores.Workflow.Faults.StaleDropsStarts",
@@ -616,6 +626,10 @@ MODULES = {
         "Cores.Workflow.SettlePasses",
         "Cores.Workflow.SettleRerun",
         "Cores.Workflow.SettleRules",
+        "Cores.Workflow.SignOffCases",
+        "Cores.Workflow.SignOffEvent",
+        "Cores.Workflow.SignOffEventCases",
+        "Cores.Workflow.SignOffRules",
         "Cores.Workflow.StartAgentExclusive",
         "Cores.Workflow.StartAgentMove",
         "Cores.Workflow.StartAgentRelease",
@@ -650,6 +664,22 @@ MODULES = {
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Words",
     ],
+    "Cores.Workflow.AcceptedMark": [
+        "Cores.Workflow.Step",
+    ],
+    "Cores.Workflow.AcceptedOnly": [
+        "Cores.Workflow.AcceptedMark",
+        "Cores.Workflow.DoneOnlyStep",
+        "Cores.Workflow.StartAgentSettle",
+    ],
+    "Cores.Workflow.AcceptedPlace": [
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.AcceptedPlaceCases": [
+        "Cores.Workflow.C5",
+        "Cores.Workflow.SignOffEvent",
+    ],
     "Cores.Workflow.AgentWaitRules": [
         "Cores.Workflow.Step",
     ],
@@ -665,6 +695,7 @@ MODULES = {
         "Cores.Workflow.Proofs",
     ],
     "Cores.Workflow.C5": [
+        "Cores.Workflow.AcceptedMark",
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.C5Reach",
@@ -733,11 +764,20 @@ MODULES = {
     "Cores.Workflow.Fact": [
         "Cores.Workflow.Step",
     ],
+    "Cores.Workflow.Faults.AcceptedUnnamed": [
+        "Cores.Workflow.AcceptedOnly",
+        "Cores.Workflow.AcceptedPlaceCases",
+        "Cores.Workflow.SettleDetermined",
+    ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
         "Cores.Workflow.RejoinRound",
     ],
     "Cores.Workflow.Faults.AttestNamesOnly": [
         "Cores.Workflow.Proofs",
+    ],
+    "Cores.Workflow.Faults.AttestSignOffTold": [
+        "Cores.Workflow.SettleDetermined",
+        "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.Faults.AttestWaitKeepsOwed": [
         "Cores.Workflow.StartAgentRelease",
@@ -1067,6 +1107,19 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.SettleStartRetro": [
         "Cores.Workflow.SettleRules",
+    ],
+    "Cores.Workflow.Faults.SignOffHoldFirst": [
+        "Cores.Workflow.SignOffEvent",
+    ],
+    "Cores.Workflow.Faults.SignOffIgnored": [
+        "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.Faults.SignOffMovesHeld": [
+        "Cores.Workflow.Faults.SignOffMutants",
+        "Cores.Workflow.SignOffEvent",
+    ],
+    "Cores.Workflow.Faults.SignOffMutants": [
+        "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.Faults.SilentAnswers": [
         "Cores.Workflow.C5Answers",
@@ -1405,6 +1458,7 @@ MODULES = {
         "Cores.Workflow.ProofsAttest",
     ],
     "Cores.Workflow.ProofsSettle": [
+        "Cores.Workflow.AcceptedMark",
         "Cores.Workflow.ProofsAttest",
         "Cores.Workflow.ProofsBase",
     ],
@@ -1491,6 +1545,7 @@ MODULES = {
     "Cores.Workflow.SettlePasses": [
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SettleKeeps",
+        "Cores.Workflow.SignOffRules",
     ],
     "Cores.Workflow.SettleRerun": [
         "Cores.Workflow.C5",
@@ -1499,6 +1554,21 @@ MODULES = {
     "Cores.Workflow.SettleRules": [
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.ProofsSettle",
+    ],
+    "Cores.Workflow.SignOffCases": [
+        "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.SignOffEvent": [
+        "Cores.Workflow.C5Frames",
+        "Cores.Workflow.SignOffRules",
+    ],
+    "Cores.Workflow.SignOffEventCases": [
+        "Cores.Workflow.SignOffEvent",
+    ],
+    "Cores.Workflow.SignOffRules": [
+        "Cores.Workflow.AcceptedMark",
+        "Cores.Workflow.SettleAttest",
+        "Cores.Workflow.SettleKeeps",
     ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
@@ -1515,6 +1585,7 @@ MODULES = {
         "Cores.Workflow.StartAgentSettle",
     ],
     "Cores.Workflow.StartAgentSettle": [
+        "Cores.Workflow.AcceptedMark",
         "Cores.Workflow.StartAgentMove",
     ],
     "Cores.Workflow.StartAgentStep": [

@@ -222,6 +222,15 @@ theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String
   exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
     fun ho => ho⟩
 
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) keeps every effect up to `strip`. -/
+theorem KeepsStarts.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (Workflow.acceptedMove p t n x) := by
+  rcases acceptedMove_cases p t n x with he | ⟨-, he⟩ <;> rw [he]
+  · exact h
+  · have hm := (markAccepted_map strip (fun _ => rfl) x.effects n t.id (t.«at» - 1)).symm
+    exact h.trans ⟨rfl, fun f hf => mem_strip hm hf, fun w hw _ hmiss => (hmiss w hw (HeldAs.refl _ w)).elim,
+      fun ho => ho⟩
+
 /-! ### The functions that write `AgentWaiters` -/
 
 /-- A held start of `l` is one of `l` without its `i`th, or is its `i`th. -/
@@ -795,6 +804,10 @@ theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
   ok_unfold [Workflow.settleAttestations]
   repeat' keeps_step
 
+theorem KeepsStarts.settleSignOffs {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settleSignOffs x) := by
+  ok_unfold [Workflow.settleSignOffs]
+  repeat' keeps_step
+
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
   repeat' keeps_step
@@ -1111,7 +1124,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
+      (KeepsStarts.endOverRuns (KeepsStarts.settleSignOffs (KeepsStarts.settleAttestations (KeepsStarts.refl _))))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
@@ -1119,7 +1132,17 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
+  by_cases h10 : (e.kind == EventSignOff) = true
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+    unfold signOff
+    dsimp only
+    split
+    · exact keptBy_refuse (KeepsStarts.refl _) rfl
+    split
+    · exact keptBy_same rfl
+    · exact keptBy_of (a := { s, effects := [], «at» := e.«at» })
+        (KeepsStarts.settleSignOffs (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)) rfl
+  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/

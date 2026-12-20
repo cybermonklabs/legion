@@ -238,6 +238,14 @@ theorem KeepsPast.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} 
     (h : KeepsPast a x) : KeepsPast a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsPast.mk h rfl rfl
 
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsPast.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsPast a x) :
+    KeepsPast a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsPast.mk h rfl rfl
+  · exact h
+
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators (`DoneOnlyWalk.lean`), for `KeepsPast` -/
 
 def KeepsPastP (a : Stepping) (p : Bool × Stepping) : Prop := KeepsPast a p.2
@@ -840,6 +848,12 @@ theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
   ok_unfold [Workflow.settleAttestations]
   repeat' kp_step
   all_goals exact attests_of_guard (by assumption)
+
+/-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
+task's done reads. -/
+theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffs x) := by
+  ok_unfold [Workflow.settleSignOffs]
+  repeat' kp_step
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by

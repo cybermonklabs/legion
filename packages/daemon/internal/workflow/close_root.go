@@ -117,14 +117,14 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	if beneath := record.OpenBeneath(root, members); len(beneath) > 0 {
 		hold := acceptanceHold{code: signOffChildInWorkflow, names: strings.Join(beneath, ", ")}
-		refusal, _ := hold.refusal(actCloseRoot, root.Key, "")
+		refusal, _ := hold.refusal(actCloseRoot, root.Key)
 		return refusal.Refusal, nil
 	}
 	held, err := e.acceptanceHeldOver(ctx, tx, root, members)
 	if err != nil {
 		return nil, err
 	}
-	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
+	if refusal, refuses := held.refusal(actCloseRoot, root.Key); refuses {
 		return refusal.Refusal, nil
 	}
 	return nil, nil

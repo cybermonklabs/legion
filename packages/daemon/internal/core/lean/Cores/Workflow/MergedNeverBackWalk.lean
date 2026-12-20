@@ -443,6 +443,14 @@ theorem KeepsMerged.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String
     (h : KeepsMerged a x) : KeepsMerged a { x with effects := oweFailedFrom x.effects «from» id why } :=
   KeepsMerged.mk h rfl
 
+/-- The sign-off's move (`acceptedMove`, `markAccepted`) writes only effects (INFRA-6532 S4). -/
+theorem KeepsMerged.acceptedMove {a x : Stepping} {p : Phase} {t : Task} {n : Nat} (h : KeepsMerged a x) :
+    KeepsMerged a (acceptedMove p t n x) := by
+  unfold Workflow.acceptedMove
+  split
+  · exact KeepsMerged.mk h rfl
+  · exact h
+
 /-! ### Through the copy's `do` blocks: `kd_step`'s combinators, for `KeepsMerged` -/
 
 def KeepsMergedP (a : Stepping) (p : Bool × Stepping) : Prop := KeepsMerged a p.2
@@ -1371,10 +1379,11 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
   let (word, writer) := handoffOf step.phase
   let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
-  let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report } ended worked)
+  let (ended, worked) := moveEnding st.s t step.phase row entry
+  return .yield (acceptedMove step.phase t st.effects.length
+    (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
+                    head := row.commit, verdict := row.verdict, summary := row.summary,
+                    body := row.report } ended worked))
 
 theorem MergedNeverBack.settleAttestations_eq (st : Stepping) :
     settleAttestations st = if (!st.s.attests || st.s.lingers) = true then st
@@ -1385,12 +1394,12 @@ theorem MergedNeverBack.settleAttestations_eq (st : Stepping) :
 
 /-- One pass of the loop: it leaves the stepping, rejoins a task that implements nothing (where its work was rejected
 or its join is stale at its wait for attestation, or where its join went stale), or moves on a task that runs at a step
-of its line. -/
+of its line, the sign-off's move marking the effects from the pass's own on (`acceptedMove`, INFRA-6532 S4). -/
 theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Stepping) :
     ∃ y, MergedNeverBack.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ implements t = false ∧ y = rejoinAttester st (taskIndex st.s.tasks t.id).1 ∨
         t.state = TaskRunning ∧ (stepAt t t.«at»).2 = true ∧
-          ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
+          ∃ p c e w, y = acceptedMove p t st.effects.length (moveOn st (taskIndex st.s.tasks t.id).1 c e w)) := by
   unfold MergedNeverBack.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
   repeat' split
@@ -1400,7 +1409,7 @@ theorem MergedNeverBack.settleBody_cases (settled : State) (t : Task) (st : Step
        refine ⟨_, rfl, Or.inr (Or.inl ⟨?_, rfl⟩)⟩
        simp only [Bool.and_eq_true, Bool.not_eq_true'] at hc
        first | exact hc.1.1.1.1 | exact hc.1.1 | exact hc.1 | (simp_all))
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, rfl⟩)⟩ <;> simp_all)
+    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, ?_, _, _, _, _, rfl⟩)⟩ <;> simp_all)
 
 /-! ### The reference of a settle that rejoins a task on main -/
 
@@ -1467,6 +1476,18 @@ theorem MergedNeverBack.RejoinRef.ids {a r : List Task} (h : MergedNeverBack.Rej
   rcases h.2 i with e | ⟨-, e⟩
   · rw [← e1, ← e2, e]
   · rw [← e1, ← e2, e]; rfl
+
+/-- The reference a settle's walk keeps holds lines no longer than the input's: a rejoin keeps each line. -/
+theorem MergedNeverBack.RejoinRef.lines {a r : List Task} (h : MergedNeverBack.RejoinRef a r)
+    (hL : ∀ u ∈ a, u.line.length < 2 ^ 62) : ∀ u ∈ r, u.line.length < 2 ^ 62 := by
+  intro u hu
+  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hu
+  have hia : i < a.length := by rw [← h.1]; exact hi
+  have e1 : r.getD i default = r[i] := by simp [List.getD_eq_getElem?_getD, hi]
+  rw [← e1]
+  rcases h.2 i with e | ⟨-, e⟩ <;> rw [e]
+  · exact hL _ (Rows.getD_mem hia)
+  · exact hL (a.getD i default) (Rows.getD_mem hia)
 
 theorem MergedNeverBack.taskOK_set_ne {a : State} {r : List Task} {i k : Nat} {T U : Task} (hik : i ≠ k)
     (h : TaskOK { a with tasks := r } i T) : TaskOK { a with tasks := r.set k U } i T := by
@@ -1553,7 +1574,7 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
       fun y' hk hfr => ⟨r, hR, hDmono, hk, hother _ hfr⟩
     obtain ⟨y', hb, hc⟩ := MergedNeverBack.settleBody_cases S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨himp, rfl⟩ | ⟨hrun, hok, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨himp, rfl⟩ | ⟨hrun, hok, p, c, e, w, rfl⟩
     · exact ⟨r, hR, hDmono, hy, fun u hu hud =>
         hat u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · cases hm : onMain (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default)
@@ -1660,8 +1681,65 @@ theorem KeepsMerged.settleAttestations {a x : Stepping} (h : KeepsMerged a x)
           have hyl : y.s.tasks.length = a.s.tasks.length := hy.2.1.trans hR.1
           rw [hidxS, ← hidx, ← hyl]; exact hti
         exact hL _ (Rows.getD_mem hai)
-      exact hkeep _ (KeepsMerged.moveOn hy hti hlow hok' hN) (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1
+      exact hkeep _ (KeepsMerged.acceptedMove (KeepsMerged.moveOn hy hti hlow hok' hN))
+        (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)
   obtain ⟨r, hR, -, hk, -⟩ := hP
   exact ⟨r, hR, hk⟩
+
+/-! ### The owner's sign-offs (INFRA-6532 S4) -/
+
+/-- What the sign-off pass reads of a task it moves (`signedOff`): it stands at an index of the list and runs at a step
+of its line, an acceptance. -/
+theorem MergedNeverBack.signedOff_facts {s : State} {l : List Task} {i : Nat}
+    (h : signedOff s (l.getD i default) = true) :
+    i < l.length ∧ (l.getD i default).state = TaskRunning ∧
+      (stepAt (l.getD i default) (l.getD i default).«at»).2 = true ∧
+      (stepAt (l.getD i default) (l.getD i default).«at»).1.phase = Accepting := by
+  have hf : (l.getD i default).state = TaskRunning ∧
+      (stepAt (l.getD i default) (l.getD i default).«at»).2 = true ∧
+      (stepAt (l.getD i default) (l.getD i default).«at»).1.phase = Accepting := by
+    unfold signedOff at h
+    generalize stepAt (l.getD i default) (l.getD i default).«at» = p at h ⊢
+    obtain ⟨step, ok⟩ := p
+    simp only [Bool.and_eq_true, beq_iff_eq] at h
+    exact ⟨h.1.1.1.1.2, h.1.1.1.1.1, h.1.1.2⟩
+  refine ⟨?_, hf⟩
+  by_cases hn : i < l.length
+  · exact hn
+  · have hd0 : l.getD i default = default := by
+      simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none]
+    have h1 := hf.2.1
+    rw [hd0, stepAt_nil rfl] at h1
+    exact absurd h1 (by decide)
+
+/-- **The owner's sign-offs** (`settleSignOffs`), from a stepping the walk reached, the reference's lines shorter than
+`2 ^ 62` steps: each task signed off runs at a step of its line, so the reference does not hold it on main and passed,
+and it moves one place on. -/
+theorem KeepsMerged.settleSignOffs {a x : Stepping} (h : KeepsMerged a x)
+    (hL : ∀ u ∈ a.s.tasks, u.line.length < 2 ^ 62) : KeepsMerged a (settleSignOffs x) := by
+  unfold Workflow.settleSignOffs
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (KeepsMerged a) h fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hb
+  rename_i hsigned
+  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
+  obtain ⟨hlt, hrun, hok, -⟩ := MergedNeverBack.signedOff_facts hs
+  have hlow : Low a.s ti := TaskOK.low_of (hb.task ti) (stepsPassed_running hrun)
+  have hN : (b.s.tasks.getD ti default).line.length < 2 ^ 62 := by
+    rw [(core_eq (hb.task ti).1.1).2.2]
+    exact hL _ (Rows.getD_mem (by rw [← hb.2.1]; exact hlt))
+  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
+    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
+  obtain ⟨entry, _⟩ := q
+  dsimp only
+  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
+  obtain ⟨_, worked⟩ := q
+  dsimp only
+  try dsimp only [ForInStep.value]
+  exact KeepsMerged.acceptedMove (KeepsMerged.moveOn hb hlt hlow hok hN)
 
 end Workflow

@@ -1057,8 +1057,32 @@ func (st *stepping) settleAttestations() {
 		}
 		entry, _ := entryRun(st.s.Runs, t.ID, t.At, step.Role)
 		ended, worked := endingOf(st.s, t, step.Phase, row, entry)
+		if step.Phase == Accepting {
+			// A move out of the owner's acceptance is the owner's sign-off, which tells no
+			// phase-finished notice (the engine's noticeFor), as the sign-off pass does.
+			ended = Notice{}
+		}
+		owed := len(st.effects)
 		st.moveOn(ti, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit,
 			Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
+		st.acceptedMove(step.Phase, t, owed)
+	}
+}
+
+// acceptedMove marks the move of task t out of its step of phase p, whose effects began at owed: a
+// move out of the owner's acceptance is a sign-off, whose start of the step it enters (its owe_task,
+// or the await_agent that holds it where the agent is busy) names the place of the step it accepted,
+// the place before the acceptance (Owe.Accepted; INFRA-6532 S4, LEGION 2026-12-18 00:59Z and 01:16Z;
+// the copy's acceptedMove and markAccepted). Any other move is left, and the held start the state
+// keeps for a busy agent keeps 0.
+func (st *stepping) acceptedMove(p Phase, t Task, owed int) {
+	if p != Accepting {
+		return
+	}
+	for i := owed; i < len(st.effects); i++ {
+		if e := &st.effects[i]; (e.Kind == EffectOweTask || e.Kind == EffectAwaitAgent) && e.Owe.Task == t.ID {
+			e.Owe.Accepted = t.At - 1
+		}
 	}
 }
 
