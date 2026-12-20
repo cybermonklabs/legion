@@ -1795,8 +1795,14 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   ending the claim's session`** means a relaunch waiting with no process met the tree's own
   refusal: its cleanup is reserved, its lifecycle closed or absent, or it reopened at a later epoch
   than the one the claim is bound to. Such a launch is refused at every try, so the daemon ends the
-  claim's session, keeps it, and leaves the claim `queued`. The tree's close retires it, or the
-  role's next start admits it again at the open epoch.
+  claim's session, keeps it, retires the task of its phase, and leaves the claim `queued`. Nothing
+  launches it until a start of its role reaches it: the workflow's next start of the role, or the
+  daemon's next boot, which starts the queued owners of their issues' phases.
+- **`supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
+  holds a task of the open run; admitting it at the open epoch for that task`** means a start of
+  the reopened tree's run reached a role whose relaunch was still waiting from before the tree
+  closed, and left its task on it. The daemon admits the claim at the open epoch and launches it
+  for that task, instead of ending its session as above.
 - **`supervise: the store did not answer the boot's relaunch of a launch the previous daemon left;
   trying it again at the probe interval`** means the daemon's Postgres did not answer one of these
   calls of the boot's relaunch of a launch the previous daemon began and never finished: the

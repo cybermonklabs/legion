@@ -408,6 +408,85 @@ func TestARetirementWhoseRelaunchTheStoreDoesNotCheckKeepsItsTaskAndRelaunchesAt
 	}
 }
 
+// A retirement's relaunch whose check the store did not answer waits with no process, bound to the
+// tree's epoch 1, and the tree closes and reopens at epoch 2 meanwhile, so the relaunch's next check
+// finds its epoch stale. Where a start of the reopened run reached the waiting claim and left it
+// that run's task (deliverLater), the claim is admitted at the open epoch for that task and
+// launched, the task kept for the relaunched agent: the start that left it is spent, and nothing
+// else would bring the claim back. A claim holding no task, or only a task of the closed run's work,
+// which the issue's record no longer holds, has its session ended and is left queued with no launch
+// and no retry.
+//
+// The negative control is the stale epoch ended as every other tree refusal is (relaunchRefused
+// asking no task of the open epoch), under which the claim holding the reopened run's task is left
+// queued and nothing launches it.
+func TestAWaitingRelaunchTheTreeReopenedUnderLaunchesForTheReopenedRunsTask(t *testing.T) {
+	t.Parallel()
+	reopened := RequestDeliver{ID: "outbox:61", Row: 61, Task: "implement the re-admitted issue", Phase: phase.Implementing, Generation: 2}
+	closed := RequestDeliver{ID: "outbox:41", Row: 41, Task: "implement before the close", Phase: phase.Implementing, Generation: 1}
+	for _, tc := range []struct {
+		name     string
+		task     *RequestDeliver
+		launches bool
+	}{
+		{"a start of the reopened run left its task on the claim", &reopened, true},
+		{"the control: the claim holds no task", nil, false},
+		{"the control: the claim holds only a task of the closed run's work", &closed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store := &epochStore{epoch: 1}
+			h := lifecycleHarness(t, store, queuedClaim())
+			// The issue's record holds the reopened run, generation 2, and no step of the closed one.
+			h.m.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+				return d.Phase == "" || d.Generation == 2, nil
+			}
+			h.reach(StateRegistered)
+			h.m.deps.Runtime = &unansweredSuspend{Runtime: h.rt, store: store, checks: 1}
+			h.advance(deadline)
+			if c := h.claim(); c.State != StateLaunching || c.Locator != nil || c.TreeEpoch != 1 {
+				t.Fatalf("the unchecked relaunch left the claim %s with locator %+v at epoch %d; want launching with none at epoch 1",
+					c.State, c.Locator, c.TreeEpoch)
+			}
+
+			store.epoch = 2
+			if tc.task != nil {
+				task := *tc.task
+				task.Claim = h.token
+				h.must(task)
+			}
+			resumed := len(h.calls("Resume"))
+			h.advance(testProbe)
+
+			c, stored := h.claim(), h.store.load(h.token)
+			h.m.mu.Lock()
+			waiting := h.m.relaunch
+			_, armed := h.m.timers[TimerRelaunch]
+			h.m.mu.Unlock()
+			if !tc.launches {
+				if n := len(h.calls("Resume")); n != resumed || c.State != StateQueued || c.Locator != nil || waiting != nil || armed || stored.State != StateQueued {
+					t.Fatalf("the stale relaunch made %d resumes and left the claim %s (stored %s) with locator %+v, retry %+v, timer armed %t; want no resume and queued in both with no retry",
+						n-resumed, c.State, stored.State, c.Locator, waiting, armed)
+				}
+				return
+			}
+			if n := len(h.calls("Resume")); n != resumed+1 {
+				t.Fatalf("the claim holding the reopened run's task was resumed %d times at the stale check, want once", n-resumed)
+			}
+			if c.State != StateLaunching || c.Locator == nil || c.TreeEpoch != 2 || stored.TreeEpoch != 2 {
+				t.Fatalf("the claim is %s with locator %+v at epoch %d (stored %d), want launching with a process at the open epoch 2",
+					c.State, c.Locator, c.TreeEpoch, stored.TreeEpoch)
+			}
+			if lines := h.logs.lines("admitting it at the open epoch for that task"); len(lines) != 1 {
+				t.Fatalf("logged %v, want the admission at the open epoch named once", lines)
+			}
+			if p := c.Pending; p == nil || p.ID != reopened.ID {
+				t.Fatalf("the relaunched claim holds %+v, want the reopened run's task %s kept for its agent", p, reopened.ID)
+			}
+		})
+	}
+}
+
 // A retirement whose relaunch is checked once the stop has landed, but whose launch the store does
 // not write, has started nothing: the process it let go is stopped, and the claim records none. It
 // keeps the claim's task and tries the same launch again at the probe interval, as an unchecked

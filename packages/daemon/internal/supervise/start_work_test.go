@@ -944,10 +944,11 @@ var spawnUnfinished = RequestSpawn{Claim: testToken, Unfinished: true}
 // nothing), which fails every row the store did not answer but the two at the window's end, which
 // the window's own retry makes again (reviveAfterWindow); the check reading no answer
 // (launchUnmade taking every claim with no process in the state the launch found as unmade), which
-// fails the tree's refusal, the start left and the stop; and the retry of the launch admitted at
-// the window's end left unmarked as the boot's, which fails that row. A claim write the store
-// refused passes under all three: the rebuild over the row drops whatever the refused decision
-// armed.
+// fails the tree's refusal, the start left and the stop; the retry of the launch admitted at the
+// window's end left unmarked as the boot's, which fails that row at its wait; and a second
+// admission planted in that retry, which fails that row's count of admissions after the retry. A
+// claim write the store refused passes under all four: the rebuild over the row drops whatever the
+// refused decision armed.
 func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testing.T) {
 	t.Parallel()
 	unanswered := func(what string) error {
@@ -1112,9 +1113,6 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 				if waiting == nil || !waiting.boot {
 					t.Fatalf("the launch admitted at the window's end waits as %+v, want a retry of the boot's relaunch", waiting)
 				}
-				if !r.h.m.BootRelaunchOwed() {
-					t.Fatal("the launch admitted at the window's end reads as owed to nothing, so the boot's start of the queued owners would write a second start row for it")
-				}
 				if n := r.admissions(); n != 1 {
 					t.Fatalf("the store was asked %d admissions, want the one at the window's end", n)
 				}
@@ -1122,6 +1120,10 @@ func TestABootRelaunchTheStoreDidNotAnswerIsMadeAgainAtTheProbeInterval(t *testi
 					t.Fatalf("the store holds the admitted launch %s, want an unfinished launch", stored.State)
 				}
 				return func() { r.h.store.fail("CheckLaunch", nil) }
+			}, after: func(t *testing.T, r *bootRelaunchRig) {
+				if n := r.admissions(); n != 1 {
+					t.Fatalf("after the retry launched the claim the store was asked %d admissions, want the one at the window's end", n)
+				}
 			}},
 		{name: "the store refuses its admission", relaunch: func(t *testing.T, r *bootRelaunchRig) func() {
 			r.s.refuseCalls("AdmitClaim")
