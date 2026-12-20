@@ -623,8 +623,8 @@ const priorities = (keys: Readonly<Record<WorkName, string>>) =>
  *  `useMarkShownRepliesRead`), and the Spec tab's read of the issue's spec at its newest version,
  *  in the desktop row and again in the phone row (`useSpecMarks`). These are those writes, the same
  *  requests the pages send; after them each page's own write changes nothing. It answers the marks
- *  it wrote, which the visual rows' guard lets a page write again only exactly as they stand
- *  (`isSeededReadMark`, e2e/visual-guard.ts): a page of the shot set that comes to write another
+ *  it wrote, which the guard on a shared corpus lets a page write again only exactly as they stand
+ *  (`isSeededReadMark`, e2e/corpus-guard.ts): a page of the shot set that comes to write another
  *  mark as it draws needs that mark written here, and until it is, the guard stops the write and
  *  fails the row that made it, by name. */
 async function markWhatTheShotPagesRead(

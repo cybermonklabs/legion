@@ -1,0 +1,15 @@
+The Open agents heading is #1e293b on the side column's #020618, too dark to read. It fails
+accessibility.e2e.ts "agent-workspace has no serious or critical accessibility violation in light
+or dark" at "color-contrast (serious) on agent-workspace in light at .flex-wrap > h2" and the
+same in dark.
+
+--- a/packages/dispatch/web/src/features/agent-view/OpenAgentsColumn.tsx
++++ b/packages/dispatch/web/src/features/agent-view/OpenAgentsColumn.tsx
+@@ -489,3 +489,6 @@
+         <div className="flex shrink-0 flex-wrap items-center justify-between gap-1 px-2 pb-2">
+-          <h2 className="text-sm font-semibold">Open agents</h2>
++          {/* Planted fault (INFRA-8839 B5): the Open agents heading is too dark to read on the rail. */}
++          <h2 className="text-sm font-semibold" style={{ color: "#1e293b" }}>
++            Open agents
++          </h2>
+           <button

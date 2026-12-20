@@ -58,12 +58,15 @@ function parallelModeOf(suite: Suite): ParallelMode {
  *  which Playwright packs with other such rows of its file (:2421-2423 and :2443-2450) and which
  *  this places alone. Playwright's own split spreads those rows over the legs too, so placing
  *  them one by one cuts no group that must stay on one machine (e2e/shard-split.ts says why).
- *  Every project of this config is `fullyParallel`, and two spec files set a mode:
+ *  Every project of this config is `fullyParallel`, and three kinds of `describe` set a mode:
  *  e2e/conversation-large.e2e.ts runs its three rows as one `serial` describe, so in its project,
- *  `chromium-alone`, which the shard lane does not run, they are one unit; and
- *  e2e/task-form.e2e.ts runs its rows in four `default` describes, so in `chromium` each of the
- *  four is one unit. Every other row of the config is its own unit today;
- *  e2e/__tests__/shard-split.test.ts lists a fixture config that holds the other shapes. */
+ *  `chromium-alone`, which the shard lane does not run, they are one unit; e2e/task-form.e2e.ts
+ *  runs its rows in four `default` describes, so in `chromium` each of the four is one unit; and
+ *  each block that calls `seedOncePerBlock` (e2e/block-seed.ts) runs in `default` mode, so its
+ *  rows are one unit in each project that runs them (e2e/accessibility.e2e.ts's). Every other row
+ *  of the config is its own unit today. e2e/__tests__/shard-split.test.ts holds these rules on a
+ *  fixture config that has every shape, and places the real config's listing by the units
+ *  `placementUnits` builds. */
 function groupOf(test: TestCase): { holder: TestCase | Suite; kind: UnitKind } {
   let insideParallel = false;
   let outermostSequential: Suite | undefined;
