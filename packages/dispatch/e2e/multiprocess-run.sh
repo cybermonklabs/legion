@@ -24,7 +24,8 @@
 # which Playwright resolves from this package): a run empties its output directory when it starts.
 #
 # Run from packages/dispatch, as the target runs it (bazel/sh/checkout.sh --in packages/dispatch).
-# DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist.
+# DISPATCH_E2E_WEB_DIST names the dashboard, or a local run uses web/dist. Playwright runs through
+# `bun x`, the bun the target declares (its bun tool), never a `bunx` of the machine's.
 set -euo pipefail
 
 output=e2e/test-results/e2e_multiprocess
@@ -93,5 +94,5 @@ trap - EXIT
 if ((dashboard_status != 0)); then exit "$dashboard_status"; fi
 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc \
   NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--require \"$PWD/e2e/tools/module-timing-preload.cjs\"" \
-  bunx playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \
+  bun x playwright test --config e2e/playwright.config.ts --output "$output/sign-in" \
   e2e/signin.multiprocess.e2e.ts

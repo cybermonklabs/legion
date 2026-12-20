@@ -19,7 +19,8 @@
 #
 # Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
 # packages/dispatch), after .github/scripts/dispatch-browser-built-inputs.sh has exported the built
-# programs.
+# programs. Playwright runs through `bun x`, the declared bun the runner puts first on PATH, never a
+# `bunx` of the machine's.
 set -euo pipefail
 
 : "${PGBIN:?e2e/verified-github-run.sh starts each stack from the PostgreSQL tree PGBIN names, which the postgresql_server tool sets}"
@@ -28,7 +29,7 @@ output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_verified_github}
 
 run() {
-  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 "$@"
+  bun x playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 "$@"
 }
 
 ui=(e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts)

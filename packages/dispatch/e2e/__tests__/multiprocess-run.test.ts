@@ -24,7 +24,6 @@ test.each([
     '#!/bin/bash\nif [ "$1" = e2e/tools/retention-pair.ts ]; then printf "%s\\n" "$3" > "$RECORD"; printf "\\n"; fi\n',
     { mode: 0o755 }
   );
-  writeFileSync(join(bin, "bunx"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const record = join(root, "record");
   const result = Bun.spawnSync(["bash", "e2e/multiprocess-run.sh"], {
     cwd: dispatch,

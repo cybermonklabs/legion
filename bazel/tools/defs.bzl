@@ -13,7 +13,9 @@ resolved-library manifest keys the host libraries its clients load.
 tool_harness_test is harness_test's default runner (bazel/sh/harness.sh: a copy of the runfiles,
 the harness run there), or with checkout its checkout runner (bazel/sh/checkout.sh), under
 with-tools.sh, for a harness that runs tools. tool_step_test is step_test (bazel/sh/checkout.sh
-running a job's step from the checkout) under with-tools.sh, for a step that runs tools.
+running a job's step from the checkout) under with-tools.sh, for a step that runs tools. A step
+or a checkout harness that runs Bun or Playwright over the workspace names bun_checkout, which
+publishes the declared install into that checkout first.
 with_tools_test also takes the images of a requires-docker test (bazel/sh/defs.bzl), which
 with-tools.sh loads into the test's Docker before it runs the test, and race_memory_limit_kb, a
 memory cap in kB: with-tools.sh then runs the test under race_memory.py, which fails the test when
@@ -323,11 +325,14 @@ def tool_harness_test(name, src, tools = [], data = [], args = [], tags = [], ca
     src is a file of this package; or a label of another package, which with-tools.sh runs itself
     from the runfiles tree, as harness_test runs one. data, every file it reads; args, its
     arguments. checkout, parts and deadline_variable are harness_test's: run the checkout's copy of
-    src from the checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox); the flag that
-    makes src list its parts, each one call of src; and the variable each part reads its deadline
-    from. A tool's own repository is not copied: harness.sh copies the main tree alone. A
-    requires-docker harness names its images (with_tools_test), with tools = [] where it runs no
-    tool."""
+    src from the checkout's root (//bazel/sh:checkout.sh, with the tag no-sandbox), where
+    bun_checkout publishes the declared Bun install for a harness that runs Bun or a program of the
+    install; the flag that makes src list its parts, each one call of src; and the variable each
+    part reads its deadline from. A tool's own repository is not copied: harness.sh copies the main
+    tree alone. A requires-docker harness names its images (with_tools_test), with tools = [] where
+    it runs no tool."""
+    if src.startswith(":") or src.startswith("@"):
+        fail("%s: src %s is a label; tool_harness_test takes an absolute // label or a file of this package" % (name, src))
     if checkout and parts:
         fail("%s: checkout and parts are two runners; a harness takes one" % name)
     if checkout and "no-sandbox" not in tags:

@@ -386,3 +386,12 @@ tool_harness_test(
     data = ["bun-checkout.sh"],
     tools = ["tar"],
 )
+
+# Job test-arm64: tool_harness_test's refusals and runners, read from defs.bzl's own source by
+# Python with the macros it calls stood in for: an absolute label src runs directly; : and @ labels
+# and a checkout run without no-sandbox are refused; a file src runs harness.sh or checkout.sh.
+harness_test(
+    name = "defs_test",
+    src = "defs.test.sh",
+    data = ["defs.bzl"],
+)
