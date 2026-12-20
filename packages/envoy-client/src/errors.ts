@@ -66,8 +66,9 @@ const NOT_CONNECTED = new Set([
  * Whether `error` is a fetch's own report that its request got no answer: a refused connection, a
  * name that did not resolve, a reset. Bun 1.4 and undici reject such a request with a TypeError,
  * and Bun 1.3 with a plain Error carrying a string `code` (`ConnectionRefused`,
- * `FailedToOpenSocket`, `ECONNRESET`; measured on Bun 1.3.14). A deadline or a caller's stop is a
- * DOMException, whose `code` is a number, and is none of these.
+ * `FailedToOpenSocket`, `ECONNRESET`; measured on Bun 1.3.14). A deadline is a DOMException, whose
+ * `code` is a number, and is none of these; a request its caller stopped rejects with the signal's
+ * own reason, which may carry any code, so a caller tells that apart by its signal first.
  */
 export function fetchFailed(error: unknown): error is Error {
   if (error instanceof TypeError) return true;

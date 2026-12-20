@@ -2111,6 +2111,9 @@ export class DispatchClient {
           // reads before the runtime's error is dropped.
           const tunnel = tunnelRefusal(error);
           if (tunnel !== undefined) throw tunnel;
+          // A request its own signal stopped rejects with the signal's reason, whatever that is
+          // (a code a caller chose among them), and passes on unchanged: it is no fetch failure.
+          if (init?.signal?.aborted === true) throw error;
           if (fetchFailed(error)) {
             throw new DispatchUnreachableError(
               `Dispatch at ${shown} is unreachable: ${errorClass(error)}. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.`,

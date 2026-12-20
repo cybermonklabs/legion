@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { DispatchGatewayError, DispatchServiceError } from "../dispatch-http";
+import { bearerCredential } from "../bearer";
+import {
+  DispatchClient,
+  DispatchGatewayError,
+  DispatchServiceError,
+  DispatchUnreachableError,
+} from "../dispatch-http";
 import { fetchFailed, messageFor, reachedNothing } from "../errors";
 
 describe("messageFor", () => {
@@ -83,4 +89,21 @@ describe("reachedNothing", () => {
       expect(reachedNothing(error)).toBe(false);
     }
   );
+});
+
+// A caller's stop rejects the fetch with the caller's own reason, which can carry a string code as
+// Bun 1.3's network errors do; it is the caller's, never Dispatch being unreachable.
+test("a read its caller stopped with a coded reason is not told Dispatch is unreachable", async () => {
+  const stop = new AbortController();
+  const reason = Object.assign(new Error("the session is ending"), { code: "SESSION_ENDING" });
+  const fetchImpl = (async (_input: unknown, init?: RequestInit) => {
+    stop.abort(reason);
+    throw init?.signal?.reason;
+  }) as unknown as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl, {
+    signal: stop.signal,
+  });
+  const error = await client.getIssue("DSP-1").catch((caught: unknown) => caught);
+  expect(error).not.toBeInstanceOf(DispatchUnreachableError);
+  expect(String((error as Error).message)).not.toContain("unreachable");
 });
