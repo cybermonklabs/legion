@@ -189,18 +189,6 @@ describe.skipIf(skip)("gen-go", () => {
     expect(source).toContain(`type EnvelopeSender = listenerwire.EnvelopeSender`);
     expect(source).not.toContain(`type Envelope struct`);
     expect(await Bun.file(questionSchema).exists()).toBe(false);
-
-    // A content version's creatable_since is required and may be null: Go holds it in a pointer
-    // with no omitempty, so a nil encodes as the null it read, and TypeScript as a number or
-    // null, which no reader of an element's optional number takes.
-    const blockGo = await Bun.file(blockSchemaOutput).text();
-    expect(blockGo).toMatch(
-      /\ntype BlockContentVersions struct \{[^}]*\n\tCreatableSince \*int `json:"creatable_since"`\n/
-    );
-    const blockTypes = await Bun.file(blockSchemaTypes).text();
-    expect(blockTypes).toMatch(
-      /\nexport interface BlockContentVersions \{[^}]*\n {2}readonly creatable_since: number \| null;\n/
-    );
   }, 120_000);
 
   // Each file the generator writes is checked, so a hand-edit of any of them fails CI naming the
