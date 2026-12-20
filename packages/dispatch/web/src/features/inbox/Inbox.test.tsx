@@ -4318,11 +4318,16 @@ test("no field draws a count while the thread read is out or refused, the Type l
         "Message, 0 rows",
         "Agent message, 0 rows",
       ]);
-      for (const label of ["Priority", "Assignee"]) {
-        const names = await fieldOptionNames(user, label);
-        expect(names.length, `${label}'s values`).toBeGreaterThan(0);
-        expect(names.filter((name) => !COUNTED.test(name))).toEqual([]);
-      }
+      const priorities = await fieldOptionNames(user, "Priority");
+      expect(priorities.length, "Priority's values").toBeGreaterThan(0);
+      expect(priorities.filter((name) => !COUNTED.test(name))).toEqual([]);
+      // The reader's own list holds their asks alone, so the reader is the one person counted
+      // (`countsAssignee`); everyone else is offered with no count.
+      const people = await fieldOptionNames(user, "Assignee");
+      expect(people.length, "Assignee's values").toBeGreaterThan(1);
+      expect(people.filter((name) => COUNTED.test(name))).toEqual([
+        expect.stringMatching(/^alice, you, /),
+      ]);
     } finally {
       unmount();
     }
