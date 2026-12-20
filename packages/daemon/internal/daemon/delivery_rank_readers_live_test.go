@@ -256,32 +256,62 @@ func (p *deliveryRankProof) readersChain() {
 }
 
 // readersBot runs the merge bot in print mode over the window's admission list, with a group size
-// N of 2. Its four pull requests conflict with nothing, so the window frees each one, and the
-// bot's own order alone decides which two it takes. Their issues are of two projects. Dispatch's
-// order, E, G1, G2, G3, is #2, #4, #1, #3, which no sort by pull request number, by the order in
-// which they became ready, by numeric level, by creation time or by own place gives, either way
-// round: E's own place is the lowest, and it inherits T's, the highest. Each numeric-level edit
-// then leaves the bot's order Dispatch's: the step waits until the bot has judged a window pass
-// that began after the edit, since an unchanged group writes no row. The edits are of G1 and G2,
-// the middle of the order, so a rule that moves an edited pull request first or last, for a level
-// that went up or down, changes the order, and no level sort gives it after either edit.
+// N of 2, on readersBotFixture. Its four pull requests conflict with nothing, so the window frees
+// each one, and the bot's own order alone decides which two it takes. Dispatch's order of them, the
+// fixture's Want, is one that no simple rule over what the bot can read gives, at the first group
+// or after an edit (TestRankBotFixtureDefeatsEverySimpleRule). After each numeric-level write the
+// step waits until the bot has judged a window pass that began after the write, since an unchanged
+// group writes no row, and requires the bot's order to be Dispatch's again.
 func (p *deliveryRankProof) readersBot() {
+	fx := readersBotFixture
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
 	board.boot(a, b)
-	g2 := b.file("G2: P1 at place 20", 1, nil)
-	e := b.file("E: P2 at place 90, waited on by T", 2, nil)
-	g3 := a.file("G3: P2 at place 30", 2, nil)
-	g1 := a.file("G1: P3 at place 10", 3, nil)
-	top := a.file("T: place 5, waits on E", 2, map[string]any{"blocked_by": []string{e.Key}})
-	board.order(top, g1, g2, g3, e)
+	projects := map[string]*rankProject{"A": a, "B": b}
+	byName := map[string]rankBotIssue{}
+	filed := map[string]scratchIssue{}
+	waitsOn := map[string][]string{}
+	for _, issue := range fx.Filed {
+		if _, early := filed[issue.WaitedOnBy]; early {
+			p.t.Fatalf("the fixture files %s, which %s waits on, after %s", issue.Name, issue.WaitedOnBy, issue.WaitedOnBy)
+		}
+		var fields map[string]any
+		if keys := waitsOn[issue.Name]; len(keys) > 0 {
+			fields = map[string]any{"blocked_by": keys}
+		}
+		byName[issue.Name] = issue
+		filed[issue.Name] = projects[issue.Project].file(fmt.Sprintf("%s: P%d at place %d", issue.Name, issue.Level, issue.Place), issue.Level, fields)
+		if issue.WaitedOnBy != "" {
+			waitsOn[issue.WaitedOnBy] = append(waitsOn[issue.WaitedOnBy], filed[issue.Name].Key)
+		}
+	}
+	var ranked []scratchIssue
+	for _, issue := range slices.SortedFunc(slices.Values(fx.Filed), func(x, y rankBotIssue) int { return x.Place - y.Place }) {
+		ranked = append(ranked, filed[issue.Name])
+	}
+	board.order(ranked...)
+	issues := map[int]scratchIssue{}
+	inherits := map[string]string{}
+	var keys []string
+	for _, issue := range fx.Filed {
+		if issue.Pull != 0 {
+			issues[issue.Pull] = filed[issue.Name]
+			keys = append(keys, filed[issue.Name].Key)
+		}
+		if issue.WaitedOnBy != "" {
+			inherits[filed[issue.Name].Key] = filed[issue.WaitedOnBy].Key
+		}
+	}
+	var want []scratchIssue
+	for _, name := range fx.Want {
+		want = append(want, filed[name])
+	}
 	readAcross := func() rankAcross {
-		answer, _ := board.across(signedInAsThePerson, g2.Key, e.Key, g3.Key, g1.Key)
-		board.ordered(answer, []scratchIssue{e, g1, g2, g3}, map[string]string{e.Key: top.Key})
+		answer, _ := board.across(signedInAsThePerson, keys...)
+		board.ordered(answer, want, inherits)
 		return answer
 	}
 
-	issues := map[int]scratchIssue{1: g2, 2: e, 3: g3, 4: g1}
 	var pulls []rankWindowPull
 	for _, number := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[number]
@@ -290,19 +320,21 @@ func (p *deliveryRankProof) readersBot() {
 	}
 	since := time.Now()
 	win.on("DISPATCH_MERGE_BOT_MODES="+rankWindowRepo+"=print", "DISPATCH_MERGE_BOT_GROUP_SIZES="+rankWindowRepo+"=2")
-	win.verdicts("all four free, as none conflicts with another", func(v map[int]rankVerdict) bool {
-		return v[1].free() && v[2].free() && v[3].free() && v[4].free()
+	win.verdicts(fmt.Sprintf("all %d free, as none conflicts with another", len(pulls)), func(v map[int]rankVerdict) bool {
+		for number := range issues {
+			if !v[number].free() {
+				return false
+			}
+		}
+		return true
 	}, pulls...)
 	board.botFollows(readAcross(), win.botOrder(2, issues, since), issues)
 
-	for _, edit := range []struct {
-		r     *rankProject
-		issue scratchIssue
-		level int
-	}{{a, g1, 1}, {b, g2, 3}} {
-		written := edit.r.setLevel(edit.issue, edit.level)
+	for _, edit := range fx.Edits {
+		issue := byName[edit.Name]
+		written := projects[issue.Project].setLevel(filed[edit.Name], edit.Level)
 		win.botJudgesAgain()
-		p.note("after %s=P%d:", written.Key, edit.level)
+		p.note("after %s (%s)=P%d:", written.Key, edit.Name, edit.Level)
 		board.botFollows(readAcross(), win.botOrder(2, issues, since), issues)
 	}
 }
