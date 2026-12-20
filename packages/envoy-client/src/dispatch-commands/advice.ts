@@ -77,6 +77,7 @@ export function renderAdvice(
   advice: WriteAdvice | DocumentWriteAdvice | undefined,
   opts: {
     isAskReply?: boolean;
+    commentBody?: string;
     isPrimarySpec?: boolean;
     isPlan?: boolean;
     setsStatus?: boolean;
@@ -94,7 +95,7 @@ export function renderAdvice(
   const issueAdvice: WriteAdvice | undefined = "issue_status" in advice ? advice : undefined;
   const hasIssueAdvice = issueAdvice !== undefined;
   const openAsks = issueAdvice?.your_open_asks ?? undefined;
-  const cadence = cadenceCount(tool, issueAdvice, opts.isAskReply);
+  const cadence = cadenceCount(tool, issueAdvice, opts.isAskReply, opts.commentBody);
   const lines: string[] = [];
   const unparsed = advice.unparsed_openers;
   if (
@@ -273,14 +274,27 @@ export function renderAdvice(
   return lines;
 }
 
+// Programs read these record lines; no person is meant to answer them.
+const RECORD_LINE_FORMS = [
+  /^Accepted for the merge train: [A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#[0-9]+ at [0-9a-fA-F]{40}$/,
+];
+
 /** The count the cadence line reports for this write, or undefined when the write prints no
  *  cadence line. The line follows a message, a question, or a comment that is not a reply on an
  *  ask, on an issue where this session wrote three times or more since a person's last event. */
 function cadenceCount(
   tool: string,
   issueAdvice: WriteAdvice | undefined,
-  isAskReply: boolean | undefined
+  isAskReply: boolean | undefined,
+  commentBody?: string
 ): number | undefined {
+  if (
+    tool === "dispatch_comment" &&
+    commentBody !== undefined &&
+    RECORD_LINE_FORMS.some((form) => form.test(commentBody.split(/\r?\n/, 1)[0] ?? ""))
+  ) {
+    return undefined;
+  }
   const count = issueAdvice?.session_writes_since_human;
   const posts =
     tool === "dispatch_message" ||
@@ -299,10 +313,12 @@ export async function legionRunsPostedIssue(
   tool: string,
   issueKey: string | null,
   advice: WriteAdvice | DocumentWriteAdvice | undefined,
-  isAskReply?: boolean
+  isAskReply?: boolean,
+  commentBody?: string
 ): Promise<boolean> {
   const issueAdvice = advice !== undefined && "issue_status" in advice ? advice : undefined;
-  if (issueKey === null || cadenceCount(tool, issueAdvice, isAskReply) === undefined) return false;
+  if (issueKey === null || cadenceCount(tool, issueAdvice, isAskReply, commentBody) === undefined)
+    return false;
   const answered = issueAdvice?.legion_managed_status;
   if (answered !== undefined) return answered;
   try {

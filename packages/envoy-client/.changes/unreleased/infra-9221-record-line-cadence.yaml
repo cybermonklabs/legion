@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  `dispatch comment` no longer prints the human-response cadence warning for a merge train acceptance record on the comment's first line.
+time: 2026-12-20T21:27:53Z

@@ -416,6 +416,60 @@ describe("Dispatch write advice", () => {
     expect(result.details.advice).toEqual(rawAdvice);
   });
 
+  test("a merge train record comment prints no cadence line or issue lookup", async () => {
+    const requestPaths: string[] = [];
+    const result = await executeWrite(
+      "dispatch_comment",
+      {
+        issue: "DSP-42",
+        body: "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567\nAdditional details.",
+      },
+      advice({ session_writes_since_human: 12 }),
+      requestPaths
+    );
+
+    expect(result.text).toContain("comment-1");
+    expect(result.text).not.toContain("no human response");
+    expect(requestPaths).not.toContain("/api/v1/issues/DSP-42");
+  });
+
+  test.each([
+    ["an ordinary comment", "Progress"],
+    [
+      "a comment mentioning the record on a later line",
+      "Progress\nAccepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567",
+    ],
+    [
+      "a comment with an incomplete record",
+      "Accepted for the merge train: theorem-labs/agent-infra#13897 at 01234567",
+    ],
+  ])("%s still prints the cadence line at twelve writes", async (_description, body) => {
+    const result = await executeWrite(
+      "dispatch_comment",
+      { issue: "DSP-42", body },
+      advice({ session_writes_since_human: 12 })
+    );
+
+    expect(result.text).toContain(
+      "Posted. You've sent 12 messages on DSP-42 with no human response."
+    );
+  });
+
+  test("a message with a merge train record still prints the cadence line", async () => {
+    const result = await executeWrite(
+      "dispatch_message",
+      {
+        issue: "DSP-42",
+        body: "Accepted for the merge train: theorem-labs/agent-infra#13897 at 0123456789abcdef0123456789abcdef01234567",
+      },
+      advice({ session_writes_since_human: 12 })
+    );
+
+    expect(result.text).toContain(
+      "Posted. You've sent 12 messages on DSP-42 with no human response."
+    );
+  });
+
   test("escalates the cadence wording at six writes", async () => {
     const rawAdvice = advice({ session_writes_since_human: 6 });
     const result = await executeWrite(
