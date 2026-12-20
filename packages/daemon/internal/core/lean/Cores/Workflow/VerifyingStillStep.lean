@@ -24,6 +24,8 @@ finished (`Fine`):
   at the task's own implementation step (`noVer_endHold`), a rejoin (`noVer_rejoin`), the settle's last pass
   (`returnLacking_noVer`);
 - a report moves its task only from a step of its line that is no merge (`VReach`, the branch its standing takes);
+- the settle's release of the waits for a verifying writes waits alone, so no task verifies after it
+  (`noVer_releaseVerifying`);
 - the settle of the attestations keeps `Fine` (`settle_fine`): while a task verifies and every task is finished, the
   pass only finishes passed tasks and records verifying waits (`settlePass_calm`); else each move of the pass is
   `moveOn_fine`'s;
@@ -150,6 +152,18 @@ theorem noVer_waitVerifying {x : Stepping} (h0 : NoVer x.s.tasks) (j : Nat) : No
   split
   · exact h0
   · exact noVer_put h0 (noVer_getD h0 j)
+
+/-- The release of the waits for a verifying writes waits alone (`releasedTask_eq`), so it writes no verifying task. -/
+theorem noVer_releaseVerifying {C : Stepping} (h0 : NoVer C.s.tasks) : NoVer (releaseVerifying C).s.tasks := by
+  rw [releaseVerifying_eq]
+  split
+  · exact h0
+  · intro t ht hv
+    have ht' : t ∈ C.s.tasks.map releasedTask := ht
+    obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ht'
+    obtain ⟨w, hw⟩ := releasedTask_eq u
+    rw [hw] at hv
+    exact h0 u hu hv
 
 /-- A rejoin writes no verifying task: it writes the rejoined task running, or records a verifying wait. -/
 theorem noVer_rejoin (x : Stepping) (j : Nat) (h0 : NoVer x.s.tasks) : NoVer (rejoinAttester x j).s.tasks := by
@@ -279,8 +293,7 @@ theorem rc_of_tasks {a b : State} (h : b.tasks = a.tasks) (hC : Rows.Contract a)
 input enters its last implementation step. -/
 theorem returnAttested_noVer (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows.Contract st.s)
     (hti : ti < st.s.tasks.length) (h0 : NoVer st.s.tasks) : NoVer (returnAttested st ti c).2.s.tasks := by
-  have hav : aTaskVerifies st.s.tasks = false := by
-    simpa [aTaskVerifies, List.any_eq_false] using h0
+  have hav : aTaskVerifies st.s.tasks = false := (aTaskVerifies_eq_false (tasks := st.s.tasks)).mpr h0
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind, hav, Bool.false_eq_true, ↓reduceIte]
   split
@@ -540,7 +553,7 @@ theorem pass_fine {a x : Stepping} (hK : KeepsMain a x) (hLa : ∀ u ∈ a.s.tas
           (y.s.tasks.getD done.length default).«at»).1.phase ≠ Merging := by
         have h5 := (hy.task done.length).2.2.2.2.1
         rw [hyt] at h5 ⊢
-        exact h5 hw
+        exact h5 (Or.inl hw)
       refine ⟨KeepsMain.moveOn hy hok' hph, (SettleAttest.moveOn_attests _ _ _ _ _).trans hyA, ?_,
         hfr.1.2.2.1.trans hyid, fun k hk => (hyD k (hnext k hk).2).trans (hfr.2 k (hnext k hk).1)⟩
       rcases hyF with hy0 | ⟨hyd, -⟩
@@ -604,6 +617,8 @@ theorem returnLacking_noVer {a st : Stepping} (hK : KeepsMain a st) (hC : Rows.C
       have hf : t.id ∈ y.s.tasks.map (·.id) := by
         rw [hy.ids, ← hK.ids]
         exact List.mem_map_of_mem ht
+      have hav : aTaskVerifies st.s.tasks = false := (aTaskVerifies_eq_false (tasks := st.s.tasks)).mpr h0
+      simp only [hav, Bool.false_eq_true, ↓reduceIte]
       refine ⟨KeepsMain.returnMoved hy, ?_⟩
       rw [← returnInput_moved]
       exact (returnInput_facts y t.id _ default hCy hf hc.2 hy0).2.2
@@ -1054,34 +1069,39 @@ theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLack
     show ProgressEntry.Grows b (lackingStep st.s t b)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact ProgressEntry.grows_returnInput _ _ _ _ _
+    · split
+      · exact ProgressEntry.grows_waitVerifying _ _
+      · rw [← returnInput_moved]
+        exact ProgressEntry.grows_returnInput _ _ _ _ _
     · split
       · exact ProgressEntry.grows_rejoinAttester _ _
       · exact ProgressEntry.Grows.refl _
 
-/-- **A settle from a state where no task verifies leaves no task verifying, or every task finished**: the settle of
-the attestations keeps `Fine` (`settle_fine`); the run end keeps the tasks; the release of a retro held for children
-moves nothing, since the settle keeps the invariant within the fact and its effects' ids above 0 show the counter
-did not wrap; the join of the carried joins keeps each task's state and finish; the last pass writes no verifying task,
-and changes nothing while every task is finished. -/
+/-- **A settle from a state where no task verifies leaves no task verifying, or every task finished**: the release of
+the waits for a verifying writes none (`noVer_releaseVerifying`); the settle of the attestations keeps `Fine`
+(`settle_fine`); the run end keeps the tasks; the release of a retro held for children moves nothing, since the settle
+keeps the invariant within the fact and its effects' ids above 0 show the counter did not wrap; the join of the carried
+joins keeps each task's state and finish; the last pass writes no verifying task, and changes nothing while every task
+is finished. -/
 theorem settle_event_fine (s : State) (at_ : Core.Time) (hI : Inv s) (hM : MergeContract s) (ha : s.attests = true)
     (hL : AttestingLinesNoRetro s) (hP : IdsPositive (settle s at_).2) (h0 : NoVer s.tasks) :
     Fine (settle s at_).1.tasks := by
   have hK0 : KeepsMain { s, effects := [], «at» := at_ } { s, effects := [], «at» := at_ } :=
     KeepsMain.refl_of hI.1.1 hM
+  have hKR := KeepsMain.releaseVerifying hK0
   have hLa : ∀ u ∈ ({ s, effects := [], «at» := at_ } : Stepping).s.tasks, LineShape u := fun u hu => hL ha u hu
-  have hA := settle_fine hK0 hLa (Or.inl h0)
-  have hKA := KeepsMain.settleAttestations hK0
-  have hkeep : ProgressEntry.Keeps [] (endOverRuns (settleAttestations { s, effects := [], «at» := at_ }) none) :=
+  have hA := settle_fine hKR hLa (Or.inl (noVer_releaseVerifying h0))
+  have hKA := KeepsMain.settleAttestations hKR
+  have hkeep : ProgressEntry.Keeps []
+      (endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none) :=
     ProgressSettle.endOverRuns_keeps (starting := none)
-      (ProgressReport.settleAttestations_keeps _ (ProgressEntry.Keeps.start hI)) (fun x hx => hx)
-      (fun p hp => by cases hp)
+      (ProgressReport.settleAttestations_keeps _ (ProgressEntry.releaseVerifying_keeps (ProgressEntry.Keeps.start hI)))
+      (fun x hx => hx) (fun p hp => by cases hp)
   show Fine (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
-    (settleAttestations { s, effects := [], «at» := at_ }) none)))).s.tasks
+    (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).s.tasks
   have hP' : IdsPositive (returnLacking (joinCarried (releaseHeldRetro (endOverRuns
-      (settleAttestations { s, effects := [], «at» := at_ }) none)))).effects := hP
-  generalize settleAttestations { s, effects := [], «at» := at_ } = A at hA hKA hkeep hP'
+      (settleAttestations (releaseVerifying { s, effects := [], «at» := at_ })) none)))).effects := hP
+  generalize settleAttestations (releaseVerifying { s, effects := [], «at» := at_ }) = A at hA hKA hkeep hP'
   have hB : (endOverRuns A none).s.tasks = A.s.tasks := endOverRuns_tasks A none
   have hKB : KeepsMain { s, effects := [], «at» := at_ } (endOverRuns A none) := KeepsMain.endOverRuns hKA
   generalize endOverRuns A none = B at hB hKB hkeep hP'
