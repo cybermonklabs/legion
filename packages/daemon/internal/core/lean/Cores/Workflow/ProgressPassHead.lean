@@ -975,26 +975,14 @@ theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestatio
   repeat' ph_step
 
 /-- The sign-off pass's loop: a move (`moveOn`, then `acceptedMove`) of each task signed off at its acceptance
-(`SignOffResettle.signOffLoop_concrete`, the loop's induction). -/
+(`SignOffRest.signOffLoop_concrete`, the loop's induction). -/
 theorem Ph.signOffLoop {st : Stepping} (h : Ph st) : Ph (signOffLoop st) :=
-  SignOffResettle.signOffLoop_concrete Ph (fun _ _ _ hb _ => Ph.acceptedMove (Ph.moveOn hb)) st h
+  SignOffRest.signOffLoop_concrete Ph (fun _ _ _ hb _ => Ph.acceptedMove (Ph.moveOn hb)) st h
 
-/-- One task's attestation settle: a rejoin or a move (`moveOn`, then `acceptedMove`). -/
-theorem Ph.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Ph st) :
-    Ph (settleAttestationOf settled t st) := by
-  ok_unfold [Workflow.settleAttestationOf]
-  repeat' ph_step
-
-/-- The re-settle of the tasks the loop moved. -/
-theorem Ph.resettleMoved {settled : State} {moved : List String} {st : Stepping} (h : Ph st) :
-    Ph (resettleMoved settled moved st) := by
-  ok_unfold [Workflow.resettleMoved]
-  repeat' ph_step
-
-/-- The sign-off pass: its loop, then the re-settle of the tasks it moved. -/
-theorem Ph.settleSignOffs {st : Stepping} (h : Ph st) : Ph (settleSignOffs st) := by
-  ok_unfold [Workflow.settleSignOffs]
-  repeat' ph_step
+/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
+theorem Ph.settleSignOffsToRest {st : Stepping} (h : Ph st) : Ph (settleSignOffsToRest st) :=
+  SignOffRest.settleSignOffsToRest_induct Ph (fun _ hy => Ph.signOffLoop hy)
+    (fun _ _ hy _ _ => Ph.settleAttestations hy) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by
@@ -1073,7 +1061,7 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
   Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns
-    (Ph.settleSignOffs (Ph.settleAttestations (ph_init s at_ h))))))
+    (Ph.settleSignOffsToRest (Ph.settleAttestations (ph_init s at_ h))))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=

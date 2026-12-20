@@ -5,7 +5,7 @@ import Cores.Workflow.PullRequestMergeWitness
 import Cores.Workflow.Rows.InputsOf
 import Cores.Workflow.EntryZeroRuns
 import Cores.Workflow.AcceptedMark
-import Cores.Workflow.SignOffResettle
+import Cores.Workflow.SignOffRest
 
 /-!
 # Contract C5 over the workflow core: an obligation opened once, closed at its outcome, mooted at its withdrawal
@@ -2159,9 +2159,7 @@ theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
 /-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
 (`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
 theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨
-      e.kind = EventSignOff ∧ (C5Frames.DistinctTasks s → ∃ t ∈ s.tasks, t.id = (st.s.tasks.getD ti default).id ∧
-        t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).1.phase = Accepting)) (ha : s.attests = true)
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) (ha : s.attests = true)
     (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
@@ -2800,7 +2798,7 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
 
 set_option maxHeartbeats 1000000 in
 theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
-    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
+    (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) :
     Ok s e A (settleAttestations st) := by
   unfold Workflow.settleAttestations
   dsimp only [Id.run, pure, bind]
@@ -2836,7 +2834,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, Ok.rejoinAttester hx (hev.imp id Or.inl) hsa hsl, fun _ => SettleFrame.rejoin_step hxi'⟩
+    · exact ⟨_, rfl, Ok.rejoinAttester hx hev hsa hsl, fun _ => SettleFrame.rejoin_step hxi'⟩
     split
     · exact ⟨_, rfl, hx, fun _ => hxi'.skip⟩
     rename_i hB
@@ -2858,7 +2856,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     all_goals refine ⟨_, rfl, ?_, fun _ => ?_⟩
     all_goals first
       | exact hx
-      | exact Ok.rejoinAttester hx (hev.imp id Or.inl) hsa hsl
+      | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx hmv
       | exact Ok.acceptedMove (Ok.moveOn hx hmv)
       | exact hxi'.skip
@@ -2871,7 +2869,7 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
     all_goals refine ⟨_, rfl, ?_, fun hd' => absurd hd' hd⟩
     all_goals first
       | exact hx
-      | exact Ok.rejoinAttester hx (hev.imp id Or.inl) hsa hsl
+      | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx (fun hd' => absurd hd' hd)
       | exact Ok.acceptedMove (Ok.moveOn hx (fun hd' => absurd hd' hd))
 
@@ -3788,24 +3786,122 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
 
-/-- The sign-off pass's loop (`signOffLoop`): each task signed off at its owner's acceptance moves on to the place
-after it, an entry of the event (`C5Frames.SignOffEntry`), on a plan whose tree does not linger; the loop keeps every
-task's id, and every task it moves stood signed off, which the re-settle reads. -/
+/-- Each task of `st` that runs and waits for its attestation does so where the event can move it on, on a plan that
+attests and does not linger: at the place after its own (`C5Frames.EnteredByEvent`). A `Settle`'s and a sign-off's
+attestation settle reads it (`SettleOK`) at each round of the sign-off pass run to rest. -/
+def WaitsEntered (s : State) (e : Event) (st : Stepping) : Prop :=
+  s.attests = true → s.lingers = false → ∀ i, i < st.s.tasks.length →
+    (st.s.tasks.getD i default).state = TaskRunning → (st.s.tasks.getD i default).wait = WaitAttestation →
+    C5Frames.EnteredByEvent s e (st.s.tasks.getD i default).id ((st.s.tasks.getD i default).«at» + 1)
+
+/-- A write that keeps every task but the one at `j` (a frame of it) keeps `WaitsEntered`, where the task at `j` waits
+for its attestation only where the event can move it on. -/
+theorem WaitsEntered.frame {a b : Stepping} {j : Nat} (h : WaitsEntered s e a) (hF : SettleFrame.Frame j a b)
+    (hj : s.attests = true → s.lingers = false → (b.s.tasks.getD j default).state = TaskRunning →
+      (b.s.tasks.getD j default).wait = WaitAttestation →
+      C5Frames.EnteredByEvent s e (b.s.tasks.getD j default).id ((b.s.tasks.getD j default).«at» + 1)) :
+    WaitsEntered s e b := by
+  intro ha hl i hi hr hw
+  by_cases hij : i = j
+  · subst hij; exact hj ha hl hr hw
+  · have hia : i < a.s.tasks.length := by rw [← hF.1.length]; exact hi
+    rcases hF.2 i hij with he | ⟨-, he⟩
+    · rw [he] at hr hw ⊢
+      exact h ha hl i hia hr hw
+    · rw [he] at hr
+      exact absurd hr (by dsimp only; decide)
+
+/-- A write that keeps every task, or makes it done, keeps `WaitsEntered`. -/
+theorem WaitsEntered.whole {a b : Stepping} (h : WaitsEntered s e a) (hW : SettleFrame.Whole a b) :
+    WaitsEntered s e b := by
+  intro ha hl i hi hr hw
+  have hia : i < a.s.tasks.length := by rw [← hW.1.length]; exact hi
+  rcases hW.2 i with he | ⟨-, he⟩
+  · rw [he] at hr hw ⊢
+    exact h ha hl i hia hr hw
+  · rw [he] at hr
+    exact absurd hr (by dsimp only; decide)
+
+/-- The rejoin of the task at `ti` leaves it as it was, or waiting for its join. -/
+theorem rejoin_cases (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
+    rejoinAttester st ti = st ∨ ((rejoinAttester st ti).s.tasks.getD ti default).wait = WaitJoin := by
+  unfold Workflow.rejoinAttester
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
+  split
+  · exact Or.inl rfl
+  · right
+    simp only [emit_eq, mootOwed_eq, putTask]
+    rw [SettleFrame.getD_set_self hi]
+
+/-- The settle of the attestations keeps `WaitsEntered`: the finish makes tasks done, a rejoin leaves its task waiting
+for its join, and a move leaves its task waiting for its attestation only at the place it stood at
+(`SignOffRest.moveOn_waits_at`), where it waited so already. -/
+theorem WaitsEntered.settleAttestations {st : Stepping} (h : WaitsEntered s e st)
+    (hN : (st.s.tasks.map (·.id)).Nodup) : WaitsEntered s e (settleAttestations st) :=
+  SignOffRest.settleAttestations_of (WaitsEntered s e)
+    (fun x hx => hx.whole (SettleFrame.whole_finishAttested x))
+    (fun x ti hx hti => by
+      rcases rejoin_cases x ti hti with he | hw
+      · rw [he]; exact hx
+      · refine hx.frame (SettleFrame.rejoin_frame x ti).1 fun _ _ _ hw' => ?_
+        rw [hw] at hw'
+        exact absurd hw' (by decide))
+    (fun x ti c n w hx hti hNx hr hw _ => by
+      have hF := (SettleFrame.moveOn_frame x ti c n w hti hNx).1
+      refine hx.frame hF fun ha hl hr' hw' => ?_
+      have hat := SignOffRest.moveOn_waits_at hti hNx hr' hw'
+      rw [SettleFrame.getD_id hF.1.2.2.1 ti, hat]
+      exact hx ha hl ti hti hr hw)
+    (fun x p t n hx => by
+      intro ha hl i hi hr hw
+      rw [acceptedMove_s] at hi hr hw ⊢
+      exact hx ha hl i hi hr hw)
+    st hN h
+
+/-- The sign-off's move of the task at `ti`, signed off at its owner's acceptance, is an entry of the event at the place
+after its own (`C5Frames.SignOffEntry`). -/
+theorem signOff_entered {st : Stepping} {ti : Nat} (h : Ok s e A st) (he : e.kind = EventSettle ∨ e.kind = EventSignOff)
+    (hsl : s.lingers = false)
+    (hok : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
+    (hph : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.phase = Accepting) :
+    C5Frames.EnteredByEvent s e (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) := by
+  have hentry : C5Frames.SignOffEntry s (st.s.tasks.getD ti default).id ((st.s.tasks.getD ti default).«at» + 1) := by
+    refine ⟨hsl, ?_⟩
+    rcases C5Frames.linked_getD h.lines ti with ⟨hl, -⟩ | ⟨original, ho, hi, hline, -, -⟩
+    · rw [stepAt_nil hl] at hok
+      exact absurd hok (by decide)
+    refine ⟨original, ho, hi, ?_⟩
+    rw [Int64.add_sub_cancel]
+    have hsa : stepAt original (st.s.tasks.getD ti default).«at» =
+        stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» := by
+      simp only [stepAt, hline]
+    rw [hsa]
+    exact hph
+  rcases he with he | he
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inr (Or.inr (Or.inr hentry))⟩))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inr hentry⟩))))
+
+/-- The sign-off pass (`signOffLoop`): each task signed off at its owner's acceptance moves on to the place after it, an
+entry of the event (`C5Frames.SignOffEntry`), on a plan whose tree does not linger; the pass keeps every task's id, and
+leaves a task waiting for its attestation only at the acceptance it moved it from (`SignOffRest.moveOn_waits_at`). -/
 theorem Ok.signOffLoop {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle ∨ e.kind = EventSignOff)
-    (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id)) (hgl : st.s.lingers = false) :
-    Ok s e A (Workflow.signOffLoop st) ∧
-      (C5Frames.DistinctTasks s → (Workflow.signOffLoop st).s.tasks.map (·.id) = s.tasks.map (·.id)) := by
+    (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id) ∧ WaitsEntered s e st)
+    (hgl : st.s.lingers = false) :
+    Ok s e A (Workflow.signOffLoop st) ∧ (C5Frames.DistinctTasks s →
+      (Workflow.signOffLoop st).s.tasks.map (·.id) = s.tasks.map (·.id) ∧ WaitsEntered s e (Workflow.signOffLoop st)) := by
   have hsl : s.lingers = false := h.settings.2.symm.trans hgl
   by_cases hd : C5Frames.DistinctTasks s
   case neg =>
-    exact SignOffResettle.signOffLoop_of
-      (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id)))
+    exact SignOffRest.signOffLoop_of
+      (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id) ∧
+        WaitsEntered s e b))
       (fun b ti c nt w p t k hb =>
         ⟨Ok.acceptedMove (Ok.moveOn hb.1 (fun hd' => absurd hd' hd)), fun hd' => absurd hd' hd⟩) st ⟨h, hids⟩
   case pos =>
-    have hN : (st.s.tasks.map (·.id)).Nodup := by rw [hids hd]; exact hd
-    refine SignOffResettle.signOffLoop_signed
-      (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id))) ?_ st hN ⟨h, hids⟩
+    have hN : (st.s.tasks.map (·.id)).Nodup := by rw [(hids hd).1]; exact hd
+    refine SignOffRest.signOffLoop_signed
+      (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id) ∧
+        WaitsEntered s e b)) ?_ st hN ⟨h, hids⟩
     rintro b ti t ⟨hb, hbi⟩ hlt hNb hcur hs
     have hstep : (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).2 = true ∧
         (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.phase = Accepting := by
@@ -3815,115 +3911,53 @@ theorem Ok.signOffLoop {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSet
       obtain ⟨step, ok⟩ := q
       simp only [Bool.and_eq_true, beq_iff_eq] at hs
       exact ⟨hs.1.1.1.1, hs.1.2⟩
-    have hmv : MovesOn s e b ti := by
-      intro hd'
-      refine ⟨C5Frames.taskIndex_nodup hNb hlt, ?_⟩
-      have hentry : C5Frames.SignOffEntry s (b.s.tasks.getD ti default).id
-          ((b.s.tasks.getD ti default).«at» + 1) := by
-        refine ⟨hsl, ?_⟩
-        rcases C5Frames.linked_getD hb.lines ti with ⟨hl, -⟩ | ⟨original, ho, hi, hline, -, -⟩
-        · have h1 := hstep.1
-          rw [stepAt_nil hl] at h1
-          exact absurd h1 (by decide)
-        refine ⟨original, ho, hi, ?_⟩
-        rw [Int64.add_sub_cancel]
-        have hsa' : stepAt original (b.s.tasks.getD ti default).«at» =
-            stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» := by
-          simp only [stepAt, hline]
-        rw [hsa']
-        exact hstep.2
-      rcases he with he | he
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inr (Or.inr (Or.inr hentry))⟩))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, hentry⟩))))
-    refine ⟨Ok.acceptedMove (Ok.moveOn hb hmv), fun hd' => ?_⟩
-    rw [acceptedMove_s]
-    exact ((SettleFrame.moveOn_frame b ti _ _ _ hlt hNb).1.1.2.2.1).trans (hbi hd')
-
-/-- A `Settle`'s and a sign-off's sign-off pass (`settleSignOffs`): its loop, then the attestation settle again of each
-task the loop moved (`resettleMoved`), which rejoins a task it signed off (`C5Frames.JoinedByEvent`) or moves it on
-from the acceptance the merge's gate held it at (`C5Frames.SignOffEntry`); and the pass keeps every task's id. -/
-theorem Ok.settleSignOffs {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle ∨ e.kind = EventSignOff)
-    (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id))
-    (hsame : e.kind = EventSignOff → st.s.tasks = s.tasks) :
-    Ok s e A (settleSignOffs st) ∧
-      (C5Frames.DistinctTasks s → (settleSignOffs st).s.tasks.map (·.id) = s.tasks.map (·.id)) := by
-  by_cases hgl : st.s.lingers = false
-  case neg =>
-    rw [SignOffResettle.settleSignOffs_idle st (by
-      cases hl : st.s.lingers
-      · exact absurd hl hgl
-      · simp [hl])]
-    exact ⟨h, hids⟩
-  have hsl : s.lingers = false := h.settings.2.symm.trans hgl
-  have hL := Ok.signOffLoop h he hids hgl
-  by_cases hd : C5Frames.DistinctTasks s
-  case neg =>
-    refine SignOffResettle.settleSignOffs_of
-      (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id))) st hL ?_
-    intro hA moved
-    have hattests : s.attests = true := hL.1.settings.1.symm.trans hA
-    refine SignOffResettle.resettleMoved_of
-      (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id))) ?_ ?_
-      (Workflow.signOffLoop st).s moved (Workflow.signOffLoop st) hL
-    · intro b ti hb
-      refine ⟨Ok.rejoinAttester hb.1 ?_ hattests hsl, fun hd' => absurd hd' hd⟩
-      rcases he with he | he
-      · exact Or.inr (Or.inl he)
-      · exact Or.inr (Or.inr ⟨he, fun hd' => absurd hd' hd⟩)
-    · exact fun b ti c nt w p t k hb =>
-        ⟨Ok.acceptedMove (Ok.moveOn hb.1 (fun hd' => absurd hd' hd)), fun hd' => absurd hd' hd⟩
-  have hN : (st.s.tasks.map (·.id)).Nodup := by rw [hids hd]; exact hd
-  have hMS := SignOffResettle.signOffLoop_moved st hN
-  refine SignOffResettle.settleSignOffs_induct
-    (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id))) st hN hL ?_
-  intro hA hNl hMl
-  have hattests : s.attests = true := hL.1.settings.1.symm.trans hA
-  refine SignOffResettle.resettleMoved_induct
-    (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id)))
-    (Workflow.signOffLoop st) ?_ ?_ hNl hMl hL
-  · -- a rejoin: the pass joins a task that stood signed off at its owner's acceptance
-    intro b ti hb hlt hmem
-    have hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨
-        e.kind = EventSignOff ∧ (C5Frames.DistinctTasks s → ∃ t ∈ s.tasks,
-          t.id = (b.s.tasks.getD ti default).id ∧ t.state = TaskRunning ∧ t.wait = "" ∧
-            (stepAt t t.«at»).1.phase = Accepting) := by
-      rcases he with he | he
-      · exact Or.inr (Or.inl he)
-      · refine Or.inr (Or.inr ⟨he, fun _ => ?_⟩)
-        obtain ⟨t0, ht0, hid0, hrun0, hw0, hph0, -⟩ := hMS _ hmem
-        exact ⟨t0, by rw [← hsame he]; exact ht0, hid0, hrun0, hw0, hph0⟩
-    refine ⟨Ok.rejoinAttester hb.1 hev hattests hsl, fun hd' => ?_⟩
-    rw [(SettleFrame.rejoin_frame b ti).1.1.2.2.1]
-    exact hb.2 hd'
-  · -- a move on: the task stands at the acceptance the merge's gate held it at
-    intro b ti c nt w t hb hlt hNb hcur hmem hsettled hr hw hok
-    obtain ⟨t0, ht0, hid0, hrun0, hw0, hph0, himp⟩ := hMS _ hmem
-    have hstep : stepAt t t.«at» = stepAt t0 t0.«at» := by
-      obtain ⟨hat, hline⟩ := himp (by rw [hsettled]; exact hr) (by rw [hsettled]; exact hw)
-      rw [hsettled] at hat hline
-      simp only [stepAt, hline, hat]
-    refine ⟨Ok.acceptedMove (Ok.moveOn hb.1 ?_), fun hd' => ?_⟩
-    · intro hd'
-      refine ⟨C5Frames.taskIndex_nodup hNb hlt, ?_⟩
-      have hentry : C5Frames.SignOffEntry s (b.s.tasks.getD ti default).id
-          ((b.s.tasks.getD ti default).«at» + 1) := by
-        refine ⟨hsl, ?_⟩
-        rcases C5Frames.linked_getD hb.1.lines ti with ⟨hl, -⟩ | ⟨original, ho, hi, hline, -, -⟩
-        · rw [hcur] at hl
-          rw [stepAt_nil hl] at hok
-          exact absurd hok (by decide)
-        refine ⟨original, ho, hi, ?_⟩
-        rw [Int64.add_sub_cancel]
-        have hsa : stepAt original (b.s.tasks.getD ti default).«at» =
-            stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» := by
-          simp only [stepAt, hline]
-        rw [hsa, hcur, hstep]
-        exact hph0
-      rcases he with he | he
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inr (Or.inr (Or.inr hentry))⟩))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, hentry⟩))))
+    have hent := signOff_entered hb he hsl hstep.1 hstep.2
+    have hmv : MovesOn s e b ti := fun _ => ⟨C5Frames.taskIndex_nodup hNb hlt, hent⟩
+    refine ⟨Ok.acceptedMove (Ok.moveOn hb hmv), fun hd' => ⟨?_, ?_⟩⟩
     · rw [acceptedMove_s]
-      exact ((SettleFrame.moveOn_frame b ti _ _ _ hlt hNb).1.1.2.2.1).trans (hb.2 hd')
+      exact ((SettleFrame.moveOn_frame b ti _ _ _ hlt hNb).1.1.2.2.1).trans (hbi hd').1
+    · have hF := (SettleFrame.moveOn_frame b ti (acceptedReport b.s t) default
+        (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
+          (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2 hlt hNb).1
+      intro ha hl i hi hr hw
+      rw [acceptedMove_s] at hi hr hw ⊢
+      refine (hbi hd').2.frame hF (fun _ _ hr' hw' => ?_) ha hl i hi hr hw
+      have hat := SignOffRest.moveOn_waits_at hlt hNb hr' hw'
+      rw [SettleFrame.getD_id hF.1.2.2.1 ti, hat]
+      exact hent
+
+/-- **A `Settle`'s and a sign-off's sign-off pass run to rest** (`settleSignOffsToRest`, Go's at 812d36f2): the pass, and
+while it moves a task on a plan that attests, the whole attestation settle and the pass again. Each move of the pass
+is a sign-off's entry of the event, each move of the attestation settle an entry at the place after a task that waited
+for its attestation where the event can move it on (`WaitsEntered`, kept by both), each rejoin one the event's settle
+can make (`C5Frames.JoinedByEvent`); and the rounds keep every task's id. -/
+theorem Ok.settleSignOffsToRest {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle ∨ e.kind = EventSignOff)
+    (hids : C5Frames.DistinctTasks s → st.s.tasks.map (·.id) = s.tasks.map (·.id) ∧ WaitsEntered s e st) :
+    Ok s e A (settleSignOffsToRest st) ∧ (C5Frames.DistinctTasks s →
+      (settleSignOffsToRest st).s.tasks.map (·.id) = s.tasks.map (·.id) ∧
+        WaitsEntered s e (settleSignOffsToRest st)) := by
+  refine SignOffRest.settleSignOffsToRest_induct
+    (fun b => Ok s e A b ∧ (C5Frames.DistinctTasks s → b.s.tasks.map (·.id) = s.tasks.map (·.id) ∧
+      WaitsEntered s e b)) ?_ ?_ st ⟨h, hids⟩
+  · intro y ⟨hy, hyi⟩
+    cases hgl : y.s.lingers
+    · exact Ok.signOffLoop hy he hyi hgl
+    · unfold Workflow.signOffLoop
+      rw [SignOffRest.settleSignOffs_idle y (by simp [hgl])]
+      exact ⟨hy, hyi⟩
+  · intro x _ ⟨hy, hyi⟩ _ hA
+    have hsa : s.attests = true := hy.settings.1.symm.trans hA
+    refine ⟨Ok.settleAttestations hy (fun hd => ?_) (Or.inr he), fun hd => ?_⟩
+    · obtain ⟨hI, hW⟩ := hyi hd
+      refine ⟨by rw [hI]; exact hd, fun _ hl T hT hr hw => ?_⟩
+      obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hT
+      have hg : (Workflow.signOffLoop x).s.tasks.getD i default = (Workflow.signOffLoop x).s.tasks[i] := by
+        simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
+      rw [← hg] at hr hw ⊢
+      exact hW hsa (hy.settings.2.symm.trans hl) i hi hr hw
+    · obtain ⟨hI, hW⟩ := hyi hd
+      have hN : ((Workflow.signOffLoop x).s.tasks.map (·.id)).Nodup := by rw [hI]; exact hd
+      exact ⟨(SettleFrame.settled_settle _ hN).2.2.1.trans hI, hW.settleAttestations hN⟩
 
 /-- A `Settle`'s effects: the attestations settle, the sign-offs move their tasks on, the runs over end, the held tasks
 are released, the joins made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at
@@ -3931,19 +3965,21 @@ time t"). -/
 theorem good_settle {t : Core.Time} (he : e.kind = EventSettle) : Good s e (settle s t).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   have h1 := Ok.settleAttestations h0 (fun hd => ⟨hd, fun ha hl T hT hs hw =>
-    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr he)
-  have h1' := Ok.settleSignOffs h1 (Or.inl he)
-    (fun hd => (SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1)
-    (fun hk => absurd (he.symm.trans hk) (by decide))
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, T, hT, rfl, hs, hw, rfl⟩⟩))))⟩) (Or.inr (Or.inl he))
+  have hW0 : WaitsEntered s e { s, effects := [], «at» := t } := fun ha hl i hi hr hw =>
+    Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr, hw, rfl⟩⟩))))
+  have h1' := Ok.settleSignOffsToRest h1 (Or.inl he) fun hd =>
+    ⟨(SettleFrame.settled_settle { s, effects := [], «at» := t } hd).2.2.1, hW0.settleAttestations hd⟩
   have h2 := Ok.endOverRuns (starting := none) h1'.1 (Or.inl he)
   have h3 := Ok.releaseHeldRetro h2 he fun hd => by
     rw [endOverRuns_tasks]
-    exact h1'.2 hd
+    exact (h1'.2 hd).1
   exact (Ok.returnLacking (Ok.joinCarried h3) he).good
 
-/-- The sign-off event's effects: a refusal emits only its refusal; otherwise the settle's sign-off pass runs on the
-state with the acceptance's row written, so each move is a sign-off's entry of the event (`C5Frames.SignOffEntry`), as
-at a `Settle`. -/
+/-- The sign-off event's effects: a refusal emits only its refusal; otherwise the settle's sign-off pass runs to rest on
+the state with the acceptance's row written, so each move is a sign-off's entry of the event (`C5Frames.SignOffEntry`)
+or the attestation settle's move of a task waiting for its attestation, and each rejoin the attestation settle's, as at
+a `Settle`. -/
 theorem good_signOff {t : Core.Time} {task : String} (he : e.kind = EventSignOff) : Good s e (signOff s t task).2 := by
   have h0 : Ok s e s.applied { s, effects := [], «at» := t } := ok_initAt t (by rw [he]; decide)
   unfold Workflow.signOff
@@ -3955,7 +3991,11 @@ theorem good_signOff {t : Core.Time} {task : String} (he : e.kind = EventSignOff
   · have hr : Ok s e s.applied
         { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t) }, effects := [], «at» := t } :=
       ok_update h0 (C5Frames.lines_refl s)
-    exact (Ok.settleSignOffs hr (Or.inr he) (fun _ => rfl) (fun _ => rfl)).1.good
+    have hW0 : WaitsEntered s e
+        { s := { s with rows := putRow s.rows (signedOffRow s (s.tasks.getD ti default) t) }, effects := [], «at» := t } :=
+      fun ha hl i hi hr hw =>
+        Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨he, Or.inl ⟨ha, hl, _, WaitsFrame.getD_mem hi, rfl, hr, hw, rfl⟩⟩))))
+    exact (Ok.settleSignOffsToRest hr (Or.inr he) (fun _ => ⟨rfl, hW0⟩)).1.good
 
 /-! ### A run's end, on the pass -/
 
@@ -5223,8 +5263,8 @@ theorem run_end_coverage :
 #guard_msgs in #print axioms Ok.endOverRuns
 /-- info: 'Workflow.Ok.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Ok.releaseHeldRetro
-/-- info: 'Workflow.Ok.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Ok.settleSignOffs
+/-- info: 'Workflow.Ok.settleSignOffsToRest' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Ok.settleSignOffsToRest
 /-- info: 'Workflow.good_signOff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms good_signOff
 /-- info: 'Workflow.Ok.joinCarried' depends on axioms: [propext, Classical.choice, Quot.sound] -/

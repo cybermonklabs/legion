@@ -30,23 +30,23 @@ open SignOffRules SettlePasses AcceptedOnly
 
 /-- Today's sign-off pass: it moves as the copy moves, and no start it owes names an accepted place. -/
 def signOffsUnnamed (st : Stepping) : Stepping :=
-  { settleSignOffs st with effects := (settleSignOffs st).effects.map unaccepted }
+  { signOffLoop st with effects := (signOffLoop st).effects.map unaccepted }
 
 /-- Today's attestation settle: its move out of the acceptance names no accepted place. -/
 def attestationsUnnamed (st : Stepping) : Stepping :=
   { settleAttestations st with effects := (settleAttestations st).effects.map unaccepted }
 
 theorem signOffs_differs :
-    ((settleSignOffs signedAt).effects.getD 0 default).kind = EffectOweTask ∧
-    ((settleSignOffs signedAt).effects.getD 0 default).owe.accepted = 2 ∧
+    ((signOffLoop signedAt).effects.getD 0 default).kind = EffectOweTask ∧
+    ((signOffLoop signedAt).effects.getD 0 default).owe.accepted = 2 ∧
     ((signOffsUnnamed signedAt).effects.getD 0 default).owe.accepted = 0 ∧
-    (signOffsUnnamed signedAt).effects ≠ (settleSignOffs signedAt).effects := by
+    (signOffsUnnamed signedAt).effects ≠ (signOffLoop signedAt).effects := by
   decide +kernel
 
 theorem signOffs_refutes : ¬ SignOffsFor signOffsUnnamed :=
   refutes_of_differs signedAt (by decide) fun h => signOffs_differs.2.2.2 (congrArg Stepping.effects h)
 
-theorem signOffs_copy_meets : SignOffsFor settleSignOffs := signOffsFor_copy
+theorem signOffs_copy_meets : SignOffsFor signOffLoop := signOffsFor_copy
 
 /-- `AcceptedPlaceCases.attesting` as the settle of the attestations reaches it at 300. -/
 def attestingAt : Stepping := { s := AcceptedPlaceCases.attesting, effects := [], «at» := 300 }

@@ -449,11 +449,11 @@ theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).No
     rw [h4]
     exact hN
   have hS := signOffs_settled (settleAttestations { s, effects := [], «at» := t }) hNA
-  have hR := runsEnded_endOverRuns (settleSignOffs (settleAttestations { s, effects := [], «at» := t })) none
-  have hNB : ((endOverRuns (settleSignOffs (settleAttestations { s, effects := [], «at» := t })) none).s.tasks.map
+  have hR := runsEnded_endOverRuns (settleSignOffsToRest (settleAttestations { s, effects := [], «at» := t })) none
+  have hNB : ((endOverRuns (settleSignOffsToRest (settleAttestations { s, effects := [], «at» := t })) none).s.tasks.map
       (·.id)).Nodup := by
     rw [hR]
-    show ((settleSignOffs (settleAttestations { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
+    show ((settleSignOffsToRest (settleAttestations { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
     rw [(signOffs_frame _ hNA).1]
     exact hNA
   exact ⟨_, _, _, _, _, ⟨hK, h1, h2, h3, h4, m, h5, h6⟩, hS, hR, heldReleased_releaseHeldRetro _ hNB,

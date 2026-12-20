@@ -706,7 +706,7 @@ MODULES = {
         "Cores.Workflow.EntryZeroRuns",
         "Cores.Workflow.PullRequestMergeWitness",
         "Cores.Workflow.Rows.InputsOf",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.C5Answers": [
         "Cores.Workflow.AwaitAgentRepeat",
@@ -730,13 +730,13 @@ MODULES = {
     ],
     "Cores.Workflow.C5Settle": [
         "Cores.Workflow.C5",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.C5Starts": [
         "Cores.Workflow.C5Answers",
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.C5Settle",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.CaseRules": [
         "Cores.Workflow.SupersedingRules",
@@ -754,7 +754,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneKeptWalk": [
         "Cores.Workflow.DoneKept",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.DoneOnly": [
         "Cores.Workflow.C5Starts",
@@ -765,7 +765,7 @@ MODULES = {
     ],
     "Cores.Workflow.DoneOnlyWalk": [
         "Cores.Workflow.DoneOnly",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.EntryZeroRuns": [
         "Cores.Workflow.CaseRules",
@@ -1223,7 +1223,7 @@ MODULES = {
         "Cores.Workflow.DoneKeptStep",
         "Cores.Workflow.MergeDoneWalk",
         "Cores.Workflow.MergedNeverBackStep",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.MergeDoneWalk": [
         "Cores.Workflow.DoneKeptWalk",
@@ -1444,7 +1444,7 @@ MODULES = {
         "Cores.Workflow.C5",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.SignOffEvent",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.ProgressStalls": [
         "Cores.Workflow.ProgressClose",
@@ -1572,7 +1572,7 @@ MODULES = {
     ],
     "Cores.Workflow.SettleKeeps": [
         "Cores.Workflow.SettleRules",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
     ],
     "Cores.Workflow.SettlePasses": [
         "Cores.Workflow.SettleAttest",
@@ -1601,7 +1601,7 @@ MODULES = {
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.SettleAttest",
     ],
-    "Cores.Workflow.SignOffResettle": [
+    "Cores.Workflow.SignOffRest": [
         "Cores.Workflow.C5Reach",
         "Cores.Workflow.ProofsSettle",
         "Cores.Workflow.WaitsFrame",
@@ -1627,7 +1627,7 @@ MODULES = {
     ],
     "Cores.Workflow.StartAgentSettle": [
         "Cores.Workflow.AcceptedMark",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
         "Cores.Workflow.StartAgentMove",
     ],
     "Cores.Workflow.StartAgentStep": [
@@ -1646,7 +1646,7 @@ MODULES = {
     "Cores.Workflow.StartRunFrame": [
         "Cores.Workflow.C5Settle",
         "Cores.Workflow.SettleRules",
-        "Cores.Workflow.SignOffResettle",
+        "Cores.Workflow.SignOffRest",
         "Cores.Workflow.StartOneDecider",
     ],
     "Cores.Workflow.StartRunOnce": [

@@ -15,7 +15,7 @@ leaves the task. Each move is of the task at the pass's index, which the pass fi
 the pass's guard read it on the list `finishAttested` left: no earlier move of the pass changed it but to make it done,
 which a running task is not made.
 
-`settle_keeps_of` proves this for any property of a stepping that `finishAttested`, `rejoinAttester` at an index of the
+`SignOffRest.settleAttestations_of` proves this for any property of a stepping that `finishAttested`, `rejoinAttester` at an index of the
 list, `moveOn` of a running task at a step and `acceptedMove` keep; `settleAttestations_keeps` instantiates it with the
 invariant within a fact (`ProgressEntry.Keeps`). `acceptedMove` writes no field the invariant reads and keeps every
 effect's id (`acceptedMove_keeps`, `grows_acceptedMove`).
@@ -24,13 +24,6 @@ effect's id (`acceptedMove_keeps`, `grows_acceptedMove`).
 namespace Workflow.ProgressReport
 
 open Workflow SettleFrame
-
-/-- The guard of a move on, as the pass reads it. -/
-theorem move_guard {st w : String} {c ok : Bool}
-    (h : ¬ (st != TaskRunning || w != WaitAttestation || c || !ok) = true) :
-    st = TaskRunning ∧ w = WaitAttestation ∧ ok = true := by
-  simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true] at h
-  exact ⟨h.1.1.1, h.1.1.2, by simpa using h.2⟩
 
 /-- The sign-off's mark of the accepted place (`acceptedMove`) keeps the state and every effect's id. -/
 theorem grows_acceptedMove (p : Phase) (t : Task) (n : Nat) (x : Stepping) :
@@ -42,58 +35,6 @@ theorem grows_acceptedMove (p : Phase) (t : Task) (n : Nat) (x : Stepping) :
 theorem acceptedMove_keeps {P : List (String × Int64)} {x : Stepping} (h : ProgressEntry.Keeps P x) (p : Phase)
     (t : Task) (n : Nat) : ProgressEntry.Keeps P (acceptedMove p t n x) :=
   h.frame (by rw [acceptedMove_s]; exact ProgressEntry.Same.refl _) (grows_acceptedMove p t n x)
-
-/-- **The settle of the attestations keeps every property of a stepping that its moves keep.** -/
-theorem settle_keeps_of (K : Stepping → Prop)
-    (hFin : ∀ st, K st → K (finishAttested st))
-    (hRej : ∀ st ti, K st → ti < st.s.tasks.length → K (rejoinAttester st ti))
-    (hMove : ∀ st ti c n w, K st → ti < st.s.tasks.length → (st.s.tasks.map (·.id)).Nodup →
-      (st.s.tasks.getD ti default).state = TaskRunning →
-      (st.s.tasks.getD ti default).wait = WaitAttestation →
-      (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
-      K (moveOn st ti c n w))
-    (hAcc : ∀ st p t n, K st → K (acceptedMove p t n st))
-    (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settleAttestations st) := by
-  unfold settleAttestations
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  · have hW := whole_finishAttested st
-    have h0 : Inv st (finishAttested st).s.tasks 0 (finishAttested st) ∧ K (finishAttested st) := by
-      obtain ⟨⟨ha, hm, hid, l, hl⟩, hd⟩ := hW
-      refine ⟨⟨⟨ha, hm, hid, l, hl, fun j => ?_⟩, fun k _ => DoneOrSame.refl _⟩, hFin st h⟩
-      rcases hd j with h | ⟨-, h⟩
-      · exact Or.inl h
-      · exact Or.inr (Or.inl h)
-    refine (forIn_pos (P := fun n x => Inv st (finishAttested st).s.tasks n x ∧ K x) _ _ _ h0 ?_).2
-    intro n hn x ⟨hx, hK⟩
-    have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
-    have hxl : n < x.s.tasks.length := by
-      rw [length_of_ids hx.1.2.2.1, ← length_of_ids hids]; exact hn
-    have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hx.1.2.2.1]; exact hN
-    have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
-      rw [← getD_id (hx.1.2.2.1.trans hids.symm) n]
-      exact taskIndex_nodup hxN hxl
-    have hS := hW.2
-    try dsimp only
-    rw [hti]
-    try dsimp only
-    split
-    · exact ⟨_, rfl, rejoin_step hx, hRej x n hK hxl⟩
-    split
-    · exact ⟨_, rfl, hx.skip, hK⟩
-    rename_i hB
-    obtain ⟨hr, hw, hok⟩ := move_guard hB
-    have hT : x.s.tasks.getD n default = (finishAttested st).s.tasks.getD n default :=
-      (hx.2 n (Nat.le_refl n)).of_ne (by rw [hr]; exact running_ne_passed)
-    repeat' split
-    all_goals refine ⟨_, rfl, ?_⟩
-    all_goals first
-      | with_reducible exact ⟨hx.skip, hK⟩
-      | with_reducible exact ⟨rejoin_step hx, hRej x n hK hxl⟩
-      | exact ⟨(move_step hx hS hxl hxN hr hw _ _ _ (moveEnding_task _ _ _ _ _)).acceptedMove hx.len _ _,
-          hAcc _ _ _ _ (hMove x n _ _ _ hK hxl hxN (by rw [hT]; exact hr) (by rw [hT]; exact hw)
-            (by rw [hT]; exact hok))⟩
 
 /-- The settle of the attestations keeps every property of a stepping that `finishAttested`, `rejoinAttester`,
 `moveOn` and `acceptedMove` keep at any index: the grown effects, or a wrapped counter (`ProgressEntry.Bad`). -/
@@ -140,7 +81,7 @@ theorem settleAttestations_keeps_of {P : List (String × Int64)}
   · exact Or.inl (settle_preserves ProgressEntry.Bad (fun x hx => hx.grows (hFinG x))
       (fun x ti hx => hx.grows (hRejG x ti)) (fun x ti c n w hx => hx.grows (hMoveG x ti c n w))
       (fun x p t n hx => hx.grows (grows_acceptedMove p t n x)) st hb)
-  · exact settle_keeps_of (ProgressEntry.Keeps P) hFin hRej hMove (fun _ p t n h => acceptedMove_keeps h p t n) st
+  · exact SignOffRest.settleAttestations_of (ProgressEntry.Keeps P) hFin hRej hMove (fun _ p t n h => acceptedMove_keeps h p t n) st
       (invAt_nodup hi) (Or.inr hi)
 
 /-- The settle of the attestations only adds effects, keeping their ids, from what its moves do. -/
@@ -170,8 +111,6 @@ theorem settleAttestations_grows (st : Stepping) : ProgressEntry.Grows st (settl
 #guard_msgs in #print axioms grows_acceptedMove
 /-- info: 'Workflow.ProgressReport.acceptedMove_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms acceptedMove_keeps
-/-- info: 'Workflow.ProgressReport.settle_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_keeps_of
 /-- info: 'Workflow.ProgressReport.settle_preserves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settle_preserves
 /-- info: 'Workflow.ProgressReport.settleAttestations_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/

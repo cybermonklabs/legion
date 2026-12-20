@@ -1,7 +1,7 @@
 import Cores.Workflow.MergeDoneWalk
 import Cores.Workflow.MergedNeverBackStep
 import Cores.Workflow.DoneKeptStep
-import Cores.Workflow.SignOffResettle
+import Cores.Workflow.SignOffRest
 
 /-!
 # 7a(2) over every step and every run: a task that merges is made verifying or done only once its work is on main
@@ -140,23 +140,17 @@ theorem KeepsMain.settleAttestations {a x : Stepping} (h : KeepsMain a x) : Keep
 /-- The sign-off pass's loop (`signOffLoop`, INFRA-6532 S4): each task signed off moves on from its acceptance, a step
 of its line that is no merge. -/
 theorem KeepsMain.signOffLoop {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (signOffLoop x) :=
-  SignOffResettle.signOffLoop_signed (KeepsMain a)
+  SignOffRest.signOffLoop_signed (KeepsMain a)
     (fun b ti t hb _ _ hcur hs => by
       obtain ⟨-, -, hok, hph⟩ := MergedNeverBack.signedOff_facts (l := b.s.tasks) (i := ti) (by rw [hcur]; exact hs)
       rw [hcur] at hok hph
       exact KeepsMain.acceptedMove (KeepsMain.moveOn hb (by rw [hcur]; exact hok) (by rw [hcur, hph]; decide)))
     x h.nodup h
 
-/-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4): the loop, then the re-settle of the tasks it moved, which
-rejoins tasks and moves on a task that waits for its attestation, which no task does at a merge. -/
-theorem KeepsMain.settleSignOffs {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleSignOffs x) :=
-  SignOffResettle.settleSignOffs_induct (KeepsMain a) x h.nodup (KeepsMain.signOffLoop h) fun _ hN hM =>
-    SignOffResettle.resettleMoved_induct (KeepsMain a) (Workflow.signOffLoop x) (fun _ _ hK _ _ => KeepsMain.rejoinAttester hK)
-      (fun _ ti _ _ _ _ hK _ _ hcur _ _ _ hw hok => by
-        have hph := (hK.task ti).2.2.2.2.1
-        rw [hcur] at hph
-        exact KeepsMain.acceptedMove (KeepsMain.moveOn hK (by rw [hcur]; exact hok) (by rw [hcur]; exact hph hw)))
-      hN hM (KeepsMain.signOffLoop h)
+/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
+theorem KeepsMain.settleSignOffsToRest {a x : Stepping} (h : KeepsMain a x) : KeepsMain a (settleSignOffsToRest x) :=
+  SignOffRest.settleSignOffsToRest_induct (KeepsMain a) (fun _ hy => KeepsMain.signOffLoop hy)
+    (fun _ _ hy _ _ => KeepsMain.settleAttestations hy) x h
 
 namespace DoneKept
 
@@ -556,7 +550,7 @@ theorem mainOut_signOff (s : State) (t : Core.Time) (task : String) (hc : Rows.C
   dsimp only
   split
   · exact mainOut_refuse hk
-  · exact mainOut_of (KeepsMain.settleSignOffs (KeepsMain.mk hk rfl))
+  · exact mainOut_of (KeepsMain.settleSignOffsToRest (KeepsMain.mk hk rfl))
 
 /-- Every step of the copy, from a state whose tasks meet the rows' contract and the loader's contract on tasks that
 merge, writes a stepping the walk reaches. -/
@@ -584,7 +578,7 @@ theorem step_mainOut (s : State) (e : Event) (hc : Rows.Contract s) (hm : MergeC
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact mainOut_of (KeepsMain.returnLacking (KeepsMain.joinCarried (KeepsMain.releaseHeldRetro
-      (KeepsMain.endOverRuns (KeepsMain.settleSignOffs (KeepsMain.settleAttestations (hk e.«at»)))))))
+      (KeepsMain.endOverRuns (KeepsMain.settleSignOffsToRest (KeepsMain.settleAttestations (hk e.«at»)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

@@ -201,7 +201,7 @@ theorem planted_moves_rejected :
 
 /-- The later passes of the copy's `Settle`, run on a planted first pass's output at `gateBase`. -/
 def later (out : Stepping) : Stepping :=
-  returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffs out) none)))
+  returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffsToRest out) none)))
 
 /-- `settle_passes`' statement rejects each planted `Settle`, at `gateBase`: its later passes keep what the first pass
 left, so the `Settle` keeps each planted field, which no held move writes. -/

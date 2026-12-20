@@ -1,7 +1,7 @@
 import Cores.Workflow.C5Answers
 import Cores.Workflow.C5Settle
 import Cores.Workflow.C5Queue
-import Cores.Workflow.SignOffResettle
+import Cores.Workflow.SignOffRest
 
 /-!
 # C5 for a held start: it leaves `AgentWaiters` only where the step ends it
@@ -806,22 +806,13 @@ theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
   repeat' keeps_step
 
 theorem KeepsStarts.signOffLoop {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (signOffLoop x) :=
-  SignOffResettle.signOffLoop_of (KeepsStarts a)
+  SignOffRest.signOffLoop_of (KeepsStarts a)
     (fun _ _ _ _ _ _ _ _ hK => KeepsStarts.acceptedMove (KeepsStarts.moveOn hK)) x h
 
-theorem KeepsStarts.settleAttestationOf {settled : State} {t : Task} {a x : Stepping} (h : KeepsStarts a x) :
-    KeepsStarts a (settleAttestationOf settled t x) := by
-  ok_unfold [Workflow.settleAttestationOf]
-  repeat' keeps_step
-
-theorem KeepsStarts.resettleMoved {settled : State} {moved : List String} {a x : Stepping} (h : KeepsStarts a x) :
-    KeepsStarts a (resettleMoved settled moved x) := by
-  ok_unfold [Workflow.resettleMoved]
-  repeat' keeps_step
-
-theorem KeepsStarts.settleSignOffs {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settleSignOffs x) := by
-  ok_unfold [Workflow.settleSignOffs]
-  repeat' keeps_step
+/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
+theorem KeepsStarts.settleSignOffsToRest {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (settleSignOffsToRest x) :=
+  SignOffRest.settleSignOffsToRest_induct (KeepsStarts a) (fun _ hy => KeepsStarts.signOffLoop hy)
+    (fun _ _ hy _ _ => KeepsStarts.settleAttestations hy) x h
 
 theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
   ok_unfold [Workflow.releaseHeldRetro]
@@ -1139,7 +1130,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleSignOffs (KeepsStarts.settleAttestations (KeepsStarts.refl _))))))) rfl
+      (KeepsStarts.endOverRuns (KeepsStarts.settleSignOffsToRest (KeepsStarts.settleAttestations (KeepsStarts.refl _))))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
@@ -1154,7 +1145,7 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
     split
     · exact keptBy_refuse (KeepsStarts.refl _) rfl
     · exact keptBy_of (a := { s, effects := [], «at» := e.«at» })
-        (KeepsStarts.settleSignOffs (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)) rfl
+        (KeepsStarts.settleSignOffsToRest (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)) rfl
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_same rfl
 

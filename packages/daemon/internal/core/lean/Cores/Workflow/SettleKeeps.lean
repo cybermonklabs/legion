@@ -1,5 +1,5 @@
 import Cores.Workflow.SettleRules
-import Cores.Workflow.SignOffResettle
+import Cores.Workflow.SignOffRest
 
 /-!
 # What the passes of a `Settle` keep, and the join of the carried joins
@@ -427,21 +427,12 @@ theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settle
   repeat' kept_step
 
 theorem Kept.signOffLoop {st : Stepping} (h : Kept a st) : Kept a (signOffLoop st) :=
-  SignOffResettle.signOffLoop_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
+  SignOffRest.signOffLoop_of (Kept a) (fun _ _ _ _ _ _ _ _ hK => Kept.acceptedMove (Kept.moveOn hK)) st h
 
-theorem Kept.settleAttestationOf {settled : State} {t : Task} {st : Stepping} (h : Kept a st) :
-    Kept a (settleAttestationOf settled t st) := by
-  kept_unfold [Workflow.settleAttestationOf]
-  repeat' kept_step
-
-theorem Kept.resettleMoved {settled : State} {moved : List String} {st : Stepping} (h : Kept a st) :
-    Kept a (resettleMoved settled moved st) := by
-  kept_unfold [Workflow.resettleMoved]
-  repeat' kept_step
-
-theorem Kept.settleSignOffs {st : Stepping} (h : Kept a st) : Kept a (settleSignOffs st) := by
-  kept_unfold [Workflow.settleSignOffs]
-  repeat' kept_step
+/-- The sign-off pass run to rest: the pass, and the attestation settle between its rounds. -/
+theorem Kept.settleSignOffsToRest {st : Stepping} (h : Kept a st) : Kept a (settleSignOffsToRest st) :=
+  SignOffRest.settleSignOffsToRest_induct (Kept a) (fun _ hy => Kept.signOffLoop hy)
+    (fun _ _ hy _ _ => Kept.settleAttestations hy) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]
@@ -605,8 +596,10 @@ theorem joinedAgain_joinCarried (C : Stepping) : JoinedAgain C (joinCarried C) :
 #guard_msgs in #print axioms joinedAgain_joinCarried
 /-- info: 'Workflow.SettleKeeps.Kept.settleAttestations' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.settleAttestations
-/-- info: 'Workflow.SettleKeeps.Kept.settleSignOffs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms Kept.settleSignOffs
+/--
+info: 'Workflow.SettleKeeps.Kept.settleSignOffsToRest' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms Kept.settleSignOffsToRest
 /-- info: 'Workflow.SettleKeeps.Kept.releaseHeldRetro' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Kept.releaseHeldRetro
 

@@ -8,9 +8,9 @@ of a task — a hold of its start, a wait for its agent, a merge taken, a ready 
 as it found it, or waiting for its agent. `WaitsIn l0 l` says that of a whole list: a task of `l` that runs and waits
 for its attestation stands, with its id, place and wait, in `l0`.
 
-`moveOn_wait` reads that back for one move: a move on of a task that waits for nothing leaves it waiting for its
-attestation only where the gate held it, and then at the place it stood at, with its line kept. The sign-off pass's
-re-settle reads that (`SignOffResettle`), and C5 reads it to place the re-settle's move.
+`moveOn_wait` reads that back for one move: a move on leaves its task waiting for its attestation only where the gate
+held it, and then at the place it stood at, with its line kept. C5 reads that to place the moves of the attestation
+settle that runs between the sign-off pass's rounds (`Ok.settleSignOffsToRest`).
 
 This module adds lemmas only; it changes no statement. Its `WaitIn`, `WaitsIn` and the step lemmas
 `waits_holdsStart`, `waits_waitAgent`, `waits_takeMerge`, `waits_enterReady` and `waits_enter` generalise
@@ -160,23 +160,26 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks', mootAgentTask_tasks']); exact h)
 
-/-- The gate that lets a task through leaves its wait empty, where the task it reads and the task at its index wait
-for nothing: the gate's hold is its one write of `WaitAttestation` (`passGate_eq`). -/
+/-- A pass's record that changes nothing found the task waiting for nothing. -/
+theorem passRecorded_unchanged {st : Stepping} {j : Nat} (h : (passRecorded st j).2 = false) :
+    (st.s.tasks.getD j default).wait = "" := by
+  unfold passRecorded at h
+  dsimp only at h
+  split at h
+  · split at h <;> simp at h
+  · simpa using h
+
+/-- The gate that lets a task through leaves its wait empty: where it reads the merge, it empties the wait the merge
+left; else it empties the wait where the record changed the task, and the record changes nothing only of a task that
+waits for nothing (`passGate_eq`). -/
 theorem passGate_wait_unheld {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch : Bool}
-    (hj : j < st.s.tasks.length) (htw : t.wait = "") (hstw : (st.s.tasks.getD j default).wait = "")
+    (hj : j < st.s.tasks.length) (hstw : ch = false → (st.s.tasks.getD j default).wait = "")
     (h : (passGate st j ls t ch).1 = false) : ((passGate st j ls t ch).2.s.tasks.getD j default).wait = "" := by
   have hW := whole_mergeAttested { st with s.tasks := putTask st.s.tasks j t } j
-  have hput : ({ st with s.tasks := putTask st.s.tasks j t } : Stepping).s.tasks.getD j default = t :=
-    getD_set_self hj
   have hMl : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hj
-  have hMw : ((mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.getD j default).wait = "" := by
-    have hD := hW.2 j
-    rw [hput] at hD
-    rcases hD with hD | ⟨-, hD⟩ <;> rw [hD]
-    · exact htw
   rw [passGate_eq] at h ⊢
-  generalize hM : mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M at h hMl hMw ⊢
+  generalize hM : mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = M at h hMl ⊢
   by_cases c1 : (st.s.attests && merges t && ls && decide (t.«at» < Int64.ofNat t.line.length)) = true
   · rw [if_pos c1] at h ⊢
     by_cases c2 : (!M.1) = true
@@ -189,7 +192,7 @@ theorem passGate_wait_unheld {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {c
         simp only [putTask]
         rw [getD_set_self hMl]
       · rw [if_neg c3]
-        exact hMw
+        simpa using c3
   · rw [if_neg c1] at h ⊢
     by_cases c4 : ch = true
     · rw [if_pos c4]
@@ -197,19 +200,14 @@ theorem passGate_wait_unheld {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {c
       simp only [putTask]
       rw [getD_set_self hj]
     · rw [if_neg c4]
-      exact hstw
+      exact hstw (by simpa using c4)
 
-/-- The gate that lets a task through leaves its wait empty (`passAttested`, through `passGate_wait_unheld`). -/
+/-- **The gate that lets a task through leaves its wait empty**, whatever the task waited for (`passAttested`, through
+`passGate_wait_unheld`). -/
 theorem passAttested_wait_unheld {st : Stepping} {j : Nat} (hj : j < st.s.tasks.length)
-    (hw : (st.s.tasks.getD j default).wait = "") (h : (passAttested st j).1 = false) :
-    ((passAttested st j).2.s.tasks.getD j default).wait = "" := by
+    (h : (passAttested st j).1 = false) : ((passAttested st j).2.s.tasks.getD j default).wait = "" := by
   rw [passAttested_eq, recordThen_eq] at h ⊢
-  refine passGate_wait_unheld hj ?_ hw h
-  unfold passRecorded
-  dsimp only
-  split
-  · split <;> exact hw
-  · exact hw
+  exact passGate_wait_unheld hj passRecorded_unchanged h
 
 set_option maxHeartbeats 1000000 in
 /-- **An entry leaves no task waiting for an attestation that did not wait so already**: a hold of the start, a wait
@@ -234,10 +232,10 @@ theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
     rw [rememberHeld_tasks]
     exact h1
 
-/-- **A move on leaves a task that waits for nothing waiting for its attestation only where the merge's gate held
-it**: the gate is the one write of `WaitAttestation` (`waits_enter`). -/
+/-- **A move on leaves its task waiting for its attestation only where the merge's gate held it**: the gate is the one
+write of `WaitAttestation` (`waits_enter`), and a gate that lets the task through empties its wait. -/
 theorem moveOn_wait {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
-    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup) (hw0 : (x.s.tasks.getD j default).wait = "")
+    (hj : j < x.s.tasks.length) (hN : (x.s.tasks.map (·.id)).Nodup)
     (hrun : ((moveOn x j c n w).s.tasks.getD j default).state = TaskRunning)
     (hw : ((moveOn x j c n w).s.tasks.getD j default).wait = WaitAttestation) : (passAttested x j).1 = true := by
   cases hp' : (passAttested x j).1
@@ -245,7 +243,7 @@ theorem moveOn_wait {x : Stepping} {j : Nat} {c : Handoff} {n : Notice} {w : Ste
     have hF := (passAttested_frame x j).1
     have hlt : j < (passAttested x j).2.s.tasks.length := by rw [hF.1.length]; exact hj
     have hNp : ((passAttested x j).2.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
-    have hwp : ((passAttested x j).2.s.tasks.getD j default).wait = "" := passAttested_wait_unheld hj hw0 hp'
+    have hwp : ((passAttested x j).2.s.tasks.getD j default).wait = "" := passAttested_wait_unheld hj hp'
     have hW : WaitsIn (passAttested x j).2.s.tasks (moveOn x j c n w).s.tasks := by
       unfold moveOn
       dsimp only [Id.run, pure, bind]

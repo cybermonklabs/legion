@@ -246,7 +246,7 @@ theorem pastOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tas
   dsimp only
   split
   · exact pastOut_refuse hk
-  · exact pastOut_keeps (KeepsPast.settleSignOffs (KeepsPast.mk hk rfl rfl))
+  · exact pastOut_keeps (KeepsPast.settleSignOffsToRest (KeepsPast.mk hk rfl rfl))
 
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
@@ -270,7 +270,7 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried (KeepsPast.releaseHeldRetro
-      (KeepsPast.endOverRuns (KeepsPast.settleSignOffs (KeepsPast.settleAttestations (KeepsPast.refl _ hN)))))))
+      (KeepsPast.endOverRuns (KeepsPast.settleSignOffsToRest (KeepsPast.settleAttestations (KeepsPast.refl _ hN)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

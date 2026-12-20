@@ -94,20 +94,15 @@ def SignOffOne (k : Nat) (X Y : Stepping) : Prop :=
       Y = (emit (passAttested X k).2 (endStepOf (workedEnd (AcceptanceEnd X.s (X.s.tasks.getD k default))))).2)) ∧
   (¬ SignedOff X.s (X.s.tasks.getD k default) → Y = X)
 
-/-- S4's rule, the sign-off pass of a `Settle` from `st` to `out`: where the tree lingers or a hold on the acceptance
-holds, `out` is `st` (a hold refuses every sign-off); otherwise each task, in task order, signs off by `SignOffOne`
-from the stepping the task before it left; then, on a plan that attests where the loop moved a task, the attestation
-settle again of each task the loop moved (`resettleMoved`), on the state the loop left: the pass records the accepted
-step's head as the task's joined head, which can leave a task that implements nothing with a join that is no longer
-current, and that task is joined again in the same pass (Go's `settleSignOffs`, `core/workflow/settle.go`). -/
+/-- S4's rule, the sign-off pass from `st` to `out` (Go's `settleSignOffs`, `core/workflow/settle.go`): where the tree
+lingers or a hold on the acceptance holds, `out` is `st` (a hold refuses every sign-off); otherwise each task, in task
+order, signs off by `SignOffOne` from the stepping the task before it left, and `out` is the last. The settle runs the
+pass to rest, the attestation settle between its rounds (`settleSignOffsToRest`, `SignOffRestEnds.Rested`). -/
 def SignOffsSettled (st out : Stepping) : Prop :=
   ((st.s.lingers = true ∨ AcceptanceHeld st.s) → out = st) ∧
   (st.s.lingers = false → ¬ AcceptanceHeld st.s →
     ∃ X : Nat → Stepping, X 0 = st ∧
-      (∀ k < st.s.tasks.length, SignOffOne k (X k) (X (k + 1))) ∧
-      (((X st.s.tasks.length).s.attests = false ∨ signOffMoved st = []) → out = X st.s.tasks.length) ∧
-      ((X st.s.tasks.length).s.attests = true → signOffMoved st ≠ [] →
-        out = resettleMoved (X st.s.tasks.length).s (signOffMoved st) (X st.s.tasks.length)))
+      (∀ k < st.s.tasks.length, SignOffOne k (X k) (X (k + 1))) ∧ out = X st.s.tasks.length)
 
 /-- The rule over a pass `p`, at every stepping whose tasks' ids are distinct (the input contract `settle_moves`
 takes: the step finds a task by its id). -/
@@ -255,21 +250,21 @@ theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl
     cases hc : signOffHeld st.s
     · rfl
     · exact absurd ((signOffHeld_iff st.s).mp hc) hh
-  unfold signOffLoop signOffWalk
+  unfold signOffLoop settleSignOffs
   simp only [hl, hh', Bool.or_false, Bool.false_eq_true, ↓reduceIte, Std.Legacy.Range.forIn_eq_forIn_range',
     Id.run_bind, Id.run_pure]
   have hr : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
       [0:st.s.tasks.length].step).length = st.s.tasks.length := by simp [Std.Legacy.Range.size]
-  refine SignOffResettle.forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
-      [0:st.s.tasks.length].step) ((st, []) : Stepping × List String) _
-    (fun n (r : Stepping × List String) => SoFar st n r.1) (fun r => SoFar st st.s.tasks.length r.1)
+  refine SignOffRest.forIn_pos_of (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
+      [0:st.s.tasks.length].step) ((st, false) : Stepping × Bool) _
+    (fun n (r : Stepping × Bool) => SoFar st n r.1) (fun r => SoFar st st.s.tasks.length r.1)
     ⟨fun _ => st, rfl, rfl, fun _ h => absurd h (Nat.not_lt_zero _), rfl, rfl⟩ ?_ (fun r hb => by
       rw [hr] at hb; exact hb)
   intro k hk r hb
   have hk' : k < st.s.tasks.length := by rw [← hr]; exact hk
   have hel : (List.range' [0:st.s.tasks.length].start [0:st.s.tasks.length].size
       [0:st.s.tasks.length].step).getD k default = k := by
-    rw [SignOffResettle.getD_range' hk]
+    rw [SignOffRest.getD_range' hk]
     simp
   rw [hel]
   have hbl : k < r.1.s.tasks.length := by
@@ -282,7 +277,7 @@ theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl
   by_cases hs : SignedOff r.1.s (r.1.s.tasks.getD k default)
   · have hs' : signedOff r.1.s (r.1.s.tasks.getD k default) = true := (signedOff_iff _ _).mpr hs
     obtain ⟨hR, hI, hA⟩ := signOffAt_one hbl hbN hs
-    refine ⟨((signOffAt r.1 k, r.2 ++ [(r.1.s.tasks.getD k default).id]) : Stepping × List String), ?_,
+    refine ⟨((signOffAt r.1 k, true) : Stepping × Bool), ?_,
       hb.extend hR hI hA⟩
     simp only [hs', Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     rfl
@@ -294,61 +289,33 @@ theorem signOffs_soFar (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (hl
     simp only [hs', Bool.not_false, ↓reduceIte]
 
 /-- Where the tree lingers or a hold holds, the copy's pass changes nothing. -/
-theorem signOffs_idle (st : Stepping) (h : st.s.lingers = true ∨ AcceptanceHeld st.s) : settleSignOffs st = st := by
+theorem signOffs_idle (st : Stepping) (h : st.s.lingers = true ∨ AcceptanceHeld st.s) : signOffLoop st = st := by
   have hg : (st.s.lingers || signOffHeld st.s) = true := by
     rcases h with h | h
     · simp [h]
     · simp [(signOffHeld_iff st.s).mpr h]
-  exact SignOffResettle.settleSignOffs_idle st hg
+  unfold signOffLoop
+  rw [SignOffRest.settleSignOffs_idle st hg]
 
 /-- The copy's sign-off pass meets the rule, at every stepping whose tasks' ids are distinct. -/
 theorem signOffs_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    SignOffsSettled st (settleSignOffs st) := by
+    SignOffsSettled st (signOffLoop st) := by
   refine ⟨fun h => signOffs_idle st h, fun hl hh => ?_⟩
   obtain ⟨X, h0, hX, hR, -, -⟩ := signOffs_soFar st hN hl hh
-  refine ⟨X, h0, hR, fun hc => ?_, fun hA hM => ?_⟩
-  · rw [hX]
-    show settleSignOffs st = signOffLoop st
-    unfold settleSignOffs
-    rcases hc with hc | hc
-    · rw [hX] at hc
-      simp [hc]
-    · simp [hc]
-  · rw [hX] at hA ⊢
-    show settleSignOffs st = resettleMoved (signOffLoop st).s (signOffMoved st) (signOffLoop st)
-    unfold settleSignOffs
-    have hc : (!(signOffLoop st).s.attests || (signOffMoved st).isEmpty) = false := by
-      simp only [hA, Bool.not_true, Bool.false_or, List.isEmpty_eq_false_iff_exists_mem]
-      rcases List.exists_mem_of_ne_nil _ hM with ⟨x, hx⟩
-      exact ⟨x, hx⟩
-    simp [hc]
+  exact ⟨X, h0, hR, hX.symm⟩
 
 /-- The copy's sign-off pass keeps every task's id and the time. -/
 theorem signOffs_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
-    (settleSignOffs st).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ (settleSignOffs st).«at» = st.«at» := by
+    (signOffLoop st).s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ (signOffLoop st).«at» = st.«at» := by
   by_cases h : st.s.lingers = true ∨ AcceptanceHeld st.s
   · rw [signOffs_idle st h]
     exact ⟨rfl, rfl⟩
   · simp only [not_or, Bool.not_eq_true] at h
     obtain ⟨-, -, -, -, hI, hA⟩ := signOffs_soFar st hN h.1 h.2
-    refine SignOffResettle.settleSignOffs_induct
-      (fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ b.«at» = st.«at») st hN ⟨hI, hA⟩ ?_
-    intro _ hNl hMl
-    refine SignOffResettle.resettleMoved_induct
-      (fun b => b.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧ b.«at» = st.«at») (signOffLoop st) ?_ ?_ hNl hMl
-      ⟨hI, hA⟩
-    · intro b ti hb _ _
-      exact ⟨((SettleFrame.rejoin_frame b ti).1.1.2.2.1).trans hb.1,
-        ((SettleKeeps.Kept.rejoinAttester (SettleKeeps.Kept.refl b)).1).trans hb.2⟩
-    · intro b ti c nt w t hb hlt _ _ _ _ _ _ _
-      refine ⟨?_, ?_⟩
-      · rw [acceptedMove_s]
-        exact ((SettleFrame.moveOn_frame b ti c nt w hlt (by rw [hb.1]; exact hN)).1.1.2.2.1).trans hb.1
-      · rw [acceptedMove_at]
-        exact ((SettleKeeps.Kept.moveOn (SettleKeeps.Kept.refl b)).1).trans hb.2
+    exact ⟨hI, hA⟩
 
 /-- The copy's sign-off pass meets the rule. -/
-theorem signOffsFor_copy : SignOffsFor settleSignOffs := fun st hN => signOffs_settled st hN
+theorem signOffsFor_copy : SignOffsFor signOffLoop := fun st hN => signOffs_settled st hN
 
 /-! ## The rule fixes the output -/
 
@@ -369,8 +336,8 @@ theorem signOffs_unique {st out out' : Stepping} (h1 : SignOffsSettled st out) (
   by_cases hg : st.s.lingers = true ∨ AcceptanceHeld st.s
   · rw [h1.1 hg, h2.1 hg]
   · simp only [not_or, Bool.not_eq_true] at hg
-    obtain ⟨X, hX0, hXn, hXe, hXr⟩ := h1.2 hg.1 hg.2
-    obtain ⟨Y, hY0, hYn, hYe, hYr⟩ := h2.2 hg.1 hg.2
+    obtain ⟨X, hX0, hXn, hXe⟩ := h1.2 hg.1 hg.2
+    obtain ⟨Y, hY0, hYn, hYe⟩ := h2.2 hg.1 hg.2
     have key : ∀ k, k ≤ st.s.tasks.length → X k = Y k := by
       intro k
       induction k with
@@ -381,20 +348,16 @@ theorem signOffs_unique {st out out' : Stepping} (h1 : SignOffsSettled st out) (
         have h' := hYn k (by omega)
         rw [← hXY] at h'
         exact signOffOne_unique (hXn k (by omega)) h'
-    have hXY := key _ (Nat.le_refl _)
-    by_cases hc : (X st.s.tasks.length).s.attests = false ∨ signOffMoved st = []
-    · rw [hXe hc, hYe (by rw [← hXY]; exact hc), hXY]
-    · simp only [not_or, Bool.not_eq_false] at hc
-      rw [hXr hc.1 hc.2, hYr (by rw [← hXY]; exact hc.1) hc.2, hXY]
+    rw [hXe, hYe, key _ (Nat.le_refl _)]
 
 /-- Where the tasks' ids are distinct, an output in the rule's relation is the copy's sign-off pass. -/
 theorem signOffs_is_the_copy {st out : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (h : SignOffsSettled st out) :
-    out = settleSignOffs st :=
+    out = signOffLoop st :=
   signOffs_unique h (signOffs_settled st hN)
 
 /-- A pass that differs from the copy at one stepping whose tasks' ids are distinct fails the rule. -/
 theorem refutes_of_differs {p : Stepping → Stepping} (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup)
-    (hd : p st ≠ settleSignOffs st) : ¬ SignOffsFor p :=
+    (hd : p st ≠ signOffLoop st) : ¬ SignOffsFor p :=
   fun h => hd (signOffs_is_the_copy hN (h st hN))
 
 /-! ## Exactly once -/
@@ -446,7 +409,7 @@ theorem signOffOne_held_of_wait {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.l
         (AcceptanceEnd X.s (X.s.tasks.getD k default))).s :=
       (movesFrom_unique hM (moveOn_moves X k _ default _ (passAttested_attests X k) hk hN hp)).1
     rw [hmv] at hw hrun
-    exact absurd (WaitsFrame.moveOn_wait hk hN hs.2.2.1 hrun hw) (by simp [hp])
+    exact absurd (WaitsFrame.moveOn_wait hk hN hrun hw) (by simp [hp])
   · rw [(h.1 hs).2 hp]
     exact ⟨C5Reach.passAttested_at X k hk, C5Reach.passAttested_line X k hk⟩
 
@@ -533,7 +496,7 @@ theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl :
         ((X st.s.tasks.length).s.tasks.getD k default).«at» ≠ ((X k).s.tasks.getD k default).«at» ∨
           ((X st.s.tasks.length).s.tasks.getD k default).state ≠ TaskRunning ∨
           ((X st.s.tasks.length).s.tasks.getD k default).wait = WaitAttestation := by
-  obtain ⟨X, h0, hX, -, -⟩ := h.2 hl hh
+  obtain ⟨X, h0, hX, -⟩ := h.2 hl hh
   have hlen : ∀ m, m ≤ st.s.tasks.length → (X m).s.tasks.length = st.s.tasks.length := by
     intro m
     induction m with
@@ -563,16 +526,11 @@ theorem signed_place_left {st out : Stepping} (h : SignOffsSettled st out) (hl :
 /-- Where no task stands signed off, the rule leaves the stepping. -/
 theorem signOffs_none {st out : Stepping} (h : SignOffsSettled st out)
     (hn : ∀ k < st.s.tasks.length, ¬ SignedOff st.s (st.s.tasks.getD k default)) : out = st := by
-  have hmoved : signOffMoved st = [] :=
-    SignOffResettle.signOffMoved_none st fun k hk => by
-      cases hs : signedOff st.s (st.s.tasks.getD k default)
-      · rfl
-      · exact absurd ((signedOff_iff _ _).mp hs) (hn k hk)
   by_cases hg : st.s.lingers = true ∨ AcceptanceHeld st.s
   · exact h.1 hg
   · simp only [not_or, Bool.not_eq_true] at hg
-    obtain ⟨X, h0, hR, hX, -⟩ := h.2 hg.1 hg.2
-    rw [hX (Or.inr hmoved)]
+    obtain ⟨X, h0, hR, hX⟩ := h.2 hg.1 hg.2
+    rw [hX]
     have key : ∀ k, k ≤ st.s.tasks.length → X k = st := by
       intro k
       induction k with

@@ -131,7 +131,7 @@ cybermonklabs/legion#11047, M1): on the default steps' line the acceptance is it
 the move reads the merge's gate, which nothing opens; the task waits for its attestation at its acceptance, and its
 acceptance's run ends passed. -/
 theorem attesting_held :
-    let out := settleSignOffs attestingAt
+    let out := signOffLoop attestingAt
     (out.s.tasks.getD 0 default).«at» = 3 ∧ (out.s.tasks.getD 0 default).wait = WaitAttestation ∧
     out.effects.any (fun f => f.kind == EffectEndStep && f.step.place == 3 && f.step.result == ResultPassed) =
       true := by
@@ -144,7 +144,7 @@ def attestingNoMerge : State := { attestingState with
 
 /-- With no merge's gate to read, the pass moves the task on to its retro and tells no phase-finished notice. -/
 theorem attesting_moves :
-    let out := settleSignOffs { s := attestingNoMerge, effects := [], «at» := 300 }
+    let out := signOffLoop { s := attestingNoMerge, effects := [], «at» := 300 }
     (out.s.tasks.getD 0 default).«at» = 4 ∧ out.effects.all (·.kind != EffectNotice) = true := by
   decide +kernel
 

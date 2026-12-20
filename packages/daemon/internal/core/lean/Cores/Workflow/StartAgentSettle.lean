@@ -1,6 +1,6 @@
 import Cores.Workflow.StartAgentMove
 import Cores.Workflow.AcceptedMark
-import Cores.Workflow.SignOffResettle
+import Cores.Workflow.SignOffRest
 
 /-!
 # The per-agent invariant through a settle
@@ -335,22 +335,17 @@ theorem signOffLoop_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (st : Stepping) (h : AgentInv st.s) : AgentInv (signOffLoop st).s :=
-  SignOffResettle.signOffLoop_signed (fun b => AgentInv b.s)
+  SignOffRest.signOffLoop_signed (fun b => AgentInv b.s)
     (fun b ti t hb hlt _ _ _ => by rw [acceptedMove_s]; exact hmove b ti _ _ _ hlt hb) st h.2.2 h
 
-/-- The owner's sign-offs keep the invariant, where every move on keeps it: the loop, then the re-settle of the tasks
-it moved, which rejoins tasks (`rejoin_calm`) and moves tasks on (INFRA-6532 S4). -/
-theorem settleSignOffs_keeps_of
+/-- The owner's sign-offs run to rest keep the invariant, where every move on keeps it: the pass, and the attestation
+settle between its rounds (INFRA-6532 S4). -/
+theorem settleSignOffsToRest_keeps_of
     (hmove : ∀ (x : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord),
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
-    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffs st).s :=
-  SignOffResettle.settleSignOffs_induct (fun b => AgentInv b.s) st h.2.2
-    (signOffLoop_keeps_of hmove st h)
-    fun _ hNl hMl =>
-      SignOffResettle.resettleMoved_induct (fun b => AgentInv b.s) (Workflow.signOffLoop st)
-        (fun x ti hK _ _ => calm_keeps (rejoin_calm x ti) hK)
-        (fun x ti c n w _ hK hti _ _ _ _ _ _ _ => by rw [acceptedMove_s]; exact hmove x ti c n w hti hK)
-        hNl hMl (signOffLoop_keeps_of hmove st h)
+    (st : Stepping) (h : AgentInv st.s) : AgentInv (settleSignOffsToRest st).s :=
+  SignOffRest.settleSignOffsToRest_induct (fun b => AgentInv b.s) (fun y hy => signOffLoop_keeps_of hmove y hy)
+    (fun _ _ hy _ _ => settleAttestations_keeps_of hmove _ hy) st h
 
 theorem lastImplementation_default : lastImplementation (default : Task) = 0 := by decide
 
@@ -391,9 +386,9 @@ theorem settle_keeps_of
       ti < x.s.tasks.length → AgentInv x.s → AgentInv (moveOn x ti c n w).s)
     (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 := by
   show AgentInv (returnLacking (joinCarried (releaseHeldRetro
-    (endOverRuns (settleSignOffs (settleAttestations { s, effects := [], «at» := at_ })) none)))).s
+    (endOverRuns (settleSignOffsToRest (settleAttestations { s, effects := [], «at» := at_ })) none)))).s
   exact returnLacking_keeps _ (joinCarried_keeps _ (releaseHeldRetro_keeps _ (endOverRuns_keeps _ _
-    (settleSignOffs_keeps_of hmove _ (settleAttestations_keeps_of hmove _ h)))))
+    (settleSignOffsToRest_keeps_of hmove _ (settleAttestations_keeps_of hmove _ h)))))
 
 end StartAgentSettle
 
@@ -415,7 +410,7 @@ theorem settleStart_keeps (s : State) (at_ : Core.Time) (p : StartPlace) (h : Ag
   exact endOverRuns_keeps _ _ h
 
 /-- The owner's sign-off keeps the per-agent invariant: a refusal changes no task and no occupant; otherwise the
-acceptance's row is written, which no reserve reads, and the settle's sign-off pass runs (`settleSignOffs_keeps_of`,
+acceptance's row is written, which no reserve reads, and the settle's sign-off pass runs to rest (`settleSignOffsToRest_keeps_of`,
 `moveOn_keeps`). -/
 theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentInv s) :
     AgentInv (signOff s at_ task).1 := by
@@ -423,7 +418,7 @@ theorem signOff_keeps (s : State) (at_ : Core.Time) (task : String) (h : AgentIn
   dsimp only
   split
   · exact StartAgentMove.keeps_refuse _ _ _ _ h
-  · refine settleSignOffs_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
+  · refine settleSignOffsToRest_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) _ ?_
     exact calm_keeps (calm_of_tasks rfl rfl rfl rfl fun o ho => ho) h
 
 /-- info: 'Workflow.settleAttestations_keeps' depends on axioms: [propext, Classical.choice, Quot.sound] -/
