@@ -398,7 +398,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 }
 
 // The block texts of a document's versions are read from one of two relations:
-// document_block_history, the view migration 20261202155452 makes, and document_block_texts, the
+// document_block_history, the view migration 20261220062538 makes, and document_block_texts, the
 // table that alone held them before it, on a database that migration has not reached.
 const (
 	blockHistoryView = "document_block_history"
@@ -424,7 +424,7 @@ func lookUpBlockHistory(ctx context.Context, conn *pgx.Conn) (relation string, h
 
 // blockHistoryRows is the block history of relation as a statement reads it, with the view's
 // columns (artifact_id, block_id, version, present, text): the view itself, or the table read as
-// migration 20261202155452's view reads it.
+// migration 20261220062538's view reads it.
 func blockHistoryRows(relation string) string {
 	if relation == blockHistoryView {
 		return blockHistoryView

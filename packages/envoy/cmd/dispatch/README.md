@@ -4404,13 +4404,13 @@ a block's mentions and its `part_of` edge to its document.
 The five foreign keys take `SHARE ROW EXCLUSIVE` on `artifacts` for the migration's short transaction, so an artifact write waits behind it while a read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 Its one insert marks every document owed a block index in `document_block_versions`, a table it creates, and the server's reconciliation indexes them with no command run.
 It refuses and rewrites no existing row.
-`document_block_texts` holds, for each version, the whole text of each block whose text changed and a row with no text for each block it dropped; the release of migration `20261202155452` (below) stores the same texts in `document_block_spans` beside it, and the release after that one drops it.
+`document_block_texts` holds, for each version, the whole text of each block whose text changed and a row with no text for each block it dropped; the release of migration `20261220062538` (below) stores the same texts in `document_block_spans` beside it, and the release after that one drops it.
 
-Migrations `20261202155452_document_block_spans` and `20261202155453_document_block_spans_copy` ship in the first of two releases that store the block texts in `document_block_spans` in place of `document_block_texts`, as the rule above splits a drop.
+Migrations `20261220062538_document_block_spans` and `20261220062539_document_block_spans_copy` ship in the first of two releases that store the block texts in `document_block_spans` in place of `document_block_texts`, as the rule above splits a drop.
 `document_block_spans` stores each block text of a version once: a row whose text another row of the same version contains stores only the block id of a row that holds it (`held_in`) and where it stands in that row's text, in characters (`start` and `length`), and every other row stores its own `text` (`refs.HoldTexts`).
-`20261202155452` creates that table with its index `document_block_spans_held_in`, the view `document_block_history`, which every reader of a block text reads and which in this release reads `document_block_texts` alone, the table `document_block_spans_owed`, the function `write_legacy_block_texts`, and two statement triggers on `document_block_texts` that run `owe_block_texts_copy()`.
+`20261220062538` creates that table with its index `document_block_spans_held_in`, the view `document_block_history`, which every reader of a block text reads and which in this release reads `document_block_texts` alone, the table `document_block_spans_owed`, the function `write_legacy_block_texts`, and two statement triggers on `document_block_texts` that run `owe_block_texts_copy()`.
 It copies, refuses and rewrites no existing row.
-`20261202155453` creates `document_block_spans_copy`, the copy's one row, whose sweep starts at once where `document_block_texts` holds a row and reads done where it holds none, and `server_process_block_spans`, a table keyed on a process's `instance` alone, in which a process of this release registers, in the statement that writes its `server_processes` row (`processes.Register`), that it writes `document_block_spans`.
+`20261220062539` creates `document_block_spans_copy`, the copy's one row, whose sweep starts at once where `document_block_texts` holds a row and reads done where it holds none, and `server_process_block_spans`, a table keyed on a process's `instance` alone, in which a process of this release registers, in the statement that writes its `server_processes` row (`processes.Register`), that it writes `document_block_spans`.
 That table holds no foreign key to `server_processes` and is filled by no backfill, so the migration takes no lock on `server_processes`, which every page reads.
 Deregistration and the prune delete a process's `server_processes` row and, in the same statement, its `server_process_block_spans` row, as they do its other registration rows: `server_processes` first, the order the registration writes them in.
 
@@ -4452,7 +4452,7 @@ No pre-deploy migration census runs it: it is the first of the three reads below
 The query also counts `1` where the copy row is missing, a state C1's checks on that table pass, since a check validates no row.
 Boot applies C1 without the query, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
 The second migration, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`.
-`TestBlockSpansMigrationsRunThroughTheCurrentRunner` applies `20261202155452` and `20261202155453` through the boot's runner, and C1 and C2 through its `pgmigrate.Locking.Exec`, each in a transaction of its own, over a database whose `document_block_texts` holds rows.
+`TestBlockSpansMigrationsRunThroughTheCurrentRunner` applies `20261220062538` and `20261220062539` through the boot's runner, and C1 and C2 through its `pgmigrate.Locking.Exec`, each in a transaction of its own, over a database whose `document_block_texts` holds rows.
 A failure rolls each of the four back whole, and a refused version record rolls back the statements of the migration it records.
 `document_block_texts` keeps its file and each row's `xmin` and values through the two migrations and C1.
 Neither migration nor C1 copies a row; the copy does.
@@ -4464,7 +4464,7 @@ A process of an earlier release reads `document_block_texts` by name, so the pul
 
 2. `server_processes` holds no row, live or not, without a `server_process_block_spans` row: a process whose heartbeats fail drops out of `processes.Live` while it still serves, but its row stays until it shuts down or the prune deletes it after `processes.PruneAge`, 10 minutes.
 
-3. Every pod of the Dispatch namespace (`defaultDispatchNamespace`, `packages/envoy/infra/gcp/dispatch.go`) that runs the Dispatch server, a terminating one included, runs the image of a release that carries `20261202155452`:
+3. Every pod of the Dispatch namespace (`defaultDispatchNamespace`, `packages/envoy/infra/gcp/dispatch.go`) that runs the Dispatch server, a terminating one included, runs the image of a release that carries `20261220062538`:
    `kubectl -n dispatch get pods -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.deletionTimestamp} {.spec.containers[*].image}{"\n"}{end}'`.
    This read sees a process whose row the prune deleted while its pod still serves.
 

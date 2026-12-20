@@ -1,4 +1,4 @@
--- 20261202155452_document_block_spans.up.sql
+-- 20261220062538_document_block_spans.up.sql
 -- Expand-phase schema for bounding document_block_texts by storing each block text of a version
 -- either whole or as a rune span of a longer text of the same version (document_block_spans).
 

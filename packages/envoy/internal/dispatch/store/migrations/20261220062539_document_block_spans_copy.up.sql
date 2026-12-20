@@ -1,4 +1,4 @@
--- 20261202155453_document_block_spans_copy.up.sql
+-- 20261220062539_document_block_spans_copy.up.sql
 -- State row for the leased background copy and verification pass of document_block_texts into
 -- document_block_spans, and server_process_block_spans, the key-only table in which a process of
 -- this build registers, beside its server_processes row and in the same statement
