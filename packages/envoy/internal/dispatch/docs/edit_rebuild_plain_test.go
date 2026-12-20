@@ -196,9 +196,20 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	// rooms as it joins the document (flushOtherRooms) waits for the silent member as well, before
 	// the read and before the rebuild asks anything.
 	var started time.Time
-	service.afterForkRead = onFirst(artifactID, func() { started = time.Now() })
+	var read bool
+	var mu sync.Mutex
+	service.roomQueries.waitEach = func() time.Duration {
+		mu.Lock()
+		defer mu.Unlock()
+		if read {
+			return 20 * time.Millisecond
+		}
+		return roomQueryWait
+	}
+	service.afterForkRead = onFirst(artifactID, func() { mu.Lock(); read = true; mu.Unlock(); started = time.Now() })
 	_, err := applyEditPastDecodeCap(service, artifactID, nil)
 	waited := time.Since(started)
+	t.Logf("TESTER-WAITPROBE waited %v after the fork read", waited)
 	rebuildRefused(t, service, artifactID, "a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
 	if waited < roomQueryWait {
 		t.Fatalf("the rebuild answered %v after the edit read the document, want it to wait %v for the silent member's answer", waited, roomQueryWait)
