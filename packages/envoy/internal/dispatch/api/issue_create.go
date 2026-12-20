@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -29,17 +29,13 @@ import (
 // (nil, false): leave it alone. JSON null → (nil, true): clear it. An integer 0..3 → its
 // value. Anything else → 400 INVALID_PRIORITY.
 func parseIssuePriority(raw json.RawMessage) (priority *int, provided bool, err error) {
-	if len(raw) == 0 {
-		return nil, false, nil
-	}
-	if strings.TrimSpace(string(raw)) == "null" {
-		return nil, true, nil
-	}
-	var value int
-	if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
-		return nil, true, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
-	}
-	return &value, true, nil
+	return decodeTriState(raw, nil, func(raw json.RawMessage) (*int, error) {
+		var value int
+		if err := json.Unmarshal(raw, &value); err != nil || value < 0 || value > 3 {
+			return nil, errorf(apicode.InvalidPriority, "priority must be an integer from 0 to 3 or null")
+		}
+		return &value, nil
+	})
 }
 
 // issueDuplicateError is the 409 POSSIBLE_DUPLICATE body POST /api/v1/issues and POST
@@ -509,7 +505,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		Project:       input.Project,
 	})
 	// The spec is written as every whole-text write of a document is (docs.WriteDocumentText): its
-	// seed, its version, its stored display tree, its task count off the tree the seed stored,
+	// seed, its version, its task count off the tree the seed stored,
 	// and its references. documentReadBack is the rendering the seed stored, read back by its own
 	// parse, which the advice's blocks read in place of parsing the same markdown again
 	// (documentBlocksFor).
@@ -953,6 +949,5 @@ func (s *server) respondWithExistingExternalIssue(
 }
 
 func isUniqueViolation(err error) bool {
-	var pgError *pgconn.PgError
-	return errors.As(err, &pgError) && pgError.Code == "23505"
+	return store.ReadSQLState(err).Is(pgerrcode.UniqueViolation)
 }
