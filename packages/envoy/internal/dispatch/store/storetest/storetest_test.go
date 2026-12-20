@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -287,44 +285,14 @@ func TestCopyOfCopiesOnlyATestsDatabaseOfThisServer(t *testing.T) {
 		{"a test's database its parameters put on another server", databaseURL(redirected, testDatabasePrefix+"0123456789abcdef"), "127.0.0.1:1"},
 		{"the server's template1", databaseURL(shared.server, emptyTemplate), `"` + emptyTemplate + `"`},
 	} {
-		recorder := &stoppingTB{TB: t}
-		copied := make(chan string)
-		go func() {
-			defer close(copied)
-			copied <- CopyOf(recorder, source.url)
-		}()
-		if made, ok := <-copied; ok {
+		var made string
+		stopped := fatalOf(t, func(t testing.TB) { made = CopyOf(t, source.url) })
+		if stopped == "" {
 			t.Errorf("CopyOf of %s made a copy, %s; want a stop that names %s", source.what, made, source.named)
 			continue
 		}
-		if stopped := recorder.stop(); !strings.Contains(stopped, source.named) {
+		if !strings.Contains(stopped, source.named) {
 			t.Errorf("CopyOf of %s stopped with %q, want a stop that names %s", source.what, stopped, source.named)
 		}
 	}
-}
-
-// stoppingTB is a testing.TB whose Fatal, Fatalf and FailNow record why and stop the goroutine that
-// calls them (runtime.Goexit), as a test's own do, without failing the test it wraps.
-type stoppingTB struct {
-	testing.TB
-	mu      sync.Mutex
-	stopped string
-}
-
-func (s *stoppingTB) Fatalf(format string, args ...any) {
-	s.mu.Lock()
-	s.stopped = fmt.Sprintf(format, args...)
-	s.mu.Unlock()
-	runtime.Goexit()
-}
-
-func (s *stoppingTB) Fatal(args ...any) { s.Fatalf("%s", fmt.Sprint(args...)) }
-
-func (s *stoppingTB) FailNow() { s.Fatalf("FailNow") }
-
-// stop is why the TB was stopped, empty when it was not.
-func (s *stoppingTB) stop() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.stopped
 }

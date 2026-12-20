@@ -2580,11 +2580,11 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 // The windows' two writes would copy each window they set into meaning_vectors one row at a time,
 // through embeddings' per-row triggers (meaning_vectors_insert and meaning_vectors_update, each a
 // call of meaning_vectors_sync that plans its statements with its values): 7,500 calls, about half
-// of the corpus's write. They run in one transaction with those two triggers off, and the copies
-// after them in one statement, the sync's own insert over every window at once. Each sync here
-// would find a window with no copy yet whose owner stands in a project, and for such a window it
-// writes exactly the row this statement writes; the copies' count, one for each window, holds that
-// every owner stands in a project, since no copy is written for one that does not.
+// of the corpus's write. They run in one transaction with those two triggers off, and once the
+// server is stopped, meaning_vectors is filled from embeddings by production's own fill
+// (fillMeaningVectors, store.FillMeaningVectorsBatch), which writes a row for each embedded window
+// whose owner stands in a project: so the count of meaning_vectors, one for each window, holds that
+// every owner stands in a project.
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fakeEmbedder) {
 	t.Helper()
 	handler, _, _, stop := newStoppableTestServer(t, testServerOptions{store: database, embedder: embedder})
@@ -2680,7 +2680,6 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 			  ) item
 			) w
 		`, []any{embedder.Identity(), searchResultsBase}, 4 * searchResultsItems},
-		{"the windows' copies", searchResultsMeaningCopy, nil, 5 * searchResultsItems},
 		{"the per-row copies on", `alter table embeddings enable trigger meaning_vectors_insert, enable trigger meaning_vectors_update`, nil, 0},
 	}, func(statement string, arguments ...any) (int64, error) {
 		written, err := tx.Exec(ctx, statement, arguments...)
@@ -2689,21 +2688,17 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *fak
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the windows' write: %v", err)
 	}
+	stop()
+	fillMeaningVectors(t, ctx, database)
+	var copies int64
+	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
+		t.Fatalf("count the windows' copies: %v", err)
+	}
+	if copies != 5*searchResultsItems {
+		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
+	}
 	drainThenAnalyze(t, ctx, database, "analyze")
 }
-
-// searchResultsMeaningCopy is writeSearchResultsCorpus's copy of every window into meaning_vectors
-// in one statement, in place of the per-row triggers it turns off: meaning_vectors_sync's own
-// insert over every embedded window at once.
-// TestTheCorpusCopyIntoMeaningVectorsWritesWhatTheSyncTriggersWrite holds it to what the triggers
-// write.
-const searchResultsMeaningCopy = `
-	insert into public.meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-	select o.project_key, e.kind, e.id, o.owner_id, o.author_kind, e.model, e.embedding::public.halfvec(1536)
-	  from public.embeddings e cross join lateral public.meaning_vectors_owner(e.kind, e.id) o
-	 where e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
-	   and e.embedding is not null and e.model is not null
-`
 
 // statementAnswer is one statement's answer as R3 reads it: every row as text, in the order the
 // statement answers them, and the total, the reachable and the items of the page, each written
