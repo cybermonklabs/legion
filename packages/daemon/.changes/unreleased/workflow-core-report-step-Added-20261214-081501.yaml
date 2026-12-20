@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    The daemon holds the application of a phase worker's report as a pure step
+    (`internal/core/workflow`): from one issue's state and one completion it decides whether the
+    report is taken, refused or already recorded, where its task moves, and which task is owed to
+    which claim, with no clock, database or network inside. A changed retry is refused
+    HANDOFF_RETRY_CHANGED, and a stale entry owes the task of the entry the phase is on to the
+    claim that reported it. Nothing calls the step yet.
+time: 2026-12-14T08:15:01Z
+custom:
+    Issue: INFRA-3570

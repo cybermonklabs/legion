@@ -461,6 +461,11 @@ func main() {
 	kms := newKMS()
 	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader, newGitHubApp(cfg, retry, kms))
 	loader.ProjectChecks = projectAccess != nil
+	if persons != nil {
+		// The token exchange of a person's pod asks this same decision (identity.Shared.PersonPods),
+		// so a pod's exchange, login and enrolment key on one decision of whom it acts for.
+		cfg.Identity = cfg.Identity.WithPersonPods(persons)
+	}
 	identities, err := identityboot.Open(ctx, cfg.Identity, issuerKeys)
 	fatal(err)
 	// The URL of the first issuer of BROKER_K8S_OIDC_ISSUER, written into each Kubernetes row that
@@ -627,9 +632,12 @@ func main() {
 	// subject token and the listed identities read above. The grant is composed either way: a
 	// broker told about no issuer accepts no subject token at all, which boot.Open said once at
 	// boot rather than leaving an operator to read it out of a refusal. The launcher credential
-	// and the sign-in are minted and recorded only for a type whose provider names one.
+	// and the sign-in are minted and recorded only for a type whose provider names one. The
+	// entries BROKER_EXCHANGE_INTROSPECTORS binds mint tokens the listed callers it names alone
+	// read back.
 	exchangeConfig := oauth.ExchangeConfig{Registry: identities.Registry, MachineCredentials: enr.MachineCredentials(),
-		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess))}
+		PersonSignIns: enroll.PersonSignIns(endUnrecordedSignIns(projectAccess)), Introspectors: cfg.Introspectors}
+	logIntrospectors(cfg)
 	// The hold of refused people (internal/cipher/hold) asks Dispatch through the exchange's own
 	// client, so the two share one cache of person answers and one call per person, and answers
 	// from what that client keeps in person_standing (projectClient.Keep, above) for when Dispatch
@@ -2024,6 +2032,21 @@ func logPodRegistrars(cfg config.Config, identities identityboot.Boot) {
 			slog.Warn("pod-session registrar cannot log in", "registrar", registrar,
 				"detail", "BROKER_POD_REGISTRARS names this account and BROKER_SERVICE_LOGINS does not list it, so it registers no pod")
 		}
+	}
+}
+
+// logIntrospectors logs, once at boot, what BROKER_EXCHANGE_INTROSPECTORS binds: how many exchange
+// entries, none being a broker whose every token every listed caller reads back, and a line for
+// each bound entry naming its account and the listed accounts that alone read its tokens back, in
+// the order of the accounts' addresses.
+func logIntrospectors(cfg config.Config) {
+	slog.Info("introspection bindings", "entries", len(cfg.Introspectors))
+	for _, account := range slices.SortedFunc(maps.Keys(cfg.Introspectors), func(a, b identity.Account) int { return strings.Compare(a.Address, b.Address) }) {
+		readers := make([]string, len(cfg.Introspectors[account]))
+		for i, reader := range cfg.Introspectors[account] {
+			readers[i] = reader.Address
+		}
+		slog.Info("introspection binding", "account", account.Address, "introspectors", strings.Join(readers, " "))
 	}
 }
 

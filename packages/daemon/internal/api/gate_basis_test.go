@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The issues of every basis case (dispatch://INFRA-3320, k2): R is the tree root that registers,
@@ -203,15 +204,15 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt),
-// at generation 1, the generation admission records an issue at,
-// and deletes, when the test ends, its issue row, its plan versions with their tasks and steps (on
-// delete cascade) and its runs (step_starts). A branch name its seed assigned (plan_branches) stays.
+// putBasisRecord records P as the daemon would record a tree root in phase at, at treeGeneration
+// (recordtest.SeedAt), and deletes, when the test ends, its issue row, its plan versions with their
+// tasks and steps (on delete cascade) and its runs (step_starts). A branch name its seed assigned
+// (plan_branches) stays.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
 	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
-		Title: basisP, Generation: 1, Status: "in_progress",
+		Title: basisP, Generation: treeGeneration, Status: "in_progress",
 	}, at)
 	t.Cleanup(func() {
 		for _, statement := range []string{
@@ -616,10 +617,10 @@ func TestBasisGateOpenings(t *testing.T) {
 }
 
 // basisFact is the registration the world every basis case starts from records, read at R's event
-// sequence seq by `by`, the architect's live claim: R's document at version 4 on P's approved
-// version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by alice; R's one
-// check serves P2; the view fact names P; and the fact carries the claim that made the call
-// (api's gateRegister) and R's generation, treeGeneration.
+// sequence seq by `by`, the architect's live claim, of R at treeGeneration: R's document at version
+// 4 on P's approved version 3, whose approval Dispatch recorded at sequence 21 of P's log, given by
+// alice; R's one check serves P2; the view fact names P; and the fact carries the claim that made
+// the call (api's gateRegister).
 func basisFact(seq int64, by liveClaim) intake.GateRegistered {
 	return intake.GateRegistered{Issue: basisR, Step: record.DesignStepSpec, ArtifactID: rSpec, Version: 4, DispatchVersion: 4,
 		Since: record.EventMark{Seq: seq}, By: by.token, Generation: treeGeneration,
@@ -789,7 +790,7 @@ func basisEngineHarness(t *testing.T, world *statusRecorder, seam func(context.C
 	h := newHarness(t)
 	steps := config.DesignGateRootIssues.Steps()
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Steps: steps, Repositories: testRepositories},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
+		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	facts := &factRecorder{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,

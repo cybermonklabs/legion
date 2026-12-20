@@ -63,7 +63,8 @@ service, and Dispatch records its writes under that account. An entry of that se
 project names its person. An entry of that setting whose fixed session is
 `legion-daemon:<its own project>` is a Legion daemon's own, and its token holds the OAuth scope
 `legion-status` too. Dispatch reads that scope as the proof of the daemon's own token for its step
-records, its plans and its role-holder publications. No other token the exchange mints holds
+records, its plans, its role-holder publications and its project's one outage issue. No other
+token the exchange mints holds
 `legion-status`, whatever session it carries. A job entry, of
 `BROKER_EXCHANGE_JOB_ACCOUNTS`, gives the pod's token its projects and no person: the token names
 the account as its service and holds no OAuth scope, so a route that needs one refuses it before
@@ -450,6 +451,18 @@ empty wins over the file.
 Where the environment gives no `HOME`, as for a system unit that names no `User=`, the file, the
 sign-ins and the machine cache are under the home the password database gives the process's user
 (`/root` for root).
+
+The Oh My Pi and Claude Code plugins' own client of the broker, which trades a session's
+Dispatch and Envoy token, reads the sign-in client from the same file, under the same rules,
+where the session's environment names none: `AGENT_SECRETS_SIGNIN_CLIENT_ID` and
+`AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE` both from the file, and `AGENT_SECRETS_SIGNIN_ISSUER`
+from the environment where it names one, else from the file. So a session renews its person's
+sign-in with the client `agent-secrets` uses in it. An environment that names one of the two
+client settings and not the other is refused as before, never completed from the file, and one
+that names both reads no file. The plugins read the broker and the machine identity from the
+environment alone, and the file only under the `HOME` the environment names. A session started
+with no sign-in client, on a machine whose file names none either, trades its person at its
+next try once the file names one, with no restart.
 
 `agent-secrets identity` answers by its exit status alone, as it always has: 0 for a launcher's
 key directory or a helper session, 1 otherwise, asking nothing of the network. `agent-secrets
@@ -1381,6 +1394,23 @@ nothing is enrolled, and a pod naming none enrolls
 as the person's session does. Only a person's pod names projects: any other pod naming one is
 refused `400 PROJECTS_NEED_A_PERSON`.
 
+Such a pod also trades its projected token at the token exchange for a Dispatch token that acts as
+its person, the token the person's own machine login gets on a dev box: the project scope `person`,
+the projects its trade names, each one Dispatch says the person sees, and the session its trade
+names, such as the agent's own session id. The exchange asks the cluster and the roster as the
+login does, through the one decision of whom the pod acts for, so a deleted pod's token and a
+person the roster drops trade for nothing. The broker holds that session name for the person, as it
+holds the names of the person's machine logins, so the trade needs no pod-session registration.
+Envoy reads the token as the person's own (`person:<email>`), as it reads the person's dev box
+token, so a session moved from the person's box into a pod, or between the person's pods, keeps its
+Dispatch name, the listener's message handover and its replies. A restricted member's pod gets no
+such token, and while Dispatch cannot say what kind of member the person is, or the cluster cannot
+be asked, the trade is refused `temporarily_unavailable`. The token records no credential creation
+time. Dispatch takes it as the person's agent and not as the person: it refuses the token the
+answer, the approval, the decline and the hand-on to another person of that person's ask, and the
+close of another session's approval request, `403 PERSON_POD_TOKEN`, since each is the person's
+own decision, and the person makes it from their own box.
+
 The pod's login enrolls that pod alone, and the pod states no session name, so it never takes over
 a session of the person's box. The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
@@ -1910,7 +1940,9 @@ name takes none of that session's grants. A pod enrolled under a login that prov
 carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
-under its service account alone, the principal its own token exchange claims it under.
+under its service account alone. A listed pod's own token exchange claims the name under that same
+account; a person's pod's claims it under its person, and the two never meet, because its
+enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
@@ -2015,8 +2047,8 @@ replacement pod of the role; and the machine itself, by the subject its credenti
 machine's own session.
 Every project's daemon logs in as the same service under an account of its own, so a daemon whose
 pod states another project's claim token is another owner and takes nothing of that claim's.
-A pod that states no claim is its own pod's, and each slot of it, one role process of an issue pod,
-is its own slot's, so the roles of one pod read none of each other's requests.
+A pod that states no claim is its own pod's, and each slot of it, one claim's process of an issue
+pod, is its own slot's, so the claims of one pod read none of each other's requests.
 Any enrollment of the same owner reads the request (`agent-secrets status`) and cancels it
 (`agent-secrets cancel`), and every other one is refused `NOT_YOURS`
 (`packages/envoy/internal/cipher/requests/machine_read.go`, `OwnerAndState` and `Machine.owner`):

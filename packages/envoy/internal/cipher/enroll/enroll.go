@@ -1286,10 +1286,12 @@ func (s *Service) carryPrincipal(cred Credential, in Enrollment) *string {
 
 // namePrincipal is the principal an enrollment's session name is held under (bindSessionName):
 // the principal its grants follow (carryPrincipal) for every kind but a pod, whose name is held
-// under its account alone, the principal its own token exchange claims the name under, so that a
-// pod's enrollment and its trade under one name never refuse each other. A pod enrolled under a
-// login that proved no account still holds its name under its account, as it did before its
-// grants followed a pair.
+// under its account alone. A listed pod's own token exchange claims its name under that same
+// account, so its enrollment and its trade under one name never refuse each other; a person's
+// pod's trade claims its name under its person instead, and the two never meet because its
+// enrollment's name is a pod/ name, which exchange.ResolveSession refuses a trade. A pod enrolled
+// under a login that proved no account still holds its name under its account, as it did before
+// its grants followed a pair.
 func (s *Service) namePrincipal(cred Credential, in Enrollment) *string {
 	if in.SessionID == nil || *in.SessionID == "" {
 		return nil
@@ -1342,12 +1344,12 @@ const claimOwnerPrefix = "claim:"
 //     credential proved naming one machine and its key (the google provider's MachineSubject),
 //     so two machines of one fleet are two owners;
 //   - a pod that states no claim is its own pod's, machine:<service>/<pod uid>, and a slot of it
-//     is that slot's, machine:<service>/<pod uid>/<slot>. Every role process of an issue pod
-//     enrols under the pod's one uid in a slot of its own (<role>-g<generation>), so without the
-//     slot one role would read and cancel another's requests, which each slot holds alone. A slot
-//     holds no slash (record.ValidSlot), and a machine's subject holds a '#' before its key's
-//     thumbprint (the google provider's MachineSubject), which neither a pod uid nor a slot
-//     holds, so no two of these spell one owner.
+//     is that slot's, machine:<service>/<pod uid>/<slot>. Every claim's process of an issue pod
+//     enrols under the pod's one uid in a slot of its own (<agent>-g<generation>, so two claims
+//     of one role are two slots), so without the slot one claim would read and cancel another's
+//     requests, which each slot holds alone. A slot holds no slash (record.ValidSlot), and a
+//     machine's subject holds a '#' before its key's thumbprint (the google provider's
+//     MachineSubject), which neither a pod uid nor a slot holds, so no two of these spell one owner.
 //
 // Anything else, and every row from before migration 0035, records none, and a request of an
 // enrollment with no owner is that enrollment's alone. Unlike carryPrincipal, an owner needs no
