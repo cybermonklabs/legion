@@ -90,9 +90,10 @@ var (
 )
 
 // answererLeastCharge is the least the answerer's calls are charged: the estimated tokens of what
-// every call of its run sends (going.LeastCallRunes), and no reply bound, since its request names
-// none. No rule set changes it.
-var answererLeastCharge = modelpace.Charge(going.LeastCallRunes(), 0)
+// every call sends (going.LeastCallChars). It reserves the prompt alone before each attempt and
+// settles the reservation to the call's reported usage after the model call
+// (modelpace.Reservation.Settle). No reviewer rule set changes it.
+var answererLeastCharge = modelpace.Charge(going.LeastCallChars(), 0)
 
 // leastChargeText is the least the calls of spec are charged under reviewer.DefaultRules.
 func leastChargeText(spec modelGroupSpec) string {
@@ -283,14 +284,14 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 // shortest system prompt of its calls under DISPATCH_REVIEWER_RULES (modelGroupSpec.leastCharge,
 // modelpace.Charge, the charge the pacer takes): Rewrite and Define's rewrites and definitions.
 // The answerer's is the estimated tokens of what every call of its run sends, the rules' system
-// message and the search tool (going.LeastCallRunes), and no reply bound, since its request names
-// none. The pacer charges a call its prompt, the system prompt and the user message together, and
-// its whole reply bound before the call is sent, and refuses for good a call that costs more than
-// a minute's whole quota; every call's user message holds some of the text. Under such a quota
-// every call would fail with nothing at boot saying why: each Rewrite and each Define would fail,
-// and each question would end unanswered. Three settings can be a group's quota, and each is
-// weighed as the pacer reads it, from the shares main joins the pacer with (modelGroup.share,
-// answererConfig.share):
+// message and mandatory search tool, schema included (going.LeastCallChars); each call's
+// reservation is settled to its reported usage later. The pacer charges a call its prompt, the
+// system prompt and the user message together, and its whole reply bound before the call is sent,
+// and refuses for good a call that costs more than a minute's whole quota; every call's user
+// message holds some of the text. Under such a quota every call would fail with nothing at boot
+// saying why: each Rewrite and each Define would fail, and each question would end unanswered.
+// Three settings can be a group's quota, and each is weighed as the pacer reads it, from the
+// shares main joins the pacer with (modelGroup.share, answererConfig.share):
 //
 //   - the group's own _TOKENS_PER_MINUTE ceiling;
 //   - the quota DISPATCH_MODEL_DEPLOYMENT_QUOTAS names for the group's deployment, which is then

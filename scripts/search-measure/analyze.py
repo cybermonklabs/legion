@@ -19,9 +19,11 @@ measured too few cases of a kind (MINIMUM_N) is void and exits non-zero saying s
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from collections import Counter
+from fractions import Fraction
 
 KIND_NAME = {
     1: "1 a sentence of the issue's own spec -> that issue",
@@ -326,8 +328,9 @@ def latency_line(rows, column, label):
 
 
 def percentile(values, fraction):
-    """The nearest-rank percentile: the smallest value at or above the fraction of the sample."""
-    index = max(0, min(len(values) - 1, int(round(fraction * len(values) + 0.5)) - 1))
+    """Nearest-rank percentile of sorted values, treating fraction as an exact decimal."""
+    rank = math.ceil(Fraction(str(fraction)) * len(values))
+    index = max(0, min(len(values) - 1, rank - 1))
     return values[index]
 
 

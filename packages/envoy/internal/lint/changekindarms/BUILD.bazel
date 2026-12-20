@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+
+go_library(
+    name = "changekindarms",
+    srcs = ["changekindarms.go"],
+    importpath = "github.com/sjawhar/envoy/internal/lint/changekindarms",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/lint/internal/astread",
+        "//packages/envoy/internal/lint/internal/report",
+        "//packages/envoy/internal/lint/internal/routes",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)
+
+go_analysis_test(
+    name = "changekindarms_test",
+    srcs = ["changekindarms_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":changekindarms",
+        "@org_golang_x_tools//go/analysis/analysistest",
+    ],
+)

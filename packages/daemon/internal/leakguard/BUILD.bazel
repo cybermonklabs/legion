@@ -75,6 +75,7 @@ go_test(
         "cause_test.go",
         "check_test.go",
         "commitfiles_test.go",
+        "credentials_allowlist_test.go",
         "credentials_test.go",
         "curl_hook_test.go",
         "errors_test.go",
@@ -159,6 +160,7 @@ go_test(
         "//packages/envoy/tlstimeout",
         "@com_github_zricethezav_gitleaks_v8//config",
         "@com_github_zricethezav_gitleaks_v8//detect",
+        "@com_github_zricethezav_gitleaks_v8//regexp",
     ] + select({
         "@rules_go//go/platform:android": [
             "@org_golang_x_sys//unix",

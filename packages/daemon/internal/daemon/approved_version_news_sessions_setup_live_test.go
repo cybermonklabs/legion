@@ -31,19 +31,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // sessionsProxyKey is what each pane's ANTHROPIC_API_KEY holds, where the profile's
@@ -255,12 +254,12 @@ func (r *sessionsRun) seed() {
 	}
 	// The engine the booted daemon runs, built from the same configuration (engineConfig), so
 	// each start written through it is the row the daemon's own admission writes.
-	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger())
+	engine := workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger(), workflowtest.Core)
 	one := 1
 	var starts map[claim.Token]record.SuperviseRequest
 	var differences []string
 	var firstPhase map[string][]string
-	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		starts, differences, firstPhase = map[claim.Token]record.SuperviseRequest{}, nil, map[string][]string{}
 		r.pulls = map[int]versionNewsPull{}
 		issues := make([]record.Issue, len(r.members))
@@ -271,13 +270,9 @@ func (r *sessionsRun) seed() {
 			}
 			r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+member.key, nil, http.StatusOK, &listed)
 			status := sessionsStatus(member.phase)
-			title := member.title
-			if title == "" {
-				title = r.s.project
-			}
 			issue := record.Issue{
 				Key: member.key, Repo: r.repo, DefaultBranch: "main", GitHubRepo: r.repo, Tree: member.tree, Project: r.cfg.Project,
-				Title: title, Phase: member.phase, Generation: 1, Status: status,
+				Title: "Approved version news sessions", Phase: member.phase, Generation: 1, Status: status,
 				DispatchStatus: status, Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
 			}
 			if member.parent != "" {
@@ -293,12 +288,6 @@ func (r *sessionsRun) seed() {
 				pr := record.PullRequest{
 					State: record.PullRequestOpen, Issue: member.key, Repo: r.repo, Number: int(number), Branch: "legion/" + member.key,
 					HeadSHA: versionNewsHead(member.key), Base: "main", Failing: []string{},
-				}
-				if member.number != 0 {
-					pr.Number = member.number
-				}
-				if member.head != "" {
-					pr.HeadSHA = member.head
 				}
 				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
 					return err
@@ -636,7 +625,7 @@ func plainStartRefusal(name string, entry, given int64) string {
 		"which its first phase start queues, raises no entry and gives none", name, entry, given)
 }
 
-// boot starts the daemon, installs any beforePanes fixture, and waits for the seeded panes.
+// boot starts the daemon and waits for the seeded panes.
 // The base arm passes the archived role parts to the launcher without changing the head snapshot.
 func (r *sessionsRun) boot() {
 	t := r.t
@@ -649,30 +638,14 @@ func (r *sessionsRun) boot() {
 		launches.base = r.s.base
 	}
 	o := r.rt.daemonOverrides(launches)
-	wired := o.runtime
-	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source, roleApps appauth.RoleApps,
-		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
-		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
-		// before the runtime exists.
-		if r.beforePanes != nil {
-			if err := r.beforePanes(r.cfg.StateDir); err != nil {
-				return nil, err
-			}
-		}
-		return wired(ctx, listener, address, apps, roleApps, repository, st, cached)
-	}
-	o.workflowTokens = r.workflowTokens
-	if o.workflowTokens == nil {
-		o.workflowTokens = &workflowTokenRecorder{}
-	}
+	o.workflowTokens = &workflowTokenRecorder{}
 	// The repositories as repositoriesGitHub answers them, and the pull request of each member a
 	// reviewer is launched from, whose base that launch reads (versionNewsGitHub).
 	if o.githubAPI == "" {
 		o.githubAPI = versionNewsGitHub(t, r.pulls)
 	}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
-	r.deadline = time.Now().Add(r.s.bound)
+	r.deadline = time.Now().Add(sessionsRunBound)
 	for _, member := range r.members {
 		for _, role := range member.roles {
 			r.awaitReady(r.token(member, role))

@@ -5,6 +5,7 @@ package topology_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	command "github.com/sjawhar/envoy/infra/topology"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -107,14 +110,19 @@ func startHub(t *testing.T, binary string, refusal time.Duration, prepare bool) 
 	return h
 }
 
-// settle waits for each declared stream's copies and, in fixed mode, the durable's copies.
+// settle waits for each declared stream's copies and the copies of each declared durable the mode
+// makes: every one in fixed mode, and in fresh mode each one Dispatch does not name afresh.
 func (h *commandHub) settle(t *testing.T, mode reconcile.ConsumerNames) {
 	t.Helper()
 	for _, store := range topology.Declared() {
 		testnats.AwaitStreamCopies(t, h.admin, store.Name(), store.Config().Replicas)
-		if mode == reconcile.FixedNames {
-			for _, consumer := range store.Consumers {
-				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, consumer.Config.Replicas)
+		for _, consumer := range store.Consumers {
+			if mode == reconcile.FixedNames || !consumer.FreshlyNamed {
+				copies := consumer.Config.Replicas
+				if copies == 0 {
+					copies = store.Config().Replicas
+				}
+				testnats.AwaitConsumerCopies(t, h.admin, store.Name(), consumer.Config.Durable, copies)
 			}
 		}
 	}
@@ -136,7 +144,7 @@ func run(ctx context.Context, args []string, mode string, stdout, stderr io.Writ
 	})
 }
 
-// madeLines are the six exact change lines an empty fixed-mode hub requires, in table order.
+// madeLines are the seven exact change lines an empty fixed-mode hub requires, in table order.
 func madeLines() []string {
 	return []string{
 		"made stream ENVOY_CI_REVISIONS",
@@ -145,6 +153,7 @@ func madeLines() []string {
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream ENVOY_CI_EVENTS",
+		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS",
 	}
 }
 
@@ -197,7 +206,7 @@ func (w *writeWatch) take(t *testing.T) []string {
 	}
 }
 
-// Check reports all six missing items, sends no mutation, and becomes clean after Apply.
+// Check reports all seven missing items, sends no mutation, and becomes clean after Apply.
 func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
@@ -211,13 +220,14 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream ENVOY_MEASURE is missing",
 		"stream KV_legion_tasks is missing",
 		"stream ENVOY_CI_EVENTS is missing",
+		"consumer clickhouse-ci on stream ENVOY_CI_EVENTS is missing",
 	}, lines(stdout.String()))
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "", &stdout, &stderr), stderr.String())
 	h.settle(t, reconcile.FixedNames)
-	require.Len(t, watch.take(t), 6, "the same watcher must see Apply's writes")
+	require.Len(t, watch.take(t), 7, "the same watcher must see Apply's writes")
 	stdout.Reset()
 	require.Equal(t, 0, run(testwait.Context(t), h.args("check"), "fixed", &stdout, &stderr), stderr.String())
 	require.Empty(t, stdout.String())
@@ -301,8 +311,18 @@ func (l *refusalLog) snapshot() (string, []time.Time) {
 	return l.buffer.String(), append([]time.Time(nil), l.times...)
 }
 
-// requireRefusals checks the logged server text, timestamp and fixed ten-second retry spacing.
-func requireRefusals(t *testing.T, text string, times []time.Time) {
+// retrySpacing is the wait between authorization refusals the usage text promises ("retried every
+// 10 seconds"), written here rather than read from the code, so a wrong interval fails.
+const retrySpacing = 10 * time.Second
+
+// requireRefusals checks each logged refusal's server text and timestamp, and the retry spacing the
+// loop planned (waits, from command.RecordAdmissionWaits): every wait between refusals is
+// retrySpacing, save the last, which the admission wait's end may cut short, and together they fit
+// in admitWait, the row's --admit-wait. A refusal is followed by a wait unless the loop ends there.
+// A wait never ends early, so each gap between two refusals, as written and as logged, is at least
+// the wait planned between them; the gap also holds the next connect attempt, which a loaded
+// machine stretches, so it has no upper bound here.
+func requireRefusals(t *testing.T, text string, times []time.Time, waits []time.Duration, admitWait time.Duration) {
 	t.Helper()
 	var stamps []time.Time
 	for _, line := range lines(text) {
@@ -316,16 +336,34 @@ func requireRefusals(t *testing.T, text string, times []time.Time) {
 		stamps = append(stamps, when)
 	}
 	require.Len(t, stamps, len(times))
+	if len(times) == 0 {
+		require.Empty(t, waits)
+		return
+	}
+	require.GreaterOrEqual(t, len(waits), len(times)-1, "a refusal the loop retried without a wait: %v", waits)
+	require.LessOrEqual(t, len(waits), len(times), "a wait with no refusal before it: %v", waits)
+	var planned time.Duration
+	for i, wait := range waits {
+		if i < len(waits)-1 {
+			require.Equal(t, retrySpacing, wait, "planned retry spacing")
+		} else {
+			require.Positive(t, wait, "planned retry spacing")
+			require.LessOrEqual(t, wait, retrySpacing, "planned retry spacing")
+		}
+		planned += wait
+	}
+	require.LessOrEqual(t, planned, admitWait, "planned waits %v past the admission wait", waits)
 	for i := 1; i < len(times); i++ {
-		require.InDelta(t, 10, times[i].Sub(times[i-1]).Seconds(), 1, "retry spacing")
-		require.InDelta(t, 10, stamps[i].Sub(stamps[i-1]).Seconds(), 1, "logged retry spacing")
+		require.GreaterOrEqual(t, times[i].Sub(times[i-1]), waits[i-1], "a retry before its planned wait ended")
+		require.GreaterOrEqual(t, stamps[i].Sub(stamps[i-1]), waits[i-1], "a logged retry before its planned wait ended")
 	}
 }
 
 // Each admission state is exercised for both words, on the real callout service. Only the
 // successful check rows start provisioned; refusal rows must send no topology write.
 func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
-	// Not parallel: A3's 10-second spacing and A4's 25-to-37-second bound are wall-clock bounds.
+	// Not parallel: each row plants a recorder in the package's admission timer, and A3's and A4's
+	// elapsed bounds are wall-clock bounds.
 	binary := calloutBinary(t)
 	for _, word := range []string{"apply", "check"} {
 		t.Run(word, func(t *testing.T) {
@@ -355,27 +393,36 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					case "A2", "A2b", "A4", "A6":
 						args = []string{word, "--servers", h.url, "--token-file", h.unlistedFile}
 					}
+					// admit adds the row's --admit-wait and keeps it for requireRefusals.
+					var admitWait time.Duration
+					admit := func(d time.Duration) {
+						admitWait = d
+						args = append(args, "--admit-wait", d.String())
+					}
 					switch row {
 					case "A2b":
-						args = append(args, "--admit-wait", "0")
+						admit(0)
 					case "A3":
-						args = append(args, "--admit-wait", "1m")
+						admit(time.Minute)
 						wantCode = 0
 					case "A4":
-						args = append(args, "--admit-wait", "25s")
+						admit(25 * time.Second)
 					case "A5":
 						// A port the test holds bound and never listening: every dial to it is refused,
 						// and no other process can take the port and answer (testport.Refused).
 						url := "nats://" + testport.Refused(t)
-						args = []string{word, "--servers", url, "--token-file", h.tokenFile, "--admit-wait", "1m"}
+						args = []string{word, "--servers", url, "--token-file", h.tokenFile}
+						admit(time.Minute)
 						// A retry-every-error fault must fail this row without making the test wait a minute.
 						var stop context.CancelFunc
 						ctx, stop = context.WithTimeout(ctx, 6*time.Second)
 						defer stop()
 					case "A6":
-						args = append(args, "--admit-wait", "1m")
+						admit(time.Minute)
 						stderr.cancel = cancel
 					}
+					var waits []time.Duration
+					command.RecordAdmissionWaits(t, func(d time.Duration) { waits = append(waits, d) })
 					started := time.Now()
 					code := run(ctx, args, "", &stdout, stderr)
 					elapsed := time.Since(started)
@@ -384,7 +431,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					require.Equal(t, wantCode, code, text)
 					require.NotContains(t, stdout.String()+text, listedToken)
 					require.NotContains(t, stdout.String()+text, unlistedToken)
-					requireRefusals(t, text, times)
+					requireRefusals(t, text, times, waits, admitWait)
 					switch row {
 					case "A1":
 						require.Empty(t, text)
@@ -417,7 +464,7 @@ func TestTopologyApplyWaitsForItsAdmissionAndThenFails(t *testing.T) {
 					if wantCode == 0 && word == "apply" {
 						require.Equal(t, madeLines(), lines(stdout.String()))
 						h.settle(t, reconcile.FixedNames)
-						require.Len(t, watch.take(t), 6)
+						require.Len(t, watch.take(t), 7)
 					} else {
 						require.Empty(t, stdout.String())
 						if row != "A5" {
@@ -530,20 +577,22 @@ func TestTopologyHelpNamesEveryWord(t *testing.T) {
 	}
 }
 
-// Fresh-mode Apply makes only the five streams, and Check owes the missing durable to Dispatch.
-// The write watch catches a command that accidentally uses FixedNames for either word.
-func TestTopologyApplyMakesNoDurableInTheFreshMode(t *testing.T) {
+// Fresh-mode Apply makes the five streams and ClickHouse's durable, which keeps its declared name in
+// every mode, and no durable Dispatch names afresh; Check owes Dispatch's missing durable to
+// Dispatch. The write watch catches a command that accidentally uses FixedNames for either word.
+func TestTopologyApplyMakesNoFreshlyNamedDurableInTheFreshMode(t *testing.T) {
 	// Not parallel: each three-member cluster runs alone in the shared issue pod.
 	h := startHub(t, calloutBinary(t), 0, false)
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 0, run(testwait.Context(t), h.args("apply"), "fresh", &stdout, &stderr), stderr.String())
-	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
+	require.Equal(t, []string{"made stream ENVOY_CI_REVISIONS", "made stream KV_envoy_listener", "made stream ENVOY_MEASURE", "made stream KV_legion_tasks", "made stream ENVOY_CI_EVENTS",
+		"made consumer clickhouse-ci on stream ENVOY_CI_EVENTS"}, lines(stdout.String()))
 	h.settle(t, reconcile.FreshNames)
 	writes := watch.take(t)
-	require.Len(t, writes, 5)
+	require.Len(t, writes, 6)
 	for _, subject := range writes {
-		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE."), subject)
+		require.True(t, strings.HasPrefix(subject, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(subject, "$JS.API.CONSUMER.CREATE."+topology.CIEventsStream+"."+topology.ClickHouseCIDurable+"."), subject)
 	}
 	_, err := h.admin.ConsumerInfo(topology.CIRevisionsStream, topology.DispatchCIRevisionsDurable, nats.Context(testwait.Context(t)))
 	require.ErrorIs(t, err, nats.ErrConsumerNotFound)
@@ -581,5 +630,191 @@ func TestTopologyRefusesAnUnknownConsumerNamesMode(t *testing.T) {
 				finish()
 			})
 		}
+	}
+}
+
+// applyRun is one run of an apply stand-in, or what the apply command's wait returned: the
+// changes made and the error it ended on.
+type applyRun struct {
+	made []reconcile.Change
+	err  error
+}
+
+// standIn is an apply that answers its runs in order, and every run past them as the last one;
+// runs counts its runs.
+type standIn struct {
+	answers []applyRun
+	runs    atomic.Int32
+}
+
+func (s *standIn) apply(context.Context) ([]reconcile.Change, error) {
+	run := s.answers[min(int(s.runs.Add(1)), len(s.answers))-1]
+	return run.made, run.err
+}
+
+// startWait runs the apply command's wait over apply on c in a goroutine of its own, and returns
+// the channel that receives what the wait returned.
+func startWait(ctx context.Context, c *clocktest.Fake, stderr io.Writer, apply func(context.Context) ([]reconcile.Change, error)) <-chan applyRun {
+	returned := make(chan applyRun, 1)
+	go func() {
+		made, err := command.ApplyWhilePeerOffline(ctx, c, stderr, apply)
+		returned <- applyRun{made, err}
+	}()
+	return returned
+}
+
+// endingClock ends a context in each Sleep and still reports that the pause's timer won, as a
+// Sleep may when both are ready at once; each Sleep moves its time on by the pause.
+type endingClock struct {
+	now time.Time
+	end context.CancelFunc
+}
+
+func (c *endingClock) Now() time.Time { return c.now }
+
+func (c *endingClock) Sleep(_ context.Context, d time.Duration) error {
+	c.end()
+	c.now = c.now.Add(d)
+	return nil
+}
+
+// noPlacement is a create of the revisions stream refused with nats-server's "no suitable peers
+// for placement" answer whose description is description, as Apply returns it.
+func noPlacement(description string) error {
+	return fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
+		&reconcile.APIError{Code: 400, ErrCode: reconcile.ErrCodeNoSuitablePeers, Description: description})
+}
+
+// The apply command applies again while a run's only error is the meta leader's "peer offline"
+// answer, after each pause, and fails with the last run's answer once its wait has passed since
+// the first such end, its last pause cut short to end there. A "peer offline" that clears within
+// the wait ends in success, listing every change any run made once, in order. A context that ends
+// during a pause, or as it ends, ends the wait with the context's error beside the answer. "No suitable peers" for
+// another reason, or with a second reason, a "peer offline" beside another refusal and any other
+// error end it at the first run.
+func TestTopologyApplyAppliesAgainWhileAPeerIsOffline(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, time.December, 19, 5, 0, 0, 0, time.UTC)
+	revisions := reconcile.Change{Stream: topology.CIRevisionsStream}
+	durable := reconcile.Change{Stream: topology.CIRevisionsStream, Consumer: topology.DispatchCIRevisionsDurable}
+	listener := reconcile.Change{Stream: "KV_envoy_listener"}
+	peerOffline := noPlacement("no suitable peers for placement, peer offline")
+	refusal := errors.New("stream ENVOY_MEASURE: max_bytes: a lower limit would cut stored messages")
+
+	t.Run("a peer that stays offline", func(t *testing.T) {
+		t.Parallel()
+		const runTime = 300 * time.Millisecond
+		fake := clocktest.New(start)
+		laterPeerOffline := noPlacement("no suitable peers for placement, peer offline")
+		apply := &standIn{answers: []applyRun{
+			{made: []reconcile.Change{revisions, durable}, err: errors.Join(peerOffline)},
+			{err: errors.Join(laterPeerOffline)},
+		}}
+		// Each run takes runTime, as a run against a hub takes time, and moves the fake on by it.
+		// The test moves the fake only forward (Advance), so a run that the end of a pause wakes
+		// first is never moved back.
+		run := func(ctx context.Context) ([]reconcile.Change, error) {
+			fake.Advance(runTime)
+			return apply.apply(ctx)
+		}
+		var stderr bytes.Buffer
+		returned := startWait(testwait.Context(t), fake, &stderr, run)
+		bound := start.Add(runTime + command.PeerOfflineWait)
+		pauses := 0
+		for at := start.Add(runTime); ; at = at.Add(command.PeerOfflinePause + runTime) {
+			armed := fake.AwaitArmed(t, "the pause before the next apply", 1)
+			want := at.Add(command.PeerOfflinePause)
+			if want.After(bound) {
+				want = bound
+			}
+			if len(armed) != 1 || !armed[0].Equal(want) {
+				t.Fatalf("after %d pauses the wait armed %v, want one pause ending at %s", pauses, armed, want)
+			}
+			pauses++
+			if want.Equal(bound) {
+				require.True(t, at.Add(command.PeerOfflinePause).After(bound), "the last pause was a whole one, so this case shows no cut")
+				break
+			}
+			fake.Advance(want.Sub(fake.Now()))
+		}
+		fake.Advance(bound.Sub(fake.Now()))
+		got := testwait.Receive(t, "the wait's return at its bound", returned)
+		if !errors.Is(got.err, laterPeerOffline) || errors.Is(got.err, peerOffline) {
+			t.Fatalf("the wait at its bound returned %v, want the last run's peer-offline answer", got.err)
+		}
+		require.Equal(t, []reconcile.Change{revisions, durable}, got.made)
+		require.EqualValues(t, pauses+1, apply.runs.Load())
+		logged := lines(stderr.String())
+		require.Len(t, logged, pauses)
+		require.Contains(t, logged[0], peerOffline.Error()+"; applying again until "+bound.Format(time.RFC3339Nano))
+	})
+	t.Run("a peer offline that clears within the wait", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(start)
+		apply := &standIn{answers: []applyRun{
+			{made: []reconcile.Change{revisions, durable}, err: peerOffline},
+			{made: []reconcile.Change{revisions, listener}},
+		}}
+		returned := startWait(testwait.Context(t), fake, io.Discard, apply.apply)
+		fake.AwaitArmedAt(t, "the pause before the second apply", start.Add(command.PeerOfflinePause))
+		fake.Set(start.Add(command.PeerOfflinePause))
+		got := testwait.Receive(t, "the wait's return after the second apply", returned)
+		require.NoError(t, got.err)
+		require.Equal(t, []reconcile.Change{revisions, durable, listener}, got.made)
+		require.EqualValues(t, 2, apply.runs.Load())
+	})
+	t.Run("a context that ends during a pause", func(t *testing.T) {
+		t.Parallel()
+		fake := clocktest.New(start)
+		apply := &standIn{answers: []applyRun{{err: peerOffline}}}
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		returned := startWait(ctx, fake, io.Discard, apply.apply)
+		fake.AwaitArmed(t, "the pause before the second apply", 1)
+		cancel()
+		got := testwait.Receive(t, "the wait's return at its context's end", returned)
+		if !errors.Is(got.err, peerOffline) || !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("the wait whose context ended returned %v, want the peer-offline answer and context.Canceled", got.err)
+		}
+		require.EqualValues(t, 1, apply.runs.Load())
+	})
+	t.Run("a context that ends as its pause ends", func(t *testing.T) {
+		t.Parallel()
+		apply := &standIn{answers: []applyRun{{err: peerOffline}}}
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		defer cancel()
+		_, err := command.ApplyWhilePeerOffline(ctx, &endingClock{now: start, end: cancel}, io.Discard, apply.apply)
+		if !errors.Is(err, peerOffline) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("the wait whose context ended with its pause returned %v, want the peer-offline answer and context.Canceled", err)
+		}
+		require.EqualValues(t, 1, apply.runs.Load())
+	})
+	for _, row := range []struct {
+		name string
+		err  error
+	}{
+		{"insufficient storage", noPlacement("no suitable peers for placement, insufficient storage")},
+		{"peer offline and insufficient storage", noPlacement("no suitable peers for placement, peer offline, insufficient storage")},
+		{"peer offline beside a refusal", errors.Join(refusal, peerOffline)},
+		{"jetstream not enabled", noPlacement("no suitable peers for placement, jetstream not enabled in cluster")},
+		{"temporarily unavailable", fmt.Errorf("make stream %s: %w", topology.CIRevisionsStream,
+			&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})},
+		{"a read with no answer", fmt.Errorf("read stream %s: %w", topology.CIRevisionsStream, nats.ErrTimeout)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := clocktest.New(start)
+			// A wait that wrongly starts runs through its pauses at once, so it fails the checks
+			// below rather than holding the test until its context ends.
+			fake.MoveAtEachArm(t)
+			apply := &standIn{answers: []applyRun{{made: []reconcile.Change{revisions}, err: row.err}}}
+			changes, err := command.ApplyWhilePeerOffline(testwait.Context(t), fake, io.Discard, apply.apply)
+			if !errors.Is(err, row.err) || reconcile.IsPeerOffline(err) {
+				t.Fatalf("the wait after %v returned %v, want that error", row.err, err)
+			}
+			require.Equal(t, []reconcile.Change{revisions}, changes)
+			require.EqualValues(t, 1, apply.runs.Load())
+			require.Zero(t, fake.Arms(), "the wait armed a pause")
+		})
 	}
 }

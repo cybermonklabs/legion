@@ -11,10 +11,10 @@
 -- issue's owner lock that every comment, ask and upload of the issue waits on. This index holds
 -- every suggestion, keyed by source_artifact_id alone, so the delete is one probe of it.
 --
+-- replaces: 20261125120103_issue_tree_write_suggestions_source_artifact_id_index.up.sql sha256:e97cdf11b0502e59f7d8232b66a952c660fdcaceba4e6ac6babb78d2234c32c2
 -- write_suggestions grows with the suggestions offered on every issue and ask filed. A concurrent
 -- build does not hold off its writers while it scans the table, so the migration runs outside a
--- transaction, alone in its file, as the census admits a concurrent build of any table's size
--- (pgmigrate's ConcurrentIndex). It is a performance index: no constraint
+-- transaction, alone in this marked migration. It is a performance index: no constraint
 -- and no later migration depends on it, and the release before reads and writes write_suggestions
 -- as it did. A failed concurrent build leaves an INVALID index of this name on write_suggestions,
 -- which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next attempt.

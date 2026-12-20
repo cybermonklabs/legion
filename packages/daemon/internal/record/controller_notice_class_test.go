@@ -28,18 +28,23 @@ var wantControllerNoticeClasses = map[NoticeKind]NoticeClass{
 	WorkspaceNoReaderNotice:   ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
-	UpdateStalledNotice:       ClassWake,
-	AgentQuestionNotice:       ClassWake,
-	AgentDecisionNotice:       ClassWake,
-	MemoryGuardKillNotice:     ClassWake,
-	ProviderErrorsNotice:      ClassWake,
-	ClosedCheckFailedNotice:   ClassWake,
-	MergeUnreadNotice:         ClassWake,
-	"next-change-count":       ClassWake,
-	ClaimWriteRefusedNotice:   ClassAlert,
-	"session-store-fault":     ClassAlert,
-	"worker-stalled":          ClassAlert,
-	StallStoppedNotice:        ClassAlert,
+	// The core obligation controller notice wakes the controller to act on a step whose start the
+	// deployment refused (workflow's refuseLostStart); the table classes it ClassWake.
+	CoreObligationControllerNotice: ClassWake,
+	UpdateStalledNotice:            ClassWake,
+	AgentQuestionNotice:            ClassWake,
+	AgentDecisionNotice:            ClassWake,
+	MemoryGuardKillNotice:          ClassWake,
+	ProviderErrorsNotice:           ClassWake,
+	ClosedCheckFailedNotice:        ClassWake,
+	MergeUnreadNotice:              ClassWake,
+	ClaimWriteRefusedNotice:        ClassAlert,
+	"session-store-fault":          ClassAlert,
+	"worker-stalled":               ClassAlert,
+	StallStoppedNotice:             ClassAlert,
+	// An obligation still open at its alert point goes to the alert route and never to the
+	// controller (R7).
+	CoreObligationAlertNotice: ClassAlert,
 }
 
 // The daemon's table classes each kind as R12 does, and classes no kind it does not name: a kind

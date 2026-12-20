@@ -507,8 +507,9 @@ A retracted pass stands for nothing.
   }
 });
 
-/** The CI run a `ci_check` check below names. */
-const ciRun = "ci-ok";
+/** The CI run a `ci_check` check below names: a job of its own, since a check naming ci-ok, the
+ *  verdict over every job, is refused, and a ci-ok run from 2026-12-19T02:00:00Z proves nothing. */
+const ciRun = "go-checks";
 
 /** Seeds an issue whose Verification document holds one check CI proves, `c-ci`, which names
  *  the CI run `ciRun`, and the issue's open pull request 7 at `secondHead`, whose head carries
@@ -570,7 +571,7 @@ test("a check with ci_check shows the pass its CI run concluded at the issue's o
 }) => {
   const issue = await seedCICheck("CI proves it", {
     conclusion: "success",
-    output: { summary: "41 passed", title: "ci-ok passed" },
+    output: { summary: "41 passed", title: "go-checks passed" },
   });
 
   const alice = await asUser(browser, "alice");
