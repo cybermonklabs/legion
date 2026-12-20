@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -687,6 +688,7 @@ const policyStale = "the broker's policy is behind the committed policy revision
 // refusal the API port names no code for and for a read that did not happen.
 const (
 	codeGrantNotLive       = "GRANT_NOT_LIVE"
+	codeRosterUnavailable  = "ROSTER_UNAVAILABLE"
 	codeAirlockNoNames     = "AIRLOCK_NO_NAMES"
 	codeGrantChain         = "GRANT_CHAIN_INVALID"
 	codeSecretNotInStore   = "SECRET_NOT_IN_STORE"
@@ -760,6 +762,10 @@ func (s *Server) grantRefusal(ctx context.Context, read string, err error) (int,
 	case errors.Is(err, policy.ErrPolicyStale):
 		s.log.Warn("airlock proxy: the broker's policy is behind the committed revision, so the grant was not read", "read", read, "error", err)
 		return http.StatusServiceUnavailable, codePolicyStale, policyStale
+	case errors.Is(err, podperson.ErrRosterUnavailable):
+		// The grant's session is a person's pod whose roster group has no fresh read: nothing is
+		// carried meanwhile, and the grant stays live for the read that recovers.
+		return http.StatusServiceUnavailable, codeRosterUnavailable, "the grant's session is a person's pod whose roster group has no fresh read; try again"
 	case errors.Is(err, requests.ErrGrantNotLive):
 		return http.StatusProxyAuthRequired, codeGrantNotLive, err.Error()
 	case errors.Is(err, requests.ErrAirlockNoNames):

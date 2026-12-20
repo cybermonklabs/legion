@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -1030,7 +1031,7 @@ func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session
 			return "refused: " + err.Error(), "", false, false
 		}
 		return "refused: " + err.Error(), refusedPolicy, false, false
-	case errors.Is(err, requests.ErrProjectAccessUnavailable):
+	case errors.Is(err, requests.ErrProjectAccessUnavailable), errors.Is(err, podperson.ErrRosterUnavailable):
 		return "unavailable: " + err.Error(), "", false, false
 	case errors.As(err, new(*projectaccess.MemberKindUncheckable)):
 		// Dispatch could not say whether the request's person or the deciding person is a

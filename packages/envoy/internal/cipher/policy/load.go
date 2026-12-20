@@ -421,6 +421,11 @@ type Loader struct {
 	// makes live (Set.Groups), so each decision asks it who is a member of a group. A nil
 	// directory admits nobody to any group.
 	Groups record.Directory
+	// Rosters are groups no secret need name that every full load names to Groups beside the
+	// policy's own: the roster groups of BROKER_PERSON_ROSTER_GROUPS
+	// (podperson.Persons.RosterGroups), whose members a person's pod may act for.
+	// Groups' Want replaces the groups it reads, and a group a load leaves out admits nobody.
+	Rosters []string
 	// CheckValue, where it is set, checks a type secret's value against its upstream once the value
 	// decodes, for each version and type Current reads (readValues): the broker's GitHub App minter
 	// (secrets.GitHubApp.CheckValue), which refuses a github-app-kms value the deployment does not

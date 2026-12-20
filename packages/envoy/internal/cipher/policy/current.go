@@ -350,8 +350,11 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		served := live.Secrets[name]
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
+	// The loader's roster groups go beside the policy's own, since Want reads only the groups it
+	// is given.
 	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames())
+		names := c.loader.Profiles.apply(c.base, c.loader.Configuration.Prefix, c.loader.Configuration.UppercaseNamesOff).GroupNames()
+		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
 }
