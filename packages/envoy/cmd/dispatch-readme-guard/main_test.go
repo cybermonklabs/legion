@@ -413,22 +413,52 @@ func TestFindsREADMEEditFromEnvoyDirectory(t *testing.T) {
 	t.Log("control: an added route and a README edit fail; reverting the edit passes")
 }
 
-// A git hook can name another repository through these variables; fixture setup and the guard
-// must both honor their working directory instead.
-func TestFindsREADMEEditUnderAnotherRepositorysGitDir(t *testing.T) {
-	f := newGuardFixture(t)
-	f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
-	other, base := scratchHistory(t)
-	t.Setenv("GIT_DIR", filepath.Join(other, ".git"))
-	t.Setenv("GIT_WORK_TREE", other)
-	t.Setenv("GIT_INDEX_FILE", filepath.Join(other, ".git", "index"))
-	root := filepath.Join(t.TempDir(), "checkout")
-	gitForTest(t, "", "clone", "--quiet", other, root)
-	if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
-		t.Fatal(err)
+// A git hook can name another repository through each of these variables, and the guard must read
+// the checkout it runs in whichever one the hook sets. The other repository holds the base
+// alone, so each case's change is visible only in the checkout: its directory would read the
+// checkout's README as missing, its work tree would hide the README edit, and its index would hide
+// the staged migration.
+func TestReadsItsOwnCheckoutUnderEachRepositoryVariable(t *testing.T) {
+	const migration = "999997_readme_guard_staged.up.sql"
+	for _, c := range []struct {
+		variable, value string
+		route, edit     bool
+		staged          string
+		wantCode        int
+		wantText        []string
+	}{
+		{variable: "GIT_DIR", value: ".git", route: true, wantCode: 0, wantText: []string{"ok"}},
+		{variable: "GIT_WORK_TREE", value: "", route: true, edit: true, wantCode: 1, wantText: []string{readme, "v1 GET /api/v1/new-route"}},
+		{variable: "GIT_INDEX_FILE", value: ".git/index", edit: true, staged: migrationsDir + migration, wantCode: 1, wantText: []string{readme, "migration " + migration}},
+	} {
+		t.Run(c.variable, func(t *testing.T) {
+			f := newGuardFixture(t)
+			if c.route {
+				f.addRoute("v1", "get", "/api/v1/new-route", map[string]any{})
+			}
+			other, base := scratchHistory(t)
+			root := filepath.Join(t.TempDir(), "checkout")
+			gitForTest(t, "", "clone", "--quiet", other, root)
+			if c.edit {
+				if err := os.WriteFile(filepath.Join(root, readme), []byte("Edited README.\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if c.staged != "" {
+				path := filepath.Join(root, c.staged)
+				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte("SELECT 1;\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				gitForTest(t, root, "add", "--", c.staged)
+			}
+			t.Setenv(c.variable, filepath.Join(other, c.value))
+			t.Chdir(filepath.Join(root, "packages/envoy"))
+			assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, c.wantCode, c.wantText...)
+		})
 	}
-	t.Chdir(filepath.Join(root, "packages/envoy"))
-	assertRun(t, guardArgs(base), gitWithFixtures(f), f.build, 1, readme, "v1 GET /api/v1/new-route")
 }
 
 // A merge group's head as the queue builds it: the base, then one commit for
