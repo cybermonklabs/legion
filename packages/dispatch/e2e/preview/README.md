@@ -136,6 +136,8 @@ the copy that way: the same people read these INFRA issues in production.
 
 ```bash
 ./serve.sh build <commit> build.json                        # about 10 minutes
+export PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH=<tailnetClientId-dispatch-preview-serve-dispatch-gke>
+export PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL=<tailnetClientId-dispatch-preview-serve-central-gke>
 ./serve.sh serve build.json                                  # PREVIEW-READY job=<job> https://<name>/
 # The PREVIEW-POD line names the pod and its worker's context.
 kubectl --context <ctx> -n builds port-forward pod/<pod> 8766:8766 &
