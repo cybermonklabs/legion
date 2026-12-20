@@ -201,9 +201,13 @@
 //	                            DefaultTimeout  defaultAPITimeout 5 s,
 //	                                            jetstream/jetstream.go:461
 //	D4  nats.Connect            Timeout         DefaultTimeout 2 s, nats.go:59
-//	D5  bus.Connect, bus.ConnectOwningStream, bus.ConnectSessionConsumers
+//	D5  bus.Connect, bus.ConnectOwningStream, bus.ConnectSessionConsumers,
+//	    bus.ConnectRoleLane
 //	                            requestWait, startGuard, bucketReadTimeout,
 //	                            closeSettleBound, connectTimeout
+//	D5  bus.Dial                connectTimeout
+//	D6  each bus function that arms publishBound
+//	D7  each bus function that arms sessionPullFlushBound
 //
 // The nats.go lines are the pinned version's. The defaults of a D5 span are
 // read at the commit from the non-test files of packages/envoy/internal/bus,
@@ -211,22 +215,30 @@
 // is the constant of that name, which no option sets; any other span's are
 // the constants that a function reading the client's field of the span's
 // name returns, passes to cmp.Or beside that field, or assigns. The census
-// and -defaults exit 2 when a D5 span has none.
+// and -defaults exit 2 when a D5, D6 or D7 span has none.
+//
+// A D6 or D7 function is one of the bus's non-test files whose body names the
+// constant, or, until none is added, calls such a function: by its bare name,
+// or as a method of that name on the type its receiver resolves to. Its
+// default is the constant, read as connectTimeout's is.
 //
 // A function counts when its callee is a selector on its package's import,
 // alias included, or, in a file of that package, its bare name. A method
 // counts when its receiver's shown type is nats.go's Conn, as P23 reads it,
 // and Flush only with no argument. A receiver whose type is not shown counts
 // when no directory method has the name and, for JetStream, every argument
-// is a call or the spread one. ids is the D id. The line is that of the name
-// the call spells.
+// is a call or the spread one. A D6 or D7 method counts when its receiver's
+// shown type is the method's, or, with no type shown, when it is the one
+// method of that name that takes as many arguments as the call passes, of
+// the D6 and D7 methods, the scope directories and the bus. ids is the D id.
+// The line is that of the name the call spells.
 //
 // A call's options are its arguments after the API's fixed parameters. The
 // flag joins with ";", for each span of the API in the order above,
 // name=set:S when an option is a call of a setter S of the span, S as the
 // source spells the callee, else name=unseen:U when the content of an option
-// U cannot be seen, else name=left; a span with no setter, D2's timeout and
-// D5's connectTimeout, is always left. A span's setters are nats.MaxWait,
+// U cannot be seen, else name=left; a span with no setter, D2's timeout,
+// D5's connectTimeout, D6's and D7's, is always left. A span's setters are nats.MaxWait,
 // nats.Context and testnats.MaxWait for D1, jetstream.WithDefaultTimeout and
 // testnats.RequestTimeout for D3, nats.Timeout for D4, bus.WithRequestWait
 // for requestWait, bus.WithStartHangGuard for startGuard,
@@ -609,7 +621,7 @@ func main() {
 		fmt.Fprintf(w, " flag:%s=%d", fl, byFlag[fl])
 	}
 	fmt.Fprintf(w, " default=%d form=%d", kinds[2], kinds[3])
-	for _, id := range []string{"D1", "D2", "D3", "D4", "D5", "F1", "F2"} {
+	for _, id := range []string{"D1", "D2", "D3", "D4", "D5", "D6", "D7", "F1", "F2"} {
 		fmt.Fprintf(w, " %s=%d", id, byID[id])
 	}
 	fmt.Fprintf(w, " setters=%d", countSetters(table))
