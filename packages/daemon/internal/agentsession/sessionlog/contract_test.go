@@ -532,3 +532,27 @@ func TestACancelAppliedKeepsItsCode(t *testing.T) {
 		t.Fatalf("a stop for done: %v, want ErrWriter", err)
 	}
 }
+
+// An ended session takes no gateway input of any kind, under the row's lock, while a repeat of a
+// delivery committed before the end is still answered with its first entry.
+func TestAnEndedSessionTakesNoInput(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	before, _ := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{})
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	for _, in := range []event.Event{
+		input(t, "after", true, "x"),
+		mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-after"}),
+		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-after"}),
+	} {
+		if _, _, err := l.AppendInput(ctx, sid, in, AppendOpts{}); !errors.Is(err, ErrEnded) {
+			t.Fatalf("a %s after the end: %v, want ErrEnded", in.Kind, err)
+		}
+	}
+	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
+		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
+	}
+}

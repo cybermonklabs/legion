@@ -24,7 +24,8 @@ type Log interface {
 	Children(ctx context.Context, parent uuid.UUID) ([]uuid.UUID, error)
 	// AppendInput appends a gateway input (an input, or a cancel, compaction, close or workspace
 	// request), unfenced. One whose delivery id the session already holds appends nothing: it
-	// answers dup and the first one's seq, before any check of opts.
+	// answers dup and the first one's seq, before any other check. An ended session takes no input
+	// (ErrEnded), and then opts are judged.
 	AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts AppendOpts) (seq int64, dup bool, err error)
 	// AppendResult appends an executor's results and output chunks, unfenced: a result is a fact
 	// about a process that did run. A chunk is stored by (call, n) and answers seq 0; a repeated
@@ -167,6 +168,9 @@ var (
 	// ErrSchemaOld is CheckSchema's answer for a database that has not applied every migration the
 	// binary embeds: run Migrate (legion harness migrate) first.
 	ErrSchemaOld = errors.New("sessionlog: the database's schema is older than this binary's")
+	// ErrEnded is an AppendInput to a session that has ended. A repeated delivery id is still
+	// answered with its first entry.
+	ErrEnded = errors.New("sessionlog: the session has ended")
 	// ErrNoSession is a call that names a session the log does not hold.
 	ErrNoSession = errors.New("sessionlog: no such session")
 	// ErrNoDefinition is an AgentDefinition of a digest the log does not hold.
