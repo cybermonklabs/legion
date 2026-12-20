@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // A failed close read keeps its own outbox row on the retry backoff, writes no version of
@@ -42,9 +43,9 @@ func TestAFailedCloseReadRetriesItsRowWithoutPublishingTheWait(t *testing.T) {
 			ComparedWith: []dispatch.CheckBasis{{Kind: dispatch.CheckBasisBranch, Branch: "main", MergeCommit: merge}},
 			PassStands:   dispatch.PassStands{Answer: dispatch.PassStandsNo, Reason: dispatch.PassStandsReasonNoResult}}}}}
 	now := entered.Add(time.Minute)
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Clock: func() time.Time { return now }}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Clock: func() time.Time { return now }}, quietLogger(), workflowtest.Core)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: board,
-		handlers: []intake.Handler{engine}, now: func() time.Time { return now }, log: quietLogger()}
+		handlers: []intake.Handler{engine}, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	queueRead := func() int64 {
 		t.Helper()
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, issueKey, record.CloseRead{Generation: 3}, now))

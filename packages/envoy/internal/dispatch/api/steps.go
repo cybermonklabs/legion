@@ -94,20 +94,25 @@ func (input stepIdentityInput) identityWrite() workflowstore.StepWrite {
 // states. A field the body leaves out, or sends null or "", states nothing, so the write leaves it
 // to the write that knows it. A first write of a run names its task, step, kind, role and
 // generation. returned_to 0 is place 0 and states it, and answers [] states a run whose agent made
-// no call (workflowstore.StepWrite). The result's enum tag is the words of contracts'
+// no call (workflowstore.StepWrite). repo and pull_request are the pull request the run worked on,
+// stated together (workflowstore.StepPullRequest): a Dispatch of the release before ignores both,
+// as decodeJSON ignores a member a body's route does not declare, and a daemon of the release
+// before sends neither, which states none. The result's enum tag is the words of contracts'
 // STEP_RESULTS, which a tag cannot name; TestTheStepRouteNamesContractsWords holds it to those.
 type stepRecordInput struct {
 	stepIdentityInput
-	Session    *string            `json:"session"`
-	Model      *string            `json:"model"`
-	SetModel   *string            `json:"set_model"`
-	Profile    *string            `json:"profile"`
-	Answers    *[]stepAnswerInput `json:"answers"`
-	StartedAt  *time.Time         `json:"started_at"`
-	EndedAt    *time.Time         `json:"ended_at"`
-	Result     *string            `json:"result" enum:"passed,failed,stopped"`
-	ReturnedTo *int               `json:"returned_to"`
-	Report     *string            `json:"report"`
+	Session     *string            `json:"session"`
+	Model       *string            `json:"model"`
+	SetModel    *string            `json:"set_model"`
+	Profile     *string            `json:"profile"`
+	Answers     *[]stepAnswerInput `json:"answers"`
+	StartedAt   *time.Time         `json:"started_at"`
+	EndedAt     *time.Time         `json:"ended_at"`
+	Result      *string            `json:"result" enum:"passed,failed,stopped"`
+	ReturnedTo  *int               `json:"returned_to"`
+	Report      *string            `json:"report"`
+	Repo        *string            `json:"repo"`
+	PullRequest *int               `json:"pull_request"`
 }
 
 // stepAnswerInput is one entry of a step write's answers: a model that answered the run's agent
@@ -121,7 +126,9 @@ type stepAnswerInput struct {
 
 // write is the step write input states, each field as the body sent it: the fields the record
 // shares with the rating route's body, which adds the rating and its reason to it, and with the
-// experiment route's body, which adds the experiment and the variant.
+// experiment route's body, which adds the experiment and the variant. A body that states either
+// half of the pull request states the pair, the half it leaves out "" or 0, which the store
+// refuses (workflowstore.StepPullRequest); a repo sent "" states nothing, as any empty text does.
 func (input stepRecordInput) write() workflowstore.StepWrite {
 	write := input.identityWrite()
 	write.Session, write.Model, write.SetModel, write.Profile = input.Session, input.Model, input.SetModel, input.Profile
@@ -133,6 +140,13 @@ func (input stepRecordInput) write() workflowstore.StepWrite {
 			answers[index] = workflowstore.StepAnswer(answer)
 		}
 		write.Answers = &answers
+	}
+	if repo := deref(input.Repo); repo != "" || input.PullRequest != nil {
+		pulled := workflowstore.StepPullRequest{Repo: repo}
+		if input.PullRequest != nil {
+			pulled.Number = *input.PullRequest
+		}
+		write.PullRequest = &pulled
 	}
 	return write
 }
@@ -319,7 +333,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 			}
 			index := slices.IndexFunc(steps, func(step workflowstore.StepRead) bool { return step.ID == id.String() })
 			if index >= 0 && unchanged(steps[index]) {
-				WriteJSON(w, http.StatusOK, stepRecord(steps[index]))
+				WriteJSON(w, http.StatusOK, steps[index].Record())
 				return
 			}
 		}
@@ -364,7 +378,7 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		s.writeHandlerError(w, r, fmt.Errorf("the read of %s does not list step %s, which this write holds", key, written.ID))
 		return
 	}
-	record := stepRecord(steps[index])
+	record := steps[index].Record()
 	if err := tx.Commit(r.Context()); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -519,46 +533,7 @@ func issueStepTasks(issue string, plan *workflowstore.Plan, steps []workflowstor
 			tasks[step.Task] = index
 			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task})
 		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, stepRecord(step))
+		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step.Record())
 	}
 	return read
-}
-
-// stepRecord is a run as the routes answer it: an absent ReturnedTo, an empty report, commit or
-// fix_check, a nil Rating and a nil Experiment are a run that has none, which the answer carries as
-// null, the rating and its reason both, and the experiment and the variant both; a return to place
-// 0 carries 0. Answers the node does not hold are null, and an empty list of them is [].
-func stepRecord(step workflowstore.StepRead) model.StepRecord {
-	record := model.StepRecord{
-		ID: step.ID, Issue: step.Issue, Task: step.Task, Step: step.Place, Kind: step.Kind,
-		Role: step.Role, Type: step.Type, Agent: step.Agent, Session: step.Session, Model: step.Model,
-		SetModel: step.SetModel, Profile: textOrNull(step.Profile), Generation: step.Generation, Attempt: step.Attempt,
-		StartedAt: step.StartedAt, EndedAt: step.EndedAt, Result: step.Result, ReturnedTo: step.ReturnedTo,
-		Report: textOrNull(step.Report), StartCommit: textOrNull(step.StartCommit),
-		EndCommit: textOrNull(step.EndCommit), FixCheck: textOrNull(step.FixCheck),
-	}
-	if step.Answers != nil {
-		record.Answers = make([]model.StepAnswer, len(*step.Answers))
-		for index, answer := range *step.Answers {
-			record.Answers[index] = model.StepAnswer(answer)
-		}
-	}
-	if step.Rating != nil {
-		rating := *step.Rating
-		record.Rating, record.RatingReason = &rating.Rating, &rating.Reason
-	}
-	if step.Experiment != nil {
-		drawn := *step.Experiment
-		record.Experiment, record.Variant = &drawn.Experiment, &drawn.Variant
-	}
-	return record
-}
-
-// textOrNull is a text field of a record as the answer carries it: null where the record holds
-// none.
-func textOrNull(value string) *string {
-	if value == "" {
-		return nil
-	}
-	return &value
 }

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+    A step whose wait for its agent the workflow core owns is no longer started by the daemon's
+    older hand-on of a freed agent; it keeps its place in the queue, so a later step of the same
+    agent still waits behind it.
+time: 2026-12-15T02:53:00Z
+custom:
+    Issue: INFRA-3570

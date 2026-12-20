@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A worker launch that fails for a step the workflow core still owes is now recorded against that
+  step's obligation, so the alert point's message on the issue and its alert, and the project
+  outage issue, quote why the step has no agent. The daemon gave its claim machines no recorder
+  for these failures, so it recorded none.
+time: 2026-12-20T02:16:21Z
+custom:
+    Issue: INFRA-3570
