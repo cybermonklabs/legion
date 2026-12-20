@@ -791,6 +791,7 @@ func TestWriteClassTable(t *testing.T) {
 		{"POST", "/graphql", `{"query":"mutation { a: addLabelsToLabelable(input: {labelableId: \"I_1\", labelIds: [\"L\"]}) { clientMutationId } b: closeIssue(input: {issueId: \"I_1\"}) { clientMutationId } }"}`, true, writeClassRepeatSafe, "graphql:addLabelsToLabelable,closeIssue", false},
 		{"POST", "/graphql", `{"query":"mutation { deleteIssue(input: {issueId: \"I_1\"}) { clientMutationId } }"}`, true, writeClassUnmarked, "graphql:deleteIssue", false},
 		{"POST", "/graphql", `not json`, true, writeClassUnmarked, "graphql", false},
+		{"POST", "/graphql", `{"query":"mutation { closeIssue(input: {issueId: \"I_1\", x: ` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + `}) { clientMutationId } }"}`, true, writeClassUnmarked, "graphql", false},
 	} {
 		w := classify(row.method, row.path, []byte(row.body), row.app)
 		if w == nil {
