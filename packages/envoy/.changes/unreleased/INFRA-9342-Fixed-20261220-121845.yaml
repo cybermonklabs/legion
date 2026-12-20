@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `natsconn.ConnectionClass` now prints nats.go's refusal of a send while it reconnects
+  (`nats.ErrReconnectBufExceeded`) as `nats: connection reconnecting`, bare, under a caller's words
+  or under the bus's `bus: NATS is reconnecting`. Before, an asynchronous report of such a refused
+  send printed as "a protocol error from the server" when bare, and as the unprinted class when
+  wrapped, in the bus's and the daemon's asynchronous error lines. No class prints the refusal's
+  own text, "outbound buffer limit exceeded".
+time: 2026-12-20T12:18:45Z
+custom:
+    Issue: INFRA-9342
