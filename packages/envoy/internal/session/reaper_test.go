@@ -483,7 +483,7 @@ func TestAReaperStoredWalkKeepsOneAbsoluteBudgetAcrossReads(t *testing.T) {
 			// The stream state reads, the row's own and the pass's, wait until the test's shared
 			// give-up (bus.WithRequestWait), not the reader's 10 s. The stored-message reads the pass
 			// makes keep the budget's own deadline, which the fake clock shows them.
-			reader, err := bus.Connect([]string{relay.URL()}, bus.WithRequestWait(untilGiveUp(t)))
+			reader, err := bus.Connect([]string{relay.URL()})
 			if err != nil {
 				t.Fatalf("connect the stored-message reader through the relay: %v", err)
 			}
