@@ -318,8 +318,7 @@ func TestAFixedProcessRetriesAFailedMarkerReadAfterAReconnect(t *testing.T) {
 // neither the database listener nor the publisher signals anything. The intake's next take-over
 // reads done, refuses, and tells the process to exit, naming the setting.
 func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
-	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
-	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
+	t.Parallel()
 	for _, kind := range durableKinds {
 		t.Run(kind.logical, func(t *testing.T) {
 			pool, _ := deliveryTestPool(t)
@@ -356,7 +355,7 @@ func TestAFixedIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T) {
 				t.Fatalf("told %v, want the refusal naming ENVOY_CONSUMER_NAMES=fixed", err)
 			}
 			// Later attempts refuse too: two more of them create nothing.
-			time.Sleep(2 * durableBindInterval)
+			process.awaitLaterTries(t, 2, "the fixed intake's tries after its refusal")
 			if slices.Contains(spy.createdNames(), kind.logical) {
 				t.Fatalf("a later take-over created %s again over a converted store", kind.logical)
 			}
@@ -1199,8 +1198,7 @@ func requireStartMovedBack(t *testing.T, logs func() []map[string]any, kind dura
 // Once the cutover's records are there, the same process delivers, with no restart. The build
 // before the fresh mode creates its fixed durable whatever the table holds.
 func TestForcedOrderLostSelectionStateRefusesTheTakeOver(t *testing.T) {
-	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
-	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
+	t.Parallel()
 	onEveryHub(t, lostSelectionStateRefusesTheTakeOver)
 }
 
@@ -1235,7 +1233,7 @@ func lostSelectionStateRefusesTheTakeOver(t *testing.T, topology hubTopology) {
 				hub, pool := freshRigOn(t, topology, 0)
 				row.lose(t, pool)
 				spy := spyConsumerCalls(t, hub)
-				startDurableProcess(t, hub, pool, kind, freshNames)
+				process := startDurableProcess(t, hub, pool, kind, freshNames)
 				hub.publish(t, kind, 2)
 				refused := func() bool {
 					for _, record := range records() {
@@ -1249,8 +1247,8 @@ func lostSelectionStateRefusesTheTakeOver(t *testing.T, topology hubTopology) {
 				waitFor(t, refused, func() string {
 					return fmt.Sprintf("no ERROR naming %s and %q", kind.logical, row.why)
 				})
-				// Two more attempts' worth.
-				time.Sleep(2 * durableBindInterval)
+				// Two more attempts.
+				process.awaitLaterTries(t, 2, "the refused take-over's tries")
 				if created := spy.createdNames(); len(created) != 0 {
 					t.Fatalf("the refused take-over created %v", created)
 				}
@@ -1424,8 +1422,7 @@ func TestTheDispatchDurableCreatorNamesAsTheFamilyTable(t *testing.T) {
 // filter; with adoptionCreate building the create from the candidate itself, both stamped cases
 // are adopted as made.
 func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
-	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
-	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
+	t.Parallel()
 	newer := func(c *natsgo.ConsumerConfig) {
 		c.Metadata[generationKey] = strconv.Itoa(consumerConfigGeneration + 1)
 	}
@@ -1487,8 +1484,8 @@ func TestAnAdoptedCandidateIsHeldToItsDurablesCreate(t *testing.T) {
 					waitFor(t, refused, func() string {
 						return fmt.Sprintf("no ERROR naming %s's refused candidate %s; record %+v", kind.logical, candidate, selectionRecord(t, pool, kind.logical))
 					})
-					// Two more attempts' worth.
-					time.Sleep(2 * durableBindInterval)
+					// Two more attempts.
+					next.awaitLaterTries(t, 2, "the next holder's tries after its refusal")
 					if record := selectionRecord(t, pool, kind.logical); record.Current == candidate || record.Op == nil || record.Op.Candidate != candidate {
 						t.Fatalf("the refused candidate %s was published, or its operation closed: %+v", candidate, record)
 					}
@@ -1668,9 +1665,7 @@ func TestAStopAfterAFirstTakeOverFailedPastItsCreateCompletes(t *testing.T) {
 // attempt for as long as the outage lasts. On a cluster the outage is every member's: each sends
 // its clients to the one service.
 func TestForcedOrderACalloutOutageStopsTheTakeOverBeforeAnythingIsDeleted(t *testing.T) {
-	// Not parallel: its quiet window during the outage, a sleep of four generationConnectWithin and
-	// durableBindInterval, is close to the four take-over attempts it waits through, which a loaded
-	// machine's other tests would stretch past it.
+	t.Parallel()
 	onEveryHub(t, aCalloutOutageStopsTheTakeOverBeforeAnythingIsDeleted)
 }
 
@@ -1707,7 +1702,7 @@ func aCalloutOutageStopsTheTakeOverBeforeAnythingIsDeleted(t *testing.T, topolog
 			sent = append(sent, hub.publish(t, kind, 2)...)
 			// Attempts during the outage, four at least: none may delete the current, and none may
 			// reserve another candidate.
-			time.Sleep(4 * (generationConnectWithin + durableBindInterval))
+			standby.awaitLaterTries(t, 4, "the standby's tries during the outage")
 			if n := reserved.Load(); n != 1 {
 				t.Errorf("the standby reserved %d candidates during the outage, want 1", n)
 			}
@@ -1737,8 +1732,7 @@ func aCalloutOutageStopsTheTakeOverBeforeAnythingIsDeleted(t *testing.T, topolog
 // candidate it lost the hold over. Each generation is created at most once, and one current
 // delivers.
 func TestForcedOrderTwoProcessesGivenOneGenerationCreateItOnce(t *testing.T) {
-	// Not parallel: its quiet window, a sleep of two durableBindInterval, is close to the two
-	// take-over attempts it waits through, which a loaded machine's other tests would stretch past it.
+	t.Parallel()
 	onEveryHub(t, twoProcessesGivenOneGenerationCreateItOnce)
 }
 
@@ -1783,7 +1777,8 @@ func twoProcessesGivenOneGenerationCreateItOnce(t *testing.T, topology hubTopolo
 			}
 			release()
 			awaitHandled(t, sent, holder, slow, next)
-			time.Sleep(2 * durableBindInterval)
+			// The released take-over ends before either of the paused process's next two tries starts.
+			slow.awaitLaterTries(t, 2, "the paused process's tries after its release")
 			spy.requireEachNameCreatedOnce(t)
 			if slices.Contains(spy.createdNames(), candidate) {
 				t.Errorf("the paused process created %s after it lost its hold", candidate)

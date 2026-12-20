@@ -110,6 +110,23 @@ func leadOn(t *testing.T, hub *freshHub, consumer string, server *testnats.Serve
 		}
 		return c.Leader == want
 	}
+	// awaitSettled waits, after a refused ask, until the consumer has a leader and every replica it
+	// lists is current and online, which a member that answered before it held the consumer is not;
+	// one that stays unsettled for 15 s is asked again all the same, within the 20 asks.
+	awaitSettled := func() {
+		testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+			c := cluster()
+			if c == nil || c.Leader == "" {
+				return false
+			}
+			for _, replica := range c.Replicas {
+				if !replica.Current || replica.Offline {
+					return false
+				}
+			}
+			return true
+		})
+	}
 	var refused string
 	var seen []string
 	for range 20 {
@@ -128,11 +145,11 @@ func leadOn(t *testing.T, hub *freshHub, consumer string, server *testnats.Serve
 		switch {
 		case err != nil:
 			refused = err.Error()
-			time.Sleep(time.Second)
+			awaitSettled()
 			continue
 		case !strings.Contains(string(reply.Data), `"success":true`):
 			refused = string(reply.Data)
-			time.Sleep(time.Second)
+			awaitSettled()
 			continue
 		}
 		if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool { next := leader(); return next != "" && next != now }) {

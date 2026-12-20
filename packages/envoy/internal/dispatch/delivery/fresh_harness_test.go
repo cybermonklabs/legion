@@ -402,6 +402,31 @@ func (p *durableProcess) deliverySubject() string {
 	return p.held.delivering.subject
 }
 
+// awaitLaterTries waits until n tries of the process's durable for the hold and the durable have
+// started and ended after the call, so a row that asserts what later tries leave undone waits for
+// those tries, not for a span of the clock. It counts the tries the attempted hook of the durable's
+// tuning reports (heldDurable.run), and waits for one more than n, since the first can be the try
+// under way at the call; the run loop makes its tries one after another, so every later one starts
+// once that one has ended. The hook first hands each call to the hook set before it, so every
+// listener on the tuning sees every call (onOwnTries).
+func (p *durableProcess) awaitLaterTries(t *testing.T, n int64, what string) {
+	t.Helper()
+	var ended atomic.Int64
+	own, before := p.held, p.held.tuning.attempted.Load()
+	hook := func(d *heldDurable) {
+		if before != nil {
+			(*before)(d)
+		}
+		if d == own {
+			ended.Add(1)
+		}
+	}
+	p.held.tuning.attempted.Store(&hook)
+	waitFor(t, func() bool { return ended.Load() > n }, func() string {
+		return fmt.Sprintf("%s: %d tries of %s ended, want %d after the one under way", what, ended.Load(), p.held.name, n)
+	})
+}
+
 // seedPreviousHolder makes what a holder that is gone leaves: kind's current consumer, created by
 // the admin with this build's config of the durable, delivering from the stream's first message at
 // a deliver subject the returned subscription holds, its name the record's current; and the

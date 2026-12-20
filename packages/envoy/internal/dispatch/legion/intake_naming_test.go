@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -33,7 +36,9 @@ func TestAFixedLegionStateIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T
 	writeCutoverDone(t, rig)
 	spy := spyConsumerCreates(t, rig)
 	converted := make(chan error, 16)
+	var refusals atomic.Int64
 	startIntakeNamed(t, rig, delivery.IntakeNaming{Mode: consumernames.ModeFixed, Converted: func(err error) {
+		refusals.Add(1)
 		select {
 		case converted <- err:
 		default:
@@ -48,7 +53,12 @@ func TestAFixedLegionStateIntakeRefusesAConvertedStoreAtItsTakeOver(t *testing.T
 	if err := <-converted; !strings.Contains(err.Error(), "ENVOY_CONSUMER_NAMES=fixed") {
 		t.Fatalf("told %v, want the refusal naming ENVOY_CONSUMER_NAMES=fixed", err)
 	}
-	time.Sleep(twoAttempts)
+	// Each take-over that reads the store converted tells Converted, so two more refusals after the
+	// one under way are two more attempts.
+	seen := refusals.Load()
+	rig.waitFor(30*time.Second, func() bool { return refusals.Load() > seen+2 }, func() string {
+		return fmt.Sprintf("%d take-overs refused after the first %d, want 3", refusals.Load()-seen, seen)
+	})
 	requireNoDurableCreated(t, rig, spy)
 }
 
@@ -63,7 +73,9 @@ func TestAFreshLegionStateIntakeCreatesNothingBeforeTheCutover(t *testing.T) {
 	logtest.SetDefault(t, slog.NewJSONHandler(logs, nil))
 	rig := newIntakeRig(t)
 	spy := spyConsumerCreates(t, rig)
-	startIntakeNamed(t, rig, delivery.IntakeNaming{Mode: consumernames.ModeFresh})
+	registry := metrics.New()
+	steps := registry.NewCounter(durableNamesTotal, "the fresh names' steps")
+	startIntakeNamed(t, rig, delivery.IntakeNaming{Mode: consumernames.ModeFresh, Steps: steps})
 	refused := func() bool {
 		for _, record := range logtest.JSONLines(t, logs.String()) {
 			message, _ := record["msg"].(string)
@@ -81,13 +93,35 @@ func TestAFreshLegionStateIntakeCreatesNothingBeforeTheCutover(t *testing.T) {
 	if created := spy.of(bus.DispatchLegionStateDurable); len(created) > 0 {
 		t.Fatalf("the fresh Legion state intake created %v before the cutover", created)
 	}
-	time.Sleep(twoAttempts)
+	// Each take-over the missing sentinel refuses counts one refused step, so two more refused
+	// steps after the one under way are two more attempts.
+	seen := refusedSteps(registry)
+	rig.waitFor(30*time.Second, func() bool { return refusedSteps(registry) > seen+2 }, func() string {
+		return fmt.Sprintf("%d refused steps after the first %d, want 3", refusedSteps(registry)-seen, seen)
+	})
 	requireNoDurableCreated(t, rig, spy)
 }
 
-// twoAttempts is two take-over attempts' worth of waiting, and a second more: a standby tries
-// every 2 s (delivery's durableBindInterval).
-const twoAttempts = 5 * time.Second
+// durableNamesTotal is the counter of the fresh names' steps, as cmd/dispatch names it.
+const durableNamesTotal = "envoy_dispatch_durable_names_total"
+
+// refusedSteps is how many steps of the Legion state intake's durable the counter of the fresh
+// names' steps in registry (IntakeNaming.Steps, durableNamesTotal) holds as refused, whatever their
+// operation.
+func refusedSteps(registry *metrics.Registry) int64 {
+	var refused int64
+	for _, line := range strings.Split(string(registry.Text(durableNamesTotal)), "\n") {
+		labels, value, ok := strings.Cut(line, "} ")
+		if !ok || !strings.Contains(labels, `durable="`+bus.DispatchLegionStateDurable+`"`) || !strings.Contains(labels, `outcome="refused"`) {
+			continue
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+		if err == nil {
+			refused += n
+		}
+	}
+	return refused
+}
 
 // startIntakeNamed runs the intake as cmd/dispatch does (StartIntake), its durable named by
 // naming, on connections of the rig's NATS account, until the test ends.

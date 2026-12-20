@@ -1374,6 +1374,10 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
 			want[grant+"("+id+")"] = cut
 		}
+		// A take-over's and a check's fresh generation keep the static Dispatch grant, its stream
+		// calls among them, with that generation's calls added (natsgrant.Dispatch).
+		want["Dispatch("+id+", intake)"] = cut
+		want["Dispatch("+id+", cleanup)"] = cut
 	}
 	grants := grantTable(t)
 	_, walked := grants["Topology()"]
