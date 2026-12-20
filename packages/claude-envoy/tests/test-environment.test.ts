@@ -9,7 +9,7 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const scratch = temporaryDirectories("test-environment")
 
 // Why a test process holds none of these: the header of `./no-outside-services-preload.ts`.
-test("a test of this package started with a Legion pod's environment holds none of its broker, Dispatch, Envoy or NATS variables, and keeps its test database", () => {
+test("a test of this package started with a Legion pod's environment holds none of its broker, Dispatch, Envoy or NATS variables, and keeps its fixture inputs and every other variable", () => {
   const home = scratch()
   writeFileSync(join(home, "machine-token"), `${fixtureSecret("tok")}\n`)
   const origin = refusingOrigin()
@@ -21,7 +21,15 @@ test("a test of this package started with a Legion pod's environment holds none 
     AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "machine-token"),
     ENVOY_URL: origin,
     NATS_NKEY_SEED: fixtureSecret("seed"),
+    ACTIONS_ID_TOKEN_REQUEST_URL: origin,
+    GCE_METADATA_HOST: new URL(origin).host,
     DISPATCH_TEST_DATABASE_URL: `postgres://${new URL(origin).host}/test`,
+    DISPATCH_E2E_FIRST_ROLLOUT_COMMIT: "0".repeat(40),
+  }
+  const others = {
+    HOME: home,
+    XDG_STATE_HOME: join(home, "state"),
+    PROBE_UNRELATED: "kept",
   }
   const probe = Bun.spawnSync(
     [process.execPath, "test", "./tests/fixtures/dispatch-settings-probe.ts"],
@@ -30,8 +38,8 @@ test("a test of this package started with a Legion pod's environment holds none 
       env: {
         ...NO_TRANSPILER_CACHE,
         PATH: process.env["PATH"] ?? "",
-        HOME: home,
-        PROBE_NAMES: Object.keys(pod).join(","),
+        PROBE_NAMES: [...Object.keys(pod), ...Object.keys(others)].join(","),
+        ...others,
         ...pod,
       },
     },
@@ -43,6 +51,12 @@ test("a test of this package started with a Legion pod's environment holds none 
     .find((line) => line.startsWith('{"enabled"'))
   expect(JSON.parse(printed ?? "null")).toEqual({
     enabled: false,
-    left: ["DISPATCH_TEST_DATABASE_URL"],
+    left: [
+      "DISPATCH_TEST_DATABASE_URL",
+      "DISPATCH_E2E_FIRST_ROLLOUT_COMMIT",
+      "HOME",
+      "XDG_STATE_HOME",
+      "PROBE_UNRELATED",
+    ],
   })
 })

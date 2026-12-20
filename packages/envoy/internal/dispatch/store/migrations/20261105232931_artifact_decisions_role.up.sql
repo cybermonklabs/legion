@@ -5,9 +5,7 @@
 -- INFRA-1272: a Legion deployment's design gate becomes a list of steps, each naming one document
 -- of a root issue, and the `decisions` step names the issue's decisions document. The daemon of
 -- that release bound that step to a document by its role, so `decisions` joins `verification` and
--- `plan` as a part `artifacts.role` holds. This build's daemon has no `decisions` step
--- (record.DesignSteps), and this build's model.RoleDocumentSlugs names only `verification` and
--- `plan`.
+-- `plan` as a part `artifacts.role` holds.
 --
 -- The check is dropped and added again in one statement, so no moment passes with the column
 -- unchecked, and the new one admits everything the old one did. Widening it is safe beside the
