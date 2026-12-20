@@ -6,12 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -276,13 +275,10 @@ func (s *Service) lastSourcedRevision(ctx context.Context, conn *bus.Client) (re
 // recordCharge is the stored size in ENVOY_NOTIFICATIONS of the record the bucket's source stores on
 // subject for a write of body to the key whose subject is keySubject at revision: the body, the
 // source's one header, the subject and the record's overhead (softlimit.StoredSize). The header is
-// the one the source writes (nats-server v2.15.1 stream.go, genSourceHeader), with its two hashes
-// at their fixed length, since only their length counts.
+// the source's in its cross-account form (contextstate.ChargedSourceHeader), the longer one, since
+// the bucket can move into another account between the charge and the store.
 func recordCharge(subject, keySubject string, revision uint64, body []byte) uint64 {
-	hash := strings.Repeat("0", sourceHashBytes)
-	header := contextRecordsStream + ":C=" + hash + " " + strconv.FormatUint(revision, 10) + " " +
-		headSourceFilters + " " + headSourceDestinations + " " + keySubject + " " + hash
-	return softlimit.StoredSize(subject, map[string][]string{streamSourceHeader: {header}}, body)
+	return softlimit.StoredSize(subject, map[string][]string{streamSourceHeader: {contextstate.ChargedSourceHeader(keySubject, revision)}}, body)
 }
 
 // headCharge is recordCharge of a write of body to context cid of session sid's head key.

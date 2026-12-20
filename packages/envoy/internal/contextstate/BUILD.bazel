@@ -6,6 +6,7 @@ go_library(
         "compare.go",
         "reduce.go",
         "resolve.go",
+        "source.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/contextstate",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -21,15 +22,38 @@ go_test(
         "compare_test.go",
         "reduce_test.go",
         "resolve_test.go",
+        "source_live_test.go",
+        "source_test.go",
     ],
-    data = ["//packages/envoy/listenerwire:reads_contextstate"],  # keep
+    data = [
+        "testdata/source_origin.json",
+        "//packages/envoy/listenerwire:reads_contextstate",
+    ],  # keep
     deadline = 600,  # keep
-    # Its test files are //go:build natslive, so the target is the natslive build of them (go_test's
-    # tagged): without the tag it holds no test. None of them dials a server.
+    # Most of its test files are //go:build natslive, so the target is the natslive build of them
+    # (go_test's tagged): without the tag it holds only source_test.go.
     tagged = "natslive",  # keep
+    # source_live_test.go starts an in-process NATS server and dials it.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
     deps = [
         ":contextstate",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
+)
+
+# The source header's vectors, which fan-out's reader of the same header tests against too.
+# keep
+filegroup(
+    name = "source_origin_vectors",
+    srcs = ["testdata/source_origin.json"],
+    visibility = ["//packages/envoy:__subpackages__"],
 )

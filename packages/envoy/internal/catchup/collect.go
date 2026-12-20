@@ -386,8 +386,12 @@ func (a *collection) retirementPassed(ctx context.Context, force bool) (bool, er
 	if err != nil {
 		return false, err
 	}
+	prefix, err := notificationsSourcePrefix(ctx, a.c.conn)
+	if err != nil {
+		return false, err
+	}
 	for from := recordSearchStart(a.h); ; {
-		record, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from)
+		record, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from, prefix)
 		if err != nil {
 			return false, err
 		}
@@ -409,9 +413,13 @@ func (a *collection) touched(ctx context.Context, keep map[string]bool) error {
 	if err != nil {
 		return err
 	}
+	prefix, err := notificationsSourcePrefix(ctx, a.c.conn)
+	if err != nil {
+		return err
+	}
 	previous := ""
 	for from := uint64(1); ; {
-		r, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from)
+		r, found, err := a.c.s.nextRecord(ctx, a.c.conn, subject, from, prefix)
 		if err != nil || !found {
 			return err
 		}

@@ -886,8 +886,12 @@ func (s *Service) headBefore(ctx context.Context, conn *bus.Client, h head, seq 
 	if err != nil {
 		return false, err
 	}
+	prefix, err := notificationsSourcePrefix(ctx, conn)
+	if err != nil {
+		return false, err
+	}
 	for from := uint64(1); from < seq; {
-		record, found, err := s.nextRecord(ctx, conn, subject, from)
+		record, found, err := s.nextRecord(ctx, conn, subject, from, prefix)
 		if err != nil || !found || record.seq >= seq {
 			return false, err
 		}

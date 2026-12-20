@@ -41,11 +41,13 @@ type StreamStatus struct {
 	Subjects         map[string]uint64
 }
 
-// StreamSource is one stream a stream sources, and the durable consumer it sources through, ""
-// for a source that names none.
+// StreamSource is one stream a stream sources, the durable consumer it sources through, "" for a
+// source that names none, and the external API prefix it reaches the stream's account through
+// (sources[].external.api), "" for a stream of its own account.
 type StreamSource struct {
-	Name     string
-	Consumer string
+	Name      string
+	Consumer  string
+	APIPrefix string
 }
 
 // streamStatusPage is one STREAM.INFO answer StreamStatus reads: the page of the stream's subject
@@ -62,6 +64,9 @@ type streamStatusPage struct {
 			Consumer *struct {
 				Name string `json:"name"`
 			} `json:"consumer,omitempty"`
+			External *struct {
+				API string `json:"api"`
+			} `json:"external,omitempty"`
 		} `json:"sources"`
 	} `json:"config,omitempty"`
 }
@@ -168,11 +173,14 @@ func streamStatusPageAt(ctx context.Context, conn *nats.Conn, stream, filter str
 func (page *streamStatusPage) status() StreamStatus {
 	var sources []StreamSource
 	for _, source := range page.Config.Sources {
-		consumer := ""
+		consumer, apiPrefix := "", ""
 		if source.Consumer != nil {
 			consumer = source.Consumer.Name
 		}
-		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer})
+		if source.External != nil {
+			apiPrefix = source.External.API
+		}
+		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer, APIPrefix: apiPrefix})
 	}
 	return StreamStatus{
 		ID:               page.Config.Metadata[StreamIDMetadataKey],

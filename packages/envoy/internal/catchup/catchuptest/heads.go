@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -202,22 +202,16 @@ func (w *Writer) Records(sid, ctx string) []HeadRecord {
 	}
 }
 
-// sourcedRevision is the revision of the bucket's stream a Nats-Stream-Source header names, and
-// false for a message no source of the bucket stored.
+// sourcedRevision is the revision of the bucket's stream a Nats-Stream-Source header names
+// (contextstate.ReadSourceOrigin), and false for a message no source of the bucket stored. The
+// rig's source reads the bucket in its own account, under no external API prefix.
 func sourcedRevision(header map[string][]string) (uint64, bool) {
 	values := header["Nats-Stream-Source"]
 	if len(values) == 0 {
 		return 0, false
 	}
-	fields := strings.Split(values[0], " ")
-	if len(fields) < 2 {
-		return 0, false
-	}
-	if stream, _, _ := strings.Cut(fields[0], ":C="); stream != ContextRecordsStream {
-		return 0, false
-	}
-	revision, err := strconv.ParseUint(fields[1], 10, 64)
-	return revision, err == nil
+	origin, ok := contextstate.ReadSourceOrigin(values[0], ContextRecordsStream, "")
+	return origin.Revision, ok
 }
 
 // AwaitLanded waits under ctx until the record of revision of session sid's context cid's head key

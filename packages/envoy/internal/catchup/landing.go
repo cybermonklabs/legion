@@ -77,7 +77,7 @@ func (s *Service) awaitLanding(ctx context.Context, conn *bus.Client, h head) (l
 	var synced uint64
 	for {
 		s.hooks.landingReads(wait, subject, h.revision)
-		last, held, err := s.lastRecord(wait, conn, subject)
+		last, held, err := s.lastRecord(wait, conn, subject, epoch.apiPrefix)
 		if err != nil {
 			return landing{}, s.landingEnded(ctx, wait, err)
 		}
@@ -125,7 +125,7 @@ func (s *Service) landingEnded(ctx, wait context.Context, err error) error {
 // record names h's revision, a later one, or an older one or none, when h's record has left the
 // stream.
 func (s *Service) landedAfterSync(ctx context.Context, conn *bus.Client, epoch headEpoch, subject string, h head) (landing, error) {
-	last, held, err := s.lastRecord(ctx, conn, subject)
+	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
 	if err != nil {
 		return landing{}, err
 	}
@@ -184,7 +184,7 @@ func (s *Service) syncLanded(ctx context.Context, conn *bus.Client, epoch headEp
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
 		return false, nil
 	}
-	sourced, hash, valid := sourceOrigin(msg.Header)
+	sourced, hash, valid := sourceOrigin(msg.Header, epoch.apiPrefix)
 	if !valid || sourced < revision || !epoch.current(headRecord{epoch: hash}) {
 		return false, nil
 	}

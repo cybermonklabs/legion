@@ -1802,8 +1802,10 @@ func headerBlockBytes(header map[string][]string) int {
 // R7's 256 bytes for an unsourced record. The marker's sourced record in ENVOY_NOTIFICATIONS
 // carries no condition, since a source strips every Nats-Expected- header, and its header block and
 // stored size, also at the native session-id bound and a 20-digit revision, stay within the sourced
-// header's 4,608 bytes and the 91,250 bytes a head write is charged at most, and within the charge
-// the collector admits the marker at.
+// header's 4,608 bytes and the 91,250 bytes a head write is charged at most. The charge the
+// collector admits the marker at is at least its stored size, and exceeds it by no more than the
+// digits of the largest revision past the marker's own and the 9 bytes the source header's
+// cross-account form adds to this rig's direct one.
 func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	const (
 		unsourcedHeaderMax = 256
@@ -1894,8 +1896,9 @@ func TestTheFencedWritesStayWithinTheStoredHeaderAndChargeBounds(t *testing.T) {
 	if worstStored > headChargeMax {
 		t.Errorf("the sourced marker takes %d stored bytes at the bounds, past %d", worstStored, headChargeMax)
 	}
-	if stored > admitted {
-		t.Errorf("the sourced marker takes %d stored bytes, past the %d the collector admitted it at", stored, admitted)
+	chargeGrowth := uint64(len(strconv.FormatInt(native.JSONSequenceMax, 10))-len(fields[1])) + 9
+	if stored > admitted || admitted-stored > chargeGrowth {
+		t.Errorf("the sourced marker takes %d stored bytes and the collector admitted it at %d; want at least the stored size and at most %d more", stored, admitted, chargeGrowth)
 	}
 }
 

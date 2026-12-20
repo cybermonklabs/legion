@@ -2,7 +2,6 @@ package catchup
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -10,11 +9,10 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-const sourceHashDigits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
 // headEpoch is what a landing reads of the bucket's source: the hash of each epoch's consumer from
 // the epoch the bucket's restore began, or the first with no restore, through the epoch whose
@@ -28,17 +26,9 @@ type headEpoch struct {
 	// origin is the bucket stream's identity read with the epoch, the bucket's logical generation,
 	// which a commit written on this read names as its identity's origin.
 	origin string
-}
-
-// sourceConsumerHash reproduces nats-server's source index hash so records can be tied to the
-// epoch consumer named in their Nats-Stream-Source header.
-func sourceConsumerHash(name string) string {
-	sum := sha256.Sum256([]byte(name))
-	hash := make([]byte, sourceHashBytes)
-	for i := range hash {
-		hash[i] = sourceHashDigits[int(sum[i])%len(sourceHashDigits)]
-	}
-	return string(hash)
+	// apiPrefix is the external API prefix of ENVOY_NOTIFICATIONS's source of the bucket read with
+	// the epoch (sourcePrefix), under which a record's header is read.
+	apiPrefix string
 }
 
 func (s *Service) currentHeadEpoch(ctx context.Context, conn *bus.Client) (headEpoch, error) {
@@ -59,7 +49,7 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 		return headEpoch{}, fmt.Errorf("read %s recovery records: %w", contextRecordsStream, err)
 	}
 	first := uint64(1)
-	current := headEpoch{origin: status.ID}
+	current := headEpoch{origin: status.ID, apiPrefix: sourcePrefix(notifications.Sources)}
 	if restore, ok := chain.Restore(); ok {
 		first = restore.Epoch
 		current.restored = true
@@ -78,7 +68,7 @@ func headEpochOf(status, notifications bus.StreamStatus) (headEpoch, error) {
 	}
 	current.hashes = make([]string, 0, last-first+1)
 	for epoch := first; epoch <= last; epoch++ {
-		current.hashes = append(current.hashes, sourceConsumerHash(headSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
+		current.hashes = append(current.hashes, contextstate.SourceHash(headSourceConsumerPrefix+strconv.FormatUint(epoch, 10)))
 	}
 	return current, nil
 }
@@ -123,7 +113,7 @@ func (e headEpoch) lastSourced(ctx context.Context, conn *bus.Client) (revision 
 	if err != nil {
 		return 0, false, fmt.Errorf("read the newest record of %s>: %w", native.ContextPrefix, err)
 	}
-	revision, hash, ok := sourceOrigin(newest.Header)
+	revision, hash, ok := sourceOrigin(newest.Header, e.apiPrefix)
 	if !ok || !e.current(headRecord{epoch: hash}) {
 		return 0, false, nil
 	}

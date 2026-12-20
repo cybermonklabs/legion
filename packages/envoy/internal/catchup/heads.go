@@ -5,11 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -22,22 +22,13 @@ import (
 const (
 	// contextRecordsStream is the stream of envoy_context_records.
 	contextRecordsStream = "KV_" + native.ContextRecordsBucket
-	// streamSourceHeader names, on a message a source stored, the origin stream with its consumer's
-	// hash, the origin sequence, the source's filters and transforms, the origin subject and the
-	// origin's identity (nats-server v2.15.1 stream.go, genSourceHeader). The server refuses it on
-	// every publish that is not a source's, so it is how a head record proves it came from the
-	// bucket.
+	// streamSourceHeader names, on a message a source stored, the message's origin
+	// (contextstate.ReadSourceOrigin). The server refuses it on every publish that is not a
+	// source's, so it is how a head record proves it came from the bucket.
 	streamSourceHeader = "Nats-Stream-Source"
 	// headSourceConsumerPrefix begins the name of each epoch's durable consumer of the bucket's
 	// stream, through which ENVOY_NOTIFICATIONS sources the head keys: envoy_context_heads_<epoch>.
 	headSourceConsumerPrefix = "envoy_context_heads_"
-	// headSourceFilters and headSourceDestinations are the source's two subject transforms, joined
-	// as the server joins them into its index name (composeIName).
-	headSourceFilters      = "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + ".*.*\f" + native.ContextSyncKeySubject
-	headSourceDestinations = native.ContextPrefix + "{{wildcard(1)}}.{{wildcard(2)}}\f" + native.ContextSyncSubject
-	// sourceHashBytes is the length of a source consumer's hash and of a stream's identity hash in
-	// the header (nats-server v2.15.1 events.go, getHash).
-	sourceHashBytes = 8
 )
 
 // head is what a context's head key holds, read at the leader of the bucket's stream: its last
@@ -196,22 +187,36 @@ func ownRecord(value *listenerwire.CatchupContextHead, revision uint64) bool {
 	return named == nil || *named == revision
 }
 
-// sourceOrigin reads a Nats-Stream-Source header: whether it names the bucket's stream, the
-// revision it names and the hash of the consumer it came through ("" for a source of no consumer).
-func sourceOrigin(header map[string][]string) (revision uint64, epoch string, ok bool) {
-	fields := strings.Split(headerValue(header, streamSourceHeader), " ")
-	if len(fields) < 2 {
-		return 0, "", false
+// sourceOrigin reads a Nats-Stream-Source header as a record of the bucket's stream
+// (contextstate.ReadSourceOrigin) under apiPrefix, the external API prefix of ENVOY_NOTIFICATIONS's
+// source of the bucket (sourcePrefix): the revision it names and the hash of the consumer it came
+// through ("" for a source of no consumer).
+func sourceOrigin(header map[string][]string, apiPrefix string) (revision uint64, epoch string, ok bool) {
+	origin, ok := contextstate.ReadSourceOrigin(headerValue(header, streamSourceHeader), contextRecordsStream, apiPrefix)
+	return origin.Revision, origin.ConsumerHash, ok
+}
+
+// sourcePrefix is the external API prefix ENVOY_NOTIFICATIONS's source of the bucket's stream is
+// configured with, as sources, the stream's sources, name it: "" for a source in the bucket's own
+// account, or for none. Every source of the bucket reaches the bucket's one account, so the first
+// names it.
+func sourcePrefix(sources []bus.StreamSource) string {
+	for _, source := range sources {
+		if source.Name == contextRecordsStream {
+			return source.APIPrefix
+		}
 	}
-	stream, hash, _ := strings.Cut(fields[0], ":C=")
-	if stream != contextRecordsStream {
-		return 0, "", false
+	return ""
+}
+
+// notificationsSourcePrefix is sourcePrefix of ENVOY_NOTIFICATIONS's state, read at its leader, for
+// a reader of head records that reads no other state of the stream.
+func notificationsSourcePrefix(ctx context.Context, conn *bus.Client) (string, error) {
+	status, err := conn.StreamStatus(ctx, bus.Stream, "")
+	if err != nil {
+		return "", fmt.Errorf("read the source of %s: %w", bus.Stream, err)
 	}
-	revision, err := strconv.ParseUint(fields[1], 10, 64)
-	if err != nil || revision == 0 {
-		return 0, "", false
-	}
-	return revision, hash, true
+	return sourcePrefix(status.Sources), nil
 }
 
 // corruptHeadRecord is a sourced record whose body does not decode. Classification keeps its
@@ -226,8 +231,8 @@ func (e corruptHeadRecord) Unwrap() error { return e.cause }
 
 // headRecordOf reads msg, a message of a head subject, as a head record; ok is false for a message
 // no source of the bucket stored, which is no record and is passed over.
-func headRecordOf(msg bus.SubjectMessage) (headRecord, bool, error) {
-	revision, epoch, ok := sourceOrigin(msg.Header)
+func headRecordOf(msg bus.SubjectMessage, apiPrefix string) (headRecord, bool, error) {
+	revision, epoch, ok := sourceOrigin(msg.Header, apiPrefix)
 	if !ok {
 		return headRecord{}, false, nil
 	}
@@ -246,7 +251,7 @@ func headRecordOf(msg bus.SubjectMessage) (headRecord, bool, error) {
 // lastRecord is the newest message of subject in ENVOY_NOTIFICATIONS, read at its leader, as a head
 // record; held is false when the subject holds none, or when its newest message is none the source
 // stored, which shows nothing about the key.
-func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject string) (headRecord, bool, error) {
+func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject, apiPrefix string) (headRecord, bool, error) {
 	msg, err := conn.LastBySubject(ctx, bus.Stream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
 		return headRecord{}, false, nil
@@ -254,12 +259,12 @@ func (s *Service) lastRecord(ctx context.Context, conn *bus.Client, subject stri
 	if err != nil {
 		return headRecord{}, false, fmt.Errorf("read the newest record of %s: %w", subject, err)
 	}
-	return headRecordOf(msg)
+	return headRecordOf(msg, apiPrefix)
 }
 
 // nextRecord is the first head record of subject at or after from, read forward at the leader of
 // ENVOY_NOTIFICATIONS, passing over each message no source stored.
-func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject string, from uint64) (headRecord, bool, error) {
+func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject string, from uint64, apiPrefix string) (headRecord, bool, error) {
 	for {
 		msg, err := conn.NextBySubject(ctx, bus.Stream, subject, from)
 		if errors.Is(err, bus.ErrNoMessage) {
@@ -268,7 +273,7 @@ func (s *Service) nextRecord(ctx context.Context, conn *bus.Client, subject stri
 		if err != nil {
 			return headRecord{}, false, fmt.Errorf("read the records of %s from %d: %w", subject, from, err)
 		}
-		r, ok, err := headRecordOf(msg)
+		r, ok, err := headRecordOf(msg, apiPrefix)
 		if err != nil || ok {
 			return r, ok, err
 		}
@@ -309,7 +314,8 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject
 	records.mu.Lock()
 	defer records.mu.Unlock()
 	records.prepare(status.FirstSequence, status.LastSequence)
-	indexErr := s.indexRecords(ctx, conn, subject, records)
+	prefix := sourcePrefix(status.Sources)
+	indexErr := s.indexRecords(ctx, conn, subject, records, prefix)
 	s.recordIndex.resize(subject, records, records.count())
 	for _, seq := range records.changes[change] {
 		if seq < from {
@@ -322,7 +328,7 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, subject
 		if err != nil {
 			return headRecord{}, false, false, fmt.Errorf("read the record %d of %s: %w", seq, subject, err)
 		}
-		r, ok, err := headRecordOf(msg)
+		r, ok, err := headRecordOf(msg, prefix)
 		if err != nil {
 			return headRecord{}, false, false, err
 		}

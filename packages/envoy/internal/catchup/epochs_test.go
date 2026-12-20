@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -39,7 +40,7 @@ func sourcing(epochs ...uint64) bus.StreamStatus {
 
 // throughEpoch is a head record the bucket's source stored through epoch's consumer.
 func throughEpoch(epoch uint64) headRecord {
-	return headRecord{seq: 90, revision: 50, epoch: sourceConsumerHash("envoy_context_heads_" + strconv.FormatUint(epoch, 10))}
+	return headRecord{seq: 90, revision: 50, epoch: contextstate.SourceHash("envoy_context_heads_" + strconv.FormatUint(epoch, 10))}
 }
 
 // A landing counts a record of each epoch from the one the bucket's restore began, or the first with
@@ -88,4 +89,38 @@ func TestALandingCountsEachEpochFromTheBucketRestoreToTheSourcesConsumer(t *test
 			t.Fatalf("a source of epoch 2 under a bucket restore that began epoch 3 was read as %+v, want an error", epoch)
 		}
 	})
+}
+
+// A landing reads a record of the bucket's source in its cross-account form only under the external
+// API prefix that ENVOY_NOTIFICATIONS's source of the bucket names, and in its direct form whatever
+// that source names, since a record sourced before the bucket moved into another account stays.
+func TestALandingReadsTheCrossAccountFormUnderTheSourcesAPIPrefix(t *testing.T) {
+	consumer := contextstate.SourceHash("envoy_context_heads_1")
+	direct := contextRecordsStream + ":C=" + consumer
+	cross := contextRecordsStream + ":" + contextstate.SourceHash("JS.store.API") + ":C=" + consumer
+	other := contextRecordsStream + ":" + contextstate.SourceHash("JS.other.API") + ":C=" + consumer
+	for _, row := range []struct {
+		name, prefix, first string
+		counted             bool
+	}{
+		{"the direct form under no prefix", "", direct, true},
+		{"the direct form under the source's prefix", "JS.store.API", direct, true},
+		{"the cross-account form under the source's prefix", "JS.store.API", cross, true},
+		{"the cross-account form under no prefix", "", cross, false},
+		{"the cross-account form under another prefix", "JS.store.API", other, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			notifications := sourcing(1)
+			notifications.Sources[0].APIPrefix = row.prefix
+			epoch, err := headEpochOf(bucketAfterRestore(t, 0), notifications)
+			if err != nil {
+				t.Fatal(err)
+			}
+			value := row.first + " 7 > > $KV.envoy_context_records.h.sync"
+			revision, hash, ok := sourceOrigin(map[string][]string{streamSourceHeader: {value}}, epoch.apiPrefix)
+			if counted := ok && revision == 7 && epoch.current(headRecord{epoch: hash}); counted != row.counted {
+				t.Errorf("the record %q under a source of prefix %q reads as revision %d of %q, %v, and counts %v; want counted %v", value, row.prefix, revision, hash, ok, counted, row.counted)
+			}
+		})
+	}
 }

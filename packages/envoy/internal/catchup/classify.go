@@ -263,8 +263,9 @@ func (s *Service) resolutionEvidence(ctx context.Context, conn *bus.Client, h he
 	} else if read.ev.Landed, err = s.headLanded(ctx, conn, h, subject, bucket, notifications); err != nil {
 		return failed(err)
 	}
+	prefix := sourcePrefix(notifications.Sources)
 	for from := max(1, read.ev.FirstSeq); ; {
-		r, found, err := s.nextRecord(ctx, conn, subject, from)
+		r, found, err := s.nextRecord(ctx, conn, subject, from, prefix)
 		var corrupt corruptHeadRecord
 		if errors.As(err, &corrupt) {
 			read.ev.Records = append(read.ev.Records, listenerwire.CatchupResolutionRecord{Seq: corrupt.seq, Revision: corrupt.revision, Corrupt: true})
@@ -334,7 +335,7 @@ func (s *Service) headLanded(ctx context.Context, conn *bus.Client, h head, subj
 	if err != nil {
 		return false, err
 	}
-	last, held, err := s.lastRecord(ctx, conn, subject)
+	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
 	if err != nil {
 		return false, err
 	}
