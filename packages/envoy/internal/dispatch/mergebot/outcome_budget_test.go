@@ -23,7 +23,7 @@ func TestOutcomeReadBudgetRotatesAcrossEveryWatchedGroup(t *testing.T) {
 	var groups []mergebot.QueueGroup
 	for n := range 11 {
 		name := fmt.Sprintf("g-%02d", n)
-		groups = append(groups, group(name, 1, n+1))
+		groups = append(groups, group(name, n+1, n+1))
 		gh.runs[name] = []mergebot.GroupRun{{ID: int64(n + 1), Attempt: 1, Completed: true, Conclusion: "success"}}
 	}
 	queueRead(t, pool, botRepo, botPassAt.Add(-time.Minute), groups...)

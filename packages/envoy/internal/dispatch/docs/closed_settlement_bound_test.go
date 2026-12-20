@@ -344,7 +344,7 @@ func settlementUnderway(service *Service, room string) bool {
 // for half an hour. A pass's settlements of one issue's documents queue on the issue's row
 // (lockArtifactOwner), each holding a connection of its process's shared pool, so one pass leaves
 // up to settlementResumeBatch of them idle. Two processes holding that many pass the 100
-// connections a default Postgres serves, which the test server is (cmd/dispatch/README.md sizes
+// connections a default Postgres serves, which the test server is (docs/site/src/content/docs/dispatch/server/processes.md sizes
 // the database for two processes), so the process that ran a pass gives them back before the
 // other runs the next.
 func closeIdleConnections(database *store.Store) {

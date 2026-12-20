@@ -127,13 +127,14 @@ export async function quiet<T>(
 /**
  * Milliseconds left before the current deadline, 0 once it has passed, and at most the longest
  * delay a timer takes, so it can be handed to one: under `bun test --timeout 0` there is no
- * deadline, and that is what it returns.
+ * deadline, and that is what it returns. Between two readings that no mark and no row guard
+ * separate, it never rises: with no row-deadline preload it is the guard less the margin at every
+ * reading (`Deadline`'s `left`).
  */
 export function timeLeft(...extra: never[]): number {
   refuseExtra("timeLeft()", extra);
   refuseFakeTimers("timeLeft");
-  const now = performance.now();
-  return Math.min(LONGEST_TIMER_MS, Math.max(0, deadlineFor(now, "timeLeft").at - now));
+  return Math.min(LONGEST_TIMER_MS, Math.max(0, deadlineFor(performance.now(), "timeLeft").left));
 }
 
 function isTruthy<T>(value: T): value is Truthy<T> {
