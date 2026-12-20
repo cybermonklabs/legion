@@ -429,6 +429,7 @@ with_tools_test(
         "e2e-local.sh",
         ":e2e_local_binaries",
         ":files_fixtures_github_any",
+        "//:bazel_pins",
         "//packages/envoy-client:srcs",
         "//scripts/e2e/lib:all_files",
     ],
