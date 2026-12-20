@@ -79,12 +79,13 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	// (TestNoForUpdateOnOwnerTables). The facts that decide a refusal are read plainly in the
 	// statement after it, inside the same transaction, so they are read under that lock.
 	var requestedBy *model.Actor
+	var heldUntil *time.Time
 	attempt, err := scanCommentDelivery(tx.QueryRow(ctx, `
-		select `+commentDeliveryColumns+`, d.requested_by
+		select `+commentDeliveryColumns+`, d.requested_by, d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from comment_deliveries d
 		where d.comment_id = $1 and d.target = $2 and d.attempt = $3
 		for update
-	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy)
+	`, intent.PostID, intent.Target, intent.Attempt), &requestedBy, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -123,7 +124,10 @@ func (c *commentRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 			  and `+intentClaimHeldHere("$4"), "claimed_at", "$4"),
 		intent.PostID, intent.Target, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return relayAttemptState{heldByOther: true}, nil
+			if heldUntil == nil {
+				return relayAttemptState{}, errors.New("held comment attempt has no claim time")
+			}
+			return relayAttemptState{heldByOther: true, heldUntil: *heldUntil}, nil
 		}
 		return relayAttemptState{}, err
 	}

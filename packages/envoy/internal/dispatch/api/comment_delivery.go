@@ -1380,13 +1380,39 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 			attempt = pinned
 		}
 	}
-	// The session the attempt names answers it, and so does the session that holds the mentioned
-	// role now, while it is live, and a session that replaced the one the attempt names: a
-	// different session that took the role, or that replaced the session, is handed what that
-	// session had not read (lookUpRoleHolderReply).
-	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !roleReply.allows(attempt.Target) {
+	// A pending session mention may be answered by the session its committed intent names,
+	// even before the relay pins it. Role routes still use the attempt or the live holder.
+	intentNamesActor := false
+	if attempt.SessionID == nil && attempt.State == model.DeliveryStatePending {
+		if named, ok := strings.CutPrefix(attempt.Target, "session:"); ok && named == actor.ID {
+			if err := tx.QueryRow(r.Context(), `
+				select exists (
+					select 1 from delivery_intents
+					where post_kind = 'comment' and post_id = $1 and target = $2
+					  and attempt = $3 and addressee = $4
+				)
+			`, comment.ID, attempt.Target, input.Attempt, actor.ID).Scan(&intentNamesActor); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+		}
+	}
+	if !attemptIsFor(deref(attempt.SessionID), actor.ID) && !intentNamesActor && !roleReply.allows(attempt.Target) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
+	}
+	if intentNamesActor {
+		pinned, err := scanCommentDelivery(tx.QueryRow(r.Context(), `
+			update comment_deliveries set session_id = $4
+			where comment_id = $1 and target = $2 and attempt = $3
+			returning `+commentDeliveryColumns,
+			comment.ID, attempt.Target, input.Attempt, actor.ID,
+		))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		attempt = pinned
 	}
 	// A replay of a callback that already posted its reply writes nothing and answers the stored
 	// reply as it is, with no ask_waiting_on: that names whom the ask waits on once a reply is its

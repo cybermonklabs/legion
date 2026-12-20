@@ -87,14 +87,14 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 					attempt.failure == nil || *attempt.failure != *got.LastError {
 					t.Fatalf("expired intent = %+v, attempt = %+v; want both failed with the same reason", got, attempt)
 				}
-				if prior.tried && !strings.Contains(*got.LastError, "may already have been delivered") {
+				if prior.tried && prior.lastError == nil && !strings.Contains(*got.LastError, "may already have been delivered") {
 					t.Fatalf("the prior send's outcome is unknown, but the failure says %q", *got.LastError)
 				}
 				if !prior.tried && !strings.Contains(*got.LastError, "not sent") {
 					t.Fatalf("the untried intent's failure = %q, want it to say not sent", *got.LastError)
 				}
-				if prior.lastError != nil && !strings.Contains(*got.LastError, prior.lastError.(string)) {
-					t.Fatalf("the expired intent lost its last error: %q", *got.LastError)
+				if prior.lastError != nil && *got.LastError != prior.lastError.(string) {
+					t.Fatalf("the expired intent's last error = %q, want %q verbatim", *got.LastError, prior.lastError)
 				}
 				if receipts := commentReceipts(t, rig.database, expiredPost, "session:"+expiredSession, 1); receipts != 1 {
 					t.Fatalf("the expired attempt has %d receipts, want one", receipts)

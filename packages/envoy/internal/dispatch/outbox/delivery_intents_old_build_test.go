@@ -282,3 +282,72 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 		t.Fatalf("the message's attempt 1 reads %s (error %v), want sent", attempt.state, attempt.failure)
 	}
 }
+
+// An old sweep can take an attempt that already has a new build's intent. If the new
+// publisher takes over before that claim lapses, its intent pass must wake at the lapse.
+func TestAnExistingIntentWaitsForAnOldSendersClaimToLapse(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []string{"comment", "message"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			const session = "s-old-claim"
+			const target = "session:" + session
+			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
+			rig := newRelayRig(t, listener)
+			var post, table, postColumn string
+			if kind == "comment" {
+				post = rig.mention(t, "A mention claimed by the old sweep.", nil, target)
+				table, postColumn = "comment_deliveries", "comment_id"
+			} else {
+				post = rig.directMessage(t, session, "A message claimed by the old sweep.")
+				table, postColumn = "message_deliveries", "message_id"
+			}
+			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
+			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+				t.Fatalf("publish the event: %v", err)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update delivery_intents set claimed_at = now() - interval '2 minutes' where id = $1
+			`, intent.ID); err != nil {
+				t.Fatalf("age the intent's old claim: %v", err)
+			}
+			if _, err := rig.database.Pool.Exec(ctx,
+				`update `+table+` set claimed_at = now() - interval '52 seconds' where `+postColumn+` = $1 and attempt = 1`, post); err != nil {
+				t.Fatalf("give the old sender a live claim: %v", err)
+			}
+			box := holding(t, rig.deps(t))
+			if _, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+				t.Fatalf("the first intent pass failed=%v fenced=%v", failed, fenced)
+			}
+			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
+				t.Fatalf("the relay sent while the old claim was live: %v", sends)
+			}
+			due := box.nextIntentPass(ctx, false, time.Time{})
+			if !due.relaying || due.relay <= 0 || due.relay > model.DeliveryClaimLapse {
+				t.Fatalf("the next intent pass is %+v, want a timer at the old claim's lapse", due)
+			}
+			waitFor(t, "the old sender's claim to lapse", func() bool {
+				var free bool
+				if err := rig.database.Pool.QueryRow(ctx,
+					`select `+model.DeliveryClaimFreeSQL+` from `+table+` where `+postColumn+` = $1 and attempt = 1`, post).Scan(&free); err != nil {
+					t.Fatalf("read the old sender's claim: %v", err)
+				}
+				return free
+			})
+			due = box.nextIntentPass(ctx, false, time.Time{})
+			if !due.relaying || due.relay <= 0 {
+				t.Fatalf("the next intent pass is %+v after the claim lapsed, want a retry timer", due)
+			}
+			if _, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false); failed || fenced {
+				t.Fatalf("the intent pass after the lapse failed=%v fenced=%v", failed, fenced)
+			}
+			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
+				t.Fatalf("the relay's sends after the claim lapsed = %v, want one stored send", sends)
+			}
+			if got := intentByID(t, rig.database, intent.ID); got.State != model.IntentSent {
+				t.Fatalf("the intent after the claim lapsed = %+v, want sent", got)
+			}
+		})
+	}
+}

@@ -93,7 +93,7 @@ func (s *server) relayIntent(
 	}
 	switch {
 	case state.heldByOther:
-		return model.IntentOutcome{}, nil
+		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
 	case state.done:
 		return settle(relaySettle{intentState: state.doneState, failure: state.doneError})
 	case state.refuseReason != "":
@@ -239,6 +239,7 @@ type relayAttemptState struct {
 	// heldByOther is true when another sender currently holds the attempt's claim (claimed_at
 	// differs from the intent's): the relay leaves the attempt to that sender and does not send.
 	heldByOther bool
+	heldUntil   time.Time
 	// refuseReason is non-empty when the attempt cannot be sent and must be settled failed with
 	// this error text and receipt, and the intent settled refused (post deleted, mention removed,
 	// document gone, or superseded by a later delivered mention attempt).
@@ -546,33 +547,63 @@ func intentMayRetry(outcome sendOutcome) bool {
 	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
+// deferHeldIntent wakes the intent pass when the other sender's claim lapses. It does not
+// count a try or alter the attempt. The publisher fence keeps a former holder from writing.
+func (s *server) deferHeldIntent(
+	ctx context.Context, intent model.DeliveryIntent, until time.Time, fence model.Fence,
+) (model.IntentOutcome, error) {
+	tx, err := s.begin(ctx)
+	if err != nil {
+		return model.IntentOutcome{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		update delivery_intents
+		set next_attempt_at = least($2, created_at + make_interval(secs => $3))
+		where id = $1 and state = 'pending' and (next_attempt_at is null or next_attempt_at <= now())
+	`, intent.ID, until, model.IntentMaxRetryAge.Seconds()); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	if err := fence.Lock(ctx, tx); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return model.IntentOutcome{}, err
+	}
+	return model.IntentOutcome{}, nil
+}
+
 // settlePastBoundIntent settles an expired intent and its attempt failed with the same reason and
-// appends the failed receipt under the claim and fence. It preserves the uncertainty and last
-// error of a prior try: the listener may have taken that send before its answer was recorded.
+// appends the failed receipt under the claim and fence. It records a previous failure verbatim;
+// without an answer to a prior try, it reports that delivery may have occurred.
 func (s *server) settlePastBoundIntent(
 	ctx context.Context, intent model.DeliveryIntent, attempt relayedAttempt, claim attemptClaim, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	failure := intentPastBoundText
-	if intent.FirstTriedAt != nil {
-		failure = intentPastBoundTriedText
-	}
-	if intent.Attempt == 1 && intent.EventID != nil {
-		var unpublished bool
-		if err := s.deps.Store.Pool.QueryRow(ctx, `
-			select exists (select 1 from events where id = $1 and published_at is null)
-		`, *intent.EventID).Scan(&unpublished); err != nil {
-			return model.IntentOutcome{}, err
+	if intent.LastError != nil && *intent.LastError != "" {
+		failure = *intent.LastError
+		if message, ok := attempt.(*messageRelay); ok {
+			message.title = message.resolve(ctx).title
 		}
-		if unpublished {
-			if intent.FirstTriedAt == nil {
-				failure = intentPastBoundUnpublishedText
-			} else {
-				failure += "; its event was not published"
+	} else {
+		if intent.FirstTriedAt != nil {
+			failure = intentPastBoundTriedText
+		}
+		if intent.Attempt == 1 && intent.EventID != nil {
+			var unpublished bool
+			if err := s.deps.Store.Pool.QueryRow(ctx, `
+				select exists (select 1 from events where id = $1 and published_at is null)
+			`, *intent.EventID).Scan(&unpublished); err != nil {
+				return model.IntentOutcome{}, err
+			}
+			if unpublished {
+				if intent.FirstTriedAt == nil {
+					failure = intentPastBoundUnpublishedText
+				} else {
+					failure += "; its event was not published"
+				}
 			}
 		}
-	}
-	if intent.FirstTriedAt != nil && intent.LastError != nil && *intent.LastError != "" {
-		failure += ": " + *intent.LastError
 	}
 	return s.settleRelayIntent(ctx, intent, attempt, relaySettle{
 		claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,

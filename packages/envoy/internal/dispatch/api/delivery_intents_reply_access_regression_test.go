@@ -10,10 +10,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A session route alone did not authorize a reply on main: an unanswered or failed
-// attempt that named no session was refused. A named recipient could reply, even
-// after a failure. Cover both reply APIs and both callback forms, then pin the
-// same rows as a positive control.
+// An unpinned message route and an unrelated session do not authorize a reply.
+// A failed unpinned mention is refused too; a pending mention's committed
+// intent permits its addressee to reply before the relay runs.
 func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 	t.Parallel()
 	const addressed, other = "ses_access_addressed", "ses_access_other"
@@ -44,7 +43,9 @@ func TestUnpinnedSessionRoutesDoNotAuthorizeDeliveryReplies(t *testing.T) {
 							commentPath = "/api/v2/comments/" + comment.ID + "/replies"
 						}
 						replyRefused(t, fmt.Sprintf("%s %s message callback by %s", version, kind, session), bearerRequest(t, rig.handler, http.MethodPost, messagePath, payload))
-						replyRefused(t, fmt.Sprintf("%s %s mention callback by %s", version, kind, session), bearerRequest(t, rig.handler, http.MethodPost, commentPath, payload))
+						if state != "pending" || session != addressed {
+							replyRefused(t, fmt.Sprintf("%s %s mention callback by %s", version, kind, session), bearerRequest(t, rig.handler, http.MethodPost, commentPath, payload))
+						}
 					}
 				}
 			}
@@ -313,12 +314,48 @@ func TestUnpinnedPrivateProjectRepliesDoNotUseTheirRouteAsAuthority(t *testing.T
 	if scopedComment.Code != http.StatusForbidden || responseCode(t, scopedComment) != "PROJECT_SCOPE" {
 		t.Fatalf("the other project's token replying to the private comment: %d %s, want 403 PROJECT_SCOPE", scopedComment.Code, scopedComment.Body.String())
 	}
-	replyRefused(t, "the shared token claiming the unpinned private mention's session",
-		bearerRequest(t, private.handler, http.MethodPost, commentPath, body))
+	otherBody := map[string]any{"attempt": 1, "body": "answer", "actor": map[string]any{"kind": "session", "id": "ses_other_private"}}
+	replyRefused(t, "another session replying to the unpinned private mention",
+		bearerRequest(t, private.handler, http.MethodPost, commentPath, otherBody))
 	if _, state, reply := rig.messageAttempt(t, message); state != "pending" || reply != nil {
 		t.Fatalf("private message after the refusals = state %q reply %v", state, reply)
 	}
 	if _, state, reply := rig.commentAttempt(t, comment); state != "pending" || reply != nil {
 		t.Fatalf("private mention after the refusals = state %q reply %v", state, reply)
 	}
+}
+
+// The session named in a mention intent may answer before its relay runs. A role
+// mention instead names the holder its relay reached; an unrelated session may
+// answer neither attempt.
+func TestMentionIntentAddresseeAndReachedRoleHolderMayReply(t *testing.T) {
+	t.Parallel()
+	const addressed, other = "ses_intent_addressed", "ses_intent_other"
+	t.Run("session before relay", func(t *testing.T) {
+		rig := newRoleRouteRepliesPending(t)
+		comment := rig.pendingMention(t, "session:"+addressed, "Please answer.")
+		replyRefused(t, "another session before the relay", rig.replyComment(t, comment, other, map[string]any{"body": "not mine"}))
+		response := rig.replyComment(t, comment, addressed, map[string]any{"body": "my answer"})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("intent addressee's reply before the relay: %d %s, want 201", response.Code, response.Body.String())
+		}
+		if session, _, _ := rig.commentAttempt(t, comment); session == nil || *session != addressed {
+			t.Fatalf("the answered attempt names %v, want %s", session, addressed)
+		}
+		if replay := rig.replyComment(t, comment, addressed, map[string]any{"body": "my answer"}); replay.Code != http.StatusOK {
+			t.Fatalf("the addressee's replay: %d %s, want 200", replay.Code, replay.Body.String())
+		}
+		replyRefused(t, "another session after the reply", rig.replyComment(t, comment, other, map[string]any{"body": "not mine"}))
+	})
+	t.Run("reached role holder", func(t *testing.T) {
+		rig := newRoleRouteReplies(t)
+		const role = "intent-reply-role"
+		rig.listener.claim(role, addressed, true)
+		comment := rig.mention(t, role, addressed, "Please answer the role.")
+		replyRefused(t, "another session after the role send", rig.replyComment(t, comment, other, map[string]any{"body": "not mine"}))
+		response := rig.replyComment(t, comment, addressed, map[string]any{"body": "the holder's answer"})
+		if response.Code != http.StatusCreated {
+			t.Fatalf("reached role holder's reply: %d %s, want 201", response.Code, response.Body.String())
+		}
+	})
 }

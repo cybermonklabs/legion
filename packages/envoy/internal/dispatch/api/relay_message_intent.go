@@ -63,14 +63,16 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	var deleted bool
+	var heldUntil *time.Time
 	attempt, err := scanMessageDelivery(tx.QueryRow(ctx, `
 		select `+messageDeliveryColumns+`,
 		       d.urgency, `+model.ConnectedOnlySQL+`,
-		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true)
+		       coalesce((select m.deleted_at is not null from messages m where m.id = d.message_id), true),
+		       d.claimed_at + `+model.DeliveryClaimLapseInterval+`
 		from message_deliveries d
 		where d.message_id = $1 and d.attempt = $2
 		for update
-	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted)
+	`, intent.PostID, intent.Attempt), &m.urgency, &m.connectedOnly, &deleted, &heldUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return relayAttemptState{done: true, doneState: model.IntentRefused}, nil
 	}
@@ -95,7 +97,10 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 			  and `+intentClaimHeldHere("$3"), "claimed_at", "$3"),
 		intent.PostID, intent.Attempt, intent.ID).Scan(&renewed); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return relayAttemptState{heldByOther: true}, nil
+			if heldUntil == nil {
+				return relayAttemptState{}, errors.New("held message attempt has no claim time")
+			}
+			return relayAttemptState{heldByOther: true, heldUntil: *heldUntil}, nil
 		}
 		return relayAttemptState{}, err
 	}
@@ -108,6 +113,15 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 		state.refuseReason = deletedPostDeliveryError
 	}
 	return state, nil
+}
+
+// resolve reads the same route for a send and for a receipt of a recorded failure.
+func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
+	route := messageTarget(m.message.Target)
+	if m.read.SessionID != "" {
+		route = "session:" + m.read.SessionID
+	}
+	return m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
 }
 
 // prepare resolves the route with no transaction held - the session the attempt pins, else the
@@ -125,11 +139,7 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 // no such read at all: every attempt of one mention goes under that mention's one key (D2), so a
 // second frame of it is the repeat its recipient's host drops.
 func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
-	route := messageTarget(m.message.Target)
-	if m.read.SessionID != "" {
-		route = "session:" + m.read.SessionID
-	}
-	resolved := m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
+	resolved := m.resolve(ctx)
 	stands, err := m.s.newerMessageAttemptInAnotherModeStands(ctx, m.intent, m.read.Delivery)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
