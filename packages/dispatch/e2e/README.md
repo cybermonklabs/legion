@@ -412,7 +412,8 @@ It runs `PASSES` passes, each timing every case of c04d7c22's page and of the he
 Each case's ratio is c04d7c22's median there over its median on e2-standard (`C04D_E2_MEDIANS`, from the Job its comment names), at most 1 (`RATIO_CAP`), since the budget is e2-standard's.
 The head's median of its per-pass medians is held to the e2 gate times the ratio from c04d7c22's median of its per-pass medians, and each pass's slowest run to the e2 slowest gate times that pass's own ratio, so a pass that load slowed, which slows c04d7c22 too, gets its own gate.
 So the head passes where its time, against c04d7c22's on the same node, fits the margin c04d7c22 had on e2-standard, a rule that asks nothing of the node's type.
-It prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name, type (the metadata server's machine type, else the name's, `type_verified` saying which), cores, CPU request and limit and architecture (`node`), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
+Where c04d7c22's median of a case over the passes is over that case's e2-standard gate, the node is too slow to judge: the run judges nothing, prints `CARRY-TIMING not run: <node type> is too slow to judge: …`, naming each such case with c04d7c22's median and the gate, and exits 2, so the Job's run is no c-limits result.
+Otherwise it prints one line, `CARRY-TIMING <json>`, with each case's sizes, gates and ratio, c04d7c22's medians on the node and on e2-standard, each of the head's passes with its runs, its median and its slowest run, c04d7c22's page by its real path and commit (`baseline`), c04d7c22's runs, the order of the passes, the node's name, type (the metadata server's machine type, else the name's, `type_verified` saying which), cores, CPU request and limit and architecture (`node`), the browser and its version, `navigator.hardwareConcurrency` and the user agent.
 It exits 1 naming each gate a case is over, with the node's type and whether it is unverified, and 0 otherwise; it writes nothing.
 
 To run it on a node other than e2-standard, the Job checks out c04d7c22 beside the head, installs both, and sets `CARRY_TIMING_BASELINE` to that checkout's `packages/proof-editor/tests/carry-timing-page.ts`.
@@ -1471,6 +1472,13 @@ That row must fail its frame assertion (`B deleted A's fresh b, which it keeps`)
 (cd packages/dispatch && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-kept e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:fresh-character-at-end-kept$')
 ```
 
+Make the page delete the fresh `z` of `no-report-fresh-inside`: in `explainLogged` (`packages/proof-editor/src/structural-carry-alignment.ts`) the count rule takes any live fresh letter of the replacing writer with the logged character's content, whatever its look and whether or not she typed it into her copy afterwards, and `Carry.explain` (`structural-carry.ts`) hands it no members of the copy.
+That row must fail its action-count assertion (`1 dispatch.editor.deliberate-delete action(s) where 0 was wanted`), which the report rows assert before the document and the frames.
+
+```bash
+(cd packages/dispatch && bun run build:web && DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1 bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/c-report/control-fresh-inside e2e/concurrent-witness.multiprocess.e2e.ts --grep 'witness c-report:no-report-fresh-inside$')
+```
+
 Leak a short word of the document into the real action: the reporter's `report` (`packages/dispatch/web/src/lib/deliberate-delete-report.ts`) adds `text: "b"` to the context it hands `rumMark`.
 The positive row of each word must fail its no-content assertion (`holds the document's <word>`) beside its context assertion: `text: "b"` the fresh-character-at-end row, `text: "B1"` the paste-row row and `text: "K"` the alignment-fallback row.
 For a block-ID leak, add `block_id: document.querySelector(".ProseMirror li[data-block-id]")?.getAttribute("data-block-id")` in place of `text`, which reads a real item's ID from the mounted document; the fresh-character-at-end row must fail the same way.
@@ -1524,7 +1532,7 @@ Every row must fail its flush assertion (`each watched page's flush`), the track
 
 Allocate the context before the production reporter's tracking check, without sending while disabled: the reporter's `report` builds its context first, and hands that context to `rumMark` after the check.
 This builds both delete contexts and the fallback context containing its two lengths.
-The reporter's three off-path unit rows must fail, one for each of `fresh-character`, `paste` and `alignment-fallback`: each hands the reporter a context builder that records its calls, and a browser's empty receiver cannot observe an allocation.
+The reporter's off-path unit rows must fail, one for each case: `fresh-character`, `paste`, `alignment-fallback`, `answer-bound`, `no-marker-reconnect` and `relay-race-withheld`: each hands the reporter a context builder that records its calls, and a browser's empty receiver cannot observe an allocation.
 
 ```bash
 (cd packages/dispatch && bun run test:web web/src/lib/deliberate-delete-report.test.ts -t 'with tracking off, the reporter of')

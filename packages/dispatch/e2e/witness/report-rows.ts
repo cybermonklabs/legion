@@ -655,8 +655,8 @@ async function attachEvidence(testInfo: TestInfo, evidence: unknown): Promise<vo
 }
 
 /** Runs `run`, which reports or keeps (`ReportExpectation.kept`), with the pages' RUM tracking as
- *  `tracking` says, and holds it to the document, the frames of its case, each watched page's
- *  flush and the actions the receiver kept. */
+ *  `tracking` says, and holds it to the actions the receiver kept, the document, the frames of its
+ *  case and each watched page's flush. */
 export async function reportRow(
   fixtures: { readonly browser: Browser; readonly testInfo: TestInfo },
   run: ReportRun,
@@ -685,6 +685,26 @@ export async function reportRow(
     const watch = pages.get(report.writer);
     if (watch === undefined) throw new Error(`the row watched no step of page ${report.writer}`);
 
+    // The actions come first: a page that deletes a character it should keep also changes the
+    // document, and the row must name the delete's report, not only the text it leaves.
+    const fields: ActionsWanted["fields"] =
+      report.lengths === undefined
+        ? { case: report.case }
+        : {
+            case: report.case,
+            element_length: report.lengths[0],
+            target_length: report.lengths[1],
+          };
+    const wanted: ActionsWanted = {
+      build: entryChunkOf(webDistOf(watch.process)),
+      count: tracking === "on" && report.kept !== true ? 1 : 0,
+      fields,
+      login: watch.login,
+      ...forbiddenOf(run.case, record),
+    };
+    evidence.wanted = { ...wanted, forbidden: wanted.forbidden.length };
+    expect(actionFailures(received.events, wanted), "the actions the receiver kept").toEqual([]);
+
     const placement = run.case.placement?.[run.order];
     if (placement === undefined) throw new Error(`${run.case.id} names no placement for its order`);
     const budget = fixtures.testInfo.timeout > 0 ? fixtures.testInfo.timeout : 600_000;
@@ -710,24 +730,6 @@ export async function reportRow(
     expect(made.failures, `the frames, store and page of ${run.name}`).toEqual([]);
     expect([...pages.keys()].sort(), "the writer pages the row watched").toEqual(["A", "B"]);
     expect(unflushed(pages, record, received.forwards), "each watched page's flush").toEqual([]);
-
-    const fields: ActionsWanted["fields"] =
-      report.lengths === undefined
-        ? { case: report.case }
-        : {
-            case: report.case,
-            element_length: report.lengths[0],
-            target_length: report.lengths[1],
-          };
-    const wanted: ActionsWanted = {
-      build: entryChunkOf(webDistOf(watch.process)),
-      count: tracking === "on" && report.kept !== true ? 1 : 0,
-      fields,
-      login: watch.login,
-      ...forbiddenOf(run.case, record),
-    };
-    evidence.wanted = { ...wanted, forbidden: wanted.forbidden.length };
-    expect(actionFailures(received.events, wanted), "the actions the receiver kept").toEqual([]);
     // Each deliberate-delete action a writer page's SDK was seen posting is one the receiver
     // kept: a batch the page sent as it exited may go unseen, never one it sent with tracking off.
     const posted = [...pages.values()].flatMap((page) =>
