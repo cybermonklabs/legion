@@ -205,7 +205,8 @@ if [ "$mode" = entry ] || [ "$mode" = fuzz ]; then
     cat "$events/fuzz.out"
     read -r status < "$events/fuzz.status"
     if ((status != 0)); then
-      echo "FAIL: $fuzz_target exited $status; its failing input is kept in the test's undeclared outputs" >&2
+      echo "FAIL: $fuzz_target exited $status" >&2
+      # The engine writes a failing input it found under testdata/fuzz; a failing f.Add entry gets none.
       cp -R "$root/_main/$fuzz_package/testdata/fuzz/$fuzz_target" "$outputs/" 2> /dev/null || true
       failed=1
     fi
@@ -299,8 +300,17 @@ case $mode in
       if [ "$seed" != none ] ||
         grep -q -e 'Failing input written to ' -e 'failure while testing seed corpus entry: ' "$events/fuzz.out" 2> /dev/null; then
         differences=1
+        # The failing seed as the corpus file that makes it a fixed seed, kept beside any input the
+        # engine wrote: Go writes no file for a failing f.Add entry, so without this the run would
+        # keep nothing to commit.
+        if [ "$seed" != none ]; then
+          mkdir -p "$outputs/$fuzz_target"
+          printf 'go test fuzz v1\nuint64(%s)\n' "$seed" > "$outputs/$fuzz_target/seed-$seed"
+        fi
         n=${seed/#none/<n>}
-        echo "difference at seed $seed: its input is kept in $outputs/$fuzz_target; as a fixed seed it is the file $fuzz_package/testdata/fuzz/$fuzz_target/seed-$n holding 'go test fuzz v1' and 'uint64($n)'" >&2
+        kept="it kept no input"
+        [ -z "$(ls -A "$outputs/$fuzz_target" 2> /dev/null)" ] || kept="its input is kept in $outputs/$fuzz_target"
+        echo "difference at seed $seed: $kept; as a fixed seed it is the file $fuzz_package/testdata/fuzz/$fuzz_target/seed-$n holding 'go test fuzz v1' and 'uint64($n)'" >&2
       else
         echo "FAIL: $id: the fuzz run exited $status and kept no failing input, so it failed without finding a difference" >&2
       fi

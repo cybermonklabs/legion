@@ -147,9 +147,9 @@ const test = stubbed(async () => {
 // changed palette becomes the new baseline and passes. It detects a change against a file
 // somebody committed; it cannot bind a rendered element to the swatch `web/src/theme/classes.ts`
 // names for that element's role, because it holds pixels and not that mapping. This row is that
-// binding - the registered tokens, in both schemes, read off the live elements - and it is
-// untagged, so the pass reaches every pull request, where the visual review, which is the
-// full lane's alone (.github/workflows/dispatch-browser.yaml), does not run at all.
+// binding - the registered tokens, in both schemes, read off the live elements - and it runs in
+// every full-lane run, in merge groups and on the daily run, where it binds what the visual
+// review (.github/workflows/dispatch-browser.yaml) can only compare against a baseline.
 //
 // Every token it reads is what the browser draws from one fixed answer, so it runs against a
 // recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed

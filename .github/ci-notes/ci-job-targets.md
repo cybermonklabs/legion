@@ -48,7 +48,7 @@ Its `WORK_JOBS`, `TRAIN_PREFIX`, `TRAIN_ACTORS` and `MERGE_BOT_PREFIX` declarati
 | `named` | Dispatch naming a work job | That class's whole eligible population, including `slow` and `merge-group-placement` |
 
 No route selects `ci-inner` tests directly: their wrappers run them.
-No tag keeps a test a change reaches out of a merge group or the train: every reached test runs before its code lands, `//packages/dispatch:e2e_ask_card` among them.
+No tag keeps a test a change reaches out of a merge group or the train: every reached test runs before its code lands.
 
 There are no workflow-level path filters: every change starts the workflow and the graph selects its tests.
 A draft pull request runs `gate`, which cancels its older heads' runs and decides `draft`, and skips `targets` and its dependent test jobs; `ci-ok` posts `ci-ok (not tested: a draft)`, so no draft leaves a check named `ci-ok`.

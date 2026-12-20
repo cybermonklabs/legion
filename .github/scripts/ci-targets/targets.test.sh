@@ -9,8 +9,8 @@
 # graph-audit; the scheduled full run places every other test but the inners in
 # exactly one class population; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; every route that selects the x86_64
-# class keeps e2e_ask_card, merge groups, the train and a manual dispatch of main among them; the
-# release fixture selects exactly the release-comparison set), the refusals (a
+# class keeps its exclusive host suite, merge groups, the train and a manual dispatch of main among
+# them; the release fixture selects exactly the release-comparison set), the refusals (a
 # release-comparison test outside x86_64, a browser test with no identity or two, an arm64 test with a
 # leg-prepare tag, a browser test tagged requires-docker, ci-step or not, and on pull_request an
 # empty answer: an impacted file naming no target of this repository, and a change whose impacted
@@ -182,9 +182,9 @@ GRAPH = {
     "//.github/scripts:disk_watch_test": {"kind": "sh_test", "tags": ["requires-userns"]},
     "//x:x86_test": {"kind": "go_test", "tags": ["x86_64"]},
     "//x:x86_slow_test": {"kind": "go_test", "tags": ["x86_64", "slow"]},
-    "//packages/dispatch:e2e_ask_card": {"kind": "sh_test",
-                                         "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host"],
-                                         "data": [E2E_DATA]},
+    "//packages/dispatch:e2e_host_suite": {"kind": "sh_test",
+                                           "tags": ["x86_64", "exclusive", "leg-prepare:dispatch-host"],
+                                           "data": [E2E_DATA]},
     E2E_DATA: {"kind": "filegroup", "data": ["//packages/dispatch:e2e_inputs"]},
     "//packages/dispatch:e2e_inputs": {"kind": "filegroup"},
     # The two-build tests: the work main's dispatch-two-builds jobs ran in the merge group, a placement.
@@ -214,7 +214,7 @@ GRAPH = {
     "//x:smoke_name_test": {"kind": "go_test", "tags": ["x86_64"], "env_inherit": ["ENVOY_SMOKE_IMAGE_TAG"]},
 }
 ARM = ["//.github/scripts:disk_watch_test", "//a:api_test", "//a:arm2_test", "//a:arm_test", "//b:wrapped_test"]
-X86 = ["//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous",
+X86 = ["//packages/dispatch:e2e_cross_build_previous", "//packages/dispatch:e2e_host_suite",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
        "//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test", "//x:smoke_name_test", "//x:x86_test"]
 BROWSER = ["//packages/dispatch:e2e_chromium_bus", "//packages/dispatch:e2e_full_shard_1"]
@@ -401,7 +401,7 @@ class Routes(unittest.TestCase):
         if image:
             self.assertEqual(graph.selection()["legs"]["test-x86_64"][graph.image_leg()]["labels"], sorted(image))
 
-    def test_pull_request_leaves_out_slow_and_placed_and_keeps_e2e_ask_card(self):
+    def test_pull_request_leaves_out_slow_and_placed_and_keeps_the_host_suite(self):
         graph = Graph()
         impacted = [*EVERYTHING, "//a:lib", "@@rules_go+//go:def", "@//a:arm_test"]
         self.assertEqual(graph.select("pull_request", impacted=impacted).returncode, 0, graph.stderr)
@@ -496,15 +496,15 @@ class Routes(unittest.TestCase):
         self.assertEqual(group.select("group", impacted=full, event="merge_group").returncode, 0, group.stderr)
         self.assertTrue(set(full).issubset(group.labels("test-browser")))
 
-    def test_group_routes_keep_e2e_ask_card_and_slow(self):
+    def test_group_routes_keep_the_host_suite_and_slow(self):
         # Every test a change reaches runs before it lands: a merge group and the train leave out no
-        # test the scheduled run keeps, the ask-card suite among them.
+        # test the scheduled run keeps, an exclusive host suite among them.
         for event, ref in (("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc"),
                            ("workflow_dispatch", "refs/heads/force-march/train")):
             graph = Graph()
             self.assertEqual(graph.select("group", impacted=EVERYTHING, event=event, ref=ref).returncode, 0, graph.stderr)
             self.assertSelected(graph, ARM + ["//a:slow_test"], X86 + ["//x:x86_slow_test"], BROWSER, IMAGE)
-            self.assertIn("//packages/dispatch:e2e_ask_card", graph.labels("test-x86_64"))
+            self.assertIn("//packages/dispatch:e2e_host_suite", graph.labels("test-x86_64"))
             self.assertEqual(graph.selection()["route"], "group")
 
     def test_full_and_impacted_whole_graph_select_every_test(self):
@@ -1041,9 +1041,9 @@ class Legs(unittest.TestCase):
                 labels = set(entry["labels"])
                 self.assertEqual(entry["bun_checkout"], bool(labels & {"//a:api_test", "//b:wrapped_test"}), entry)
                 self.assertEqual(entry["playwright"], bool(labels & set(BROWSER + [
-                    "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"])), entry)
+                    "//packages/dispatch:e2e_host_suite", "//packages/dispatch:e2e_cross_build_previous"])), entry)
                 self.assertEqual(entry["dispatch_host"], bool(labels & {
-                    "//packages/dispatch:e2e_ask_card", "//packages/dispatch:e2e_cross_build_previous"}), entry)
+                    "//packages/dispatch:e2e_host_suite", "//packages/dispatch:e2e_cross_build_previous"}), entry)
                 self.assertFalse(entry["docs_chromium"], entry)
                 self.assertEqual(entry["machine_watch"], "//.github/scripts:disk_watch_test" in labels, entry)
                 self.assertEqual(entry["daily"], [label for label in entry["labels"]
@@ -1080,7 +1080,7 @@ class Legs(unittest.TestCase):
                      "//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test",
                      "//packages/envoy/cmd/dispatch:dispatch_twobuild_first_rollout_gate_test"]
         nonconsumers = ["//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test",
-                        "//packages/dispatch:e2e_ask_card"]
+                        "//packages/dispatch:e2e_host_suite"]
         fixture = {label: {"kind": "sh_test", "tags": ["x86_64"], "env_inherit": [cache]}
                    for label in consumers}
         fixture.update({label: {"kind": "sh_test", "tags": ["x86_64"],

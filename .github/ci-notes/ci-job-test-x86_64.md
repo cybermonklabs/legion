@@ -40,8 +40,8 @@ Each run's go-envoy-test restore log shows whether that held: no `Cannot open: F
 
 ## Ask-card placement
 
-`//packages/dispatch:e2e_ask_card` is an x86_64 target with no placement tag: a pull request that reaches it runs it, and every merge group, train run and full run selects it, as it selects every test.
-Bazel keeps no result of it (`requires-network` and `no-sandbox` make it `external`), so each of those runs runs it whatever its change reaches: about 183 s, alone in its leg (`exclusive`; `.github/ci/test-times.json`, from run 49384059347).
+The ask card's Rewrite, Define, menu and Quote reply specs run in the full browser lane alone: in Chromium and the iPhone project, and Quote reply's `@webkit` rows in WebKit, in their spec groups, once in each merge group, train run and full run, and cached like every group.
+The x86_64 target that ran their Chromium and iPhone rows a second time, `//packages/dispatch:e2e_ask_card`, is deleted: once no tag kept it out of merge groups, it ran in every one, about 183 s uncached (`requires-network`), over rows the full lane already runs (`e2e/__tests__/full-lane.test.ts` holds the lane to every one of them).
 
 ## The listener image
 

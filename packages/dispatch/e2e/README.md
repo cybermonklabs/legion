@@ -283,8 +283,8 @@ recipe written as a script, for the container it runs Playwright in. A session
 of the stubbed layer alone needs no stack at all, since it addresses none:
 `--project=stub --ui` opens as it is.
 
-`bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
-menu and Quote reply specs in Chromium and the iPhone project against the real stack.
+The Rewrite, Define, menu and Quote reply specs (`e2e/ask-card-rewrite.e2e.ts`, `-define`, `-menu` and `-quote`) run in the full browser lane, in Chromium and the iPhone project against the real stack, Quote reply's `@webkit` rows in WebKit too.
+Run them by hand with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-rewrite.e2e.ts e2e/ask-card-define.e2e.ts e2e/ask-card-menu.e2e.ts e2e/ask-card-quote.e2e.ts`.
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
@@ -316,11 +316,10 @@ When the failed badge is hidden, every box returns to its position before Rewrit
 When the badge is shown again, every box returns to its failed-state position.
 `e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
 Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
-`e2e:ask-card:run` does not name them, so they run on the full lane.
 
 `e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
 It also checks a model delayed by 20 seconds, past the page's 15-second try, while the database refuses every insert (case i).
-It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project; `bun run e2e:ask-card` does not run it.
+It is an untagged general spec, so the full browser lane (`dispatch-browser`) runs it in its desktop Chromium project.
 The before-merge proof of check df2038f1 also runs it by name: `bun run e2e:define-ends:run` runs those eight rows over an already-built dashboard, with four isolated stacks and no retries.
 Each row asserts the fault's own evidence before the outcome: an answer within 150 seconds of the first press, visible defining words until then, no pending-change card for Define, no send under its key after the answer or the bound, and the case's definition, failure reason, model-call count and stored-row count.
 The test measures the actual browser keydown and records page mutations, every keyed send and its answer, the stand-in's actual response and times, and every trigger attempt.
@@ -1452,7 +1451,6 @@ Their complete logs are retained in the same layout.
 The call in `.github/workflows/dispatch-browser-nightly.yaml` passes no `ci-ok-changes`.
 Its by-name `bazel test --config=ci` steps upload no BEP artifact and retain no passing target's `test.log`.
 Native browser commands outside Bazel print their output in the GitHub job log.
-The `ask-card` job's `bun run e2e:ask-card:run` command has no early preload and remains outside complete collector coverage.
 
 The Bazel browser targets with an early timing preload label CI evidence with five CI identity fields: `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, `GITHUB_JOB`, `RUNNER_NAME` and `GITHUB_SHA`.
 No target inherits them, since a per-run value in a test's environment is in its action key and would make every run's key unique.

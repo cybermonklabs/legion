@@ -34,8 +34,8 @@ visual review and the embedder job, over every row, the ask card's among them. T
 pull-request lane, which ran the rows titled `@pr` in group targets of its own, and its reference
 rows are deleted; each of their rows runs in this lane.
 
-The ask-card target runs on a pull request that reaches it and in every merge group, train run and
-full run, where its result is never cached ([its placement](ci-job-test-x86_64.md#ask-card-placement)).
+The ask card's Rewrite, Define, menu and Quote reply specs run in this lane alone, once in each
+merge group, train run and full run ([the ask-card rows](ci-job-test-x86_64.md#ask-card-placement)).
 
 The parallel projects' rows run as spec groups. Each group is one Bazel test target,
 `e2e_full_shard_<n>` (packages/dispatch/BUILD.bazel), that
@@ -1728,8 +1728,8 @@ runs, makes both (packages/dispatch/package.json).
 
 ## Ask card
 
-The ask-card target runs on the graph-selected x86 legs. Its rows also run in the full
-browser lane; the nightly workflow does not run a separate ask-card job.
+The ask card's specs run in the full browser lane alone; no x86 target or nightly job runs them
+again ([the ask-card rows](ci-job-test-x86_64.md#ask-card-placement)).
 
 ## The visual review, its docker run and its budgets
 

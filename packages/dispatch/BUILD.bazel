@@ -1274,42 +1274,6 @@ step_test(
     ],
 )
 
-# Job test-x86_64: the ask-card suite. Its run writes under
-# e2e/test-results/e2e_ask_card (--output), and exclusive runs it alone in its leg.
-# It carries neither slow nor merge-group-placement: a pull request that reaches it runs it, and
-# every merge group, train run and scheduled run runs it, uncached (requires-network, no-sandbox).
-step_test(
-    name = "e2e_ask_card",
-    timeout = "moderate",
-    command = _BUILT + [
-        "bun",
-        "run",
-        "e2e:ask-card:run",
-        "--",
-        "--output",
-        "e2e/test-results/e2e_ask_card",
-    ],
-    data = _BUILT_DATA + [":e2e_harness_data"] + [
-        "e2e/ask-card-define.e2e.ts",
-        "e2e/ask-card-menu.e2e.ts",
-        "e2e/ask-card-quote.e2e.ts",
-        "e2e/ask-card-rewrite.e2e.ts",
-    ],
-    directory = "packages/dispatch",
-    env_inherit = [
-        "DISPATCH_E2E_PG_CONNECTIONS",
-        "DISPATCH_E2E_PG_IMAGE",
-        "HOME",
-    ],
-    tags = [
-        "exclusive",
-        "leg-prepare:dispatch-host",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
-)
-
 # The visual job (the full lane): "Browser-test dispatch dashboard against its baselines", with
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(

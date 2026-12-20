@@ -23,7 +23,8 @@ import { rowLimit } from "./bounded-subprocess";
 import { listing, projectArguments, retained } from "./playwright-listing";
 
 /** Three listings read one config: the default selection, the full lane's actual projects, and
- *  the native ask-card command's selection. Start them here so collection runs concurrently. */
+ *  Chromium and the iPhone project over the four ask-card specs, whose rows the full lane alone
+ *  runs. Start them here so collection runs concurrently. */
 const defaultSelection = retained(listing(import.meta.url, "e2e/playwright.config.ts", {}));
 
 // Hold the lane to the projects the script names, not a second list that can miss a script change.
@@ -34,9 +35,18 @@ const fullSelection = retained(
 const manifest = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf8")
 ) as { scripts: Record<string, string> };
-const askCardCommand = manifest.scripts["e2e:ask-card:run"].split(/\s+/u);
+const askCardFiles = [
+  "ask-card-rewrite.e2e.ts",
+  "ask-card-define.e2e.ts",
+  "ask-card-menu.e2e.ts",
+  "ask-card-quote.e2e.ts",
+];
+const askCardProjects = ["chromium", "iphone"];
 const askCardSelection = retained(
-  listing(import.meta.url, "e2e/playwright.config.ts", {}, askCardCommand.slice(4))
+  listing(import.meta.url, "e2e/playwright.config.ts", {}, [
+    ...projectArguments(askCardProjects),
+    ...askCardFiles.map((file) => `e2e/${file}`),
+  ])
 );
 const rowKey = (row: Pick<ListedRow, "project" | "file" | "title">) =>
   JSON.stringify([row.project, row.file, row.title]);
@@ -45,29 +55,22 @@ test("the script names the full lane's projects", () => {
   expect(new Set(fullProjects).size).toBe(fullProjects.length);
 });
 
+// The ask-card specs' Chromium and iPhone rows ran a second time in an x86_64 target of their own
+// (`e2e_ask_card`, `bun run e2e:ask-card:run`), which is deleted: the full lane runs each of them.
 test(
-  "the full lane covers all four ask-card specs across Chromium and iPhone",
+  "the full lane runs every Chromium and iPhone row of the four ask-card specs, and no other target does",
   async () => {
-    expect(askCardCommand.slice(0, 4)).toEqual([
-      "playwright",
-      "test",
-      "--config",
-      "e2e/playwright.config.ts",
-    ]);
-    const files = [
-      "ask-card-rewrite.e2e.ts",
-      "ask-card-define.e2e.ts",
-      "ask-card-menu.e2e.ts",
-      "ask-card-quote.e2e.ts",
-    ];
-    const projects = ["chromium", "iphone"];
+    const projects = askCardProjects;
+    const files = askCardFiles;
     const askCard = rowsOfListing(await askCardSelection);
     expect([...new Set(askCard.map((row) => row.project))].sort()).toEqual([...projects].sort());
     expect([...new Set(askCard.map((row) => row.file))].sort()).toEqual([...files].sort());
+    for (const project of projects) expect(fullProjects).toContain(project);
     const full = rowsOfListing(await fullSelection);
     for (const project of projects) {
       for (const file of files) {
         const expected = askCard.filter((row) => row.project === project && row.file === file);
+        expect(expected.length).toBeGreaterThan(0);
         expect(
           full
             .filter((row) => row.project === project && row.file === file)
@@ -76,6 +79,9 @@ test(
         ).toEqual(expected.map(rowKey).sort());
       }
     }
+    const scripts = Object.keys(manifest.scripts);
+    expect(scripts.filter((name) => name.startsWith("e2e:ask-card"))).toEqual([]);
+    expect(buildText).not.toContain('name = "e2e_ask_card"');
   },
   rowLimit("listing")
 );

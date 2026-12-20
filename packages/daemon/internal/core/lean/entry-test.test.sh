@@ -172,6 +172,13 @@ line_is fuzz-clean ' target=step_stub_fuzz_compare seeds=42 differences=0 first_
 run fuzz-fail fuzz FUZZ_STUB=fail
 exits fuzz-fail nonzero
 line_is fuzz-fail ' seeds=9 differences=1 first_seed=77 last_seed=77 '
+if [ "$(cat "$work/run-fuzz-fail/outputs/FuzzStub/seed-77" 2> /dev/null)" = $'go test fuzz v1\nuint64(77)' ] &&
+  grep -q "its input is kept in $work/run-fuzz-fail/outputs/FuzzStub" "$work/run-fuzz-fail/err"; then
+  pass "fuzz-fail: the failing seed is kept as its corpus file, and the run says where"
+else
+  fail "fuzz-fail: no outputs/FuzzStub/seed-77 holding the corpus lines, or no line naming it"
+  ls -R "$work/run-fuzz-fail/outputs" >&2 || true
+fi
 
 run fuzz-kept fuzz FUZZ_STUB=kept
 exits fuzz-kept nonzero
