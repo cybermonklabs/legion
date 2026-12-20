@@ -36,8 +36,8 @@ import (
 // agent_roster_state to the newest answered roster stored in route_roster. unread_counter_test.go
 // holds the third, user_agent_unread, the same way.
 //
-// The tests are written before the kept values exist, so they name the head's tables and fill
-// batches in SQL text, and reference one Go symbol the base lacks, the boot's fill
+// The tests name the head's tables and fill batches in SQL text, and reference one Go symbol the
+// base lacks, the boot's fill
 // (store.Store.FillAgentProjection), in the row that races it: on the base tree every row's write
 // runs, and its comparison then fails naming the table or function the base has not, once that
 // method is supplied for the file to build.

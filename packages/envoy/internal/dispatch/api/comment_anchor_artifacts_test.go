@@ -22,7 +22,7 @@ import (
 )
 
 // comment_anchor_artifacts_test.go holds comment_anchor_artifacts, the kept table the /api/v2
-// artifact= comment page reads (dispatch://INFRA-7293, the architect's D6 and D11), to
+// artifact= comment page reads, to
 // what it keeps: after each writer of a comment, and after the boot's fill, the table holds one row
 // for each comment on an issue whose anchor names a document, with the comment's issue_key, its
 // anchor->>'artifact_id' and its created_at, and no other row.
@@ -795,8 +795,7 @@ func anchorFillRows() []anchorArtifactsRow {
 // it, moves the comment to another owner, dates it or stamps it deleted, a delete, a copy of a
 // row, the as-of corpus derivation, and the boot's fill, its rerun and writes racing it,
 // comment_anchor_artifacts holds one row for each comment on an issue whose anchor names a
-// document, with its issue_key, its anchor->>'artifact_id' and its created_at, and no other row
-// (D6, D11).
+// document, with its issue_key, its anchor->>'artifact_id' and its created_at, and no other row.
 func TestTheAnchorArtifactsTableEqualsTheCommentsAfterEachWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("listseed's inserts (the list pages' corpus)", func(t *testing.T) {

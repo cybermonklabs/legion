@@ -1,7 +1,7 @@
 -- 20261218171514_comment_anchor_artifacts_fill.up.sql
 --
 -- The boot's fill of comment_anchor_artifacts (20261218171513) for the comments stored before its
--- triggers went live (dispatch://INFRA-7293, the architect's D6 and D11): its cursor row and the
+-- triggers went live: its cursor row and the
 -- function one batch of it runs (store.FillCommentAnchorArtifacts). It touches no table but the
 -- one it creates.
 

@@ -761,8 +761,12 @@ func TestASavedOldParentFindsTheCycleAnotherTransactionClosed(t *testing.T) {
 
 // unreadDebt is what a transaction owes user_agent_unread, read through tx: its owed pairs, its
 // seeds and its saved old parents (kept_values_owed_ready), with the kept rows it sees, each row as
-// text, in a fixed order.
-type unreadDebt struct{ pairs, seeds, parents, kept []string }
+// text, in a fixed order, and the mark that tells its settle something is owed
+// (dispatch.kept_values_owed).
+type unreadDebt struct {
+	pairs, seeds, parents, kept []string
+	owing                       string
+}
 
 func readUnreadDebt(t *testing.T, tx pgx.Tx) unreadDebt {
 	t.Helper()
@@ -773,7 +777,12 @@ func readUnreadDebt(t *testing.T, tx pgx.Tx) unreadDebt {
 		}
 		return rows
 	}
+	var owing string
+	if err := tx.QueryRow(context.Background(), `select coalesce(current_setting('dispatch.kept_values_owed', true), '')`).Scan(&owing); err != nil {
+		t.Fatalf("read the transaction's owing mark: %v", err)
+	}
 	return unreadDebt{
+		owing: owing,
 		pairs: read("owed pairs", `
 			select coalesce(array_agg(o.login || '/' || o.session_id order by o.login, o.session_id), '{}')
 			  from pg_temp.user_agent_unread_owed o`),
@@ -794,7 +803,7 @@ func readUnreadDebt(t *testing.T, tx pgx.Tx) unreadDebt {
 func requireDebt(t *testing.T, what string, got, want unreadDebt) {
 	t.Helper()
 	if !slices.Equal(got.pairs, want.pairs) || !slices.Equal(got.seeds, want.seeds) ||
-		!slices.Equal(got.parents, want.parents) || !slices.Equal(got.kept, want.kept) {
+		!slices.Equal(got.parents, want.parents) || !slices.Equal(got.kept, want.kept) || got.owing != want.owing {
 		t.Errorf("after %s, the transaction owes and keeps %+v, want %+v", what, got, want)
 	}
 }
@@ -822,8 +831,8 @@ func TestUnreadGuardsAndDebtRollBackWithTheirSavepoint(t *testing.T) {
 		t.Fatalf("write a reply: %v", err)
 	}
 	owed := readUnreadDebt(t, tx)
-	if len(owed.pairs) == 0 || len(owed.seeds) == 0 || len(owed.parents) == 0 {
-		t.Fatalf("a read mark and a reply owe %+v, want a pair, a seed and a saved parent", owed)
+	if len(owed.pairs) == 0 || len(owed.seeds) == 0 || len(owed.parents) == 0 || owed.owing != "on" {
+		t.Fatalf("a read mark and a reply owe %+v, want a pair, a seed, a saved parent and the owing mark", owed)
 	}
 	execAll(t, tx, "open the savepoint of the move", `savepoint moved`)
 	if err := rig.exec(ctx, tx, ancestryRetarget, "R"); err != nil {
@@ -833,8 +842,8 @@ func TestUnreadGuardsAndDebtRollBackWithTheirSavepoint(t *testing.T) {
 	if held := guardsHeld(t, tx); held == 0 {
 		t.Errorf("the settlement of a direct message's move holds no guard")
 	}
-	if settledDebt := readUnreadDebt(t, tx); len(settledDebt.pairs) != 0 || len(settledDebt.seeds) != 0 {
-		t.Errorf("the settlement inside the savepoint left %+v owed, want no pair and no seed", settledDebt)
+	if settledDebt := readUnreadDebt(t, tx); len(settledDebt.pairs) != 0 || len(settledDebt.seeds) != 0 || settledDebt.owing != "" {
+		t.Errorf("the settlement inside the savepoint left %+v owed, want no pair, no seed and no owing mark", settledDebt)
 	}
 	execAll(t, tx, "roll the move back", `rollback to savepoint moved`)
 	if held := guardsHeld(t, tx); held != 0 {

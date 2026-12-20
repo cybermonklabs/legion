@@ -1,7 +1,7 @@
 -- 20261218171513_comment_anchor_artifacts.up.sql
 --
--- The document each comment of an issue is anchored in, kept in a table of its own
--- (dispatch://INFRA-7293, the architect's D6 and D11): comment_anchor_artifacts holds one row for
+-- The document each comment of an issue is anchored in, kept in a table of its own:
+-- comment_anchor_artifacts holds one row for
 -- each comment whose issue_key is not null and whose anchor->>'artifact_id' is not null, with that
 -- issue_key, that artifact_id and the comment's created_at. GET
 -- /api/v2/issues/{key}/comments?artifact=<document id> reads one page of ids and its total from

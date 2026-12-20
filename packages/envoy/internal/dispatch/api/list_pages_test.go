@@ -32,9 +32,9 @@ import (
 )
 
 // list_pages_test.go holds the agents, marks and comment lists of /api/v2 to reading at most one
-// page of rows in SQL (dispatch://INFRA-7293, R1 and the Design, check c-pages). Each
-// test reads through the HTTP handler and SQL alone, and names the kept tables and indexes later
-// tasks build (agent_roster, agent_activity, user_agent_unread, comments_artifact_created,
+// page of rows in SQL. Each test reads through the HTTP handler and SQL alone, and names the kept
+// tables and indexes this change adds (agent_roster, agent_activity, user_agent_unread,
+// comments_artifact_created,
 // comment_anchor_artifacts) only in SQL text and in the names it compares a plan's
 // with, so the same file runs on the base tree, where each of its tests of what the head changes
 // fails, naming the rows a page read, the table it lacks or the position it refuses, and at the

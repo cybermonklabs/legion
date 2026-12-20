@@ -124,7 +124,7 @@ $$;
 -- last move reach a power of two (Brent's cycle detection), so it takes fewer than three steps for
 -- each message it reaches; it then walks the cycle once from the id it kept, which is on it, for
 -- its least member. It is the one function that says what a message's root is, for the pairs owed
--- at a statement (user_agent_unread_pair_of) and for the settle's guards (user_agent_unread_roots).
+-- at a statement (user_agent_unread_pair_of).
 create function user_agent_unread_root_of(start_id uuid, old_view boolean) returns uuid language plpgsql stable as $$
 declare
   v_id uuid := start_id;

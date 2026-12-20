@@ -1199,8 +1199,8 @@ the database step 2 filled is dumped there (`pg_dump -Fd`, one job a CPU) before
 again in its place with `after_first_boot: true`, and Dispatch starts again for step 4. The kept
 dump is then the corpus with that build's one-time passes that run before the server listens
 settled (the session-title fill and the decisions step's first phase among them), as production's
-database holds them: the first boot on this corpus takes hours, its decisions step's first phase
-the most of it. A run that fails before the second dump keeps the dump before the boot.
+database holds them: the first boot on this corpus takes hours. A run that fails before the
+second dump keeps the dump before the boot.
 With `LOADTEST_CORPUS_DUMP_IN=<path>`, such a dump is restored into the new database
 (`pg_restore -j`, log `$LOADTEST_ROOT/logs/corpus-restore.log`) in place of steps 1 and 2, and
 step 3's boot migrates it to the selected build's schema and runs that build's boot passes and
