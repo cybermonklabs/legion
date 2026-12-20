@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { dispatchJsonLogLine, dispatchLogLine } from "./dispatch-log-line";
+import { jsonLogFields, logFields } from "../../../packages/dispatch/scripts/dispatch-log-line";
+import { type DispatchLogLine, dispatchJsonLogLine, dispatchLogLine } from "./dispatch-log-line";
 
 // lib/dispatch-log-line.ts over the stderr of two local starts of Dispatch, each serving a read of
 // the results route and of the v2 checks route on the agent token: testdata/dispatch-log/text.stderr
@@ -115,5 +116,38 @@ describe("dispatchJsonLogLine, for a reader of the head's own server", () => {
       expect(Number.isInteger(stop?.fields[count]), count).toBe(true);
     }
     expect(stop?.fields.record_error).toBeUndefined();
+  });
+});
+
+// packages/dispatch/scripts/dispatch-log-line.ts holds a copy of this reader for that package's
+// programs, with one difference of shape: its fields hold the severity and the message among them.
+// Both copies must take and refuse the same lines.
+describe("packages/dispatch's copy of the reader", () => {
+  const nearMisses = [
+    '{"time":"2026-12-18T17:51:17Z","message":"dispatch: request"}',
+    '{"time":"2026-12-18T17:51:17Z","severity":"INFO"}',
+    '{"severity":5,"message":"dispatch: request"}',
+    '{"severity":"INFO","message":null}',
+    '{"time":"2026-12-18T17:51:17Z","level":"INFO","msg":"dispatch: request"}',
+    '["INFO","dispatch: request"]',
+    '"dispatch: request"',
+    head[0]?.slice(0, -1) ?? "",
+    'time=2026-12-18T17:51:17Z msg="dispatch: request"',
+    "time=2026-12-18T17:51:17Z level=INFO",
+    'time=2026-12-18T17:51:17Z level=WARN msg="a \\"quoted\\" word" path=/x',
+    "  ✓  1 [chromium] › e2e/doc-links.e2e.ts › a row",
+    "",
+  ];
+  const asFields = (line: DispatchLogLine | undefined) =>
+    line === undefined
+      ? undefined
+      : { ...line.fields, message: line.message, severity: line.severity };
+
+  test("takes the captured lines of both forms, and refuses the near misses, as this one does", () => {
+    for (const line of [...text, ...head, ...nearMisses]) {
+      expect(logFields(line), line).toEqual(asFields(dispatchLogLine(line)));
+      expect(jsonLogFields(line), line).toEqual(asFields(dispatchJsonLogLine(line)));
+    }
+    for (const line of nearMisses.slice(0, 7)) expect(jsonLogFields(line), line).toBeUndefined();
   });
 });

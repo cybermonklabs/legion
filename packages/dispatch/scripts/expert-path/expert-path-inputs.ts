@@ -20,7 +20,7 @@ import {
   type TimingMarkName,
   type WritePressName,
 } from "../../web/src/lib/timing-contract";
-import { jsonLogFields, logFields } from "../dispatch-log-line";
+import { logFields } from "../dispatch-log-line";
 
 const REQUEST = "dispatch: request";
 const FLEET = "dispatch: every live server process serves one build; announced it";
@@ -475,9 +475,13 @@ function projectLogEntry(entry: unknown): LogRow | undefined {
   if (log.message === LISTENER_SEND) return listenerLog(log);
 }
 
+// A JSON line is a server line, another program's (the listener's) or a Cloud Logging entry, so it
+// is read as any JSON object, not through the server-line reader.
 export function projectLogLine(source: string): LogRow | undefined {
   if (!source.startsWith("{")) return projectLogEntry(source);
-  return projectLogEntry(jsonLogFields(source) ?? fail("The log file returned invalid JSON."));
+  return projectLogEntry(
+    record(parseJSON(source, "The log file")) ?? fail("The log file returned invalid JSON.")
+  );
 }
 
 function* projectLogEntries(entries: unknown[]): Generator<LogRow> {

@@ -9,18 +9,23 @@
  *  reader of this tree's own server alone reads the JSON form (`jsonLogFields`); one that can read
  *  another build's lines reads both (`logFields`). */
 
-/** The members of `line`, one JSON object; undefined for any other line: a text line, a JSON value
- *  that is no object, and a line still being written. */
+/** The members of `line`, one JSON object with a string `severity` and `message`, as
+ *  scripts/e2e/lib/dispatch-log-line.ts's `dispatchJsonLogLine` takes it; undefined for any other
+ *  line: a text line, a JSON value that is no object or lacks either string, and a line still
+ *  being written. */
 export function jsonLogFields(line: string): Readonly<Record<string, unknown>> | undefined {
   if (!line.startsWith("{")) return undefined;
+  let fields: unknown;
   try {
-    const fields: unknown = JSON.parse(line);
-    return typeof fields === "object" && fields !== null && !Array.isArray(fields)
-      ? (fields as Record<string, unknown>)
-      : undefined;
+    fields = JSON.parse(line);
   } catch {
     return undefined;
   }
+  if (typeof fields !== "object" || fields === null || Array.isArray(fields)) return undefined;
+  const { severity, message } = fields as Record<string, unknown>;
+  return typeof severity === "string" && typeof message === "string"
+    ? (fields as Record<string, unknown>)
+    : undefined;
 }
 
 /** The fields of `line` in either form: a JSON line's members (`jsonLogFields`), or a text line's

@@ -600,7 +600,7 @@ for (const [label, announcement, reason] of [
   [
     "an announcement of the fleet's commit whose entry holds no time as Logging writes one",
     [{ ...announcementEntry(0, fleetSha), timestamp: "yesterday" }],
-    `the log entry of the fleet's announcement of ${fleetSha} holds the time yesterday`,
+    `the announcement of ${fleetSha} holds the time yesterday`,
   ],
 ] as const) {
   test(

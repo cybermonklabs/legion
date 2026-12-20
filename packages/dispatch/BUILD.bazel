@@ -1494,13 +1494,15 @@ filegroup(
 # (live-conversation-sender-check.test.ts imports scripts/e2e/lib/live-conversation-check.ts, which
 # checks each frame with it), the Cloud Logging entries of the head server's lines that
 # c-server-production-route-p90.test.ts reads beside this package's production-look tests, with the
-# entry of an earlier build's text access line it reads beside them, and the listening lines
-# report-port.test.ts reads.
+# entry of an earlier build's text access line it reads beside them, the listening lines
+# report-port.test.ts reads, and the scripts' reader of Dispatch's lines, which
+# dispatch-log-line.test.ts holds to scripts/e2e/lib's own.
 filegroup(
     name = "reads_scripts_e2e_lib",
     srcs = [
         "e2e/__tests__/fixtures/dispatch-cloud-lines.json",
         "e2e/__tests__/fixtures/dispatch-text-lines.json",
+        "scripts/dispatch-log-line.ts",
         "web/src/features/agent-view/renderable-frame.ts",
         ":dispatch_listening_lines",
     ],

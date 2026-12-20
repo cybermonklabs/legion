@@ -67,7 +67,7 @@ func TestNativeReceiptServerEmissionAndReaderSmoke(t *testing.T) {
 	stepDone("boot to healthy")
 	process.call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 	stepDone("API request")
-	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(map[string]any) bool { return true })
+	serverReading(t, process, "the initial sampled pass to finish before shutdown", func(logtest.Line) bool { return true })
 	stepDone("sampled pass")
 	process.Terminate(t)
 	process.WaitExit(t, "draining native receipts")

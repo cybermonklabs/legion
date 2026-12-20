@@ -433,10 +433,10 @@ hold_roles() {
 # prints why on stderr and exits 2, as a refusal above does;
 # a look that waits prints its line on stdout and exits 3. `fetch` reads the caller's `max_time_s`
 # and `work`, `fleet_commit` its `base` and `work`, `carries` its `merge` (MERGE_SHA, checked) and
-# `work`, `container_log`, through which `access_log` reads, its `work` and LOGGING_PROJECT,
-# `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and `fleet_waits` its
-# `fleet`, `since_s` and `since` as the caller leaves them. Each look sends a probe of its own
-# reads, whose steps come last and name what they read of the look.
+# `work`, `container_log`, through which `access_log` and `announcements` read, its `work` and
+# LOGGING_PROJECT, `announcement`, through which `fleet_since` reads, its `fleet` and `work`, and
+# `fleet_waits` its `fleet`, `since_s` and `since` as the caller leaves them. Each look sends a
+# probe of its own reads, whose steps come last and name what they read of the look.
 
 # cannot_measure WHY: the look cannot measure (exit 2).
 cannot_measure() {
@@ -566,13 +566,16 @@ container_log() {
 # lib-baseline.sh sources this file twice.
 entry_fields="$(<"$(dirname "${BASH_SOURCE[0]}")/dispatch-lines.jq")"
 
+# The term of a Logging filter that matches Dispatch's access line in either form a build writes
+# it. Not readonly, as entry_fields.
+access_term='(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")'
+
 # access_log TERM...: the entries of Dispatch's access log in production's container logs that each
 # TERM of a Logging filter matches as well (container_log), one a line in $work/requests
 # (entry_fields' `record`): the entry's time, method, route, path, user_agent, status, elapsed_ms
 # and bytes. An answer that is no list of entries ends the look, which cannot measure.
 access_log() {
-  container_log --format=json \
-    '(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")' "$@"
+  container_log --format=json "$access_term" "$@"
   jq -r "$entry_fields"'.[] | fields as $f | select($f.message == "dispatch: request")
     | [.timestamp, $f.method, $f.route, $f.path, $f.user_agent, $f.status, $f.elapsed_ms, $f.bytes]
     | record' "$work/log" >"$work/requests" 2>"$work/jq" ||
@@ -590,37 +593,57 @@ request_numbers() {
   elapsed=$((10#$2))
 }
 
-# announcement: the server's newest announcement of a build in production's container logs over
-# the 7 days before now, in either form (entry_fields): the line whose message is
-# `dispatch: every live server process serves one build; announced it`, which the server writes
-# once, when every live server process serves one build
-# (packages/envoy/internal/dispatch/startup/started.go). Sets `announced`, the commit the line's
-# `commit` field names, empty where the log holds no such line or the line names no commit; and
-# `announced_s`, the entry's time in seconds since the epoch, a fraction of a second counted as a
-# whole one, so that three hours from it are never less than three hours of the build, and 0 where
-# the line names another commit than the fleet's, whose time no look reads. An answer that is no
+# announcements [FLAG...] [TERM...]: the server's announcements of a build in production's
+# container logs that each TERM of a Logging filter matches as well, in either form
+# (entry_fields): the line whose message is `dispatch: every live server process serves one build;
+# announced it`, which the server writes once, when every live server process serves one build
+# (packages/envoy/internal/dispatch/startup/started.go). container_log reads them with each FLAG
+# and then --format=json. Writes $work/announcements, one line each in the order Logging answers
+# them (entry_fields' `record`): the entry's time and the line's `commit`. An answer that is no
 # list of entries ends the look, which cannot measure.
-announcement() {
-  local entry time='' commit='' whole fraction
+announcements() {
   local message='dispatch: every live server process serves one build; announced it'
-  local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
-  announced='' announced_s=0
-  container_log --freshness=7d --order=desc --limit=1 --format=json \
-    "(textPayload:\"msg=\\\"$message\\\"\" OR jsonPayload.message=\"$message\")"
-  entry="$(jq -r --arg message "$message" "$entry_fields"'.[0] // empty | fields as $f
-    | select($f.message == $message) | [.timestamp, $f.commit] | record' "$work/log" 2>"$work/jq")" ||
+  local -a flags=()
+  while [[ "${1:-}" == --* ]]; do
+    flags+=("$1")
+    shift
+  done
+  container_log "${flags[@]}" --format=json \
+    "(textPayload:\"msg=\\\"$message\\\"\" OR jsonPayload.message=\"$message\")" "$@"
+  jq -r --arg message "$message" "$entry_fields"'.[] | fields as $f | select($f.message == $message)
+    | [.timestamp, $f.commit] | record' "$work/log" >"$work/announcements" 2>"$work/jq" ||
     cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
-  IFS=$'\x1f' read -r time commit <<<"$entry" || true
-  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 0
-  announced="$commit"
-  [[ "$announced" == "$fleet" ]] || return 0
-  [[ "$time" =~ $entry_time ]] ||
-    cannot_measure "the log entry of the fleet's announcement of $announced holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
-  # shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+}
+
+# announced_at COMMIT TIME: sets `announced_s`, TIME, the entry time of the announcement of COMMIT,
+# in seconds since the epoch, a fraction of a second counted as a whole one, so that a window from
+# it never holds a second of the build before. A time not as Logging writes it ends the look,
+# which cannot measure.
+# shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+announced_at() {
+  local whole fraction
+  [[ "$2" =~ ^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$ ]] ||
+    cannot_measure "the announcement of $1 holds the time $2, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
   whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
   epoch whole
   announced_s="$epoch_s"
   [[ "$fraction" != *[1-9]* ]] || announced_s=$((announced_s + 1))
+}
+
+# announcement: the server's newest announcement of a build over the 7 days before now
+# (announcements). Sets `announced`, the commit the line's `commit` field names, empty where the
+# log holds no such line or the line names no commit; and `announced_s`, the entry's time
+# (announced_at), so that three hours from it are never less than three hours of the build, and 0
+# where the line names another commit than the fleet's, whose time no look reads.
+announcement() {
+  local time='' commit=''
+  announced='' announced_s=0
+  announcements --freshness=7d --order=desc --limit=1
+  IFS=$'\x1f' read -r time commit <"$work/announcements" || true
+  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || return 0
+  announced="$commit"
+  [[ "$announced" == "$fleet" ]] || return 0
+  announced_at "$announced" "$time"
 }
 
 # fleet_since NOW: sets `since_s`, the start of a look's three hours, in seconds since the epoch;

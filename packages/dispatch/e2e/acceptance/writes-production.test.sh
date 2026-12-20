@@ -7,12 +7,13 @@
 #
 # The fixture holds earlier builds' text lines, for POST /api/v1/issues/{key}/comments: an entry
 # whose quoted user agent carries `status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1
-# db_wait_ms=1` before the handler's own fields (status=201 elapsed_ms=3000 db_calls=60), so a
-# look that reads the first run reads a p95 of 120 and passes; one entry written twice, as Cloud
-# Logging's paged read can, so a look that counts lines reads n=5; an entry of a session whose
-# user agent carries ` caller_kind=user `; and entries of other routes, one whose user agent
-# carries the comment route's head. This tree's JSON lines come from the captured server lines of
-# ../__tests__/fixtures/dispatch-cloud-lines.json, stored as Logging stores them (jsonPayload).
+# db_wait_ms=1` beside the line's own fields (status=201 elapsed_ms=3000 db_calls=60), so a look
+# that read fields inside a quoted value would read a p95 of 120 and pass; one entry written
+# twice, as Cloud Logging's paged read can, so a look that counts lines reads n=5; an entry of a
+# session whose user agent carries ` caller_kind=user `; and entries of other routes, one whose
+# user agent carries the comment route's method and route. This tree's JSON lines come from the
+# captured server lines of ../__tests__/fixtures/dispatch-cloud-lines.json, stored as Logging
+# stores them (jsonPayload).
 #
 # Usage: bash packages/dispatch/e2e/acceptance/writes-production.test.sh
 
@@ -59,11 +60,11 @@ refused() {
     "$(<"$scratch/err")"
 }
 
-case_ "every caller: the handler's run, each entry once" 1 \
+case_ "every caller: the line's own status and timings, each entry once" 1 \
   "$comments caller=all $window n=4 ok=75.0 p50=80 p95=3000 p99=3000 db_calls_p50=37 db_calls_p95=60 db_share=0.69 verdict=OVER" \
   LOG_FILE="$lines" ROUTES="$comments" CALLER=all MIN_N=4
 
-case_ "people: the caller_kind after the path, not the user agent's" 1 \
+case_ "people: the line's caller_kind, not one inside a quoted user agent" 1 \
   "$comments caller=user $window n=2 ok=100.0 p50=40 p95=3000 p99=3000 db_calls_p50=37 db_calls_p95=60 db_share=0.90 verdict=OVER" \
   LOG_FILE="$lines" ROUTES="$comments" CALLER=user MIN_N=2
 
@@ -114,12 +115,12 @@ case_ "a week's count of lines" 1 \
   "$comments caller=all $window n=100000 ok=100.0 p50=50000 p95=95000 p99=99000 db_calls_p50=50000 db_calls_p95=95000 db_share=0.00 verdict=OVER" \
   LOG_FILE="$scratch/bulk.json" ROUTES="$comments" CALLER=all
 
-# A field a client writes after the handler's timings: the browser's build, as any caller's
-# Dispatch-Web-Build header gives it, here carrying a run of timings of its own.
+# A field a client writes after the line's own timings: the browser's build, as any caller's
+# Dispatch-Web-Build header gives it, here holding timings of its own inside its quoted value.
 jq -n --arg text 'level=INFO msg="dispatch: request" method=POST route=/api/v1/asks/{id}/answer path=/api/v1/asks/a1/answer caller_kind=user caller=a-person user_agent=Mozilla/5.0 status=200 elapsed_ms=3000 bytes=500 db_ms=2700 db_calls=60 db_wait_ms=2 roster_wait_ms=0 web_build="x status=200 elapsed_ms=1 bytes=1 db_ms=1 db_calls=1 db_wait_ms=1"' \
   '[{timestamp: "2026-12-12T12:00:00.000000000Z", insertId: "webbuild0000001", textPayload: $text}]' \
   >"$scratch/web-build.json"
-case_ "a run of timings in a quoted field after the handler's is the client's" 1 \
+case_ "timings inside a quoted field a client wrote are not the line's" 1 \
   "POST /api/v1/asks/{id}/answer caller=user $window n=1 ok=100.0 p50=3000 p95=3000 p99=3000 db_calls_p50=60 db_calls_p95=60 db_share=0.90 verdict=OVER" \
   LOG_FILE="$scratch/web-build.json" ROUTES='POST /api/v1/asks/{id}/answer' CALLER=user MIN_N=1
 

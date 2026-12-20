@@ -117,13 +117,10 @@ carried() {
 
 # carried_since NOW: sets `since_s`, the start of the window of MERGE_SHA in seconds since the
 # epoch, and `since_by`, what started it, as the header says: the oldest announcement of the
-# unbroken run of builds that carry MERGE_SHA, read back to the time MERGE_SHA was committed; else
-# FLEET_SINCE where FLEET_COMMIT carries it; else NOW.
-# shellcheck disable=SC2034 # `epoch` reads `whole` through its name
+# unbroken run of builds that carry MERGE_SHA (lib.sh's announcements, newest first), read back to
+# the time MERGE_SHA was committed; else FLEET_SINCE where FLEET_COMMIT carries it; else NOW.
 carried_since() {
-  local merged time commit whole fraction
-  local message='dispatch: every live server process serves one build; announced it'
-  local entry_time='^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z$'
+  local merged time commit
   since_s=0 since_by=''
   if ! merged="$(gh api "repos/cybermonklabs/legion/commits/$merge" --jq .commit.committer.date \
     2>"$work/gh" </dev/null)"; then
@@ -132,22 +129,14 @@ carried_since() {
   fi
   [[ "$merged" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
     cannot_measure "GitHub answered $merged as the time $merge was committed, not a time"
-  container_log --order=desc --format=json \
-    "(textPayload:\"msg=\\\"$message\\\"\" OR jsonPayload.message=\"$message\")" "timestamp>=\"$merged\""
-  jq -r --arg message "$message" "$entry_fields"'.[] | fields as $f | select($f.message == $message)
-    | [.timestamp, $f.commit] | record' "$work/log" >"$work/announcements" 2>"$work/jq" ||
-    cannot_measure "gcloud logging read answered no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
+  announcements --order=desc "timestamp>=\"$merged\""
   while IFS=$'\x1f' read -r time commit; do
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] ||
       cannot_measure "an announcement of production's build names no commit: $time"
     carried "$commit"
     [[ "$carried" == yes ]] || break
-    [[ "$time" =~ $entry_time ]] ||
-      cannot_measure "the announcement of $commit holds the time $time, not one as Logging writes it (YYYY-MM-DDTHH:MM:SS[.fraction]Z)"
-    whole="${BASH_REMATCH[1]}Z" fraction="${BASH_REMATCH[2]}"
-    epoch whole
-    since_s="$epoch_s" since_by="the announcement of $commit" since_commit="$commit"
-    [[ "$fraction" != *[1-9]* ]] || since_s=$((since_s + 1))
+    announced_at "$commit" "$time"
+    since_s="$announced_s" since_by="the announcement of $commit" since_commit="$commit"
   done <"$work/announcements"
   ((since_s == 0)) || return 0
   if [[ -n "${FLEET_SINCE:-}${FLEET_COMMIT:-}" ]]; then
@@ -216,33 +205,25 @@ fi
 # `gcloud logging read --format=json` writes them, each counted once by its timestamp and
 # insertId, into $work/timings as `status elapsed_ms db_ms db_calls`, one line each. An answer that
 # is no list of entries, an entry without its timestamp and insertId, or an entry of the route
-# without its timings ends the look, which cannot measure.
-# shellcheck disable=SC2016 # the jq and awk programs name their own variables, not shell ones
+# without its timings ends the look, which cannot measure, on jq's error naming it.
+# shellcheck disable=SC2016 # the jq program names jq variables, not shell ones
 route_lines() {
-  jq -r --arg method "$1" --arg route "$2" --arg caller "$kind" "$entry_fields"'.[]
-    | if (.timestamp | type) != "string" or (.insertId | type) != "string" then
-        ["not an entry (an object with its timestamp and insertId)", (tojson | .[:300])]
-      else
-        fields as $f
-        | select($f.message == "dispatch: request" and $f.method == $method and $f.route == $route
-          and ($caller == "all" or $f.caller_kind == $caller))
-        | ["entry", .timestamp, .insertId, $f.status, $f.elapsed_ms, $f.db_ms, $f.db_calls,
-          (.textPayload // (.jsonPayload | tojson))]
-      end
-    | record' "$work/log" >"$work/entries" 2>"$work/jq" ||
-    cannot_measure "the log of $1 $2 is no list of entries: $(head -c 300 "$work/log" | tr '\n' ' ')"
-  awk -F $'\x1f' -v method="$1" -v route="$2" -v bad="$work/bad" '
-    $1 != "entry" { print $1 ": " $2 > bad; exit 1 }
-    ($2 FS $3) in seen { next }
-    { seen[$2 FS $3] = 1 }
-    $4 !~ /^[0-9]+$/ || $5 !~ /^[0-9]+$/ || $6 !~ /^[0-9]+$/ || $7 !~ /^[0-9]+$/ {
-      print "a line of " method " " route " lacks one of its timings (status, elapsed_ms, db_ms, db_calls): " $8 > bad
-      exit 1
-    }
-    { print $4, $5, $6, $7 }
-  ' "$work/entries" >"$work/timings" || {
-    [[ -s "$work/bad" ]] || cannot_measure "awk failed reading the log entries of $1 $2"
-    cannot_measure "$(head -c 600 "$work/bad")"
+  local why
+  jq -r --arg method "$1" --arg route "$2" --arg caller "$kind" "$entry_fields"'
+    if type == "array" then . else error("the log is no list of entries: \(tojson | .[:300])") end
+    | map(if (.timestamp | type) == "string" and (.insertId | type) == "string" then .
+        else error("not an entry (an object with its timestamp and insertId): \(tojson | .[:300])") end)
+    | unique_by([.timestamp, .insertId])[]
+    | . as $entry
+    | fields as $f
+    | select($f.message == "dispatch: request" and $f.method == $method and $f.route == $route
+      and ($caller == "all" or $f.caller_kind == $caller))
+    | [$f.status, $f.elapsed_ms, $f.db_ms, $f.db_calls] | map(tostring)
+    | if all(.[]; test("^[0-9]+$")) then join(" ")
+      else error("a line of \($method) \($route) lacks one of its timings (status, elapsed_ms, db_ms, db_calls): \($entry.textPayload // ($entry.jsonPayload | tojson))")
+      end' "$work/log" >"$work/timings" 2>"$work/jq" || {
+    why="$(head -c 600 "$work/jq")"
+    cannot_measure "${why#jq: error (at *): }"
   }
 }
 
@@ -262,8 +243,9 @@ for i in "${!methods[@]}"; do
   if [[ -n "${LOG_FILE:-}" ]]; then
     cp "$LOG_FILE" "$work/log"
   else
-    # access_log's read, each term in both forms, with each entry's timestamp and insertId.
-    terms=('(textPayload:"msg=\"dispatch: request\"" OR jsonPayload.message="dispatch: request")'
+    # access_log's term, with each other term in both forms too, and each entry's timestamp and
+    # insertId.
+    terms=("$access_term"
       "(textPayload:\"method=$method route=$route \" OR (jsonPayload.method=\"$method\" AND jsonPayload.route=\"$route\"))"
       "timestamp>=\"$from\"" "timestamp<\"$to\"")
     [[ "$kind" == all ]] || terms+=("(textPayload:\"caller_kind=$kind \" OR jsonPayload.caller_kind=\"$kind\")")
