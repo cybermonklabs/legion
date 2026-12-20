@@ -63,7 +63,7 @@ export function MarginColumn(props: MarginProps): ReactNode {
  *  leaves an issue and what its composer holds is there when they come back. */
 export function useMarginNeeded(layout: MarginLayout): boolean {
   const [needed, setNeeded] = useState(false);
-  if (!needed && (layout.drawer !== undefined || layout.isCompactViewport || layout.hasMargin)) {
+  if (!needed && (layout.drawer || layout.isCompactViewport || layout.hasMargin)) {
     setNeeded(true);
   }
   return needed;

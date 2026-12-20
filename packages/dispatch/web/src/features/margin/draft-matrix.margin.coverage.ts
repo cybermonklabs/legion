@@ -169,7 +169,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[21] }
   ),
   ...answers(
-    "useMarginNeeded | - | form | if (!needed && (layout.drawer !== undefined || layout.isCompactViewport || layout.hasMargin))",
+    "useMarginNeeded | - | form | if (!needed && (layout.drawer || layout.isCompactViewport || layout.hasMargin))",
     { reason: REASONS[21] }
   ),
   ...answers("MarginColumn | Margin | address prop | addressActs={addressActs}", {

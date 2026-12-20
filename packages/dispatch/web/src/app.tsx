@@ -728,18 +728,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
-  // A move inside the app to a route whose first screen draws Markdown starts the engine's load
-  // after its first paint, in parallel with its reads, as `main.tsx` starts it for the first
-  // route; a route that draws none downloads none of the engine (dispatch://INFRA-5939's
-  // page-weight report: 358,109 bytes of each such route's first load).
-  const drawsMarkdown = routeDrawsMarkdownAt(pathname);
+  // A route whose first screen draws Markdown runs the Markdown engine after its first paint, in
+  // parallel with its reads: the first route's chunk `main.tsx` has already fetched without
+  // running it, and a move inside the app fetches it here. A route that draws none downloads none
+  // of the engine (dispatch://INFRA-5939's page-weight report: 358,109 bytes of each such route's
+  // first load).
+  // The load is idempotent (`loadEngine` keeps the one promise), so a timer left by a move away
+  // starts nothing new and needs no clearing.
   useEffect(() => {
-    if (!drawsMarkdown) return;
-    const timer = window.setTimeout(() => {
-      void markdownEngine.warmMarkdownRenderer().catch(() => undefined);
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [drawsMarkdown]);
+    if (!routeDrawsMarkdownAt(pathname)) return;
+    setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
+  }, [pathname]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load
   // after the change each id the old key holds is written as a pin, so this runs once per
   // browser and Dispatch ends up holding the union of what each of the person's browsers had

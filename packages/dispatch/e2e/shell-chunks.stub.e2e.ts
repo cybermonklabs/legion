@@ -71,6 +71,9 @@ test("a route with no margin and no Markdown fetches neither the margin's chunks
   const sent = requestsOf(page);
   const settling = settled(page);
   await page.goto("/settings");
+  // The page and the shell around it drew, so the margin had its chance to mount: an absence read
+  // off a page that never drew would pass for any build.
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   await settling;
   expect(
     sent
@@ -87,21 +90,28 @@ test("the margin draws on an issue opened after the Inbox @pr", async ({ page, s
   await expect(page.getByTestId("desktop-margin-shell")).toBeVisible();
 });
 
-// The engine's load starts after the shell's first paint, not when the first body draws: a page
-// that waited for its body would fetch the engine only after its own read had answered. The stub
-// answers each read at once from its recording, so the order checked is of the requests' starts.
+// The engine's chunk is fetched before the app's first render on a page that draws Markdown
+// (`main.tsx`), not when the first body draws: a page that waited for its body would fetch it only
+// after its own read had answered. The stub answers each read at once from its recording, so the
+// order checked is of the requests' starts; the row waits for the two requests alone, since the
+// spec's body comes through the document room, which the stub does not replay.
 test("on a Markdown route the engine's chunk is requested before the issue read @pr", async ({
   page,
   scene,
 }) => {
   await page.setViewportSize({ height: 900, width: 1440 });
   const sent = requestsOf(page);
+  const issuePath = `/api/v1/issues/${scene.issueKey}`;
+  const both = Promise.all([
+    page.waitForRequest((request) => ENGINE.test(new URL(request.url()).pathname)),
+    page.waitForRequest(
+      (request) => request.method() === "GET" && new URL(request.url()).pathname === issuePath
+    ),
+  ]);
   await page.goto(`/issues/${scene.issueKey}/spec`);
-  await expect(page.getByRole("heading", { name: "The first heading" })).toBeVisible();
+  await both;
   const started = sent.map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
   const engine = started.findIndex((line) => ENGINE.test(line));
-  const issueRead = started.indexOf(`GET /api/v1/issues/${scene.issueKey}`);
-  expect(engine, "the engine's chunk was requested").toBeGreaterThanOrEqual(0);
-  expect(issueRead, "the issue was read").toBeGreaterThanOrEqual(0);
+  const issueRead = started.indexOf(`GET ${issuePath}`);
   expect(engine, `${started[engine]} before ${started[issueRead]}`).toBeLessThan(issueRead);
 });

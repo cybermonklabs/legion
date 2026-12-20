@@ -117,8 +117,11 @@ function isLazyRoute(id: string): id is LazyRouteId {
   return Object.hasOwn(LAZY_ROUTES, id);
 }
 
-/** Each path of each entry of ROUTES with its entry's id, for the router's own matcher. */
-const ROUTE_PATHS = ROUTES.flatMap((entry) => entry.paths.map((path) => ({ id: entry.id, path })));
+/** Each path of each entry of ROUTES with its entry's id and Markdown mark, for the router's own
+ *  matcher. */
+const ROUTE_PATHS = ROUTES.flatMap((entry) =>
+  entry.paths.map((path) => ({ id: entry.id, markdown: "markdown" in entry, path }))
+);
 
 /**
  * Starts the load of the page the router draws at `pathname` when that page is a lazy entry's,
@@ -131,16 +134,11 @@ export function preloadRouteAt(pathname: string): Promise<RouteComponent> | unde
   return id !== undefined && isLazyRoute(id) ? LAZY_ROUTES[id].preload() : undefined;
 }
 
-const MARKDOWN_ROUTES: ReadonlySet<string> = new Set(
-  ROUTES.filter((entry) => entry.markdown === true).map((entry) => entry.id)
-);
-
 /** Whether the page the router draws at `pathname` draws Markdown on its first screen (`markdown`
- *  in `route-data.ts`): the shell then starts the Markdown engine's load, before the first render
- *  for the first page (`main.tsx`) and after a move for later ones (`app.tsx`). */
+ *  in `route-data.ts`): the shell then fetches the Markdown engine before the first render for the
+ *  first page (`main.tsx`), and runs it after the first paint (`app.tsx`). */
 export function routeDrawsMarkdownAt(pathname: string): boolean {
-  const id = matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route.id;
-  return id !== undefined && MARKDOWN_ROUTES.has(id);
+  return !!matchRoutes(ROUTE_PATHS, pathname)?.at(-1)?.route.markdown;
 }
 
 /**
