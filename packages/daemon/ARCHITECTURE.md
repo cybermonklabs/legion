@@ -36,6 +36,9 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.
 
+- Each logical role-message send keeps an absolute floor, `outbox.retry_after_at`, apart from `next_at`, its next local evaluation: a server's wait only moves the floor later, so a smaller wait, a restart or an expedite never sends before a wait a server set, while an obsolete or expired message can still end before its floor.
+  The floor's roll forward and its way back are `docs/rollbacks/20261209093533_outbox_retry_after.md`, and no floor-unaware sender runs beside it.
+
 - The rules that decide what an event does to the record are pure functions (`internal/classify`).
 
 - One state machine per role claim (`internal/supervise`) is the only place process facts, agent facts, timers and API requests meet.

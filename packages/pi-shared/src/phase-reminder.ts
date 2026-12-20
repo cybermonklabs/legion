@@ -705,10 +705,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       }
       // Any other failure — a 5xx, a 504, a 408, any 429, a broker-invalidated 401, a timeout, a
       // connection that failed — leaves `reported` false too, and the next delivered reminder of
-      // this run publishes again under the same key (no earlier than reportNotBefore). This
-      // departs from the spec's "logged and dropped" on purpose: the one key makes the retry safe
-      // against a publish the listener did accept, and a listener that is failing is exactly when
-      // the architect most needs telling.
+      // this run publishes again under the same key (no earlier than reportNotBefore). The one key
+      // makes the retry safe against a publish the listener did accept.
       deps.log.warn("legion: the architect was not told its worker is stalled", {
         issue: claim.issue,
         reminders,

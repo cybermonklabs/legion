@@ -116,17 +116,13 @@ type APIError struct {
 }
 
 // SenderRateLimited is the 429 a send or a publish gets when the sending session's count on the
-// listener pod that took it is empty. Error is what the agent reads: each client shows a refusal's
-// error as it is written, and packages/envoy-client's transport does not send a request again on
-// a 429 (among HTTP answers, it sends one again only on a 5xx or a 408; it also sends one again
-// after an attempt that got no answer or was not sent), so the sentence alone says that the
-// session's sending is limited, that this message went nowhere, and when to send it again. Three
-// autonomous publishers send their message again after a 429, each under its own idempotency key
-// and no earlier than the wait the 429 names: the Legion daemon's outbox (under its row's key),
-// packages/pi-legion's stall teller (its notice's key) and packages/pi-shared's phase reminder
-// (its run's report key). Reason is sender_rate_limited, the outcome the listener's request log
-// line records. RetryAfterSeconds is the whole seconds the Retry-After header names too, and
-// MessagesPerMinute and Burst are the pod's limit.
+// listener pod that took it is empty. Error is what the agent reads: a client shows a refusal's
+// error as it is written, and a client's transport does not send a request again on a 429, so the
+// sentence alone says that the session's sending is limited, that this message went nowhere, and
+// when to send it again.
+// Reason is sender_rate_limited, the outcome the listener's request log line records.
+// RetryAfterSeconds is the whole seconds the Retry-After header names too, and MessagesPerMinute
+// and Burst are the pod's limit.
 type SenderRateLimited struct {
 	Error             string `json:"error"`
 	Reason            string `json:"reason"`
@@ -191,13 +187,7 @@ const CodeMalformedRecord = "malformed_record"
 // stream's maxima, a message too large for the store, a sealed stream, with no send of it that may
 // have stored it. A store write gets it for a sealed bucket, headers past the stream's maximum or
 // the store's refusal; a value past its bucket's largest value is that listener's 413 instead
-// (bus.ErrTooLarge). A caller reads the refusal by this code, never by the error's words: the
-// Legion daemon ends the outbox row it published (notify.ErrStreamRefused), and a Legion session's
-// role claim is made again on the wait it gives a 503 (claimRoleAgainOnBusy,
-// packages/pi-shared/src/legion-claim-core.ts). That module's STREAM_REFUSED_CODE is held to this
-// code through a captured answer: a row of its tests reads the 409 such a listener gave, saved in
-// packages/daemon/internal/notify/testdata/publish/409-stream-refused.json, whose code
-// TestHTTPPublisherTellsTheConfirmedSendAnswersApart holds to this constant.
+// (bus.ErrTooLarge). A caller reads the refusal by this code, never by the error's words.
 const CodeStreamRefused = "stream_refused"
 
 // ReadsHeader is the request header in which a client of the send and the publish routes names
