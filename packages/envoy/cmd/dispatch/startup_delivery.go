@@ -182,22 +182,36 @@ func stopIntakesOnExit(cancel context.CancelFunc, waitIntakes func()) {
 // stand-in for GitHub tells its reads apart from every other caller's.
 const ciRepairUserAgent = "envoy-dispatch-ci-repair"
 
+// ciRepairStatusListUserAgent marks every request of the client the CI repair reads a status
+// context's status list with, token mints included.
+const ciRepairStatusListUserAgent = "envoy-dispatch-ci-repair-status-list"
+
 // ciRepairStep is the delivery reconcile's CI repair step (cievents.RepairStep), nil with no NATS
-// client or no App key. Its GitHub client is its own, built as the CI reconcile's is: it obeys and
-// records the rate limits every process shares (github_rate_limits) and counts its calls on the
-// process's one counter, counted, under caller kind ci_repair (cievents.RepairCaller), and it marks
-// each request with ciRepairUserAgent. It publishes its answers through natsClient and keeps its
+// client or no App key. Its GitHub clients are its own, built as the CI reconcile's is: they obey
+// and record the rate limits every process shares (github_rate_limits) and count their calls on the
+// process's one counter, counted. One reads every object but a status context, under caller kind
+// ci_repair (cievents.RepairCaller), each request marked ciRepairUserAgent; the other reads a status
+// context's status list, under ci_repair_status_list (cievents.RepairStatusListCaller), each request
+// marked ciRepairStatusListUserAgent. It publishes its answers through natsClient and keeps its
 // gauge and the repair answers counter on registry.
 func ciRepairStep(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string,
 	counted *githubrate.Counter, waits cievents.Waits, registry *metrics.Registry) (*cievents.RepairStep, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)),
-		githubapp.WithRateCounter(counted), githubapp.WithUserAgent(ciRepairUserAgent))
+	client := func(agent string) (*githubapp.Client, error) {
+		return githubapp.New(app, apiBase, githubapp.WithLimits(ratelimit.New(database.Pool)),
+			githubapp.WithRateCounter(counted), githubapp.WithUserAgent(agent))
+	}
+	github, err := client(ciRepairUserAgent)
 	if err != nil || github == nil {
 		return nil, err
 	}
+	statusListGitHub, err := client(ciRepairStatusListUserAgent)
+	if err != nil || statusListGitHub == nil {
+		return nil, err
+	}
 	publisher := &lanerepair.Publisher{GitHub: github, Bus: natsClient, Readers: cievents.Readers()}
-	return cievents.NewRepairStep(database.Pool, publisher, waits, slog.Default(), registry), nil
+	statusList := &lanerepair.Publisher{GitHub: statusListGitHub, Bus: natsClient, Readers: cievents.Readers()}
+	return cievents.NewRepairStep(database.Pool, publisher, statusList, waits, slog.Default(), registry), nil
 }

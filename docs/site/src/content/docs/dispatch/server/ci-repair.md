@@ -14,7 +14,7 @@ Each row of `ci_repair_needs` is one object a need owes, with the time the need 
 2. a GitHub Actions suite a held run names that the record lacks or holds open, once its newest attempt's workflow run is stored completed;
 3. a completed suite short of its newest attempt's runs: one `filter=latest` listing of its runs, 100 to a page;
 4. a run the record holds unresolved;
-5. a run, suite or status context stored from a marker: for a status, the commit's status list, read to its end or 10 pages, gives each creator's newest status of the context;
+5. a run, suite or status context stored from a marker: for a status, the commit's status list, read to its end or 10 pages, gives each creator's newest status of the context. A read that the 10-page bound or a failed later page cut proves no absence: each creator the record holds that the read did not see becomes unknown, its earlier status kept as history and not served as current, until a newer status of it arrives or a later read sees it or reaches the list's end;
 6. a completed workflow job whose check run the record lacks or holds open;
 7. an attempt missing below a workflow run's newest stored attempt;
 8. a completed GitHub Actions suite with no workflow run: the run its runs' URL names;
@@ -33,9 +33,11 @@ After a read, the need is due again at the read plus the larger of 10 minutes an
 A pass reads only needs due by the intake's cutoff: the oldest message the intake has not committed, or now when it holds none.
 It reads nothing while `dispatch-ci` holds messages and the intake has committed nothing for 2 minutes.
 A pass reads each object once, under its earliest due need, and at most one need-9 object a head, an object that can hold the listener's settlement (GitHub Actions' or of no App) first.
-It spends at most 100 GitHub requests, one an object and one a listing page, never-read needs first.
+It spends at most 100 GitHub requests, one an object, one a listing page and 10 a status context's list, never-read needs first.
 
-Every request carries `User-Agent: envoy-dispatch-ci-repair`, and Dispatch's rate counter counts each under the caller kind `ci_repair`.
+Every request but a status context's carries `User-Agent: envoy-dispatch-ci-repair`, and Dispatch's rate counter counts each under the caller kind `ci_repair`.
+A status context's read, its token's mint and each page of the commit's status list, goes through a GitHub client of its own: each request carries `User-Agent: envoy-dispatch-ci-repair-status-list` and counts under the caller kind `ci_repair_status_list`, so its share of the installation's budget shows apart.
+Only the repair reads the status list; no delivery's path does.
 
 ## Metrics and logs
 
