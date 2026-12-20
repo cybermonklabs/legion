@@ -34,8 +34,9 @@ import (
 // its pull requests: the one attributed to it (pull_request_heads.issue_key) and each its external
 // links name (refs.PullRequestURLPattern), newest number first, each with its state where Dispatch
 // holds its row, a pull request named both ways named once. pull_request_heads keys a row by its
-// repository as spelled, so one pull request can hold rows of two case spellings: it is read once,
-// from its first spelling. An issue's links are not bounded in number, so the list names the newest
+// repository as spelled, so one pull request can hold rows of two case spellings: both arms read
+// it from the row that wins its spellings (delivery.HeadWinsItsSpellings), as delivery does. An
+// issue's links are not bounded in number, so the list names the newest
 // 10 and how many more. So a status, count, "who" or "which pull request" question is answered from
 // the hit itself.
 //
@@ -67,9 +68,10 @@ select 'issue', i.key, null, i.status, i.assignee,
                         select m.part[3]::int,
                                (select h.state from pull_request_heads h
                                  where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
-                                 order by h.repo limit 1)
+                                 and ` + delivery.HeadWinsItsSpellings + `)
                           from issue_external_links l
-                          cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part) m
+                          -- offset 0 keeps Postgres from inlining this lateral, which runs the pattern once per expression reading it
+                          cross join lateral (select regexp_match(l.url, '` + refs.PullRequestURLPattern + `') as part offset 0) m
                          where l.issue_key = i.key and m.part is not null and m.part[2] not in ('.', '..')) q) p)
   from wanted w
   join issues i on i.key = w.id

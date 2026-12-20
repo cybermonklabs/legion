@@ -361,3 +361,31 @@ func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
 		t.Errorf("the issue hit's fields read %q, want %q", got, want)
 	}
 }
+
+// TestTheLinkArmMatchesEachLinksPatternOnce: an issue's links are matched against
+// refs.PullRequestURLPattern once each. Postgres inlines a lateral subquery that has no fence, and
+// then writes regexp_match(l.url, ...) into each expression that reads its result, so the pattern
+// runs several times per link (an issue of 16,000 links read in 4-6 s); `offset 0` keeps the
+// lateral a node of its own. The verbose plan of goingItemTextQuery for one issue of 200 links
+// names regexp_match once; with `offset 0` removed it names it in every expression that reads the
+// match, more than once.
+func TestTheLinkArmMatchesEachLinksPatternOnce(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	mustExecItemText(t, database.Pool, `insert into projects (key, name, default_assignee) values ('ITEM', 'Items', 'alice')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('ITEM-7', 'ITEM', 7, 'The heron count', 'done', '{"kind":"user","id":"alice"}', 'A')`)
+	mustExecItemText(t, database.Pool, `
+		insert into issue_external_links (issue_key, url, kind)
+		select 'ITEM-7', 'https://github.com/acme/heron/pull/' || n, 'url' from generate_series(1, 200) n`)
+	mustExecItemText(t, database.Pool, `analyze issue_external_links`)
+	var plan string
+	if err := database.Pool.QueryRow(context.Background(), `explain (verbose, format json) `+goingItemTextQuery,
+		[]string{"issue"}, []string{"ITEM-7"}, []string{""}, 600).Scan(&plan); err != nil {
+		t.Fatalf("explain goingItemTextQuery: %v", err)
+	}
+	if got := strings.Count(plan, "regexp_match("); got != 1 {
+		t.Errorf("the plan names regexp_match %d times, want once: the link arm's lateral was inlined, so the pattern runs once for each expression that reads it\n%s", got, plan)
+	}
+}
