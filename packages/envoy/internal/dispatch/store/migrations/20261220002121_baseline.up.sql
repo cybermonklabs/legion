@@ -9955,35 +9955,256 @@ UPDATE public.search_items_fill SET completed_at = now() WHERE singleton IN ('tr
 
 
 --
--- Name: access_group_members access_group_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: projects projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.access_group_members
-    ADD CONSTRAINT access_group_members_pkey PRIMARY KEY (group_name, person);
-
-
---
--- Name: access_groups access_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.access_groups
-    ADD CONSTRAINT access_groups_pkey PRIMARY KEY (name);
+ALTER TABLE ONLY public.projects
+    ADD CONSTRAINT projects_pkey PRIMARY KEY (key);
 
 
 --
--- Name: agent_read_tokens agent_read_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: issues issues_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.agent_read_tokens
-    ADD CONSTRAINT agent_read_tokens_pkey PRIMARY KEY (id);
+ALTER TABLE ONLY public.issues
+    ADD CONSTRAINT issues_pkey PRIMARY KEY (key);
 
 
 --
--- Name: agent_read_tokens agent_read_tokens_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+-- Name: issues issues_project_key_number_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
-ALTER TABLE ONLY public.agent_read_tokens
-    ADD CONSTRAINT agent_read_tokens_token_hash_key UNIQUE (token_hash);
+ALTER TABLE ONLY public.issues
+    ADD CONSTRAINT issues_project_key_number_key UNIQUE (project_key, number);
+
+
+--
+-- Name: issue_external_links issue_external_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_external_links
+    ADD CONSTRAINT issue_external_links_pkey PRIMARY KEY (issue_key, url);
+
+
+--
+-- Name: issue_external_links_url; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX issue_external_links_url ON public.issue_external_links USING btree (url);
+
+
+--
+-- Name: artifacts artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.artifacts
+    ADD CONSTRAINT artifacts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: artifacts_one_primary; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX artifacts_one_primary ON public.artifacts USING btree (issue_key) WHERE is_primary;
+
+
+--
+-- Name: artifact_versions artifact_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.artifact_versions
+    ADD CONSTRAINT artifact_versions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: artifact_versions artifact_versions_artifact_id_number_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.artifact_versions
+    ADD CONSTRAINT artifact_versions_artifact_id_number_key UNIQUE (artifact_id, number);
+
+
+--
+-- Name: doc_updates doc_updates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_updates
+    ADD CONSTRAINT doc_updates_pkey PRIMARY KEY (artifact_id, version);
+
+
+--
+-- Name: doc_snapshots doc_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_snapshots
+    ADD CONSTRAINT doc_snapshots_pkey PRIMARY KEY (artifact_id, name);
+
+
+--
+-- Name: doc_checkpoints doc_checkpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_checkpoints
+    ADD CONSTRAINT doc_checkpoints_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: asks asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.asks
+    ADD CONSTRAINT asks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: asks_open; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_open ON public.asks USING btree (issue_key) WHERE (state = 'open'::text);
+
+
+--
+-- Name: comments comments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comments
+    ADD CONSTRAINT comments_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: messages messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.messages
+    ADD CONSTRAINT messages_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: refs refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.refs
+    ADD CONSTRAINT refs_pkey PRIMARY KEY (from_kind, from_id, to_kind, to_id);
+
+
+--
+-- Name: refs_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX refs_to ON public.refs USING btree (to_kind, to_id);
+
+
+--
+-- Name: events events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events events_issue_key_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT events_issue_key_seq_key UNIQUE (issue_key, seq);
+
+
+--
+-- Name: user_issue_state user_issue_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_issue_state
+    ADD CONSTRAINT user_issue_state_pkey PRIMARY KEY (login, issue_key);
+
+
+--
+-- Name: repo_projects repo_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.repo_projects
+    ADD CONSTRAINT repo_projects_pkey PRIMARY KEY (repo);
+
+
+--
+-- Name: comments_ask_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_ask_id ON public.comments USING btree (ask_id) WHERE (ask_id IS NOT NULL);
+
+
+--
+-- Name: artifacts artifacts_ref_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.artifacts
+    ADD CONSTRAINT artifacts_ref_key_key UNIQUE (ref_key);
+
+
+--
+-- Name: events events_artifact_id_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT events_artifact_id_seq_key UNIQUE (artifact_id, seq);
+
+
+--
+-- Name: issues_search; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issues_search ON public.issues USING gin (search) WITH (fastupdate=off);
+
+
+--
+-- Name: comments_search; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_search ON public.comments USING gin (search);
+
+
+--
+-- Name: messages_search; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_search ON public.messages USING gin (search);
+
+
+--
+-- Name: messages_in_reply_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_in_reply_to ON public.messages USING btree (in_reply_to);
+
+
+--
+-- Name: artifact_reviews artifact_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.artifact_reviews
+    ADD CONSTRAINT artifact_reviews_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: artifact_reviews_by_artifact; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX artifact_reviews_by_artifact ON public.artifact_reviews USING btree (artifact_id, created_at DESC, id DESC);
+
+
+--
+-- Name: asks_open_approvals; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_open_approvals ON public.asks USING btree (((approval ->> 'artifact_id'::text))) WHERE ((kind = 'approval'::text) AND (state = 'open'::text));
+
+
+--
+-- Name: message_deliveries message_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.message_deliveries
+    ADD CONSTRAINT message_deliveries_pkey PRIMARY KEY (message_id, attempt);
 
 
 --
@@ -9995,19 +10216,183 @@ ALTER TABLE ONLY public.agent_tokens
 
 
 --
--- Name: agent_tokens agent_tokens_scopes_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE public.agent_tokens
-    ADD CONSTRAINT agent_tokens_scopes_check CHECK (((scopes <@ ARRAY['person'::text, 'approve'::text, 'p0'::text]) AND (('approve'::text <> ALL (scopes)) OR ('person'::text = ANY (scopes))))) NOT VALID;
-
-
---
 -- Name: agent_tokens agent_tokens_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.agent_tokens
     ADD CONSTRAINT agent_tokens_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: agent_tokens_owner_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX agent_tokens_owner_created_at ON public.agent_tokens USING btree (owner, created_at DESC);
+
+
+--
+-- Name: asks_search; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_search ON public.asks USING gin (search);
+
+
+--
+-- Name: user_sessions user_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_sessions
+    ADD CONSTRAINT user_sessions_pkey PRIMARY KEY (login);
+
+
+--
+-- Name: events events_project_key_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events
+    ADD CONSTRAINT events_project_key_seq_key UNIQUE (project_key, seq);
+
+
+--
+-- Name: asks_session_author_created_at_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_session_author_created_at_id_idx ON public.asks USING btree (((author ->> 'id'::text)), created_at, id) WHERE ((author ->> 'kind'::text) = 'session'::text);
+
+
+--
+-- Name: events_session_actor_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_session_actor_created_at_idx ON public.events USING btree (((actor ->> 'id'::text)), created_at DESC) WHERE ((actor ->> 'kind'::text) = 'session'::text);
+
+
+--
+-- Name: ask_followers ask_followers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ask_followers
+    ADD CONSTRAINT ask_followers_pkey PRIMARY KEY (ask_id, session_id);
+
+
+--
+-- Name: events_ask_payload_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_ask_payload_id ON public.events USING btree (((payload ->> 'id'::text))) WHERE (type = ANY (ARRAY['ask.opened'::text, 'ask.answered'::text, 'ask.resolved'::text, 'ask.edited'::text]));
+
+
+--
+-- Name: issues_parent_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issues_parent_key ON public.issues USING btree (parent_key) WHERE (parent_key IS NOT NULL);
+
+
+--
+-- Name: artifacts_issue_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX artifacts_issue_key ON public.artifacts USING btree (issue_key) WHERE (issue_key IS NOT NULL);
+
+
+--
+-- Name: artifacts_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX artifacts_id_text ON public.artifacts USING btree (((id)::text));
+
+
+--
+-- Name: asks_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_id_text ON public.asks USING btree (((id)::text));
+
+
+--
+-- Name: asks_anchor_artifact; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_anchor_artifact ON public.asks USING btree (COALESCE(block_artifact_id, ((anchor ->> 'artifact_id'::text))::uuid));
+
+
+--
+-- Name: asks_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_artifact_id ON public.asks USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
+
+
+--
+-- Name: comments_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_id_text ON public.comments USING btree (((id)::text));
+
+
+--
+-- Name: comments_anchor_artifact; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_anchor_artifact ON public.comments USING btree ((((anchor ->> 'artifact_id'::text))::uuid));
+
+
+--
+-- Name: comments_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_artifact_id ON public.comments USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
+
+
+--
+-- Name: comments_reply_to_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_reply_to_text ON public.comments USING btree (((reply_to)::text));
+
+
+--
+-- Name: comments_ask_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_ask_id_text ON public.comments USING btree (((ask_id)::text));
+
+
+--
+-- Name: messages_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_id_text ON public.messages USING btree (((id)::text));
+
+
+--
+-- Name: messages_in_reply_to_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_in_reply_to_text ON public.messages USING btree (((in_reply_to)::text));
+
+
+--
+-- Name: ask_followers_ask_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_followers_ask_id_text ON public.ask_followers USING btree (((ask_id)::text));
+
+
+--
+-- Name: user_agent_state user_agent_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_agent_state
+    ADD CONSTRAINT user_agent_state_pkey PRIMARY KEY (login, session_id);
+
+
+--
+-- Name: issues_assignee; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issues_assignee ON public.issues USING btree (assignee) WHERE (closed_at IS NULL);
 
 
 --
@@ -10027,6 +10412,495 @@ ALTER TABLE ONLY public.architecture_snapshots
 
 
 --
+-- Name: components components_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.components
+    ADD CONSTRAINT components_pkey PRIMARY KEY (project_key, id);
+
+
+--
+-- Name: component_depends component_depends_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.component_depends
+    ADD CONSTRAINT component_depends_pkey PRIMARY KEY (project_key, from_id, to_id);
+
+
+--
+-- Name: components_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX components_node ON public.components USING btree ((((project_key || '/'::text) || id)));
+
+
+--
+-- Name: components_parent_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX components_parent_node ON public.components USING btree ((((project_key || '/'::text) || parent))) WHERE (parent IS NOT NULL);
+
+
+--
+-- Name: component_depends_from_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX component_depends_from_node ON public.component_depends USING btree ((((project_key || '/'::text) || from_id)));
+
+
+--
+-- Name: component_depends_to_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX component_depends_to_node ON public.component_depends USING btree ((((project_key || '/'::text) || to_id)));
+
+
+--
+-- Name: issue_components issue_components_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_components
+    ADD CONSTRAINT issue_components_pkey PRIMARY KEY (issue_key);
+
+
+--
+-- Name: issue_component_members issue_component_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_component_members
+    ADD CONSTRAINT issue_component_members_pkey PRIMARY KEY (issue_key, component_id);
+
+
+--
+-- Name: issue_component_members_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_component_members_node ON public.issue_component_members USING btree ((((project_key || '/'::text) || component_id)));
+
+
+--
+-- Name: comment_mentions comment_mentions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_mentions
+    ADD CONSTRAINT comment_mentions_pkey PRIMARY KEY (comment_id, target);
+
+
+--
+-- Name: comment_deliveries comment_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_deliveries
+    ADD CONSTRAINT comment_deliveries_pkey PRIMARY KEY (comment_id, target, attempt);
+
+
+--
+-- Name: comments_issue_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_issue_created ON public.comments USING btree (issue_key, created_at, id) WHERE (issue_key IS NOT NULL);
+
+
+--
+-- Name: comments_reply_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_reply_to ON public.comments USING btree (reply_to) WHERE (reply_to IS NOT NULL);
+
+
+--
+-- Name: user_ask_snooze user_ask_snooze_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_ask_snooze
+    ADD CONSTRAINT user_ask_snooze_pkey PRIMARY KEY (login, ask_id);
+
+
+--
+-- Name: issues_project_rank; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issues_project_rank ON public.issues USING btree (project_key, rank);
+
+
+--
+-- Name: broadcasts broadcasts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.broadcasts
+    ADD CONSTRAINT broadcasts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: messages_broadcast; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_broadcast ON public.messages USING btree (broadcast_id) WHERE (broadcast_id IS NOT NULL);
+
+
+--
+-- Name: user_agent_read user_agent_read_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_agent_read
+    ADD CONSTRAINT user_agent_read_pkey PRIMARY KEY (login, session_id);
+
+
+--
+-- Name: messages_direct_roots; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_direct_roots ON public.messages USING btree (lower((author ->> 'id'::text)), target) WHERE ((issue_key IS NULL) AND (in_reply_to IS NULL) AND (target ~~ 'session:%'::text) AND ((author ->> 'kind'::text) = 'user'::text));
+
+
+--
+-- Name: messages_session_roots; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_session_roots ON public.messages USING btree (target) WHERE (in_reply_to IS NULL);
+
+
+--
+-- Name: message_deliveries_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_deliveries_session ON public.message_deliveries USING btree (session_id);
+
+
+--
+-- Name: message_deliveries_one_acceptance; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX message_deliveries_one_acceptance ON public.message_deliveries USING btree (message_id) WHERE (accepted_at IS NOT NULL);
+
+
+--
+-- Name: doc_settlements_pending doc_settlements_pending_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_settlements_pending
+    ADD CONSTRAINT doc_settlements_pending_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: doc_settlements_pending_marked_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX doc_settlements_pending_marked_at ON public.doc_settlements_pending USING btree (marked_at);
+
+
+--
+-- Name: user_agent_reply_read user_agent_reply_read_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_agent_reply_read
+    ADD CONSTRAINT user_agent_reply_read_pkey PRIMARY KEY (login, reply_id);
+
+
+--
+-- Name: user_agent_reply_read_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_agent_reply_read_session ON public.user_agent_reply_read USING btree (login, session_id);
+
+
+--
+-- Name: people people_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.people
+    ADD CONSTRAINT people_pkey PRIMARY KEY (email);
+
+
+--
+-- Name: write_suggestions write_suggestions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.write_suggestions
+    ADD CONSTRAINT write_suggestions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: write_suggestions_pending_source; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX write_suggestions_pending_source ON public.write_suggestions USING btree (source_issue_key) WHERE (outcome = 'ignored'::text);
+
+
+--
+-- Name: write_suggestions_pending_target; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX write_suggestions_pending_target ON public.write_suggestions USING btree (suggested_issue_key) WHERE ((outcome = 'ignored'::text) AND (suggested_issue_key IS NOT NULL));
+
+
+--
+-- Name: artifacts_session_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX artifacts_session_id ON public.artifacts USING btree (session_id, created_at) WHERE (session_id IS NOT NULL);
+
+
+--
+-- Name: embeddings embeddings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.embeddings
+    ADD CONSTRAINT embeddings_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: embeddings_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX embeddings_pending ON public.embeddings USING btree (next_attempt_at, kind, id) WHERE ((embedded_hash IS DISTINCT FROM content_hash) AND (NOT dead));
+
+
+--
+-- Name: embeddings_cosine; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX embeddings_cosine ON public.embeddings USING hnsw (embedding public.vector_cosine_ops) WHERE (embedding IS NOT NULL);
+
+
+--
+-- Name: embeddings_rate_limit embeddings_rate_limit_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.embeddings_rate_limit
+    ADD CONSTRAINT embeddings_rate_limit_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: delivery_settings delivery_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_settings
+    ADD CONSTRAINT delivery_settings_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: delivery_pull_requests delivery_pull_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_pull_requests
+    ADD CONSTRAINT delivery_pull_requests_pkey PRIMARY KEY (repo, number);
+
+
+--
+-- Name: delivery_pull_requests_merged_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_pull_requests_merged_at ON public.delivery_pull_requests USING btree (merged_at) WHERE (merged_at IS NOT NULL);
+
+
+--
+-- Name: delivery_pull_requests_partial; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_pull_requests_partial ON public.delivery_pull_requests USING btree (repo, number) WHERE (partial AND (unfetchable_at IS NULL));
+
+
+--
+-- Name: delivery_pull_requests_unfetchable; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_pull_requests_unfetchable ON public.delivery_pull_requests USING btree (repo, number) WHERE (unfetchable_at IS NOT NULL);
+
+
+--
+-- Name: delivery_runs delivery_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_runs
+    ADD CONSTRAINT delivery_runs_pkey PRIMARY KEY (repo, run_id);
+
+
+--
+-- Name: delivery_run_jobs delivery_run_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_run_jobs
+    ADD CONSTRAINT delivery_run_jobs_pkey PRIMARY KEY (repo, run_id, name);
+
+
+--
+-- Name: events_ask_answered_by_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_ask_answered_by_user ON public.events USING btree (((actor ->> 'id'::text)), created_at DESC, id DESC) WHERE ((type = 'ask.answered'::text) AND ((actor ->> 'kind'::text) = 'user'::text));
+
+
+--
+-- Name: comments_ask_replies_by_user; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_ask_replies_by_user ON public.comments USING btree (((author ->> 'id'::text)), created_at DESC, id DESC) WHERE ((ask_id IS NOT NULL) AND ((author ->> 'kind'::text) = 'user'::text));
+
+
+--
+-- Name: delivery_reconcile_progress delivery_reconcile_progress_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_reconcile_progress
+    ADD CONSTRAINT delivery_reconcile_progress_pkey PRIMARY KEY (step);
+
+
+--
+-- Name: doc_pending_authors doc_pending_authors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_pending_authors
+    ADD CONSTRAINT doc_pending_authors_pkey PRIMARY KEY (artifact_id, actor_kind, actor_id, written_through);
+
+
+--
+-- Name: delivery_pull_requests_attribution_walk; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_pull_requests_attribution_walk ON public.delivery_pull_requests USING btree (attribution_checked_at NULLS FIRST, repo, number) WHERE (attribution_title_keys IS NOT NULL);
+
+
+--
+-- Name: issue_external_links_url_lower; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_external_links_url_lower ON public.issue_external_links USING btree (lower(url));
+
+
+--
+-- Name: delivery_runs_kind_started_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_runs_kind_started_at ON public.delivery_runs USING btree (repo, kind, started_at);
+
+
+--
+-- Name: artifacts_project_documents; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX artifacts_project_documents ON public.artifacts USING btree (project_key) WHERE ((issue_key IS NULL) AND (session_id IS NULL));
+
+
+--
+-- Name: refs_excerpt_drift; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX refs_excerpt_drift ON public.refs USING btree (from_id) WHERE ((from_kind = 'artifact'::text) AND (excerpt_version IS NULL));
+
+
+--
+-- Name: delivery_session_groups delivery_session_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_session_groups
+    ADD CONSTRAINT delivery_session_groups_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: delivery_session_groups_name; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX delivery_session_groups_name ON public.delivery_session_groups USING btree (lower(name));
+
+
+--
+-- Name: delivery_session_group_members delivery_session_group_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_session_group_members
+    ADD CONSTRAINT delivery_session_group_members_pkey PRIMARY KEY (session_id);
+
+
+--
+-- Name: delivery_session_group_members_group; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_session_group_members_group ON public.delivery_session_group_members USING btree (group_id);
+
+
+--
+-- Name: issue_links issue_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_links
+    ADD CONSTRAINT issue_links_pkey PRIMARY KEY (issue_key, kind, target_key);
+
+
+--
+-- Name: issue_links_target; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_links_target ON public.issue_links USING btree (target_key, kind);
+
+
+--
+-- Name: user_threads user_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_threads
+    ADD CONSTRAINT user_threads_pkey PRIMARY KEY (login, thread_id);
+
+
+--
+-- Name: user_threads_unread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread;
+
+
+--
+-- Name: user_threads_thread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_threads_thread ON public.user_threads USING btree (thread_id);
+
+
+--
+-- Name: delivery_changes delivery_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_changes
+    ADD CONSTRAINT delivery_changes_pkey PRIMARY KEY (seq);
+
+
+--
+-- Name: delivery_changes_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_changes_at ON public.delivery_changes USING btree (at);
+
+
+--
+-- Name: delivery_runs_kind_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_runs_kind_created ON public.delivery_runs USING btree (repo, kind, COALESCE(created_at, started_at));
+
+
+--
+-- Name: repo_projects_default_per_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX repo_projects_default_per_project ON public.repo_projects USING btree (project) WHERE is_default;
+
+
+--
+-- Name: issues_repo; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issues_repo ON public.issues USING btree (repo) WHERE (repo IS NOT NULL);
+
+
+--
+-- Name: duty_passes duty_passes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.duty_passes
+    ADD CONSTRAINT duty_passes_pkey PRIMARY KEY (lease);
+
+
+--
 -- Name: architecture_sources architecture_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10035,11 +10909,2619 @@ ALTER TABLE ONLY public.architecture_sources
 
 
 --
+-- Name: architecture_sources_project_repo; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX architecture_sources_project_repo ON public.architecture_sources USING btree (project_key, repo);
+
+
+--
+-- Name: components_source; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX components_source ON public.components USING btree (project_key, source_id);
+
+
+--
+-- Name: artifact_reviews_by_artifact_event_seq; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX artifact_reviews_by_artifact_event_seq ON public.artifact_reviews USING btree (artifact_id, event_seq DESC NULLS LAST, created_at DESC, id DESC);
+
+
+--
+-- Name: document_blocks document_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.document_blocks
+    ADD CONSTRAINT document_blocks_pkey PRIMARY KEY (artifact_id, block_id);
+
+
+--
+-- Name: document_blocks_node_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_blocks_node_id ON public.document_blocks USING hash (node_id);
+
+
+--
+-- Name: block_refs block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.block_refs
+    ADD CONSTRAINT block_refs_pkey PRIMARY KEY (artifact_id, block_id, to_kind, to_id, kind);
+
+
+--
+-- Name: block_refs_from_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX block_refs_from_node ON public.block_refs USING hash (from_node);
+
+
+--
+-- Name: document_block_versions document_block_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.document_block_versions
+    ADD CONSTRAINT document_block_versions_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: document_block_versions_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_block_versions_owed ON public.document_block_versions USING btree (artifact_id) WHERE (version IS NULL);
+
+
+--
+-- Name: document_block_texts document_block_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.document_block_texts
+    ADD CONSTRAINT document_block_texts_pkey PRIMARY KEY (artifact_id, block_id, version);
+
+
+--
+-- Name: document_indexed_versions document_indexed_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.document_indexed_versions
+    ADD CONSTRAINT document_indexed_versions_pkey PRIMARY KEY (artifact_id, version);
+
+
+--
+-- Name: block_grammar_owed block_grammar_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.block_grammar_owed
+    ADD CONSTRAINT block_grammar_owed_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: block_grammar_owed_enqueued; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX block_grammar_owed_enqueued ON public.block_grammar_owed USING btree (enqueued_at);
+
+
+--
+-- Name: asks_block_id_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX asks_block_id_unique ON public.asks USING btree (block_artifact_id, public.block_id_key(block_id)) WHERE (block_id IS NOT NULL);
+
+
+--
+-- Name: asks_anchor_block_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_anchor_block_id_idx ON public.asks USING btree (((anchor ->> 'artifact_id'::text)), public.block_id_key((anchor ->> 'block_id'::text))) WHERE ((anchor ->> 'block_id'::text) IS NOT NULL);
+
+
+--
+-- Name: comments_anchor_block_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_anchor_block_id_idx ON public.comments USING btree (((anchor ->> 'artifact_id'::text)), public.block_id_key((anchor ->> 'block_id'::text))) WHERE ((anchor ->> 'block_id'::text) IS NOT NULL);
+
+
+--
+-- Name: document_edit_notices document_edit_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.document_edit_notices
+    ADD CONSTRAINT document_edit_notices_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: document_edit_notices_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_edit_notices_due ON public.document_edit_notices USING btree (due_at);
+
+
+--
+-- Name: component_facts component_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.component_facts
+    ADD CONSTRAINT component_facts_pkey PRIMARY KEY (project_key, id);
+
+
+--
+-- Name: server_processes server_processes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.server_processes
+    ADD CONSTRAINT server_processes_pkey PRIMARY KEY (instance);
+
+
+--
+-- Name: server_build_announcements server_build_announcements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.server_build_announcements
+    ADD CONSTRAINT server_build_announcements_pkey PRIMARY KEY (seq);
+
+
+--
+-- Name: dashboard_builds dashboard_builds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dashboard_builds
+    ADD CONSTRAINT dashboard_builds_pkey PRIMARY KEY (build);
+
+
+--
+-- Name: dashboard_assets dashboard_assets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dashboard_assets
+    ADD CONSTRAINT dashboard_assets_pkey PRIMARY KEY (path);
+
+
+--
+-- Name: dashboard_build_assets dashboard_build_assets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dashboard_build_assets
+    ADD CONSTRAINT dashboard_build_assets_pkey PRIMARY KEY (build, path);
+
+
+--
+-- Name: dashboard_build_assets_path; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX dashboard_build_assets_path ON public.dashboard_build_assets USING btree (path);
+
+
+--
+-- Name: request_keys request_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_keys
+    ADD CONSTRAINT request_keys_pkey PRIMARY KEY (login, idempotency_key);
+
+
+--
+-- Name: request_keys_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX request_keys_created_at ON public.request_keys USING btree (created_at);
+
+
+--
+-- Name: request_keys_owed_sends; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX request_keys_owed_sends ON public.request_keys USING btree (created_at) WHERE ((status IS NULL) AND (recovery ? 'message_id'::text));
+
+
+--
+-- Name: message_deliveries_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_deliveries_pending ON public.message_deliveries USING btree (created_at) WHERE (state = 'pending'::text);
+
+
+--
+-- Name: comment_deliveries_pending; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_deliveries_pending ON public.comment_deliveries USING btree (created_at) WHERE (state = 'pending'::text);
+
+
+--
+-- Name: related_checks related_checks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.related_checks
+    ADD CONSTRAINT related_checks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: related_checks_project_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX related_checks_project_created ON public.related_checks USING btree (project_key, created_at);
+
+
+--
+-- Name: search_term_stats search_term_stats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_term_stats
+    ADD CONSTRAINT search_term_stats_pkey PRIMARY KEY (project_key, lexeme);
+
+
+--
+-- Name: search_term_totals search_term_totals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_term_totals
+    ADD CONSTRAINT search_term_totals_pkey PRIMARY KEY (project_key);
+
+
+--
+-- Name: comment_blocks comment_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_blocks
+    ADD CONSTRAINT comment_blocks_pkey PRIMARY KEY (comment_id, block_id);
+
+
+--
+-- Name: comment_blocks_node_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_blocks_node_id ON public.comment_blocks USING hash (node_id);
+
+
+--
+-- Name: comment_blocks_comment_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_blocks_comment_id_text ON public.comment_blocks USING btree (((comment_id)::text));
+
+
+--
+-- Name: message_blocks message_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.message_blocks
+    ADD CONSTRAINT message_blocks_pkey PRIMARY KEY (message_id, block_id);
+
+
+--
+-- Name: message_blocks_node_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_blocks_node_id ON public.message_blocks USING hash (node_id);
+
+
+--
+-- Name: message_blocks_message_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_blocks_message_id_text ON public.message_blocks USING btree (((message_id)::text));
+
+
+--
+-- Name: comment_block_texts comment_block_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_block_texts
+    ADD CONSTRAINT comment_block_texts_pkey PRIMARY KEY (comment_id, block_id, revision);
+
+
+--
+-- Name: comment_block_state comment_block_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_block_state
+    ADD CONSTRAINT comment_block_state_pkey PRIMARY KEY (comment_id);
+
+
+--
+-- Name: comment_block_state_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_block_state_owed ON public.comment_block_state USING btree (owed_at) WHERE (owed_at IS NOT NULL);
+
+
+--
+-- Name: message_block_state message_block_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.message_block_state
+    ADD CONSTRAINT message_block_state_pkey PRIMARY KEY (message_id);
+
+
+--
+-- Name: message_block_state_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_block_state_owed ON public.message_block_state USING btree (owed_at) WHERE (owed_at IS NOT NULL);
+
+
+--
+-- Name: comment_block_refs comment_block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_block_refs
+    ADD CONSTRAINT comment_block_refs_pkey PRIMARY KEY (comment_id, block_id, to_kind, to_id, kind);
+
+
+--
+-- Name: comment_block_refs_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_block_refs_to ON public.comment_block_refs USING btree (to_kind, to_id, ((comment_id)::text));
+
+
+--
+-- Name: comment_block_refs_from_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_block_refs_from_node ON public.comment_block_refs USING hash (from_node);
+
+
+--
+-- Name: message_block_refs message_block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.message_block_refs
+    ADD CONSTRAINT message_block_refs_pkey PRIMARY KEY (message_id, block_id, to_kind, to_id, kind);
+
+
+--
+-- Name: message_block_refs_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_block_refs_to ON public.message_block_refs USING btree (to_kind, to_id, ((message_id)::text));
+
+
+--
+-- Name: message_block_refs_from_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_block_refs_from_node ON public.message_block_refs USING hash (from_node);
+
+
+--
+-- Name: comments_replies_to_block; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_replies_to_block ON public.comments USING btree (replies_to_block) WHERE (replies_to_block IS NOT NULL);
+
+
+--
+-- Name: messages_replies_to_block; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_replies_to_block ON public.messages USING btree (replies_to_block) WHERE (replies_to_block IS NOT NULL);
+
+
+--
+-- Name: comment_deliveries_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_deliveries_session ON public.comment_deliveries USING btree (session_id, created_at DESC) WHERE (session_id IS NOT NULL);
+
+
+--
+-- Name: asks_anchor_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_anchor_artifact_id ON public.asks USING btree ((
+CASE
+    WHEN ((anchor ->> 'artifact_id'::text) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text) THEN ((anchor ->> 'artifact_id'::text))::uuid
+    ELSE NULL::uuid
+END)) WHERE (anchor IS NOT NULL);
+
+
+--
+-- Name: event_horizon event_horizon_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.event_horizon
+    ADD CONSTRAINT event_horizon_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: dpop_proofs dpop_proofs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.dpop_proofs
+    ADD CONSTRAINT dpop_proofs_pkey PRIMARY KEY (jti, htu);
+
+
+--
+-- Name: dpop_proofs_expires_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX dpop_proofs_expires_at ON public.dpop_proofs USING btree (expires_at);
+
+
+--
+-- Name: reference_excerpt_backoff reference_excerpt_backoff_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.reference_excerpt_backoff
+    ADD CONSTRAINT reference_excerpt_backoff_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: suggestion_outcome_cursor suggestion_outcome_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.suggestion_outcome_cursor
+    ADD CONSTRAINT suggestion_outcome_cursor_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: write_suggestions_unswept; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX write_suggestions_unswept ON public.write_suggestions USING btree (created_at) WHERE (NOT swept);
+
+
+--
+-- Name: write_suggestions_pending_artifact; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX write_suggestions_pending_artifact ON public.write_suggestions USING btree (source_artifact_id) WHERE ((outcome = 'ignored'::text) AND (source_artifact_id IS NOT NULL));
+
+
+--
+-- Name: route_roster route_roster_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.route_roster
+    ADD CONSTRAINT route_roster_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: github_rate_limits github_rate_limits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_rate_limits
+    ADD CONSTRAINT github_rate_limits_pkey PRIMARY KEY (scope);
+
+
+--
+-- Name: delivery_run_warnings delivery_run_warnings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_run_warnings
+    ADD CONSTRAINT delivery_run_warnings_pkey PRIMARY KEY (repo, run_id, job_names, apply_step);
+
+
+--
+-- Name: doc_compaction_owed doc_compaction_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_compaction_owed
+    ADD CONSTRAINT doc_compaction_owed_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: embedder_active embedder_active_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.embedder_active
+    ADD CONSTRAINT embedder_active_pkey PRIMARY KEY (one);
+
+
+--
+-- Name: duty_holds duty_holds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.duty_holds
+    ADD CONSTRAINT duty_holds_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: events_outbox_fresh; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_outbox_fresh ON public.events USING btree (id) WHERE ((published_at IS NULL) AND (next_attempt_at IS NULL) AND ((payload ->> 'pending'::text) IS DISTINCT FROM 'true'::text));
+
+
+--
+-- Name: events_outbox_retry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_outbox_retry ON public.events USING btree (next_attempt_at, id) WHERE ((published_at IS NULL) AND (next_attempt_at IS NOT NULL) AND ((payload ->> 'pending'::text) IS DISTINCT FROM 'true'::text));
+
+
+--
+-- Name: events_outbox_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_outbox_owner ON public.events USING btree (COALESCE(issue_key, (artifact_id)::text, project_key), id) WHERE ((published_at IS NULL) AND ((payload ->> 'pending'::text) IS DISTINCT FROM 'true'::text));
+
+
+--
+-- Name: ask_blocks ask_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ask_blocks
+    ADD CONSTRAINT ask_blocks_pkey PRIMARY KEY (ask_id, block_id);
+
+
+--
+-- Name: ask_blocks_node_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_blocks_node_id ON public.ask_blocks USING hash (node_id);
+
+
+--
+-- Name: ask_blocks_ask_id_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_blocks_ask_id_text ON public.ask_blocks USING btree (((ask_id)::text));
+
+
+--
+-- Name: ask_block_texts ask_block_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ask_block_texts
+    ADD CONSTRAINT ask_block_texts_pkey PRIMARY KEY (ask_id, block_id, revision);
+
+
+--
+-- Name: ask_block_state ask_block_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ask_block_state
+    ADD CONSTRAINT ask_block_state_pkey PRIMARY KEY (ask_id);
+
+
+--
+-- Name: ask_block_state_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_block_state_owed ON public.ask_block_state USING btree (owed_at) WHERE (owed_at IS NOT NULL);
+
+
+--
+-- Name: ask_block_refs ask_block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ask_block_refs
+    ADD CONSTRAINT ask_block_refs_pkey PRIMARY KEY (ask_id, block_id, to_kind, to_id, kind);
+
+
+--
+-- Name: ask_block_refs_to; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_block_refs_to ON public.ask_block_refs USING btree (to_kind, to_id, ((ask_id)::text));
+
+
+--
+-- Name: ask_block_refs_from_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_block_refs_from_node ON public.ask_block_refs USING hash (from_node);
+
+
+--
+-- Name: handoffs handoffs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.handoffs
+    ADD CONSTRAINT handoffs_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: handoffs handoffs_issue_key_phase_version_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.handoffs
+    ADD CONSTRAINT handoffs_issue_key_phase_version_key UNIQUE (issue_key, phase, version);
+
+
+--
+-- Name: decision_keeps decision_keeps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.decision_keeps
+    ADD CONSTRAINT decision_keeps_pkey PRIMARY KEY (artifact_id, block_id);
+
+
+--
+-- Name: user_document_reads user_document_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_document_reads
+    ADD CONSTRAINT user_document_reads_pkey PRIMARY KEY (login, artifact_id);
+
+
+--
+-- Name: comment_fallback_copies comment_fallback_copies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_fallback_copies
+    ADD CONSTRAINT comment_fallback_copies_pkey PRIMARY KEY (comment_id, destination);
+
+
+--
+-- Name: comment_fallback_copies_unsettled; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_fallback_copies_unsettled ON public.comment_fallback_copies USING btree (created_at) WHERE (settled_at IS NULL);
+
+
+--
+-- Name: doc_ask_block_authors_block; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX doc_ask_block_authors_block ON public.doc_ask_block_authors USING btree (artifact_id, public.block_id_key(block_id));
+
+
+--
+-- Name: doc_conditional_edit_queue doc_conditional_edit_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_conditional_edit_queue
+    ADD CONSTRAINT doc_conditional_edit_queue_pkey PRIMARY KEY (artifact_id, process_id);
+
+
+--
+-- Name: ask_followers_session_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_followers_session_id ON public.ask_followers USING btree (session_id);
+
+
+--
+-- Name: asks_issue_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_issue_key ON public.asks USING btree (issue_key);
+
+
+--
+-- Name: messages_issue_roots; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_issue_roots ON public.messages USING btree (issue_key, created_at, id);
+
+
+--
+-- Name: document_search document_search_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.document_search
+    ADD CONSTRAINT document_search_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: document_search_vector; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_search_vector ON public.document_search USING gin (search);
+
+
+--
+-- Name: document_search_backfill document_search_backfill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.document_search_backfill
+    ADD CONSTRAINT document_search_backfill_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: search_term_queue search_term_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_term_queue
+    ADD CONSTRAINT search_term_queue_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: artifacts_issue_role; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX artifacts_issue_role ON public.artifacts USING btree (issue_key, role) WHERE (role IS NOT NULL);
+
+
+--
+-- Name: asks_open_approval_documents; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_open_approval_documents ON public.asks USING gin (jsonb_path_query_array(approval, '$."documents"[*]."artifact_id"'::jsonpath)) WHERE ((kind = 'approval'::text) AND (state = 'open'::text));
+
+
+--
+-- Name: check_results check_results_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.check_results
+    ADD CONSTRAINT check_results_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: check_results_check; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX check_results_check ON public.check_results USING btree (check_artifact_id, check_block_id, created_at DESC);
+
+
+--
+-- Name: check_results_issue; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX check_results_issue ON public.check_results USING btree (issue_key);
+
+
+--
+-- Name: pull_request_heads pull_request_heads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_heads
+    ADD CONSTRAINT pull_request_heads_pkey PRIMARY KEY (repo, number);
+
+
+--
+-- Name: pull_request_heads_issue_head; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_issue_head ON public.pull_request_heads USING btree (issue_key, head_sha) WHERE (issue_key IS NOT NULL);
+
+
+--
+-- Name: pull_request_heads_open_stale; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_open_stale ON public.pull_request_heads USING btree (checked_at) WHERE (state = 'open'::text);
+
+
+--
+-- Name: embeddings_window_owner; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX embeddings_window_owner ON public.embeddings USING btree (kind, split_part(id, '#'::text, 1)) WHERE (kind = ANY (ARRAY['document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text]));
+
+
+--
+-- Name: legion_settings legion_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.legion_settings
+    ADD CONSTRAINT legion_settings_pkey PRIMARY KEY (project);
+
+
+--
+-- Name: legion_reads legion_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.legion_reads
+    ADD CONSTRAINT legion_reads_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: legion_reads_project_read_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX legion_reads_project_read_at ON public.legion_reads USING btree (project, read_at DESC, id DESC);
+
+
+--
+-- Name: legion_observations legion_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.legion_observations
+    ADD CONSTRAINT legion_observations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: legion_observations_point; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX legion_observations_point ON public.legion_observations USING btree (project, issue_key, field, observed_at);
+
+
+--
+-- Name: legion_observations_project_observed_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX legion_observations_project_observed_at ON public.legion_observations USING btree (project, observed_at);
+
+
+--
+-- Name: refs_grammar_owed refs_grammar_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.refs_grammar_owed
+    ADD CONSTRAINT refs_grammar_owed_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: refs_grammar_owed_enqueued; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX refs_grammar_owed_enqueued ON public.refs_grammar_owed USING btree (enqueued_at, kind, id);
+
+
+--
+-- Name: embedding_window_states embedding_window_states_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.embedding_window_states
+    ADD CONSTRAINT embedding_window_states_pkey PRIMARY KEY (kind, owner_key);
+
+
+--
+-- Name: legion_reads_read_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX legion_reads_read_at ON public.legion_reads USING btree (read_at);
+
+
+--
+-- Name: comments_answers; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_answers ON public.comments USING btree (answers) WHERE (answers IS NOT NULL);
+
+
+--
+-- Name: comments_answers_text; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_answers_text ON public.comments USING btree (((answers)::text)) WHERE (answers IS NOT NULL);
+
+
+--
+-- Name: user_threads_inbox; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_threads_inbox ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE ((replied_at IS NOT NULL) AND (dismissed_at IS NULL));
+
+
+--
+-- Name: user_threads_dismissed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL);
+
+
+--
+-- Name: user_agent_thread_dismissed user_agent_thread_dismissed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_agent_thread_dismissed
+    ADD CONSTRAINT user_agent_thread_dismissed_pkey PRIMARY KEY (message_id, login);
+
+
+--
+-- Name: user_agent_thread_dismissed_login_dismissed_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_agent_thread_dismissed_login_dismissed_at ON public.user_agent_thread_dismissed USING btree (login, dismissed_at DESC, message_id DESC);
+
+
+--
+-- Name: pull_request_heads_repo_head; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_repo_head ON public.pull_request_heads USING btree (lower(repo), head_sha);
+
+
+--
+-- Name: text_trees text_trees_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.text_trees
+    ADD CONSTRAINT text_trees_pkey PRIMARY KEY (sum, mode, version);
+
+
+--
+-- Name: text_trees_version; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX text_trees_version ON public.text_trees USING btree (version);
+
+
+--
+-- Name: text_tree_rebuild text_tree_rebuild_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.text_tree_rebuild
+    ADD CONSTRAINT text_tree_rebuild_pkey PRIMARY KEY (version);
+
+
+--
+-- Name: going_requests going_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.going_requests
+    ADD CONSTRAINT going_requests_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: going_events going_events_request_id_sequence_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.going_events
+    ADD CONSTRAINT going_events_request_id_sequence_key UNIQUE (request_id, sequence);
+
+
+--
+-- Name: going_events_terminal; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX going_events_terminal ON public.going_events USING btree (request_id) WHERE (name = ANY (ARRAY['end'::text, 'error'::text]));
+
+
+--
+-- Name: comment_watermarks_issue_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX comment_watermarks_issue_key ON public.comment_watermarks USING btree (issue_key) WHERE (issue_key IS NOT NULL);
+
+
+--
+-- Name: comment_watermarks_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX comment_watermarks_artifact_id ON public.comment_watermarks USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
+
+
+--
+-- Name: user_agent_pin user_agent_pin_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.user_agent_pin
+    ADD CONSTRAINT user_agent_pin_pkey PRIMARY KEY (login, session_id);
+
+
+--
+-- Name: comment_block_state_windows_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comment_block_state_windows_owed ON public.comment_block_state USING btree (comment_id) WHERE (windows_owed_at IS NOT NULL);
+
+
+--
+-- Name: message_block_state_windows_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_block_state_windows_owed ON public.message_block_state USING btree (message_id) WHERE (windows_owed_at IS NOT NULL);
+
+
+--
+-- Name: ask_block_state_windows_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_block_state_windows_owed ON public.ask_block_state USING btree (ask_id) WHERE (windows_owed_at IS NOT NULL);
+
+
+--
+-- Name: branch_commits branch_commits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.branch_commits
+    ADD CONSTRAINT branch_commits_pkey PRIMARY KEY (repo, branch, sha);
+
+
+--
+-- Name: document_block_versions_windows_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_block_versions_windows_owed ON public.document_block_versions USING btree (artifact_id) WHERE (windows_owed_at IS NOT NULL);
+
+
+--
+-- Name: graph_nodes graph_nodes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.graph_nodes
+    ADD CONSTRAINT graph_nodes_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: graph_nodes_supertag; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_nodes_supertag ON public.graph_nodes USING btree (supertag, kind, id);
+
+
+--
+-- Name: graph_tuples graph_tuples_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.graph_tuples
+    ADD CONSTRAINT graph_tuples_pkey PRIMARY KEY (seq);
+
+
+--
+-- Name: graph_tuples_once; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX graph_tuples_once ON public.graph_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, source_event, asserted) WHERE ((to_kind <> 'value'::text) AND (source_event <> 0));
+
+
+--
+-- Name: graph_tuples_value_once; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX graph_tuples_value_once ON public.graph_tuples USING btree (from_kind, from_id, kind, md5(to_id), source_event, asserted) WHERE ((to_kind = 'value'::text) AND (source_event <> 0));
+
+
+--
+-- Name: graph_tuples_current; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_tuples_current ON public.graph_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, seq DESC) WHERE ((to_kind <> 'value'::text) AND (kind <> 'delivered_to'::text));
+
+
+--
+-- Name: graph_tuples_values; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_tuples_values ON public.graph_tuples USING btree (from_kind, from_id, kind, seq DESC) WHERE (to_kind = 'value'::text);
+
+
+--
+-- Name: graph_tuples_as_of_out; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_tuples_as_of_out ON public.graph_tuples USING btree (from_kind, from_id, kind, at DESC, seq DESC);
+
+
+--
+-- Name: graph_tuples_as_of_in; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_tuples_as_of_in ON public.graph_tuples USING btree (to_kind, to_id, kind, at DESC, seq DESC) WHERE (to_kind <> 'value'::text);
+
+
+--
+-- Name: embeddings_project_key_backfill embeddings_project_key_backfill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.embeddings_project_key_backfill
+    ADD CONSTRAINT embeddings_project_key_backfill_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: ci_reconcile_passes ci_reconcile_passes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ci_reconcile_passes
+    ADD CONSTRAINT ci_reconcile_passes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ci_reconcile_passes_started_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ci_reconcile_passes_started_at ON public.ci_reconcile_passes USING btree (started_at DESC, id DESC);
+
+
+--
+-- Name: embeddings_kind_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX embeddings_kind_project ON public.embeddings USING btree (kind, project_key) WHERE (kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text]));
+
+
+--
+-- Name: design_gates design_gates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.design_gates
+    ADD CONSTRAINT design_gates_pkey PRIMARY KEY (issue, step);
+
+
+--
+-- Name: design_gates_artifact_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX design_gates_artifact_id_idx ON public.design_gates USING btree (artifact_id);
+
+
+--
+-- Name: post_body_history post_body_history_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.post_body_history
+    ADD CONSTRAINT post_body_history_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: post_body_history_comment; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX post_body_history_comment ON public.post_body_history USING btree (comment_id, edited_at DESC, id DESC) WHERE (comment_id IS NOT NULL);
+
+
+--
+-- Name: post_body_history_message; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX post_body_history_message ON public.post_body_history USING btree (message_id, edited_at DESC, id DESC) WHERE (message_id IS NOT NULL);
+
+
+--
+-- Name: going_request_posts_request; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX going_request_posts_request ON public.going_request_posts USING btree (request_id);
+
+
+--
+-- Name: events_person_words_with_declines; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_person_words_with_declines ON public.events USING btree (created_at DESC, id DESC) WHERE (((actor ->> 'kind'::text) = 'user'::text) AND (type = ANY (ARRAY['ask.answered'::text, 'comment.created'::text, 'message.created'::text, 'message.answered'::text, 'ask.resolved'::text])));
+
+
+--
+-- Name: check_result_retractions check_result_retractions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.check_result_retractions
+    ADD CONSTRAINT check_result_retractions_pkey PRIMARY KEY (result_id);
+
+
+--
+-- Name: document_blocks_node_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_blocks_node_address ON public.document_blocks USING btree (node_kind, node_address);
+
+
+--
+-- Name: block_refs_node_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX block_refs_node_address ON public.block_refs USING btree (node_kind, node_address);
+
+
+--
+-- Name: comments_node_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_node_address ON public.comments USING btree (node_kind, node_address);
+
+
+--
+-- Name: pull_request_heads_merged_rule; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_merged_rule ON public.pull_request_heads USING btree (attribution_rule, repo, number) WHERE (state = 'merged'::text);
+
+
+--
+-- Name: priority_nodes priority_nodes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.priority_nodes
+    ADD CONSTRAINT priority_nodes_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: priority_tuples priority_tuples_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.priority_tuples
+    ADD CONSTRAINT priority_tuples_pkey PRIMARY KEY (seq);
+
+
+--
+-- Name: priority_tuples_current; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX priority_tuples_current ON public.priority_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, seq DESC) WHERE (to_kind <> 'value'::text);
+
+
+--
+-- Name: priority_tuples_values; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX priority_tuples_values ON public.priority_tuples USING btree (from_kind, from_id, kind, seq DESC) WHERE (to_kind = 'value'::text);
+
+
+--
+-- Name: priority_tuples_inbound; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX priority_tuples_inbound ON public.priority_tuples USING btree (to_kind, to_id, kind, from_kind, from_id, seq DESC) WHERE (to_kind <> 'value'::text);
+
+
+--
+-- Name: message_deliveries_session_taken; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX message_deliveries_session_taken ON public.message_deliveries USING btree (session_id, created_at DESC) INCLUDE (message_id, state) WHERE (state = ANY (ARRAY['sent'::text, 'queued'::text]));
+
+
+--
+-- Name: doc_closed_edit_sources doc_closed_edit_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_closed_edit_sources
+    ADD CONSTRAINT doc_closed_edit_sources_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: near_copy_checks near_copy_checks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.near_copy_checks
+    ADD CONSTRAINT near_copy_checks_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: near_copy_checks_project_created; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX near_copy_checks_project_created ON public.near_copy_checks USING btree (project_key, created_at, id);
+
+
+--
+-- Name: owner_lock_legacy_mark owner_lock_legacy_mark_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.owner_lock_legacy_mark
+    ADD CONSTRAINT owner_lock_legacy_mark_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: graph_nodes_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_nodes_project ON public.graph_nodes USING btree (project_key, kind) WHERE (project_key IS NOT NULL);
+
+
+--
+-- Name: project_access project_access_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_access
+    ADD CONSTRAINT project_access_pkey PRIMARY KEY (project_key, principal_kind, principal);
+
+
+--
+-- Name: project_access_principal; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX project_access_principal ON public.project_access USING btree (principal_kind, principal);
+
+
+--
+-- Name: access_groups access_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.access_groups
+    ADD CONSTRAINT access_groups_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: access_group_members access_group_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.access_group_members
+    ADD CONSTRAINT access_group_members_pkey PRIMARY KEY (group_name, person);
+
+
+--
+-- Name: access_group_members_person; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX access_group_members_person ON public.access_group_members USING btree (person);
+
+
+--
+-- Name: session_projects_pair; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX session_projects_pair ON public.session_projects USING btree (session_id, project_key);
+
+
+--
+-- Name: session_projects_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX session_projects_project ON public.session_projects USING btree (project_key);
+
+
+--
+-- Name: project_access_changes project_access_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_access_changes
+    ADD CONSTRAINT project_access_changes_pkey PRIMARY KEY (event_id);
+
+
+--
+-- Name: spec_check_results spec_check_results_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.spec_check_results
+    ADD CONSTRAINT spec_check_results_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: spec_check_results spec_check_results_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.spec_check_results
+    ADD CONSTRAINT spec_check_results_seq_key UNIQUE (seq);
+
+
+--
+-- Name: spec_check_results_commit; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX spec_check_results_commit ON public.spec_check_results USING btree (project_key, commit_sha, check_id);
+
+
+--
+-- Name: issue_role_holders issue_role_holders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_role_holders
+    ADD CONSTRAINT issue_role_holders_pkey PRIMARY KEY (issue_key, role);
+
+
+--
+-- Name: issue_role_holders_issue_session; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX issue_role_holders_issue_session ON public.issue_role_holders USING btree (issue_key, session);
+
+
+--
+-- Name: graph_nodes_proposed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_nodes_proposed ON public.graph_nodes USING btree (kind, id) WHERE (state = 'proposed'::text);
+
+
+--
+-- Name: document_block_versions_store_owed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_block_versions_store_owed ON public.document_block_versions USING btree (artifact_id) WHERE (store_owed_at IS NOT NULL);
+
+
+--
+-- Name: broker_revocations broker_revocations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.broker_revocations
+    ADD CONSTRAINT broker_revocations_pkey PRIMARY KEY (email, issuer, subject);
+
+
+--
+-- Name: workflow_nodes workflow_nodes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workflow_nodes
+    ADD CONSTRAINT workflow_nodes_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: workflow_tuples workflow_tuples_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workflow_tuples
+    ADD CONSTRAINT workflow_tuples_pkey PRIMARY KEY (seq);
+
+
+--
+-- Name: workflow_tuples_current; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workflow_tuples_current ON public.workflow_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, seq DESC) WHERE (to_kind <> 'value'::text);
+
+
+--
+-- Name: workflow_tuples_values; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workflow_tuples_values ON public.workflow_tuples USING btree (from_kind, from_id, kind, seq DESC) WHERE (to_kind = 'value'::text);
+
+
+--
+-- Name: workflow_tuples_inbound; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workflow_tuples_inbound ON public.workflow_tuples USING btree (to_kind, to_id, kind, from_kind, from_id, seq DESC) WHERE (to_kind <> 'value'::text);
+
+
+--
 -- Name: artifact_retirements artifact_retirements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.artifact_retirements
     ADD CONSTRAINT artifact_retirements_pkey PRIMARY KEY (artifact_id);
+
+
+--
+-- Name: legion_current legion_current_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.legion_current
+    ADD CONSTRAINT legion_current_pkey PRIMARY KEY (project, issue_key, field);
+
+
+--
+-- Name: refs_forms_owed refs_forms_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.refs_forms_owed
+    ADD CONSTRAINT refs_forms_owed_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: refs_forms_owed_enqueued; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX refs_forms_owed_enqueued ON public.refs_forms_owed USING btree (enqueued_at, kind, id);
+
+
+--
+-- Name: issue_facts issue_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_facts
+    ADD CONSTRAINT issue_facts_pkey PRIMARY KEY (project_key, issue_key);
+
+
+--
+-- Name: issue_facts_closed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_facts_closed ON public.issue_facts USING btree (project_key, closed_at DESC);
+
+
+--
+-- Name: issue_facts_root; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_facts_root ON public.issue_facts USING btree (project_key, root_key);
+
+
+--
+-- Name: issue_facts_written_build; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_facts_written_build ON public.issue_facts USING btree (project_key, written_build);
+
+
+--
+-- Name: issue_facts_merged; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_facts_merged ON public.issue_facts USING btree (merged_at) WHERE (merged_at IS NOT NULL);
+
+
+--
+-- Name: issue_facts_cursor issue_facts_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_facts_cursor
+    ADD CONSTRAINT issue_facts_cursor_pkey PRIMARY KEY (name);
+
+
+--
+-- Name: delivery_changes_pending delivery_changes_pending_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.delivery_changes_pending
+    ADD CONSTRAINT delivery_changes_pending_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: issue_facts_computed issue_facts_computed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_facts_computed
+    ADD CONSTRAINT issue_facts_computed_pkey PRIMARY KEY (project_key);
+
+
+--
+-- Name: issue_filings issue_filings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.issue_filings
+    ADD CONSTRAINT issue_filings_pkey PRIMARY KEY (issue_key);
+
+
+--
+-- Name: issue_filings_day; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_filings_day ON public.issue_filings USING btree (project_key, filed_at);
+
+
+--
+-- Name: issue_filings_filer; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_filings_filer ON public.issue_filings USING btree (project_key, filer_issue) WHERE (filer_issue <> ''::text);
+
+
+--
+-- Name: issue_filings_written_build; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issue_filings_written_build ON public.issue_filings USING btree (project_key, written_build);
+
+
+--
+-- Name: session_titles session_titles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_titles
+    ADD CONSTRAINT session_titles_pkey PRIMARY KEY (session_id);
+
+
+--
+-- Name: issues_open_p0; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issues_open_p0 ON public.issues USING btree (project_key) WHERE ((priority = 0) AND (status <> 'done'::text));
+
+
+--
+-- Name: session_titles_backfill session_titles_backfill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.session_titles_backfill
+    ADD CONSTRAINT session_titles_backfill_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: delivery_run_jobs_named; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_run_jobs_named ON public.delivery_run_jobs USING btree (repo, name, run_id) INCLUDE (started_at, completed_at, conclusion, apply_step, apply_step_conclusion);
+
+
+--
+-- Name: embedding_issue_sources embedding_issue_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.embedding_issue_sources
+    ADD CONSTRAINT embedding_issue_sources_pkey PRIMARY KEY (key);
+
+
+--
+-- Name: github_read_attempts github_read_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.github_read_attempts
+    ADD CONSTRAINT github_read_attempts_pkey PRIMARY KEY (read);
+
+
+--
+-- Name: block_index_event_cursors block_index_event_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.block_index_event_cursors
+    ADD CONSTRAINT block_index_event_cursors_pkey PRIMARY KEY (build_commit);
+
+
+--
+-- Name: legion_reads_project_recorded_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX legion_reads_project_recorded_at ON public.legion_reads USING btree (project, recorded_at DESC, id DESC);
+
+
+--
+-- Name: legion_event_cursors legion_event_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.legion_event_cursors
+    ADD CONSTRAINT legion_event_cursors_pkey PRIMARY KEY (project);
+
+
+--
+-- Name: legion_event_parts legion_event_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.legion_event_parts
+    ADD CONSTRAINT legion_event_parts_pkey PRIMARY KEY (project, first_seq);
+
+
+--
+-- Name: events_artifact_version_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_artifact_version_number ON public.events USING btree (((payload ->> 'artifact_id'::text)), (((payload -> 'version'::text) ->> 'number'::text)), id) WHERE (type = 'artifact.version'::text);
+
+
+--
+-- Name: events_comment_created_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_comment_created_id ON public.events USING btree (((payload ->> 'id'::text)), id) WHERE (type = 'comment.created'::text);
+
+
+--
+-- Name: document_blocks_naming_no_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX document_blocks_naming_no_node ON public.document_blocks USING btree (node_id) WHERE ((node_kind IS NULL) AND (octet_length(node_id) <= 1024));
+
+
+--
+-- Name: block_refs_naming_no_node; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX block_refs_naming_no_node ON public.block_refs USING btree (from_node, kind, to_kind, to_id) WHERE ((node_kind IS NULL) AND (octet_length(from_node) <= 1024) AND (octet_length(to_id) <= 1024));
+
+
+--
+-- Name: writing_check_events writing_check_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.writing_check_events
+    ADD CONSTRAINT writing_check_events_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: writing_check_events_created_at_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX writing_check_events_created_at_idx ON public.writing_check_events USING btree (created_at);
+
+
+--
+-- Name: writing_check_events_uncounted_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX writing_check_events_uncounted_idx ON public.writing_check_events USING btree (created_at) WHERE (NOT ((outcome = ANY (ARRAY['rewrite_requested'::text, 'held'::text, 'rewrite_posted'::text, 'passed'::text, 'posted_unreviewed'::text])) OR ((outcome = ANY (ARRAY['findings'::text, 'posted_as_written'::text])) OR ((outcome = 'reviewed_after'::text) AND (cardinality(rules) > 0)))));
+
+
+--
+-- Name: writing_check_events_write_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX writing_check_events_write_id_idx ON public.writing_check_events USING btree (write_id) WHERE (write_id IS NOT NULL);
+
+
+--
+-- Name: word_questions word_questions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.word_questions
+    ADD CONSTRAINT word_questions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: word_questions word_questions_text_key_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.word_questions
+    ADD CONSTRAINT word_questions_text_key_key UNIQUE (text_key);
+
+
+--
+-- Name: word_questions_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX word_questions_due ON public.word_questions USING btree (next_attempt_at, id) WHERE (state <> 'done'::text);
+
+
+--
+-- Name: word_questions_day; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX word_questions_day ON public.word_questions USING btree (day);
+
+
+--
+-- Name: word_questions_person; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX word_questions_person ON public.word_questions USING btree (person, written_at DESC) WHERE (state = 'done'::text);
+
+
+--
+-- Name: word_records_cursor word_records_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.word_records_cursor
+    ADD CONSTRAINT word_records_cursor_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: ask_rewrites ask_rewrites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ask_rewrites
+    ADD CONSTRAINT ask_rewrites_pkey PRIMARY KEY (ask_id);
+
+
+--
+-- Name: definitions definitions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.definitions
+    ADD CONSTRAINT definitions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: definitions_person; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX definitions_person ON public.definitions USING btree (person, created_at DESC);
+
+
+--
+-- Name: definitions_ask_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX definitions_ask_id ON public.definitions USING btree (ask_id) WHERE (ask_id IS NOT NULL);
+
+
+--
+-- Name: definitions_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX definitions_artifact_id ON public.definitions USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
+
+
+--
+-- Name: events_issue_state; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_issue_state ON public.events USING btree (issue_key, seq DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['issue.created'::text, 'issue.updated'::text, 'issue.closed'::text]));
+
+
+--
+-- Name: events_ask_state; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_ask_state ON public.events USING btree (((payload ->> 'id'::text)), id DESC) INCLUDE (created_at) WHERE ((type = ANY (ARRAY['ask.opened'::text, 'ask.answered'::text, 'ask.edited'::text, 'ask.resolved'::text, 'ask.handed_back'::text, 'ask.asked_of'::text, 'ask.anchor_refreshed'::text])) AND (created_at IS NOT NULL));
+
+
+--
+-- Name: events_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_created_at ON public.events USING btree (created_at, id);
+
+
+--
+-- Name: route_roster_session_projects route_roster_session_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.route_roster_session_projects
+    ADD CONSTRAINT route_roster_session_projects_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: search_text_versions search_text_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_text_versions
+    ADD CONSTRAINT search_text_versions_pkey PRIMARY KEY (kind, id, event_seq);
+
+
+--
+-- Name: search_text_versions_item_start; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX search_text_versions_item_start ON public.search_text_versions USING btree (kind, id, started_at) INCLUDE (event_seq);
+
+
+--
+-- Name: search_text_versions_search; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX search_text_versions_search ON public.search_text_versions USING gin (search) WITH (fastupdate=off);
+
+
+--
+-- Name: search_text_versions_fill search_text_versions_fill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_text_versions_fill
+    ADD CONSTRAINT search_text_versions_fill_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: agent_read_tokens agent_read_tokens_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_read_tokens
+    ADD CONSTRAINT agent_read_tokens_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: agent_read_tokens agent_read_tokens_token_hash_key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.agent_read_tokens
+    ADD CONSTRAINT agent_read_tokens_token_hash_key UNIQUE (token_hash);
+
+
+--
+-- Name: agent_read_tokens_owner_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX agent_read_tokens_owner_created_at ON public.agent_read_tokens USING btree (owner, created_at DESC);
+
+
+--
+-- Name: graph_backfill_horizon graph_backfill_horizon_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.graph_backfill_horizon
+    ADD CONSTRAINT graph_backfill_horizon_pkey PRIMARY KEY (marking_rule);
+
+
+--
+-- Name: parent_status_fix parent_status_fix_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.parent_status_fix
+    ADD CONSTRAINT parent_status_fix_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events_issue_claim; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_issue_claim ON public.events USING btree (issue_key, seq DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['issue.claimed'::text, 'issue.released'::text]));
+
+
+--
+-- Name: events_issue_activity; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_issue_activity ON public.events USING btree (issue_key, created_at) INCLUDE (seq) WHERE ((type <> ALL (ARRAY['issue.created'::text, 'issue.updated'::text, 'issue.closed'::text])) AND (issue_key IS NOT NULL));
+
+
+--
+-- Name: events_comment_state; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_comment_state ON public.events USING btree (((payload ->> 'id'::text)), id DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['comment.created'::text, 'comment.answered'::text, 'comment.edited'::text, 'comment.deleted'::text, 'comment.resolved'::text, 'comment.reopened'::text, 'comment.anchor_refreshed'::text, 'suggestion.accepted'::text, 'suggestion.rejected'::text]));
+
+
+--
+-- Name: events_message_state; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_message_state ON public.events USING btree (((payload ->> 'id'::text)), id DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['message.created'::text, 'message.answered'::text, 'message.edited'::text, 'message.deleted'::text]));
+
+
+--
+-- Name: events_repo_project; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_repo_project ON public.events USING btree (created_at) WHERE (type = 'settings.repo_project.updated'::text);
+
+
+--
+-- Name: events_ask_follower; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_ask_follower ON public.events USING btree (((payload ->> 'ask_id'::text)), id) INCLUDE (created_at) WHERE (type = ANY (ARRAY['ask.follower_added'::text, 'ask.follower_removed'::text]));
+
+
+--
+-- Name: events_artifact_renamed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_artifact_renamed ON public.events USING btree ((((payload -> 'artifact'::text) ->> 'id'::text)), id) WHERE (type = 'artifact.renamed'::text);
+
+
+--
+-- Name: events_project_setting; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_project_setting ON public.events USING btree (project_key, seq DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['project.created'::text, 'project.updated'::text, 'settings.project_default_assignee.updated'::text]));
+
+
+--
+-- Name: machine_login_revocations machine_login_revocations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.machine_login_revocations
+    ADD CONSTRAINT machine_login_revocations_pkey PRIMARY KEY (email);
+
+
+--
+-- Name: project_role_holder_marks project_role_holder_marks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_role_holder_marks
+    ADD CONSTRAINT project_role_holder_marks_pkey PRIMARY KEY (project_key);
+
+
+--
+-- Name: block_refs_to_source; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX block_refs_to_source ON public.block_refs USING btree (to_kind, to_id, ((artifact_id)::text));
+
+
+--
+-- Name: request_key_steps request_key_steps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.request_key_steps
+    ADD CONSTRAINT request_key_steps_pkey PRIMARY KEY (login, idempotency_key, id);
+
+
+--
+-- Name: session_owners_pair; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX session_owners_pair ON public.session_owners USING btree (session_id, login);
+
+
+--
+-- Name: session_reached_projects_pair; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX session_reached_projects_pair ON public.session_reached_projects USING btree (session_id, project_key);
+
+
+--
+-- Name: events_post_text_changes; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_post_text_changes ON public.events USING btree (id) WHERE (type = ANY (ARRAY['comment.deleted'::text, 'comment.edited'::text, 'message.deleted'::text, 'message.edited'::text]));
+
+
+--
+-- Name: graph_nodes_interaction_live; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX graph_nodes_interaction_live ON public.graph_nodes USING btree (made_at) WHERE ((kind = 'interaction'::text) AND (state <> 'gone'::text) AND ((attributes ->> 'source'::text) = 'going_requests'::text));
+
+
+--
+-- Name: search_coverage_counts search_coverage_counts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_coverage_counts
+    ADD CONSTRAINT search_coverage_counts_pkey PRIMARY KEY (kind, model, matched, dead);
+
+
+--
+-- Name: search_coverage_deltas search_coverage_deltas_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_coverage_deltas
+    ADD CONSTRAINT search_coverage_deltas_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: search_coverage_issues search_coverage_issues_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_coverage_issues
+    ADD CONSTRAINT search_coverage_issues_pkey PRIMARY KEY (key);
+
+
+--
+-- Name: search_coverage_issues_unmatched; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX search_coverage_issues_unmatched ON public.search_coverage_issues USING btree (dead, waited_since) WHERE (has_text AND (NOT matched));
+
+
+--
+-- Name: search_coverage_issues_matched; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX search_coverage_issues_matched ON public.search_coverage_issues USING btree (dead, model, waited_since) WHERE (has_text AND matched);
+
+
+--
+-- Name: search_coverage_filled search_coverage_filled_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_coverage_filled
+    ADD CONSTRAINT search_coverage_filled_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: embeddings_window_unembedded_since; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX embeddings_window_unembedded_since ON public.embeddings USING btree (kind, dead, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)));
+
+
+--
+-- Name: embeddings_window_embedded_since; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX embeddings_window_embedded_since ON public.embeddings USING btree (kind, dead, model, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash));
+
+
+--
+-- Name: outbox_role_copy_expiries outbox_role_copy_expiries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.outbox_role_copy_expiries
+    ADD CONSTRAINT outbox_role_copy_expiries_pkey PRIMARY KEY (event_id, role, keep_attempt);
+
+
+--
+-- Name: outbox_role_copy_expiries_unsettled; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX outbox_role_copy_expiries_unsettled ON public.outbox_role_copy_expiries USING btree (received_at) WHERE (settled_at IS NULL);
+
+
+--
+-- Name: outbox_kept_expiry_cursor outbox_kept_expiry_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.outbox_kept_expiry_cursor
+    ADD CONSTRAINT outbox_kept_expiry_cursor_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: outbox_role_undelivered_notes outbox_role_undelivered_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.outbox_role_undelivered_notes
+    ADD CONSTRAINT outbox_role_undelivered_notes_pkey PRIMARY KEY (event_id, role);
+
+
+--
+-- Name: outbox_role_undelivered_notes_unposted; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX outbox_role_undelivered_notes_unposted ON public.outbox_role_undelivered_notes USING btree (window_opened_at) WHERE (posted_at IS NULL);
+
+
+--
+-- Name: outbox_role_undelivered_notes_window; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX outbox_role_undelivered_notes_window ON public.outbox_role_undelivered_notes USING btree (issue_key, role, window_opened_at);
+
+
+--
+-- Name: comments_deleted; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX comments_deleted ON public.comments USING btree (id) WHERE (deleted_at IS NOT NULL);
+
+
+--
+-- Name: messages_deleted; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX messages_deleted ON public.messages USING btree (id) WHERE (deleted_at IS NOT NULL);
+
+
+--
+-- Name: asks_block_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_block_artifact_id ON public.asks USING btree (block_artifact_id);
+
+
+--
+-- Name: related_checks_source_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX related_checks_source_artifact_id ON public.related_checks USING btree (source_artifact_id);
+
+
+--
+-- Name: user_document_reads_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX user_document_reads_artifact_id ON public.user_document_reads USING btree (artifact_id);
+
+
+--
+-- Name: write_suggestions_source_artifact_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX write_suggestions_source_artifact_id ON public.write_suggestions USING btree (source_artifact_id);
+
+
+--
+-- Name: pull_request_heads_merged_head_ref; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_merged_head_ref ON public.pull_request_heads USING btree (lower(repo), head_ref) WHERE (state = 'merged'::text);
+
+
+--
+-- Name: commit_holds commit_holds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.commit_holds
+    ADD CONSTRAINT commit_holds_pkey PRIMARY KEY (repo, commit_sha, merge_sha);
+
+
+--
+-- Name: deploys deploys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.deploys
+    ADD CONSTRAINT deploys_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: deploys_newest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX deploys_newest ON public.deploys USING btree (repo, program, deployed_at DESC, id DESC);
+
+
+--
+-- Name: deploys_run; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX deploys_run ON public.deploys USING btree (source, run_id) WHERE (run_id IS NOT NULL);
+
+
+--
+-- Name: check_results_live; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX check_results_live ON public.check_results USING btree (check_subject) WHERE (check_subject <> ''::text);
+
+
+--
+-- Name: events_person_words_destinations; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_person_words_destinations ON public.events USING gin (published_destinations, created_at) WITH (fastupdate=off) WHERE (((actor ->> 'kind'::text) = 'user'::text) AND (type = ANY (ARRAY['ask.answered'::text, 'comment.created'::text, 'message.created'::text, 'message.answered'::text, 'ask.resolved'::text])));
+
+
+--
+-- Name: events_backlog_moves; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_backlog_moves ON public.events USING btree (issue_key, seq) WHERE ((type = 'issue.updated'::text) AND ((payload -> 'changed'::text) @> '"status"'::jsonb) AND ((payload ->> 'status'::text) = ANY (ARRAY['icebox'::text, 'backlog'::text])));
+
+
+--
+-- Name: asks_node_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX asks_node_address ON public.asks USING btree (node_kind, node_address);
+
+
+--
+-- Name: ask_followers_node_address; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ask_followers_node_address ON public.ask_followers USING btree (node_kind, node_address);
+
+
+--
+-- Name: refs_decisions_forms_owed refs_decisions_forms_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.refs_decisions_forms_owed
+    ADD CONSTRAINT refs_decisions_forms_owed_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: refs_decisions_forms_seed_owed refs_decisions_forms_seed_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.refs_decisions_forms_seed_owed
+    ADD CONSTRAINT refs_decisions_forms_seed_owed_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: refs_decisions_forms_owed_enqueued; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX refs_decisions_forms_owed_enqueued ON public.refs_decisions_forms_owed USING btree (enqueued_at, kind, id);
+
+
+--
+-- Name: refs_decisions_forms_seed_owed_enqueued; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX refs_decisions_forms_seed_owed_enqueued ON public.refs_decisions_forms_seed_owed USING btree (enqueued_at, kind, id);
+
+
+--
+-- Name: delivery_run_jobs_failed; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_run_jobs_failed ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = 'failure'::text);
+
+
+--
+-- Name: kept_delivery_expiries kept_delivery_expiries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.kept_delivery_expiries
+    ADD CONSTRAINT kept_delivery_expiries_pkey PRIMARY KEY (envelope_id, role, post_kind, post_id);
+
+
+--
+-- Name: issues_done_p0; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX issues_done_p0 ON public.issues USING btree (key) WHERE ((priority = 0) AND (status = 'done'::text));
+
+
+--
+-- Name: delivery_pull_requests_attribution_unread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_pull_requests_attribution_unread ON public.delivery_pull_requests USING btree (merged_at DESC) WHERE (((attribution_title_keys IS NULL) OR (attribution_body_trailer_keys IS NULL) OR attribution_inputs_stale) AND (NOT partial) AND (unfetchable_at IS NULL));
+
+
+--
+-- Name: comment_thread_follows comment_thread_follows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.comment_thread_follows
+    ADD CONSTRAINT comment_thread_follows_pkey PRIMARY KEY (comment_id, session_id);
+
+
+--
+-- Name: pull_request_heads_merged_unread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_merged_unread ON public.pull_request_heads USING btree (repo, number) WHERE ((state = 'merged'::text) AND (checked_at IS NULL));
+
+
+--
+-- Name: doc_retired_clients doc_retired_clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.doc_retired_clients
+    ADD CONSTRAINT doc_retired_clients_pkey PRIMARY KEY (artifact_id, client);
+
+
+--
+-- Name: pull_request_reviews pull_request_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_reviews
+    ADD CONSTRAINT pull_request_reviews_pkey PRIMARY KEY (repo, number, reviewer);
+
+
+--
+-- Name: merge_window_merge_groups merge_window_merge_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_window_merge_groups
+    ADD CONSTRAINT merge_window_merge_groups_pkey PRIMARY KEY (repo, head_sha);
+
+
+--
+-- Name: merge_window_repositories merge_window_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_window_repositories
+    ADD CONSTRAINT merge_window_repositories_pkey PRIMARY KEY (repo);
+
+
+--
+-- Name: pull_request_window_facts pull_request_window_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_window_facts
+    ADD CONSTRAINT pull_request_window_facts_pkey PRIMARY KEY (repo, number);
+
+
+--
+-- Name: merge_window_verdicts merge_window_verdicts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_window_verdicts
+    ADD CONSTRAINT merge_window_verdicts_pkey PRIMARY KEY (repo, head_sha);
+
+
+--
+-- Name: merge_window_passes merge_window_passes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_window_passes
+    ADD CONSTRAINT merge_window_passes_pkey PRIMARY KEY (repo);
+
+
+--
+-- Name: merge_window_post_attempts merge_window_post_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.merge_window_post_attempts
+    ADD CONSTRAINT merge_window_post_attempts_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: merge_window_post_attempts_installation_time; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX merge_window_post_attempts_installation_time ON public.merge_window_post_attempts USING btree (installation, attempted_at);
+
+
+--
+-- Name: pull_request_window_checks pull_request_window_checks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_window_checks
+    ADD CONSTRAINT pull_request_window_checks_pkey PRIMARY KEY (repo, number, head_sha);
+
+
+--
+-- Name: pull_request_heads_ci_unread; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_ci_unread ON public.pull_request_heads USING btree (event_at, repo, number) WHERE ((state = 'open'::text) AND (ci_read_sha IS DISTINCT FROM head_sha));
+
+
+--
+-- Name: spec_sources spec_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.spec_sources
+    ADD CONSTRAINT spec_sources_pkey PRIMARY KEY (project_key, repo);
+
+
+--
+-- Name: search_records search_records_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_records
+    ADD CONSTRAINT search_records_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: search_records_searched_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX search_records_searched_at ON public.search_records USING btree (searched_at, id);
+
+
+--
+-- Name: search_opened_hits search_opened_hits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_opened_hits
+    ADD CONSTRAINT search_opened_hits_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: search_opened_hits_search; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX search_opened_hits_search ON public.search_opened_hits USING btree (search_id);
+
+
+--
+-- Name: pull_request_reads_owed pull_request_reads_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_reads_owed
+    ADD CONSTRAINT pull_request_reads_owed_pkey PRIMARY KEY (repo, number);
+
+
+--
+-- Name: pull_request_reads_owed_order; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_reads_owed_order ON public.pull_request_reads_owed USING btree (reason, reads, owed_at, repo, number);
+
+
+--
+-- Name: pull_request_texts pull_request_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_texts
+    ADD CONSTRAINT pull_request_texts_pkey PRIMARY KEY (repo, number);
+
+
+--
+-- Name: pull_request_texts_keys; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_texts_keys ON public.pull_request_texts USING gin (branch_keys, title_keys, commit_keys, cited_issues);
+
+
+--
+-- Name: pull_request_texts_reading; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_texts_reading ON public.pull_request_texts USING btree (reading);
+
+
+--
+-- Name: pull_request_heads_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_heads_number ON public.pull_request_heads USING btree (number);
+
+
+--
+-- Name: delivery_pull_requests_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_pull_requests_number ON public.delivery_pull_requests USING btree (number);
+
+
+--
+-- Name: delivery_pull_requests_issue; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX delivery_pull_requests_issue ON public.delivery_pull_requests USING btree (issue_key) WHERE (issue_key IS NOT NULL);
+
+
+--
+-- Name: pull_request_attribution_moves pull_request_attribution_moves_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_attribution_moves
+    ADD CONSTRAINT pull_request_attribution_moves_pkey PRIMARY KEY (repo, number);
+
+
+--
+-- Name: pull_request_reads_owed_repo_number; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_reads_owed_repo_number ON public.pull_request_reads_owed USING btree (lower(repo), number) WHERE (octet_length(repo) <= 1024);
+
+
+--
+-- Name: pull_request_texts_messages_not_read; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_texts_messages_not_read ON public.pull_request_texts USING btree (lower(repo)) WHERE (commit_messages IS NULL);
+
+
+--
+-- Name: commit_pull_reads commit_pull_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.commit_pull_reads
+    ADD CONSTRAINT commit_pull_reads_pkey PRIMARY KEY (repo, sha);
+
+
+--
+-- Name: commit_pull_reads_not_before; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX commit_pull_reads_not_before ON public.commit_pull_reads USING btree (not_before);
+
+
+--
+-- Name: events_artifact_deleted; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX events_artifact_deleted ON public.events USING btree ((((payload -> 'artifact'::text) ->> 'id'::text)), id) WHERE (type = ANY (ARRAY['artifact.removed'::text, 'artifact.restored'::text]));
+
+
+--
+-- Name: project_controllers project_controllers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_controllers
+    ADD CONSTRAINT project_controllers_pkey PRIMARY KEY (project_key);
+
+
+--
+-- Name: search_items search_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_items
+    ADD CONSTRAINT search_items_pkey PRIMARY KEY (kind, id);
+
+
+--
+-- Name: search_items_fill search_items_fill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_items_fill
+    ADD CONSTRAINT search_items_fill_pkey PRIMARY KEY (singleton);
+
+
+--
+-- Name: search_items_queue search_items_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_items_queue
+    ADD CONSTRAINT search_items_queue_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: spec_check_run_reads spec_check_run_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.spec_check_run_reads
+    ADD CONSTRAINT spec_check_run_reads_pkey PRIMARY KEY (repository, run_id, attempt);
+
+
+--
+-- Name: project_rank_orders project_rank_orders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.project_rank_orders
+    ADD CONSTRAINT project_rank_orders_pkey PRIMARY KEY (project_key);
+
+
+--
+-- Name: pull_request_link_reads pull_request_link_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_link_reads
+    ADD CONSTRAINT pull_request_link_reads_pkey PRIMARY KEY (repo, number);
+
+
+--
+-- Name: pull_request_link_reads_due; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_link_reads_due ON public.pull_request_link_reads USING btree (repo, due_at);
+
+
+--
+-- Name: merge_window_post_attempts_unresolved; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX merge_window_post_attempts_unresolved ON public.merge_window_post_attempts USING btree (repo, head_sha) WHERE unresolved;
+
+
+--
+-- Name: pull_request_closes pull_request_closes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_closes
+    ADD CONSTRAINT pull_request_closes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: pull_request_closes pull_request_closes_repo_number_issue_key_rule_entry_event__key; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.pull_request_closes
+    ADD CONSTRAINT pull_request_closes_repo_number_issue_key_rule_entry_event__key UNIQUE NULLS NOT DISTINCT (repo, number, issue_key, rule, entry_event, idle_since);
+
+
+--
+-- Name: pull_request_closes_unfinished; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX pull_request_closes_unfinished ON public.pull_request_closes USING btree (repo, number) WHERE ((closed_at IS NULL) AND (dropped_at IS NULL));
+
+
+--
+-- Name: search_text_versions_spec search_text_versions_spec_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.search_text_versions_spec
+    ADD CONSTRAINT search_text_versions_spec_pkey PRIMARY KEY (id, event_seq);
+
+
+--
+-- Name: server_process_keyword_spec_vectors server_process_keyword_spec_vectors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.server_process_keyword_spec_vectors
+    ADD CONSTRAINT server_process_keyword_spec_vectors_pkey PRIMARY KEY (instance);
+
+
+--
+-- Name: agent_tokens agent_tokens_scopes_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE public.agent_tokens
+    ADD CONSTRAINT agent_tokens_scopes_check CHECK (((scopes <@ ARRAY['person'::text, 'approve'::text, 'p0'::text]) AND (('approve'::text <> ALL (scopes)) OR ('person'::text = ANY (scopes))))) NOT VALID;
 
 
 --
@@ -10075,219 +13557,11 @@ ALTER TABLE public.artifact_reviews
 
 
 --
--- Name: artifact_reviews artifact_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.artifact_reviews
-    ADD CONSTRAINT artifact_reviews_pkey PRIMARY KEY (id);
-
-
---
--- Name: artifact_versions artifact_versions_artifact_id_number_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.artifact_versions
-    ADD CONSTRAINT artifact_versions_artifact_id_number_key UNIQUE (artifact_id, number);
-
-
---
--- Name: artifact_versions artifact_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.artifact_versions
-    ADD CONSTRAINT artifact_versions_pkey PRIMARY KEY (id);
-
-
---
--- Name: artifacts artifacts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.artifacts
-    ADD CONSTRAINT artifacts_pkey PRIMARY KEY (id);
-
-
---
--- Name: artifacts artifacts_ref_key_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.artifacts
-    ADD CONSTRAINT artifacts_ref_key_key UNIQUE (ref_key);
-
-
---
--- Name: ask_block_refs ask_block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ask_block_refs
-    ADD CONSTRAINT ask_block_refs_pkey PRIMARY KEY (ask_id, block_id, to_kind, to_id, kind);
-
-
---
--- Name: ask_block_state ask_block_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ask_block_state
-    ADD CONSTRAINT ask_block_state_pkey PRIMARY KEY (ask_id);
-
-
---
--- Name: ask_block_texts ask_block_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ask_block_texts
-    ADD CONSTRAINT ask_block_texts_pkey PRIMARY KEY (ask_id, block_id, revision);
-
-
---
--- Name: ask_blocks ask_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ask_blocks
-    ADD CONSTRAINT ask_blocks_pkey PRIMARY KEY (ask_id, block_id);
-
-
---
--- Name: ask_followers ask_followers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ask_followers
-    ADD CONSTRAINT ask_followers_pkey PRIMARY KEY (ask_id, session_id);
-
-
---
--- Name: ask_rewrites ask_rewrites_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ask_rewrites
-    ADD CONSTRAINT ask_rewrites_pkey PRIMARY KEY (ask_id);
-
-
---
--- Name: asks asks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.asks
-    ADD CONSTRAINT asks_pkey PRIMARY KEY (id);
-
-
---
--- Name: block_grammar_owed block_grammar_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.block_grammar_owed
-    ADD CONSTRAINT block_grammar_owed_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: block_index_event_cursors block_index_event_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.block_index_event_cursors
-    ADD CONSTRAINT block_index_event_cursors_pkey PRIMARY KEY (build_commit);
-
-
---
--- Name: block_refs block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.block_refs
-    ADD CONSTRAINT block_refs_pkey PRIMARY KEY (artifact_id, block_id, to_kind, to_id, kind);
-
-
---
--- Name: branch_commits branch_commits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.branch_commits
-    ADD CONSTRAINT branch_commits_pkey PRIMARY KEY (repo, branch, sha);
-
-
---
--- Name: broadcasts broadcasts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.broadcasts
-    ADD CONSTRAINT broadcasts_pkey PRIMARY KEY (id);
-
-
---
--- Name: broker_revocations broker_revocations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.broker_revocations
-    ADD CONSTRAINT broker_revocations_pkey PRIMARY KEY (email, issuer, subject);
-
-
---
--- Name: check_result_retractions check_result_retractions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.check_result_retractions
-    ADD CONSTRAINT check_result_retractions_pkey PRIMARY KEY (result_id);
-
-
---
--- Name: check_results check_results_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.check_results
-    ADD CONSTRAINT check_results_pkey PRIMARY KEY (id);
-
-
---
 -- Name: check_results check_results_role_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE public.check_results
     ADD CONSTRAINT check_results_role_check CHECK (((role = ''::text) OR ((role ~ '^[a-z][a-z0-9-]{0,31}$'::text) AND (role <> 'controller'::text)))) NOT VALID;
-
-
---
--- Name: ci_reconcile_passes ci_reconcile_passes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.ci_reconcile_passes
-    ADD CONSTRAINT ci_reconcile_passes_pkey PRIMARY KEY (id);
-
-
---
--- Name: comment_block_refs comment_block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_block_refs
-    ADD CONSTRAINT comment_block_refs_pkey PRIMARY KEY (comment_id, block_id, to_kind, to_id, kind);
-
-
---
--- Name: comment_block_state comment_block_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_block_state
-    ADD CONSTRAINT comment_block_state_pkey PRIMARY KEY (comment_id);
-
-
---
--- Name: comment_block_texts comment_block_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_block_texts
-    ADD CONSTRAINT comment_block_texts_pkey PRIMARY KEY (comment_id, block_id, revision);
-
-
---
--- Name: comment_blocks comment_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_blocks
-    ADD CONSTRAINT comment_blocks_pkey PRIMARY KEY (comment_id, block_id);
-
-
---
--- Name: comment_deliveries comment_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_deliveries
-    ADD CONSTRAINT comment_deliveries_pkey PRIMARY KEY (comment_id, target, attempt);
 
 
 --
@@ -10299,395 +13573,11 @@ ALTER TABLE public.comment_deliveries
 
 
 --
--- Name: comment_fallback_copies comment_fallback_copies_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_fallback_copies
-    ADD CONSTRAINT comment_fallback_copies_pkey PRIMARY KEY (comment_id, destination);
-
-
---
--- Name: comment_mentions comment_mentions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_mentions
-    ADD CONSTRAINT comment_mentions_pkey PRIMARY KEY (comment_id, target);
-
-
---
--- Name: comment_thread_follows comment_thread_follows_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comment_thread_follows
-    ADD CONSTRAINT comment_thread_follows_pkey PRIMARY KEY (comment_id, session_id);
-
-
---
--- Name: comments comments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.comments
-    ADD CONSTRAINT comments_pkey PRIMARY KEY (id);
-
-
---
--- Name: commit_holds commit_holds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.commit_holds
-    ADD CONSTRAINT commit_holds_pkey PRIMARY KEY (repo, commit_sha, merge_sha);
-
-
---
--- Name: commit_pull_reads commit_pull_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.commit_pull_reads
-    ADD CONSTRAINT commit_pull_reads_pkey PRIMARY KEY (repo, sha);
-
-
---
--- Name: component_depends component_depends_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.component_depends
-    ADD CONSTRAINT component_depends_pkey PRIMARY KEY (project_key, from_id, to_id);
-
-
---
--- Name: component_facts component_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.component_facts
-    ADD CONSTRAINT component_facts_pkey PRIMARY KEY (project_key, id);
-
-
---
--- Name: components components_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.components
-    ADD CONSTRAINT components_pkey PRIMARY KEY (project_key, id);
-
-
---
--- Name: dashboard_assets dashboard_assets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dashboard_assets
-    ADD CONSTRAINT dashboard_assets_pkey PRIMARY KEY (path);
-
-
---
--- Name: dashboard_build_assets dashboard_build_assets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dashboard_build_assets
-    ADD CONSTRAINT dashboard_build_assets_pkey PRIMARY KEY (build, path);
-
-
---
--- Name: dashboard_builds dashboard_builds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dashboard_builds
-    ADD CONSTRAINT dashboard_builds_pkey PRIMARY KEY (build);
-
-
---
--- Name: decision_keeps decision_keeps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.decision_keeps
-    ADD CONSTRAINT decision_keeps_pkey PRIMARY KEY (artifact_id, block_id);
-
-
---
--- Name: definitions definitions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.definitions
-    ADD CONSTRAINT definitions_pkey PRIMARY KEY (id);
-
-
---
 -- Name: delivery_changes delivery_changes_kind_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE public.delivery_changes
     ADD CONSTRAINT delivery_changes_kind_check CHECK ((kind = ANY (ARRAY['pull_request'::text, 'run'::text, 'run_job'::text, 'session_group'::text, 'settings'::text, 'issue_facts'::text, 'eval_readings'::text, 'eval_versions'::text, 'eval_days'::text, 'issue_filings'::text]))) NOT VALID;
-
-
---
--- Name: delivery_changes_pending delivery_changes_pending_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_changes_pending
-    ADD CONSTRAINT delivery_changes_pending_pkey PRIMARY KEY (id);
-
-
---
--- Name: delivery_changes delivery_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_changes
-    ADD CONSTRAINT delivery_changes_pkey PRIMARY KEY (seq);
-
-
---
--- Name: delivery_pull_requests delivery_pull_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_pull_requests
-    ADD CONSTRAINT delivery_pull_requests_pkey PRIMARY KEY (repo, number);
-
-
---
--- Name: delivery_reconcile_progress delivery_reconcile_progress_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_reconcile_progress
-    ADD CONSTRAINT delivery_reconcile_progress_pkey PRIMARY KEY (step);
-
-
---
--- Name: delivery_run_jobs delivery_run_jobs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_run_jobs
-    ADD CONSTRAINT delivery_run_jobs_pkey PRIMARY KEY (repo, run_id, name);
-
-
---
--- Name: delivery_run_warnings delivery_run_warnings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_run_warnings
-    ADD CONSTRAINT delivery_run_warnings_pkey PRIMARY KEY (repo, run_id, job_names, apply_step);
-
-
---
--- Name: delivery_runs delivery_runs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_runs
-    ADD CONSTRAINT delivery_runs_pkey PRIMARY KEY (repo, run_id);
-
-
---
--- Name: delivery_session_group_members delivery_session_group_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_session_group_members
-    ADD CONSTRAINT delivery_session_group_members_pkey PRIMARY KEY (session_id);
-
-
---
--- Name: delivery_session_groups delivery_session_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_session_groups
-    ADD CONSTRAINT delivery_session_groups_pkey PRIMARY KEY (id);
-
-
---
--- Name: delivery_settings delivery_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.delivery_settings
-    ADD CONSTRAINT delivery_settings_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: deploys deploys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.deploys
-    ADD CONSTRAINT deploys_pkey PRIMARY KEY (id);
-
-
---
--- Name: design_gates design_gates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.design_gates
-    ADD CONSTRAINT design_gates_pkey PRIMARY KEY (issue, step);
-
-
---
--- Name: doc_checkpoints doc_checkpoints_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_checkpoints
-    ADD CONSTRAINT doc_checkpoints_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: doc_closed_edit_sources doc_closed_edit_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_closed_edit_sources
-    ADD CONSTRAINT doc_closed_edit_sources_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: doc_compaction_owed doc_compaction_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_compaction_owed
-    ADD CONSTRAINT doc_compaction_owed_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: doc_conditional_edit_queue doc_conditional_edit_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_conditional_edit_queue
-    ADD CONSTRAINT doc_conditional_edit_queue_pkey PRIMARY KEY (artifact_id, process_id);
-
-
---
--- Name: doc_pending_authors doc_pending_authors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_pending_authors
-    ADD CONSTRAINT doc_pending_authors_pkey PRIMARY KEY (artifact_id, actor_kind, actor_id, written_through);
-
-
---
--- Name: doc_retired_clients doc_retired_clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_retired_clients
-    ADD CONSTRAINT doc_retired_clients_pkey PRIMARY KEY (artifact_id, client);
-
-
---
--- Name: doc_settlements_pending doc_settlements_pending_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_settlements_pending
-    ADD CONSTRAINT doc_settlements_pending_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: doc_snapshots doc_snapshots_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_snapshots
-    ADD CONSTRAINT doc_snapshots_pkey PRIMARY KEY (artifact_id, name);
-
-
---
--- Name: doc_updates doc_updates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.doc_updates
-    ADD CONSTRAINT doc_updates_pkey PRIMARY KEY (artifact_id, version);
-
-
---
--- Name: document_block_texts document_block_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.document_block_texts
-    ADD CONSTRAINT document_block_texts_pkey PRIMARY KEY (artifact_id, block_id, version);
-
-
---
--- Name: document_block_versions document_block_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.document_block_versions
-    ADD CONSTRAINT document_block_versions_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: document_blocks document_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.document_blocks
-    ADD CONSTRAINT document_blocks_pkey PRIMARY KEY (artifact_id, block_id);
-
-
---
--- Name: document_edit_notices document_edit_notices_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.document_edit_notices
-    ADD CONSTRAINT document_edit_notices_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: document_indexed_versions document_indexed_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.document_indexed_versions
-    ADD CONSTRAINT document_indexed_versions_pkey PRIMARY KEY (artifact_id, version);
-
-
---
--- Name: document_search_backfill document_search_backfill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.document_search_backfill
-    ADD CONSTRAINT document_search_backfill_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: document_search document_search_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.document_search
-    ADD CONSTRAINT document_search_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: dpop_proofs dpop_proofs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.dpop_proofs
-    ADD CONSTRAINT dpop_proofs_pkey PRIMARY KEY (jti, htu);
-
-
---
--- Name: duty_holds duty_holds_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.duty_holds
-    ADD CONSTRAINT duty_holds_pkey PRIMARY KEY (name);
-
-
---
--- Name: duty_passes duty_passes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.duty_passes
-    ADD CONSTRAINT duty_passes_pkey PRIMARY KEY (lease);
-
-
---
--- Name: embedder_active embedder_active_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.embedder_active
-    ADD CONSTRAINT embedder_active_pkey PRIMARY KEY (one);
-
-
---
--- Name: embedding_issue_sources embedding_issue_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.embedding_issue_sources
-    ADD CONSTRAINT embedding_issue_sources_pkey PRIMARY KEY (key);
-
-
---
--- Name: embedding_window_states embedding_window_states_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.embedding_window_states
-    ADD CONSTRAINT embedding_window_states_pkey PRIMARY KEY (kind, owner_key);
 
 
 --
@@ -10699,214 +13589,6 @@ ALTER TABLE public.embeddings
 
 
 --
--- Name: embeddings embeddings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.embeddings
-    ADD CONSTRAINT embeddings_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: embeddings_project_key_backfill embeddings_project_key_backfill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.embeddings_project_key_backfill
-    ADD CONSTRAINT embeddings_project_key_backfill_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: embeddings_rate_limit embeddings_rate_limit_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.embeddings_rate_limit
-    ADD CONSTRAINT embeddings_rate_limit_pkey PRIMARY KEY (id);
-
-
---
--- Name: event_horizon event_horizon_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.event_horizon
-    ADD CONSTRAINT event_horizon_pkey PRIMARY KEY (id);
-
-
---
--- Name: events events_artifact_id_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.events
-    ADD CONSTRAINT events_artifact_id_seq_key UNIQUE (artifact_id, seq);
-
-
---
--- Name: events events_issue_key_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.events
-    ADD CONSTRAINT events_issue_key_seq_key UNIQUE (issue_key, seq);
-
-
---
--- Name: events events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.events
-    ADD CONSTRAINT events_pkey PRIMARY KEY (id);
-
-
---
--- Name: events events_project_key_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.events
-    ADD CONSTRAINT events_project_key_seq_key UNIQUE (project_key, seq);
-
-
---
--- Name: github_rate_limits github_rate_limits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.github_rate_limits
-    ADD CONSTRAINT github_rate_limits_pkey PRIMARY KEY (scope);
-
-
---
--- Name: github_read_attempts github_read_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.github_read_attempts
-    ADD CONSTRAINT github_read_attempts_pkey PRIMARY KEY (read);
-
-
---
--- Name: going_events going_events_request_id_sequence_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.going_events
-    ADD CONSTRAINT going_events_request_id_sequence_key UNIQUE (request_id, sequence);
-
-
---
--- Name: going_requests going_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.going_requests
-    ADD CONSTRAINT going_requests_pkey PRIMARY KEY (id);
-
-
---
--- Name: graph_backfill_horizon graph_backfill_horizon_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.graph_backfill_horizon
-    ADD CONSTRAINT graph_backfill_horizon_pkey PRIMARY KEY (marking_rule);
-
-
---
--- Name: graph_nodes graph_nodes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.graph_nodes
-    ADD CONSTRAINT graph_nodes_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: graph_tuples graph_tuples_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.graph_tuples
-    ADD CONSTRAINT graph_tuples_pkey PRIMARY KEY (seq);
-
-
---
--- Name: handoffs handoffs_issue_key_phase_version_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.handoffs
-    ADD CONSTRAINT handoffs_issue_key_phase_version_key UNIQUE (issue_key, phase, version);
-
-
---
--- Name: handoffs handoffs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.handoffs
-    ADD CONSTRAINT handoffs_pkey PRIMARY KEY (id);
-
-
---
--- Name: issue_component_members issue_component_members_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_component_members
-    ADD CONSTRAINT issue_component_members_pkey PRIMARY KEY (issue_key, component_id);
-
-
---
--- Name: issue_components issue_components_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_components
-    ADD CONSTRAINT issue_components_pkey PRIMARY KEY (issue_key);
-
-
---
--- Name: issue_external_links issue_external_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_external_links
-    ADD CONSTRAINT issue_external_links_pkey PRIMARY KEY (issue_key, url);
-
-
---
--- Name: issue_facts_computed issue_facts_computed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_facts_computed
-    ADD CONSTRAINT issue_facts_computed_pkey PRIMARY KEY (project_key);
-
-
---
--- Name: issue_facts_cursor issue_facts_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_facts_cursor
-    ADD CONSTRAINT issue_facts_cursor_pkey PRIMARY KEY (name);
-
-
---
--- Name: issue_facts issue_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_facts
-    ADD CONSTRAINT issue_facts_pkey PRIMARY KEY (project_key, issue_key);
-
-
---
--- Name: issue_filings issue_filings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_filings
-    ADD CONSTRAINT issue_filings_pkey PRIMARY KEY (issue_key);
-
-
---
--- Name: issue_links issue_links_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_links
-    ADD CONSTRAINT issue_links_pkey PRIMARY KEY (issue_key, kind, target_key);
-
-
---
--- Name: issue_role_holders issue_role_holders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issue_role_holders
-    ADD CONSTRAINT issue_role_holders_pkey PRIMARY KEY (issue_key, role);
-
-
---
 -- Name: issue_role_holders issue_role_holders_role_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -10915,163 +13597,11 @@ ALTER TABLE public.issue_role_holders
 
 
 --
--- Name: issues issues_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issues
-    ADD CONSTRAINT issues_pkey PRIMARY KEY (key);
-
-
---
--- Name: issues issues_project_key_number_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.issues
-    ADD CONSTRAINT issues_project_key_number_key UNIQUE (project_key, number);
-
-
---
--- Name: kept_delivery_expiries kept_delivery_expiries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.kept_delivery_expiries
-    ADD CONSTRAINT kept_delivery_expiries_pkey PRIMARY KEY (envelope_id, role, post_kind, post_id);
-
-
---
--- Name: legion_current legion_current_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.legion_current
-    ADD CONSTRAINT legion_current_pkey PRIMARY KEY (project, issue_key, field);
-
-
---
--- Name: legion_event_cursors legion_event_cursors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.legion_event_cursors
-    ADD CONSTRAINT legion_event_cursors_pkey PRIMARY KEY (project);
-
-
---
--- Name: legion_event_parts legion_event_parts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.legion_event_parts
-    ADD CONSTRAINT legion_event_parts_pkey PRIMARY KEY (project, first_seq);
-
-
---
--- Name: legion_observations legion_observations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.legion_observations
-    ADD CONSTRAINT legion_observations_pkey PRIMARY KEY (id);
-
-
---
--- Name: legion_reads legion_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.legion_reads
-    ADD CONSTRAINT legion_reads_pkey PRIMARY KEY (id);
-
-
---
--- Name: legion_settings legion_settings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.legion_settings
-    ADD CONSTRAINT legion_settings_pkey PRIMARY KEY (project);
-
-
---
--- Name: machine_login_revocations machine_login_revocations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.machine_login_revocations
-    ADD CONSTRAINT machine_login_revocations_pkey PRIMARY KEY (email);
-
-
---
--- Name: merge_window_merge_groups merge_window_merge_groups_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.merge_window_merge_groups
-    ADD CONSTRAINT merge_window_merge_groups_pkey PRIMARY KEY (repo, head_sha);
-
-
---
--- Name: merge_window_passes merge_window_passes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.merge_window_passes
-    ADD CONSTRAINT merge_window_passes_pkey PRIMARY KEY (repo);
-
-
---
--- Name: merge_window_post_attempts merge_window_post_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.merge_window_post_attempts
-    ADD CONSTRAINT merge_window_post_attempts_pkey PRIMARY KEY (id);
-
-
---
--- Name: merge_window_repositories merge_window_repositories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.merge_window_repositories
-    ADD CONSTRAINT merge_window_repositories_pkey PRIMARY KEY (repo);
-
-
---
--- Name: merge_window_verdicts merge_window_verdicts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.merge_window_verdicts
-    ADD CONSTRAINT merge_window_verdicts_pkey PRIMARY KEY (repo, head_sha);
-
-
---
--- Name: message_block_refs message_block_refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.message_block_refs
-    ADD CONSTRAINT message_block_refs_pkey PRIMARY KEY (message_id, block_id, to_kind, to_id, kind);
-
-
---
--- Name: message_block_state message_block_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.message_block_state
-    ADD CONSTRAINT message_block_state_pkey PRIMARY KEY (message_id);
-
-
---
--- Name: message_blocks message_blocks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.message_blocks
-    ADD CONSTRAINT message_blocks_pkey PRIMARY KEY (message_id, block_id);
-
-
---
 -- Name: message_deliveries message_deliveries_connected_only_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE public.message_deliveries
     ADD CONSTRAINT message_deliveries_connected_only_check CHECK ((connected_only = 'connected_only'::text)) NOT VALID;
-
-
---
--- Name: message_deliveries message_deliveries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.message_deliveries
-    ADD CONSTRAINT message_deliveries_pkey PRIMARY KEY (message_id, attempt);
 
 
 --
@@ -11091,662 +13621,6 @@ ALTER TABLE public.message_deliveries
 
 
 --
--- Name: messages messages_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.messages
-    ADD CONSTRAINT messages_pkey PRIMARY KEY (id);
-
-
---
--- Name: near_copy_checks near_copy_checks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.near_copy_checks
-    ADD CONSTRAINT near_copy_checks_pkey PRIMARY KEY (id);
-
-
---
--- Name: outbox_kept_expiry_cursor outbox_kept_expiry_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.outbox_kept_expiry_cursor
-    ADD CONSTRAINT outbox_kept_expiry_cursor_pkey PRIMARY KEY (id);
-
-
---
--- Name: outbox_role_copy_expiries outbox_role_copy_expiries_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.outbox_role_copy_expiries
-    ADD CONSTRAINT outbox_role_copy_expiries_pkey PRIMARY KEY (event_id, role, keep_attempt);
-
-
---
--- Name: outbox_role_undelivered_notes outbox_role_undelivered_notes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.outbox_role_undelivered_notes
-    ADD CONSTRAINT outbox_role_undelivered_notes_pkey PRIMARY KEY (event_id, role);
-
-
---
--- Name: owner_lock_legacy_mark owner_lock_legacy_mark_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.owner_lock_legacy_mark
-    ADD CONSTRAINT owner_lock_legacy_mark_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: parent_status_fix parent_status_fix_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.parent_status_fix
-    ADD CONSTRAINT parent_status_fix_pkey PRIMARY KEY (id);
-
-
---
--- Name: people people_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.people
-    ADD CONSTRAINT people_pkey PRIMARY KEY (email);
-
-
---
--- Name: post_body_history post_body_history_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.post_body_history
-    ADD CONSTRAINT post_body_history_pkey PRIMARY KEY (id);
-
-
---
--- Name: priority_nodes priority_nodes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.priority_nodes
-    ADD CONSTRAINT priority_nodes_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: priority_tuples priority_tuples_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.priority_tuples
-    ADD CONSTRAINT priority_tuples_pkey PRIMARY KEY (seq);
-
-
---
--- Name: project_access_changes project_access_changes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project_access_changes
-    ADD CONSTRAINT project_access_changes_pkey PRIMARY KEY (event_id);
-
-
---
--- Name: project_access project_access_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project_access
-    ADD CONSTRAINT project_access_pkey PRIMARY KEY (project_key, principal_kind, principal);
-
-
---
--- Name: project_controllers project_controllers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project_controllers
-    ADD CONSTRAINT project_controllers_pkey PRIMARY KEY (project_key);
-
-
---
--- Name: project_rank_orders project_rank_orders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project_rank_orders
-    ADD CONSTRAINT project_rank_orders_pkey PRIMARY KEY (project_key);
-
-
---
--- Name: project_role_holder_marks project_role_holder_marks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.project_role_holder_marks
-    ADD CONSTRAINT project_role_holder_marks_pkey PRIMARY KEY (project_key);
-
-
---
--- Name: projects projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.projects
-    ADD CONSTRAINT projects_pkey PRIMARY KEY (key);
-
-
---
--- Name: pull_request_attribution_moves pull_request_attribution_moves_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_attribution_moves
-    ADD CONSTRAINT pull_request_attribution_moves_pkey PRIMARY KEY (repo, number);
-
-
---
--- Name: pull_request_closes pull_request_closes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_closes
-    ADD CONSTRAINT pull_request_closes_pkey PRIMARY KEY (id);
-
-
---
--- Name: pull_request_closes pull_request_closes_repo_number_issue_key_rule_entry_event__key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_closes
-    ADD CONSTRAINT pull_request_closes_repo_number_issue_key_rule_entry_event__key UNIQUE NULLS NOT DISTINCT (repo, number, issue_key, rule, entry_event, idle_since);
-
-
---
--- Name: pull_request_heads pull_request_heads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_heads
-    ADD CONSTRAINT pull_request_heads_pkey PRIMARY KEY (repo, number);
-
-
---
--- Name: pull_request_link_reads pull_request_link_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_link_reads
-    ADD CONSTRAINT pull_request_link_reads_pkey PRIMARY KEY (repo, number);
-
-
---
--- Name: pull_request_reads_owed pull_request_reads_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_reads_owed
-    ADD CONSTRAINT pull_request_reads_owed_pkey PRIMARY KEY (repo, number);
-
-
---
--- Name: pull_request_reviews pull_request_reviews_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_reviews
-    ADD CONSTRAINT pull_request_reviews_pkey PRIMARY KEY (repo, number, reviewer);
-
-
---
--- Name: pull_request_texts pull_request_texts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_texts
-    ADD CONSTRAINT pull_request_texts_pkey PRIMARY KEY (repo, number);
-
-
---
--- Name: pull_request_window_checks pull_request_window_checks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_window_checks
-    ADD CONSTRAINT pull_request_window_checks_pkey PRIMARY KEY (repo, number, head_sha);
-
-
---
--- Name: pull_request_window_facts pull_request_window_facts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.pull_request_window_facts
-    ADD CONSTRAINT pull_request_window_facts_pkey PRIMARY KEY (repo, number);
-
-
---
--- Name: reference_excerpt_backoff reference_excerpt_backoff_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.reference_excerpt_backoff
-    ADD CONSTRAINT reference_excerpt_backoff_pkey PRIMARY KEY (artifact_id);
-
-
---
--- Name: refs_decisions_forms_owed refs_decisions_forms_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.refs_decisions_forms_owed
-    ADD CONSTRAINT refs_decisions_forms_owed_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: refs_decisions_forms_seed_owed refs_decisions_forms_seed_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.refs_decisions_forms_seed_owed
-    ADD CONSTRAINT refs_decisions_forms_seed_owed_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: refs_forms_owed refs_forms_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.refs_forms_owed
-    ADD CONSTRAINT refs_forms_owed_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: refs_grammar_owed refs_grammar_owed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.refs_grammar_owed
-    ADD CONSTRAINT refs_grammar_owed_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: refs refs_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.refs
-    ADD CONSTRAINT refs_pkey PRIMARY KEY (from_kind, from_id, to_kind, to_id);
-
-
---
--- Name: related_checks related_checks_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.related_checks
-    ADD CONSTRAINT related_checks_pkey PRIMARY KEY (id);
-
-
---
--- Name: repo_projects repo_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.repo_projects
-    ADD CONSTRAINT repo_projects_pkey PRIMARY KEY (repo);
-
-
---
--- Name: request_key_steps request_key_steps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.request_key_steps
-    ADD CONSTRAINT request_key_steps_pkey PRIMARY KEY (login, idempotency_key, id);
-
-
---
--- Name: request_keys request_keys_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.request_keys
-    ADD CONSTRAINT request_keys_pkey PRIMARY KEY (login, idempotency_key);
-
-
---
--- Name: route_roster route_roster_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.route_roster
-    ADD CONSTRAINT route_roster_pkey PRIMARY KEY (id);
-
-
---
--- Name: route_roster_session_projects route_roster_session_projects_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.route_roster_session_projects
-    ADD CONSTRAINT route_roster_session_projects_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_coverage_counts search_coverage_counts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_coverage_counts
-    ADD CONSTRAINT search_coverage_counts_pkey PRIMARY KEY (kind, model, matched, dead);
-
-
---
--- Name: search_coverage_deltas search_coverage_deltas_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_coverage_deltas
-    ADD CONSTRAINT search_coverage_deltas_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_coverage_filled search_coverage_filled_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_coverage_filled
-    ADD CONSTRAINT search_coverage_filled_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_coverage_issues search_coverage_issues_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_coverage_issues
-    ADD CONSTRAINT search_coverage_issues_pkey PRIMARY KEY (key);
-
-
---
--- Name: search_items_fill search_items_fill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_items_fill
-    ADD CONSTRAINT search_items_fill_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: search_items search_items_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_items
-    ADD CONSTRAINT search_items_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: search_items_queue search_items_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_items_queue
-    ADD CONSTRAINT search_items_queue_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_opened_hits search_opened_hits_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_opened_hits
-    ADD CONSTRAINT search_opened_hits_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_records search_records_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_records
-    ADD CONSTRAINT search_records_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_term_queue search_term_queue_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_term_queue
-    ADD CONSTRAINT search_term_queue_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_term_stats search_term_stats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_term_stats
-    ADD CONSTRAINT search_term_stats_pkey PRIMARY KEY (project_key, lexeme);
-
-
---
--- Name: search_term_totals search_term_totals_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_term_totals
-    ADD CONSTRAINT search_term_totals_pkey PRIMARY KEY (project_key);
-
-
---
--- Name: search_text_versions_fill search_text_versions_fill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_text_versions_fill
-    ADD CONSTRAINT search_text_versions_fill_pkey PRIMARY KEY (id);
-
-
---
--- Name: search_text_versions search_text_versions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_text_versions
-    ADD CONSTRAINT search_text_versions_pkey PRIMARY KEY (kind, id, event_seq);
-
-
---
--- Name: search_text_versions_spec search_text_versions_spec_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.search_text_versions_spec
-    ADD CONSTRAINT search_text_versions_spec_pkey PRIMARY KEY (id, event_seq);
-
-
---
--- Name: server_build_announcements server_build_announcements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.server_build_announcements
-    ADD CONSTRAINT server_build_announcements_pkey PRIMARY KEY (seq);
-
-
---
--- Name: server_process_keyword_spec_vectors server_process_keyword_spec_vectors_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.server_process_keyword_spec_vectors
-    ADD CONSTRAINT server_process_keyword_spec_vectors_pkey PRIMARY KEY (instance);
-
-
---
--- Name: server_processes server_processes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.server_processes
-    ADD CONSTRAINT server_processes_pkey PRIMARY KEY (instance);
-
-
---
--- Name: session_titles_backfill session_titles_backfill_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.session_titles_backfill
-    ADD CONSTRAINT session_titles_backfill_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: session_titles session_titles_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.session_titles
-    ADD CONSTRAINT session_titles_pkey PRIMARY KEY (session_id);
-
-
---
--- Name: spec_check_results spec_check_results_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.spec_check_results
-    ADD CONSTRAINT spec_check_results_pkey PRIMARY KEY (id);
-
-
---
--- Name: spec_check_results spec_check_results_seq_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.spec_check_results
-    ADD CONSTRAINT spec_check_results_seq_key UNIQUE (seq);
-
-
---
--- Name: spec_check_run_reads spec_check_run_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.spec_check_run_reads
-    ADD CONSTRAINT spec_check_run_reads_pkey PRIMARY KEY (repository, run_id, attempt);
-
-
---
--- Name: spec_sources spec_sources_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.spec_sources
-    ADD CONSTRAINT spec_sources_pkey PRIMARY KEY (project_key, repo);
-
-
---
--- Name: suggestion_outcome_cursor suggestion_outcome_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.suggestion_outcome_cursor
-    ADD CONSTRAINT suggestion_outcome_cursor_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: text_tree_rebuild text_tree_rebuild_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.text_tree_rebuild
-    ADD CONSTRAINT text_tree_rebuild_pkey PRIMARY KEY (version);
-
-
---
--- Name: text_trees text_trees_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.text_trees
-    ADD CONSTRAINT text_trees_pkey PRIMARY KEY (sum, mode, version);
-
-
---
--- Name: user_agent_pin user_agent_pin_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_agent_pin
-    ADD CONSTRAINT user_agent_pin_pkey PRIMARY KEY (login, session_id);
-
-
---
--- Name: user_agent_read user_agent_read_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_agent_read
-    ADD CONSTRAINT user_agent_read_pkey PRIMARY KEY (login, session_id);
-
-
---
--- Name: user_agent_reply_read user_agent_reply_read_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_agent_reply_read
-    ADD CONSTRAINT user_agent_reply_read_pkey PRIMARY KEY (login, reply_id);
-
-
---
--- Name: user_agent_state user_agent_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_agent_state
-    ADD CONSTRAINT user_agent_state_pkey PRIMARY KEY (login, session_id);
-
-
---
--- Name: user_agent_thread_dismissed user_agent_thread_dismissed_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_agent_thread_dismissed
-    ADD CONSTRAINT user_agent_thread_dismissed_pkey PRIMARY KEY (message_id, login);
-
-
---
--- Name: user_ask_snooze user_ask_snooze_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_ask_snooze
-    ADD CONSTRAINT user_ask_snooze_pkey PRIMARY KEY (login, ask_id);
-
-
---
--- Name: user_document_reads user_document_reads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_document_reads
-    ADD CONSTRAINT user_document_reads_pkey PRIMARY KEY (login, artifact_id);
-
-
---
--- Name: user_issue_state user_issue_state_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_issue_state
-    ADD CONSTRAINT user_issue_state_pkey PRIMARY KEY (login, issue_key);
-
-
---
--- Name: user_sessions user_sessions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_sessions
-    ADD CONSTRAINT user_sessions_pkey PRIMARY KEY (login);
-
-
---
--- Name: user_threads user_threads_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.user_threads
-    ADD CONSTRAINT user_threads_pkey PRIMARY KEY (login, thread_id);
-
-
---
--- Name: word_questions word_questions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.word_questions
-    ADD CONSTRAINT word_questions_pkey PRIMARY KEY (id);
-
-
---
--- Name: word_questions word_questions_text_key_key; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.word_questions
-    ADD CONSTRAINT word_questions_text_key_key UNIQUE (text_key);
-
-
---
--- Name: word_records_cursor word_records_cursor_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.word_records_cursor
-    ADD CONSTRAINT word_records_cursor_pkey PRIMARY KEY (singleton);
-
-
---
--- Name: workflow_nodes workflow_nodes_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workflow_nodes
-    ADD CONSTRAINT workflow_nodes_pkey PRIMARY KEY (kind, id);
-
-
---
--- Name: workflow_tuples workflow_tuples_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.workflow_tuples
-    ADD CONSTRAINT workflow_tuples_pkey PRIMARY KEY (seq);
-
-
---
--- Name: write_suggestions write_suggestions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.write_suggestions
-    ADD CONSTRAINT write_suggestions_pkey PRIMARY KEY (id);
-
-
---
 -- Name: write_suggestions write_suggestions_role_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -11760,1880 +13634,6 @@ ALTER TABLE public.write_suggestions
 
 ALTER TABLE public.writing_check_events
     ADD CONSTRAINT writing_check_events_outcome_check CHECK ((outcome = ANY (ARRAY['findings'::text, 'exempt_person'::text, 'exempt_daemon'::text, 'exempt_system'::text, 'exempt_unread_upload'::text, 'exempt_generated'::text, 'exempt_person_typed'::text, 'exempt_no_reader'::text, 'clean'::text, 'held'::text, 'passed'::text, 'edited'::text, 'posted_as_written'::text, 'rewrite_posted'::text, 'posted_unreviewed'::text, 'reviewed_after'::text, 'rewrite_requested'::text]))) NOT VALID;
-
-
---
--- Name: writing_check_events writing_check_events_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.writing_check_events
-    ADD CONSTRAINT writing_check_events_pkey PRIMARY KEY (id);
-
-
---
--- Name: access_group_members_person; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX access_group_members_person ON public.access_group_members USING btree (person);
-
-
---
--- Name: agent_read_tokens_owner_created_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX agent_read_tokens_owner_created_at ON public.agent_read_tokens USING btree (owner, created_at DESC);
-
-
---
--- Name: agent_tokens_owner_created_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX agent_tokens_owner_created_at ON public.agent_tokens USING btree (owner, created_at DESC);
-
-
---
--- Name: architecture_sources_project_repo; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX architecture_sources_project_repo ON public.architecture_sources USING btree (project_key, repo);
-
-
---
--- Name: artifact_reviews_by_artifact; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX artifact_reviews_by_artifact ON public.artifact_reviews USING btree (artifact_id, created_at DESC, id DESC);
-
-
---
--- Name: artifact_reviews_by_artifact_event_seq; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX artifact_reviews_by_artifact_event_seq ON public.artifact_reviews USING btree (artifact_id, event_seq DESC NULLS LAST, created_at DESC, id DESC);
-
-
---
--- Name: artifacts_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX artifacts_id_text ON public.artifacts USING btree (((id)::text));
-
-
---
--- Name: artifacts_issue_key; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX artifacts_issue_key ON public.artifacts USING btree (issue_key) WHERE (issue_key IS NOT NULL);
-
-
---
--- Name: artifacts_issue_role; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX artifacts_issue_role ON public.artifacts USING btree (issue_key, role) WHERE (role IS NOT NULL);
-
-
---
--- Name: artifacts_one_primary; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX artifacts_one_primary ON public.artifacts USING btree (issue_key) WHERE is_primary;
-
-
---
--- Name: artifacts_project_documents; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX artifacts_project_documents ON public.artifacts USING btree (project_key) WHERE ((issue_key IS NULL) AND (session_id IS NULL));
-
-
---
--- Name: artifacts_session_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX artifacts_session_id ON public.artifacts USING btree (session_id, created_at) WHERE (session_id IS NOT NULL);
-
-
---
--- Name: ask_block_refs_from_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_block_refs_from_node ON public.ask_block_refs USING hash (from_node);
-
-
---
--- Name: ask_block_refs_to; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_block_refs_to ON public.ask_block_refs USING btree (to_kind, to_id, ((ask_id)::text));
-
-
---
--- Name: ask_block_state_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_block_state_owed ON public.ask_block_state USING btree (owed_at) WHERE (owed_at IS NOT NULL);
-
-
---
--- Name: ask_block_state_windows_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_block_state_windows_owed ON public.ask_block_state USING btree (ask_id) WHERE (windows_owed_at IS NOT NULL);
-
-
---
--- Name: ask_blocks_ask_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_blocks_ask_id_text ON public.ask_blocks USING btree (((ask_id)::text));
-
-
---
--- Name: ask_blocks_node_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_blocks_node_id ON public.ask_blocks USING hash (node_id);
-
-
---
--- Name: ask_followers_ask_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_followers_ask_id_text ON public.ask_followers USING btree (((ask_id)::text));
-
-
---
--- Name: ask_followers_node_address; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_followers_node_address ON public.ask_followers USING btree (node_kind, node_address);
-
-
---
--- Name: ask_followers_session_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ask_followers_session_id ON public.ask_followers USING btree (session_id);
-
-
---
--- Name: asks_anchor_artifact; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_anchor_artifact ON public.asks USING btree (COALESCE(block_artifact_id, ((anchor ->> 'artifact_id'::text))::uuid));
-
-
---
--- Name: asks_anchor_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_anchor_artifact_id ON public.asks USING btree ((
-CASE
-    WHEN ((anchor ->> 'artifact_id'::text) ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'::text) THEN ((anchor ->> 'artifact_id'::text))::uuid
-    ELSE NULL::uuid
-END)) WHERE (anchor IS NOT NULL);
-
-
---
--- Name: asks_anchor_block_id_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_anchor_block_id_idx ON public.asks USING btree (((anchor ->> 'artifact_id'::text)), public.block_id_key((anchor ->> 'block_id'::text))) WHERE ((anchor ->> 'block_id'::text) IS NOT NULL);
-
-
---
--- Name: asks_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_artifact_id ON public.asks USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
-
-
---
--- Name: asks_block_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_block_artifact_id ON public.asks USING btree (block_artifact_id);
-
-
---
--- Name: asks_block_id_unique; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX asks_block_id_unique ON public.asks USING btree (block_artifact_id, public.block_id_key(block_id)) WHERE (block_id IS NOT NULL);
-
-
---
--- Name: asks_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_id_text ON public.asks USING btree (((id)::text));
-
-
---
--- Name: asks_issue_key; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_issue_key ON public.asks USING btree (issue_key);
-
-
---
--- Name: asks_node_address; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_node_address ON public.asks USING btree (node_kind, node_address);
-
-
---
--- Name: asks_open; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_open ON public.asks USING btree (issue_key) WHERE (state = 'open'::text);
-
-
---
--- Name: asks_open_approval_documents; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_open_approval_documents ON public.asks USING gin (jsonb_path_query_array(approval, '$."documents"[*]."artifact_id"'::jsonpath)) WHERE ((kind = 'approval'::text) AND (state = 'open'::text));
-
-
---
--- Name: asks_open_approvals; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_open_approvals ON public.asks USING btree (((approval ->> 'artifact_id'::text))) WHERE ((kind = 'approval'::text) AND (state = 'open'::text));
-
-
---
--- Name: asks_search; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_search ON public.asks USING gin (search);
-
-
---
--- Name: asks_session_author_created_at_id_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX asks_session_author_created_at_id_idx ON public.asks USING btree (((author ->> 'id'::text)), created_at, id) WHERE ((author ->> 'kind'::text) = 'session'::text);
-
-
---
--- Name: block_grammar_owed_enqueued; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX block_grammar_owed_enqueued ON public.block_grammar_owed USING btree (enqueued_at);
-
-
---
--- Name: block_refs_from_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX block_refs_from_node ON public.block_refs USING hash (from_node);
-
-
---
--- Name: block_refs_naming_no_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX block_refs_naming_no_node ON public.block_refs USING btree (from_node, kind, to_kind, to_id) WHERE ((node_kind IS NULL) AND (octet_length(from_node) <= 1024) AND (octet_length(to_id) <= 1024));
-
-
---
--- Name: block_refs_node_address; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX block_refs_node_address ON public.block_refs USING btree (node_kind, node_address);
-
-
---
--- Name: block_refs_to_source; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX block_refs_to_source ON public.block_refs USING btree (to_kind, to_id, ((artifact_id)::text));
-
-
---
--- Name: check_results_check; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX check_results_check ON public.check_results USING btree (check_artifact_id, check_block_id, created_at DESC);
-
-
---
--- Name: check_results_issue; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX check_results_issue ON public.check_results USING btree (issue_key);
-
-
---
--- Name: check_results_live; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX check_results_live ON public.check_results USING btree (check_subject) WHERE (check_subject <> ''::text);
-
-
---
--- Name: ci_reconcile_passes_started_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX ci_reconcile_passes_started_at ON public.ci_reconcile_passes USING btree (started_at DESC, id DESC);
-
-
---
--- Name: comment_block_refs_from_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_block_refs_from_node ON public.comment_block_refs USING hash (from_node);
-
-
---
--- Name: comment_block_refs_to; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_block_refs_to ON public.comment_block_refs USING btree (to_kind, to_id, ((comment_id)::text));
-
-
---
--- Name: comment_block_state_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_block_state_owed ON public.comment_block_state USING btree (owed_at) WHERE (owed_at IS NOT NULL);
-
-
---
--- Name: comment_block_state_windows_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_block_state_windows_owed ON public.comment_block_state USING btree (comment_id) WHERE (windows_owed_at IS NOT NULL);
-
-
---
--- Name: comment_blocks_comment_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_blocks_comment_id_text ON public.comment_blocks USING btree (((comment_id)::text));
-
-
---
--- Name: comment_blocks_node_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_blocks_node_id ON public.comment_blocks USING hash (node_id);
-
-
---
--- Name: comment_deliveries_pending; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_deliveries_pending ON public.comment_deliveries USING btree (created_at) WHERE (state = 'pending'::text);
-
-
---
--- Name: comment_deliveries_session; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_deliveries_session ON public.comment_deliveries USING btree (session_id, created_at DESC) WHERE (session_id IS NOT NULL);
-
-
---
--- Name: comment_fallback_copies_unsettled; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comment_fallback_copies_unsettled ON public.comment_fallback_copies USING btree (created_at) WHERE (settled_at IS NULL);
-
-
---
--- Name: comment_watermarks_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX comment_watermarks_artifact_id ON public.comment_watermarks USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
-
-
---
--- Name: comment_watermarks_issue_key; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX comment_watermarks_issue_key ON public.comment_watermarks USING btree (issue_key) WHERE (issue_key IS NOT NULL);
-
-
---
--- Name: comments_anchor_artifact; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_anchor_artifact ON public.comments USING btree ((((anchor ->> 'artifact_id'::text))::uuid));
-
-
---
--- Name: comments_anchor_block_id_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_anchor_block_id_idx ON public.comments USING btree (((anchor ->> 'artifact_id'::text)), public.block_id_key((anchor ->> 'block_id'::text))) WHERE ((anchor ->> 'block_id'::text) IS NOT NULL);
-
-
---
--- Name: comments_answers; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_answers ON public.comments USING btree (answers) WHERE (answers IS NOT NULL);
-
-
---
--- Name: comments_answers_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_answers_text ON public.comments USING btree (((answers)::text)) WHERE (answers IS NOT NULL);
-
-
---
--- Name: comments_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_artifact_id ON public.comments USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
-
-
---
--- Name: comments_ask_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_ask_id ON public.comments USING btree (ask_id) WHERE (ask_id IS NOT NULL);
-
-
---
--- Name: comments_ask_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_ask_id_text ON public.comments USING btree (((ask_id)::text));
-
-
---
--- Name: comments_ask_replies_by_user; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_ask_replies_by_user ON public.comments USING btree (((author ->> 'id'::text)), created_at DESC, id DESC) WHERE ((ask_id IS NOT NULL) AND ((author ->> 'kind'::text) = 'user'::text));
-
-
---
--- Name: comments_deleted; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_deleted ON public.comments USING btree (id) WHERE (deleted_at IS NOT NULL);
-
-
---
--- Name: comments_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_id_text ON public.comments USING btree (((id)::text));
-
-
---
--- Name: comments_issue_created; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_issue_created ON public.comments USING btree (issue_key, created_at, id) WHERE (issue_key IS NOT NULL);
-
-
---
--- Name: comments_node_address; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_node_address ON public.comments USING btree (node_kind, node_address);
-
-
---
--- Name: comments_replies_to_block; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_replies_to_block ON public.comments USING btree (replies_to_block) WHERE (replies_to_block IS NOT NULL);
-
-
---
--- Name: comments_reply_to; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_reply_to ON public.comments USING btree (reply_to) WHERE (reply_to IS NOT NULL);
-
-
---
--- Name: comments_reply_to_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_reply_to_text ON public.comments USING btree (((reply_to)::text));
-
-
---
--- Name: comments_search; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX comments_search ON public.comments USING gin (search);
-
-
---
--- Name: commit_pull_reads_not_before; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX commit_pull_reads_not_before ON public.commit_pull_reads USING btree (not_before);
-
-
---
--- Name: component_depends_from_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX component_depends_from_node ON public.component_depends USING btree ((((project_key || '/'::text) || from_id)));
-
-
---
--- Name: component_depends_to_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX component_depends_to_node ON public.component_depends USING btree ((((project_key || '/'::text) || to_id)));
-
-
---
--- Name: components_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX components_node ON public.components USING btree ((((project_key || '/'::text) || id)));
-
-
---
--- Name: components_parent_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX components_parent_node ON public.components USING btree ((((project_key || '/'::text) || parent))) WHERE (parent IS NOT NULL);
-
-
---
--- Name: components_source; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX components_source ON public.components USING btree (project_key, source_id);
-
-
---
--- Name: dashboard_build_assets_path; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX dashboard_build_assets_path ON public.dashboard_build_assets USING btree (path);
-
-
---
--- Name: definitions_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX definitions_artifact_id ON public.definitions USING btree (artifact_id) WHERE (artifact_id IS NOT NULL);
-
-
---
--- Name: definitions_ask_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX definitions_ask_id ON public.definitions USING btree (ask_id) WHERE (ask_id IS NOT NULL);
-
-
---
--- Name: definitions_person; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX definitions_person ON public.definitions USING btree (person, created_at DESC);
-
-
---
--- Name: delivery_changes_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_changes_at ON public.delivery_changes USING btree (at);
-
-
---
--- Name: delivery_pull_requests_attribution_unread; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_pull_requests_attribution_unread ON public.delivery_pull_requests USING btree (merged_at DESC) WHERE (((attribution_title_keys IS NULL) OR (attribution_body_trailer_keys IS NULL) OR attribution_inputs_stale) AND (NOT partial) AND (unfetchable_at IS NULL));
-
-
---
--- Name: delivery_pull_requests_attribution_walk; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_pull_requests_attribution_walk ON public.delivery_pull_requests USING btree (attribution_checked_at NULLS FIRST, repo, number) WHERE (attribution_title_keys IS NOT NULL);
-
-
---
--- Name: delivery_pull_requests_issue; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_pull_requests_issue ON public.delivery_pull_requests USING btree (issue_key) WHERE (issue_key IS NOT NULL);
-
-
---
--- Name: delivery_pull_requests_merged_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_pull_requests_merged_at ON public.delivery_pull_requests USING btree (merged_at) WHERE (merged_at IS NOT NULL);
-
-
---
--- Name: delivery_pull_requests_number; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_pull_requests_number ON public.delivery_pull_requests USING btree (number);
-
-
---
--- Name: delivery_pull_requests_partial; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_pull_requests_partial ON public.delivery_pull_requests USING btree (repo, number) WHERE (partial AND (unfetchable_at IS NULL));
-
-
---
--- Name: delivery_pull_requests_unfetchable; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_pull_requests_unfetchable ON public.delivery_pull_requests USING btree (repo, number) WHERE (unfetchable_at IS NOT NULL);
-
-
---
--- Name: delivery_run_jobs_failed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_run_jobs_failed ON public.delivery_run_jobs USING btree (repo, run_id) WHERE (conclusion = 'failure'::text);
-
-
---
--- Name: delivery_run_jobs_named; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_run_jobs_named ON public.delivery_run_jobs USING btree (repo, name, run_id) INCLUDE (started_at, completed_at, conclusion, apply_step, apply_step_conclusion);
-
-
---
--- Name: delivery_runs_kind_created; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_runs_kind_created ON public.delivery_runs USING btree (repo, kind, COALESCE(created_at, started_at));
-
-
---
--- Name: delivery_runs_kind_started_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_runs_kind_started_at ON public.delivery_runs USING btree (repo, kind, started_at);
-
-
---
--- Name: delivery_session_group_members_group; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX delivery_session_group_members_group ON public.delivery_session_group_members USING btree (group_id);
-
-
---
--- Name: delivery_session_groups_name; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX delivery_session_groups_name ON public.delivery_session_groups USING btree (lower(name));
-
-
---
--- Name: deploys_newest; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX deploys_newest ON public.deploys USING btree (repo, program, deployed_at DESC, id DESC);
-
-
---
--- Name: deploys_run; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX deploys_run ON public.deploys USING btree (source, run_id) WHERE (run_id IS NOT NULL);
-
-
---
--- Name: design_gates_artifact_id_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX design_gates_artifact_id_idx ON public.design_gates USING btree (artifact_id);
-
-
---
--- Name: doc_ask_block_authors_block; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX doc_ask_block_authors_block ON public.doc_ask_block_authors USING btree (artifact_id, public.block_id_key(block_id));
-
-
---
--- Name: doc_settlements_pending_marked_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX doc_settlements_pending_marked_at ON public.doc_settlements_pending USING btree (marked_at);
-
-
---
--- Name: document_block_versions_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_block_versions_owed ON public.document_block_versions USING btree (artifact_id) WHERE (version IS NULL);
-
-
---
--- Name: document_block_versions_store_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_block_versions_store_owed ON public.document_block_versions USING btree (artifact_id) WHERE (store_owed_at IS NOT NULL);
-
-
---
--- Name: document_block_versions_windows_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_block_versions_windows_owed ON public.document_block_versions USING btree (artifact_id) WHERE (windows_owed_at IS NOT NULL);
-
-
---
--- Name: document_blocks_naming_no_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_blocks_naming_no_node ON public.document_blocks USING btree (node_id) WHERE ((node_kind IS NULL) AND (octet_length(node_id) <= 1024));
-
-
---
--- Name: document_blocks_node_address; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_blocks_node_address ON public.document_blocks USING btree (node_kind, node_address);
-
-
---
--- Name: document_blocks_node_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_blocks_node_id ON public.document_blocks USING hash (node_id);
-
-
---
--- Name: document_edit_notices_due; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_edit_notices_due ON public.document_edit_notices USING btree (due_at);
-
-
---
--- Name: document_search_vector; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX document_search_vector ON public.document_search USING gin (search);
-
-
---
--- Name: dpop_proofs_expires_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX dpop_proofs_expires_at ON public.dpop_proofs USING btree (expires_at);
-
-
---
--- Name: embeddings_cosine; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX embeddings_cosine ON public.embeddings USING hnsw (embedding public.vector_cosine_ops) WHERE (embedding IS NOT NULL);
-
-
---
--- Name: embeddings_kind_project; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX embeddings_kind_project ON public.embeddings USING btree (kind, project_key) WHERE (kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text]));
-
-
---
--- Name: embeddings_pending; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX embeddings_pending ON public.embeddings USING btree (next_attempt_at, kind, id) WHERE ((embedded_hash IS DISTINCT FROM content_hash) AND (NOT dead));
-
-
---
--- Name: embeddings_window_embedded_since; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX embeddings_window_embedded_since ON public.embeddings USING btree (kind, dead, model, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash));
-
-
---
--- Name: embeddings_window_owner; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX embeddings_window_owner ON public.embeddings USING btree (kind, split_part(id, '#'::text, 1)) WHERE (kind = ANY (ARRAY['document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text]));
-
-
---
--- Name: embeddings_window_unembedded_since; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX embeddings_window_unembedded_since ON public.embeddings USING btree (kind, dead, pending_since) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND ((embedding IS NULL) OR (embedded_hash IS DISTINCT FROM content_hash)));
-
-
---
--- Name: events_artifact_deleted; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_artifact_deleted ON public.events USING btree ((((payload -> 'artifact'::text) ->> 'id'::text)), id) WHERE (type = ANY (ARRAY['artifact.removed'::text, 'artifact.restored'::text]));
-
-
---
--- Name: events_artifact_renamed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_artifact_renamed ON public.events USING btree ((((payload -> 'artifact'::text) ->> 'id'::text)), id) WHERE (type = 'artifact.renamed'::text);
-
-
---
--- Name: events_artifact_version_number; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_artifact_version_number ON public.events USING btree (((payload ->> 'artifact_id'::text)), (((payload -> 'version'::text) ->> 'number'::text)), id) WHERE (type = 'artifact.version'::text);
-
-
---
--- Name: events_ask_answered_by_user; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_ask_answered_by_user ON public.events USING btree (((actor ->> 'id'::text)), created_at DESC, id DESC) WHERE ((type = 'ask.answered'::text) AND ((actor ->> 'kind'::text) = 'user'::text));
-
-
---
--- Name: events_ask_follower; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_ask_follower ON public.events USING btree (((payload ->> 'ask_id'::text)), id) INCLUDE (created_at) WHERE (type = ANY (ARRAY['ask.follower_added'::text, 'ask.follower_removed'::text]));
-
-
---
--- Name: events_ask_payload_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_ask_payload_id ON public.events USING btree (((payload ->> 'id'::text))) WHERE (type = ANY (ARRAY['ask.opened'::text, 'ask.answered'::text, 'ask.resolved'::text, 'ask.edited'::text]));
-
-
---
--- Name: events_ask_state; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_ask_state ON public.events USING btree (((payload ->> 'id'::text)), id DESC) INCLUDE (created_at) WHERE ((type = ANY (ARRAY['ask.opened'::text, 'ask.answered'::text, 'ask.edited'::text, 'ask.resolved'::text, 'ask.handed_back'::text, 'ask.asked_of'::text, 'ask.anchor_refreshed'::text])) AND (created_at IS NOT NULL));
-
-
---
--- Name: events_backlog_moves; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_backlog_moves ON public.events USING btree (issue_key, seq) WHERE ((type = 'issue.updated'::text) AND ((payload -> 'changed'::text) @> '"status"'::jsonb) AND ((payload ->> 'status'::text) = ANY (ARRAY['icebox'::text, 'backlog'::text])));
-
-
---
--- Name: events_comment_created_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_comment_created_id ON public.events USING btree (((payload ->> 'id'::text)), id) WHERE (type = 'comment.created'::text);
-
-
---
--- Name: events_comment_state; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_comment_state ON public.events USING btree (((payload ->> 'id'::text)), id DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['comment.created'::text, 'comment.answered'::text, 'comment.edited'::text, 'comment.deleted'::text, 'comment.resolved'::text, 'comment.reopened'::text, 'comment.anchor_refreshed'::text, 'suggestion.accepted'::text, 'suggestion.rejected'::text]));
-
-
---
--- Name: events_created_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_created_at ON public.events USING btree (created_at, id);
-
-
---
--- Name: events_issue_activity; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_issue_activity ON public.events USING btree (issue_key, created_at) INCLUDE (seq) WHERE ((type <> ALL (ARRAY['issue.created'::text, 'issue.updated'::text, 'issue.closed'::text])) AND (issue_key IS NOT NULL));
-
-
---
--- Name: events_issue_claim; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_issue_claim ON public.events USING btree (issue_key, seq DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['issue.claimed'::text, 'issue.released'::text]));
-
-
---
--- Name: events_issue_state; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_issue_state ON public.events USING btree (issue_key, seq DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['issue.created'::text, 'issue.updated'::text, 'issue.closed'::text]));
-
-
---
--- Name: events_message_state; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_message_state ON public.events USING btree (((payload ->> 'id'::text)), id DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['message.created'::text, 'message.answered'::text, 'message.edited'::text, 'message.deleted'::text]));
-
-
---
--- Name: events_outbox_fresh; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_outbox_fresh ON public.events USING btree (id) WHERE ((published_at IS NULL) AND (next_attempt_at IS NULL) AND ((payload ->> 'pending'::text) IS DISTINCT FROM 'true'::text));
-
-
---
--- Name: events_outbox_owner; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_outbox_owner ON public.events USING btree (COALESCE(issue_key, (artifact_id)::text, project_key), id) WHERE ((published_at IS NULL) AND ((payload ->> 'pending'::text) IS DISTINCT FROM 'true'::text));
-
-
---
--- Name: events_outbox_retry; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_outbox_retry ON public.events USING btree (next_attempt_at, id) WHERE ((published_at IS NULL) AND (next_attempt_at IS NOT NULL) AND ((payload ->> 'pending'::text) IS DISTINCT FROM 'true'::text));
-
-
---
--- Name: events_person_words_destinations; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_person_words_destinations ON public.events USING gin (published_destinations, created_at) WITH (fastupdate=off) WHERE (((actor ->> 'kind'::text) = 'user'::text) AND (type = ANY (ARRAY['ask.answered'::text, 'comment.created'::text, 'message.created'::text, 'message.answered'::text, 'ask.resolved'::text])));
-
-
---
--- Name: events_person_words_with_declines; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_person_words_with_declines ON public.events USING btree (created_at DESC, id DESC) WHERE (((actor ->> 'kind'::text) = 'user'::text) AND (type = ANY (ARRAY['ask.answered'::text, 'comment.created'::text, 'message.created'::text, 'message.answered'::text, 'ask.resolved'::text])));
-
-
---
--- Name: events_post_text_changes; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_post_text_changes ON public.events USING btree (id) WHERE (type = ANY (ARRAY['comment.deleted'::text, 'comment.edited'::text, 'message.deleted'::text, 'message.edited'::text]));
-
-
---
--- Name: events_project_setting; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_project_setting ON public.events USING btree (project_key, seq DESC) INCLUDE (created_at) WHERE (type = ANY (ARRAY['project.created'::text, 'project.updated'::text, 'settings.project_default_assignee.updated'::text]));
-
-
---
--- Name: events_repo_project; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_repo_project ON public.events USING btree (created_at) WHERE (type = 'settings.repo_project.updated'::text);
-
-
---
--- Name: events_session_actor_created_at_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX events_session_actor_created_at_idx ON public.events USING btree (((actor ->> 'id'::text)), created_at DESC) WHERE ((actor ->> 'kind'::text) = 'session'::text);
-
-
---
--- Name: going_events_terminal; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX going_events_terminal ON public.going_events USING btree (request_id) WHERE (name = ANY (ARRAY['end'::text, 'error'::text]));
-
-
---
--- Name: going_request_posts_request; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX going_request_posts_request ON public.going_request_posts USING btree (request_id);
-
-
---
--- Name: graph_nodes_interaction_live; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_nodes_interaction_live ON public.graph_nodes USING btree (made_at) WHERE ((kind = 'interaction'::text) AND (state <> 'gone'::text) AND ((attributes ->> 'source'::text) = 'going_requests'::text));
-
-
---
--- Name: graph_nodes_project; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_nodes_project ON public.graph_nodes USING btree (project_key, kind) WHERE (project_key IS NOT NULL);
-
-
---
--- Name: graph_nodes_proposed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_nodes_proposed ON public.graph_nodes USING btree (kind, id) WHERE (state = 'proposed'::text);
-
-
---
--- Name: graph_nodes_supertag; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_nodes_supertag ON public.graph_nodes USING btree (supertag, kind, id);
-
-
---
--- Name: graph_tuples_as_of_in; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_tuples_as_of_in ON public.graph_tuples USING btree (to_kind, to_id, kind, at DESC, seq DESC) WHERE (to_kind <> 'value'::text);
-
-
---
--- Name: graph_tuples_as_of_out; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_tuples_as_of_out ON public.graph_tuples USING btree (from_kind, from_id, kind, at DESC, seq DESC);
-
-
---
--- Name: graph_tuples_current; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_tuples_current ON public.graph_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, seq DESC) WHERE ((to_kind <> 'value'::text) AND (kind <> 'delivered_to'::text));
-
-
---
--- Name: graph_tuples_once; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX graph_tuples_once ON public.graph_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, source_event, asserted) WHERE ((to_kind <> 'value'::text) AND (source_event <> 0));
-
-
---
--- Name: graph_tuples_value_once; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX graph_tuples_value_once ON public.graph_tuples USING btree (from_kind, from_id, kind, md5(to_id), source_event, asserted) WHERE ((to_kind = 'value'::text) AND (source_event <> 0));
-
-
---
--- Name: graph_tuples_values; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX graph_tuples_values ON public.graph_tuples USING btree (from_kind, from_id, kind, seq DESC) WHERE (to_kind = 'value'::text);
-
-
---
--- Name: issue_component_members_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_component_members_node ON public.issue_component_members USING btree ((((project_key || '/'::text) || component_id)));
-
-
---
--- Name: issue_external_links_url; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX issue_external_links_url ON public.issue_external_links USING btree (url);
-
-
---
--- Name: issue_external_links_url_lower; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_external_links_url_lower ON public.issue_external_links USING btree (lower(url));
-
-
---
--- Name: issue_facts_closed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_facts_closed ON public.issue_facts USING btree (project_key, closed_at DESC);
-
-
---
--- Name: issue_facts_merged; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_facts_merged ON public.issue_facts USING btree (merged_at) WHERE (merged_at IS NOT NULL);
-
-
---
--- Name: issue_facts_root; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_facts_root ON public.issue_facts USING btree (project_key, root_key);
-
-
---
--- Name: issue_facts_written_build; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_facts_written_build ON public.issue_facts USING btree (project_key, written_build);
-
-
---
--- Name: issue_filings_day; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_filings_day ON public.issue_filings USING btree (project_key, filed_at);
-
-
---
--- Name: issue_filings_filer; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_filings_filer ON public.issue_filings USING btree (project_key, filer_issue) WHERE (filer_issue <> ''::text);
-
-
---
--- Name: issue_filings_written_build; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_filings_written_build ON public.issue_filings USING btree (project_key, written_build);
-
-
---
--- Name: issue_links_target; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issue_links_target ON public.issue_links USING btree (target_key, kind);
-
-
---
--- Name: issue_role_holders_issue_session; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX issue_role_holders_issue_session ON public.issue_role_holders USING btree (issue_key, session);
-
-
---
--- Name: issues_assignee; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issues_assignee ON public.issues USING btree (assignee) WHERE (closed_at IS NULL);
-
-
---
--- Name: issues_done_p0; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issues_done_p0 ON public.issues USING btree (key) WHERE ((priority = 0) AND (status = 'done'::text));
-
-
---
--- Name: issues_open_p0; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issues_open_p0 ON public.issues USING btree (project_key) WHERE ((priority = 0) AND (status <> 'done'::text));
-
-
---
--- Name: issues_parent_key; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issues_parent_key ON public.issues USING btree (parent_key) WHERE (parent_key IS NOT NULL);
-
-
---
--- Name: issues_project_rank; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issues_project_rank ON public.issues USING btree (project_key, rank);
-
-
---
--- Name: issues_repo; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issues_repo ON public.issues USING btree (repo) WHERE (repo IS NOT NULL);
-
-
---
--- Name: issues_search; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX issues_search ON public.issues USING gin (search) WITH (fastupdate=off);
-
-
---
--- Name: legion_observations_point; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX legion_observations_point ON public.legion_observations USING btree (project, issue_key, field, observed_at);
-
-
---
--- Name: legion_observations_project_observed_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX legion_observations_project_observed_at ON public.legion_observations USING btree (project, observed_at);
-
-
---
--- Name: legion_reads_project_read_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX legion_reads_project_read_at ON public.legion_reads USING btree (project, read_at DESC, id DESC);
-
-
---
--- Name: legion_reads_project_recorded_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX legion_reads_project_recorded_at ON public.legion_reads USING btree (project, recorded_at DESC, id DESC);
-
-
---
--- Name: legion_reads_read_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX legion_reads_read_at ON public.legion_reads USING btree (read_at);
-
-
---
--- Name: merge_window_post_attempts_installation_time; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX merge_window_post_attempts_installation_time ON public.merge_window_post_attempts USING btree (installation, attempted_at);
-
-
---
--- Name: merge_window_post_attempts_unresolved; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX merge_window_post_attempts_unresolved ON public.merge_window_post_attempts USING btree (repo, head_sha) WHERE unresolved;
-
-
---
--- Name: message_block_refs_from_node; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_block_refs_from_node ON public.message_block_refs USING hash (from_node);
-
-
---
--- Name: message_block_refs_to; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_block_refs_to ON public.message_block_refs USING btree (to_kind, to_id, ((message_id)::text));
-
-
---
--- Name: message_block_state_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_block_state_owed ON public.message_block_state USING btree (owed_at) WHERE (owed_at IS NOT NULL);
-
-
---
--- Name: message_block_state_windows_owed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_block_state_windows_owed ON public.message_block_state USING btree (message_id) WHERE (windows_owed_at IS NOT NULL);
-
-
---
--- Name: message_blocks_message_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_blocks_message_id_text ON public.message_blocks USING btree (((message_id)::text));
-
-
---
--- Name: message_blocks_node_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_blocks_node_id ON public.message_blocks USING hash (node_id);
-
-
---
--- Name: message_deliveries_one_acceptance; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX message_deliveries_one_acceptance ON public.message_deliveries USING btree (message_id) WHERE (accepted_at IS NOT NULL);
-
-
---
--- Name: message_deliveries_pending; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_deliveries_pending ON public.message_deliveries USING btree (created_at) WHERE (state = 'pending'::text);
-
-
---
--- Name: message_deliveries_session; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_deliveries_session ON public.message_deliveries USING btree (session_id);
-
-
---
--- Name: message_deliveries_session_taken; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX message_deliveries_session_taken ON public.message_deliveries USING btree (session_id, created_at DESC) INCLUDE (message_id, state) WHERE (state = ANY (ARRAY['sent'::text, 'queued'::text]));
-
-
---
--- Name: messages_broadcast; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_broadcast ON public.messages USING btree (broadcast_id) WHERE (broadcast_id IS NOT NULL);
-
-
---
--- Name: messages_deleted; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_deleted ON public.messages USING btree (id) WHERE (deleted_at IS NOT NULL);
-
-
---
--- Name: messages_direct_roots; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_direct_roots ON public.messages USING btree (lower((author ->> 'id'::text)), target) WHERE ((issue_key IS NULL) AND (in_reply_to IS NULL) AND (target ~~ 'session:%'::text) AND ((author ->> 'kind'::text) = 'user'::text));
-
-
---
--- Name: messages_id_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_id_text ON public.messages USING btree (((id)::text));
-
-
---
--- Name: messages_in_reply_to; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_in_reply_to ON public.messages USING btree (in_reply_to);
-
-
---
--- Name: messages_in_reply_to_text; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_in_reply_to_text ON public.messages USING btree (((in_reply_to)::text));
-
-
---
--- Name: messages_issue_roots; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_issue_roots ON public.messages USING btree (issue_key, created_at, id);
-
-
---
--- Name: messages_replies_to_block; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_replies_to_block ON public.messages USING btree (replies_to_block) WHERE (replies_to_block IS NOT NULL);
-
-
---
--- Name: messages_search; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_search ON public.messages USING gin (search);
-
-
---
--- Name: messages_session_roots; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX messages_session_roots ON public.messages USING btree (target) WHERE (in_reply_to IS NULL);
-
-
---
--- Name: near_copy_checks_project_created; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX near_copy_checks_project_created ON public.near_copy_checks USING btree (project_key, created_at, id);
-
-
---
--- Name: outbox_role_copy_expiries_unsettled; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX outbox_role_copy_expiries_unsettled ON public.outbox_role_copy_expiries USING btree (received_at) WHERE (settled_at IS NULL);
-
-
---
--- Name: outbox_role_undelivered_notes_unposted; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX outbox_role_undelivered_notes_unposted ON public.outbox_role_undelivered_notes USING btree (window_opened_at) WHERE (posted_at IS NULL);
-
-
---
--- Name: outbox_role_undelivered_notes_window; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX outbox_role_undelivered_notes_window ON public.outbox_role_undelivered_notes USING btree (issue_key, role, window_opened_at);
-
-
---
--- Name: post_body_history_comment; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX post_body_history_comment ON public.post_body_history USING btree (comment_id, edited_at DESC, id DESC) WHERE (comment_id IS NOT NULL);
-
-
---
--- Name: post_body_history_message; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX post_body_history_message ON public.post_body_history USING btree (message_id, edited_at DESC, id DESC) WHERE (message_id IS NOT NULL);
-
-
---
--- Name: priority_tuples_current; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX priority_tuples_current ON public.priority_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, seq DESC) WHERE (to_kind <> 'value'::text);
-
-
---
--- Name: priority_tuples_inbound; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX priority_tuples_inbound ON public.priority_tuples USING btree (to_kind, to_id, kind, from_kind, from_id, seq DESC) WHERE (to_kind <> 'value'::text);
-
-
---
--- Name: priority_tuples_values; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX priority_tuples_values ON public.priority_tuples USING btree (from_kind, from_id, kind, seq DESC) WHERE (to_kind = 'value'::text);
-
-
---
--- Name: project_access_principal; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX project_access_principal ON public.project_access USING btree (principal_kind, principal);
-
-
---
--- Name: pull_request_closes_unfinished; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_closes_unfinished ON public.pull_request_closes USING btree (repo, number) WHERE ((closed_at IS NULL) AND (dropped_at IS NULL));
-
-
---
--- Name: pull_request_heads_ci_unread; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_ci_unread ON public.pull_request_heads USING btree (event_at, repo, number) WHERE ((state = 'open'::text) AND (ci_read_sha IS DISTINCT FROM head_sha));
-
-
---
--- Name: pull_request_heads_issue_head; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_issue_head ON public.pull_request_heads USING btree (issue_key, head_sha) WHERE (issue_key IS NOT NULL);
-
-
---
--- Name: pull_request_heads_merged_head_ref; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_merged_head_ref ON public.pull_request_heads USING btree (lower(repo), head_ref) WHERE (state = 'merged'::text);
-
-
---
--- Name: pull_request_heads_merged_rule; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_merged_rule ON public.pull_request_heads USING btree (attribution_rule, repo, number) WHERE (state = 'merged'::text);
-
-
---
--- Name: pull_request_heads_merged_unread; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_merged_unread ON public.pull_request_heads USING btree (repo, number) WHERE ((state = 'merged'::text) AND (checked_at IS NULL));
-
-
---
--- Name: pull_request_heads_number; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_number ON public.pull_request_heads USING btree (number);
-
-
---
--- Name: pull_request_heads_open_stale; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_open_stale ON public.pull_request_heads USING btree (checked_at) WHERE (state = 'open'::text);
-
-
---
--- Name: pull_request_heads_repo_head; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_heads_repo_head ON public.pull_request_heads USING btree (lower(repo), head_sha);
-
-
---
--- Name: pull_request_link_reads_due; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_link_reads_due ON public.pull_request_link_reads USING btree (repo, due_at);
-
-
---
--- Name: pull_request_reads_owed_order; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_reads_owed_order ON public.pull_request_reads_owed USING btree (reason, reads, owed_at, repo, number);
-
-
---
--- Name: pull_request_reads_owed_repo_number; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_reads_owed_repo_number ON public.pull_request_reads_owed USING btree (lower(repo), number) WHERE (octet_length(repo) <= 1024);
-
-
---
--- Name: pull_request_texts_keys; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_texts_keys ON public.pull_request_texts USING gin (branch_keys, title_keys, commit_keys, cited_issues);
-
-
---
--- Name: pull_request_texts_messages_not_read; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_texts_messages_not_read ON public.pull_request_texts USING btree (lower(repo)) WHERE (commit_messages IS NULL);
-
-
---
--- Name: pull_request_texts_reading; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX pull_request_texts_reading ON public.pull_request_texts USING btree (reading);
-
-
---
--- Name: refs_decisions_forms_owed_enqueued; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX refs_decisions_forms_owed_enqueued ON public.refs_decisions_forms_owed USING btree (enqueued_at, kind, id);
-
-
---
--- Name: refs_decisions_forms_seed_owed_enqueued; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX refs_decisions_forms_seed_owed_enqueued ON public.refs_decisions_forms_seed_owed USING btree (enqueued_at, kind, id);
-
-
---
--- Name: refs_excerpt_drift; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX refs_excerpt_drift ON public.refs USING btree (from_id) WHERE ((from_kind = 'artifact'::text) AND (excerpt_version IS NULL));
-
-
---
--- Name: refs_forms_owed_enqueued; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX refs_forms_owed_enqueued ON public.refs_forms_owed USING btree (enqueued_at, kind, id);
-
-
---
--- Name: refs_grammar_owed_enqueued; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX refs_grammar_owed_enqueued ON public.refs_grammar_owed USING btree (enqueued_at, kind, id);
-
-
---
--- Name: refs_to; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX refs_to ON public.refs USING btree (to_kind, to_id);
-
-
---
--- Name: related_checks_project_created; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX related_checks_project_created ON public.related_checks USING btree (project_key, created_at);
-
-
---
--- Name: related_checks_source_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX related_checks_source_artifact_id ON public.related_checks USING btree (source_artifact_id);
-
-
---
--- Name: repo_projects_default_per_project; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX repo_projects_default_per_project ON public.repo_projects USING btree (project) WHERE is_default;
-
-
---
--- Name: request_keys_created_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX request_keys_created_at ON public.request_keys USING btree (created_at);
-
-
---
--- Name: request_keys_owed_sends; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX request_keys_owed_sends ON public.request_keys USING btree (created_at) WHERE ((status IS NULL) AND (recovery ? 'message_id'::text));
-
-
---
--- Name: search_coverage_issues_matched; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX search_coverage_issues_matched ON public.search_coverage_issues USING btree (dead, model, waited_since) WHERE (has_text AND matched);
-
-
---
--- Name: search_coverage_issues_unmatched; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX search_coverage_issues_unmatched ON public.search_coverage_issues USING btree (dead, waited_since) WHERE (has_text AND (NOT matched));
-
-
---
--- Name: search_opened_hits_search; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX search_opened_hits_search ON public.search_opened_hits USING btree (search_id);
-
-
---
--- Name: search_records_searched_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX search_records_searched_at ON public.search_records USING btree (searched_at, id);
-
-
---
--- Name: search_text_versions_item_start; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX search_text_versions_item_start ON public.search_text_versions USING btree (kind, id, started_at) INCLUDE (event_seq);
-
-
---
--- Name: search_text_versions_search; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX search_text_versions_search ON public.search_text_versions USING gin (search) WITH (fastupdate=off);
-
-
---
--- Name: session_owners_pair; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX session_owners_pair ON public.session_owners USING btree (session_id, login);
-
-
---
--- Name: session_projects_pair; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX session_projects_pair ON public.session_projects USING btree (session_id, project_key);
-
-
---
--- Name: session_projects_project; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX session_projects_project ON public.session_projects USING btree (project_key);
-
-
---
--- Name: session_reached_projects_pair; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX session_reached_projects_pair ON public.session_reached_projects USING btree (session_id, project_key);
-
-
---
--- Name: spec_check_results_commit; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX spec_check_results_commit ON public.spec_check_results USING btree (project_key, commit_sha, check_id);
-
-
---
--- Name: text_trees_version; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX text_trees_version ON public.text_trees USING btree (version);
-
-
---
--- Name: user_agent_reply_read_session; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX user_agent_reply_read_session ON public.user_agent_reply_read USING btree (login, session_id);
-
-
---
--- Name: user_agent_thread_dismissed_login_dismissed_at; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX user_agent_thread_dismissed_login_dismissed_at ON public.user_agent_thread_dismissed USING btree (login, dismissed_at DESC, message_id DESC);
-
-
---
--- Name: user_document_reads_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX user_document_reads_artifact_id ON public.user_document_reads USING btree (artifact_id);
-
-
---
--- Name: user_threads_dismissed; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX user_threads_dismissed ON public.user_threads USING btree (login, dismissed_at DESC, thread_id DESC) WHERE (dismissed_at IS NOT NULL);
-
-
---
--- Name: user_threads_inbox; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX user_threads_inbox ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE ((replied_at IS NOT NULL) AND (dismissed_at IS NULL));
-
-
---
--- Name: user_threads_thread; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX user_threads_thread ON public.user_threads USING btree (thread_id);
-
-
---
--- Name: user_threads_unread; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX user_threads_unread ON public.user_threads USING btree (login, replied_at DESC, thread_id DESC) WHERE unread;
-
-
---
--- Name: word_questions_day; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX word_questions_day ON public.word_questions USING btree (day);
-
-
---
--- Name: word_questions_due; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX word_questions_due ON public.word_questions USING btree (next_attempt_at, id) WHERE (state <> 'done'::text);
-
-
---
--- Name: word_questions_person; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX word_questions_person ON public.word_questions USING btree (person, written_at DESC) WHERE (state = 'done'::text);
-
-
---
--- Name: workflow_tuples_current; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX workflow_tuples_current ON public.workflow_tuples USING btree (from_kind, from_id, kind, to_kind, to_id, seq DESC) WHERE (to_kind <> 'value'::text);
-
-
---
--- Name: workflow_tuples_inbound; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX workflow_tuples_inbound ON public.workflow_tuples USING btree (to_kind, to_id, kind, from_kind, from_id, seq DESC) WHERE (to_kind <> 'value'::text);
-
-
---
--- Name: workflow_tuples_values; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX workflow_tuples_values ON public.workflow_tuples USING btree (from_kind, from_id, kind, seq DESC) WHERE (to_kind = 'value'::text);
-
-
---
--- Name: write_suggestions_pending_artifact; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX write_suggestions_pending_artifact ON public.write_suggestions USING btree (source_artifact_id) WHERE ((outcome = 'ignored'::text) AND (source_artifact_id IS NOT NULL));
-
-
---
--- Name: write_suggestions_pending_source; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX write_suggestions_pending_source ON public.write_suggestions USING btree (source_issue_key) WHERE (outcome = 'ignored'::text);
-
-
---
--- Name: write_suggestions_pending_target; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX write_suggestions_pending_target ON public.write_suggestions USING btree (suggested_issue_key) WHERE ((outcome = 'ignored'::text) AND (suggested_issue_key IS NOT NULL));
-
-
---
--- Name: write_suggestions_source_artifact_id; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX write_suggestions_source_artifact_id ON public.write_suggestions USING btree (source_artifact_id);
-
-
---
--- Name: write_suggestions_unswept; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX write_suggestions_unswept ON public.write_suggestions USING btree (created_at) WHERE (NOT swept);
-
-
---
--- Name: writing_check_events_created_at_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX writing_check_events_created_at_idx ON public.writing_check_events USING btree (created_at);
-
-
---
--- Name: writing_check_events_uncounted_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX writing_check_events_uncounted_idx ON public.writing_check_events USING btree (created_at) WHERE (NOT ((outcome = ANY (ARRAY['rewrite_requested'::text, 'held'::text, 'rewrite_posted'::text, 'passed'::text, 'posted_unreviewed'::text])) OR ((outcome = ANY (ARRAY['findings'::text, 'posted_as_written'::text])) OR ((outcome = 'reviewed_after'::text) AND (cardinality(rules) > 0)))));
-
-
---
--- Name: writing_check_events_write_id_idx; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX writing_check_events_write_id_idx ON public.writing_check_events USING btree (write_id) WHERE (write_id IS NOT NULL);
 
 
 --

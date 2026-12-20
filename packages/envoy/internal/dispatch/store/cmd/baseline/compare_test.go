@@ -13,7 +13,7 @@ import (
 // requires check_function_bodies to be off.
 func comparisonSet(t *testing.T) crafted {
 	return editedFixtureFile().with(crafted{
-		"0001_a.up.sql": "create table a_t (id integer primary key, v text);\ncreate index a_t_v on a_t (v);\n",
+		"0001_a.up.sql": "create table a_t (id integer primary key, v text);\ncreate index a_t_v on a_t (v);\ncreate index a_t_id_v on a_t (id, v);\n",
 		"0002_seed.up.sql": "create sequence b_seq;\n" +
 			"create table seed_t (id bigint primary key default nextval('b_seq'), label text not null);\n" +
 			"insert into seed_t (label) values ('seed');\n",
@@ -145,6 +145,21 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("a baseline that builds a_t's indexes in the order of their names", func(t *testing.T) {
+		built, byName := "CREATE INDEX a_t_v ON public.a_t USING btree (v);\n", "CREATE INDEX a_t_id_v ON public.a_t USING btree (id, v);\n"
+		if at := strings.Index(text, built); at < 0 || strings.Index(text, byName) < at {
+			t.Fatalf("the cut does not build a_t_v before a_t_id_v, as 0001_a.up.sql does; baseline:\n%s", text)
+		}
+		doctored := strings.Replace(removeLine(t, text, built), byName, byName+built, 1)
+		bad := testDatabase(t, server)
+		if err := migrateWithTexts(t, bad.url, set.with(crafted{name: doctored})); err != nil {
+			t.Fatalf("the runner does not load the doctored baseline: %v", err)
+		}
+		if findings, _ := history(t, bad, nil, doctored); !hasFinding(findings, "indexes", "a_t_v", "a_t_id_v") {
+			t.Errorf("the history half finds no indexes naming a_t_v and a_t_id_v; findings:%s", findingsOf(findings))
+		}
+	})
 
 	t.Run("a later file that writes clock_timestamp()", func(t *testing.T) {
 		clocked := withBaseline.with(crafted{"20261211000000_clock.up.sql": "create table clock_t (id integer primary key, at timestamptz not null default clock_timestamp());\ninsert into clock_t (id) values (1);\n"})

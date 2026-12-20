@@ -676,16 +676,23 @@ var dumpFlags = []string{
 }
 
 func pgDump(ctx context.Context, databaseURL string, args ...string) (string, error) {
-	program, err := exec.LookPath("pg_dump")
+	return postgresClient(ctx, "pg_dump", strings.Join(args, " ")+" of the database", append(append(slices.Clone(dumpFlags), args...), "--dbname="+databaseURL)...)
+}
+
+// postgresClient runs program, one of PostgreSQL 18's client programs, with args, and answers its
+// standard output. Its error names the run by shown, never by args, which can hold a URL with its
+// password.
+func postgresClient(ctx context.Context, program, shown string, args ...string) (string, error) {
+	path, err := exec.LookPath(program)
 	if err != nil {
 		return "", fmt.Errorf("%w: install PostgreSQL 18's client (postgresql-client-18)", err)
 	}
 	var stdout, stderr bytes.Buffer
-	dump := exec.CommandContext(ctx, program, append(append(slices.Clone(dumpFlags), args...), "--dbname="+databaseURL)...)
-	dump.Stdout, dump.Stderr = &stdout, &stderr
-	if err := dump.Run(); err != nil {
-		// pg_dump's message names the server and the database, never the password.
-		return "", fmt.Errorf("pg_dump %s of the database: %w\n%s", strings.Join(args, " "), err, stderr.String())
+	run := exec.CommandContext(ctx, path, args...)
+	run.Stdout, run.Stderr = &stdout, &stderr
+	if err := run.Run(); err != nil {
+		// The clients' messages name the server and the database, never the password.
+		return "", fmt.Errorf("%s %s: %w\n%s", program, shown, err, stderr.String())
 	}
 	return stdout.String(), nil
 }
@@ -762,10 +769,14 @@ func compareSchemas(ctx context.Context, log io.Writer, aLabel, a, bLabel, b str
 	return nil
 }
 
+// catalogFacts are what a schema dump does not show: the extensions' versions, the indexes that are
+// not valid or not ready, each sequence's state, and each table's indexes in the order of their
+// OIDs, the order the planner reads them in and breaks a tie of two plans' costs by.
 type catalogFacts struct {
 	extensions map[string]string
 	invalid    []string
 	sequences  map[string]string
+	indexes    map[string]string
 }
 
 func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) {
@@ -774,7 +785,7 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 		return catalogFacts{}, err
 	}
 	defer func() { _ = conn.Close(ctx) }()
-	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}}
+	facts := catalogFacts{extensions: map[string]string{}, sequences: map[string]string{}, indexes: map[string]string{}}
 	pairs := func(query string, into map[string]string) error {
 		rows, err := conn.Query(ctx, query)
 		if err != nil {
@@ -799,6 +810,12 @@ func readCatalog(ctx context.Context, databaseURL string) (catalogFacts, error) 
 	}
 	if facts.invalid, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
 		return catalogFacts{}, fmt.Errorf("read the indexes: %w", err)
+	}
+	if err := pairs(`select i.indrelid::regclass::text, string_agg(i.indexrelid::regclass::text, ', ' order by i.indexrelid)
+		from pg_index i join pg_class c on c.oid = i.indrelid join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname <> 'information_schema' and n.nspname !~ '^pg_' and i.indrelid <> 'public.schema_migrations'::regclass
+		group by i.indrelid`, facts.indexes); err != nil {
+		return catalogFacts{}, fmt.Errorf("read the indexes' order: %w", err)
 	}
 	sequences := map[string]string{}
 	if err := pairs(`select c.oid::regclass::text, quote_ident(n.nspname) || '.' || quote_ident(c.relname)
@@ -845,6 +862,7 @@ func compareCatalogs(ctx context.Context, aLabel, a, bLabel, b string) []finding
 	}
 	differ("extensions", "extension", fa.extensions, fb.extensions)
 	differ("sequences", "sequence", fa.sequences, fb.sequences)
+	differ("indexes", "the indexes, in the order of their OIDs, of", fa.indexes, fb.indexes)
 	for _, index := range fa.invalid {
 		findings = append(findings, finding{"indexes", fmt.Sprintf("the index %s of %s is not valid or not ready", index, aLabel)})
 	}

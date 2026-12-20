@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -10,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -194,10 +196,13 @@ func cutBaseline(ctx context.Context, log io.Writer, in cutInputs) (string, erro
 		return "", err
 	}
 	var sections [3]string
-	for i, section := range []string{"pre-data", "data", "post-data"} {
+	for i, section := range []string{"pre-data", "data"} {
 		if sections[i], err = dumpSection(ctx, first.url, section); err != nil {
 			return "", err
 		}
+	}
+	if sections[2], err = dumpPostData(ctx, first.url); err != nil {
+		return "", err
 	}
 
 	var text strings.Builder
@@ -550,11 +555,127 @@ func dumpSection(ctx context.Context, databaseURL, section string) (string, erro
 	if err != nil {
 		return "", err
 	}
+	return withoutSessionLines(dump), nil
+}
+
+func withoutSessionLines(dump string) string {
 	var kept strings.Builder
 	for line := range strings.Lines(dump) {
 		if !sessionLine.MatchString(strings.TrimSuffix(line, "\n")) {
 			kept.WriteString(line)
 		}
 	}
-	return kept.String(), nil
+	return kept.String()
+}
+
+// dumpPostData is the post-data section of the database databaseURL names, as dumpSection writes
+// it but with each index, and each constraint that builds one, in the order of the indexes' OIDs:
+// the order the replayed files built them in. pg_dump writes them by name, and the planner reads a
+// table's indexes in OID order and keeps the first of two plans of equal cost, so a database the
+// baseline built would plan some queries otherwise than every database the files migrated. The
+// section goes through an archive, whose list (pg_restore --list) names each entry by its catalog
+// row, and comes back as text in the list's new order (pg_restore --use-list).
+func dumpPostData(ctx context.Context, databaseURL string) (string, error) {
+	scratch, err := os.MkdirTemp("", "baseline-post-data-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.RemoveAll(scratch) }()
+	archive, listFile := filepath.Join(scratch, "post-data.dump"), filepath.Join(scratch, "post-data.list")
+	// pg_dump takes a restrict key for a plain dump alone; pg_restore writes the text with it.
+	flags := slices.DeleteFunc(slices.Clone(dumpFlags), func(flag string) bool { return strings.HasPrefix(flag, "--restrict-key=") })
+	if _, err := postgresClient(ctx, "pg_dump", "--section=post-data --format=custom of the database",
+		append(flags, "--section=post-data", "--format=custom", "--file="+archive, "--dbname="+databaseURL)...); err != nil {
+		return "", err
+	}
+	list, err := postgresClient(ctx, "pg_restore", "--list of the post-data archive", "--list", archive)
+	if err != nil {
+		return "", err
+	}
+	built, err := indexesBuilt(ctx, databaseURL)
+	if err != nil {
+		return "", err
+	}
+	ordered, err := inIndexOrder(list, built)
+	if err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(listFile, []byte(ordered), 0o644); err != nil {
+		return "", err
+	}
+	dump, err := postgresClient(ctx, "pg_restore", "--use-list of the post-data archive",
+		"--no-owner", "--no-privileges", "--no-comments", "--restrict-key="+restrictKey, "--use-list="+listFile, "--file=-", archive)
+	if err != nil {
+		return "", err
+	}
+	return withoutSessionLines(dump), nil
+}
+
+// catalogRow names a row of a system catalog as pg_restore --list does: the catalog's OID and the
+// row's.
+type catalogRow struct{ catalog, row uint32 }
+
+// indexesBuilt maps each index of the database databaseURL names, and each primary key, unique and
+// exclusion constraint, which builds one, to the OID of its index.
+func indexesBuilt(ctx context.Context, databaseURL string) (map[catalogRow]uint32, error) {
+	conn, err := connect(ctx, databaseURL)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	rows, err := conn.Query(ctx, `select 'pg_class'::regclass::oid, indexrelid, indexrelid from pg_index
+		union all
+		select 'pg_constraint'::regclass::oid, oid, conindid from pg_constraint where contype in ('p', 'u', 'x')`)
+	if err != nil {
+		return nil, fmt.Errorf("read the indexes' OIDs: %w", err)
+	}
+	built := map[catalogRow]uint32{}
+	var row catalogRow
+	var index uint32
+	if _, err := pgx.ForEachRow(rows, []any{&row.catalog, &row.row, &index}, func() error {
+		built[row] = index
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the indexes' OIDs: %w", err)
+	}
+	return built, nil
+}
+
+// inIndexOrder is list, a pg_restore --list, with each entry whose catalog row built maps moved to
+// where the first of them stands, in the order of the OIDs built maps them to. Every other entry
+// keeps its order: before them where it stood before the first, after them where it stood after.
+// Nothing an index needs comes after the first index of the list, and whatever needs an index
+// (a foreign key, an attachment) already comes after the last.
+func inIndexOrder(list string, built map[catalogRow]uint32) (string, error) {
+	type entry struct {
+		line  string
+		index uint32
+	}
+	var before, after strings.Builder
+	var found []entry
+	for line := range strings.Lines(list) {
+		var index uint32
+		var ok bool
+		if !strings.HasPrefix(line, ";") && strings.TrimSpace(line) != "" {
+			var id int
+			var row catalogRow
+			if _, err := fmt.Sscanf(line, "%d; %d %d", &id, &row.catalog, &row.row); err != nil {
+				return "", fmt.Errorf("read the archive's list line %q: %w", strings.TrimSpace(line), err)
+			}
+			index, ok = built[row]
+		}
+		switch {
+		case ok:
+			found = append(found, entry{line, index})
+		case len(found) == 0:
+			before.WriteString(line)
+		default:
+			after.WriteString(line)
+		}
+	}
+	slices.SortStableFunc(found, func(a, b entry) int { return cmp.Compare(a.index, b.index) })
+	for _, e := range found {
+		before.WriteString(e.line)
+	}
+	return before.String() + after.String(), nil
 }
