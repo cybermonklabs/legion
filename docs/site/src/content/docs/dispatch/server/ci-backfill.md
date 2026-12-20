@@ -14,7 +14,7 @@ Run it:
 
 - again in full after an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake;
 
-- with `--statuses-only` after a recorded lane gap, as the gap's alert says: it then reads only the status list of each open pull request's current head whose record holds no row or is not whole.
+- with `--statuses-only` after a recorded lane gap, as the gap's alert says: it then reads only the status list of each open pull request's current head whose record holds a row and is not whole. A head whose record holds no row is left to the full run: a gap may have lost every event of it, and its statuses alone would make it read whole with its check runs, suites and workflow runs never read.
 
 Run one backfill at a time, and start none within 60 minutes of the previous run's last call, which its last line names (`last call`).
 

@@ -141,7 +141,7 @@ func (r *ciBackfillRun) run(ctx context.Context) int {
 			inst.unread++
 			continue
 		}
-		owed, err := backfillOwed(ctx, r.pool, h)
+		owed, err := backfillOwed(ctx, r.pool, h, r.statusesOnly)
 		if err != nil {
 			fmt.Fprintf(r.err, "ci-backfill: judge %s %s: %v\n", h.repo, h.sha, err)
 			r.failed = true
