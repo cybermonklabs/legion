@@ -1,0 +1,461 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// The passes of the issue spec table (migration 20261220105300): the owed writes of each spec
+// version (WriteOwedIssueSearch), the fill of the spec rows of the issues stored before the
+// migration, the cutover, and the narrowing of each whole issue row to its head
+// (StepIssueSpecSearch). Each batch is one transaction of its own, sized by what it enters in a GIN
+// and bounded by issueSpecSearchBounds, so none waits inside itself and none outlasts the server's
+// 5 s rule cold.
+
+// IssueSpecSearchLexemeBudget is the most spec lexemes one batch of the owed writes or of the fill
+// enters in a GIN, each lexeme one index entry, the page reads a cold write pays; an issue whose
+// spec alone holds more is a batch of its own.
+const IssueSpecSearchLexemeBudget = 6000
+
+// IssueSpecSearchNarrowBudget is the most bytes of stored vectors (pg_column_size, read from the
+// TOAST pointer alone) one narrowing batch reads and compares, the TOAST pages it reads cold.
+const IssueSpecSearchNarrowBudget = 16 << 20
+
+// issueSpecSearchCandidates is how many rows a batch reads before it takes the prefix its budget
+// admits.
+const issueSpecSearchCandidates = 64
+
+// issueSpecSearchBounds is the first statement of each batch: no lock waited for past 1 ms, so a
+// lock another transaction holds rolls the batch back for a later try, and the transaction ended
+// at 5 s.
+const issueSpecSearchBounds = `select set_config('lock_timeout', '1ms', true),
+	set_config('transaction_timeout', '0', true), set_config('transaction_timeout', '5000', true)`
+
+// ErrIssueSpecSearchBusy is a batch finding the state row or a row it writes held by another
+// transaction: the step is left for a later try.
+var ErrIssueSpecSearchBusy = errors.New("the issue spec table's state or a row of its batch is held")
+
+// issueSpecSearchBudgetPrefix is the longest prefix of costs whose sum stays within budget, and
+// never less than one.
+func issueSpecSearchBudgetPrefix(costs []int64, budget int64) int {
+	var sum int64
+	for i, cost := range costs {
+		sum += cost
+		if i > 0 && sum > budget {
+			return i
+		}
+	}
+	return len(costs)
+}
+
+type owedIssueSearch struct {
+	key, part string
+	lexemes   int64
+}
+
+// owedIssueSearchDue is the due owed writes, oldest first.
+const owedIssueSearchDue = `
+	select issue_key, part, lexemes from issue_search_owed
+	where next_attempt_at <= now()
+	order by next_attempt_at, issue_key, part
+	limit $1`
+
+// owedIssueSearchClaim takes the owed rows of the batch, with the owed_at each holds now.
+const owedIssueSearchClaim = `
+	select o.issue_key, o.part, o.owed_at
+	from issue_search_owed o
+	join unnest($1::text[], $2::text[]) as c(issue_key, part) using (issue_key, part)
+	for update of o skip locked`
+
+// issueSearchRowsTake takes the issue rows the batch writes; a row another writer holds is left
+// with its owed rows for a later batch.
+const issueSearchRowsTake = `select key from issues where key = any($1::text[]) for no key update skip locked`
+
+// issueSearchWholeRewrite writes each issue's vector whole from its newest spec, the write a spec
+// version made in its own transaction before 20261220105300, where it differs.
+const issueSearchWholeRewrite = `
+	update issues i set search = v.search
+	from (select key, issue_search_vector(key, title, issue_embedding_spec(key)) as search
+	      from issues where key = any($1::text[])) v
+	where i.key = v.key and i.search is distinct from v.search`
+
+// issueSpecRowsWrite writes each issue's spec row from its newest spec.
+const issueSpecRowsWrite = `
+	insert into issue_spec_search (issue_key, search)
+	select k, issue_spec_vector(issue_embedding_spec(k)) from unnest($1::text[]) k
+	on conflict (issue_key) do update set search = excluded.search
+	where issue_spec_search.search is distinct from excluded.search`
+
+// issueSearchSettle, after the cutover, makes each issue row with a spec row what the issues
+// trigger writes: the head where the spec row holds a vector and the row is still whole, the whole
+// vector where the spec row is null (a spec near the tsvector limit).
+const issueSearchSettle = `
+	update issues i set search = v.search
+	from (select i.key,
+	             case when s.search is null then issue_search_vector(i.key, i.title, issue_embedding_spec(i.key))
+	                  else issue_head_vector(i.key, i.title) end as search
+	      from issues i join issue_spec_search s on s.issue_key = i.key
+	      where i.key = any($1::text[]) and (s.search is null or issue_search_whole(i.search))) v
+	where i.key = v.key and i.search is distinct from v.search`
+
+// owedIssueSearchDone deletes the owed rows the batch wrote, each only at the owed_at its claim
+// read, so a version written since keeps its issue owed.
+const owedIssueSearchDone = `
+	delete from issue_search_owed o
+	using unnest($1::text[], $2::text[], $3::timestamptz[]) as c(issue_key, part, owed_at)
+	where o.issue_key = c.issue_key and o.part = c.part and o.owed_at = c.owed_at`
+
+// WriteOwedIssueSearch writes one batch of the writes spec versions owe their issues
+// (issue_search_owed): before the cutover each 'issue' row's whole vector and each 'spec' row, after
+// it each spec row and its issue row's head. Each write computes from the issue's current key,
+// title and newest spec, so repeated versions coalesce into one write and none written later is
+// lost. The batch holds its issues' owner locks before it begins (Pool.RunHolding), the locks every
+// writer of an issue or of its primary document takes, so it waits for them outside its
+// transaction and they wait for it at their own holds; it takes its owed and issue rows without
+// waiting, and leaves a held one due. A batch that dies rolls back whole and leaves its rows due.
+// It answers how many owed rows it wrote and whether more were due than it read.
+func (s *Store) WriteOwedIssueSearch(ctx context.Context) (written int, more bool, err error) {
+	rows, err := s.Pool.Query(ctx, owedIssueSearchDue, issueSpecSearchCandidates)
+	if err != nil {
+		return 0, false, fmt.Errorf("read the due issue search writes: %w", err)
+	}
+	due, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (owedIssueSearch, error) {
+		var o owedIssueSearch
+		return o, row.Scan(&o.key, &o.part, &o.lexemes)
+	})
+	if err != nil {
+		return 0, false, fmt.Errorf("read the due issue search writes: %w", err)
+	}
+	if len(due) == 0 {
+		return 0, false, nil
+	}
+	costs := make([]int64, len(due))
+	for i, o := range due {
+		costs[i] = o.lexemes
+	}
+	batch := due[:issueSpecSearchBudgetPrefix(costs, IssueSpecSearchLexemeBudget)]
+	keys, parts := make([]string, len(batch)), make([]string, len(batch))
+	var owners []Owner
+	held := map[string]bool{}
+	for i, o := range batch {
+		keys[i], parts[i] = o.key, o.part
+		if !held[o.key] {
+			held[o.key] = true
+			owners = append(owners, IssueOwner(o.key))
+		}
+	}
+	err = s.Pool.RunHolding(ctx, pgx.TxOptions{}, []HoldStep{HoldOwners(owners...)}, func(tx pgx.Tx) error {
+		written = 0
+		n, err := writeOwedIssueSearch(ctx, tx, keys, parts)
+		written = n
+		return err
+	})
+	if err != nil {
+		if IsLockNotAvailable(err) {
+			return 0, len(due) == issueSpecSearchCandidates, fmt.Errorf("%w: %w", ErrIssueSpecSearchBusy, err)
+		}
+		return 0, false, fmt.Errorf("write the owed issue search of %v: %w", keys, err)
+	}
+	return written, len(due) == issueSpecSearchCandidates || len(batch) < len(due), nil
+}
+
+// writeOwedIssueSearch is the transaction of WriteOwedIssueSearch over the owed rows keys and parts
+// name, pairwise.
+func writeOwedIssueSearch(ctx context.Context, tx pgx.Tx, keys, parts []string) (int, error) {
+	var cut bool
+	if err := tx.QueryRow(ctx, issueSpecSearchBounds+`, issue_spec_search_cut()`).Scan(nil, nil, nil, &cut); err != nil {
+		return 0, err
+	}
+	rows, err := tx.Query(ctx, owedIssueSearchClaim, keys, parts)
+	if err != nil {
+		return 0, err
+	}
+	type claim struct {
+		key, part string
+		owedAt    time.Time
+	}
+	claimed, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (claim, error) {
+		var c claim
+		return c, row.Scan(&c.key, &c.part, &c.owedAt)
+	})
+	if err != nil || len(claimed) == 0 {
+		return 0, err
+	}
+	claimedKeys := make([]string, len(claimed))
+	for i, c := range claimed {
+		claimedKeys[i] = c.key
+	}
+	rows, err = tx.Query(ctx, issueSearchRowsTake, claimedKeys)
+	if err != nil {
+		return 0, err
+	}
+	taken, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return 0, err
+	}
+	exists := map[string]bool{}
+	for _, key := range taken {
+		exists[key] = true
+	}
+	var existing []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(key), '{}') from issues where key = any($1::text[])`, claimedKeys).Scan(&existing); err != nil {
+		return 0, err
+	}
+	gone := map[string]bool{}
+	for _, key := range claimedKeys {
+		gone[key] = true
+	}
+	for _, key := range existing {
+		delete(gone, key)
+	}
+	var whole, spec, settle []string
+	var doneKeys, doneParts []string
+	var doneAt []time.Time
+	for _, c := range claimed {
+		if !exists[c.key] && !gone[c.key] {
+			continue
+		}
+		doneKeys, doneParts, doneAt = append(doneKeys, c.key), append(doneParts, c.part), append(doneAt, c.owedAt)
+		if gone[c.key] {
+			continue
+		}
+		switch {
+		case c.part == "spec":
+			spec = append(spec, c.key)
+			if cut {
+				settle = append(settle, c.key)
+			}
+		case cut:
+			settle = append(settle, c.key)
+		default:
+			whole = append(whole, c.key)
+		}
+	}
+	for _, step := range []struct {
+		statement string
+		keys      []string
+	}{{issueSearchWholeRewrite, whole}, {issueSpecRowsWrite, spec}, {issueSearchSettle, settle}} {
+		if len(step.keys) == 0 {
+			continue
+		}
+		if _, err := tx.Exec(ctx, step.statement, step.keys); err != nil {
+			return 0, err
+		}
+	}
+	if len(doneKeys) == 0 {
+		return 0, nil
+	}
+	if _, err := tx.Exec(ctx, owedIssueSearchDone, doneKeys, doneParts, doneAt); err != nil {
+		return 0, err
+	}
+	return len(doneKeys), nil
+}
+
+// IssueSpecSearchStep is what one StepIssueSpecSearch did.
+type IssueSpecSearchStep struct {
+	// Filled is the issues a fill batch wrote a spec row for, Narrowed the issue rows a narrowing
+	// batch made their heads, Skipped the issues either left in its retry list because a writer held
+	// their owner.
+	Filled, Narrowed, Skipped int
+	// Cut is a step that set the cutover; Waiting a step that found the fill done and the cutover
+	// held off by an earlier build in the fleet or by issue-search-widen; Done the narrowing done, the
+	// last step there is.
+	Cut, Waiting, Done bool
+}
+
+// issueSpecSearchState locks the state row without waiting and reads where the passes stand.
+const issueSpecSearchState = `
+	select pg_snapshot_xmin(pg_current_snapshot()) > migration_xid, fill_cursor, fill_retry,
+		filled_at is not null, cut_at is not null, cut_refused_at is not null,
+		narrow_cursor, narrow_retry, narrowed_at is not null
+	from issue_spec_search_state for no key update nowait`
+
+// issueSpecFillCandidates reads the next issues above the fill's cursor with the lexeme count of
+// each one's newest spec version (artifact_versions.search, the spec's own vector), 0 for an issue
+// with none.
+const issueSpecFillCandidates = `
+	select i.key, coalesce((
+		select length(v.search) from artifacts a join artifact_versions v on v.artifact_id = a.id
+		where a.issue_key = i.key and a.is_primary and v.markdown is not null
+		order by v.number desc limit 1), 0)
+	from issues i where i.key = any($1::text[]) or i.key > $2
+	order by i.key = any($1::text[]) desc, i.key limit $3`
+
+// issueSpecFillWrite writes the spec row of each issue whose newest spec holds a word, where no
+// row stands: one the spec version's owed write made is at least as new as this one.
+const issueSpecFillWrite = `
+	insert into issue_spec_search (issue_key, search)
+	select k, issue_spec_vector(spec)
+	from unnest($1::text[]) k cross join lateral (select issue_embedding_spec(k) as spec) s
+	where spec ~ '[^[:space:]]'
+	on conflict (issue_key) do nothing`
+
+// issueSpecNarrowCandidates reads the next issues above the narrowing cursor with the stored
+// bytes of each one's vector and spec row (pg_column_size, the TOAST pointer's size).
+const issueSpecNarrowCandidates = `
+	select i.key, coalesce(pg_column_size(i.search), 0) + coalesce((
+		select pg_column_size(s.search) from issue_spec_search s where s.issue_key = i.key), 0)
+	from issues i where i.key = any($1::text[]) or i.key > $2
+	order by i.key = any($1::text[]) desc, i.key limit $3`
+
+// issueSpecNarrow makes each whole issue row whose stored vector is its head joined with its spec
+// row, byte for byte, that head. A row that does not recompose stays whole and answers as it did,
+// and so does an issue still owed a spec row, whose reader keeps its whole row until the owed write.
+const issueSpecNarrow = `
+	update issues i set search = issue_head_vector(i.key, i.title)
+	from issue_spec_search s
+	where s.issue_key = i.key and i.key = any($1::text[]) and s.search is not null
+		and issue_search_whole(i.search)
+		and not exists (select from issue_search_owed o where o.issue_key = i.key)
+		and i.search = issue_head_vector(i.key, i.title) || s.search`
+
+// StepIssueSpecSearch makes one step of the issue spec table's passes, each a transaction of its
+// own that first locks the state row without waiting: a fill batch, while issues stored before the
+// migration lack their spec rows; then the cutover, once the fill is done, no process of a build
+// that reads issues.search alone is in the fleet (earlier) and issue-search-widen has not refused
+// it; then a narrowing batch, until every issue is passed. It waits for no transaction older than
+// the migration: the step answers Waiting until each has ended. Each batch tries its issues' owner
+// locks (TryLockOwners) and leaves a held one in its retry list, so a writer of the issue waits at
+// its own hold for at most the batch and never for a batch inside its transaction. A state row
+// another step holds answers ErrIssueSpecSearchBusy.
+func (s *Store) StepIssueSpecSearch(ctx context.Context, earlier func(context.Context, Queryer) (bool, error)) (IssueSpecSearchStep, error) {
+	var step IssueSpecSearchStep
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		step = IssueSpecSearchStep{}
+		if _, err := tx.Exec(ctx, issueSpecSearchBounds); err != nil {
+			return err
+		}
+		var past, filled, cut, refused, narrowed bool
+		var fillCursor, narrowCursor string
+		var fillRetry, narrowRetry []string
+		if err := tx.QueryRow(ctx, issueSpecSearchState).Scan(&past, &fillCursor, &fillRetry, &filled, &cut, &refused,
+			&narrowCursor, &narrowRetry, &narrowed); err != nil {
+			return err
+		}
+		switch {
+		case !past:
+			step.Waiting = true
+			return nil
+		case !filled:
+			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecFillCandidates, IssueSpecSearchLexemeBudget,
+				issueSpecFillWrite, fillCursor, fillRetry, "fill")
+			step.Filled, step.Skipped = n, skipped
+			return err
+		case !cut:
+			if refused {
+				step.Waiting = true
+				return nil
+			}
+			older, err := earlier(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if older {
+				step.Waiting = true
+				return nil
+			}
+			step.Cut = true
+			_, err = tx.Exec(ctx, `update issue_spec_search_state set cut_at = now()`)
+			return err
+		case !narrowed:
+			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecNarrowCandidates, IssueSpecSearchNarrowBudget,
+				issueSpecNarrow, narrowCursor, narrowRetry, "narrow")
+			step.Narrowed, step.Skipped = n, skipped
+			return err
+		default:
+			step.Done = true
+			return nil
+		}
+	})
+	if IsLockNotAvailable(err) {
+		return IssueSpecSearchStep{}, fmt.Errorf("%w: %w", ErrIssueSpecSearchBusy, err)
+	}
+	if err != nil {
+		return IssueSpecSearchStep{}, fmt.Errorf("step the issue spec table's passes: %w", err)
+	}
+	return step, nil
+}
+
+// issueSpecSearchBatch is one fill or narrowing batch in tx, which holds the state row: the retry
+// list's issues and the next above cursor, the prefix of them budget admits by the cost candidates
+// reads, write over the ones whose owner it took, and the state row's cursor and retry list for
+// pass (fill or narrow), or its end where nothing is left. It answers the issues it wrote and the
+// ones it left in the retry list.
+func issueSpecSearchBatch(ctx context.Context, tx pgx.Tx, candidates string, budget int64, write, cursor string,
+	retry []string, pass string) (int, int, error) {
+	rows, err := tx.Query(ctx, candidates, retry, cursor, issueSpecSearchCandidates)
+	if err != nil {
+		return 0, 0, err
+	}
+	type candidate struct {
+		key  string
+		cost int64
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (candidate, error) {
+		var c candidate
+		return c, row.Scan(&c.key, &c.cost)
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(read) == 0 {
+		_, err := tx.Exec(ctx, `update issue_spec_search_state set `+pass+`_retry = '{}', `+pass+`ed_at = now()`)
+		return 0, 0, err
+	}
+	costs := make([]int64, len(read))
+	for i, c := range read {
+		costs[i] = c.cost
+	}
+	read = read[:issueSpecSearchBudgetPrefix(costs, budget)]
+	retried := map[string]bool{}
+	for _, key := range retry {
+		retried[key] = true
+	}
+	owners := make([]Owner, len(read))
+	nextCursor := cursor
+	var leftRetry []string
+	passed := map[string]bool{}
+	for i, c := range read {
+		owners[i] = IssueOwner(c.key)
+		passed[c.key] = true
+		if !retried[c.key] && c.key > nextCursor {
+			nextCursor = c.key
+		}
+	}
+	for _, key := range retry {
+		if !passed[key] {
+			leftRetry = append(leftRetry, key)
+		}
+	}
+	taken, err := TryLockOwners(ctx, tx, owners...)
+	if err != nil {
+		return 0, 0, err
+	}
+	keys := make([]string, len(taken))
+	took := map[string]bool{}
+	for i, owner := range taken {
+		keys[i] = owner.Key
+		took[owner.Key] = true
+	}
+	for _, c := range read {
+		if !took[c.key] {
+			leftRetry = append(leftRetry, c.key)
+		}
+	}
+	tag, err := tx.Exec(ctx, write, keys)
+	if err != nil {
+		return 0, 0, err
+	}
+	if leftRetry == nil {
+		leftRetry = []string{}
+	}
+	if _, err := tx.Exec(ctx, `update issue_spec_search_state set `+pass+`_cursor = $1, `+pass+`_retry = $2`,
+		nextCursor, leftRetry); err != nil {
+		return 0, 0, err
+	}
+	return int(tag.RowsAffected()), len(read) - len(keys), nil
+}
