@@ -43,6 +43,8 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	holder := startIntakeProcessWith(t, pool, natsURL, func(number int) bool { return number == unsettled }, func(intake *Intake) {
 		intake.clock = stopClock
 	})
+	// Also release before runIntake's cleanup if the stop never gives the handler up.
+	t.Cleanup(holder.release)
 	awaitBoundDurable(t, publisher)
 
 	sequences := make(map[int]uint64, last)
