@@ -73,7 +73,7 @@ case "$*" in
   *"get pod "*) printf Running ;;
   *"logs -f"*) echo "PREVIEW-OPEN https://dispatch-preview-infra-6968.example.ts.net/" ;;
   *) echo "kubectl stand-in: unexpected: $*" >&2; exit 3 ;;
-esac`,
+esac`
   );
   await standIn("curl", `printf '%s\\n' "$*" >> "$STUB_DIR/curl.log"\nexit 22`);
   // tailscale prints what it is given, sleeps STUB_TAILSCALE_SLEEP seconds and exits
@@ -83,7 +83,7 @@ esac`,
     `printf '%s\\n' "$*" >> "$STUB_DIR/tailscale.log"
 sleep "\${STUB_TAILSCALE_SLEEP:-0}"
 if [ "\${STUB_TAILSCALE_EXIT:-0}" != 0 ]; then echo "backend error: invalid key: identity token refused"; fi
-exit "\${STUB_TAILSCALE_EXIT:-0}"`,
+exit "\${STUB_TAILSCALE_EXIT:-0}"`
   );
   await writeFile(
     join(dir, "receipt.json"),
@@ -92,7 +92,7 @@ exit "\${STUB_TAILSCALE_EXIT:-0}"`,
       generation: "1797761780279464",
       object: "gs://theorem-build-io/out/infra/dispatch-preview/c6d2259e/runtime.tar.zst",
       sha256: "ab5db8a994a8404e4b1eb7fce6368bf99d979232237d6d160fd42ce70fd2155e",
-    }),
+    })
   );
 });
 
@@ -131,17 +131,21 @@ type Job = {
 };
 
 test("serve creates a Job of builds/dispatch-preview-serve with its tailnet token and client ids, and no Tailscale key", async () => {
-  const result = await run(["bash", `${preview}/serve.sh`, "serve", join(dir, "receipt.json")], serveEnv());
+  const result = await run(
+    ["bash", `${preview}/serve.sh`, "serve", join(dir, "receipt.json")],
+    serveEnv()
+  );
   expect(result.stderr).not.toContain("serve.sh:");
   expect(result.code).toBe(0);
   expect(result.stdout).toContain(
-    "PREVIEW-READY job=dispatch-preview-serve-abcde https://dispatch-preview-infra-6968.example.ts.net/",
+    "PREVIEW-READY job=dispatch-preview-serve-abcde https://dispatch-preview-infra-6968.example.ts.net/"
   );
   // No call to Tailscale's API, and the API key reaches neither the Job nor any command.
   expect(await readOr(join(dir, "curl.log"), "")).toBe("");
   const created = await readFile(join(dir, "created.yaml"), "utf8");
   const kubectl = await readFile(join(dir, "kubectl.log"), "utf8");
-  for (const text of [created, kubectl, result.stdout, result.stderr]) expect(text).not.toContain(apiKey);
+  for (const text of [created, kubectl, result.stdout, result.stderr])
+    expect(text).not.toContain(apiKey);
   expect(await readFile(join(dir, "dry-run.yaml"), "utf8")).toBe(created);
 
   const job = Bun.YAML.parse(created) as Job;
@@ -150,7 +154,7 @@ test("serve creates a Job of builds/dispatch-preview-serve with its tailnet toke
   expect(pod.serviceAccountName).toBe("dispatch-preview-serve");
   expect(pod.automountServiceAccountToken).toBe(false);
   const tokens = pod.volumes.filter((volume) =>
-    volume.projected?.sources.some((source) => source.serviceAccountToken !== undefined),
+    volume.projected?.sources.some((source) => source.serviceAccountToken !== undefined)
   );
   expect(tokens).toHaveLength(1);
   const token = tokens[0];
@@ -168,11 +172,17 @@ test("serve creates a Job of builds/dispatch-preview-serve with its tailnet toke
 });
 
 test("serve refuses to start without the client id of each worker's issuer, before it creates anything", async () => {
-  for (const missing of ["PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH", "PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL"]) {
+  for (const missing of [
+    "PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH",
+    "PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL",
+  ]) {
     await rm(join(dir, "kubectl.log"), { force: true });
     const env: Record<string, string> = { ...serveEnv() };
     delete env[missing];
-    const result = await run(["bash", `${preview}/serve.sh`, "serve", join(dir, "receipt.json")], env);
+    const result = await run(
+      ["bash", `${preview}/serve.sh`, "serve", join(dir, "receipt.json")],
+      env
+    );
     expect(result.code).not.toBe(0);
     expect(result.stderr).toContain(missing);
     expect(await readOr(join(dir, "kubectl.log"), "")).not.toContain("create");
@@ -189,25 +199,34 @@ test("serve refuses to start without the client id of each worker's issuer, befo
  *  base64url text holds - or _. Its signature is no concern of the pod. */
 function projectedToken(iss: string): string {
   const header = { alg: "RS256", kid: "k1" };
-  const payload = { aud: [audience], iss, sub: "system:serviceaccount:builds:dispatch-preview-serve", x: "~~~>>>???" };
-  return [...[header, payload].map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")), "c2lnbmF0dXJl"].join(
-    ".",
-  );
+  const payload = {
+    aud: [audience],
+    iss,
+    sub: "system:serviceaccount:builds:dispatch-preview-serve",
+    x: "~~~>>>???",
+  };
+  return [
+    ...[header, payload].map((part) => Buffer.from(JSON.stringify(part)).toString("base64url")),
+    "c2lnbmF0dXJl",
+  ].join(".");
 }
 
 async function joinTailnet(token: string | undefined, env: Record<string, string> = {}) {
   const tokenPath = join(dir, "tailnet", "token");
   await mkdir(join(dir, "tailnet"), { recursive: true });
   if (token !== undefined) await writeFile(tokenPath, token);
-  const result = await run(["bash", "-c", 'source "$1" && tailnet_join', "join", `${preview}/tailnet-join.sh`], {
-    LOGS: join(dir, "logs"),
-    PREVIEW_HOSTNAME: "dispatch-preview-infra-6968",
-    PREVIEW_TAILNET_TOKEN: tokenPath,
-    PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL: centralClient,
-    PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH: dispatchClient,
-    TAILSCALE_SOCKET: join(dir, "tailscaled.sock"),
-    ...env,
-  });
+  const result = await run(
+    ["bash", "-c", 'source "$1" && tailnet_join', "join", `${preview}/tailnet-join.sh`],
+    {
+      LOGS: join(dir, "logs"),
+      PREVIEW_HOSTNAME: "dispatch-preview-infra-6968",
+      PREVIEW_TAILNET_TOKEN: tokenPath,
+      PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL: centralClient,
+      PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH: dispatchClient,
+      TAILSCALE_SOCKET: join(dir, "tailscaled.sock"),
+      ...env,
+    }
+  );
   return { ...result, tailscale: await readOr(join(dir, "tailscale.log"), ""), tokenPath };
 }
 
@@ -233,7 +252,8 @@ for (const [issuer, client] of [
       "--accept-routes=false",
     ]);
     // The token goes to tailscale as a file, and into no argument and no output.
-    for (const text of [result.tailscale, result.stdout, result.stderr]) expect(text).not.toContain(token);
+    for (const text of [result.tailscale, result.stdout, result.stderr])
+      expect(text).not.toContain(token);
   });
 }
 
@@ -250,8 +270,18 @@ test("the pod names the step of each other failure", async () => {
     ["no token file", undefined, {}, "step=token"],
     ["an empty token", "", {}, "step=token"],
     ["a token that is no JWT", "not-a-token", {}, "step=issuer"],
-    ["no client id for the issuer", projectedToken(dispatchIssuer), { PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH: "" }, "step=client-id"],
-    ["a malformed client id", projectedToken(centralIssuer), { PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL: "id?tags=x" }, "step=client-id"],
+    [
+      "no client id for the issuer",
+      projectedToken(dispatchIssuer),
+      { PREVIEW_TAILSCALE_CLIENT_ID_DISPATCH: "" },
+      "step=client-id",
+    ],
+    [
+      "a malformed client id",
+      projectedToken(centralIssuer),
+      { PREVIEW_TAILSCALE_CLIENT_ID_CENTRAL: "id?tags=x" },
+      "step=client-id",
+    ],
   ];
   for (const [name, token, env, step] of rows) {
     await rm(join(dir, "tailnet"), { force: true, recursive: true });

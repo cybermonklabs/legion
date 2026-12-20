@@ -20,6 +20,8 @@ TAILSCALE_SOCKET=$W/tailscale/sock
 ts() { tailscale --socket="$TAILSCALE_SOCKET" "$@"; }
 # shellcheck source=packages/dispatch/e2e/preview/tailnet-join.sh
 . "$R/packages/dispatch/e2e/preview/tailnet-join.sh"
+# shellcheck source=packages/dispatch/e2e/preview/postgres.sh
+. "$R/packages/dispatch/e2e/preview/postgres.sh"
 pids=()
 stop() {
   trap - TERM INT
@@ -38,23 +40,7 @@ fail() {
 }
 trap 'stop 0' TERM INT
 
-# A port-forward reaches each port the pod listens on, loopback ports included, and team accounts
-# may port-forward to this pod. Postgres's superuser can run a command (COPY ... FROM PROGRAM) and
-# read a file (pg_read_file), the tailnet token among them, so a TCP connection needs a password
-# made here, which only the pod's own environment holds. The socket under $W/pg, which no port
-# reaches, stays trust.
-pg_umask=$(umask)
-umask 077
-pg_password=$(head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9')
-printf '%s\n' "$pg_password" > "$W/pg/password"
-"$PG/initdb" -D "$W/pg/data" --username postgres --auth-local=trust --auth-host=scram-sha-256 --pwfile="$W/pg/password" --encoding=UTF8 --no-sync > "$LOGS/initdb.log"
-rm -f "$W/pg/password"
-umask "$pg_umask"
-pg_options="-p 55432 -k $W/pg -c listen_addresses=127.0.0.1 -c fsync=off -c synchronous_commit=off -c full_page_writes=off"
-"$PG/pg_ctl" -D "$W/pg/data" -l "$LOGS/postgres.log" --wait --timeout 120 -o "$pg_options" start
-psql -X -q -v ON_ERROR_STOP=1 "postgres://postgres:$pg_password@127.0.0.1:55432/postgres?sslmode=disable" -c 'create database dispatch_preview'
-export DATABASE_URL="postgres://postgres:$pg_password@127.0.0.1:55432/dispatch_preview?sslmode=disable"
-unset pg_password
+preview_postgres "$PG" "$W/pg" 55432 "$LOGS"
 psql -X -q -v ON_ERROR_STOP=1 "$DATABASE_URL" -c 'create extension vector'
 
 (cd "$R/packages/dispatch" && DISPATCH_E2E_PORT=$PORT DISPATCH_E2E_AGENT_SECRETS_URL='' \
