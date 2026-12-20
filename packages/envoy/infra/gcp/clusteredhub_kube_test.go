@@ -10,9 +10,11 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -126,10 +128,13 @@ func TestClusteredNatsHubBuildsItsOwnKubernetesProvider(t *testing.T) {
 // on a 10Gi claim holding at most 9Gi, no memory store, monitoring on 8222, auth.conf included
 // and held in the chart's ConfigMap, the three images by digest, the sizes, nats-server's
 // GOMEMLIMIT at 80% of its 2Gi (⌊1638.4⌋ MiB), the client Service with the nats port alone, one
-// server per zone, the session user's key on the pods, the budget, no nats-box, and the
-// StatefulSet applied after the ConfigMap envoy-nats-config in namespace envoy, so a pod a
-// session-user change rolls mounts the auth.conf naming the new session user.
-func wantChartValues(authConf string) map[string]any {
+// server per zone, the session user's key and auth.conf's deny digest on the pods, the budget, no
+// nats-box, and the StatefulSet applied after the ConfigMap envoy-nats-config in namespace envoy,
+// so a pod a session-user change rolls mounts the auth.conf naming the new session user.
+func wantChartValues(t *testing.T, authConf string) map[string]any {
+	t.Helper()
+	denyRender, err := core.DenyRenderDigestOf([]byte(authConf))
+	require.NoError(t, err)
 	ports := map[string]any{}
 	for _, port := range []string{"nats", "leafnodes", "websocket", "mqtt", "cluster", "gateway", "monitor", "profiling"} {
 		ports[port] = map[string]any{"enabled": port == "nats"}
@@ -172,6 +177,7 @@ func wantChartValues(authConf string) map[string]any {
 			"merge": map[string]any{"metadata": map[string]any{"annotations": map[string]any{
 				"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
 				"envoy-infra.sjawhar.dev/no-auth-user":   keySessions,
+				"envoy-infra.sjawhar.dev/deny-render":    denyRender,
 			}}},
 		},
 		"podDisruptionBudget": map[string]any{"enabled": true},
@@ -188,7 +194,7 @@ func TestClusteredNatsHubChartValues(t *testing.T) {
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
 	values := chartValues(t, runClusteredHub(t, clusteredArgs()))
-	require.Equal(t, wantChartValues(s.AuthConf), values)
+	require.Equal(t, wantChartValues(t, s.AuthConf), values)
 	require.NotEmpty(t, s.AuthConf)
 }
 
@@ -208,7 +214,7 @@ func TestClusteredNatsHubChartValuesFollowTheSizes(t *testing.T) {
 
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
-	want := wantChartValues(s.AuthConf)
+	want := wantChartValues(t, s.AuthConf)
 	want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
 		"pvc": map[string]any{"size": "40Gi", "storageClassName": "premium-rwo"}, "maxSize": "30Gi",
 	}
@@ -239,7 +245,7 @@ func TestClusteredNatsHubChartValuesFollowStreamMaxBytes(t *testing.T) {
 			if row.natsMemory != "" {
 				args.NatsMemory = pulumi.StringRef(row.natsMemory)
 			}
-			want := wantChartValues(s.AuthConf)
+			want := wantChartValues(t, s.AuthConf)
 			want["config"].(map[string]any)["jetstream"].(map[string]any)["fileStore"] = map[string]any{
 				"pvc": map[string]any{"size": "53Gi"}, "maxSize": "47Gi",
 			}
@@ -290,6 +296,7 @@ var (
 	authConfPath     = []string{"configMap", "merge", "data", "auth.conf"}
 	noAuthUserPath   = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/no-auth-user"}
 	maxFileStorePath = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/max-file-store"}
+	denyRenderPath   = []string{"podTemplate", "merge", "metadata", "annotations", "envoy-infra.sjawhar.dev/deny-render"}
 	storeMaxSizePath = []string{"config", "jetstream", "fileStore", "maxSize"}
 )
 
@@ -298,24 +305,44 @@ func podAnnotations(values map[string]any) map[string]any {
 	return values["podTemplate"].(map[string]any)["merge"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
 }
 
-// A users change that keeps the session user rewrites auth.conf alone, which the reloader applies
-// without a restart: every other value, the pod template's among them, stays as it was, so the
-// StatefulSet does not roll. Two changes nats-server refuses to reload change the pods' annotations
-// too, which rolls them: a session-user change (no_auth_user), and a change of maxFileStoreGb
-// (a lower max_file_store, refused, would block every later reload, a users change's included).
-// Without a session user the pods carry the store's annotation alone.
+// chartAuthConf is the auth.conf the chart's values put in its ConfigMap.
+func chartAuthConf(values map[string]any) string {
+	return values["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"].(string)
+}
+
+// A users change rewrites auth.conf, which the reloader applies without a restart, and rolls the
+// pods only when it adds or drops a deny: a user added with denies, a host's user here, changes the
+// deny-render annotation and so the pod template, and a user added whose rules deny nothing
+// changes auth.conf alone, so the StatefulSet does not roll. Two changes nats-server refuses to
+// reload change the pods' annotations too, which rolls them: a session-user change
+// (no_auth_user), and a change of maxFileStoreGb (a lower max_file_store, refused, would block
+// every later reload, a users change's included). Without a session user the pods carry the
+// store's annotation and the deny digest.
 func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing.T) {
 	t.Parallel()
 	before := chartValues(t, runClusteredHub(t, clusteredArgs()))
 	require.Equal(t, "9Gi", podAnnotations(before)["envoy-infra.sjawhar.dev/max-file-store"])
+	require.NotEmpty(t, podAnnotations(before)["envoy-infra.sjawhar.dev/deny-render"])
 
 	_, added := testnats.User(t)
 	args := clusteredArgs()
 	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-host-b", NKey: added, MachineID: pulumi.StringRef("example-host-b")})
-	users := chartValues(t, runClusteredHub(t, args))
-	require.NotEqual(t, before["configMap"], users["configMap"], "the added user reaches auth.conf")
-	require.Contains(t, users["configMap"].(map[string]any)["merge"].(map[string]any)["data"].(map[string]any)["auth.conf"], added)
-	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath), withoutKeys(users, authConfPath))
+	denied := chartValues(t, runClusteredHub(t, args))
+	require.Contains(t, chartAuthConf(denied), added, "the added user reaches auth.conf")
+	require.NotEqual(t, podAnnotations(before)["envoy-infra.sjawhar.dev/deny-render"], podAnnotations(denied)["envoy-infra.sjawhar.dev/deny-render"],
+		"a user added with denies rolls the pods")
+	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath, denyRenderPath),
+		withoutKeys(denied, authConfPath, denyRenderPath))
+
+	_, reader := testnats.User(t)
+	args = clusteredArgs()
+	args.Users = append(args.Users, gcp.NATSUserArgs{Name: "example-reader", NKey: reader, Permissions: &gcp.PermissionsArgs{
+		Publish: nats.RulesArgs{Allow: []string{"$JS.API.INFO"}}, Subscribe: nats.RulesArgs{Allow: []string{"_INBOX_reader.>"}},
+	}})
+	allowOnly := chartValues(t, runClusteredHub(t, args))
+	require.Contains(t, chartAuthConf(allowOnly), reader, "the added user reaches auth.conf")
+	require.Equal(t, withoutKeys(chartValues(t, runClusteredHub(t, clusteredArgs())), authConfPath), withoutKeys(allowOnly, authConfPath),
+		"a user added with no deny changes auth.conf alone")
 
 	_, session := testnats.User(t)
 	args = clusteredArgs()
@@ -337,8 +364,12 @@ func TestClusteredNatsHubRollsThePodsOnlyForASessionUserOrStoreChange(t *testing
 	args = clusteredArgs()
 	args.SessionUser = nil
 	noSession := chartValues(t, runClusteredHub(t, args))
-	require.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{"envoy-infra.sjawhar.dev/max-file-store": "9Gi"}}},
-		noSession["podTemplate"].(map[string]any)["merge"], "no session user: the store's annotation alone, and no priority class")
+	denyRender, err := core.DenyRenderDigestOf([]byte(chartAuthConf(noSession)))
+	require.NoError(t, err)
+	require.Equal(t, map[string]any{"metadata": map[string]any{"annotations": map[string]any{
+		"envoy-infra.sjawhar.dev/max-file-store": "9Gi",
+		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+	}}}, noSession["podTemplate"].(map[string]any)["merge"], "no session user: the store's annotation and the deny digest, and no priority class")
 	// The store's roll needs the StatefulSet after the ConfigMap as the session user's does, so the
 	// order holds without a session user too.
 	require.Equal(t, before["statefulSet"], noSession["statefulSet"], "the StatefulSet is applied after the ConfigMap without a session user")
@@ -486,4 +517,52 @@ func TestClusteredNatsHubPodMonitoring(t *testing.T) {
 			}},
 		},
 	}, r.Inputs.Mappable())
+}
+
+// The hub registers its chart only from values the JetStream domain rule passes
+// (core.ChartJetStreamDomainRefusal), checked on the values it passes to the chart: the ordinary
+// values register, and values that set a domain by a merge into the jetstream block or into the
+// whole configuration, a patch that sets one, and a value still unknown before the chart renders
+// it are each refused, naming the path, with no chart registered.
+func TestTheRendersCheckRefusesAJetStreamDomain(t *testing.T) {
+	t.Parallel()
+	config := func(values pulumi.Map) pulumi.Map { return values["config"].(pulumi.Map) }
+	jetstream := func(values pulumi.Map) pulumi.Map { return config(values)["jetstream"].(pulumi.Map) }
+	for _, row := range []struct {
+		name    string
+		edit    func(pulumi.Map)
+		refusal []string
+	}{
+		{"ordinary", func(pulumi.Map) {}, nil},
+		{"jetstream-merge-domain", func(values pulumi.Map) {
+			jetstream(values)["merge"] = pulumi.Map{"domain": pulumi.String("hub")}
+		}, []string{"config.jetstream.merge.domain", `"hub"`}},
+		{"whole-config-domain-merge", func(values pulumi.Map) {
+			config(values)["merge"] = pulumi.Map{"$include": pulumi.String("auth.conf"), "jetstream": pulumi.Map{"domain": pulumi.String("hub")}}
+		}, []string{"config.merge.jetstream.domain", `"hub"`}},
+		{"domain-patch", func(values pulumi.Map) {
+			jetstream(values)["patch"] = pulumi.Array{pulumi.Map{"op": pulumi.String("add"), "path": pulumi.String("/domain"), "value": pulumi.String("hub")}}
+		}, []string{"config.jetstream.patch"}},
+		{"opaque-merge", func(values pulumi.Map) {
+			config(values)["merge"] = pulumi.Map{"$include": pulumi.String("auth.conf").ToStringOutput()}
+		}, []string{"config.merge.$include", "opaque"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			m := newMocks()
+			err := m.Run(func(ctx *pulumi.Context) error {
+				return gcp.RegisterClusteredHubChart(ctx, clusteredArgs(), row.edit)
+			})
+			if row.refusal == nil {
+				require.NoError(t, err)
+				require.Equal(t, 1, countRegistrations(m, chartType), "the ordinary values register the chart")
+				return
+			}
+			require.Error(t, err)
+			for _, part := range row.refusal {
+				require.ErrorContains(t, err, part)
+			}
+			require.Zero(t, countRegistrations(m, chartType), "a refused chart registers nothing")
+		})
+	}
 }

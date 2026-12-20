@@ -52,7 +52,12 @@
 # reads no VM pin. What it cannot fetch or read is UNKNOWN, a file the archive leaves out or changed,
 # a Git LFS pointer and a submodule among it, since the archive holds none of their code; so a
 # missing pin never reads as a hub that is gone. A stack pin that is no plain image reference is
-# UNKNOWN and never read.
+# UNKNOWN and never read. It also judges, under the key envoy-infra, the envoy-infra plugin
+# envoy-cluster/Pulumi.yaml pins (`packages: envoy-infra: envoy-infra@<version>`, as `pulumi
+# package add` writes it), whose commands the writer hold's operator runs, by the commit of its
+# release tag envoy-infra-v<version>, as a client's version is judged; legacy-subjects-gate.sh's
+# fact (a3) maps the operator's entry to it. A Pulumi.yaml that pins none, or a version no release
+# tag names, is UNKNOWN by name.
 #
 # With --clients it reads the clients that deliver to a session, each of which must carry the
 # client follow filter of <commit>, since an older one passes a frame in a form it does not match in
@@ -1069,6 +1074,48 @@ listener() {
   fi
 }
 
+# envoy_infra <stack>: judges, under the key envoy-infra, the envoy-infra plugin <stack>/Pulumi.yaml
+# pins in its packages (`envoy-infra: envoy-infra@<version>`), by the commit of its release tag
+# (judge_release). A Pulumi.yaml it cannot read, one that pins no envoy-infra plugin, and a pin of
+# another source are UNKNOWN by name.
+envoy_infra() {
+  if ! fetch "$1/Pulumi.yaml" "$work/project.yaml"; then
+    printf 'UNKNOWN: envoy-infra: %s\n' "$fetch_error"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if ! gate_python "$work/python.out" "$work/project.yaml" <<'PY'; then
+import sys
+
+import yaml
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        document = yaml.safe_load(handle)
+except UnicodeDecodeError:
+    sys.exit("it is not UTF-8 text")
+except yaml.YAMLError as error:
+    sys.exit(f"it is not YAML: {str(error).splitlines()[0]}")
+packages = document.get("packages") if isinstance(document, dict) else None
+pin = packages.get("envoy-infra") if isinstance(packages, dict) else None
+if pin is None:
+    sys.exit(0)
+if not isinstance(pin, str) or not pin.startswith("envoy-infra@"):
+    sys.exit(f"its envoy-infra package is {pin!r}, not envoy-infra@<version>")
+print(pin.removeprefix("envoy-infra@"))
+PY
+    printf 'UNKNOWN: envoy-infra: cannot read %s %s/Pulumi.yaml: %s\n' "$deployment" "$1" "$(first_line "$work/err")"
+    unknown=$((unknown + 1))
+    return
+  fi
+  if [ ! -s "$work/python.out" ]; then
+    printf 'UNKNOWN: envoy-infra: %s %s/Pulumi.yaml pins no envoy-infra plugin (packages: envoy-infra: envoy-infra@<version>)\n' "$deployment" "$1"
+    unknown=$((unknown + 1))
+    return
+  fi
+  judge_release envoy-infra envoy-infra "$(<"$work/python.out")"
+}
+
 # The readers in lib/: the VM hub, which --listeners decides before it reads envoy's pin, and the
 # clients --clients reads in each worker image and on the developer box.
 gate_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib"
@@ -1105,6 +1152,9 @@ if [ "$mode" = listeners ]; then
   # under a key of its own, dispatch-server.
   listener dispatch dispatch listenerImage
   listener dispatch-server dispatch envoyImage
+  # The writer hold's operator runs envoy-infra's commands, so its plugin is judged beside the
+  # listeners, under the key legacy-subjects-gate.sh's (a3) maps the operator's entry to.
+  envoy_infra envoy-cluster
 else
   load_entries
   if [ "$entries_state" = failed ]; then

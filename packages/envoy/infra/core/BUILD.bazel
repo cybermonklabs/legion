@@ -3,7 +3,9 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "core",
     srcs = [
+        "chart_domain.go",
         "consumer_names.go",
+        "deny_render.go",
         "input_error.go",
         "listener_env.go",
         "machine_id.go",
@@ -11,6 +13,7 @@ go_library(
         "nats_callout.go",
         "nkey.go",
         "permissions.go",
+        "protected.go",
         "pyfmt.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/core",
@@ -19,6 +22,9 @@ go_library(
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
+        "@com_github_nats_io_nats_server_v2//conf",
+        "@com_github_nats_io_nats_server_v2//server",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
 )
@@ -28,8 +34,11 @@ go_test(
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",
+        "chart_domain_test.go",
         "ci_lane_grants_test.go",
         "consumer_names_test.go",
+        "default_render_test.go",
+        "deny_render_test.go",
         "dispatch_permissions_live_test.go",
         "dotted_machine_id_test.go",
         "grant_fixture_test.go",
@@ -52,6 +61,7 @@ go_test(
         "parallel_rule_test.go",
         "permissions_live_test.go",
         "permissions_test.go",
+        "protected_test.go",
         "pyfmt_test.go",
         "retired_hold_bucket_test.go",
         "seedinputs_test.go",

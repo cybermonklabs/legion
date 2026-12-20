@@ -23,8 +23,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nats-io/nats-server/v2/server"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testcheckout"
@@ -243,5 +245,96 @@ func TestPublishesNotificationsReadsAllowAndDenyAsTheGateDoes(t *testing.T) {
 		{"another family", natsgrant.Permissions{Publish: []string{"$JS.API.>", "_INBOX.>", "agentstream.*.frames"}}, false},
 	} {
 		require.Equal(t, row.want, publishesNotifications(row.grant), row.name)
+	}
+}
+
+// admittedGrant is one grant this service admits: the kind's, under one hold phase for the
+// operator, or a session's token.
+type admittedGrant struct {
+	name  string
+	grant natsgrant.Permissions
+}
+
+// everyAdmittedGrant is each grant this service admits for every kind config declares, read from
+// config's source as the gate's test reads it, the operator's under each phase natsgrant declares
+// for the hold row, and a session's.
+func everyAdmittedGrant(t *testing.T) []admittedGrant {
+	t.Helper()
+	kinds := declaredValues[config.NATSServiceKind](t, kindConversion)
+	require.Contains(t, kinds, config.NATSListener, "the read of config's source found the kinds %q", kinds)
+	phases := declaredValues[natsgrant.OperatorPhase](t, noConversion)
+	require.Contains(t, phases, natsgrant.OperatorPhaseHeld, "the read of natsgrant's source found the phases %q", phases)
+	var admitted []admittedGrant
+	for _, kind := range kinds {
+		for _, phase := range phases {
+			for _, grant := range admittedServiceGrants(kind, []natsgrant.OperatorPhase{phase}) {
+				admitted = append(admitted, admittedGrant{fmt.Sprintf("%s (%s)", kind, phase), grant})
+			}
+			if kind != config.NATSOperator {
+				break
+			}
+		}
+	}
+	session, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	return append(admitted, admittedGrant{"session ses_a", session})
+}
+
+// matchesAny reports whether a literal subject matches an entry of entries by nats-server's own
+// rule, an empty allow list matching every subject when empty says so.
+func matchesAny(entries []string, subject string, emptyMatches bool) bool {
+	if len(entries) == 0 {
+		return emptyMatches
+	}
+	return slices.ContainsFunc(entries, func(entry string) bool { return server.SubjectMatchesFilter(subject, entry) })
+}
+
+// No kind this service admits, in any phase, may publish either stream barrier but the operator
+// in the held phase: each admitted grant's publish allow admits neither barrier, or its publish
+// deny refuses both.
+func TestEveryAdmittedKindIsDeniedTheBarriers(t *testing.T) {
+	t.Parallel()
+	barriers := []string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}
+	for _, admitted := range everyAdmittedGrant(t) {
+		if admitted.name == fmt.Sprintf("%s (%s)", config.NATSOperator, natsgrant.OperatorPhaseHeld) {
+			continue
+		}
+		grant := admitted.grant
+		if !slices.ContainsFunc(barriers, func(barrier string) bool { return matchesAny(grant.Publish, barrier, true) }) {
+			continue
+		}
+		for _, barrier := range barriers {
+			require.True(t, matchesAny(grant.PublishDeny, barrier, false), "%s may publish %s: allow %q, deny %q", admitted.name, barrier, grant.Publish, grant.PublishDeny)
+		}
+	}
+}
+
+// No kind this service admits publishes on a catch-up session's subjects, and a session's token
+// only on its own session's: an allow entry that meets bus.CatchupSessionSubjects outside a deny
+// covering that meeting is refused.
+func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
+	t.Parallel()
+	for _, admitted := range everyAdmittedGrant(t) {
+		for _, entry := range admitted.grant.Publish {
+			meet, ok := natsgrant.SubjectsMeet(entry, bus.CatchupSessionSubjects)
+			if !ok || matchesAny(admitted.grant.PublishDeny, meet, false) {
+				continue
+			}
+			own := admitted.name == "session ses_a" && server.SubjectMatchesFilter(meet, "envoy.catchup.v1.ses_a.session.>")
+			require.True(t, own, "%s publishes %q on a catch-up session's subjects", admitted.name, meet)
+		}
+	}
+}
+
+// Each grant this service admits whose publish allow overlaps a flow-control form of the context
+// records denies both forms, as natsgrant.WithFlowControlDeny writes them.
+func TestEveryAdmittedKindOverlappingAFlowControlFormDeniesBoth(t *testing.T) {
+	t.Parallel()
+	for _, admitted := range everyAdmittedGrant(t) {
+		grant := admitted.grant
+		if len(grant.Publish) > 0 && !slices.ContainsFunc(grant.Publish, natsgrant.OverlapsFlowControlForm) {
+			continue
+		}
+		require.Subset(t, grant.PublishDeny, natsgrant.FlowControlDenyForms(), "%s overlaps a flow-control form without both denies", admitted.name)
 	}
 }

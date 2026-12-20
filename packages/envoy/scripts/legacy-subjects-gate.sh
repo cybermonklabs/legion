@@ -57,7 +57,9 @@
 #        holds that list to the grants the service answers. Nothing the gate reads links a user to
 #        the stack that runs it, so the operator maps each with --publisher <identity>=<pin key>,
 #        repeated for a user more than one process runs, to a pin key of daemon-release-gate.sh
-#        --listeners, run beside this script: envoy, envoy-cluster, dispatch or dispatch-server.
+#        --listeners, run beside this script: envoy, envoy-cluster, dispatch, dispatch-server, or
+#        envoy-infra, the plugin whose commands the held operator runs, for the operator's entry
+#        (operator/<account>), whose held grant publishes the stream barriers.
 #        It is true when every such user is mapped and every key it maps to passed; a key that
 #        census shut makes it false; a user no --publisher maps, a key it printed no PASS for, a
 #        server --hub-server names (whose users cannot be read), an auth.conf of another shape, a
@@ -238,7 +240,7 @@ usage() {
   echo "  <owner/repo> is the deployment repository daemon-release-gate.sh reads the pins of: --clients for (a1), --listeners for (a3)" >&2
   echo "  <commit> is the full commit from which every client writes only new-form names (a1, a2, a3)" >&2
   echo "  --hub-statefulset names the hub's StatefulSet in envoy, and --hub-server a hub server outside it, each of which must answer the census (a2); the StatefulSet's auth.conf names the hub's users (a3)" >&2
-  echo "  <identity>=<pin key> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the daemon-release-gate.sh --listeners pin it runs: envoy, envoy-cluster, dispatch or dispatch-server (a3)" >&2
+  echo "  <identity>=<pin key> maps a hub user that may publish a notification subject, by its auth.conf name or, behind an auth callout, <kind>/<machine id>, to the daemon-release-gate.sh --listeners pin it runs: envoy, envoy-cluster, dispatch, dispatch-server or, for the operator's entry, envoy-infra (a3)" >&2
   echo "  <namespace>/<deployment> is the auth service's Deployment, whose BROKER_NATS_SERVICES names the services a hub behind an auth callout admits (a3)" >&2
   exit 2
 }

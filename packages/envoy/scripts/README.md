@@ -1457,6 +1457,14 @@ leaves it, and an `envoy/` with no Go file or no `go.mod` print `UNKNOWN`, so a 
 reads as a hub that is gone. A stack pin that is no plain image reference prints `UNKNOWN` and is
 never read.
 
+`--listeners` also judges, under the key `envoy-infra`, the envoy-infra plugin
+`envoy-cluster/Pulumi.yaml` pins in its packages (`envoy-infra: envoy-infra@<version>`, as `pulumi
+package add` writes it): the writer hold's operator runs that plugin's commands, and its held grant
+publishes the stream barriers, so (a3) maps the operator's entry to this key. The version is judged
+as a client's is, by the commit its release tag `envoy-infra-v<version>` names in
+cybermonklabs/legion, compared with `<commit>`; a `Pulumi.yaml` it cannot read, one that pins no
+envoy-infra plugin, a pin of another source and a version no release tag names print `UNKNOWN`.
+
 With `--clients` it reads the clients that deliver to a session, each of which must carry the
 client follow filter of `<commit>`, since an older one passes a frame in a form it does not match
 in silence:
@@ -1669,12 +1677,14 @@ printed on lines that name it first, `(a1) the pins`, `(a2) the running clients`
   service gives its user (`<kind>/<machine id>`). That list classifies every kind config declares,
   and a session's token; natscallout's
   `TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject` holds it to those kinds
-  and to the grants the service answers (`dispatch`, `edge-listener`, `listener` and
-  `webhook-listener` publish today). Nothing the gate reads links a user to the stack that runs it,
-  so the operator maps each
+  and to the grants the service answers (`dispatch`, `edge-listener`, `listener`, `operator`, whose
+  held grant publishes the stream barriers, and `webhook-listener` publish today). Nothing the gate
+  reads links a user to the stack that runs it, so the operator maps each
   with `--publisher <identity>=<pin key>`, repeated for a user more than one process runs, to a key
   of `daemon-release-gate.sh --listeners`, run beside the gate: `envoy` (the VM hub's listener),
-  `envoy-cluster`, `dispatch` (Dispatch's listener) or `dispatch-server`. An edge listener's entry
+  `envoy-cluster`, `dispatch` (Dispatch's listener), `dispatch-server` or `envoy-infra`. The
+  operator's entry (`operator/<account>`) maps to `envoy-infra`, the plugin whose commands the hold
+  runs as the operator. An edge listener's entry
   (`edge-listener/<machine id>`) maps to `envoy-cluster`: the deployment names the edge listener's
   replicas as that stack's. No edge listener runs yet, so until that stack runs one on a pin
   `--listeners` reads, the mapping is the operator's claim. It is true when every such user is

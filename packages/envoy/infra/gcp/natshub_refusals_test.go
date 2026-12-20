@@ -442,14 +442,14 @@ func TestNatsHubTakesGitHubWebhookBesideAListenerMachineIdAlone(t *testing.T) {
 		require.Contains(t, publish.Allow, "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS", "the webhook listener's user creates the CI events stream when it is absent")
 		require.Contains(t, publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>", "the webhook listener's user creates ClickHouse's durable when it is absent")
 		require.NotContains(t, publish.Allow, "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS", "the webhook listener's user changes nothing of the CI events stream")
-		require.Equal(t, []string{"notifications.dispatch.>"}, publish.Deny,
-			"the webhook listener's user may publish notifications.github.> and notifications.ci.>, and not Dispatch's lane")
+		require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, publish.Deny,
+			"the webhook listener's user may publish notifications.github.> and notifications.ci.>, and not Dispatch's lane or a stream barrier")
 	})
 	t.Run("unset beside listenerMachineId", func(t *testing.T) {
 		doc, _, err := gcp.CloudConfigOf(exampleArgs())
 		require.NoError(t, err)
 		publish := renderedPublish(t, fileOf(t, doc, "/etc/nats/nats-server.conf"), keyD)
-		require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, publish.Deny)
+		require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, publish.Deny)
 	})
 }
 
@@ -778,6 +778,80 @@ func requireSeedRefusals(t *testing.T, seed string, rows []seedRefusal) {
 			require.EqualError(t, err, row.path+": an nkey user seed, which is never an input of the hub (not echoed)")
 			requireInputError(t, err, row.input)
 			require.NotContains(t, strings.ToUpper(err.Error()), seed)
+		})
+	}
+}
+
+// Each hub, through its own path, refuses a user whose publish rules admit either stream barrier
+// or either flow-control form of the context records: a user that publishes > registers with an
+// explicit deny of all four, and without any one of them, or with a deny that covers only part of a
+// form, it is refused as a core.InputError naming users[<i>] and the subject it admits, never its
+// name. A user whose allow overlaps none of them registers.
+func TestTheHubRefusesAUserThatAdmitsAProtectedSubject(t *testing.T) {
+	t.Parallel()
+	required := core.RequiredDenySubjects()
+	without := func(subject string) []string {
+		var kept []string
+		for _, entry := range required {
+			if entry != subject {
+				kept = append(kept, entry)
+			}
+		}
+		return kept
+	}
+	rows := []struct {
+		name    string
+		publish nats.RulesArgs
+		refused []string
+	}{
+		{"all-four-denies", nats.RulesArgs{Allow: []string{">"}, Deny: required}, nil},
+		{"missing-hold-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[0])}, required[0:1]},
+		{"missing-mailbox-barrier", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[1])}, required[1:2]},
+		{"missing-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[2])}, required[2:3]},
+		{"missing-second-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: without(required[3])}, required[3:4]},
+		{"partial-first-form-deny", nats.RulesArgs{Allow: []string{">"}, Deny: append(without(required[2]), "$JS.FC.KV_envoy_context_records.*")}, required[2:3]},
+		{"allow-overlaps-none", nats.RulesArgs{Allow: []string{"notifications.agent.>", "$JS.FC.KV_envoy_listener.>"}}, nil},
+	}
+	_, key := testnats.User(t)
+	for _, hub := range []struct {
+		name    string
+		resolve func(users []gcp.NATSUserArgs) error
+	}{
+		{"vm", func(users []gcp.NATSUserArgs) error {
+			args := exampleArgs()
+			args.Users = users
+			return gcp.ResolveNatsHub(args)
+		}},
+		{"clustered", func(users []gcp.NATSUserArgs) error {
+			args := clusteredArgs()
+			args.Users = users
+			_, err := gcp.ResolveClusteredNatsHub(args)
+			return err
+		}},
+	} {
+		t.Run(hub.name, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range rows {
+				t.Run(row.name, func(t *testing.T) {
+					users := append(exampleArgs().Users, gcp.NATSUserArgs{Name: "example-custom", NKey: key, Permissions: &gcp.PermissionsArgs{
+						Publish: row.publish, Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
+					}})
+					err := hub.resolve(users)
+					if row.refused == nil {
+						require.NoError(t, err, "a user whose rules refuse the four subjects registers")
+						return
+					}
+					require.Error(t, err, "a user admitting %q registered", row.refused)
+					requireInputError(t, err, "users")
+					require.ErrorContains(t, err, "users[4]: its publish rules admit "+strings.Join(row.refused, ", "))
+					for _, subject := range required {
+						if subject != row.refused[0] {
+							require.NotContains(t, err.Error(), subject, "the refusal names a subject the user's rules refuse")
+						}
+					}
+					require.NotContains(t, err.Error(), "example-custom", "the refusal quotes the user's name")
+				})
+			}
 		})
 	}
 }

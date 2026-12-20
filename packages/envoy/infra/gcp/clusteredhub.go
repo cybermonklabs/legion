@@ -1,8 +1,6 @@
 package gcp
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"math"
 	"math/big"
@@ -364,14 +362,10 @@ type clusteredHubSettings struct {
 	monitorNamespaces            []string
 	metricsNamespaces            []string
 	authConf                     string
-	// sessionNKey is the session user's public key, "" without a session user: the hub pods'
-	// no-auth-user annotation, which rolls them when it changes (clusteredHubNoAuthUserAnnotation).
-	sessionNKey string
-	// calloutDigest is the hex SHA-256 of auth.conf's callout lines, the auth_callout block, the
-	// ping lines and, beside privateProjects, the server tag (core.Authorization.CalloutLines), ""
-	// without authCallout: the hub pods' auth-callout annotation, which rolls them when it changes
-	// (clusteredHubAuthCalloutAnnotation).
-	calloutDigest string
+	// podAnnotations are the hub pods' annotations its authorization calls for
+	// (core.PodTemplateAnnotations): the session user's key, the callout lines' digest and the
+	// deny digest, each of which rolls the pods when it changes.
+	podAnnotations map[string]string
 	// privateProjects is the input of that name: the chart waits on the hub pods' NetworkPolicy
 	// beside it (newClusteredHubKubernetes).
 	privateProjects bool
@@ -590,12 +584,8 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
-	if args.SessionUser != nil {
-		s.sessionNKey = args.SessionUser.NKey
-	}
-	if lines := auth.CalloutLines(); lines != "" {
-		sum := sha256.Sum256([]byte(lines))
-		s.calloutDigest = hex.EncodeToString(sum[:])
+	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
+		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
 	}
 	return s, nil
 }

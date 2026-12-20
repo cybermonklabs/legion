@@ -13,6 +13,7 @@ import (
 	schedulingv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/scheduling/v1"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -30,30 +31,22 @@ const (
 	// of a consumer it keeps, drops every consumer series without, and then removes
 	// (clusteredHubMetricRelabeling).
 	clusteredHubKeptConsumerMark = "__tmp_kept_consumer"
-	// clusteredHubNoAuthUserAnnotation, on the hub's pod template, holds the session user's public
-	// key. nats-server refuses a reload that changes no_auth_user, so a session-user change must
-	// restart each server: the annotation changes the template, and the StatefulSet rolls its pods
-	// one at a time. Without authCallout any other users change rewrites only auth.conf, which the
-	// reloader applies; with it, a user added or removed also changes auth_users, which rolls the
-	// pods (clusteredHubAuthCalloutAnnotation).
-	clusteredHubNoAuthUserAnnotation = "envoy-infra.sjawhar.dev/no-auth-user"
 	// clusteredHubMaxFileStoreAnnotation, on the hub's pod template, holds JetStream's
 	// max_file_store (maxFileStoreGb). nats-server v2.15.1 refuses a reload that lowers it
 	// (server/reload.go:1845-1885), and a reload is all or nothing against the options the server
 	// runs with, so after one lower limit in nats.conf every later reload is refused too, a users
 	// change in auth.conf among them. A store change therefore rolls the pods, each starting on the
 	// new nats.conf (the StatefulSet is applied after the ConfigMap), as a session-user change does;
-	// a raise rolls them as well, which costs a restart and keeps one rule.
+	// a raise rolls them as well, which costs a restart and keeps one rule. The pod template's other
+	// annotations are the authorization's own (core.PodTemplateAnnotations): the session user's key
+	// (nats-server refuses a reload that changes no_auth_user), the SHA-256 of auth.conf's callout
+	// lines with authCallout (it refuses a reload that changes the callout, CalloutLines; a user
+	// added or removed changes auth_users among them, and clusteredhub_callout_live_test.go measures
+	// the refused reload), and the deny digest, which changes when a render adds or drops a deny,
+	// changes step, or enters or leaves the held render, since a reload proves neither that each
+	// server took the deny nor that each callout connection took the new grant. A change of an allow
+	// alone leaves every annotation as it was, and only reloads.
 	clusteredHubMaxFileStoreAnnotation = "envoy-infra.sjawhar.dev/max-file-store"
-	// clusteredHubAuthCalloutAnnotation, on the hub's pod template, holds the SHA-256 of auth.conf's
-	// callout lines, the auth_callout block, the ping lines and, beside privateProjects, the server
-	// tag (core.Authorization.CalloutLines), and is absent without authCallout. A change of any of
-	// them, a user added to or removed from auth_users or privateProjects set or removed among
-	// them, rolls the pods as a session-user change does; a change of a grant
-	// alone leaves the lines as they were. CalloutLines' doc comment says why a change rolls the
-	// pods rather than reloads, and why the routes' ping pin (clusteredHubCluster) arrives with that
-	// roll; clusteredhub_callout_live_test.go measures the refused reload.
-	clusteredHubAuthCalloutAnnotation = "envoy-infra.sjawhar.dev/auth-callout"
 	// clusteredHubAuthConf is the file of the chart's ConfigMap holding the users' authorization,
 	// which nats.conf includes and the reloader watches.
 	clusteredHubAuthConf = "auth.conf"
@@ -149,16 +142,7 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	if s.privateProjects {
 		chartOpts = append(chartOpts, pulumi.DependsOn([]pulumi.Resource{policy}))
 	}
-	archivePath, err := natschart.Path()
-	if err != nil {
-		return err
-	}
-	if _, err := helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
-		Chart:     pulumi.String(archivePath),
-		Name:      pulumi.String(s.name),
-		Namespace: pulumi.String(s.namespace),
-		Values:    clusteredHubChartValues(s),
-	}, chartOpts...); err != nil {
+	if err := newClusteredHubChart(ctx, s, clusteredHubChartValues(s), chartOpts...); err != nil {
 		return err
 	}
 
@@ -185,6 +169,85 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 		return nil
 	}
 	return newClusteredHubListener(ctx, s, classRead, child...)
+}
+
+// newClusteredHubChart registers the hub's nats chart, the component's child, from values, once
+// the chart's values pass the JetStream domain rule (core.ChartJetStreamDomainRefusal): the
+// flow-control deny names the domain token a server with no domain writes, so values the bundled
+// chart would give a domain, or that the rule cannot read, are refused, naming the path, and no
+// chart registers. It passes values to the chart unchanged.
+func newClusteredHubChart(ctx *pulumi.Context, s clusteredHubSettings, values pulumi.Map, opts ...pulumi.ResourceOption) error {
+	plain, err := plainChartValues(values)
+	if err == nil {
+		err = core.ChartJetStreamDomainRefusal(plain)
+	}
+	if err != nil {
+		return fmt.Errorf("%s %s: the chart's values: %w", clusteredHubType, s.name, err)
+	}
+	archivePath, err := natschart.Path()
+	if err != nil {
+		return err
+	}
+	_, err = helmv4.NewChart(ctx, s.name, &helmv4.ChartArgs{
+		Chart:     pulumi.String(archivePath),
+		Name:      pulumi.String(s.name),
+		Namespace: pulumi.String(s.namespace),
+		Values:    values,
+	}, opts...)
+	return err
+}
+
+// plainChartValues is values, the chart's values the hub builds, as the plain values the chart
+// reads (plainChartValue).
+func plainChartValues(values pulumi.Map) (map[string]any, error) {
+	plain, err := plainChartValue(values, "")
+	if err != nil {
+		return nil, err
+	}
+	return plain.(map[string]any), nil
+}
+
+// plainChartValue is value, a chart value at path, as the plain value the chart reads: a map, a
+// list, a string, a bool or a number. Any other input, an unknown or computed one among them, is
+// refused as opaque, since the domain rule cannot read what it holds.
+func plainChartValue(value pulumi.Input, path string) (any, error) {
+	at := func(key string) string {
+		if path == "" {
+			return key
+		}
+		return path + "." + key
+	}
+	switch v := value.(type) {
+	case pulumi.String:
+		return string(v), nil
+	case pulumi.Bool:
+		return bool(v), nil
+	case pulumi.Int:
+		return int(v), nil
+	case pulumi.Float64:
+		return float64(v), nil
+	case pulumi.Map:
+		plain := make(map[string]any, len(v))
+		for key, entry := range v {
+			p, err := plainChartValue(entry, at(key))
+			if err != nil {
+				return nil, err
+			}
+			plain[key] = p
+		}
+		return plain, nil
+	case pulumi.Array:
+		plain := make([]any, 0, len(v))
+		for i, entry := range v {
+			p, err := plainChartValue(entry, fmt.Sprintf("%s[%d]", path, i))
+			if err != nil {
+				return nil, err
+			}
+			plain = append(plain, p)
+		}
+		return plain, nil
+	}
+	return nil, fmt.Errorf("%s is %T, which is opaque until the chart renders it, so the JetStream domain rule cannot read it", path, value)
 }
 
 // clusteredHubIngress is what the hub pods' NetworkPolicy admits, by TCP port: NATS's client port
@@ -313,11 +376,8 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		podMerge["spec"] = pulumi.Map{"priorityClassName": pulumi.String(s.priorityClassName)}
 	}
 	annotations := pulumi.Map{clusteredHubMaxFileStoreAnnotation: gibibytes(s.size.maxFileStoreGb)}
-	if s.sessionNKey != "" {
-		annotations[clusteredHubNoAuthUserAnnotation] = pulumi.String(s.sessionNKey)
-	}
-	if s.calloutDigest != "" {
-		annotations[clusteredHubAuthCalloutAnnotation] = pulumi.String(s.calloutDigest)
+	for key, value := range s.podAnnotations {
+		annotations[key] = pulumi.String(value)
 	}
 	podMerge["metadata"] = pulumi.Map{"annotations": annotations}
 	podTemplate["merge"] = podMerge
@@ -362,14 +422,15 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 		"podTemplate":         podTemplate,
 		"podDisruptionBudget": pulumi.Map{"enabled": pulumi.Bool(true)},
 		// The StatefulSet is applied only once the chart's ConfigMap, holding nats.conf and
-		// auth.conf, is. The three pod annotations roll the pods for a value nats-server cannot
-		// reload: no-auth-user for a new no_auth_user in auth.conf, max-file-store for a lower
-		// max_file_store in nats.conf, and auth-callout for a changed auth_callout block in
-		// auth.conf. Each pod they roll must start on the new ConfigMap: a pod restarted on the old
-		// files keeps the old value, the reload that later brings the new one is refused, and so is
-		// every reload after it. Applied in parallel, a pod could restart on the old files, and a
-		// failed ConfigMap update could leave the pods rolled on the old values with nothing left to
-		// roll them again. So the order holds always, with or without a session user or a callout.
+		// auth.conf, is. The pod annotations roll the pods for a value nats-server cannot reload
+		// or that a reload does not prove taken: no-auth-user for a new no_auth_user in auth.conf,
+		// max-file-store for a lower max_file_store in nats.conf, auth-callout for a changed
+		// auth_callout block in auth.conf and deny-render for a changed deny. Each pod they roll
+		// must start on the new ConfigMap: a pod restarted on the old files keeps the old value, the
+		// reload that later brings the new one is refused, and so is every reload after it.
+		// Applied in parallel, a pod could restart on the old files, and a failed ConfigMap update
+		// could leave the pods rolled on the old values with nothing left to roll them again. So
+		// the order holds always, with or without a session user or a callout.
 		// pulumi-kubernetes orders a helm v4 Chart's objects by this annotation (references within
 		// the chart only).
 		"statefulSet": pulumi.Map{"merge": pulumi.Map{"metadata": pulumi.Map{"annotations": pulumi.Map{
@@ -381,7 +442,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 // clusteredHubCluster is the chart's cluster values: three servers that advertise no pod address
 // and, beside a callout, whose routes keep their own ping, and with routeAuthorization, the route
 // credential its stage has reached (clusteredHubRoute.merge). The settings carry a callout exactly
-// when calloutDigest is set.
+// when the pods carry the callout lines' annotation (core.AuthCalloutAnnotation).
 //
 // The merge pins the routes' own ping_interval and ping_max at what routes used before the
 // callout. A route reads cluster.ping_interval first and the top-level ping_interval otherwise
@@ -396,7 +457,7 @@ func clusteredHubChartValues(s clusteredHubSettings) pulumi.Map {
 func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	cluster := pulumi.Map{"enabled": pulumi.Bool(true), "replicas": pulumi.Int(clusteredHubServers), "noAdvertise": pulumi.Bool(true)}
 	merge := pulumi.Map{}
-	if s.calloutDigest != "" {
+	if s.podAnnotations[core.AuthCalloutAnnotation] != "" {
 		merge["ping_interval"], merge["ping_max"] = pulumi.String("30s"), pulumi.Int(2)
 	}
 	if s.route != nil {

@@ -2,8 +2,9 @@
 # packages/envoy/scripts/lib/daemon-release-gate-cases-listeners.sh
 #
 # The scenarios of the gate's --listeners leg: the listener pins of the envoy, envoy-cluster and
-# dispatch stacks, and the verdict each read gives. The VM hub's own scenarios are in
-# lib/daemon-release-gate-cases-vm-hub.sh and lib/daemon-release-gate-cases-vm-hub-archive.sh.
+# dispatch stacks, the envoy-infra plugin envoy-cluster/Pulumi.yaml pins, and the verdict each read
+# gives. The VM hub's own scenarios are in lib/daemon-release-gate-cases-vm-hub.sh and
+# lib/daemon-release-gate-cases-vm-hub-archive.sh.
 # daemon-release-gate.test.sh runs this file in a process of its own through
 # lib/daemon-release-gate-group.sh, which sources the harness and the client fixtures first.
 # Do not run this file on its own.
@@ -355,7 +356,10 @@ check "refuses upper-case hex" \
 check "refuses 6 hex digits" "$(has_line "UNKNOWN: envoy-cluster: ${cluster_pin} names revision abcdef, which is no commit id")"
 check "refuses 41 hex digits" "$(has_line "UNKNOWN: dispatch: ${dispatch_listener_pin} names revision ${ahead_rev}a, which is no commit id")"
 check "refuses a ref name" "$(has_line "UNKNOWN: dispatch-server: ${server_pin} names revision main, which is no commit id")"
-check "makes no compare call" "$(lacks "/compare/" "$calls")"
+check "makes no compare call for upper-case hex" "$(lacks "...AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" "$calls")"
+check "makes no compare call for 6 hex digits" "$(lacks "...abcdef " "$calls")"
+check "makes no compare call for 41 hex digits" "$(lacks "...${ahead_rev}a" "$calls")"
+check "makes no compare call for a ref name" "$(lacks "...main" "$calls")"
 check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
 
 echo "case: --listeners, a stack file that is not UTF-8"
@@ -370,3 +374,66 @@ check "exits 3" "$(is "$status" 3)"
 check "refuses UNKNOWN naming the file in one line" \
   "$(has_line "UNKNOWN: envoy-cluster: cannot read envoy-cluster/Pulumi.prod.yaml: it is not UTF-8 text")"
 
+# The writer hold's operator runs the envoy-infra commands of the plugin the deployment's
+# envoy-cluster/Pulumi.yaml pins (`packages: envoy-infra: envoy-infra@<version>`), so the leg
+# judges that pin under the key envoy-infra, by the commit its release tag envoy-infra-v<version>
+# names, as the clients' versions are judged; legacy-subjects-gate.sh's fact (a3) maps the
+# operator's entry to that key.
+echo "case: --listeners, the envoy-infra plugin pinned at a release ahead of the commit"
+new_case listeners-envoy-infra-ahead
+listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin" "$dispatch_listener_pin"
+index "$envoy_pin" "$legion" "$ahead_rev"
+index "$cluster_pin" "$legion" "$ahead_rev"
+index "$dispatch_listener_pin" "$legion" "$ahead_rev"
+compare "$ahead_rev" ahead 0
+envoy_infra_pin 3.1.0 "$ahead_rev"
+run_gate -- --listeners "$commit"
+check "exits 0" "$(is "$status" 0)"
+check "judges the plugin by its release tag's commit" \
+  "$(has_line "PASS: envoy-infra runs envoy-infra 3.1.0 from envoy-infra-v3.1.0 at ${ahead_rev} (ahead of ${commit})")"
+check "resolves the version through its release tag" "$(grep -qF "repos/cybermonklabs/legion/commits/refs/tags/envoy-infra-v3.1.0" "$calls" && echo true || echo false)"
+check "the verdict is GATE OPEN" "$(last_line_is "GATE OPEN")"
+
+echo "case: --listeners, the envoy-infra plugin pinned at a release behind the commit"
+new_case listeners-envoy-infra-behind
+listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin" "$dispatch_listener_pin"
+index "$envoy_pin" "$legion" "$ahead_rev"
+index "$cluster_pin" "$legion" "$ahead_rev"
+index "$dispatch_listener_pin" "$legion" "$ahead_rev"
+compare "$ahead_rev" ahead 0
+compare "$behind_rev" behind 12
+envoy_infra_pin 2.9.1 "$behind_rev"
+run_gate -- --listeners "$commit"
+check "exits 1" "$(is "$status" 1)"
+check "shuts naming the plugin's release" \
+  "$(has_line "GATE SHUT: envoy-infra runs envoy-infra 2.9.1 from envoy-infra-v2.9.1 at ${behind_rev} (behind ${commit} by 12)")"
+check "the verdict is GATE SHUT" "$(last_line_is "GATE SHUT")"
+
+echo "case: --listeners, an envoy-cluster/Pulumi.yaml that pins no envoy-infra plugin is UNKNOWN"
+new_case listeners-envoy-infra-missing
+listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin" "$dispatch_listener_pin"
+index "$envoy_pin" "$legion" "$ahead_rev"
+index "$cluster_pin" "$legion" "$ahead_rev"
+index "$dispatch_listener_pin" "$legion" "$ahead_rev"
+compare "$ahead_rev" ahead 0
+project envoy-cluster "$cluster_project"
+run_gate -- --listeners "$commit"
+check "exits 3" "$(is "$status" 3)"
+check "refuses UNKNOWN naming the file" \
+  "$(has_line "UNKNOWN: envoy-infra: ${deployment} envoy-cluster/Pulumi.yaml pins no envoy-infra plugin (packages: envoy-infra: envoy-infra@<version>)")"
+check "still passes envoy-cluster's listener" "$(has_line "PASS: envoy-cluster runs ${ahead_rev} (ahead of ${commit})")"
+check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"
+
+echo "case: --listeners, an envoy-infra version no release tag names is UNKNOWN"
+new_case listeners-envoy-infra-unknown-tag
+listener_stacks "$envoy_pin" "$cluster_pin" "$server_pin" "$dispatch_listener_pin"
+index "$envoy_pin" "$legion" "$ahead_rev"
+index "$cluster_pin" "$legion" "$ahead_rev"
+index "$dispatch_listener_pin" "$legion" "$ahead_rev"
+compare "$ahead_rev" ahead 0
+envoy_infra_pin 9.9.9
+run_gate -- --listeners "$commit"
+check "exits 3" "$(is "$status" 3)"
+check "refuses UNKNOWN naming the tag" \
+  "$(has_line "UNKNOWN: envoy-infra: envoy-infra 9.9.9 has no release tag envoy-infra-v9.9.9 in cybermonklabs/legion: gh: No commit found for SHA: refs/tags/envoy-infra-v9.9.9 (HTTP 422)")"
+check "the verdict is UNKNOWN, never GATE OPEN" "$(last_line_is "UNKNOWN")"

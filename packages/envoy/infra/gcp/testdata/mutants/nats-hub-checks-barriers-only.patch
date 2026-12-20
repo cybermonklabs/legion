@@ -1,0 +1,20 @@
+# nats-hub-checks-barriers-only: the hub's assembly judges only the two stream barriers, so a user admitting a flow-control form renders.
+# package: ./infra/gcp/
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/missing-first-form-deny
+# must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-first-form-deny
+--- a/packages/envoy/infra/gcp/natshub.go
++++ b/packages/envoy/infra/gcp/natshub.go
+@@ -742,7 +742,12 @@
+ // seeded listener's and the session user's, each of those two labelled.
+ func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
+ 	for i, u := range auth.Users {
+-		admitted := core.AdmittedRequiredDenySubjects(u.Publish)
++		var admitted []string
++		for _, subject := range core.AdmittedRequiredDenySubjects(u.Publish) {
++			if !strings.HasPrefix(subject, "$JS.FC.") {
++				admitted = append(admitted, subject)
++			}
++		}
+ 		if len(admitted) == 0 {
+ 			continue
+ 		}

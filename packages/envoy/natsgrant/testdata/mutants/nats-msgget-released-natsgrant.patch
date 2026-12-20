@@ -1,0 +1,14 @@
+# nats-msgget-released-natsgrant: the released operator reads the notification stream's stored messages, outside any hold.
+# package: ./natsgrant/
+# must fail: TestOnlyTheHeldPhaseHoldsTheNewRows
+--- a/packages/envoy/natsgrant/natsgrant.go
++++ b/packages/envoy/natsgrant/natsgrant.go
+@@ -1390,7 +1390,7 @@
+ 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
+ 		jsAPI+"CONSUMER.NAMES."+bus.Stream,
+ 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
+-		jsAPI+"STREAM.INFO."+measureStream,
++		jsAPI+"STREAM.INFO."+measureStream, jsAPI+"STREAM.MSG.GET."+bus.Stream,
+ 	)
+ }
+ 

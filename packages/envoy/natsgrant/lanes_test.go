@@ -11,10 +11,11 @@ import (
 )
 
 // listenerDeny is the publish deny of every grant built on the listener grant: Dispatch's lane,
-// which Dispatch's user alone publishes, and GitHub's lane and the CI lane, which the user of the
-// listener that receives GitHub's webhook alone publishes. Each of those grants takes its own
-// lanes off, and Dispatch's grant takes the CI lane off too.
-var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}
+// which Dispatch's user alone publishes, GitHub's lane and the CI lane, which the user of the
+// listener that receives GitHub's webhook alone publishes, and both stream barriers, which the held
+// operator alone publishes. Each of those grants takes its own lanes off, and Dispatch's grant
+// takes the CI lane off too.
+var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
 // publishes reports whether a user holding grant may publish subject, as nats-server judges it: an
 // allow entry matches the subject, and no deny entry does.
@@ -128,9 +129,9 @@ func TestEachGrantDeniesTheLanesItDoesNotPublish(t *testing.T) {
 			"Listener":            {natsgrant.Listener(id), listenerDeny, nil},
 			"ListenerHost":        {natsgrant.ListenerHost(id), listenerDeny, nil},
 			"Host":                {natsgrant.Host(id), listenerDeny, []string{"notifications.ci.>"}},
-			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>"}, nil},
-			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>"}, nil},
-			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.resume.>"}, nil},
+			"WebhookListener":     {natsgrant.WebhookListener(id), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, nil},
+			"WebhookListenerHost": {natsgrant.WebhookListenerHost(id), []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, nil},
+			"Dispatch":            {natsgrant.Dispatch(id), []string{"notifications.github.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, nil},
 			"Edge":                {edge, listenerDeny, nil},
 		} {
 			require.Equal(t, row.deny, row.grant.PublishDeny, "%s(%q) publish deny", name, id)
@@ -175,10 +176,10 @@ func TestADenyIsTheCallersToChange(t *testing.T) {
 	require.Equal(t, []string{"notifications.ci.>"}, natsgrant.Host(id).SubscribeDeny)
 	dispatch := natsgrant.Dispatch(id)
 	dispatch.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
+	require.Equal(t, []string{"notifications.github.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.resume.>"}, natsgrant.Dispatch(id).PublishDeny)
 	webhook := natsgrant.WebhookListenerHost(id)
 	webhook.PublishDeny[0] = "edited"
-	require.Equal(t, []string{"notifications.dispatch.>"}, natsgrant.WebhookListenerHost(id).PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, natsgrant.WebhookListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.ListenerHost(id).PublishDeny)
 	require.Equal(t, listenerDeny, natsgrant.Listener(id).PublishDeny)
 }

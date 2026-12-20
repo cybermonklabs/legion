@@ -43,7 +43,7 @@ func TestClusteredNatsHubRouteStagesRenderInOrder(t *testing.T) {
 	t.Parallel()
 	s, err := gcp.ResolveClusteredNatsHub(clusteredArgs())
 	require.NoError(t, err)
-	require.Equal(t, wantChartValues(s.AuthConf), chartValues(t, runClusteredHub(t, clusteredArgs())),
+	require.Equal(t, wantChartValues(t, s.AuthConf), chartValues(t, runClusteredHub(t, clusteredArgs())),
 		"control: without routeAuthorization the values are as before")
 	require.Equal(t, []string{"env", "routes", "authorization"}, gcp.ClusteredHubRouteStages)
 
@@ -65,7 +65,7 @@ func TestClusteredNatsHubRouteStagesRenderInOrder(t *testing.T) {
 				[]string{resolved.RouteSecretName, resolved.RouteSecretKey, resolved.RouteStage})
 			require.Equal(t, s.AuthConf, resolved.AuthConf, "the route credential is no user of auth.conf")
 
-			want := wantChartValues(s.AuthConf)
+			want := wantChartValues(t, s.AuthConf)
 			want["container"].(map[string]any)["env"] = wantRouteEnv()
 			if merge := merges[stage]; merge != nil {
 				want["config"].(map[string]any)["cluster"].(map[string]any)["merge"] = merge

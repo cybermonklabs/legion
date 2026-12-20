@@ -1133,7 +1133,9 @@ The whole `Pulumi.yaml` of a project with one hub in the project `example-projec
 tailnet auth key from a secret config value. `example-hub`, `example-project`, the
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
 `example-host-a`, the host whose listener [the module's YAML example](../README.md#yaml)
-runs; `example-operator`, a client with permissions of its own; and `example-dispatch`, the user
+runs; `example-operator`, a client with permissions of its own, which publishes every subject but
+the two stream barriers and both flow-control forms of the context records, each of which the hub
+refuses every static user unless it denies them explicitly; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
 credential as `example-sessions`. The users' public keys are the placeholders `core`'s tests use,
 and the listener's and the session user's are placeholders too: put in the ones
@@ -1181,6 +1183,11 @@ resources:
           permissions:
             publish:
               allow: [">"]
+              deny:
+                - "notifications.envoy.hold.barrier"
+                - "notifications.envoy.mailbox.hold.barrier"
+                - "$JS.FC.KV_envoy_context_records.>"
+                - "$JS.FC._.*.KV_envoy_context_records.>"
             subscribe:
               allow: [">"]
               deny: ["$SYS.>"]

@@ -851,6 +851,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		// The consumer-age job's prefix is under the root from its start.
 		{"consumer-age", natsgrant.ConsumerAge(), natsgrant.ConsumerAgeInbox, nil},
+		// The hold's census reader's prefix is under the root from its start.
+		{"hold-census", natsgrant.HoldCensus(), natsgrant.HoldCensusInbox, nil},
 		// ClickHouse's reader, Redpanda Connect, takes no inbox prefix (ClickHouse's comment), so it
 		// subscribes nats.go's default root, as the listener does.
 		{"clickhouse", natsgrant.ClickHouse(), "", []string{"_INBOX.>"}},
@@ -922,7 +924,8 @@ func edge(t *testing.T, machineID string, projects ...string) natsgrant.Permissi
 }
 
 // The edge listener's grant is the golden, element for element and in order. Its publish deny is
-// the listener's, Dispatch's lane, GitHub's lane and the CI lane, and it has no subscribe deny.
+// the listener's, Dispatch's lane, GitHub's lane, the CI lane and both stream barriers, and it has
+// no subscribe deny.
 func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	var golden edgeGolden
 	readJSON(t, "testdata/edge.golden.json", &golden)
@@ -930,7 +933,7 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 	require.Equal(t, []string{"PRIV"}, golden.Projects)
 	grant := edge(t, golden.MachineID, golden.Projects...)
 	requireSet(t, set{Publish: golden.Publish, Subscribe: golden.Subscribe}, grant, "Edge("+strconv.Quote(golden.MachineID)+", "+strings.Join(golden.Projects, ",")+")")
-	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>"}, golden.PublishDeny)
+	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, golden.PublishDeny)
 	require.Equal(t, golden.PublishDeny, grant.PublishDeny)
 	require.Empty(t, grant.SubscribeDeny)
 }
@@ -1196,7 +1199,8 @@ func TestServiceMachineIDIsAnIDAnEntryCanName(t *testing.T) {
 // authorization subject among them, in either list and with or without a queue group, whatever
 // whitespace stands before the queue group: nats-server splits an entry with strings.Fields
 // (server/client.go, splitSubjectQueue), so a tab or a no-break space separates it as a space
-// does. And it finds none in any grant this package returns.
+// does. And it finds none in any grant this package returns but the hold's census, which names
+// exactly the two PING requests and the KICK pattern, and subscribes only its own inbox.
 func TestNamesSystemSubject(t *testing.T) {
 	for _, entry := range []string{
 		"$SYS.REQ.USER.AUTH",
@@ -1223,7 +1227,19 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		entry, found := natsgrant.NamesSystemSubject(grant)
-		require.False(t, found, "%s names %q", name, entry)
+		if name != "HoldCensus()" {
+			require.False(t, found, "%s names %q", name, entry)
+			continue
+		}
+		require.True(t, found, "%s names no system subject", name)
+		var system []string
+		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
+			if _, names := natsgrant.NamesSystemSubject(natsgrant.Permissions{Publish: []string{entry}}); names {
+				system = append(system, entry)
+			}
+		}
+		require.Equal(t, []string{natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick}, system, name)
+		require.Equal(t, []string{natsgrant.HoldCensusInbox + ".>"}, grant.Subscribe, name)
 	}
 }
 
@@ -1254,6 +1270,11 @@ func grantTable(t *testing.T) map[string]natsgrant.Permissions {
 		"Operator(released)":  natsgrant.Operator(natsgrant.OperatorPhaseReleased),
 		"Operator(prepare)":   natsgrant.Operator(natsgrant.OperatorPhasePrepare),
 		"Operator(held)":      natsgrant.Operator(natsgrant.OperatorPhaseHeld),
+		"HoldCensus()":        natsgrant.HoldCensus(),
+		// One store account's part of the held operator's grant, and a grant the flow-control rule
+		// runs over again, as a derived builder sends it.
+		"OperatorHeldIn(ENVOY_NOTIFICATIONS)": natsgrant.OperatorHeldIn([]string{bus.Stream}),
+		"WithFlowControlDeny(HoldProbe())":    natsgrant.WithFlowControlDeny(natsgrant.HoldProbe()),
 	}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		grants["Listener("+id+")"] = natsgrant.Listener(id)
@@ -1352,7 +1373,7 @@ func TestEachGrantThatCanSourceTheRevisionsStreamNamesTheCutThatRemovesIt(t *tes
 		cut  = "dispatch://INFRA-8495's cut in production; dispatch://INFRA-7052's task s-grant-cut in natsgrant"
 		kept = "no cut: after it the held operator alone makes and changes a stream, inside a writer hold, and R7 excepts it"
 	)
-	want := map[string]string{"Operator(held)": kept}
+	want := map[string]string{"Operator(held)": kept, "OperatorHeldIn(ENVOY_NOTIFICATIONS)": kept}
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
 		for _, grant := range []string{"Listener", "WebhookListener", "WebhookListenerHost", "ListenerHost", "Dispatch", "Host"} {
 			want[grant+"("+id+")"] = cut
@@ -1477,7 +1498,12 @@ func operatorHeld() []string {
 			"$JS.SNAPSHOT.RESTORE."+s+".*",
 		)
 	}
-	return publish
+	return append(publish,
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.agentinput.cut",
+		"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
+	)
 }
 
 // Operator's three phases and HoldProbe are each exactly the lists the plan writes, entry for
@@ -1564,14 +1590,15 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 // Only the sets whose processes write buckets through bus.KeyValue or publish through
 // bus.Client.sendStored (every set built on listenerGrant: Listener, ListenerHost,
 // WebhookListener, WebhookListenerHost, Edge, Dispatch, and Host), plus the read and operator sets
-// that already list streams (Measure, JSRead, Operator(held)), publish $JS.API.STREAM.NAMES. No
-// session-only, daemon, step-down, OSS Verify, probe, or non-held operator set holds it.
+// that already list streams (Measure, JSRead, Operator(held) and each store account's part of it),
+// publish $JS.API.STREAM.NAMES. No session-only, daemon, step-down, OSS Verify, probe, census, or
+// non-held operator set holds it.
 func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
 			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
-			fn == "Measure" || fn == "JSRead" || name == "Operator(held)"
+			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
 }

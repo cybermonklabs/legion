@@ -554,10 +554,12 @@ jq -n --arg services "listener/host-a/*=system:serviceaccount:envoy:host-a dispa
   '{metadata: {name: "envoy-broker", generation: 7}, spec: {replicas: 2, template: {spec: {containers: [{name: "envoy-broker",
     env: [{name: "BROKER_NATS_URLS", value: "nats://envoy-nats.envoy.svc.cluster.local:4222"}, {name: "BROKER_NATS_SERVICES", value: $services}]}]}}},
     status: {observedGeneration: 7, replicas: 2, updatedReplicas: 2, readyReplicas: 2, availableReplicas: 2, terminatingReplicas: 0}}' >"$base/broker.json"
-# The census of listener pins: no VM hub, and each pin at or after the commit.
+# The census of listener pins: no VM hub, each pin at or after the commit, and the envoy-infra plugin
+# whose commands the held operator runs.
 printf '%s\n' "NO VM HUB: envoy/ at eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee declares no gcp:NatsHub" \
   "PASS: envoy-cluster runs $new_form (identical to $new_form)" "PASS: dispatch runs $newer (ahead of $new_form)" \
-  "PASS: dispatch-server runs $newer (ahead of $new_form)" "GATE OPEN" >"$base/release-gate-listeners.out"
+  "PASS: dispatch-server runs $newer (ahead of $new_form)" \
+  "PASS: envoy-infra runs envoy-infra 3.0.0 from envoy-infra-v3.0.0 at $newer (ahead of $new_form)" "GATE OPEN" >"$base/release-gate-listeners.out"
 printf '%s\n' "PASS: ACME's image ghcr.io/example/worker@sha256:1111 runs pi-envoy and claude-envoy at $new_form" \
   "PASS: the sessions image ghcr.io/example/sessions@sha256:2222 runs pi-envoy and claude-envoy at $newer" "GATE OPEN" >"$base/release-gate.out"
 mkdir -p "$base/compare"
@@ -2120,16 +2122,19 @@ done
 # Behind an auth callout, each entry of the auth service whose kind's grant publishes a notification
 # subject (lib/legacy-subjects-gate-callout-publishers.json) is a publisher too, by the name the
 # service gives its user: the edge listener's among them, since natsgrant.Edge publishes its
-# projects' agent and role subjects. The edge listener's entry is mapped to envoy-cluster, the
-# stack the deployment names the edge listener's replicas under (the scripts README, (a3)).
-new_case "(a3) behind an auth callout, the auth service's dispatch, edge listener and listener entries are publishers, and its daemon's, measurement job's, operator's and hold probe's are not"
+# projects' agent and role subjects, and the operator's, since natsgrant.Operator(held) publishes
+# the stream barriers. The edge listener's entry is mapped to envoy-cluster, the stack the
+# deployment names the edge listener's replicas under, and the operator's to envoy-infra, the
+# plugin whose commands the held operator runs (the scripts README, (a3)).
+new_case "(a3) behind an auth callout, the auth service's dispatch, edge listener, listener and operator entries are publishers, and its daemon's, measurement job's and hold probe's are not"
 hub_configmap "$FAKE" --callout "${clean_users[@]}"
-facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
+facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster
+  --publisher operator/system:serviceaccount:envoy-operator:envoy-operator=envoy-infra)
 first_reading_secs 200 reading
 reading --since "$FAKE/earlier.json"
 expect_status 0
 expect_last "GATE OPEN"
-expect_line "PASS: (a3) the publishers: each of the 5 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch (dispatch, dispatch-server); dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); listener (envoy-cluster); listener/host-a (envoy-cluster)"
+expect_line "PASS: (a3) the publishers: each of the 6 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch (dispatch, dispatch-server); dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); listener (envoy-cluster); listener/host-a (envoy-cluster); operator/system:serviceaccount:envoy-operator:envoy-operator (envoy-infra)"
 grep -qxF -- "--context example-cluster --request-timeout=60s -n dispatch get deployment envoy-broker -o json" "$FAKE/calls" ||
   fail "the auth service's Deployment was not read"
 done_case
@@ -2142,9 +2147,28 @@ reading --since "$FAKE/earlier.json"
 expect_status 3
 expect_line "UNKNOWN: (a3) the publishers: listener/host-a may publish a notification subject, and no --publisher maps it to a listener pin"
 expect_no_line "daemon/system:serviceaccount:legion:daemon may publish"
-expect_no_line "operator/system:serviceaccount:envoy-operator:envoy-operator may publish"
+expect_line "UNKNOWN: (a3) the publishers: operator/system:serviceaccount:envoy-operator:envoy-operator may publish a notification subject, and no --publisher maps it to a listener pin"
 expect_no_line "probe/system:serviceaccount:envoy-operator:envoy-hold-probe may publish"
 expect_line "UNKNOWN: (a3) the publishers: edge-listener/edge-a may publish a notification subject, and no --publisher maps it to a listener pin"
+done_case
+
+# The operator's entry runs the envoy-infra plugin the deployment pins, and a release of it behind
+# the commit shuts (a3), as a listener pin behind it does.
+new_case "(a3) behind an auth callout, the operator's entry mapped to an envoy-infra release the census shut is false"
+hub_configmap "$FAKE" --callout "${clean_users[@]}"
+facts+=(--publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster
+  --publisher operator/system:serviceaccount:envoy-operator:envoy-operator=envoy-infra)
+printf '%s\n' "NO VM HUB: envoy/ at eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee declares no gcp:NatsHub" \
+  "PASS: envoy-cluster runs $new_form (identical to $new_form)" "PASS: dispatch runs $newer (ahead of $new_form)" \
+  "PASS: dispatch-server runs $newer (ahead of $new_form)" \
+  "GATE SHUT: envoy-infra runs envoy-infra 2.9.1 from envoy-infra-v2.9.1 at cccccccccccccccccccccccccccccccccccccccc (behind $new_form by 12)" \
+  "GATE SHUT" >"$FAKE/release-gate-listeners.out"
+echo 1 >"$FAKE/release-gate-listeners.rc"
+first_reading_secs 200 reading
+reading --since "$FAKE/earlier.json"
+expect_status 1
+expect_line "GATE SHUT: (a3) the publishers: operator/system:serviceaccount:envoy-operator:envoy-operator runs envoy-infra, which the census of listener pins shut: GATE SHUT: envoy-infra runs envoy-infra 2.9.1 from envoy-infra-v2.9.1 at cccccccccccccccccccccccccccccccccccccccc (behind $new_form by 12)"
+[ "$(jq -r .facts.a3 "$FAKE/record.json")" = false ] || fail "the record's (a3) is $(jq -r .facts.a3 "$FAKE/record.json"), want false"
 done_case
 
 # An entry may name the issuers its account's token is taken from, =<issuer name>[,<issuer name>…]
@@ -2364,12 +2388,13 @@ jq -n --rawfile auth "$here/../infra/core/testdata/authorization-callout.golden"
   '{metadata: {name: "envoy-nats-config"}, data: {"nats.conf": "include auth.conf\n", "auth.conf": $auth}}' >"$FAKE/configmaps/envoy-nats-config.json"
 facts=(--deployment example/deploy --new-form-commit "$new_form" --hub-statefulset envoy-nats --broker dispatch/envoy-broker
   --publisher example-hub=envoy-cluster --publisher example-dispatch=dispatch-server --publisher example-sessions=envoy-cluster
-  --publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster)
+  --publisher listener/host-a=envoy-cluster --publisher dispatch/example-dispatch=dispatch-server --publisher edge-listener/edge-a=envoy-cluster
+  --publisher operator/system:serviceaccount:envoy-operator:envoy-operator=envoy-infra)
 first_reading_secs 200 reading
 reading --since "$FAKE/earlier.json"
 expect_status 0
 expect_last "GATE OPEN"
-expect_line "PASS: (a3) the publishers: each of the 6 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); example-dispatch (dispatch-server); example-hub (envoy-cluster); example-sessions (envoy-cluster); listener/host-a (envoy-cluster)"
+expect_line "PASS: (a3) the publishers: each of the 7 user(s) of the hub that may publish a notification subject runs a listener pin the census passed at or after $new_form: dispatch/example-dispatch (dispatch-server); edge-listener/edge-a (envoy-cluster); example-dispatch (dispatch-server); example-hub (envoy-cluster); example-sessions (envoy-cluster); listener/host-a (envoy-cluster); operator/system:serviceaccount:envoy-operator:envoy-operator (envoy-infra)"
 done_case
 
 # BSD's and macOS's wc -l pad the count to eight columns: the one ConfigMap that holds auth.conf

@@ -655,6 +655,9 @@ type listenerUser struct {
 // permissions: a machineId, listenerMachineId, dispatchMachineId or daemon entry is a client whose
 // seed that client stores, and naming it the service's would let it connect past the service by
 // that seed. Quoting the service user's name is safe there: seededInput has refused a seed in it.
+// Last, it refuses a user whose publish rules admit a stream barrier or a flow-control form
+// (refuseProtectedSubjects), so every render of either hub refuses those subjects to each static
+// user.
 func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")
@@ -723,7 +726,37 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		auth.NoAuthUser = session.Name
 	}
 	auth.Callout, auth.PrivateProjects = callout.Core(), privateProjects
+	if err := refuseProtectedSubjects(auth, l); err != nil {
+		return core.Authorization{}, err
+	}
 	return auth, nil
+}
+
+// refuseProtectedSubjects refuses the first keyed user of auth whose publish rules admit a subject
+// every static user of a hub must be refused (core.AdmittedRequiredDenySubjects): either stream
+// barrier, which only the held operator publishes, or either flow-control form of the context
+// records. A user that allows one passes only with an explicit deny of each it allows, so a render
+// a hub applies, and the one a failed reload leaves it on, refuse them all. The refusal is a
+// core.InputError naming the user's input path, users[<i>], the listener's path or sessionUser,
+// never its name, and each subject its rules admit. auth's users are users' in order, then the
+// seeded listener's and the session user's, each of those two labelled.
+func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
+	for i, u := range auth.Users {
+		admitted := core.AdmittedRequiredDenySubjects(u.Publish)
+		if len(admitted) == 0 {
+			continue
+		}
+		input, where := "users", fmt.Sprintf("users[%d]", i)
+		switch u.Label {
+		case "listener":
+			input, where = l.path, l.path
+		case "sessionUser":
+			input, where = "sessionUser", "sessionUser"
+		}
+		return core.InputErrorf(input, "%s: its publish rules admit %s, which every static user of the hub must be refused: deny each explicitly in publish.deny",
+			where, strings.Join(admitted, ", "))
+	}
+	return nil
 }
 
 // NewNatsHub registers a hub: its service account, the secret holding the tailnet auth key and

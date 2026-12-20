@@ -198,15 +198,16 @@ func runNamed(t *testing.T, name string, args *gcp.NatsHubArgs, check func(*gcp.
 }
 
 // exampleArgs are a hub serving a host by its machine id, Dispatch by its listener's machine id, a
-// listener's own user by its listener machine id, and one user with explicit permissions, running
-// a listener of its own and admitting a client with no credential as the session user, on
+// listener's own user by its listener machine id, and one user with explicit permissions, which
+// publishes every subject but the four the hub refuses every static user (core.RequiredDenySubjects),
+// running a listener of its own and admitting a client with no credential as the session user, on
 // placeholders.
 func exampleArgs() *gcp.NatsHubArgs {
 	return &gcp.NatsHubArgs{
 		Users: []gcp.NATSUserArgs{
 			{Name: "example-host-a", NKey: keyA, MachineID: pulumi.StringRef("example-host-a")},
 			{Name: "example-operator", NKey: keyB, Permissions: &gcp.PermissionsArgs{
-				Publish:   nats.RulesArgs{Allow: []string{">"}},
+				Publish:   nats.RulesArgs{Allow: []string{">"}, Deny: core.RequiredDenySubjects()},
 				Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 			}},
 			{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},

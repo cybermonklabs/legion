@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
@@ -171,6 +172,19 @@ var RefuseClusteredHubSecret = refuseClusteredHubSecret
 // ProtectClusteredHubStatefulSet is gcp:ClusteredNatsHub's chart transform, for the test that
 // calls it directly: chart children are not registered under the mocks.
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
+
+// RegisterClusteredHubChart registers the hub's chart through newClusteredHubChart, the seam
+// newClusteredHubKubernetes registers it through, from the values args resolve to once edit has
+// changed them, for the test of the chart's JetStream domain check.
+func RegisterClusteredHubChart(ctx *pulumi.Context, args *ClusteredNatsHubArgs, edit func(values pulumi.Map)) error {
+	s, err := newClusteredHubSettings(args)
+	if err != nil {
+		return err
+	}
+	values := clusteredHubChartValues(s)
+	edit(values)
+	return newClusteredHubChart(ctx, s, values)
+}
 
 // The shutdown budget of each gcp:ClusteredNatsHub workload that stops on a SIGTERM, for the
 // tests that hold each within its own pod's grace period: the tailnet host's tailscale container,

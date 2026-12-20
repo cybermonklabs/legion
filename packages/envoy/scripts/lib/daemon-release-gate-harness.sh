@@ -48,6 +48,9 @@ readonly envoy_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e001"
 readonly cluster_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e002"
 readonly server_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e003"
 readonly dispatch_listener_pin="ghcr.io/cybermonklabs/legion/envoy@sha256:e004"
+# The envoy-infra plugin version envoy-cluster/Pulumi.yaml pins in every --listeners case
+# (listener_stacks) that does not pin its own (envoy_infra_pin).
+readonly envoy_infra_version="3.0.0"
 
 # The fake gh. It takes the endpoint (the argument that starts `repos/`) with any `?ref=` query
 # dropped, and answers:
@@ -597,7 +600,9 @@ GO
 # stack files; an empty <envoy> leaves envoy's listenerImage out, keeping its other keys. The
 # Dispatch server's image, <dispatch envoyImage>, which --listeners judges under its own key
 # dispatch-server, is written as an index built from this repository at server_rev, identical to
-# the commit; a case that indexes that pin itself afterwards replaces it.
+# the commit; a case that indexes that pin itself afterwards replaces it. envoy-cluster's
+# Pulumi.yaml pins the envoy-infra plugin at envoy_infra_version, its release tag at server_rev
+# too (envoy_infra_pin); a case that pins its own afterwards replaces it.
 listener_stacks() {
   {
     printf 'config:\n'
@@ -611,6 +616,15 @@ listener_stacks() {
   } >"${case_root}/files/dispatch/Pulumi.prod.yaml"
   index "$3" "$legion" "$server_rev"
   compare "$server_rev" identical 0
+  envoy_infra_pin "$envoy_infra_version" "$server_rev"
+}
+
+# envoy_infra_pin <version> [<commit>]: envoy-cluster/Pulumi.yaml declaring its project and pinning
+# the envoy-infra plugin at <version>, as `pulumi package add envoy-infra@<version>` writes it, and
+# given <commit>, the release tag envoy-infra-v<version> naming it.
+envoy_infra_pin() {
+  printf 'name: %s\nruntime: go\npackages:\n  envoy-infra: envoy-infra@%s\n' "$cluster_project" "$1" >"${case_root}/files/envoy-cluster/Pulumi.yaml"
+  [ -z "${2:-}" ] || tag "envoy-infra-v$1" "$2"
 }
 
 # run_bare [--unset <variable>]... [env assignments...] -- [gate arguments...]: runs the gate in

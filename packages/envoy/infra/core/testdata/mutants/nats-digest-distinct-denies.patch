@@ -1,0 +1,18 @@
+# nats-digest-distinct-denies: the digest takes the set of distinct deny entries in place of each user's name with its denies, so a deny another user already holds adds nothing.
+# package: ./infra/core/
+# must fail: TestTheDenyDigestChangesExactlyWithADenyAStepOrTheHeldRender/shared-deny-string
+--- a/packages/envoy/infra/core/deny_render.go
++++ b/packages/envoy/infra/core/deny_render.go
+@@ -252,7 +252,11 @@
+ 			denied.SubscribeDeny = u.Subscribe.Deny
+ 		}
+ 		if len(denied.PublishDeny) > 0 || len(denied.SubscribeDeny) > 0 {
+-			digest.Users = append(digest.Users, denied)
++			for _, entry := range slices.Concat(denied.PublishDeny, denied.SubscribeDeny) {
++				if !slices.ContainsFunc(digest.Users, func(d deniedUser) bool { return d.Name == entry }) {
++					digest.Users = append(digest.Users, deniedUser{Name: entry})
++				}
++			}
+ 		}
+ 	}
+ 	encoded, err := json.Marshal(digest)
