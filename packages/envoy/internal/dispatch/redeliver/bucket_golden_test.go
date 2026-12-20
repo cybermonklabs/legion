@@ -88,7 +88,8 @@ var goldenStates = []goldenState{
 // when GitHub rate-limited the request (undoClaim), which is the one way the sweep leaves an open
 // record with no next request; the undone first claim is the record undoClaim puts back when
 // GitHub rate-limits the first request for a delivery the bucket held no record of: the zero
-// record, whose zero delivery names no delivery, with the claim's index entry.
+// record, whose zero delivery names no delivery, with the claim's index entry and the failed
+// attempt the sweep decided it from (seen).
 func TestTheRedeliveryBucketKeepsItsFormat(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
