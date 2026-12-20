@@ -971,6 +971,41 @@ func TestAPromptACompactionHeldHoldsItsCopyUntilItsTurn(t *testing.T) {
 	}
 }
 
+// The wait for the turn of a prompt the compaction held runs out from the compaction's end
+// (noTurn). An agent that then says it is in no prompt never admitted the parked prompt, since the
+// pinned Oh My Pi streams from a prompt's admission: the daemon drops the held prompt and sends the
+// task again (noTurn), so the copy that prompt held goes with it. Here every prompt the connection is
+// given runs out unanswered, so the resend writes its frame and holds nothing once it fails.
+func TestAPromptACompactionHeldLetsItsCopyGoOnceItsWaitEndsWithTheAgentInNoPrompt(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
+		RequestDeliver{Claim: testToken, Task: "the task", Phase: phase.Implementing, Generation: 5}, unansweredPrompt)
+	sendRunsOutUnderTheHandoff(t, h, gated, sent)
+	release()
+	if err := <-compacted; err != nil {
+		t.Fatalf("compact: %v", err)
+	}
+	h.m.Wait()
+	p := h.pending()
+	at := p.BranchOf(h.claim().Issue)
+	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
+		t.Fatalf("after the compaction the claim is %s and holds %s = %v, want it ready and held by the prompt the handoff held", view.State, at, view.TurnIn(at))
+	}
+	prompts := len(gated.Prompts())
+
+	h.advance(testRPC)
+	h.settle(h.m)
+	h.m.Wait()
+	if n := len(gated.Prompts()); n <= prompts {
+		t.Fatalf("the connection was given %d prompts after the wait ran out, want the task sent again: more than %d", n, prompts)
+	}
+	if view := h.m.View(); view.SendInFlight || view.TurnIn(at) {
+		t.Fatalf("once the wait ran out with the agent in no prompt and the resend failed, the claim's send in flight = %v and it holds %s = %v, want it free",
+			view.SendInFlight, at, view.TurnIn(at))
+	}
+}
+
 // goneInTheWindow is the runtime's report that the claim's process is gone, made inside the window
 // after a refused claim write (Machine.writesWaitUntil): the decision stands in memory, and its
 // write waits out the window, which the rule owes (wantWindowAnswer).
