@@ -4,6 +4,13 @@
 // output and result to the log as facts. A record per call in the executor's directory lets a
 // restarted executor, or a new driver after a crash, attach to a tool still running, collect one
 // that ended, and report a call with no record left as missing.
+//
+// A record still starting is missing too, whether or not its toolwrap still runs. One executor
+// holds a directory (a flock) and holds a session's command slot from the starting record until
+// the record says running, so a starting record a command finds was left by an executor that died
+// before it released the tool. The tool cannot have run: toolwrap makes the record running before
+// it opens the gate. Reconcile kills such a toolwrap, which keeps the gate shut, and drops the
+// record.
 package executor
 
 import (
