@@ -115,6 +115,52 @@ func TestACompletionOfAStepWaitingForItsGateIsRefusedInTheWaitingWords(t *testin
 	}
 }
 
+// A run that has sent nothing and whose step was joined again while it worked is not told that a
+// completion of its run stands. Task c joined once (attempt 1) and its tester took its start; then
+// input a passes again at a new head, so the core's settle joins c again while the tester still
+// works (settleAttestations: running, no wait, join not current, so rejoinAttester), and the join
+// carrier writes the join wait at attempt 2 (record.WaitForJoin). The tester's first completion
+// is refused at the join wait with the words for a run that has recorded nothing. It is the
+// control of the join words a late review's retry answers (the first test above).
+//
+// The fault it catches: a fence that picks the join words for every join wait, which tells a
+// worker that never completed that its completion stands.
+func TestAFirstCompletionAfterAMidRunRejoinIsNotToldItStands(t *testing.T) {
+	const key = "LEGION-211"
+	h, _, tester, req := attestationHandoffFixture(t, claim.RoleTester, nil)
+	records := record.NewStore()
+	now := time.Now()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := records.WaitForJoin(ctx, tx, key, 1, "c", now); err != nil {
+			return err
+		}
+		if err := records.SetStepWait(ctx, tx, key, 1, "c", record.StepWaitNone, nil); err != nil {
+			return err
+		}
+		if err := records.SetPassedHead(ctx, tx, key, 1, "a", "source-a2"); err != nil {
+			return err
+		}
+		attempt, err := records.WaitForJoin(ctx, tx, key, 1, "c", now)
+		if err == nil && attempt != 2 {
+			t.Fatalf("setup: the rejoin's attempt = %d, want 2", attempt)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Fatalf("setup: completion keys %v, want none: the tester never completed", keys)
+	}
+	req.FailedTasks, req.GrantID = []string{"a"}, tester.grant(t)
+	says := refused(t, h.complete(req), http.StatusConflict, "ATTESTATION_WAITING")
+	if keys := completionKeys(t, h, key); len(keys) != 0 {
+		t.Fatalf("the refused completion spent the completion keys %v", keys)
+	}
+	if strings.Contains(says, "stands") {
+		t.Fatalf("a run with no completion recorded is told %q: no completion of its run stands", says)
+	}
+}
+
 // lateReviewOfReturnedInput makes attestationHandoffFixture's reviewer case the stand of a late
 // review: c joined once (attempt 1) and waits for attestation, since a person requested changes
 // at joined-head (body "fix a") before the reviewer reported, which failed a at c's step, entry 1,

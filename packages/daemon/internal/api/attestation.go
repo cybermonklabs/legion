@@ -52,12 +52,13 @@ func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p compl
 	if intake.LateAttestationReport(p.plan, p.task, place.Position, row, run, head) {
 		return nil, true
 	}
-	switch task.StepWait {
-	case record.StepWaitNone:
-	case record.StepWaitJoin:
-		// A step joined again waits for the join of its inputs, and the completion of its run that
-		// joined it again stands: a retry of that completion carries the pass the join raised in its
-		// key, so it reaches this refusal rather than the applied check, and must not read as lost.
+	switch {
+	case task.StepWait == record.StepWaitNone:
+	case task.StepWait == record.StepWaitJoin && !row.CompletedAt.IsZero() && !row.CompletedAt.Before(run.StartedAt):
+		// A step joined again waits for the join of its inputs. Where the role's row holds a
+		// completion this run made, the completion stands: a retry of it carries the pass the join
+		// raised in its key, so it reaches this refusal rather than the applied check, and must not
+		// read as lost. A join of a run that has sent nothing gets the words below.
 		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_WAITING", "this step waits for the join of its inputs and accepts no completion now; "+
 			"a completion this step's run already sent stands; this call recorded nothing")
 		return nil, false
