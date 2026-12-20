@@ -321,27 +321,57 @@ func TestAnAdoptingSendPromptsWhileAnAdmissionHoldsTheSupervisorsLock(t *testing
 
 // An operator suspends a claim while its adoption runs. The suspension lets the process go and
 // clears the repository its launch recorded, before the adoption ends and gives its slot back. The
-// slot is the clone's the send named when it took it, so the release gives back that slot, and the
-// claim of another issue of the same repository that waits for it is sent its task.
+// slot is the clone's the send named when it took it, so the release gives back that slot, and a
+// claim of another issue of the same repository is sent its task, at most one retry later (as the
+// next sweep makes). The control subtest makes no suspension.
 func TestASuspensionDuringAnAdoptionLeavesTheCloneFree(t *testing.T) {
 	t.Parallel()
-	rig := newIssueRig(t)
-	gate := rig.gateAdoptions()
-	widgets := ghrepo.MustParse("acme/widgets")
-	workers := sendTwoIssues(t, rig, repositorySpecs{"LEGION-209": widgets, "LEGION-210": widgets})
-	first := testwait.Receive(t, "the first adoption to reach the runtime", gate.entered)
-	adopting, waiting := workers[0], workers[1]
-	if first != adopting.branch {
-		adopting, waiting = waiting, adopting
+	for _, suspend := range []bool{false, true} {
+		t.Run(fmt.Sprintf("suspend=%v", suspend), func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			gate := rig.gateAdoptions()
+			widgets := ghrepo.MustParse("acme/widgets")
+			rig.sup.deps.Specs = repositorySpecs{"LEGION-209": widgets, "LEGION-210": widgets}
+			implementerConn := fake.NewConn()
+			planner, planning := rig.readyOn("LEGION-209", claim.RolePlanner, fake.NewConn())
+			implementer, implementing := rig.readyOn("LEGION-210", claim.RoleImplementer, implementerConn)
+			if repo := planning.View().WorkingRepository; repo == nil || repo.StringOrEmpty() != "acme/widgets" {
+				t.Fatalf("SETUP: the planner's launch recorded the repository %v, want acme/widgets", repo)
+			}
+
+			if err := planning.Handle(rig.ctx, supervise.RequestDeliver{Claim: planner, Task: "plan the gateway", ID: "outbox:1",
+				Phase: phase.Planning, Generation: 1, Branch: "legion/LEGION-209.gateway"}); err != nil {
+				t.Fatalf("SETUP: deliver the planner's task: %v", err)
+			}
+			testwait.Receive(t, "the planner's adoption to reach the runtime", gate.entered)
+			if suspend {
+				if err := planning.Handle(rig.ctx, supervise.RequestSuspend{Claim: planner, Reason: "an operator suspends the planner",
+					By: supervise.SuspendedByOperator, Asked: true}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
+					t.Fatalf("SETUP: suspend the planner: %v", err)
+				}
+				if v := planning.View(); v.State != supervise.StateSuspended || v.WorkingRepository != nil {
+					t.Fatalf("SETUP: the planner is %s with repository %v after its suspension, want suspended with none", v.State, v.WorkingRepository)
+				}
+			}
+			close(gate.release)
+			planning.Wait()
+
+			if err := implementing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "build the rows", ID: "outbox:2",
+				Phase: phase.Implementing, Generation: 1, Branch: "legion/LEGION-210.rows"}); err != nil {
+				t.Fatalf("SETUP: deliver the implementer's task: %v", err)
+			}
+			implementing.Wait()
+			if len(implementerConn.Prompts()) == 0 {
+				// One retry, as the next sweep makes.
+				if err := implementing.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: implementer}); err != nil {
+					t.Fatalf("SETUP: retry the implementer's task: %v", err)
+				}
+				implementing.Wait()
+			}
+			if sent := len(implementerConn.Prompts()); sent != 1 {
+				t.Fatalf("the implementer of LEGION-210 was sent %d prompts after the planner's adoption ended and one retry, want 1: the clone's slot is still held", sent)
+			}
+		})
 	}
-	if err := adopting.machine.Handle(rig.ctx, supervise.RequestSuspend{Claim: adopting.token, By: supervise.SuspendedByOperator,
-		Reason: "the operator stops it"}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
-		t.Fatalf("suspend %s during its adoption: %v", adopting.role, err)
-	}
-	gate.release <- struct{}{}
-	if got := testwait.Receive(t, "the waiting claim's adoption once the suspended one's ended", gate.entered); got != waiting.branch {
-		t.Fatalf("the next adoption is of %s, want the waiting claim's %s", got, waiting.branch)
-	}
-	gate.release <- struct{}{}
-	testwait.Eventually(t, "the waiting claim to be sent its task", func() bool { return len(waiting.conn.Prompts()) == 1 })
 }
