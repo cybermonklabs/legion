@@ -55,6 +55,7 @@ function standsInRange(box: HTMLElement): boolean {
  */
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
   private anchoring: { value: string; priority: string } | null = null;
+  private anchorFrame = 0;
 
   private readonly floor = new HeldFloor({
     watchedElements: (box) => {
@@ -72,18 +73,31 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
     mutationOptions: { childList: true, subtree: true },
     shouldRelease: (box) => !standsInRange(box),
   });
+  private restoreAnchoring(): void {
+    cancelAnimationFrame(this.anchorFrame);
+    this.anchorFrame = 0;
+    if (this.anchoring === null) return;
+    const scroll = document.documentElement;
+    if (this.anchoring.value === "") scroll.style.removeProperty("overflow-anchor");
+    else scroll.style.setProperty("overflow-anchor", this.anchoring.value, this.anchoring.priority);
+    this.anchoring = null;
+  }
+
 
   getSnapshotBeforeUpdate(previous: Readonly<ChoiceSwapRangeProps>): null {
     if (previous.entry !== this.props.entry) {
+      this.restoreAnchoring();
       this.floor.release();
     } else if (previous.frame !== this.props.frame) {
       const box = this.props.main.current;
       const scroll = document.documentElement;
       if (box !== null && scroll.scrollTop > 0) {
-        this.anchoring = {
+        this.anchoring ??= {
           value: scroll.style.getPropertyValue("overflow-anchor"),
           priority: scroll.style.getPropertyPriority("overflow-anchor"),
         };
+        cancelAnimationFrame(this.anchorFrame);
+        this.anchorFrame = 0;
         scroll.style.setProperty("overflow-anchor", "none");
         const height = scroll.scrollHeight;
         // A second swap measures while the first floor still stands. There is no layout read
@@ -96,17 +110,16 @@ export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
   }
 
   componentDidUpdate(): void {
-    if (this.anchoring !== null) {
-      const scroll = document.documentElement;
-      void scroll.getBoundingClientRect();
-      if (this.anchoring.value === "") scroll.style.removeProperty("overflow-anchor");
-      else scroll.style.setProperty("overflow-anchor", this.anchoring.value, this.anchoring.priority);
-      this.anchoring = null;
+    if (this.anchoring !== null && this.anchorFrame === 0) {
+      this.anchorFrame = requestAnimationFrame(() => {
+        this.anchorFrame = requestAnimationFrame(() => this.restoreAnchoring());
+      });
     }
     this.floor.watch();
   }
 
   componentWillUnmount(): void {
+    this.restoreAnchoring();
     this.floor.release();
   }
 
