@@ -24,6 +24,9 @@ The three share one module, which pins their dependency versions, and one image;
 - `internal/contextstate`: the pure reducer, `ResolveRegistration` and the restore's comparison of a head with a record.
   It sits below the serving adapters and outside `infra`, so every reader of a context's records decides from one copy of these rules; catch-up imports it.
 
+- `internal/githubevent`: the read of the repository a GitHub event names in its own payload, by the exact keys the session's plugin reads, and the one reader of a frame's top-level fields under that read.
+  The edge relay, fan-out and catch-up read a GitHub event's own repository through it, never from its subject: a subject writes a dot in a name as an underscore, so `acme/a.b` and `acme/a_b` publish on one subject.
+
 - `internal/senderbudget`: the sender budget every path that sends for an agent session draws on, today's rate, scope and refunds with a burst of at most 2,000, kept in one record per sender in `envoy_sender_budget`, changed only by a write conditional on its key's last sequence, so every replica counts one budget and a restart never refills it; a reservation lends a message to an open entry, which counts toward the burst until it is settled or one refill time old, when it is settled as charged; each entry holds its reservation key's digest and the instance a settle names, and lives one refill time, within which a duplicate reuses it; each write gives the record a TTL of two refill times, so a sender's record leaves once it would read as a full budget; catch-up's reserve and settle endpoints serve it.
 
 - `listenerwire/native`, `presence` and `positions` are the shared contracts of native delivery.

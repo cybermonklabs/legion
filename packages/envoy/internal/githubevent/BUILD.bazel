@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "githubevent",
+    srcs = [
+        "fields.go",
+        "reader.go",
+        "repository.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/githubevent",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "githubevent_test",
+    srcs = [
+        "reader_test.go",
+        "repository_test.go",
+    ],
+    embed = [":githubevent"],
+    deps = ["//packages/envoy/internal/contracts"],
+)
