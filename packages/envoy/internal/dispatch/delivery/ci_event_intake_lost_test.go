@@ -39,14 +39,22 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 				})
 			}
 			r := newCIRig(t, registry, ciRigOptions{maxAge: 2 * time.Second})
-			if mode != "commit" { r.rowsTable() }
+			if mode != "commit" {
+				r.rowsTable()
+			}
 			r.start()
-			if mode == "held" { t.Cleanup(func() { close(release) }) }
+			if mode == "held" {
+				t.Cleanup(func() { close(release) })
+			}
 			r.awaitBound()
-			if mode == "commit" { failingCommits(r) }
+			if mode == "commit" {
+				failingCommits(r)
+			}
 			seq := r.publishDelivery(ciTestKind, "unworked", `{}`)
 			stored, err := r.js.GetMsg(bus.Stream, seq)
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			testwait.Until(t, "message fetched", func() (ciRigPosition, bool) {
 				p, ok := r.position()
 				return p, ok && p.fetched >= int64(seq) && p.behindSince != nil &&
@@ -62,27 +70,34 @@ func TestAMessageLeftUnworkedIsRecordedAsAGap(t *testing.T) {
 	}
 	t.Run("parked and caught up", func(t *testing.T) {
 		r := newCIRig(t, cievents.NewRegistry(), ciRigOptions{maxAge: 2 * time.Second})
-		r.start(); r.awaitBound()
+		r.start()
+		r.awaitBound()
 		seq := r.publishDelivery("check_suite", "parked", `{}`)
 		r.awaitAckFloor(seq)
-		if _, ok := r.parked(r.streamEpoch(), seq); !ok { t.Fatal("message not parked") }
+		if _, ok := r.parked(r.streamEpoch(), seq); !ok {
+			t.Fatal("message not parked")
+		}
 		testwait.Span(t, 3*time.Second, "past MaxAge")
 		r.awaitFetches(2)
-		if gaps := r.gapRows(); len(gaps) != 0 { t.Errorf("parked message produced gaps %+v", gaps) }
+		if gaps := r.gapRows(); len(gaps) != 0 {
+			t.Errorf("parked message produced gaps %+v", gaps)
+		}
 	})
 }
 
 // Repeated checks extend one open row; a quiet check closes it before a
 // later outage. Mutants count every extension or reuse the closed row.
 func TestAQuietCheckSeparatesTwoTimeBasedGaps(t *testing.T) {
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2*time.Second})
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
 	r.start()
 	r.awaitBound()
 	failingCommits(r)
 	r.publishDelivery(ciTestKind, "first-loss", `{}`)
 	r.awaitGaps(1)
 	r.awaitFetches(3)
-	if r.gapCounter() != 1 { t.Fatalf("first gap count %d, want 1", r.gapCounter()) }
+	if r.gapCounter() != 1 {
+		t.Fatalf("first gap count %d, want 1", r.gapCounter())
+	}
 	testwait.Until(t, "the first gap to close when caught up", func() (int, bool) {
 		var closed int
 		if err := r.pool.QueryRow(t.Context(), `select count(*) from ci_event_gaps where closed_at is not null`).Scan(&closed); err != nil {
@@ -92,7 +107,9 @@ func TestAQuietCheckSeparatesTwoTimeBasedGaps(t *testing.T) {
 	})
 	r.publishDelivery(ciTestKind, "second-loss", `{}`)
 	r.awaitGaps(2)
-	if r.gapCounter() != 2 { t.Errorf("two separate gaps counted %d, want 2", r.gapCounter()) }
+	if r.gapCounter() != 2 {
+		t.Errorf("two separate gaps counted %d, want 2", r.gapCounter())
+	}
 }
 
 // A continuous stream of committed work does not become behind merely because
@@ -107,17 +124,22 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 			msg.AfterCommit(func(h cievents.HeldMessage) {
 				counts.started.Add(1)
 				time.Sleep(time.Second)
-				if err := h.Ack(); err != nil { t.Errorf("acknowledge held traffic: %v", err) }
+				if err := h.Ack(); err != nil {
+					t.Errorf("acknowledge held traffic: %v", err)
+				}
 			})
 			return cievents.Held
 		}))
-	r := newCIRig(t, registry, ciRigOptions{maxAge: 2*time.Second})
-	r.start(); r.awaitBound()
-	end := time.Now().Add(6*time.Second)
+	r := newCIRig(t, registry, ciRigOptions{maxAge: 2 * time.Second})
+	r.start()
+	r.awaitBound()
+	end := time.Now().Add(6 * time.Second)
 	var last uint64
 	for i := 0; time.Now().Before(end); i++ {
 		id := fmt.Sprintf("traffic-%d", i)
-		if i%10 == 0 { id = fmt.Sprintf("held-%d", i) }
+		if i%10 == 0 {
+			id = fmt.Sprintf("held-%d", i)
+		}
 		last = r.publishDelivery(ciTestKind, id, `{}`)
 		if i > 50 && i%10 == 0 && r.consumer().NumAckPending == 0 {
 			t.Error("the durable became quiet during overlapping holds")
@@ -125,44 +147,66 @@ func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	r.awaitAckFloor(last)
-	if counts.started.Load() < 2 { t.Errorf("held work started %d times, want overlapping holds", counts.started.Load()) }
-	if gaps := r.gapRows(); len(gaps) != 0 { t.Errorf("continuous traffic produced gaps %+v", gaps) }
+	if counts.started.Load() < 2 {
+		t.Errorf("held work started %d times, want overlapping holds", counts.started.Load())
+	}
+	if gaps := r.gapRows(); len(gaps) != 0 {
+		t.Errorf("continuous traffic produced gaps %+v", gaps)
+	}
 }
 
 // Restart evaluates the stored time before advancing it. Mutant: update first.
 func TestAStopLongerThanMaxAgeRecordsOneGap(t *testing.T) {
-	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2*time.Second})
-	_, stop := r.start(); r.awaitBound()
+	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: 2 * time.Second})
+	_, stop := r.start()
+	r.awaitBound()
 	failingCommits(r)
 	seq := r.publishDelivery(ciTestKind, "pending", `{}`)
-	testwait.Until(t, "pending message fetched", func() (ciRigPosition, bool) { p, ok := r.position(); return p, ok && p.fetched >= int64(seq) && p.behindSince != nil })
+	testwait.Until(t, "pending message fetched", func() (ciRigPosition, bool) {
+		p, ok := r.position()
+		return p, ok && p.fetched >= int64(seq) && p.behindSince != nil
+	})
 	stop()
 	p, _ := r.position()
 	testwait.Span(t, 3*time.Second, "pending message to expire")
 	r.start()
 	gap := r.awaitGaps(1)[0]
-	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 { t.Errorf("gap %+v, stored %+v, count %d", gap, p, r.gapCounter()) }
+	if p.behindSince == nil || !gap.from.Equal(*p.behindSince) || r.gapCounter() != 1 {
+		t.Errorf("gap %+v, stored %+v, count %d", gap, p, r.gapCounter())
+	}
 }
 
 // Copies on a CI subject outside dispatch-ci's filters leave when their own reader acknowledges them.
 // Mutant: comparing the stream first sequence to dispatch-ci's position.
 func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{})
-	_, stop := r.start(); r.awaitBound(); stop()
+	_, stop := r.start()
+	r.awaitBound()
+	stop()
 	if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: "other-ci", AckPolicy: natsgo.AckExplicitPolicy,
 		FilterSubject: "notifications.github.*.*.ci.merge_group.>",
-	}); err != nil { t.Fatal(err) }
+	}); err != nil {
+		t.Fatal(err)
+	}
 	sub, err := r.js.PullSubscribe("", "other-ci", natsgo.Bind(bus.Stream, "other-ci"))
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	r.publishOutsideFilters(5)
 	seq := r.publishDelivery(ciTestKind, "pending-ci", `{}`)
 	msgs, err := sub.Fetch(5, natsgo.MaxWait(time.Second))
-	if err != nil || len(msgs) != 5 { t.Fatalf("other CI reader fetched %d: %v", len(msgs), err) }
+	if err != nil || len(msgs) != 5 {
+		t.Fatalf("other CI reader fetched %d: %v", len(msgs), err)
+	}
 	for _, msg := range msgs {
 		meta, err := msg.Metadata()
-		if err != nil { t.Fatal(err) }
-		if err := msg.AckSync(); err != nil { t.Fatal(err) }
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := msg.AckSync(); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := r.js.GetMsg(bus.Stream, meta.Sequence.Stream); !errors.Is(err, natsgo.ErrMsgNotFound) {
 			t.Fatalf("acknowledged CI message %d is retained: %v", meta.Sequence.Stream, err)
 		}
@@ -173,21 +217,30 @@ func TestOtherSubjectsOfTheSharedStreamNeverReadAsAGap(t *testing.T) {
 	if _, err := r.js.GetMsg(bus.Stream, keptSeq); err != nil {
 		t.Fatalf("retention keeper did not retain a non-CI message: %v", err)
 	}
-	r.start(); r.awaitAckFloor(seq); r.awaitFetches(2)
-	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 { t.Errorf("non-CI removals produced gaps %+v", gaps) }
+	r.start()
+	r.awaitAckFloor(seq)
+	r.awaitFetches(2)
+	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 {
+		t.Errorf("non-CI removals produced gaps %+v", gaps)
+	}
 }
 
 // Checks occur after fetch and bind, not while a commit blocks the fetch loop.
 func TestTheGapCheckRunsAtBindAndAfterEachFetchNotOnATimer(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{maxAge: time.Second})
-	r.start(); r.awaitBound()
-	release, reached := r.blockCommits(nil); t.Cleanup(release)
+	r.start()
+	r.awaitBound()
+	release, reached := r.blockCommits(nil)
+	t.Cleanup(release)
 	r.publishDelivery(ciTestKind, "blocked", `{}`)
 	testwait.Until(t, "blocked commit", func() (int64, bool) { return reached(), reached() > 0 })
 	watched := r.watches.Load()
 	testwait.Span(t, 2*time.Second, "expiration with no fetch")
-	if gaps := r.gapRows(); len(gaps) != 0 || r.watches.Load() != watched { t.Fatalf("checks while blocked: %d; gaps %+v", r.watches.Load()-watched, gaps) }
-	release(); r.awaitGaps(1)
+	if gaps := r.gapRows(); len(gaps) != 0 || r.watches.Load() != watched {
+		t.Fatalf("checks while blocked: %d; gaps %+v", r.watches.Load()-watched, gaps)
+	}
+	release()
+	r.awaitGaps(1)
 	t.Run("failed fetch rebind", recreatedWhileRunning)
 }
 
@@ -259,25 +312,37 @@ func TestRollingRestartKeepsThePendingCopy(t *testing.T) {
 			r.awaitBound()
 			seq := r.publishDelivery(ciTestKind, "pending", `{}`)
 			sub, err := r.js.PullSubscribe("", "stand-in", natsgo.Bind(bus.Stream, "stand-in"))
-			if err != nil { t.Fatal(err) }
+			if err != nil {
+				t.Fatal(err)
+			}
 			msgs, err := sub.Fetch(1, natsgo.MaxWait(time.Second))
-			if err != nil || len(msgs) != 1 { t.Fatalf("stand-in fetched %d: %v", len(msgs), err) }
-			if err := msgs[0].AckSync(); err != nil { t.Fatal(err) }
+			if err != nil || len(msgs) != 1 {
+				t.Fatalf("stand-in fetched %d: %v", len(msgs), err)
+			}
+			if err := msgs[0].AckSync(); err != nil {
+				t.Fatal(err)
+			}
 			testwait.Until(t, "first holder starts", func() (int64, bool) { return counts.started.Load(), counts.started.Load() == 1 })
 			floor := r.consumer().AckFloor.Stream
 			close(release)
 			stop()
 			if mutant {
 				// Fault injection: simulate the former take-over deleting and recreating the durable.
-				if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil { t.Fatal(err) }
+				if err := r.js.DeleteConsumer(bus.Stream, ciRigDurable); err != nil {
+					t.Fatal(err)
+				}
 				if _, err := r.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 					Durable: ciRigDurable, AckPolicy: natsgo.AckExplicitPolicy,
-					DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: floor+1,
+					DeliverPolicy: natsgo.DeliverByStartSequencePolicy, OptStartSeq: floor + 1,
 					FilterSubjects: ciDurableFilters, MaxDeliver: -1,
-				}); err != nil { t.Fatal(err) }
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			r.startWith(holdingRegistry("pending", counts, func(h cievents.HeldMessage) {
-				if err := h.Ack(); err != nil { t.Errorf("acknowledge after handover: %v", err) }
+				if err := h.Ack(); err != nil {
+					t.Errorf("acknowledge after handover: %v", err)
+				}
 			}), r.metrics)
 			if mutant {
 				r.awaitGaps(1)

@@ -61,7 +61,6 @@ type ciGapFinding struct {
 	gaps      []ciGap
 }
 
-
 // findCIGaps evaluates the stored oldest-uncommitted time before advancing it.
 func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGapFinding {
 	if !reading.now.IsZero() {
@@ -111,8 +110,6 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	return finding
 }
-
-
 
 // errCIDurableGone is a watch's reading of a durable the hub no longer holds.
 var errCIDurableGone = errors.New("the durable is no longer on the hub")

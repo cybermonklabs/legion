@@ -257,7 +257,7 @@ func (r *ciRig) awaitFetches(n int64) {
 
 // position is the intake's stored position.
 type ciRigPosition struct {
-	epoch, lastApplied, fetched int64
+	epoch, lastApplied, fetched        int64
 	oldestOpen, fetchedAt, behindSince *time.Time
 }
 

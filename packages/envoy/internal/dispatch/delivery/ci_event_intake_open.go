@@ -82,7 +82,6 @@ func (o *ciOpenMessages) forgetLostHandbacks() {
 	clear(o.handedBack)
 }
 
-
 // clear drops every message, at a release of the hold: another holder works them.
 func (o *ciOpenMessages) clear() {
 	o.mu.Lock()

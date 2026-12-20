@@ -57,7 +57,7 @@ func (c *Client) NotificationStreamInfo(ctx context.Context) (NotificationStream
 		Config  struct {
 			MaxAge time.Duration `json:"max_age"`
 		} `json:"config"`
-		State   struct {
+		State struct {
 			FirstSeq  uint64    `json:"first_seq"`
 			FirstTime time.Time `json:"first_ts"`
 			LastSeq   uint64    `json:"last_seq"`

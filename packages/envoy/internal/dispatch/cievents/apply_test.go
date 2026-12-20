@@ -492,7 +492,7 @@ func TestDuplicateIdentityIsSourceEventIDNotDedupeKey(t *testing.T) {
 	makeRaw := func(seq uint64, id, key string) Raw {
 		item := contracts.Envelope{
 			EventID: fmt.Sprintf("event-%d", seq), Source: "github", SourceEventID: id,
-			Topic: CICopySubject("octo-org", "octo-repo", fakeKind, "completed"),
+			Topic:     CICopySubject("octo-org", "octo-repo", fakeKind, "completed"),
 			DedupeKey: key, Payload: `{}`,
 		}
 		return envelopeRaw(t, item, applyEpoch, seq)
