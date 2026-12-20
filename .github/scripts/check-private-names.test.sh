@@ -1244,14 +1244,14 @@ check "it does not print the title" "$(is "$(contains "$out" 'Keep the inbox ord
 rm -rf "$work/pr.6"
 
 # pr-title-check.sh reads its list of payloads on fd 3, so a check of one pull request's text that
-# reads stdin cannot take the rest of the list. The case runs a copy of the script beside two
-# stand-ins: a find-pr-payload.sh that prints #6's payload and #7's, and a check-pr-text.sh that
-# reads all of stdin and records the pull request of the payload it is handed. The step's stdin is
-# empty, so a stand-in that reads it ends at once.
+# reads stdin cannot take the rest of the list. The case runs a copy of the script beside the log
+# helper it sources and two stand-ins: a find-pr-payload.sh that prints #6's payload and #7's, and
+# a check-pr-text.sh that reads all of stdin and records the pull request of the payload it is
+# handed. The step's stdin is empty, so a stand-in that reads it ends at once.
 echo "case: the pr-title step checks every pull request, though the check of one reads stdin"
 stdin_dir="$work/pr-title-stdin"
 mkdir "$stdin_dir"
-cp "$script_dir/pr-title-check.sh" "$stdin_dir/"
+cp "$script_dir/pr-title-check.sh" "$script_dir/ci-log-command.sh" "$script_dir/ci-log-command" "$stdin_dir/"
 for pull in 6 7; do
   jq -n --argjson number "$pull" '{pull_request: {number: $number}}' > "$stdin_dir/payload-$pull.json"
 done

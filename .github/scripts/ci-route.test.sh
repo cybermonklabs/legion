@@ -289,8 +289,10 @@ class Verdict(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ci-route-verdict-") as directory:
             script = Path(directory) / "ci-ok-judge.sh"
             script.write_text(self.script() if text is None else text)
-            # ci-ok-judge.sh sources the guard beside it.
-            shutil.copy(SCRIPTS / "ci-log-guard.sh", directory)
+            # ci-ok-judge.sh sources the guard and the log helper beside it, and the helper runs its
+            # writer, which prints the judge's commands on standard error.
+            for name in ("ci-log-guard.sh", "ci-log-command.sh", "ci-log-command"):
+                shutil.copy(SCRIPTS / name, directory)
             return subprocess.run(["bash", str(script)],
                                   env={**os.environ, "NEEDS": json.dumps(needs), "GITHUB_EVENT_NAME": event,
                                        "GITHUB_REF": ref, "UNTOUCHED": untouched, "DECISION": decision,
@@ -314,7 +316,7 @@ class Verdict(unittest.TestCase):
         for event, ref in self.SCANNED_REFS:
             for result in ("failure", "cancelled"):
                 ran = self.verdict({**every, "private-names": result}, text, event=event, ref=ref)
-                if ran.returncode != 1 or "::error::ci-ok fails: private-names did not succeed" not in ran.stdout:
+                if ran.returncode != 1 or "::error::ci-ok fails: private-names did not succeed" not in ran.stderr:
                     faults.append((event, result))
         return faults
 
@@ -347,7 +349,7 @@ class Verdict(unittest.TestCase):
                 ran = self.verdict(results, event="push", ref=STAGING_REF)
                 self.assertEqual(ran.returncode, 1)
                 self.assertIn(f"private-names ended {scan or 'absent'}; a merge-bot staging push requires its public scan",
-                              ran.stdout)
+                              ran.stderr)
         # The control: a copy whose judge drops the staging rule passes a staging push whose scan skipped.
         broken = self.broken('[ "$staging" = false ] ||', "true ||")
         self.assertEqual(self.verdict({**every, "private-names": "skipped"}, broken, event="push",
@@ -368,7 +370,7 @@ class Verdict(unittest.TestCase):
         # job: on attempt 2 it skips, and the rule fails the unscanned run.
         ran = self.verdict({**every, "private-names": "skipped"}, event="push", ref=STAGING_REF)
         self.assertEqual(ran.returncode, 1)
-        self.assertIn("private-names ended skipped; a merge-bot staging push requires its public scan", ran.stdout)
+        self.assertIn("private-names ended skipped; a merge-bot staging push requires its public scan", ran.stderr)
 
 
 class Credentials(unittest.TestCase):

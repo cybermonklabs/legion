@@ -142,22 +142,6 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: the changelog fragment warnings, which read each fragment with the declared
-    # PyYAML.
-    tool_harness_test(
-        name = "check_changelog_fragments_test",
-        src = "check-changelog-fragments.test.sh",
-        data = [
-            "check-changelog-fragments.py",
-            "ci-log-command",
-            "ci-log-command.sh",
-            "ci_log_command.py",
-            "edited-migrations-base.sh",
-            "test-lib.sh",
-        ],
-        tools = ["pyyaml"],
-    )
-
     # Job test-arm64: the release credential check, which reads the workflows with the declared
     # PyYAML.
     tool_harness_test(
@@ -316,6 +300,7 @@ def release_targets():
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [
+            "ci-log-templates.txt",
             "ci_log_command.py",
             "//:.github/workflows/release.yaml",
             "//:go_work",

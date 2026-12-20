@@ -23,13 +23,15 @@
 #     ${{ github.env }}), unless that `run:`, stripped, is exactly
 #     `[ "$GITHUB_REF" = refs/heads/main ]`, the test that fails the job off main and writes
 #     nothing, the step sets no env, shell or working-directory, and its job's defaults and the
-#     workflow's leave it in bash; when its job's env or its own sets the variable; when the
-#     workflow's, the job's or the step's env sets BASH_ENV, ENV, SHELLOPTS or BASHOPTS, the
-#     names through which bash or sh reads a startup file or its options from the environment;
-#     and when a working directory, or a shell other than bash, is set for it at the step, its
-#     job's defaults or the workflow's. It does not read what an action an earlier step uses
-#     writes. An IFS or GLOBIGNORE in an env is not refused: measured with bash 5.2.21, neither
-#     changes how `bash -e` splits and expands the list.
+#     workflow's leave it in T-default or T-bash, the step templates of
+#     .github/scripts/ci-log-templates.txt whose script runs in bash; when its job's env or its own
+#     sets the variable; when the workflow's, the job's or the step's env sets BASH_ENV, ENV,
+#     SHELLOPTS or BASHOPTS, the names through which bash or sh reads a startup file or its options
+#     from the environment; when a working directory is set for it at the step, its job's defaults
+#     or the workflow's; and when the shell it runs in is not T-default or T-bash, a plain shell
+#     included. It does not read what an action an earlier step uses writes. An IFS or GLOBIGNORE
+#     in an env is not refused: measured with bash 5.2.21, neither changes how `bash -e` splits
+#     and expands the list.
 #   * Which of those words are the paths: release-push.sh's own parse of `version`'s arguments,
 #     which `release-push.sh version-paths` runs and prints.
 #   * Which files those paths cover: git, which reads them as pathspecs when release-bump.sh runs
@@ -61,9 +63,8 @@
 # would read the same as one that found nothing missing.
 #
 # Run from anywhere: .github/scripts/check-legion-release-paths.sh
-# CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, and its tests as
-# //.github/scripts:check_legion_release_paths_test, in ci.yaml's test-arm64 job, which holds no
-# release credential.
+# CI runs it as the Bazel test //.github/scripts:check_legion_release_paths, in ci.yaml's
+# test-arm64 job, which holds no release credential.
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
@@ -130,11 +131,28 @@ LINE = f'{COMMAND} >> "$GITHUB_OUTPUT"'
 MAIN_TEST = '[ "$GITHUB_REF" = refs/heads/main ]'
 # The names through which bash or sh reads a startup file or its options from the environment.
 STARTUP = ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS")
+TEMPLATES = Path(".github/scripts/ci-log-templates.txt")
 
 
 def fatal(message: str) -> None:
     emit("error", message, file=str(RELEASE))
     raise SystemExit(1)
+
+
+def bash_templates() -> set:
+    """The text of T-default and T-bash: every run step runs in a template, and these two run the
+    step's script in bash."""
+    try:
+        lines = TEMPLATES.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        fatal(f"{TEMPLATES} is missing")
+    found = {name: text for name, _, text in (line.partition(" ") for line in lines) if name in ("t-default", "t-bash")}
+    if len(found) != 2:
+        fatal(f"{TEMPLATES} does not hold both t-default and t-bash")
+    return set(found.values())
+
+
+BASH_TEMPLATES = bash_templates()
 
 
 try:
@@ -173,18 +191,19 @@ default_shell = run_default(job, "shell") or run_default(document, "shell")
 
 
 def main_test(earlier: dict) -> bool:
-    """Whether a step before the version step runs MAIN_TEST alone, in bash, with no env, shell
-    or working-directory of its own, so that it writes nothing to $GITHUB_ENV or $GITHUB_PATH."""
+    """Whether a step before the version step runs MAIN_TEST alone, in T-default or T-bash, with no
+    env, shell or working-directory of its own, so that it writes nothing to $GITHUB_ENV or
+    $GITHUB_PATH."""
     return (str(earlier.get("run", "")).strip() == MAIN_TEST
             and not any(key in earlier for key in ("env", "shell", "working-directory"))
-            and default_shell in (None, "bash"))
+            and default_shell in BASH_TEMPLATES)
 
 
 problems = []
 if (run := commands(step)) != [LINE]:
     problems.append(f"runs {' and '.join(f'`{line}`' for line in run)}, not `{LINE}` alone")
 problems += [f'comes after the step "{label(earlier, at)}", which runs a command (only `{MAIN_TEST}` alone, '
-             "in bash, with no env, shell or working-directory of its own, may come before it)"
+             "in T-default or T-bash, with no env, shell or working-directory of its own, may come before it)"
              for at, earlier in enumerate(job["steps"][:index]) if "run" in earlier and not main_test(earlier)]
 envs = (("the workflow's env", document.get("env")), ("its job's env", job.get("env")), ("its env", step.get("env")))
 problems += [f"sets LEGION_VERSION_ARGS in {where}" for where, env in envs[1:]
@@ -197,8 +216,9 @@ problems += [f"sets {where} ({value})" for where, value in (
     ("the workflow's default working-directory", run_default(document, "working-directory")))
     if value not in (None, "", ".")]
 shell = step.get("shell") or default_shell
-if shell not in (None, "bash"):
-    problems.append(f"runs in {shell}")
+if shell not in BASH_TEMPLATES:
+    shown = "GitHub's plain default shell" if shell is None else shell if len(shell) <= 40 else shell[:40] + "…"
+    problems.append(f"runs in {shown}, not T-default or T-bash of {TEMPLATES}")
 if problems:
     fatal(f"{RELEASE}'s legion version step (job {name}) {'; '.join(problems)}, so it reads another list than the one "
           "this check expands from the workflow's env, in bash, at the root")

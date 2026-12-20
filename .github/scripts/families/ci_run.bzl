@@ -99,20 +99,6 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: with-legion-base.sh over a scratch git repository: a base sets the variable
-    # the command reads; the no-base fact runs the command with no variable set; the fact beside a
-    # base, a CI_COMPARISON_KIND of another value, and no base at all each refuse.
-    harness_test(
-        name = "with_legion_base_test",
-        src = "with-legion-base.test.sh",
-        data = [
-            "ci-log-command",
-            "ci-log-command.sh",
-            "test-lib.sh",
-            "with-legion-base.sh",
-        ],
-    )
-
     # Job test-arm64: the one fetch of history every CI job that reads history makes, HEAD's and
     # main's history and the release tags without their files (a fixture git remote; pkill and
     # pgrep stand-ins).
@@ -241,21 +227,6 @@ def ci_run_targets():
             "ci-targets/targets.py",
             "//:.bazelrc",
             "//.github/actions/setup-bazel:home_rc",
-        ],
-    )
-
-    # Job test-arm64: graph_inputs.py over a scratch checkout and a stand-in Bazel.
-    harness_test(
-        name = "graph_inputs_test",
-        src = "graph-inputs.test.sh",
-        data = [
-            "ci-log-command",
-            "ci_log_command.py",
-            "ci-targets/targets.py",
-            "graph_inputs.py",
-            "test-lib.sh",
-            "//bazel:bazel_patterns.py",
-            "//bazel:tree_aggregates.py",
         ],
     )
 

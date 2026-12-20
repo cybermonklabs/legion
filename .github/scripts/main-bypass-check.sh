@@ -326,14 +326,17 @@
 #   HEAD_SHA=... HEAD_MESSAGE=... RUNS=... CI_OK=... HEAD_TREE=... BASE_SHA=... \
 #     HEAD_HISTORY_FILE=... TREE_RUNS_FILE=... HEAD_PULLS_FILE=... TRAIN_RUN_FILE=... \
 #     .github/scripts/main-bypass-check.sh
-# Its tests are in main-bypass-check.test.sh, which a test leg of ci.yaml runs.
+. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 shopt -s inherit_errexit
 # shellcheck source=.github/scripts/ci-log-guard.sh
 . "$(dirname "${BASH_SOURCE[0]}")/ci-log-guard.sh"
 
 fail() {
-  echo "::error::$1" >&2
+  # In a guarded step the annotation goes to the step's sink, not to stderr, so the reasoning the
+  # workflow reads from stderr for its summary gets the message as a line of its own.
+  printf '%s\n' "$1" >&2
+  { printf '%s' "$1" | ci_log_command error || exit "$?"; }
   exit 1
 }
 

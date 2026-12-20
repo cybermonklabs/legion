@@ -20,7 +20,7 @@
 #   what bun install puts in node_modules, and the skills and agents buildLegionPlugin reads. The
 #   rest is listed by hand and no test checks it: .bun-version, bunfig.toml, the
 #   .gitattributes files, scripts/third-party-notices.ts (and any other module build.ts imports
-#   from outside the packages below) and the two .github paths at the end. A change that makes
+#   from outside the packages below) and the .github paths at the end. A change that makes
 #   build.ts or verify-build.sh read a new file adds it here.
 #
 # The rule: whole package directories are listed and only known non-inputs are excluded, so a file
@@ -78,6 +78,9 @@ skills
 # build.ts imports this: the notices of the inlined packages.
 scripts/third-party-notices.ts
 
-# The build jobs run these through verify-build.sh, which runs check-built.
+# The build jobs run these through verify-build.sh, which runs check-built and writes its own
+# workflow commands through the step writer.
 .github/scripts/release-push.sh
+.github/scripts/ci-log-command.sh
+.github/scripts/ci-log-command
 .github/actions/setup-bun

@@ -114,6 +114,7 @@ fixture() {
   ln -s "$mirror_script" "$root/.github/scripts/mirror-ci-images.sh"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
   ln -s "$script_dir/ci_log_command.py" "$root/.github/scripts/ci_log_command.py"
+  ln -s "$script_dir/ci-log-command.sh" "$root/.github/scripts/ci-log-command.sh"
   ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
   cat > "$root/.github/ci-images.yaml" <<YAML

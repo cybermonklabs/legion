@@ -18,8 +18,8 @@
 # input missing from it is one no release bumps a version for. tests/build-inputs.test.ts checks
 # the list against what the bundles and the Legion plugin read, but not against what this script
 # or build.ts read by path, which the list's header names as listed by hand
-# (release-push.sh, .bun-version, the scripts build.ts imports or runs, and setup-bun): a new file
-# read here goes into the list by hand.
+# (release-push.sh, the step writer's ci-log-command.sh and ci-log-command, .bun-version, the
+# scripts build.ts imports or runs, and setup-bun): a new file read here goes into the list by hand.
 #
 # In order, whatever the caller's directory:
 #   1. `bun scripts/build.ts --out` twice, into two scratch directories, and the two builds'

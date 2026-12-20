@@ -322,9 +322,17 @@ func TestTheActionRunsTheReporter(t *testing.T) {
 				break
 			}
 		}
-		wantTail := "\n::" + token + "::\n::add-mask::" + placeholder + "\n::stop-commands::" + token + "\n" + run.jsonl
-		if token == "" || !strings.HasSuffix(run.log, wantTail) {
-			t.Errorf("the log is\n%s\nwant the block's stop line, then the writer's mask frame and the lines of the file:\n%s", run.log, wantTail)
+		frame := "\n::" + token + "::\n::add-mask::" + placeholder + "\n::stop-commands::" + token + "\n"
+		_, after, framed := strings.Cut(run.log, frame)
+		// The reporter's own diagnostics share the log; each of its lines starts with its name.
+		var lines strings.Builder
+		for line := range strings.SplitAfterSeq(after, "\n") {
+			if !strings.HasPrefix(line, "ci-report: ") {
+				lines.WriteString(line)
+			}
+		}
+		if token == "" || !framed || lines.String() != run.jsonl {
+			t.Errorf("the log is\n%s\nwant the block's stop line, then the writer's mask frame, then the lines of the file:\n%s%s", run.log, frame, run.jsonl)
 		}
 	})
 

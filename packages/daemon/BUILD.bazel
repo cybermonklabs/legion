@@ -241,6 +241,8 @@ harness_test(
     args = ["packages/daemon"],
     data = [
         ":tree",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
         "//:go_work",
     ],
 )

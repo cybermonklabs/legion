@@ -129,7 +129,11 @@ harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["scripts/e2e/lib"],
-    data = glob(["*.go"]) + ["//:go_work"],
+    data = glob(["*.go"]) + [
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
+        "//:go_work",
+    ],
 )
 
 # The scripts the harness lane of //packages/dispatch runs (its replace-blocks acceptance script

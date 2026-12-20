@@ -259,6 +259,8 @@ harness_test(
         ":spec-check",
         "//:dispatch_spec",
         "//.github/actions/spec-check:all_files",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
     ],
     tags = ["x86_64"],
 )

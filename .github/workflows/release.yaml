@@ -25,8 +25,7 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
-      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
-      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      # tools, go.work's one module outside these paths, takes part in legion's module versions.
       - "tools/go.mod"
       - "tools/go.sum"
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module
@@ -44,13 +43,10 @@ on:
       - "packages/pi-legion/**"
       - "packages/pi-shared/**"
       - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices, and
-      # the module it runs to list the packages a plugin's tarball bundles whole.
+      # The plugins' shared prepack and the module it runs.
       - "scripts/pi-plugin-prepack.sh"
       - "scripts/bundled-dependencies.ts"
-      # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, the
-      # module the Go notices build go-licenses from, the module the worker image builds gopls
-      # from, and the Go archives' target list.
+      # The notices' scripts, the go-licenses and gopls modules, and the Go archives' target list.
       - "scripts/third-party-notices.ts"
       - "scripts/go-third-party-notices.sh"
       - "tools/pinned/go-licenses/go.mod"
@@ -59,8 +55,7 @@ on:
       - "tools/pinned/gopls/go.sum"
       - "scripts/assemble-third-party-notices.sh"
       - ".github/go-release-targets.json"
-      # The daemon API contract's two scripts: legion_build's stamp, pi_legion_build's number, and
-      # the worker image, which reads both (worker_image below).
+      # The daemon API contract's scripts, which legion_build, pi_legion_build and the worker image read.
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
       # The worker image's remaining inputs (worker_image below).
@@ -162,14 +157,15 @@ env:
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
   GOPROXY: https://proxy.golang.org|direct
 
+defaults:
+  run:
+    shell: &t-default bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec 9>&2 >&2;PATH=$d:$PATH;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/9 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash -e $0" {0}
+
 jobs:
   # why: .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
   legion_build:
-    # Only main releases, as .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
-    # says; a workflow_dispatch on main runs it as a push does.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -179,8 +175,7 @@ jobs:
       pi_legion_version: ${{ steps.plugin_versions.outputs.pi_legion_version }}
       pi_envoy_version: ${{ steps.plugin_versions.outputs.pi_envoy_version }}
     steps:
-      # An if: compares strings ignoring case, so github.ref == 'refs/heads/main' is also true on
-      # a branch named Main; this test compares the ref exactly and fails the job on any other ref.
+      # Exact: an if: compares ignoring case, so it would take a branch named Main for main.
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -212,8 +207,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-daemon, restored and never saved: .github/workflows/ci-caches.yaml fills that
-      # family on a push to main.
+      # go-daemon, restored only: ci-caches.yaml fills it on a push to main.
       # Before any step that runs go: Go's module files are read-only, so a restore after one misses.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         if: steps.version.outputs.skip != 'true'
@@ -241,7 +235,6 @@ jobs:
           PI_ENVOY_VERSION: ${{ steps.plugin_versions.outputs.pi_envoy_version }}
           LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         run: .github/scripts/release-smoke-legion.sh
-      # The archives, exactly as built and smoke-tested, for publish.
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.version.outputs.skip != 'true'
         with:
@@ -299,7 +292,6 @@ jobs:
     # why: .github/ci-notes/release.md#why-only-main-publishes-a-plugin
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -382,8 +374,7 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_envoy_build rendered, as legion_names says;
-  # publish's pi-envoy steps run only when it succeeded.
+  # legion_names' check, of the changelog entries pi_envoy_build rendered.
   pi_envoy_names:
     needs: pi_envoy_build
     if: always() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true'
@@ -410,7 +401,6 @@ jobs:
     # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -493,8 +483,7 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # The private-name check of the changelog entries pi_legion_build rendered, as legion_names
-  # says; publish's pi-legion steps run only when it succeeded.
+  # legion_names' check, of the changelog entries pi_legion_build rendered.
   pi_legion_names:
     needs: pi_legion_build
     if: always() && needs.pi_legion_build.result == 'success' && needs.pi_legion_build.outputs.skip != 'true'
@@ -522,7 +511,6 @@ jobs:
     # Only main publishes, as .github/ci-notes/release.md#why-only-main-publishes-a-plugin says.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    # Checkout only; no repository, registry or release writes.
     permissions:
       contents: read
     outputs:
@@ -588,8 +576,7 @@ jobs:
         run: bun run verify-build "$RUNNER_TEMP/claude-envoy-built.tar"
         working-directory: packages/claude-envoy
 
-      # What it writes: release-push.sh extract-built. The package tracks neither directory, so
-      # this is what puts the checked build where `bun pm pack` finds it.
+      # Neither built directory is tracked; this puts the checked build where `bun pm pack` finds it.
       - name: Put the checked build into the checkout
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
@@ -648,7 +635,6 @@ jobs:
     environment:
       name: release
       deployment: false
-    # contents: read is for the checkout.
     permissions:
       contents: read
     outputs:
@@ -670,7 +656,7 @@ jobs:
           artifact: claude-envoy-notes
           private-name-terms: ${{ secrets.PRIVATE_NAME_TERMS }}
 
-      # The whole packed Codex plugin; its outcome (outputs.codex_scan) gates the Codex publish alone.
+      # continue-on-error: its outcome gates the Codex publish alone.
       - uses: ./.github/actions/private-names-packed-plugin
         id: codex_scan
         continue-on-error: true
@@ -694,7 +680,6 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
@@ -706,8 +691,7 @@ jobs:
       tag: ${{ steps.legion_release.outputs.tag }}
     steps:
       - run: '[ "$GITHUB_REF" = refs/heads/main ]'
-      # For release-push.sh and the tags, with every tag (legion's existing-tag check reads them).
-      # No credential is left in the checkout: the deploy key reaches the push steps alone.
+      # Every tag, for legion's existing-tag check; the deploy key reaches the push steps alone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
@@ -719,8 +703,7 @@ jobs:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      # Each artifact goes under the runner's temporary directory, outside the checkout, so no
-      # package's reset of the checkout removes it and no git command sees it.
+      # Outside the checkout, which each package's hand-over check resets and cleans.
       - name: "pi-envoy: Download the tarball"
         id: pi_envoy_download
         if: ${{ !cancelled() && needs.pi_envoy_build.result == 'success' && needs.pi_envoy_build.outputs.skip != 'true' && needs.pi_envoy_names.result == 'success' }}
@@ -737,8 +720,7 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" hand-over packages/pi-envoy/package.json pi-envoy-v "$VERSION" "$RUNNER_TEMP/pi-envoy-tarball" >> "$GITHUB_OUTPUT"
 
-      # The tarball is pi_envoy_build's bytes, never a repack here: npm publish is handed the .tgz,
-      # so no package script (prepack) runs in this job.
+      # The handed .tgz, never a repack: no package script (prepack) runs in this job.
       - name: "pi-envoy: Publish to npm"
         id: pi_envoy_npm
         if: ${{ !cancelled() && steps.pi_envoy_handed.outcome == 'success' }}
@@ -991,8 +973,6 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/claude-envoy-notes/release-notes.md"
 
-      # The Codex scan continues on error, so a Codex finding does not fail claude_envoy_names and
-      # stop the Claude publish; its outcome output, codex_scan, gates the Codex publish alone.
       # why: .github/ci-notes/release.md#what-the-publish-job-does-with-the-codex-plugin
       - name: "codex-envoy: Download the tarball"
         id: codex_envoy_download
@@ -1145,8 +1125,7 @@ jobs:
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$TAG" '## Changelog' \
             "$RUNNER_TEMP/legion-notes/release-notes.md"
 
-      # The Codex scan continues on error so claude_envoy_names stays green for the Claude publish;
-      # this step, after every package's steps, fails the run for the unpublished Codex release.
+      # The Codex scan continues on error; this step, after every package's, fails the run for it.
       - name: "codex-envoy: Fail the run when its scan did not pass"
         if: ${{ !cancelled() && needs.claude_envoy_names.result == 'success' && needs.claude_envoy_names.outputs.codex_scan != 'success' }}
         run: |

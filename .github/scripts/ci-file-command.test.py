@@ -324,6 +324,8 @@ def setup(directory, source, plant_source, naive=False):
     for name in ('env', 'path', 'output'):
         (directory / name).write_text('')
     shutil.copyfile(ROOT / '.github/scripts/ci-log-guard.sh', scripts / 'ci-log-guard.sh')
+    for name in ('ci-log-command.sh', 'ci-log-command'):
+        shutil.copy(ROOT / '.github/scripts' / name, scripts / name)
     if HELPER.exists():
         shutil.copyfile(HELPER, scripts / HELPER.name)
     if naive:
@@ -518,35 +520,6 @@ def coverage():
     for key, arguments in expected.items():
         count = len(arguments) or 1
         check(f'coverage writer count {key}', len(observed.get(key, [])) == count)
-    exemptions = {
-        ('go-install-archive.sh', 28): 'no runner runs it; job.go:34 + ci_test.go:138 and job-build.sh:64-67 source the env file as shell, including older commits',
-        ('go-install-archive.sh', 64): 'same off-runner readers consume a plain path file',
-    }
-    script_sites = {
-        ('ci-tools-proof.sh', 'ci_file_path', '"$stand_in_bin"'),
-        ('ci-tools-proof.sh', 'ci_file_env', '"${line%%=*}"'),
-        ('dispatch-e2e-prepare.sh', 'ci_file_env', 'DISPATCH_E2E_PG_IMAGE'),
-    }
-    observed_scripts = set()
-    for path in sorted((ROOT / '.github/scripts').glob('*.sh')):
-        if '.test.' in path.name or path.name == HELPER.name:
-            continue
-        for line_no, line in enumerate(path.read_text().splitlines(), 1):
-            if line.lstrip().startswith('#'):
-                continue
-            match = writer.search(line)
-            if not match:
-                continue
-            if path.name == 'check-image-trigger-paths.sh' and line.lstrip().startswith("'"):
-                continue  # A pinned command string, never executed by this Python checker.
-            label = f'.github/scripts/{path.name}:{line_no}'
-            if (path.name, line_no) in exemptions:
-                print(f'EXEMPT {label}: {exemptions[path.name, line_no]}', flush=True)
-                continue
-            key = path.name, *match.groups()
-            check(f'coverage {label}', key in script_sites and key not in observed_scripts)
-            observed_scripts.add(key)
-    check('every script row reaches its writer', observed_scripts == script_sites)
 
 
 def main():

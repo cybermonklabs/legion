@@ -180,8 +180,7 @@
 # Run from anywhere: .github/scripts/check-image-trigger-paths.sh
 # CI runs it through .github/scripts/graph-checks.sh, once in each run that selects tests (the last
 # step of test-arm64 leg 1, or the targets job on a release or another named dispatch), after
-# Bazel is set up for its queries, and its tests as
-# //.github/scripts:check_image_trigger_paths_test.
+# Bazel is set up for its queries.
 set -euo pipefail
 
 scripts=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -1826,19 +1825,30 @@ BUILD_PLUMBING_STEPS: list[tuple[str, str, str, tuple[str, ...], str]] = [
             'echo "stamp=" >> "$GITHUB_OUTPUT"',
             'exit 0',
             'fi',
-            'git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
+            'ci_log_guard_stderr() {',
+            'local t s=0',
+            "t=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \\n')",
+            '[ "${#t}" -eq 32 ] || return 1',
+            'printf \'\\n::stop-commands::%s\\n\' "$t" >&2',
+            '"$@" || s=$?',
+            'printf \'\\n::%s::\\n\' "$t" >&2',
+            'return "$s"',
+            '}',
+            'ci_log_guard() { ci_log_guard_stderr "$@" >&2; }',
+            'ci_log_guard git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main',
             'stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")',
             'if [ -z "$stamp" ]; then',
-            'echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"',
+            '{ printf \'%s\' "scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" error || exit "$?"; }',
             'exit 1',
             'fi',
             'echo "stamp=$stamp" >> "$GITHUB_OUTPUT"',
         ),
         "writes an empty stamp for a head from before the cutover to entry files, whose version.go "
         "still declares `const DaemonAPIVersion = <n>` and whose Dockerfile takes no stamp; for any "
-        "other head it fetches the built commit's history and main's, with no blob, reads from "
-        "them the stamp of the built commit's contract entries, refuses an empty one, and writes "
-        "it to $GITHUB_OUTPUT for the build's LEGION_CONTRACT_ORDER argument. Beside "
+        "other head it fetches the built commit's history and main's, with no blob and with git's "
+        "output inside a stop-commands block, reads from them the stamp of the built commit's "
+        "contract entries, refuses an empty one, and writes it to $GITHUB_OUTPUT for the build's "
+        "LEGION_CONTRACT_ORDER argument. Beside "
         "packages/daemon/internal/api/version.go, which the build's context holds, "
         "scripts/daemon-contract-order.sh is the one file of the tree it reads, which "
         "COMPUTED_BUILD_INPUTS holds the trigger to",
@@ -2035,8 +2045,8 @@ for workflow_path, job_name, step_id, pinned, reason in BUILD_PLUMBING_STEPS:
 # excused none fails: a gate that was reworded, moved to another job or taken out again leaves
 # an entry that stands for nothing, which is how a reviewed exemption becomes a standing one.
 # An entry whose workflow this tree has not got is passed over rather than refused: this script
-# is run from the root of whatever tree holds it, the miniature ones its own tests build among
-# them, and an entry for a workflow that tree does not hold says nothing about that tree.
+# is run from the root of whatever tree holds it, and an entry for a workflow that tree does not
+# hold says nothing about that tree.
 for excusal in dict.fromkeys(gate_excusals):
     print(f"listed in PINNED_IMAGE_GATES: {excusal}")
 

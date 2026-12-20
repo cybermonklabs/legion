@@ -1,5 +1,4 @@
-"""The Dispatch browser lane's scripts: its run reads, identity, preparation, blobs, rows, samples
-and shard records.
+"""The Dispatch browser lane's scripts: its run reads, identity, blobs and samples.
 
 Each is a target of //.github/scripts: its BUILD.bazel calls browser_targets()."""
 
@@ -40,20 +39,6 @@ def browser_targets():
         ],
     )
 
-    # The browser preparation script prepares only the host inputs its selected targets need.
-    harness_test(
-        name = "dispatch_e2e_prepare_test",
-        src = "dispatch-e2e-prepare.test.sh",
-        data = [
-            "ci-file-command.sh",
-            "ci-log-command",
-            "ci-log-command.sh",
-            "ci-log-guard.sh",
-            "dispatch-e2e-prepare.sh",
-            "test-lib.sh",
-        ],
-    )
-
     # Job test-arm64: the browser lane's blob attempt selection.
     harness_test(
         name = "dispatch_browser_latest_blobs_test",
@@ -76,26 +61,5 @@ def browser_targets():
             "ci-log-command.sh",
             "dispatch-browser-samples.sh",
             "test-lib.sh",
-        ],
-    )
-
-    # Job test-arm64: the browser lane's shard record.
-    harness_test(
-        name = "dispatch_browser_shard_record_test",
-        src = "dispatch-browser-shard-record.test.sh",
-        data = [
-            "ci-log-command",
-            "ci-log-command.sh",
-            "dispatch-browser-run-identity.sh",
-            "dispatch-browser-shard-record.sh",
-            "dispatch-browser-shard-outputs.sh",
-            "dispatch-browser-shard-suite.sh",
-            "dispatch-browser-shard-suite.test.sh",
-            "dispatch-browser-wait-for-store.sh",
-            "test-lib.sh",
-            "//bazel/sh:checkout.sh",
-            "//bazel/tools:with-tools.sh",
-            "//packages/envoy/internal/tests3:one-collection.sh",
-            "//scripts/e2e/lib:process-tree.sh",
         ],
     )

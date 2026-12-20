@@ -16,7 +16,11 @@
 # or the paths hold no Go file, since a run that read nothing proves nothing.
 #
 # Run from the repository's root: .github/scripts/gofmt-check.sh packages/daemon tools
-. "$(dirname "${BASH_SOURCE[0]}")/ci-log-command.sh" || exit "$?"
+# Bazel runs this script through a link named after each target, in that target's package, so
+# its own directory holds no helper there; the runfiles root does.
+helpers=$(dirname "${BASH_SOURCE[0]}")
+[ -z "${TEST_SRCDIR-}" ] || helpers=$TEST_SRCDIR/_main/.github/scripts
+. "$helpers/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 [ "$#" -gt 0 ] || { echo "usage: gofmt-check.sh <path>..." >&2; exit 2; }

@@ -518,7 +518,10 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA + _PACKS,
+    data = _PACK_DATA + _PACKS + [
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
+    ],
 )
 
 # The sources pi-shared's daemon-client.test.ts walks, holding the daemon answer reads to the
@@ -616,6 +619,8 @@ harness_test(
     args = ["packages/pi-legion/scripts/skill-scenarios"],
     data = glob(["scripts/skill-scenarios/*.go"]) + [
         "scripts/skill-scenarios/testdata/daemon-pane_test.go",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
         "//:go_work",
     ],
 )

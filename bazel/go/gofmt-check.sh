@@ -3,7 +3,11 @@
 # (//packages/envoy:gofmt, //packages/envoy/infra/scripts:gofmt) under with-tools.sh, with the
 # gofmt tool (the SDK's gofmt) and source_tree: it lists the files gofmt would change in the tree of
 # the target's declared files (LEGION_TEST_CHECKOUT), and fails naming them.
-. "$(dirname "${BASH_SOURCE[0]}")/../../.github/scripts/ci-log-command.sh" || exit "$?"
+# Bazel runs this script through a link in each gofmt target's own package, whose depth differs
+# from bazel/go's, so the helper is found from the runfiles root there.
+helpers=$(dirname "${BASH_SOURCE[0]}")/../../.github/scripts
+[ -z "${TEST_SRCDIR-}" ] || helpers=$TEST_SRCDIR/_main/.github/scripts
+. "$helpers/ci-log-command.sh" || exit "$?"
 set -euo pipefail
 
 module=${1:?usage: gofmt-check.sh <module directory>}

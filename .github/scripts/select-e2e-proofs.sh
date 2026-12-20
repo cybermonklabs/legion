@@ -40,8 +40,7 @@
 #      header says it needs, or a `workflow_dispatch` for a name in neither list.
 #
 # Run from anywhere: .github/scripts/select-e2e-proofs.sh
-# e2e.yaml's select job runs it, and its tests run as //.github/scripts:select_e2e_proofs_test, in
-# a test leg of ci.yaml.
+# e2e.yaml's select job runs it.
 set -euo pipefail
 
 scripts=$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")

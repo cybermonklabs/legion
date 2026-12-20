@@ -4,9 +4,7 @@
 # the run and the dispatch's inputs; it prints the run's route and refuses the runs no route
 # admits. It decides nothing any other job reads: every job of ci.yaml reads the same event fields
 # directly in its `if:`, and every work job needs `targets`, so a refusal here, which fails the step and
-# with it `targets`, starts no work job whatever those conditions say. ci-route.test.sh holds the
-# two in agreement: one case per route and per refusal, each run through this script and through
-# every job's `if:` with .github/scripts/workflow_expressions.py.
+# with it `targets`, starts no work job whatever those conditions say.
 #
 # The routes, and what `targets` selects on each (.github/scripts/ci-targets/targets.py):
 #   pull_request  a pull_request event: the tests bazel-diff finds impacted against the base,

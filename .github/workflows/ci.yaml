@@ -1,7 +1,5 @@
 name: CI
-# A dispatch is titled by its request_id, which `legion gh` sends and finds this run by after a
-# lost answer (docs/deployment.md); a run of any other start, a merge group's replacement and the
-# merge bot's staging push among them, keeps the title GitHub gives it.
+# `legion gh` finds the run of its dispatch by this title after a lost answer (docs/deployment.md).
 run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
 
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
@@ -60,9 +58,6 @@ on:
   schedule:
     - cron: "37 16 * * *"
 
-# A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
-# ref, job and release cancels the one before; groups, the bot's staging push, schedule and main
-# never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
@@ -74,6 +69,10 @@ permissions:
 # why: .github/ci-notes/ci-caches.md#the-daily-run-with-no-cache
 env:
   CI_DAILY_PAIR: ${{ github.event_name == 'schedule' && github.ref == 'refs/heads/main' || inputs.daily-comparison == true }}
+
+defaults:
+  run:
+    shell: &t-default bash -pec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec 9>&2 >&2;PATH=$d:$PATH;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/9 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec bash -e $0" {0}
 
 jobs:
   # why: .github/ci-notes/ci-job-targets.md#the-pull-request-gate
@@ -164,9 +163,6 @@ jobs:
         id: held
         name: Stop when the queue no longer holds this run's group
         run: .github/scripts/group-held.sh
-      # The one base of the run: bazel-diff's, and every history check's (LEGION_BASE_SHA in each
-      # leg, read from the selection's base.txt). The merge bot's staging push, as a merge group,
-      # is measured from its merge base with main.
       # why: .github/ci-notes/ci-job-targets.md#the-comparison-base
       - name: Find the commit this run's change is measured against
         timeout-minutes: 3
@@ -220,8 +216,6 @@ jobs:
           if-no-files-found: error
           retention-days: 90
           overwrite: true
-      # These routes admit no arm64 leg: keep the same graph command here without widening their
-      # test populations. No job condition reads this step output.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Check the graph, its inputs, the image triggers and the Go test name lists
         if: ${{ !cancelled() && steps.held.outcome != 'failure' && (steps.route.outputs.route == 'release' || (steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}
@@ -631,8 +625,6 @@ jobs:
           LEGION_RUN_FUZZ_ITERS: ${{ github.event_name == 'pull_request' && '2000' || '' }}
           LEGION_KEPT_PROPERTY_RUNS: ${{ github.event_name == 'pull_request' && '8' || '' }}
         run: exec bash .github/scripts/ci-leg.sh ordinary "$GITHUB_JOB" "${{ matrix.leg }}"
-      # The evidence, its upload and the verdict run after a failed test step, but not once the
-      # run is cancelled, so a run a newer push replaced ends in about a minute.
       # why: .github/ci-notes/ci-job-test-arm64.md#execution-evidence-and-verdict
       - &evidence
         name: Keep the ordinary run's evidence
@@ -668,7 +660,11 @@ jobs:
       - &upload-warning
         name: Warn that this leg's evidence was not kept
         if: ${{ !cancelled() && steps.upload.outcome != 'success' }}
-        run: echo "::warning::bazel-bep-${{ github.job }}-${{ matrix.leg }} was not kept, its upload ended ${{ steps.upload.outcome }}"
+        env:
+          LEG: ${{ matrix.leg }}
+          OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          { printf '%s' "bazel-bep-$GITHUB_JOB-$LEG was not kept, its upload ended $OUTCOME" | "${CI_LOG_STEP_WRITER:?CI_LOG_STEP_WRITER is required}" warning || exit "$?"; }
       - &verdict
         name: Judge this leg
         if: ${{ !cancelled() }}
@@ -683,10 +679,7 @@ jobs:
           job: ${{ github.job }}
           leg: ${{ matrix.leg }}
           check-run-id: ${{ job.check_run_id }}
-      # On routes that admit this job, leg 1, which every such route starts, runs the graph checks
-      # after its tests, beside the other legs, so they do not hold every leg back. Other routes run
-      # the command in targets. An empty leg 1 skipped the setup above, so it sets up the Go and the
-      # Bazel the checks run here (and so does a leg 1 whose restores step failed).
+      # Where leg 1 set up no Go or Bazel above: an empty part, or a failed restores step.
       # why: .github/ci-notes/ci-job-targets.md#the-graph-checks
       - name: Set up Go for the graph checks
         if: ${{ !cancelled() && matrix.leg == 1 && steps.restores.outputs.empty != 'false' && steps.held.outcome != 'failure' && steps.held-test.outcome != 'failure' }}
@@ -749,12 +742,7 @@ jobs:
       - *selection
       - *restores
       - *setup-go
-      # go-daemon, then go-envoy-test, for the x86_64 tests that build Go with the host go:
-      # forced_order_daemon_test's `go test -C packages/daemon` (go-daemon), and the two-build
-      # wrappers' Dispatch builds (go-envoy-test). pi-legion's lanes run the declared go, with
-      # caches of their own, or no go. Restored before setup-bazel and any module download;
-      # setup-bazel's export-go-env hands their GOCACHE and GOMODCACHE to the tests (.bazelrc's
-      # test:ci --test_env=GOCACHE).
+      # Before setup-bazel and any module download, as on the arm64 legs.
       # why: .github/ci-notes/ci-job-test-x86_64.md#why-the-legs-restore-go-envoy-test-after-go-daemon
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -917,6 +905,9 @@ jobs:
     container:
       image: &browser-image ghcr.io:443/cybermonklabs/legion/ci@sha256:00afad01cb4d021602e558d1bc83bdfd3565a2289014e4adbb01333df01a67e4
       options: &browser-options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
+    defaults:
+      run:
+        shell: &t-sh sh -ec "unset t v;v=$(od -An -N16 -tx1 /dev/urandom);set -- $v;[ $# = 16 ];IFS=;t=$*;k=$(mktemp -p $RUNNER_TEMP);printf %s $t >$k;d=$(mktemp -d -p $RUNNER_TEMP);w=$d/ci-log-command;printf %s H4sIAAAAAAAC/4VVYU/bSBD9vr9i6jgY52pI0gqVBMNxKFSIqCBBT3dHUeSs1/EKe9e3u4bQkP9+s+vEpVWrkyJnvTvz5s3sm3Hnzf6ci32dE80MRKwmbFlJZWB6NjudTuMzQlLOdkNYEQBGcwke5VEhFxGVZZmIdAT+wIPjnaE9X3IDnr8aRoO1R9aE0EQz8FeDaA1ckCRNozLRD/ACTCmp8H+hZF3hv5CGU4aLp0QJLhYhlHoRD2A8JkykWyvFSvnIEMPQnKnGxpr0QkCS4AUuVABcW0BIYMMRkNaT4oZpD4YOUyeU0Hg08gdAVezvVooLk0HwRQUhFFkckIDonGeGoC3dph/7A/xr9gEyzGCJeUEXc6bKw2eR2efv3hhSiRYAedxtwbv94V+W49ILQcXu+CnnBYOmSsxC9Tw8xnTGY8BnlhR4gmvLt8UE9PaVv2LdrrNe+7mltmId5712RqkUzC2YtbVLt4N3ouMAAmLJVxvIJn5l49+dRv8k0df7XozhHxC06nbj3nrD5yGOtmxatwdH++7N1rG9iqq9h8vJ3/Gfp9PPk6b6W38srBVL1enFaw9G8NZixj71tY+RGej4LXGk7eZoRDpwmzP4cBjNnw2DTCUlA3u520sua21Am+QZ5qyQTzDlol7C9cX1ZPbH53PYfd8/PADrq8M9IvDScad/ABEKtEPXYUjukI7wIFoYOIB7eHlpUjEYtVKyYspwpiFRDIyUUEixcBpAio26MD3CM7AwqEwP7seAvgLT6sApaCYMF6xALKaZekQooxJeoNpheo6WKPJF3maj67k23NSGS4H3hJbComEPYJZGQvIoeQo3Fx9tgnsYo8SMcpakEFHA3AT8BoMwhJ2dpm337IomBo73U/a4L+qiCBuvVdndW7f3UXq4dFlgWdjaVcOV5Vs2TlStqjUeY+ov8F3wCA7CMHTG3+TtXnvdsJFr98TqarN30m6+2g03eudxf7Oy9Z5bxf0kvsFi2vjvcC2RySmyMPUgfNU4FgrpzeEIBsMPcAJ91J17OxziG8ea7XI4hn6I+4NwG79tpv/PfFM04GHrvclmo3oLgW5wR2tzb2ud8a3uGcF1hlU4u5hNrz7Obm4n17Pbq8vJp9n5xXQSrRt1RV8xbvb6QrbTq6u/iMAOo9cD2YLWwk53QwyyN8pSDfrRYRJlAU6wI4sWtnKnibBNq2xOPycSo/1mtJtN9zdotvtN3La4k5DBarB/4d3wVUf9EhYrzZqZkcsitU7YyEy5WDlbAs0TlVDDlPZwjn1fqJuLT5dYoo4TeTPtsT44guayFilLEUCxKJW0LrETLW/buPpZ06QoxjjVWVFsK4k1AF0V+NnA3/wZsEnZHnHd4/n4ETk6mlyd/1gxF9O25o+sYnQhBD82BqeYT3Gljay2H1BtDwjikf8AtHyA64wHAAA= >$w;base64 -d <$w >$w.gz;gzip -d <$w.gz >$w;rm $w.gz;chmod +x $w;exec 9>&2 >&2;PATH=$d:$PATH;export CI_LOG_STEP_TOKEN_FILE=$k CI_LOG_STEP_SINK=/proc/$$/fd/9 CI_LOG_STEP_WRITER=$w;printf '::remove-matcher owner=%s::\n' go tsc eslint-stylish eslint-compact;printf '::stop-commands::%s\n' $t;exec sh -e $0" {0}
     timeout-minutes: ${{ fromJSON(needs.targets.outputs.timeouts)[format('test-browser-{0}', matrix.leg)] }}
     strategy:
       fail-fast: false
@@ -962,9 +953,6 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/ci-job-daily-report.yaml
-  # ci-ok does not run on a cancelled run (`!cancelled()`), except a merge group's (`always()`):
-  # main's queue waits up to 180 minutes for this check, so a merge group cancelled by hand must
-  # still post ci-ok's failure.
   # why: .github/ci-notes/ci-job-targets.md#the-selection-and-the-verdict
   ci-ok:
     name: "${{ github.event_name == 'pull_request' && (needs.gate.outputs.check || 'ci-ok (not decided: the gate gave no decision)') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && 'ci-ok (dispatch)' || 'ci-ok' }}"

@@ -55,8 +55,13 @@ filegroup(
 
 filegroup(
     name = "reads_claude_envoy_build",
-    # claude-envoy's scripts/verify-build.sh runs its check-built.
-    srcs = ["release-push.sh"],
+    # claude-envoy's scripts/verify-build.sh sources ci-log-command.sh, which runs ci-log-command
+    # beside it, and runs release-push.sh's check-built.
+    srcs = [
+        "ci-log-command",
+        "ci-log-command.sh",
+        "release-push.sh",
+    ],
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 

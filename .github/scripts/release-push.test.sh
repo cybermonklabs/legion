@@ -1333,9 +1333,9 @@ check "that job's last step runs the checkout's release-push.sh release-section 
   "$(contains "$name_step" '"\$GITHUB_WORKSPACE/\.github/scripts/release-push\.sh" release-section "\$RELEASE_TAG" .## Worker image. -')"
 ref='ghcr.io/example/repo/worker@sha256:1111111111111111111111111111111111111111111111111111111111111111'
 printf 'Generated notes\n' > "$work/body.md"
-# run_name_step <dir>: that step's body in <dir>, under `bash -e`, the shell GitHub runs a `run:`
-# with where neither the step nor the workflow's or the job's `defaults.run.shell` names one, and
-# with the environment worker_image_release gives it, GITHUB_WORKSPACE being <dir> whatever the
+# run_name_step <dir>: that step's body in <dir>, under `bash -e`, the shell the step's t-default
+# template (.github/scripts/ci-log-templates.txt) runs its script with after its prelude, and with
+# the environment worker_image_release gives it, GITHUB_WORKSPACE being <dir> whatever the
 # environment this test runs in holds (a CI job sets its own); leaves rc, out (combined) and the
 # stub's call log in calls.
 run_name_step() {
@@ -2595,15 +2595,18 @@ check "an argument: refused naming the usage, printing nothing else" \
 
 echo
 echo "Case: go-release-notices.sh reads its legion targets through legion-targets"
-# The script, and release-push.sh and release-build-legion.sh beside it, symlinked into a tree
-# whose legion list is empty: it stops with legion-targets' refusal before it writes a notice. (The
-# notices themselves need Go and the modules; //.github/scripts:go_release_notices writes them.)
+# The script, and release-push.sh, release-build-legion.sh and the log helper beside it, symlinked
+# into a tree whose legion list is empty: it stops with legion-targets' refusal before it writes a
+# notice. (The notices themselves need Go and the modules; //.github/scripts:go_release_notices
+# writes them.)
 nf="$work/notices-empty"
 mkdir -p "$nf/.github/scripts"
 ln -s "$script_dir/go-release-notices.sh" "$nf/.github/scripts/go-release-notices.sh"
 ln -s "$release_push" "$nf/.github/scripts/release-push.sh"
 ln -s "$script_dir/release-build-legion.sh" "$nf/.github/scripts/release-build-legion.sh"
 ln -s "$script_dir/ci-log-guard.sh" "$nf/.github/scripts/ci-log-guard.sh"
+ln -s "$script_dir/ci-log-command.sh" "$nf/.github/scripts/ci-log-command.sh"
+ln -s "$script_dir/ci-log-command" "$nf/.github/scripts/ci-log-command"
 printf '{\n  "legion": [],\n  "envoy": []\n}\n' > "$nf/.github/go-release-targets.json"
 set +e
 out=$("$nf/.github/scripts/go-release-notices.sh" "$nf/notices" 2>&1)
@@ -3464,8 +3467,8 @@ echo "Case: release-envoy-listener.yaml's 'Determine latest' reads only buildx's
 # <url>: 404 Not Found`, which the step's earlier `grep -Eqi 'manifest unknown|name unknown|not
 # found'` read as no image. The function and the step's inline ci_log_guard_stderr, which prints
 # buildx's words, are read out of the step's own `run:` text and run with a stand-in docker, under
-# `bash -e`: release-envoy-listener.yaml names no shell for the step, nor a `defaults.run.shell`,
-# so that is the shell GitHub runs it with.
+# `bash -e`: the step names no shell, so its t-default template
+# (.github/scripts/ci-log-templates.txt) runs its script with that shell after its prelude.
 listener_workflow="$script_dir/../workflows/release-envoy-listener.yaml"
 latest_step=$(workflow="$listener_workflow" workflow_step_run release_publish "Determine latest")
 image_digest_fn=$(awk '/^image_digest\(\) \{$/ { on = 1 } on { print } on && /^\}$/ { exit }' <<<"$latest_step")

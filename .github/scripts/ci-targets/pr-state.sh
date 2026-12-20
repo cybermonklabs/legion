@@ -37,6 +37,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/../gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/../ci-log-guard.sh"
 
 # The App that posts the jobs' check runs of a workflow (github-actions), which main's ruleset
 # requires ci-ok from, and the label that makes the head's verdicts due.

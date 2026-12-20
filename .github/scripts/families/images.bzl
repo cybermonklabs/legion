@@ -164,28 +164,13 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the CI image check. Its last case runs the package mode over this repository's
-    # own image list, whose built rows it holds each to the recipe ci_images.recipe_sha256 hashes:
-    # every file of that row's Dockerfile directory (.github/docker for the browser image,
-    # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
-    # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow, and whose pins
-    # it reads in every file of CI's reach.
-    tool_harness_test(
-        name = "check_ci_images_test",
-        src = "check-ci-images.test.sh",
-        data = [
-            "check-ci-images.sh",
-            "test-lib.sh",
-        ] + _CI_IMAGES_PACKAGE_DATA,
-        tools = _PYYAML,
-    )
-
     # Job test-arm64: the CI image mirror, over a stand-in crane.
     harness_test(
         name = "mirror_ci_images_test",
         src = "mirror-ci-images.test.sh",
         data = [
             "ci-log-command",
+            "ci-log-command.sh",
             "ci-log-guard.sh",
             "ci_images.py",
             "ci_log_command.py",

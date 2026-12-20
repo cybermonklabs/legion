@@ -89,16 +89,8 @@
       "uncached_seconds": 0.8,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:check_changelog_fragments_test": {
-      "uncached_seconds": 0.4,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:check_ci_images_package": {
       "uncached_seconds": 6.3,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:check_ci_images_test": {
-      "uncached_seconds": 16,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:check_ci_images_tree": {
@@ -269,10 +261,6 @@
       "uncached_seconds": 10.3,
       "uncached_runs": ["49384048764"]
     },
-    "//.github/scripts:dispatch_browser_shard_record_test": {
-      "uncached_seconds": 0.1,
-      "uncached_runs": ["49384048764"]
-    },
     "//.github/scripts:dispatch_modules_mode_test": {
       "uncached_seconds": 2.9,
       "uncached_runs": ["49384048764"]
@@ -311,10 +299,6 @@
     },
     "//.github/scripts:go_release_notices": {
       "uncached_seconds": 77.4,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:graph_inputs_test": {
-      "uncached_seconds": 1.6,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:harness_case_times_test": {
@@ -395,10 +379,6 @@
     },
     "//.github/scripts:testcontainers_links_test": {
       "uncached_seconds": 1.6,
-      "uncached_runs": ["49384048764"]
-    },
-    "//.github/scripts:with_legion_base_test": {
-      "uncached_seconds": 0.2,
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:worker_image_contract_order_test": {

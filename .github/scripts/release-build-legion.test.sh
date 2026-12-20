@@ -16,6 +16,8 @@ fixture() {
   ln -s "$build_script" "$root/.github/scripts/release-build-legion.sh"
   ln -s "$script_dir/release-push.sh" "$root/.github/scripts/release-push.sh"
   ln -s "$script_dir/ci-log-guard.sh" "$root/.github/scripts/ci-log-guard.sh"
+  ln -s "$script_dir/ci-log-command.sh" "$root/.github/scripts/ci-log-command.sh"
+  ln -s "$script_dir/ci-log-command" "$root/.github/scripts/ci-log-command"
   printf 'module example.com/daemon\n\ngo 1.22\n' > "$root/packages/daemon/go.mod"
   cat > "$root/packages/daemon/cmd/legion/main.go" <<'GO'
 package main

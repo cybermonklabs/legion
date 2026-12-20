@@ -168,7 +168,12 @@ async function releaseCheck(tar: string, name: string): Promise<Run> {
   const root = join(scratch, `release-${name}`)
   await mkdir(join(root, ".github", "scripts"), { recursive: true })
   await mkdir(join(root, "packages", "claude-envoy", "scripts"), { recursive: true })
-  for (const script of ["release-codex-envoy-check-packed.sh", "repo-paths.sh"]) {
+  for (const script of [
+    "release-codex-envoy-check-packed.sh",
+    "repo-paths.sh",
+    "ci-log-command.sh",
+    "ci-log-command",
+  ]) {
     await cp(join(repoRoot, ".github", "scripts", script), join(root, ".github", "scripts", script))
   }
   await cp(
@@ -205,7 +210,7 @@ test("the release's check refuses a tarball without bin/dispatch", async () => {
   )
   const result = await releaseCheck(tar, "without-bin")
   expect(result.exitCode).toBe(1)
-  expect(result.stdout).toContain(
+  expect(result.stderr).toContain(
     "::error::the packed Codex tarball holds no package/bin/dispatch, the dispatch command a terminal runs",
   )
 }, 60_000)
@@ -216,7 +221,7 @@ test("the release's check refuses a bin/dispatch not every user can run", async 
   )
   const result = await releaseCheck(tar, "unrunnable-bin")
   expect(result.exitCode).toBe(1)
-  expect(result.stdout).toContain(
+  expect(result.stderr).toContain(
     "::error::the packed Codex tarball's package/bin/dispatch is not executable by every user: -rwxr--r--",
   )
 }, 60_000)
@@ -228,7 +233,7 @@ test("the release's check refuses a bin/dispatch that is a link", async () => {
   })
   const result = await releaseCheck(tar, "linked-bin")
   expect(result.exitCode).toBe(1)
-  expect(result.stdout).toContain(
+  expect(result.stderr).toContain(
     "::error::the packed Codex tarball's package/bin/dispatch is a link, not the file a terminal runs",
   )
 }, 60_000)
@@ -241,7 +246,7 @@ test("the release's check refuses a manifest whose bin is not bin/dispatch", asy
   })
   const result = await releaseCheck(tar, "no-bin-field")
   expect(result.exitCode).toBe(1)
-  expect(result.stdout).toContain(
+  expect(result.stderr).toContain(
     "::error::the packed Codex tarball's package.json does not name bin/dispatch as its dispatch bin",
   )
 }, 60_000)
@@ -252,7 +257,7 @@ test("the release's check refuses a tarball without dist/dispatch.js", async () 
   )
   const result = await releaseCheck(tar, "without-dispatch-js")
   expect(result.exitCode).toBe(1)
-  expect(result.stdout).toContain(
+  expect(result.stderr).toContain(
     "::error::the packed Codex tarball holds no package/dist/dispatch.js, which the installed plugin runs from",
   )
 }, 60_000)

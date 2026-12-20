@@ -11,6 +11,8 @@ harness_test(
     data = [
         "remote-cache.sh",
         "testdata/remote-cache_test.go",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
     ],
 )
 
@@ -69,6 +71,8 @@ harness_test(
     data = [
         "testdata/downloader-config_test.go",
         "testdata/remote-cache_test.go",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
         "//:go_work",
     ],
 )

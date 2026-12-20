@@ -891,8 +891,7 @@ cmd_ordinary() {
   local watch=$! status=0 started=$SECONDS pid last signals=0 cut='' timer token
   # The client runs in the background, where ci_log_guard cannot hold it and keep forward_cut's
   # signals reaching it, so the group below sends its stdout to stderr, and the client's output and
-  # this step's lines while it runs sit inside one block of their own (ci-log-guard.sh). The group's
-  # lines keep this function's indent, which the broken copies of ci-leg.test.sh match.
+  # this step's lines while it runs sit inside one block of their own (ci-log-guard.sh).
   token=$(ci_log_token) || fail "no stop-commands token could be made for the ordinary run's output"
   ci_log_block_open "$token"
   {

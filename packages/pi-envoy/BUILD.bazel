@@ -154,7 +154,10 @@ bun_script_test(
         "bash",
         "scripts/pack-check.sh",
     ],
-    data = _PACK_DATA + _PACKS,
+    data = _PACK_DATA + _PACKS + [
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
+    ],
     tags = ["x86_64"],
 )
 

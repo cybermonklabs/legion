@@ -83,6 +83,8 @@ shopt -s inherit_errexit
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=.github/scripts/gh-read.sh
 source "$script_dir/gh-read.sh"
+# shellcheck source=.github/scripts/ci-log-guard.sh
+source "$script_dir/ci-log-guard.sh"
 
 for input in GH_TOKEN GITHUB_REPOSITORY REF SHA; do
   if [ -z "${!input:-}" ]; then

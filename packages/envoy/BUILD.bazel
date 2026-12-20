@@ -1492,6 +1492,8 @@ sh_binary(
     data = [
         ":tree",
         "//:bazel_pins",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
     ],
 )
 
@@ -1528,6 +1530,8 @@ step_test(
     data = [
         ":listener_go_srcs",
         "//:.github/go-release-targets.json",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
         "//:go_work",
         "//packages/envoy/scripts:pack-envoy-binaries.sh",
         "//scripts:go-third-party-notices.sh",
@@ -1582,6 +1586,8 @@ step_test(
         ":tree",
         "//:.github/ci-images.yaml",
         "//:.squawk.toml",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
         "//.github/scripts:squawk-migrations.sh",
         "//packages/envoy/scripts:squawk-migrations-check.sh",
     ],

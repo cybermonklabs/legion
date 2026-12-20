@@ -62,6 +62,8 @@ harness_test(
         ":architecture-check",
         "//:dispatch_architecture",
         "//.github/actions/architecture-check:all_files",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
     ],
     tags = ["x86_64"],
 )

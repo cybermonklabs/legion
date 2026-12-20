@@ -32,6 +32,8 @@ sh_binary(
     srcs = ["//bazel/go:gofmt-check.sh"],
     data = [
         "//:bazel_pins",
+        "//.github/scripts:ci-log-command",
+        "//.github/scripts:ci-log-command.sh",
         "//packages/envoy/infra:tree",
     ],
 )
