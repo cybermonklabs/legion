@@ -8,7 +8,7 @@ load("//bazel/sh:defs.bzl", "deadline_test")
 # this target is the deadline_test harness_test makes of a label src, with the service added.
 deadline_test(
     name = "unittest_test",
-    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 95.2 s
+    timeout = "moderate",  # longest CI run: 95.2 s (earlier runs; 78.4 s in runs 50601219288 50613743207 50622632621)
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "scripts/search-measure",

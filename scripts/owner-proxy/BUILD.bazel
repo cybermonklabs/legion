@@ -16,7 +16,7 @@ _DATA = glob(
 # runs, so the filter ends in a slash.
 bun_test(
     name = "bun_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.5 s
+    timeout = "short",  # longest CI run: 6.5 s (runs 50601219288 50613743207 50622632621)
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy/"],
     data = _DATA,
@@ -28,7 +28,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy` from the root).
 bun_script_test(
     name = "lint",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.1 s
+    timeout = "short",  # longest CI run: 4.1 s (runs 50601219288 50613743207 50622632621)
     command = [
         "bun",
         "x",
@@ -47,7 +47,7 @@ bun_script_test(
 # from the root).
 bun_script_test(
     name = "typecheck",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 9.6 s
+    timeout = "short",  # longest CI run: 9.6 s (runs 50601219288 50613743207 50622632621)
     command = [
         "bun",
         "x",

@@ -2367,7 +2367,7 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # keep
 go_test_part(
     name = "api_group1_test",
-    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 1609.1 s
+    timeout = "eternal",  # longest CI run: 1609.1 s (earlier runs; 593.4 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2418,7 +2418,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_access_plan_test",
-    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 490.0 s
+    timeout = "eternal",  # longest CI run: 490.0 s (earlier runs; 96.6 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2438,7 +2438,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 24.7 s
+    timeout = "moderate",  # longest CI run: 24.7 s (runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2504,7 +2504,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_no_database_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 348.3 s
+    timeout = "long",  # longest CI run: 348.3 s (earlier runs; 61.0 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2528,7 +2528,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 185.4 s
+    timeout = "long",  # longest CI run: 185.4 s (earlier runs; 114.3 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2545,7 +2545,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_pg_stat_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 407.5 s
+    timeout = "long",  # longest CI run: 407.5 s (earlier runs; 155.3 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2574,7 +2574,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 394.7 s
+    timeout = "long",  # longest CI run: 394.7 s (earlier runs; 166.6 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2596,7 +2596,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_counted_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 445.6 s
+    timeout = "eternal",  # longest CI run: 445.6 s (earlier runs; 198.1 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2617,7 +2617,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_claim_model_test",
-    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 330.2 s
+    timeout = "long",  # longest CI run: 330.2 s (runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -2641,7 +2641,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_source_guards_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 391.5 s
+    timeout = "long",  # longest CI run: 391.5 s (earlier runs; 1.8 s in runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",

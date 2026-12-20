@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "dispatchtool_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.5 s
+    timeout = "short",  # longest CI run: 3.3 s (runs 50601219288 50613743207 50622632621)
     srcs = ["dispatchtool_test.go"],
     data = [
         "//packages/contracts:src/dispatch-tools-constants.ts",  # keep

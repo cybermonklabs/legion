@@ -30,7 +30,7 @@ go_library(
 
 go_test(
     name = "ghtool_test",
-    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 343.4 s
+    timeout = "long",  # longest CI run: 343.4 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "ghtool_test.go",
         "leakcheck_test.go",

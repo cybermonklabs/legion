@@ -18,7 +18,7 @@ go_library(
 
 go_test(
     name = "textcheck_test",
-    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 121.3 s
+    timeout = "moderate",  # longest CI run: 121.3 s (earlier runs; 9.0 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",
@@ -65,7 +65,7 @@ go_test(
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 240.5 s
+    timeout = "long",  # longest CI run: 240.5 s (earlier runs; 54.9 s in runs 50601219288 50613743207 50622632621)
     of = "textcheck_test",
     args = [
         "-test.run",
@@ -92,7 +92,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "textcheck_repository_walk_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 268.4 s
+    timeout = "long",  # longest CI run: 268.4 s (earlier runs; 71.2 s in runs 50601219288 50613743207 50622632621)
     of = "textcheck_test",
     args = [
         "-test.run",

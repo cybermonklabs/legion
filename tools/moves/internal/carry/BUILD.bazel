@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "carry_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 445.4 s
+    timeout = "eternal",  # longest CI run: 445.4 s (earlier runs; 178.2 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "audit_test.go",
         "carry_test.go",

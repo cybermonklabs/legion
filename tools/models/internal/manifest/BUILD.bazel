@@ -20,7 +20,7 @@ go_library(
 
 go_test(
     name = "manifest_test",
-    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 121.2 s
+    timeout = "moderate",  # longest CI run: 121.2 s (earlier runs; 37.8 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "depth_budget_test.go",
         "entries_test.go",

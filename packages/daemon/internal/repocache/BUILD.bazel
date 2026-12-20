@@ -32,7 +32,7 @@ go_library(
 
 go_test(
     name = "repocache_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 173.5 s
+    timeout = "long",  # longest CI run: 173.5 s (earlier runs; 85.0 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "bucket_test.go",
         "listed_packs_test.go",

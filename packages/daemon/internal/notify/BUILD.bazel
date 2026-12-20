@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "notify_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.0 s
+    timeout = "short",  # longest CI run: 1.0 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "credential_tail_test.go",
         "cut_answer_test.go",

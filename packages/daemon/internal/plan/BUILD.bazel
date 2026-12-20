@@ -24,7 +24,7 @@ go_library(
 
 go_test(
     name = "plan_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.1 s
+    timeout = "short",  # longest CI run: 2.1 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "compare_test.go",
         "issue_test.go",

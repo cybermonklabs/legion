@@ -47,7 +47,7 @@ go_library(
 
 go_test(
     name = "tmux_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 382.1 s
+    timeout = "long",  # longest CI run: 382.1 s (earlier runs; 47.4 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "argv_test.go",
         "claude_agent_test.go",

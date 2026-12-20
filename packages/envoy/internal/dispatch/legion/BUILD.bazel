@@ -42,7 +42,7 @@ go_library(
 
 go_test(
     name = "legion_test",
-    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 51.4 s
+    timeout = "moderate",  # longest CI run: 53.4 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "board_rules_test.go",
         "client_test.go",

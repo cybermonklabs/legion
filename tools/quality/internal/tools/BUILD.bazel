@@ -30,7 +30,7 @@ go_library(
 
 go_test(
     name = "tools_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 23.9 s
+    timeout = "moderate",  # longest CI run: 23.9 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "all_test.go",
         "depcruise_test.go",

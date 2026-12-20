@@ -83,7 +83,7 @@ def release_targets():
     # the network, so the result is reused until an input changes.
     tool_harness_test(
         name = "release_push_test",
-        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 61.2 s
+        timeout = "moderate",  # longest CI run: 61.2 s (runs 50601219288 50613743207 50622632621)
         src = "release-push.test.sh",
         data = [
             "ci-tools.sh",
@@ -112,7 +112,7 @@ def release_targets():
     # cache.
     harness_test(
         name = "release_push_host_keys_test",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 3.9 s
+        timeout = "short",  # longest CI run: 3.9 s (runs 50601219288 50613743207 50622632621)
         src = "release-push-host-keys.test.sh",
         data = [
             "release-push.sh",
@@ -125,7 +125,7 @@ def release_targets():
     # Job test-arm64: the release version bump.
     harness_test(
         name = "release_bump_test",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.2 s
+        timeout = "short",  # longest CI run: 2.2 s (runs 50601219288 50613743207 50622632621)
         src = "release-bump.test.sh",
         data = [
             "release-bump.sh",
@@ -137,7 +137,7 @@ def release_targets():
     # PyYAML.
     tool_harness_test(
         name = "check_changelog_fragments_test",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 3.1 s
+        timeout = "short",  # longest CI run: 3.1 s (runs 50601219288 50613743207 50622632621)
         src = "check-changelog-fragments.test.sh",
         data = [
             "check-changelog-fragments.py",
@@ -167,7 +167,7 @@ def release_targets():
     # (GOCACHE): the sandbox mounts that read-only, so no-sandbox.
     harness_test(
         name = "check_legion_release_paths_test",
-        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 67.8 s
+        timeout = "moderate",  # longest CI run: 67.8 s (runs 50601219288 50613743207 50622632621)
         src = "check-legion-release-paths.test.sh",
         data = [
             "check-legion-release-paths.sh",
@@ -186,7 +186,7 @@ def release_targets():
     # that read-only, so no-sandbox, as check_legion_release_paths_test above.
     harness_test(
         name = "release_build_legion_test",
-        timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 33.7 s
+        timeout = "moderate",  # longest CI run: 33.7 s (earlier runs; 28.9 s in runs 50601219288 50613743207 50622632621)
         src = "release-build-legion.test.sh",
         data = [
             "release-build-legion.sh",
@@ -202,7 +202,7 @@ def release_targets():
     # with the changie on PATH (.github/actions/install-changie).
     harness_test(
         name = "release_push_fold_check",
-        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 60.5 s
+        timeout = "moderate",  # longest CI run: 60.5 s (runs 50601219288 50613743207 50622632621)
         src = "release-push.sh",
         args = [
             "fold-check",
@@ -313,7 +313,7 @@ def release_targets():
     # no-sandbox, requires-network. Its data are the files the step reads, legion's Go among them.
     harness_test(
         name = "check_legion_release_paths",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 11.6 s
+        timeout = "short",  # longest CI run: 12.5 s (runs 50601219288 50613743207 50622632621)
         src = "check-legion-release-paths.sh",
         checkout = True,
         data = _RELEASE_PUSH + [

@@ -61,7 +61,7 @@ go_library(
 
 go_test(
     name = "workspace_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 178.4 s
+    timeout = "long",  # longest CI run: 178.4 s (earlier runs; 149.6 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "bookmark_test.go",
         "cache_packs_test.go",

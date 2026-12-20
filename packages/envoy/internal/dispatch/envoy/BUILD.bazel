@@ -22,7 +22,7 @@ go_library(
 
 go_test(
     name = "envoy_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.4 s
+    timeout = "short",  # longest CI run: 6.4 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "account_token_test.go",
         "call_deadline_test.go",

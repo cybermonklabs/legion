@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "prioritystore_test",
-    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 31.2 s
+    timeout = "moderate",  # longest CI run: 31.2 s (earlier runs; 8.6 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "attributes_test.go",
         "prioritystore_test.go",

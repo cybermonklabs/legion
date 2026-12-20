@@ -24,6 +24,7 @@ go_library(
 
 go_test(
     name = "blockers_test",
+    timeout = "moderate",  # longest CI run: 18.9 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "admission_rank_test.go",
         "blockers_test.go",

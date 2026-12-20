@@ -42,7 +42,7 @@ go_binary(
 
 go_test(
     name = "pgmigrate_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 242.2 s
+    timeout = "long",  # longest CI run: 242.2 s (earlier runs; 112.4 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "concurrent_index_scan_test.go",
         "context_cut_test.go",

@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "cievidence_test",
+    timeout = "moderate",  # longest CI run: 17.6 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "conclusion_table_test.go",
         "conclusion_test.go",

@@ -29,7 +29,7 @@ go_library(
 
 go_test(
     name = "fault_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 279.1 s
+    timeout = "long",  # longest CI run: 279.1 s (earlier runs; 65.4 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "boundary_reads_flow_test.go",
         "boundary_reads_forms_r3_test.go",

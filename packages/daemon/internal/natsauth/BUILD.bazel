@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "natsauth_test",
-    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 83.7 s
+    timeout = "moderate",  # longest CI run: 83.7 s (earlier runs; 21.9 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "authabort_test.go",
         "childenv_test.go",

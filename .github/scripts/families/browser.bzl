@@ -13,7 +13,7 @@ def browser_targets():
     # alone.
     harness_test(
         name = "dispatch_browser_run_reads_test",
-        timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 47.0 s
+        timeout = "moderate",  # longest CI run: 47.0 s (earlier runs; 4.5 s in runs 50601219288 50613743207 50622632621)
         src = "dispatch-browser-run-reads.test.sh",
         data = [
             "dispatch-browser-run-reads.sh",
@@ -31,7 +31,7 @@ def browser_targets():
     # Run metadata reaches an executed browser target without changing its action key.
     harness_test(
         name = "dispatch_browser_run_identity_test",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.2 s
+        timeout = "short",  # longest CI run: 0.2 s (runs 50601219288 50613743207 50622632621)
         src = "dispatch-browser-run-identity.test.sh",
         data = [
             "dispatch-browser-run-identity.sh",
@@ -42,7 +42,7 @@ def browser_targets():
     # The browser preparation script prepares only the host inputs its selected targets need.
     harness_test(
         name = "dispatch_e2e_prepare_test",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.7 s
+        timeout = "short",  # longest CI run: 2.7 s (runs 50601219288 50613743207 50622632621)
         src = "dispatch-e2e-prepare.test.sh",
         data = [
             "dispatch-e2e-prepare.sh",
@@ -53,7 +53,7 @@ def browser_targets():
     # Job test-arm64: the browser lane's blob attempt selection.
     harness_test(
         name = "dispatch_browser_latest_blobs_test",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.9 s
+        timeout = "short",  # longest CI run: 6.9 s (runs 50601219288 50613743207 50622632621)
         src = "dispatch-browser-latest-blobs.test.sh",
         data = [
             "dispatch-browser-latest-blobs.sh",
@@ -65,7 +65,7 @@ def browser_targets():
     # workflow.
     harness_test(
         name = "dispatch_browser_reading_rows_test",
-        timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 101.0 s
+        timeout = "moderate",  # longest CI run: 101.0 s (earlier runs; 17.7 s in runs 50601219288 50613743207 50622632621)
         src = "dispatch-browser-reading-rows.test.sh",
         data = [
             "dispatch-browser-reading-leg-exits.sh",
@@ -79,7 +79,7 @@ def browser_targets():
     # Job test-arm64: the browser lane's memory and CPU sampler.
     harness_test(
         name = "dispatch_browser_samples_test",
-        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 10.3 s
+        timeout = "short",  # longest CI run: 10.3 s (runs 50601219288 50613743207 50622632621)
         src = "dispatch-browser-samples.test.sh",
         data = [
             "dispatch-browser-samples.sh",

@@ -23,7 +23,7 @@ go_library(
 
 go_test(
     name = "asks_test",
-    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 32.1 s
+    timeout = "moderate",  # longest CI run: 32.1 s (earlier runs; 23.3 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "follow_caused_test.go",
         "follower_row_mark_test.go",

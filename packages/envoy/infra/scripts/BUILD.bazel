@@ -11,7 +11,7 @@ load("//bazel/tools:defs.bzl", "with_tools_test")
 # the script, its row files and fakes, and its fixture report.
 harness_test(
     name = "operator_token_minters_test",
-    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 151.0 s
+    timeout = "long",  # longest CI run: 151.0 s (earlier runs; 102.6 s in runs 50601219288 50613743207 50622632621)
     src = "operator-token-minters.test.sh",
     data = glob(
         ["**"],

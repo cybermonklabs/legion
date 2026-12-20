@@ -20,7 +20,7 @@ go_library(
 
 go_test(
     name = "peoplestore_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 13.6 s
+    timeout = "moderate",  # longest CI run: 31.9 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "browser_principals_test.go",
         "main_test.go",

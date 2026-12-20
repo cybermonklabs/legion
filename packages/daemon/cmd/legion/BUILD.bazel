@@ -151,7 +151,7 @@ go_binary(
 
 go_test(
     name = "legion_test",
-    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 579.7 s
+    timeout = "eternal",  # longest CI run: 579.7 s (earlier runs; 342.4 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "admission_rank_line_test.go",
         "bounds_test.go",

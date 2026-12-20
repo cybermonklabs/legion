@@ -21,7 +21,7 @@ go_binary(
 
 go_test(
     name = "coldmigration_test",
-    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 13.3 s
+    timeout = "short",  # longest CI run: 13.3 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "cold_migration_time_test.go",
         "main_test.go",

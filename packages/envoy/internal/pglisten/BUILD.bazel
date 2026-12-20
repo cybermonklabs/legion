@@ -20,7 +20,7 @@ go_library(
 
 go_test(
     name = "pglisten_test",
-    timeout = "short",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 30.0 s
+    timeout = "moderate",  # longest CI run: 46.1 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "hub_test.go",
         "listener_test.go",

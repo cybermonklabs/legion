@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "measurebounds_test",
+    timeout = "moderate",  # longest CI run: 28.1 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "main_test.go",
         "measure_test.go",
