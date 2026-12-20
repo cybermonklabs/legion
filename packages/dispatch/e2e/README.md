@@ -678,15 +678,17 @@ An isolated pair changes only the URL's database name (including any query `dbna
 
 Bazel builds the web app and every Go program the profile runs: `//packages/dispatch:web_dist`; `//packages/envoy:dispatch_e2e_binaries` with the server, the dev OIDC issuer and natsd; and `//packages/envoy:dispatch_e2e_verified_github_binaries` with the listener, its `fixturebuckets` and the IAP server.
 `//packages/dispatch:e2e_verified_github` runs the profile over them: its command starts with `.github/scripts/dispatch-browser-built-inputs.sh`, which exports from the target's runfiles the variables its header lists.
+It runs in a copy of the files it declares with the declared install (`bazel/bun/runner.sh`), builds the API documents and contracts' dist there first, and declares what its stacks run beside those programs (`_HOST_BROWSER_TOOLS` in `packages/dispatch/BUILD.bazel`): Playwright's Chromium as `playwright install chromium` lays it out, at the revisions this Playwright names (`bazel/chromium.bzl`), and the PostgreSQL 18 tree of `//bazel/postgres`, with pgvector and pg_textsearch, which its script, `e2e/verified-github-run.sh`, hands the harness as `DISPATCH_E2E_PG_BIN`.
 It then runs UI and ACCOUNT in one run of this profile and CACHE in a second run with `DISPATCH_E2E_GITHUB_EVENTS=1`, and lists each run's rows with `--list` before it runs them, so a row a selection drops is seen rather than missing.
-Run it on a remote build machine or in CI rather than a shared workstation, from the repository's root, once the checkout holds its install (`bazel run //bazel/tools:publish_bun_checkout`), its contracts (`bun run build:dispatch` in packages/contracts) and Playwright's Chromium:
+Each run writes its traces under the target's undeclared outputs (`test.outputs` beside its `test.log`).
+Run it on a remote build machine or in CI rather than a shared workstation, on Linux x86_64; it needs no install, contracts build, browser download or Postgres of the machine's, though Playwright runs on the machine's Node and Chromium loads the machine's system libraries and fonts, whose digests its repository records (`host-runtime.json`):
 
 ```bash
-bazel test --test_env=HOME --test_env=DISPATCH_E2E_PG_BIN=<postgres-bin> //packages/dispatch:e2e_verified_github
+bazel test //packages/dispatch:e2e_verified_github
 ```
 
-`--test_env=DISPATCH_E2E_PG_IMAGE=<image>` in place of `DISPATCH_E2E_PG_BIN` starts the stack's Postgres from that image in Docker, as CI does.
-CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, after the leg's preparation (`leg-prepare:dispatch-host`) installs Chromium and pulls that image, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`, after steps that make those same inputs.
+Pass no `DISPATCH_E2E_PG_IMAGE` (`--test_env`): the command names `DISPATCH_E2E_PG_BIN`, and the harness refuses a run that names both.
+CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` wherever a change reaches it, and every night in the verified-github job of `.github/workflows/dispatch-browser.yaml`.
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
@@ -1462,6 +1464,7 @@ No target inherits them, since a per-run value in a test's environment is in its
 Each job's "Set up Bazel" step (`.github/actions/setup-bazel`) writes them to `$RUNNER_TEMP/run-identity.env`, which is no input of any test.
 Each such target in `packages/dispatch/BUILD.bazel` starts its command with `.github/scripts/dispatch-browser-run-identity.sh`, which exports the five fields from that file when the test runs and ignores every other line.
 A result the cache serves keeps the identity of the run that executed it, which is the run its timing evidence describes.
+`//packages/dispatch:e2e_multiprocess_witness` also names `GITHUB_SHA` as its records' source commit (`DISPATCH_E2E_WITNESS_SOURCE_COMMIT`), since the copy it runs in holds no git history; a record the cache serves names the commit of the run that executed it.
 The `.bazelrc` CI configuration passes `CI` and `GITHUB_ACTIONS`, but not the five identity fields.
 
 The sequence ledger, worker-fork inventory, process completions, span pairs, module-load pairs and final counts make missing or killed imports unknown rather than empty successful observations.
@@ -1556,9 +1559,14 @@ in an ordinary profile.
 The two-process witness file, `e2e/concurrent-witness.multiprocess.e2e.ts`, which two-process mode runs only where the run names it: under `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, under `DISPATCH_E2E_WITNESS=1` (`namesTwoProcessWitness` in `e2e/playwright.config.ts`).
 Each variable names the file only as `1`, which is how `witnessMode` (`e2e/witness/rows.ts`) reads `DISPATCH_E2E_WITNESS`.
 Outside witness mode the file runs a few controls and cases of each class (`twoProcessCiControls` and `twoProcessCiCases`, `e2e/witness/cases.ts`) at about 48 s a row, more than the multiprocess job's browser step has room for under its job's ceiling.
-So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
+So CI runs them in a job of their own, the multiprocess-witness job of `.github/workflows/dispatch-browser.yaml`, and in ci.yaml's test-x86_64 legs, whose target (`//packages/dispatch:e2e_multiprocess_witness`) sets the variable and names the file, and every other two-process run, `bun run e2e:multiprocess` among them, leaves the file out.
 The witness collection (the commands under "The concurrent-edit witness") sets `DISPATCH_E2E_WITNESS=1`, so it takes the file with no second variable.
-`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand.
+`DISPATCH_E2E_TWO_PROCESS_WITNESS=1 bun run e2e:multiprocess -- concurrent-witness.multiprocess` runs the file's CI rows by hand, from a checkout, whose `git rev-parse HEAD` each record names.
+The Bazel target runs in a copy of its declared files, which holds no git history, so its records name `DISPATCH_E2E_WITNESS_SOURCE_COMMIT`, else the `GITHUB_SHA` the run identity reader exports from a CI job's identity file; a run of it outside CI names the commit itself, or its rows fail with "no source commit":
+
+```bash
+bazel test --test_env=DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$(git rev-parse HEAD)" //packages/dispatch:e2e_multiprocess_witness
+```
 
 `refuseUnknownReuseServers`:
 `DISPATCH_E2E_REUSE_SERVERS=1` says the harness ports name servers that are already running:
@@ -1702,6 +1710,7 @@ of `twoProcessWitnessSpecs`).
 This project's argument is that nothing publishes its flaky rows.
 The jobs that run it (.github/workflows/dispatch-browser.yaml's multiprocess, verified-github and multiprocess-witness jobs) write no blob report, and the merge job that reports the run's flake rate reads the shard and alone legs' blobs alone, so a row that failed and passed on a retry here would appear in no rate and no list.
 Each job's test-results upload is `if: failure()`, so a retried row would leave no trace either.
+The multiprocess job uploads `e2e/test-results` of the checkout it ran in; the verified-github and multiprocess-witness jobs upload their target's test outputs (the `test.outputs` directory `bazel info bazel-testlogs` names), since those targets run in a copy of their declared files and write their traces there (`--output "$TEST_UNDECLARED_OUTPUTS_DIR/..."`), which ci.yaml's legs also keep in their `bazel-bep-*` artifacts.
 With no retry each job stays what it has always been: a failed row fails it, the upload runs, and the trace of that one attempt is kept (`trace: 'retain-on-first-failure'` in `e2e/playwright.config.ts`).
 A blob leg for any of them would end the argument, and there is none.
 
