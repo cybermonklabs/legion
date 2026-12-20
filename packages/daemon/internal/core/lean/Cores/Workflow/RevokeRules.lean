@@ -149,18 +149,19 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
   · rw [hout (h1 hh)]; exact hw _
 
 /-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation:
-it leaves it as it was, or makes it done (`settle_moves_frame`). -/
+it leaves it as it was, makes it done, or sets it waiting for a verifying (`settle_moves_frame`). -/
 theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (j : Nat)
     (himp : implements (st.s.tasks.getD j default) = true)
     (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
     ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
   obtain ⟨-, -, -, -, m, -, hj⟩ := settle_moves_frame st hN
-  rcases hj j with h1 | h1 | ⟨hp, -⟩
+  rcases hj j with h1 | h1 | ⟨hp, -⟩ | ⟨-, h1⟩
   · rw [h1]
   · rw [h1]
   · rcases hp with hp | hp
     · exact absurd hp hw
     · rw [himp] at hp; exact absurd hp (by decide)
+  · rw [h1]
 
 /-! ## Where the revoke meets the attestation wait
 
@@ -517,7 +518,7 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (hti : ti < st.s.tasks.length) (ha : st.s.attests = true)
     (himp : implements (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
-    (hf : failedFor st ti ≠ []) :
+    (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = false) :
     ((st.s.tasks.getD ti default).wait ≠ WaitAttestation →
       ¬ OwedAt (returnAttested st ti c).2.s (st.s.tasks.getD ti default)) ∧
     ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
@@ -538,7 +539,7 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
     (fun done a rest b hl hb => ⟨_, rfl, revokeInv_step hN hsteps hlen hti rfl himp hWt
       (hfound a (show a ∈ failedFor st ti by rw [hl]; simp))
       (fun id hid => hfound id (show id ∈ failedFor st ti by rw [hl]; simp [hid])) hb⟩)
-  rw [returnAttested_input_trace st ti c ha himp hin hf, returnInputTrace_loop]
+  rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine ⟨key.2.2.2, fun id hid hr hl => ?_⟩
   have hne : (taskIndex st.s.tasks id).1 ≠ ti := by
     intro he
@@ -560,7 +561,7 @@ def RevokeMeetsWait (ret : Stepping → Nat → Handoff → Bool × Stepping) : 
   ∀ st ti c, Rows.Contract st.s → ti < st.s.tasks.length → st.s.attests = true →
     implements (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
-    failedFor st ti ≠ [] → (st.s.tasks.getD ti default).wait ≠ WaitAttestation →
+    failedFor st ti ≠ [] → aTaskVerifies st.s.tasks = false → (st.s.tasks.getD ti default).wait ≠ WaitAttestation →
     ¬ OwedAt (ret st ti c).2.s (st.s.tasks.getD ti default) ∧
     ∀ id ∈ failedFor st ti, revocable (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) = true →
       lastImplementation (st.s.tasks.getD (taskIndex st.s.tasks id).1 default) ≠ 0 →
@@ -568,8 +569,8 @@ def RevokeMeetsWait (ret : Stepping → Nat → Handoff → Bool × Stepping) : 
         ((ret st ti c).2.s.tasks.getD (taskIndex st.s.tasks id).1 default)
 
 /-- The copy's `returnAttested` meets the attestation wait. -/
-theorem revoke_meets_wait : RevokeMeetsWait returnAttested := fun st ti c hC hti ha himp hin hf hw =>
-  ⟨(returnAttested_meets st ti c hC hti ha himp hin hf).1 hw, (returnAttested_meets st ti c hC hti ha himp hin hf).2⟩
+theorem revoke_meets_wait : RevokeMeetsWait returnAttested := fun st ti c hC hti ha himp hin hf hv hw =>
+  ⟨(returnAttested_meets st ti c hC hti ha himp hin hf hv).1 hw, (returnAttested_meets st ti c hC hti ha himp hin hf hv).2⟩
 
 /-- The rows' contract reads only the tasks. -/
 theorem contract_of_eq {S S' : State} (h : S'.tasks = S.tasks) (hC : Rows.Contract S) : Rows.Contract S' := by
@@ -630,7 +631,8 @@ start is owed at its implementation step or held there (`Started`). -/
 theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : Valid s r) (ha : s.attests = true)
     (hnl : ¬ LateReviewed s r) (hf : FailedAttest s t r) (himp : implements (failTask s t r) = false)
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
-    (hfailed : failedOf (failBase s t r) (Case.index s r) ≠ []) :
+    (hfailed : failedOf (failBase s t r) (Case.index s r) ≠ [])
+    (hvf : aTaskVerifies (failBase s t r).s.tasks = false) :
     ∃ pre : Stepping, Settles pre (report s t r) ∧
       (pre.s.tasks.getD (Case.index s r) default).wait = WaitAttestation ∧
       (pre.s.tasks.getD (Case.index s r) default).«at» = (s.tasks.getD (Case.index s r) default).«at» ∧
@@ -654,8 +656,8 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
     rw [this]
     exact hi
   obtain ⟨hr, -, -, -, hw, hat, -, -⟩ := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r)
-    hlen katt himp hin hfailed
-  have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r) hlen katt himp hin hfailed
+    hlen katt himp hin hfailed hvf
+  have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r) hlen katt himp hin hfailed hvf
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r)).2) := Prod.ext hr rfl
   obtain ⟨last, hYS, -⟩ := returnWork_returned_shape (rt := failRt s r) (reason := failReason s t r)
@@ -672,10 +674,10 @@ theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : 
   · rw [hpre]; exact hP id hid hp hn
   · rw [hpre]
     exact (returnAttested_meets (failBase s t r) (Case.index s r) (carried s t r) (contract_failBase hc ha hC) hlen
-      katt himp hin hfailed).1 hw'
+      katt himp hin hfailed hvf).1 hw'
   · rw [hpre]
     exact (returnAttested_meets (failBase s t r) (Case.index s r) (carried s t r) (contract_failBase hc ha hC) hlen
-      katt himp hin hfailed).2 id hid hp hn
+      katt himp hin hfailed hvf).2 id hid hp hn
 
 /-- info: 'Workflow.RevokeRules.revocable_iff' depends on axioms: [propext] -/
 #guard_msgs in #print axioms revocable_iff

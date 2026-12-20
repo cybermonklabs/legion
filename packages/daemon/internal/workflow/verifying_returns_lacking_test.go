@@ -16,10 +16,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// While the merged issue verifies, nothing re-attests or returns, as the core's rejoinAttester and
-// rerunsDone hold for an attester: a passed task whose own head's read lacks an input stays passed,
-// and the issue stays in verifying. The control, m's pull request still open, shows the same read
-// returning a to its implementer's step.
+// While the merged issue verifies, nothing re-attests or returns, as the core's guard of the rejoin
+// (rejoinAttester) holds for an attester: a passed task whose own head's read lacks an input stays
+// passed, and the issue stays in verifying. The control, m's pull request still open, shows the
+// same read returning a to its implementer's step.
 //
 // m walks through real moves into merging, where the retro opens beside the merge
 // (walkedMergeBesideTasks, as TestRetroMergedWithPassedInputAndStaleAttester walks it). Seeded

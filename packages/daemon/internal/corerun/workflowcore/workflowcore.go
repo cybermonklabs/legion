@@ -57,8 +57,8 @@ type Engine interface {
 		owed record.ObligationRef, obligationGeneration uint64) error
 	// WriteIssue is the engine's one writer of an issue, which derives where it stands from its tasks.
 	WriteIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error
-	// PutTaskStanding writes the issue where its tasks put it once a task moved, with the status of
-	// the phase it entered.
+	// PutTaskStanding writes the issue where its tasks put it once a task moved, or its wait went
+	// into or out of a verifying, with the status of the phase it entered.
 	PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error
 	// StartReady starts, as the engine's move of a task past its last step does after it, each
 	// task of the issue's plan that waits and whose needs are done, task having passed its last

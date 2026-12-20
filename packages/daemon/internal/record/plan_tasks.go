@@ -262,21 +262,28 @@ func (s *Postgres) WaitForJoin(ctx context.Context, tx pgx.Tx, issue string, gen
 // generation waits for, since at: StepWaitAgent with the moment its wait began, and StepWaitNone
 // with a nil at, which ends a wait, the wait for a join (WaitForJoin) among them. A step that waits
 // is one whose start was not delivered, which only a running task's place holds, and a later wait
-// takes its own moment. A wait with no moment, no wait with one, a wait of no kind (the wait for a
-// join is WaitForJoin's, which counts its attempt), a task that is not running and a task the plan
+// takes its own moment. A passed task waits only for the verifying of another task
+// (StepWaitVerifying), and StepWaitNone ends that wait too; a running task waits for that verifying
+// in place of its attestation. A held task that waited for a verifying gets its attestation wait
+// back from the settle that finds none verifying (the core's releaseVerifying), which its hold keeps
+// for its release (HoldTask, ReleaseTask), and is written no other wait. A wait with no moment, no
+// wait with one, a wait of no kind (the wait for a join is WaitForJoin's, which counts its attempt),
+// another wait of a passed or a held task, a wait of a task of another state and a task the plan
 // does not hold are refused, naming it.
 func (s *Postgres) SetStepWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, wait StepWait, at *time.Time) error {
 	describe := fmt.Sprintf("write what the step of task %s of %s at generation %d waits for, %q", task, issue, generation, wait)
 	switch {
-	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation:
+	case wait != StepWaitNone && wait != StepWaitAgent && wait != StepWaitAttestation && wait != StepWaitVerifying:
 		return fmt.Errorf("%s: a step waits for no such thing", describe)
 	case (wait == StepWaitNone) != (at == nil):
 		return fmt.Errorf("%s: a wait names the moment it began, and no wait names one", describe)
 	}
 	tag, err := tx.Exec(ctx, `update plan_tasks set step_wait = $4, step_wait_since = $5,
 		agent_wait_effect = case when $6 then 0 else agent_wait_effect end
-		where issue = $1 and generation = $2 and task = $3 and state = 'running'`,
-		issue, int64(generation), task, string(wait), at, wait == StepWaitNone)
+		where issue = $1 and generation = $2 and task = $3
+		and (state = 'running' or state = 'passed' and $4 in ('', $7)
+			or state = 'held' and step_wait = $7 and $4 = $8)`,
+		issue, int64(generation), task, string(wait), at, wait == StepWaitNone, string(StepWaitVerifying), string(StepWaitAttestation))
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}

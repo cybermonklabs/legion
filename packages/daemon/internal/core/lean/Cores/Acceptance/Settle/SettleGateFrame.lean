@@ -219,8 +219,10 @@ theorem planted_passes_rejected :
         (later out).s.owner = A.s.owner ∧ (later out).s.attests = A.s.attests ∧ (later out).s.told = A.s.told ∧
         (later out).s.tasks = A.s.tasks.map SettleKeeps.joinedTask ∧ (later out).s.lastEffect = A.s.lastEffect ∧
         (later out).effects = A.effects := fun out h => by
-    obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
-    rw [settleWith_patched_at gateBase out rfl] at hS
+    obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h gateBase.s gateBase.«at» (by decide +kernel)
+    rw [show R = releaseVerifying { s := gateBase.s, effects := [], «at» := gateBase.«at» } from hR0,
+      releaseVerifying_of_none _ (by decide +kernel)] at hA
+    rw [settleWith_patched_at gateBase out rfl (by decide +kernel)] at hS
     obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := gate_later hA hB hC hD
     have hD0 : returnLacking D = D := returnLacking_read (by rw [h8, h2]; decide +kernel)
     rw [hD0] at hS
@@ -281,11 +283,14 @@ theorem planted_differ :
     (settleWith (patched gateBase ownerOut) gateBase.s gateBase.«at»).1.owner = "L-9/architect" ∧
     (settleWith (patched gateBase attestsOut) gateBase.s gateBase.«at»).1.attests = false ∧
     (settleWith (patched gateBase tellOut) gateBase.s gateBase.«at»).2 = [junkTell] := by
-  rw [settleWith_patched_at gateBase heldOut rfl, settleWith_patched_at gateBase doneOut rfl,
-    settleWith_patched_at gateBase waiterOut rfl,
-    settleWith_patched_at gateBase rowOut rfl, settleWith_patched_at gateBase allocOut rfl,
-    settleWith_patched_at gateBase ownerOut rfl, settleWith_patched_at gateBase attestsOut rfl,
-    settleWith_patched_at gateBase tellOut rfl]
+  rw [settleWith_patched_at gateBase heldOut rfl (by decide +kernel),
+    settleWith_patched_at gateBase doneOut rfl (by decide +kernel),
+    settleWith_patched_at gateBase waiterOut rfl (by decide +kernel),
+    settleWith_patched_at gateBase rowOut rfl (by decide +kernel),
+    settleWith_patched_at gateBase allocOut rfl (by decide +kernel),
+    settleWith_patched_at gateBase ownerOut rfl (by decide +kernel),
+    settleWith_patched_at gateBase attestsOut rfl (by decide +kernel),
+    settleWith_patched_at gateBase tellOut rfl (by decide +kernel)]
   decide +kernel
 
 /-- `m` left waiting for nothing while the gate is shut. -/

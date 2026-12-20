@@ -1153,7 +1153,19 @@ func (e *Engine) tasksStanding(ctx context.Context, tx pgx.Tx, s TaskScope) (pha
 // copy the record keeps for Dispatch (record.Issue.Phase, record.Issue.Hold), so a generation with
 // no plan rows and no state of its own stands at admitted, and a copy left stale is written over at
 // the next write. The one writer writes what it answers (putStanding).
+//
+// While the issue's own state is verifying, a running task whose step waits for that verifying
+// (record.StepWaitVerifying: the guard of the settle held its rejoin or its return, core's
+// waitVerifying) runs no step and waits on no prerequisite, as a passed task does
+// (heldForVerifying): the verifying it waits for is the issue's own, so the issue stands in
+// verifying, where its close, its next change and the owner's tell reach it, and either close, of a
+// tree that lingers or not (closeLingeringMember, leave), ends the wait by moving every task
+// (endTasks). Read as running, it would keep the issue at its own phase,
+// where nothing ends the verifying that holds it (LEGION's (B'): no state with no move).
 func derivedStanding(issue record.Issue, tasks []Walk) (phase.Phase, *record.Hold) {
+	if issue.OwnState == record.IssueVerifying {
+		tasks = heldForVerifyingAsPassed(tasks)
+	}
 	if owner := waitingOwner(issue, tasks); owner >= 0 {
 		if at, _, runs := tasksPhaseBesides(tasks, owner); runs {
 			return at, nil

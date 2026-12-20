@@ -15,7 +15,7 @@ open Workflow SettleRules SettleKeeps SettlePasses
 
 /-- `settle` with the release before the run end. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
-  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st : Stepping := releaseVerifying { s, effects := [], «at» := at_ }
   let st := joinCarried (endOverRuns (releaseHeldRetro (settleAttestations st)) none)
   (st.s, st.effects)
 
@@ -28,11 +28,14 @@ theorem joinedAgain_prefix {C D : Stepping} (h : JoinedAgain C D) : ∃ l, D.eff
 retro run; the fault writes none. -/
 theorem refutes :
     ¬ ∀ (s : State) (t : Core.Time), (s.tasks.map (·.id)).Nodup →
-      ∃ A B C D : Stepping,
-        AttestationsSettled { s, effects := [], «at» := t } A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+      ∃ R A B C D : Stepping,
+        VerifyingReleased { s, effects := [], «at» := t } R ∧
+        AttestationsSettled R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
           JoinedAgain C D ∧ settle s t = (D.s, D.effects) := by
   intro h
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
+  rw [show R = releaseVerifying { s := settleState, effects := [], «at» := 300 } from hR0,
+    releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hA0 := hA.2.1 (Or.inl rfl)
   subst hA0
   have hE : (runEnds settleState [] none).1.any (fun e => e.kind == EffectEndStep) = true := by decide +kernel

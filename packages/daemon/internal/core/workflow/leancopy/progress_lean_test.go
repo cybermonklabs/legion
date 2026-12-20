@@ -1127,7 +1127,8 @@ var progressModProgressRelease = leanlink.NewTheorems("../../lean", "Cores.Workf
 	"Workflow.Progress.mergeQueued_releases",
 	"Workflow.Progress.startReady_releases",
 	"Workflow.Progress.startReadyJoin_releases",
-	"Workflow.Progress.engineMove_releases")
+	"Workflow.Progress.engineMove_releases",
+	"Workflow.Progress.heldByVerifying_releases")
 
 func TestLean_Progress_headOf_putInput_unsorted(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.headOf_putInput_unsorted")
@@ -1203,6 +1204,10 @@ func TestLean_Progress_startReadyJoin_releases(t *testing.T) {
 
 func TestLean_Progress_engineMove_releases(t *testing.T) {
 	progressModProgressRelease.Check(t, "Workflow.Progress.engineMove_releases")
+}
+
+func TestLean_Progress_heldByVerifying_releases(t *testing.T) {
+	progressModProgressRelease.Check(t, "Workflow.Progress.heldByVerifying_releases")
 }
 
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
