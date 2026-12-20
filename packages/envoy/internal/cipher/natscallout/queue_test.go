@@ -170,18 +170,18 @@ func holdingDecision(holder *session) (decide DecideFunc, entered <-chan struct{
 func TestAWaitingRequestIsRefusedWhenItsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := startDebugCalloutServer(t, keys)
+	server, url := startPatientDebugCalloutServer(t, keys)
 	holder, waiter := newSession(t, "ses_stuck", 15*time.Minute), newSession(t, "ses_waiting", 15*time.Minute)
 	start := time.Now()
 	fake := clocktest.New(start)
 	deps := Deps{Clock: fake, Introspect: introspector(holder, waiter)}
 	decide, entered, release := holdingDecision(holder)
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1))
-	t.Cleanup(release)
+	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackground(t, url, holder)
+	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
 	testwait.Receive(t, "holder entered the decision slot", entered)
-	waited := connectSessionInBackground(t, url, waiter)
+	waited := connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t))
 	testwait.Until(t, "one request waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
 		return n, n == 1
@@ -256,50 +256,56 @@ func TestABudgetSpentWaitingForASlotNamesTheWait(t *testing.T) {
 
 // A request past the waiting bound is refused while the slot's holder still holds it and the
 // queue is full, naming the bound. The hub must read the replica's refusal before the release;
-// its own timeout would not prove that the replica refused the request.
+// its own timeout would not prove that the replica refused the request. The test holds the
+// holder's and the waiters' requests across its own steps, so their hub and clients wait past the
+// test binary's deadline (startPatientDebugCalloutServer, patientTimeout).
 func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	server, url := startDebugCalloutServer(t, keys)
+	server, url := startPatientDebugCalloutServer(t, keys)
 	holder, extra := newSession(t, "ses_holder", 15*time.Minute), newSession(t, "ses_extra", 15*time.Minute)
 	waiters := sessionsNamed(t, "ses_waiting", 2)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
 	start := time.Now()
+	fake := clocktest.New(start)
 	deps := Deps{
-		Clock:      clocktest.New(start),
+		Clock:      fake,
 		Introspect: introspector(append([]*session{holder, extra}, waiters...)...),
 		Log:        slog.New(slog.NewTextHandler(log, nil)),
 		Metrics:    NewMetrics(registry),
 	}
 	decide, entered, release := holdingDecision(holder)
 	service := startTuned(t, url, keys, deps, decide, replicaSlots(1), replicaWaitingBound(2))
-	t.Cleanup(release)
+	releaseHolderAtCleanup(t, service, release)
 
-	held := connectSessionInBackground(t, url, holder)
+	held := connectSessionInBackgroundWithin(t, url, holder, patientTimeout(t))
 	testwait.Receive(t, "holder entered the decision slot", entered)
-	results := make(chan []error, 1)
-	go func() {
-		errs, _ := connectAll(t, url, waiters)
-		results <- errs
-	}()
+	var waited []<-chan error
+	for _, waiter := range waiters {
+		waited = append(waited, connectSessionInBackgroundWithin(t, url, waiter, patientTimeout(t)))
+	}
 	testwait.Until(t, "both waiters waiting for the slot", func() (int64, bool) {
 		n := service.waiting.Load()
 		return n, n == int64(len(waiters))
 	})
+	// Each request the replica queues for the slot arms its decision budget on the fake clock,
+	// which never moves here, and one it refuses at the waiting bound arms none.
+	budget := start.Add(decideBudget)
+	queued := 1 + len(waiters)
+	fake.AwaitArmedCountAt(t, "the holder's and the waiters' decision budgets", budget, queued)
 
-	var err error
-	testwait.Returns(t, "extra client's refusal", func() {
-		_, err = connectSession(t, url, extra, nil)
-	})
-	require.ErrorIs(t, err, nats.ErrAuthorization, "the request past the waiting bound was admitted")
-	// The wait ends on any refusal the hub reads or on its give-up, so a request that waited for
-	// the slot instead, refused at the decision budget or given up on by the hub, fails at once.
+	refused := connectSessionInBackground(t, url, extra)
+	// The wait ends on any refusal the hub reads, on its give-up, or on another decision budget,
+	// so a request that waited for the slot instead of being refused fails at once.
 	reason := waitingRefusal(2).Reason
-	read := testwait.Until(t, "the hub reads a refusal or gives up", func() (int, bool) {
+	read := testwait.Until(t, "the hub reads a refusal or gives up, or the replica queues the request", func() (int, bool) {
 		log := server.Log()
-		return hubReadRefusalsIn(log, reason), hubReadRefusalsIn(log, "") > 0 || hubGaveUpsIn(log) > 0
+		return hubReadRefusalsIn(log, reason), hubReadRefusalsIn(log, "") > 0 || hubGaveUpsIn(log) > 0 || armedAt(fake, budget) > queued
 	})
+	armed := armedAt(fake, budget)
+	require.Equal(t, queued, armed, "the request past the waiting bound was queued for the slot instead of refused: %d decision budgets armed at %s, want %d", armed, budget.Format(time.RFC3339Nano), queued)
+	require.ErrorIs(t, testwait.Receive(t, "extra client's refusal", refused), nats.ErrAuthorization, "the request past the waiting bound was admitted")
 	var readLines []string
 	for line := range strings.Lines(server.Log()) {
 		if strings.HasPrefix(line, hubReadLine) {
@@ -310,8 +316,8 @@ func TestARequestPastTheWaitingBoundIsRefusedAtOnce(t *testing.T) {
 	require.EqualValues(t, len(waiters), service.waiting.Load(), "the queued requests stopped waiting before release")
 	release()
 	require.NoError(t, testwait.Receive(t, "holder's client result", held), "the slot's holder was refused")
-	for index, err := range testwait.Receive(t, "both waiters' client results", results) {
-		require.NoError(t, err, "waiter %d of the bound was refused", index)
+	for index, result := range waited {
+		require.NoError(t, testwait.Receive(t, "a waiter's client result", result), "waiter %d of the bound was refused", index)
 	}
 	service.Close()
 	require.Equal(t, 1, refusedFor(t, registry, labelWaitingBound), "the refusal was not counted under its label")
@@ -387,15 +393,72 @@ func TestARequestPastBothBoundsIsDroppedCountedAndLoggedOnceAMinute(t *testing.T
 // connectSessionInBackground lets the test act on the request before the client gets its answer.
 func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
 	t.Helper()
+	return connectSessionInBackgroundWithin(t, url, s, 10*time.Second)
+}
+
+// connectSessionInBackgroundWithin is connectSessionInBackground with the client's connect deadline
+// at timeout (connectSessionWithin).
+func connectSessionInBackgroundWithin(t *testing.T, url string, s *session, timeout time.Duration) <-chan error {
+	t.Helper()
 	result := make(chan error, 1)
 	go func() {
-		nc, err := connectSession(t, url, s, nil)
+		nc, err := connectSessionWithin(t, url, s, nil, timeout)
 		if err == nil {
 			nc.Close()
 		}
 		result <- err
 	}()
 	return result
+}
+
+// releaseHolderAtCleanup releases the held decision when t's cleanups run, before the replica
+// closes, and waits until the replica holds no request. Close ends the replica's connection once
+// its subscription has delivered every request, so a request still waiting for the slot would
+// answer on a closed connection, and the patient hub (startPatientDebugCalloutServer) would wait
+// out its authorization timeout before it could stop.
+func releaseHolderAtCleanup(t *testing.T, service *Service, release func()) {
+	t.Helper()
+	t.Cleanup(func() {
+		release()
+		testwait.Until(t, "the replica to answer every request it holds", func() ([3]int64, bool) {
+			held := [3]int64{service.waiting.Load(), service.refusing.Load(), int64(len(service.slots))}
+			return held, held == [3]int64{}
+		})
+	})
+}
+
+// startPatientDebugCalloutServer is startDebugCalloutServer with the hub's authorization timeout at
+// patientTimeout, for a test that holds callout requests across steps of its own: the hub then
+// times none of them out while the test runs, where the deployed two seconds would race those steps
+// against the machine's load. It fails the test unless the hub's /varz reports that timeout.
+func startPatientDebugCalloutServer(t *testing.T, keys testnats.CalloutKeys) (*testnats.Server, string) {
+	t.Helper()
+	server, url := testnats.StartWithCalloutServer(t, keys)
+	timeout := patientTimeout(t)
+	server.Restart(t, withDebug(calloutConfigWithTimeout(t, keys, timeout)))
+	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
+	return server, url
+}
+
+// patientTimeout is a whole number of seconds past the test binary's deadline. Under -timeout 0
+// there is no deadline to pass, as testwait's doc says of its own waits, so it is a day.
+func patientTimeout(t *testing.T) time.Duration {
+	deadline, ok := t.Deadline()
+	if !ok {
+		return 24 * time.Hour
+	}
+	return (time.Until(deadline) + time.Minute).Truncate(time.Second)
+}
+
+// armedAt is how many of fake's pending timers are due at at.
+func armedAt(fake *clocktest.Fake, at time.Time) int {
+	n := 0
+	for _, due := range fake.Armed() {
+		if due.Equal(at) {
+			n++
+		}
+	}
+	return n
 }
 
 // deliveryHold is one replica's delivery hold (replicaHoldDelivery): made before the replica and
