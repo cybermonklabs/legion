@@ -11,12 +11,15 @@ export interface HeldDeadlines {
   /** Ends every deadline held so far, with the reason `AbortSignal.timeout` ends one with; one of
    *  the held length armed after it is held too. */
   end(): void;
+  /** Puts the real `AbortSignal.timeout` back; a row's `afterEach(() => mock.restore())` does
+   *  the same. */
+  restore(): void;
 }
 
 export function holdDeadlines(ms: number): HeldDeadlines {
   const real = AbortSignal.timeout.bind(AbortSignal);
   const held: AbortController[] = [];
-  spyOn(AbortSignal, "timeout").mockImplementation((delay: number) => {
+  const spy = spyOn(AbortSignal, "timeout").mockImplementation((delay: number) => {
     if (delay !== ms) return real(delay);
     const controller = new AbortController();
     held.push(controller);
@@ -32,5 +35,6 @@ export function holdDeadlines(ms: number): HeldDeadlines {
   return {
     held,
     end,
+    restore: () => spy.mockRestore(),
   };
 }

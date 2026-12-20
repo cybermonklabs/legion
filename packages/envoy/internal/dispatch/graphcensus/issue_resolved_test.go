@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -189,7 +189,6 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	// moves last_seq, so it fires issues_priority_members_pair (20261206010101), and its commit
 	// there is refused naming that trigger. A priority write there is refused at its commit, naming
 	// READ COMMITTED.
-	var pgErr *pgconn.PgError
 	eventTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		t.Fatalf("begin a repeatable-read event update: %v", err)
@@ -203,8 +202,8 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("fire issue_resolved's update trigger at once after an event's update under REPEATABLE READ (the update queued it): %v", err)
 	}
 	err = eventTx.Commit(ctx)
-	if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(err.Error(), "issues_priority_members_pair") {
-		t.Fatalf("commit an event's update under REPEATABLE READ = %v, want SQLSTATE 55000 from issues_priority_members_pair", err)
+	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "issues_priority_members_pair") {
+		t.Fatalf("commit an event's update under REPEATABLE READ = %v, want SQLSTATE %s from issues_priority_members_pair", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	priorityTx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
@@ -215,8 +214,8 @@ func TestIssueResolvedEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		t.Fatalf("a priority write under REPEATABLE READ: %v", err)
 	}
 	err = priorityTx.Commit(ctx)
-	if err == nil || !errors.As(err, &pgErr) || pgErr.Code != "55000" || !strings.Contains(err.Error(), "READ COMMITTED") {
-		t.Fatalf("commit a priority write under REPEATABLE READ = %v, want SQLSTATE 55000 naming READ COMMITTED", err)
+	if err == nil || !store.ReadSQLState(err).Is(pgerrcode.ObjectNotInPrerequisiteState) || !strings.Contains(err.Error(), "READ COMMITTED") {
+		t.Fatalf("commit a priority write under REPEATABLE READ = %v, want SQLSTATE %s naming READ COMMITTED", err, pgerrcode.ObjectNotInPrerequisiteState)
 	}
 	requireIssueResolvedEqual(t, database, "after the refused REPEATABLE READ priority write")
 
