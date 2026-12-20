@@ -202,24 +202,24 @@ type SessionParams struct {
 
 // StateResult answers MethodState from the session's head row.
 type StateResult struct {
-	SessionID     string     `json:"sessionId"`
-	State         string     `json:"state"`
+	SessionID     string        `json:"sessionId"`
+	State         string        `json:"state"`
 	Agent         string        `json:"agent"`
 	AgentDigest   string        `json:"agentDigest,omitempty"`
 	Key           string        `json:"key,omitempty"`
 	Workspace     *WorkspaceRef `json:"workspace,omitempty"`
-	Parent        string     `json:"parent,omitempty"`
-	Root          string     `json:"root"`
-	Depth         int        `json:"depth"`
-	HeadSeq       int64      `json:"headSeq"`
-	CheckpointSeq int64      `json:"checkpointSeq"`
-	OpenTurn      int        `json:"openTurn"`
-	PendingInputs []int64    `json:"pendingInputs"`
-	OpenCalls     []string   `json:"openCalls"`
-	LeaseOwner    string     `json:"leaseOwner,omitempty"`
-	LeaseEpoch    int64      `json:"leaseEpoch"`
-	LeaseExpires  *time.Time `json:"leaseExpiresAt,omitempty"`
-	CreatedAt     time.Time  `json:"createdAt"`
+	Parent        string        `json:"parent,omitempty"`
+	Root          string        `json:"root"`
+	Depth         int           `json:"depth"`
+	HeadSeq       int64         `json:"headSeq"`
+	CheckpointSeq int64         `json:"checkpointSeq"`
+	OpenTurn      int           `json:"openTurn"`
+	PendingInputs []int64       `json:"pendingInputs"`
+	OpenCalls     []string      `json:"openCalls"`
+	LeaseOwner    string        `json:"leaseOwner,omitempty"`
+	LeaseEpoch    int64         `json:"leaseEpoch"`
+	LeaseExpires  *time.Time    `json:"leaseExpiresAt,omitempty"`
+	CreatedAt     time.Time     `json:"createdAt"`
 }
 
 // CompactParams is MethodCompact's request. An empty Method asks for the agent definition's order
