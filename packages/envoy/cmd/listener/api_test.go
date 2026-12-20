@@ -5287,11 +5287,6 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 	}
 }
 
-// noInterestRecordFixture is packages/contracts/fixtures/envoy-session-no-interests.json as
-// readNoInterestRecordFixture decodes it: its after_this_change row, a live session with no
-// interest record, no role claim and no capability in GET /v1/sessions. The row is kept as raw
-// JSON, key by key: the same keys, no key more and no key less, and the same JSON type for each
-// key, so a null and an empty list differ.
 type noInterestRecordFixture struct {
 	AfterThisChange map[string]json.RawMessage `json:"after_this_change"`
 }

@@ -64,13 +64,12 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 			// second: it closes on until one has, to the end of the test's waits.
 			for ; rounds < closes || (children && started.Load() == 0 && ctx.Err() == nil); rounds++ {
 				gate.Close()
-				address := gate.address
 				// The dial waits for the kernel's answer, to the end of the test's waits
 				// (Context): a refusal, a connection or a reset. A loopback address answers
 				// at once, but a dial bounded by a second of its own can end on a loaded
 				// machine with "i/o timeout" before the process reads that answer, in the
 				// control row as in the row with children.
-				conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+				conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", gate.address)
 				switch {
 				case err == nil, errors.Is(err, syscall.ECONNRESET):
 					if err == nil {
@@ -81,7 +80,7 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 					// the address listens again.
 					time.Sleep(100 * time.Millisecond)
 				case !errors.Is(err, syscall.ECONNREFUSED):
-					t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", rounds, address, err)
+					t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", rounds, gate.address, err)
 				}
 				gate.Open()
 			}
