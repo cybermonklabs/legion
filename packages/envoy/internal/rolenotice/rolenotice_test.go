@@ -456,9 +456,17 @@ func TestAFieldRendersWholeAtItsCapAndCutPastIt(t *testing.T) {
 		t.Parallel()
 		in := plain
 		in.naming, in.postID, in.projectKey, in.slug = "document", strings.Repeat("<", 67), strings.Repeat("<", 17), strings.Repeat("<", 17)
+		in.summary = "a summary only a quoted first line would hold"
 		letter := rolenotice.ServiceDeadLetter(in.notice(rolenotice.Drop{Reason: rolenotice.Expired}), in.noticeID)
 		if strings.Contains(letter.Payload, "dispatch://") || strings.Contains(letter.Payload, in.postID) {
 			t.Fatalf("a post whose copied parts pass the cap is named by its reference:\n%s", letter.Payload)
+		}
+		const unquoted = "Envoy does not quote a message from Dispatch, and names this one by its event ID alone."
+		if !strings.Contains(letter.Payload, "\n"+unquoted+"\n") {
+			t.Fatalf("a post whose copied parts pass the cap is not named by the line that names it by its event id alone, %q:\n%s", unquoted, letter.Payload)
+		}
+		if strings.Contains(letter.Payload, in.summary) || strings.Contains(letter.Payload, "The first line of the message is") {
+			t.Fatalf("a post whose copied parts pass the cap is quoted:\n%s", letter.Payload)
 		}
 		if !strings.Contains(letter.Payload, "The event ID of the message is "+in.eventID+".\n") {
 			t.Fatalf("the letter does not name the message by its event id:\n%s", letter.Payload)

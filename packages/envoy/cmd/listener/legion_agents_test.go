@@ -649,9 +649,11 @@ func TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt(t *tes
 // the retry and counts the event as handled, so the open moves the store it made to the new
 // connection itself. When that move fails, the registry does not keep the store on the replaced
 // connection: it answers 503 naming the move, opens the bucket again on the latest connection with
-// no further event owed, and then serves exactly the store that open returned, writing no 503. Its
-// connections never connect, its stores are only the stub's tokens and its move is a stub that
-// fails on the replaced connection, so no NATS runs in the bubble.
+// no further event owed, and then serves exactly the store that open returned, writing no 503. The
+// retry's next open, on the replaced connection, waits until the test has read the move's 503,
+// which that open's own failure would replace. Its connections never connect, its stores are only
+// the stub's tokens and its move is a stub that fails on the replaced connection, so no NATS runs
+// in the bubble.
 func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest(t *testing.T) {
 	t.Parallel()
 	latestStore := new(legionagents.Store)
@@ -660,6 +662,9 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		first, closed, latest := unavailableConn(t), unavailableConn(t), unavailableConn(t)
 		firstStore := new(legionagents.Store)
 		started := make(chan struct{})
+		thirdOpen := make(chan struct{})
+		released := make(chan struct{})
+		release := sync.OnceFunc(func() { close(released) })
 		var opens atomic.Int32
 		var openedOn atomic.Pointer[natsgo.Conn]
 		logs := &lockedBuffer{}
@@ -671,7 +676,7 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 			}
 			return natsgo.ErrConnectionClosed
 		}
-		registry = startLegionAgentRegistry(first, logging.NewWithWriter("test", logs), func(_ context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
+		registry = startLegionAgentRegistry(first, logging.NewWithWriter("test", logs), func(ctx context.Context, conn *natsgo.Conn) (*legionagents.Store, error) {
 			switch opens.Add(1) {
 			case 1:
 				// The first open fails, so the retry runs the opens after it.
@@ -681,6 +686,12 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 				<-started
 				if err := registry.reconnect(context.Background(), closed); err != nil {
 					t.Errorf("the reconnect hook without a store = %v, want nil", err)
+				}
+			case 3:
+				close(thirdOpen)
+				select {
+				case <-released:
+				case <-ctx.Done():
 				}
 			}
 			openedOn.Store(conn)
@@ -695,17 +706,20 @@ func TestALegionAgentRegistryWhoseMoveToANewConnectionFailsOpensAgainOnTheLatest
 		}, move, 10*time.Millisecond, 40*time.Millisecond)
 		close(started)
 		defer registry.close(context.Background())
+		defer release()
 
-		testwait.Until(t, "the registry to report the failed move", func() (string, bool) {
-			output := logs.String()
-			return output, strings.Contains(output, "legion agent registry did not move to the new NATS connection")
-		})
-		// Not the store on the replaced connection: opens on the closed connection fail,
-		// so the routes answer 503 until a healthy connection comes.
-		body := wantUnavailable(t, registry)
-		if !strings.Contains(body, "envoy: the legion agent registry is unavailable: ") {
-			t.Fatalf("the 503 = %s, want it to say the registry is unavailable", body)
+		testwait.Receive(t, "the retry to start its open after the failed move", thirdOpen)
+		if output := logs.String(); strings.Count(output, "legion agent registry did not move to the new NATS connection") != 1 {
+			t.Fatalf("the log holds %d failed moves, want 1:\n%s", strings.Count(output, "legion agent registry did not move to the new NATS connection"), output)
 		}
+		// Not the store on the replaced connection: the move's own 503, before any later open
+		// stores its failure.
+		body := wantUnavailable(t, registry)
+		if want := "it opened the legion_agents bucket, then could not move it to the new NATS connection: " + natsgo.ErrConnectionClosed.Error(); !strings.Contains(body, want) ||
+			strings.Contains(body, "could not open the") {
+			t.Fatalf("the 503 = %s, want it to name the failed move, %q", body, want)
+		}
+		release()
 
 		if err := registry.reconnect(context.Background(), latest); err != nil {
 			t.Fatalf("the reconnect hook without a store = %v, want nil", err)

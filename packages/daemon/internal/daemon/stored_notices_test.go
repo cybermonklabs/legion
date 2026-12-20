@@ -535,13 +535,18 @@ func (h loseTheAcknowledgement) Apply(ctx context.Context, _ pgx.Tx, fact intake
 }
 
 // The daemon applies each stored notice once by the complete id its Nats-Msg-Id header carries.
-// For an expired notice with the read state absent, unknown and a value this daemon does not know,
-// in turn: the notice's fact commits its end and marks its id processed, and the daemon stops
-// before its acknowledgement reaches the server. A restarted daemon is delivered the same notice,
-// under the same id, after the acknowledgement window, finds the id processed and drops it as
-// already applied: one warning line in all, no copy, and the notice acknowledged. Then a notice of
-// the same publication, its id differing in its nonce alone, is a notice of its own and ends
-// again. The read state neither passes the id's mark nor asks for a copy.
+// For an expired notice with the read state absent, unknown, a value this daemon does not know and
+// the empty string, and the unknown state of a recovered unsettled admission and of a rebuilt
+// orphan, and for a lost notice with a value this daemon does not know, in turn: the notice's fact
+// commits its outcome and marks its id processed, and the daemon stops before its acknowledgement
+// reaches the server. A restarted daemon is delivered the same notice, under the same id, after the
+// acknowledgement window, finds the id processed and drops it as already applied, and the notice
+// is acknowledged. The outcome is the one the first delivery applied: an expired notice's one
+// warning line and no copy, a lost notice's one info line and one copy, which carries the original
+// payload whole. The line names the payload's kind and the read state as the producer wrote it, a
+// present empty string included, and none where it wrote none. Then a notice of the same
+// publication, its id differing in its nonce alone, is a notice of its own and ends again. The read
+// state neither passes the id's mark nor asks for another copy.
 func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	t.Parallel()
 	r := newStoredNoticeRig(t)
@@ -551,9 +556,39 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 			return line["source"] != intake.KeptNoticeSource || line["event_id"] != id || delivered < 2
 		})
 	}
-	for _, name := range []string{"expired", "expired-read-state-unknown", "expired-read-state-unfamiliar"} {
+	appliedOnce := func(c storedNoticeCase, when string) {
+		t.Helper()
+		body := c.body(t)
+		var original record.Notice
+		decoder := json.NewDecoder(strings.NewReader(body.Payload))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&original); err != nil {
+			t.Fatalf("decode the original payload of %s: %v", c.Name, err)
+		}
+		row := rowOf(t, c)
+		level, copies := "WARN", []storedCopy{}
+		if body.Reason == storedLost {
+			copied := original
+			copied.Resends, copied.ResendOf = 1, row
+			level, copies = "INFO", []storedCopy{{issue: "INFRA-12", notice: copied, of: row}}
+		}
+		lines := r.keyed(level, record.OutboxKey(row))
+		if len(lines) != 1 || lines[0]["reason"] != body.Reason || lines[0]["kind"] != string(original.Kind) {
+			t.Errorf("%s %s wrote the %s lines %v, want one naming its reason %s and its payload's kind %s", c.Name, when, level, lines, body.Reason, original.Kind)
+		}
+		for _, line := range lines {
+			if state, named := readStateOf(line); named != (body.ReadState != nil) || named && state != *body.ReadState {
+				t.Errorf("%s %s wrote the line %v naming the read state %q (%t), want it as the producer wrote it, %v", c.Name, when, line, state, named, body.ReadState)
+			}
+		}
+		if got := r.copiesOf(row); len(got) != len(copies) || len(copies) != 0 && !reflect.DeepEqual(got, copies) {
+			t.Errorf("%s %s queued %+v, want %+v", c.Name, when, got, copies)
+		}
+	}
+	names := []string{"expired", "expired-read-state-unknown", "expired-read-state-unfamiliar", "expired-read-state-empty", "expired-recovered-unsettled",
+		"expired-rebuilt-orphan", "lost-read-state-unfamiliar"}
+	for _, name := range names {
 		c := storedNoticeNamed(t, name)
-		key := record.OutboxKey(rowOf(t, c))
 		seq := r.publish(c)
 
 		conn := r.connect()
@@ -561,9 +596,10 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		if err := testwait.Receive(t, "the daemon's consumers ending as its connection closes after "+name+"'s commit", done); err == nil {
 			t.Fatalf("the consumers whose connection closed ended with no error")
 		}
-		if warnings := r.keyed("WARN", key); len(warnings) != 1 || !slices.Contains(r.processed(), c.NatsMsgID) {
-			t.Fatalf("after %s's commit the warnings are %v and the processed ids %q, want its end and its id", name, warnings, r.processed())
+		if !slices.Contains(r.processed(), c.NatsMsgID) {
+			t.Fatalf("after %s's commit the processed ids are %q, want its id", name, r.processed())
 		}
+		appliedOnce(c, "applied")
 		if info := r.keptInfo(); info.AckFloor.Stream >= seq {
 			t.Fatalf("%s's acknowledgement reached the server (floor %d at sequence %d), want it lost with the connection", name, info.AckFloor.Stream, seq)
 		}
@@ -571,9 +607,7 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 		_, stop := r.run(r.connect(), r.handler())
 		r.acknowledged(seq)
 		stop()
-		if warnings := r.keyed("WARN", key); len(warnings) != 1 {
-			t.Errorf("%s delivered again wrote the warnings %v, want its one end", name, warnings)
-		}
+		appliedOnce(c, "delivered again")
 		if dropped := duplicateOf(c.NatsMsgID); len(dropped) != 1 {
 			t.Errorf("%s's second delivery wrote %v, want one line dropping it as applied under its complete id", name, dropped)
 		}
@@ -591,10 +625,13 @@ func TestTheDaemonAppliesAStoredExpiryNoticeOnce(t *testing.T) {
 	if warnings := r.keyed("WARN", record.OutboxKey(rowOf(t, first))); len(warnings) != 2 {
 		t.Errorf("a notice of the same publication under another nonce wrote the warnings %v, want an end of its own beside the first", warnings)
 	}
-	if copies := r.copies(); len(copies) != 0 {
-		t.Errorf("queued %+v, want no copy", copies)
+	if copies := r.copiesOf(rowOf(t, first)); len(copies) != 0 {
+		t.Errorf("the notice of the same publication under another nonce queued %+v, want no copy", copies)
 	}
-	want := []string{first.NatsMsgID, storedNoticeNamed(t, "expired-read-state-unknown").NatsMsgID, storedNoticeNamed(t, "expired-read-state-unfamiliar").NatsMsgID, again.NatsMsgID}
+	want := []string{again.NatsMsgID}
+	for _, name := range names {
+		want = append(want, storedNoticeNamed(t, name).NatsMsgID)
+	}
 	if got := r.processed(); !slices.Equal(got, slices.Sorted(slices.Values(want))) {
 		t.Errorf("the stored notices marked processed are %q, want each complete id whole, %q", got, want)
 	}
