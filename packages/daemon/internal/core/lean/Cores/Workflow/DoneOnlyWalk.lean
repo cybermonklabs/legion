@@ -568,6 +568,10 @@ theorem KeepsDone.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' kd_step
 
+theorem KeepsDone.readForward {a x : Stepping} {t : Task} {head : String} (h : KeepsDone a x) :
+    KeepsDone a (readForward x t head) :=
+  readForward_of (P := KeepsDone a) h (fun _ _ => KeepsDone.emit h) t head
+
 theorem KeepsDone.waitAttestation {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
     KeepsDone a (waitAttestation x ti) := by
   ok_unfold [Workflow.waitAttestation]
@@ -823,7 +827,9 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
       · exact KeepsDone.returnMoved hp
       · split
         · exact KeepsDone.rejoinAttester hp
-        · exact hp
+        · split
+          · exact KeepsDone.readForward hp
+          · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`). -/
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :
