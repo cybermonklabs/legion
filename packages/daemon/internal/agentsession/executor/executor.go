@@ -165,8 +165,8 @@ type session struct {
 }
 
 // New opens the executor's directory, which no other executor may hold, and resumes the calls its
-// records leave unreported: it follows each running call, and each starting call whose toolwrap
-// lives, to its end, reports each exited one, and drops each starting record with no live toolwrap.
+// records hold: it follows each running call, and each starting call whose toolwrap lives, to its
+// end, reports each exited one, and drops each starting record with no live toolwrap.
 func New(cfg Config) (*Executor, error) {
 	switch {
 	case cfg.ID == "", cfg.Dir == "", len(cfg.Toolwrap) == 0, cfg.Resolve == nil, cfg.Log == nil, cfg.Start == nil:
@@ -243,7 +243,7 @@ func (e *Executor) resume() error {
 			switch {
 			case rec.State == StateStarting && !alive(rec.Supervisor, rec.SupervisorStart):
 				e.dropStarting(rec)
-			case rec.State == StateStarting, rec.State == StateRunning, !rec.Reported:
+			default:
 				e.follow(sid, call, nil)
 			}
 		}
@@ -605,7 +605,7 @@ func (e *Executor) killStarting(sid uuid.UUID, call string, rec *Record) error {
 }
 
 // Reconcile sorts calls as live, exited or missing (Reconciliation), and follows each live or
-// unreported call to its result. A starting record is live while its toolwrap lives, and missing
+// exited call to its result. A starting record is live while its toolwrap lives, and missing
 // once no toolwrap of it is left, when the record is dropped. A running record whose toolwrap and
 // tool are both gone with no exit recorded is exited, as a call whose end is unknown.
 func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, error) {
@@ -644,9 +644,7 @@ func (e *Executor) Reconcile(ctx context.Context, r Reconcile) (Reconciliation, 
 			e.follow(r.Session, call, nil)
 		default:
 			out.Exited = append(out.Exited, call)
-			if !rec.Reported {
-				e.follow(r.Session, call, nil)
-			}
+			e.follow(r.Session, call, nil)
 		}
 	}
 	return out, nil

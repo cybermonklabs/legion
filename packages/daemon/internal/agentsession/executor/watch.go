@@ -67,9 +67,6 @@ func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}
 		if err != nil || rec == nil {
 			return err
 		}
-		if rec.Reported {
-			return nil
-		}
 		out.epoch = rec.Epoch
 		if rec.State == StateExited {
 			return out.finish(rec)
@@ -222,8 +219,8 @@ func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
 	}
 }
 
-// finish appends the rest of the output and the call's result, marks the record reported and
-// deletes the output file, whose bytes are in the log now.
+// finish appends the rest of the output and the call's result, then deletes the call's record and
+// files: the log holds its bytes and its result now, so the record has nothing left to tell.
 func (o *output) finish(rec *Record) error {
 	if err := o.pump(true); err != nil {
 		return err
@@ -255,23 +252,7 @@ func (o *output) finish(rec *Record) error {
 	}
 	s := o.e.session(o.sid)
 	defer s.mu.Unlock()
-	path := recordPath(o.e.cfg.Dir, o.sid, o.call)
-	now, err := readRecord(path)
-	if err != nil || now == nil {
-		return err
-	}
-	now.Reported = true
-	if err := writeRecord(path, now); err != nil {
-		return err
-	}
-	for _, path := range []string{outputPath(o.e.cfg.Dir, o.sid, o.call), stdinPath(o.e.cfg.Dir, o.sid, o.call)} {
-		if err := removeFile(path); err != nil {
-			return err
-		}
-	}
-	if info, err := os.Stat(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && info.Size() == 0 {
-		_ = removeFile(logPath(o.e.cfg.Dir, o.sid, o.call))
-	}
+	o.e.removeCall(o.sid, o.call)
 	return nil
 }
 

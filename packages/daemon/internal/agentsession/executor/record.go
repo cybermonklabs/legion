@@ -43,7 +43,7 @@ const (
 // outlives every process that wrote it. Supervisor is toolwrap's pid and PID the tool's, which is
 // also its process group; each start is the process's start time in clock ticks since boot
 // (/proc/<pid>/stat field 22), so a pid the kernel gave to another process is never taken for
-// the call's. Reported is set once the call's result is in the log.
+// the call's. The executor deletes a record once the log holds its call's result.
 type Record struct {
 	State           State     `json:"state"`
 	Session         uuid.UUID `json:"session"`
@@ -59,7 +59,6 @@ type Record struct {
 	ExitCode        *int      `json:"exit_code,omitempty"`
 	Signal          string    `json:"signal,omitempty"`
 	Ended           Ending    `json:"ended,omitempty"`
-	Reported        bool      `json:"reported,omitempty"`
 }
 
 // callID is the form of a call id the executor names files after. Providers' call ids

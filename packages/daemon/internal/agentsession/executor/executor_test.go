@@ -310,6 +310,31 @@ func TestNULAndInvalidBytesReachTheChunksExactlyAndTheTextAsReplacements(t *test
 	}
 }
 
+// A record goes once the log holds its call's result, so the executor's directory, which New reads
+// whole, does not grow with a session's history. The control keeps every record: the count stays
+// at the number of calls.
+func TestACallWhoseResultIsInTheLogLeavesNoRecord(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	const calls = 5
+	for i := range calls {
+		r.run("call-"+strconv.Itoa(i), `true`)
+	}
+	for i := range calls {
+		r.result("call-" + strconv.Itoa(i))
+	}
+	records := func() int {
+		matches, err := filepath.Glob(filepath.Join(sessionDir(r.dir, r.sid), "*.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(matches)
+	}
+	if !testwait.Holds(10*time.Second, testwait.Poll, func() bool { return records() == 0 }) {
+		t.Fatalf("%d records left after %d calls whose results the log holds, want 0", records(), calls)
+	}
+}
+
 // A call's result says how it ended, and its process sees the session's environment and input
 // alone.
 func TestTheResultSaysHowTheCallEnded(t *testing.T) {
@@ -499,7 +524,7 @@ func TestReconcileFromRecords(t *testing.T) {
 		if res := r.result("ended"); text(res) != "done\n" || res.Status != event.StatusOK {
 			t.Fatalf("result %+v, want the collected output and exit", res)
 		}
-		testwait.Eventually(t, "the record to be reported", func() bool { return r.record("ended").Reported })
+		testwait.Eventually(t, "the record to go once its result is in the log", func() bool { return r.record("ended") == nil })
 		if _, n, _ := r.log.result(t, r.sid, "ended"); n != 1 {
 			t.Fatalf("%d results for one call, want 1", n)
 		}
@@ -659,18 +684,20 @@ func (r *rig) held(call string) (io.WriteCloser, *Record) {
 	return stdin, rec
 }
 
-// requireNotStarted waits for call's one result and requires an error for a call its record holds
-// as not started, with the tool's mark absent and the record reported.
+// requireNotStarted waits for call's one result and requires the result of a call recorded as not
+// started (its status and note as ending gives them), with the tool's mark absent and the record
+// gone once the result is in the log.
 func (r *rig) requireNotStarted(call string) {
 	r.t.Helper()
 	res := r.result(call)
-	if rec := r.record(call); res.Status != event.StatusError || rec == nil || rec.Ended != EndedNotStarted || fileExists(r.file("ran")) {
-		r.t.Fatalf("result %+v, record %+v; want an error for a call recorded as not started", res, rec)
+	status, note := ending(&Record{State: StateExited, Ended: EndedNotStarted})
+	if res.Status != status || len(res.Result.Content) != 2 || res.Result.Content[1].Text != note || fileExists(r.file("ran")) {
+		r.t.Fatalf("result %+v; want the result of a call recorded as not started", res)
 	}
 	if _, n, _ := r.log.result(r.t, r.sid, call); n != 1 {
 		r.t.Fatalf("%d results for %s, want 1", n, call)
 	}
-	testwait.Eventually(r.t, "the record of "+call+" to be reported", func() bool { return r.record(call).Reported })
+	testwait.Eventually(r.t, "the record of "+call+" to go", func() bool { return r.record(call) == nil })
 }
 
 // A driver in another process reaches the executor through Handler and Client, with each
