@@ -1029,6 +1029,10 @@ func (g *stepGen) pullRequest(task string) workflow.PullRequest {
 	if r.IntN(4) == 0 {
 		pr.MergeForward = g.mergeForward(pr.Head)
 	}
+	// The project's review_on_github: comment, taken from the head already drawn rather than a draw of
+	// its own, so every later draw, and with it each fixed seed's shape and rules (fuzzSeeds,
+	// stepRules), stays as it was.
+	pr.CommentReviews = slices.Index(genHeads, pr.Head)%2 == 0
 	return pr
 }
 

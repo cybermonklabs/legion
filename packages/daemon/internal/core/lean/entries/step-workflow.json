@@ -7876,9 +7876,9 @@
       "test": "TestLean_Progress_Stalls_readmit_needs_noMergeWaits"
     },
     {
-      "name": "Workflow.Progress.Stalls.reviewWrite_stalls",
+      "name": "Workflow.Progress.Stalls.reviewHandler_stalls",
       "module": "Cores.Workflow.ProgressStallsReview",
-      "test": "TestLean_Progress_Stalls_reviewWrite_stalls"
+      "test": "TestLean_Progress_Stalls_reviewHandler_stalls"
     },
     {
       "name": "Workflow.Progress.contract_of_L",
@@ -8054,6 +8054,51 @@
       "name": "Workflow.Witnesses.ReachMergeMissing.control_own_head_only",
       "module": "Cores.Workflow.Witnesses.ReachMergeMissing",
       "test": "TestLean_Witnesses_ReachMergeMissing_control_own_head_only"
+    },
+    {
+      "name": "Workflow.Progress.Holds.reviewHandler_unheld",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_reviewHandler_unheld"
+    },
+    {
+      "name": "Workflow.Progress.Holds.roundSettle_unheld",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_roundSettle_unheld"
+    },
+    {
+      "name": "Workflow.Progress.Holds.review_holds_none",
+      "module": "Cores.Workflow.ProgressHolds",
+      "test": "TestLean_Progress_Holds_review_holds_none"
+    },
+    {
+      "name": "Workflow.Progress.reviewHandler_passReadHead",
+      "module": "Cores.Workflow.ProgressPassHead",
+      "test": "TestLean_Progress_reviewHandler_passReadHead"
+    },
+    {
+      "name": "Workflow.Progress.roundSettle_passReadHead",
+      "module": "Cores.Workflow.ProgressPassHead",
+      "test": "TestLean_Progress_roundSettle_passReadHead"
+    },
+    {
+      "name": "Workflow.Progress.Writes.ledger_reviewHandler",
+      "module": "Cores.Workflow.ProgressWrites",
+      "test": "TestLean_Progress_Writes_ledger_reviewHandler"
+    },
+    {
+      "name": "Workflow.Progress.Writes.ledger_roundSettle",
+      "module": "Cores.Workflow.ProgressWrites",
+      "test": "TestLean_Progress_Writes_ledger_roundSettle"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_leaves_unstood",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_leaves_unstood"
+    },
+    {
+      "name": "Workflow.ReviewHandler.handler_cases",
+      "module": "Cores.Workflow.ReviewHandler",
+      "test": "TestLean_ReviewHandler_handler_cases"
     }
   ],
   "faults": [
