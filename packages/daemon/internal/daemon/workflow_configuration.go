@@ -36,7 +36,7 @@ func (w *workflowRuntime) useRankWake() {
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
-		Project: cfg.Project, Steps: cfg.Gates.Steps(), ReviewRoundCap: cfg.ReviewRoundCap,
+		Project: cfg.Project, Steps: cfg.Gates.Steps(),
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
@@ -48,12 +48,13 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 	}
 }
 
-// composeWorkflow is the workflow engine over records from engineCfg, its admission from cfg on
-// the daemon's one clock (workflowAdmission), and the chain every fact applies through
-// (admit.Handlers): the composition openWorkflow boots with. The runtime rig of the kept-facts
-// tests composes its handlers with it too, so it runs the daemon's own chain.
-func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
-	engine := workflow.New(records, engineCfg, log)
+// composeWorkflow is the workflow engine over records from engineCfg and the workflow core core
+// builds over it (workflow.CoreDoor), its admission from cfg on the daemon's one clock
+// (workflowAdmission), and the chain every fact applies through (admit.Handlers): the composition
+// openWorkflow boots with. The runtime rig of the kept-facts tests composes its handlers with it
+// too, so it runs the daemon's own chain.
+func composeWorkflow(records record.Store, cfg config.Config, engineCfg workflow.Config, core workflow.CoreDoor, clock func() time.Time, log *slog.Logger) (*workflow.Engine, *admit.Admission, []intake.Handler) {
+	engine := workflow.New(records, engineCfg, log, core)
 	admission := workflowAdmission(records, engine, cfg, clock, log)
 	return engine, admission, admit.Handlers(records, cfg.Project, engine, admission)
 }

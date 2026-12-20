@@ -55,6 +55,11 @@ const ownerCaseName = (key: string, set: OwnerCasesSet) =>
  * moment is before the first deploy record, which names none: no record shows what production
  * served then, so its parser and schema come from the case's own commit.
  *
+ * `moment` is the case's moment as the stage computes it (catch-up-capture.ts caseMoment): 1 µs
+ * before the earliest act it scores was written. `served` is the apply in force then, so its window
+ * `[appliedAt, until)` holds the moment. A case of twelve, B2 or B3 names it; a case of split names
+ * none, since its turn is not staged and its act is not chosen.
+ *
  * `links` are the `blocked_by` links between two children of the owner's work that the turn made
  * itself, each `{child, blocker}` as the case list document names it (`child ← blocker`): the
  * ends of each become tasks of one plan, the one fact a case of split changes (split-world.ts),
@@ -68,6 +73,7 @@ export const OwnerCase = z
     plans: z.array(issueKey).min(1),
     kind: z.enum(OWNER_WALK_KINDS),
     set: z.enum(OWNER_CASES_SETS),
+    moment: instant.optional(),
     fact: nonEmpty.optional(),
     served: z
       .strictObject({

@@ -372,7 +372,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 	logger := slog.New(slog.NewJSONHandler(&logged, nil))
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, logger, o) }()
+	go func() { done <- run(ctx, cfg, logger, bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -522,7 +522,7 @@ func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) 
 	o.workflowTokens, o.githubAPI = &workflowTokenRecorder{}, repositoriesGitHub(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(ctx, cfg, quietLogger(), o) }()
+	go func() { done <- run(ctx, cfg, quietLogger(), bootEnviron(cfg, o)) }()
 	defer func() {
 		cancel()
 		if err := <-done; err != nil {
