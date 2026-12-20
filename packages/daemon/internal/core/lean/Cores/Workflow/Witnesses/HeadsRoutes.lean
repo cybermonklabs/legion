@@ -180,7 +180,7 @@ theorem r2 :
     by decide +kernel⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
-  · exact ⟨_, _, EngineWrite.readyJoin mid2 2 (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
+  · exact ⟨_, _, EngineWrite.readyJoin mid2 2 (by decide +kernel) (by decide +kernel)⟩
   · unfold Contract
     refine ⟨?_, ?_, ?_, ⟨rankR, ?_⟩, ?_⟩ <;> decide +kernel
 

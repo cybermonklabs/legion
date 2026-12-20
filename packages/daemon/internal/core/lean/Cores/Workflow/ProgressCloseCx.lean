@@ -124,7 +124,7 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   induction hx with
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
-  | report hi _ => exact fun hm => (h _ hm).1 hi
+  | report hi _ _ => exact fun hm => (h _ hm).1 hi
   | read ha hr => exact fun hm => (h _ hm).2.2.2 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
@@ -149,7 +149,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   cases h with
   | owed _ ho => exact hO ho
   | held _ _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
-  | report _ hr => exact hR hr
+  | report _ _ hr => exact hR hr
   | read ha _ =>
     rcases ha with ha | ha
     · exact hnp ha
@@ -286,7 +286,7 @@ theorem merger_report_refused :
       (step mergeOwed (NewReport 200 mergerReport)).1.rows = [] ∧
       (step mergeOwed (NewReport 200 mergerReport)).1.tasks = mergeOwed.tasks ∧
       (step mergeOwed (NewReport 200 mergerReport)).2.map (·.refuse.code) = ["MERGE_NO_PULL_REQUEST"] :=
-  ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel), by decide +kernel,
+  ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel) (by decide +kernel), by decide +kernel,
     by decide +kernel, by decide +kernel⟩
 
 /-- `mergeOwed` with the issue's own pull request open at `hp`. -/
@@ -329,7 +329,7 @@ theorem fact_mergeAtClosedPull :
       factOf step mergeOwedOpen clearFact 300 [] [] = pullCleared mergeTaken ∧
       Inv (pullCleared mergeTaken) ∧ ¬ NoMergeAtClosedPull (pullCleared mergeTaken) ∧
       ¬ Progressing (fun _ => True) (pullCleared mergeTaken) := by
-  refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel), rfl,
+  refine ⟨by inv_dec (fun _ => 0), NextMove.report (by decide +kernel) (by decide +kernel) (by decide +kernel), rfl,
     fun _ h _ => absurd h (by decide +kernel), pullCleared_write, gitHub_clear_refused, by decide +kernel,
     by inv_dec (fun _ => 0), by decide +kernel, ?_⟩
   exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)

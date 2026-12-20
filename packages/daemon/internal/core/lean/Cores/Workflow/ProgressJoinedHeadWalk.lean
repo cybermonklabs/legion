@@ -14,10 +14,10 @@ The walk is `ProgressPassedNoMerge.lean`'s (itself `DoneOnlyWalk.lean`'s), for t
 acceptance). `KeepsJH a b`: `b` keeps `a`'s task count, each task's shape (`DoneOnly.shape`), and each task as `TaskJH`
 says: where the field reads it, its joined head is empty just where `a`'s is, and where `a`'s is empty it stands as
 `Unjoined` says (waiting for its join, unstarted, or ended); and every run of `b` is `a`'s or of a task whose joined head
-`a` holds (`HasHead`). A task moves out of `Unjoined`, or gains a run, only where its joined head is known (`HasHead`): the
-report's own task (its run, `ReportFresh`, and `RunJ`), a task the settle moves (it waits for its attestation), a task
-released from its agent's wait or its children's hold. The joined head a report writes is its commit, not empty
-(`ReadsCommit`), and only of the report's own task.
+`a` holds (`HasHead`). A task moves out of `Unjoined`, or gains a run, only where its joined head is known (`HasHead`):
+the report's own task (`hasHead_report`, from rules 9a and 14c since the C8 drop, ProgressProof 2026-12-20), a task the
+settle moves (it waits for its attestation), a task released from its agent's wait or its children's hold. The joined
+head a report writes is its commit, not empty (`ReadsCommit`), and only of the report's own task.
 -/
 
 namespace Workflow
@@ -48,19 +48,14 @@ def RefJH (u : Task) : Prop := (u.joinedHead = "" → u.joinedInputs = []) ∧ u
 
 /-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape; where the field reads it, out of
 `Unjoined` only where `a`'s task had a joined head (`HasHead`), with no joined head exactly where `a`'s task had none,
-then with its joined inputs, no run of `a` of its id at or before its place, and done only where `a`'s task was (no
-function this walk covers writes the head of a task that implements nothing but over a head, the engine's move on at
-an approval's head; the one that writes a head over none, `keepAttestations`, writes a report's commit, and the
-report's walk anchors after it; a task with no joined head moves only back, to its first attesting place, or is rerun
-from done there); and `a`'s task there as `RefJH` says. -/
+then with its joined inputs; and `a`'s task there as `RefJH` says. It reads no run since the C8 drop (ProgressProof
+2026-12-20): the invariant has no run clause, so the walk carries none. -/
 def TaskJH (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
     (Reads a.attests (a.tasks.getD i default) →
       (¬ Unjoined a T → (a.tasks.getD i default).joinedHead ≠ "") ∧
         ((a.tasks.getD i default).joinedHead = "" ↔ T.joinedHead = "") ∧
-        ((a.tasks.getD i default).joinedHead = "" → T.joinedInputs = (a.tasks.getD i default).joinedInputs ∧
-          (∀ r ∈ a.runs, r.task = (a.tasks.getD i default).id → r.place ≤ T.«at» → False) ∧
-          (isDone T = true → isDone (a.tasks.getD i default) = true)) ∧
+        ((a.tasks.getD i default).joinedHead = "" → T.joinedInputs = (a.tasks.getD i default).joinedInputs) ∧
           RefJH (a.tasks.getD i default))
 
 theorem reads_shape {b : Bool} {u v : Task} (h : shape u = shape v) : Reads b u ↔ Reads b v := by
@@ -73,36 +68,15 @@ theorem reads_shape {b : Bool} {u v : Task} (h : shape u = shape v) : Reads b u 
 theorem TaskJH.hasHead {a : State} {i : Nat} {t : Task} (hT : TaskJH a i t) (hnu : ¬ Unjoined a t) : HasHead a i :=
   fun hr => (hT.2 hr).1 hnu
 
-/-- A write that keeps the joined head and inputs, out of `Unjoined` only where `a`'s task had a joined head, at a place
-no run of `a` of its id reaches where it has none, done only where `t` was. These lemmas take every equality explicitly
-(no `by rfl` default): an application with an auto-parameter left gets no expected type, so a written task would be
-read off its first `rfl`. -/
-theorem TaskJH.keepGen {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
-    (hjh : T.joinedHead = t.joinedHead)
-    (hF : Reads a.attests (a.tasks.getD i default) → ¬ Unjoined a T → (a.tasks.getD i default).joinedHead ≠ "")
-    (hrun : Reads a.attests (a.tasks.getD i default) → (a.tasks.getD i default).joinedHead = "" →
-      ∀ r ∈ a.runs, r.task = (a.tasks.getD i default).id → r.place ≤ T.«at» → False)
-    (hdn : isDone T = true → isDone t = true) (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
-  ⟨hsh.trans hT.1, fun hr => ⟨hF hr, by rw [hjh]; exact (hT.2 hr).2.1,
-    fun h => ⟨hji.trans ((hT.2 hr).2.2.1 h).1, hrun hr h, fun hd => ((hT.2 hr).2.2.1 h).2.2 (hdn hd)⟩,
-    (hT.2 hr).2.2.2⟩⟩
-
-/-- `keepGen` at or before the written task's place. -/
-theorem TaskJH.keepAt {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
-    (hjh : T.joinedHead = t.joinedHead)
-    (hF : Reads a.attests (a.tasks.getD i default) → ¬ Unjoined a T → (a.tasks.getD i default).joinedHead ≠ "")
-    (hle : T.«at» ≤ t.«at») (hdn : isDone T = true → isDone t = true)
-    (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
-  hT.keepGen hsh hjh hF (fun hr h r hr' he hp => ((hT.2 hr).2.2.1 h).2.1 r hr' he (Int64.le_trans hp hle)) hdn hji
-
-/-- A write that keeps the joined head and inputs and the place, out of `Unjoined` only where `a`'s task had a joined
-head. -/
+/-- A write that keeps the joined head and inputs, out of `Unjoined` only where `a`'s task had a joined head. These
+lemmas take every equality explicitly (no `by rfl` default): an application with an auto-parameter left gets no
+expected type, so a written task would be read off its first `rfl`. -/
 theorem TaskJH.keep {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
     (hjh : T.joinedHead = t.joinedHead)
     (hF : Reads a.attests (a.tasks.getD i default) → ¬ Unjoined a T → (a.tasks.getD i default).joinedHead ≠ "")
-    (hdn : isDone T = true → isDone t = true) (hat : T.«at» = t.«at»)
     (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
-  hT.keepAt hsh hjh hF (by rw [hat]; exact Int64.le_refl _) hdn hji
+  ⟨hsh.trans hT.1, fun hr => ⟨hF hr, by rw [hjh]; exact (hT.2 hr).2.1,
+    fun h => hji.trans ((hT.2 hr).2.2.1 h), (hT.2 hr).2.2.2⟩⟩
 
 /-- A running task is not done. -/
 theorem isDone_running {T : Task} (h : T.state = TaskRunning) : isDone T = false := by
@@ -128,52 +102,25 @@ theorem TaskJH.congr {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh
       firstAttesting_line (shape_eq hsh).2.2
     unfold Unjoined Progress.Unstarted at hU ⊢
     rw [hw, hst, hat, hf, attestedInputs_shape (s := a) (s' := a) rfl rfl hsh t.«at»]
-    exact hU)) (fun hd => by unfold isDone at hd ⊢; rw [← hst]; exact hd) hat hji
+    exact hU)) hji
 
 /-- A write that keeps a done or verifying task ended. -/
 theorem TaskJH.ended {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
-    (hjh : T.joinedHead = t.joinedHead) (hst : T.state = TaskDone ∨ T.state = TaskVerifying) (hd : isDone t = true)
-    (hat : T.«at» = t.«at») (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
-  hT.keep hsh hjh (fun _ hnu => absurd (Or.inr (Or.inr (Or.inr hst))) hnu) (fun _ => hd) hat hji
+    (hjh : T.joinedHead = t.joinedHead) (hst : T.state = TaskDone ∨ T.state = TaskVerifying)
+    (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
+  hT.keep hsh hjh (fun _ hnu => absurd (Or.inr (Or.inr (Or.inr hst))) hnu) hji
 
 theorem TaskJH.joinWait {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
     (hjh : T.joinedHead = t.joinedHead) (hw : T.wait = WaitJoin) (hst : T.state = TaskRunning)
-    (hat : T.«at» = t.«at») (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
-  hT.keep hsh hjh (fun _ hnu => absurd (Or.inl ⟨hw, hst⟩) hnu)
-    (fun hd => absurd ((isDone_running hst).symm.trans hd) (by decide)) hat hji
+    (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
+  hT.keep hsh hjh (fun _ hnu => absurd (Or.inl ⟨hw, hst⟩) hnu) hji
 
 /-- A write that makes a task wait for its attestation, at or past its first attesting place, attesting an input there. -/
 theorem TaskJH.attestWait {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
     (hjh : T.joinedHead = t.joinedHead) (hw : T.wait = WaitAttestation) (hst : T.state = TaskRunning)
-    (hf : firstAttesting T ≤ T.«at» ∧ attestedInputs a T T.«at» ≠ []) (hat : T.«at» = t.«at»)
+    (hf : firstAttesting T ≤ T.«at» ∧ attestedInputs a T T.«at» ≠ [])
     (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
-  hT.keep hsh hjh (fun _ hnu => absurd (Or.inr (Or.inl ⟨hw, hst, hf.1, hf.2⟩)) hnu)
-    (fun hd => absurd ((isDone_running hst).symm.trans hd) (by decide)) hat hji
-
-/-- A rejoin to the first attesting place (`rejoinAttester`, `SettleAttest.Rejoined`) of a task that stood there or past
-it where it has no joined head: it waits for its join, back or at its place. -/
-theorem TaskJH.rejoinBack {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
-    (hjh : T.joinedHead = t.joinedHead) (hw : T.wait = WaitJoin) (hst : T.state = TaskRunning)
-    (hle : Reads a.attests (a.tasks.getD i default) → (a.tasks.getD i default).joinedHead = "" → T.«at» ≤ t.«at»)
-    (hji : T.joinedInputs = t.joinedInputs) : TaskJH a i T :=
-  hT.keepGen hsh hjh (fun _ hnu => absurd (Or.inl ⟨hw, hst⟩) hnu)
-    (fun hr h r hr' he hp => ((hT.2 hr).2.2.1 h).2.1 r hr' he (Int64.le_trans hp (hle hr h)))
-    (fun hd => absurd ((isDone_running hst).symm.trans hd) (by decide)) hji
-
-/-- A rejoin of a task waiting for its attestation, running: where it has no joined head, it stands at or past its first
-attesting place (`Unjoined`), so the rejoin moves it back. -/
-theorem TaskJH.rejoinWaiting {a : State} {i : Nat} {t : Task} (hT : TaskJH a i t) (hw : t.wait = WaitAttestation)
-    (hst : t.state = TaskRunning) :
-    Reads a.attests (a.tasks.getD i default) → (a.tasks.getD i default).joinedHead = "" → firstAttesting t ≤ t.«at» := by
-  intro hr h
-  by_cases hU : Unjoined a t
-  · rcases hU with ⟨hw', -⟩ | ⟨-, -, hf, -⟩ | ⟨-, hw', -⟩ | hd | hd
-    · rw [hw] at hw'; exact absurd hw' (by decide)
-    · exact hf
-    · rw [hw] at hw'; exact absurd hw' (by decide)
-    · rw [hst] at hd; exact absurd hd (by decide)
-    · rw [hst] at hd; exact absurd hd (by decide)
-  · exact absurd h ((hT.2 hr).1 hU)
+  hT.keep hsh hjh (fun _ hnu => absurd (Or.inr (Or.inl ⟨hw, hst, hf.1, hf.2⟩)) hnu) hji
 
 /-- A write that keeps the joined head and inputs of a task whose index had a joined head in `a`. -/
 theorem TaskJH.headed {a : State} {i : Nat} {t T : Task} (hT : TaskJH a i t) (hsh : shape T = shape t)
@@ -322,21 +269,15 @@ abbrev EnterJH (a : Stepping) (t : Task) : Prop := TaskJH a.s (taskIndex a.s.tas
 /-- The task of `t`'s id has a joined head in `a` where the field reads it. -/
 abbrev EnterHead (a : Stepping) (t : Task) : Prop := HasHead a.s (taskIndex a.s.tasks t.id).1
 
-/-- Each task of `a` keeps the field (`JGt`), and where the field reads it, it is as `RefJH` says and, with no joined
-head, no run of its id stands at or before its place (`RunJ`), so the walk starts at `a`. -/
 def StartsJH (a : Stepping) : Prop :=
   ∀ i, Progress.JoinedHead.JGt a.s (a.s.tasks.getD i default) ∧
-    (Reads a.s.attests (a.s.tasks.getD i default) → RefJH (a.s.tasks.getD i default) ∧
-      ((a.s.tasks.getD i default).joinedHead = "" → ∀ r ∈ a.s.runs, r.task = (a.s.tasks.getD i default).id →
-        r.place ≤ (a.s.tasks.getD i default).«at» → False))
+    (Reads a.s.attests (a.s.tasks.getD i default) → RefJH (a.s.tasks.getD i default))
 
 theorem TaskJH.refl {a : State} {i : Nat}
     (h : Progress.JoinedHead.JGt a (a.tasks.getD i default))
-    (hR : Reads a.attests (a.tasks.getD i default) → RefJH (a.tasks.getD i default) ∧
-      ((a.tasks.getD i default).joinedHead = "" → ∀ r ∈ a.runs, r.task = (a.tasks.getD i default).id →
-        r.place ≤ (a.tasks.getD i default).«at» → False)) :
+    (hR : Reads a.attests (a.tasks.getD i default) → RefJH (a.tasks.getD i default)) :
     TaskJH a i (a.tasks.getD i default) := by
-  refine ⟨rfl, fun hr => ⟨fun hnu => ?_, Iff.rfl, fun hj => ⟨rfl, (hR hr).2 hj, id⟩, (hR hr).1⟩⟩
+  refine ⟨rfl, fun hr => ⟨fun hnu => ?_, Iff.rfl, fun _ => rfl, hR hr⟩⟩
   rcases h hr with h1 | h1 | h1 | h1 | h1 | h1
   · exact h1
   · exact absurd (Or.inl h1) hnu
@@ -881,9 +822,9 @@ elab "kj_step" cond:(&" cond")? : tactic => withMainContext do
     if hd == some ``Workflow.SettleAttest.Rejoined then
       evalTactic (← `(tactic| first
         | (refine TaskJH.headed (KeepsJH.task ?_ _) rfl rfl ?hh; case hh => assumption)
-        | (refine TaskJH.rejoinBack (KeepsJH.task ?_ _) rfl rfl rfl rfl ?hle rfl; case hle => assumption)
+        | (refine TaskJH.joinWait (KeepsJH.task ?_ _) rfl rfl rfl rfl rfl)
         | (refine TaskJH.headed (ListJH.task ?_ _) rfl rfl ?hh; case hh => assumption)
-        | (refine TaskJH.rejoinBack (ListJH.task ?_ _) rfl rfl rfl rfl ?hle rfl; case hle => assumption)
+        | (refine TaskJH.joinWait (ListJH.task ?_ _) rfl rfl rfl rfl rfl)
         | fail "kj_step: no rejoin closer"))
       return
     throwError "kj_step: no closer for {T}"
@@ -1065,25 +1006,13 @@ theorem not_unjoined_of_idle {a : State} {T : Task} (hst : T.state = TaskRunning
   · rw [hst] at h; exact absurd h (by decide)
   · rw [hst] at h; exact absurd h (by decide)
 
-/-- What a rejoin of the task at `ti` of `y` reads of the reference `a`: where the field reads `a`'s task there and it
-has no joined head, no run of `a` of its id stands at or before the first attesting place the rejoin moves it to. -/
-def RejoinOK (a y : Stepping) (ti : Nat) : Prop :=
-  Reads a.s.attests (a.s.tasks.getD ti default) → (a.s.tasks.getD ti default).joinedHead = "" →
-    ∀ r ∈ a.s.runs, r.task = (a.s.tasks.getD ti default).id → r.place ≤ firstAttesting (y.s.tasks.getD ti default) →
-      False
-
-theorem rejoinOK_of_hasHead {a y : Stepping} {ti : Nat} (hH : HasHead a.s ti) : RejoinOK a y ti :=
-  fun hr hj => absurd hj (hH hr)
-
-/-- The rejoin of a task (`rejoinAttester`): back at its first attesting place, running, waiting for its join; its runs
-as `RejoinOK` reads them. -/
-theorem KeepsJH.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsJH a x) (hG : RejoinOK a x ti) :
+/-- The rejoin of a task (`rejoinAttester`): back at its first attesting place, running, waiting for its join, which
+`JGt` admits whatever the runs (the C8 drop, ProgressProof 2026-12-20). -/
+theorem KeepsJH.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsJH a x) :
     KeepsJH a (rejoinAttester x ti) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' kj_step
-  all_goals
-    exact TaskJH.keepGen (KeepsJH.task h ti) rfl rfl (fun _ hnu => absurd (Or.inl ⟨rfl, rfl⟩) hnu) hG
-      (fun hd => absurd ((isDone_running rfl).symm.trans hd) (by decide)) rfl
+  all_goals exact TaskJH.joinWait (KeepsJH.task h ti) rfl rfl rfl rfl rfl
 
 /-- The head the reference held at the index a stepping finds for a task of another, where that task stood out of
 `Unjoined`. -/
@@ -1094,49 +1023,6 @@ theorem hasHead_of_settled {a y z : Stepping} (hz : KeepsJH a z) (hy : KeepsJH a
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
   rw [hy.index, ← hz.index, ← hk', Rows.taskIndex_nodup hz.nodup hk]
   exact (hz.task k).hasHead (by rw [hk']; exact hnu)
-
-/-- A rejoin, at the index a stepping finds, of a task of another that was passed, or running and waiting for its
-attestation: one stood out of `Unjoined`, the other at or past its first attesting place where it has no joined head. -/
-theorem rejoinOK_of_mem {a y z : Stepping} (hz : KeepsJH a z) (hy : KeepsJH a y) {t : Task} (ht : t ∈ z.s.tasks)
-    (hg : t.state = TaskPassed ∨ (t.state = TaskRunning ∧ t.wait = WaitAttestation)) :
-    RejoinOK a y (taskIndex y.s.tasks t.id).1 := by
-  rcases hg with hp | ⟨hst, hw⟩
-  · exact rejoinOK_of_hasHead (hasHead_of_settled hz hy ht
-      (not_unjoined_of_state (by rw [hp]; decide) (by rw [hp]; decide) (by rw [hp]; decide)))
-  obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
-  have hk' : z.s.tasks.getD k default = z.s.tasks[k] := by
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
-  have hidx : (taskIndex y.s.tasks z.s.tasks[k].id).1 = k := by
-    rw [hy.index, ← hz.index, ← hk', Rows.taskIndex_nodup hz.nodup hk]
-  rw [hidx]
-  intro hr hj r hr' he hp
-  have hT := hz.task k
-  rw [hk'] at hT
-  have hf : firstAttesting (y.s.tasks.getD k default) = firstAttesting z.s.tasks[k] :=
-    firstAttesting_line ((shape_eq ((hy.task k).1.trans hT.1.symm)).2.2)
-  rw [hf] at hp
-  exact ((hT.2 hr).2.2.1 hj).2.1 r hr' he (Int64.le_trans hp (hT.rejoinWaiting hw hst hr hj))
-
-/-- A done task of the reference that the field reads with no joined head has no run (`Progress.JoinedHead.DoneNoRun`),
-read at an index. -/
-def DoneNoRunI (a : State) : Prop :=
-  ∀ i, Reads a.attests (a.tasks.getD i default) → (a.tasks.getD i default).joinedHead = "" →
-    isDone (a.tasks.getD i default) = true → ∀ r ∈ a.runs, r.task ≠ (a.tasks.getD i default).id
-
-/-- The rerun of a done task (`rerunStep`), at the index a stepping finds for a done task of another: where the field
-reads it with no joined head, the reference's task was done there too (`TaskJH`), so it has no run (`DoneNoRunI`). -/
-theorem rejoinOK_of_done {a y z : Stepping} (hz : KeepsJH a z) (hy : KeepsJH a y) (hD : DoneNoRunI a.s) {t : Task}
-    (ht : t ∈ z.s.tasks) (hd : isDone t = true) : RejoinOK a y (taskIndex y.s.tasks t.id).1 := by
-  obtain ⟨k, hk, rfl⟩ := List.getElem_of_mem ht
-  have hk' : z.s.tasks.getD k default = z.s.tasks[k] := by
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hk, Option.getD_some]
-  have hidx : (taskIndex y.s.tasks z.s.tasks[k].id).1 = k := by
-    rw [hy.index, ← hz.index, ← hk', Rows.taskIndex_nodup hz.nodup hk]
-  rw [hidx]
-  intro hr hj r hr' he _
-  have hT := hz.task k
-  rw [hk'] at hT
-  exact hD k hr hj (((hT.2 hr).2.2.1 hj).2.2 hd) r hr' he
 
 theorem KeepsJH.joinCarried {a x : Stepping} (h : KeepsJH a x) : KeepsJH a (joinCarried x) := by
   ok_unfold [Workflow.joinCarried]
@@ -1473,7 +1359,7 @@ theorem KeepsJH.returnLacking {a x : Stepping} (h : KeepsJH a x) : KeepsJH a (re
             rcases hru.1.1.2 with hp' | ⟨⟨hr', hw'⟩, -⟩
             · exact Or.inl hp'
             · exact Or.inr ⟨hr', hw'⟩
-          exact KeepsJH.rejoinAttester hp (rejoinOK_of_mem h hp ht hg)
+          exact KeepsJH.rejoinAttester hp
         · exact hp
 
 /-- The return of attested work, through its trace (`returnAttested_input_trace`, `ProofsReturn.lean`), of a reviewer's
@@ -1649,7 +1535,7 @@ theorem hasHead_of_current {a y z : Stepping} (hz : KeepsJH a z) (hy : KeepsJH a
   · rw [hw.2] at hw'; exact absurd hw' (by decide)
   · refine joinedCurrent_head hc (joinIds_of_attested hz.shapes himp hai) ?_ ?_
     · rw [← hk']; exact h2.1 hj
-    · rw [← hk', (h3 hj).1]; exact h4.1 hj
+    · rw [← hk', h3 hj]; exact h4.1 hj
   · rw [hw.2] at hw'; exact absurd hw' (by decide)
   · rw [hw.1] at hd; exact absurd hd (by decide)
   · rw [hw.1] at hd; exact absurd hd (by decide)
@@ -1703,8 +1589,6 @@ theorem KeepsJH.settlePass {a x : Stepping} (h : KeepsJH a x) : KeepsJH a (settl
   repeat' kj_step
   all_goals first
     | exact hasHead_of_current hF ‹_› ‹_› (guard_current (by assumption)) (waitGuard (by assumption))
-    | exact rejoinOK_of_hasHead (hasHead_of_settled hF ‹_› ‹_› (rejoinGuard1 (by assumption)))
-    | exact rejoinOK_of_mem hF ‹_› ‹_› (Or.inr (rejoinGuard2 (by assumption)))
 
 theorem kj_foldl_mem {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsJH a init) (hf : ∀ y t, t ∈ l → KeepsJH a y → KeepsJH a (f y t)) : KeepsJH a (l.foldl f init) := by
@@ -1729,46 +1613,23 @@ theorem rerunDone_id {y : Stepping} (h : ∀ t ∈ y.s.tasks, rerunsDone y.s t =
   · rfl
   · exact rerunDone_same _ h y
 
-/-- The rerun of the done attesters: out of the workflow or in an ended state it takes none; else each done task it
-rejoins that the field reads with no joined head has no run (`DoneNoRun`). -/
-theorem KeepsJH.rerunDone {a x : Stepping} (h : KeepsJH a x)
-    (hB : x.s.outOfWorkflow = true ∨ Progress.Heads.EndedState x.s ∨ DoneNoRunI a.s) : KeepsJH a (rerunDone x) := by
-  rcases hB with ho | hE | hD
-  · rw [rerunDone_id fun t _ => by simp [rerunsDone, ho]]; exact h
-  · rw [rerunDone_id fun t _ => Progress.Heads.rerunsDone_ended hE t]; exact h
-  · unfold Workflow.rerunDone
+/-- The rerun of the done attesters (`rerunDone`): each task it rejoins is written running and waiting for its join,
+which `JGt` admits whatever the runs (the C8 drop, ProgressProof 2026-12-20). -/
+theorem KeepsJH.rerunDone {a x : Stepping} (h : KeepsJH a x) : KeepsJH a (rerunDone x) := by
+  unfold Workflow.rerunDone
+  split
+  · exact h
+  · refine kj_foldl_mem h fun y t ht hy => ?_
+    unfold rerunStep
     split
-    · exact h
-    · refine kj_foldl_mem h fun y t ht hy => ?_
-      unfold rerunStep
-      split
-      · rename_i hc
-        have hd : isDone t = true := by
-          simp only [rerunsDone, Bool.and_eq_true, beq_iff_eq] at hc
-          unfold isDone
-          rw [hc.1.1.1.1.1.1]
-          decide
-        exact KeepsJH.rejoinAttester hy (rejoinOK_of_done h hy hD ht hd)
-      · exact hy
+    · exact KeepsJH.rejoinAttester hy
+    · exact hy
 
-/-- The settle of the attestations, its pass (the rerun of the done attesters, then `settlePass`) repeated until a pass
-changes nothing, as each pass: out of the workflow or in an ended state the rerun takes no task, and a pass keeps
-either; else the reference's done tasks with no joined head have no run (`DoneNoRun`). -/
-theorem KeepsJH.settleAttestations {a x : Stepping} (h : KeepsJH a x)
-    (hB : x.s.outOfWorkflow = true ∨ Progress.Heads.EndedState x.s ∨ DoneNoRunI a.s) :
-    KeepsJH a (settleAttestations x) := by
-  refine (SettleRepeat.settle_inv
-    (fun y => KeepsJH a y ∧ (y.s.outOfWorkflow = true ∨ Progress.Heads.EndedState y.s ∨ DoneNoRunI a.s))
-    (fun y hy => ?_) x ⟨h, hB⟩).1
-  obtain ⟨hk, hb⟩ := hy
-  unfold settlePassDone
-  rcases hb with ho | hE | hD
-  · rw [rerunDone_id fun t _ => by simp [rerunsDone, ho]]
-    exact ⟨KeepsJH.settlePass hk, Or.inl (Ow.settlePass (O := true) ho)⟩
-  · rw [rerunDone_id fun t _ => Progress.Heads.rerunsDone_ended hE t]
-    obtain ⟨h1, h2⟩ := Progress.Heads.settlePass_ended hE
-    exact ⟨KeepsJH.settlePass hk, Or.inr (Or.inl (Progress.Heads.ended_of_eq hE h1 h2))⟩
-  · exact ⟨KeepsJH.settlePass (KeepsJH.rerunDone hk (Or.inr (Or.inr hD))), Or.inr (Or.inr hD)⟩
+/-- The settle of the attestations, its pass (the rerun of the done attesters, then `settlePass`) repeated until a
+pass changes nothing, as each pass. -/
+theorem KeepsJH.settleAttestations {a x : Stepping} (h : KeepsJH a x) : KeepsJH a (settleAttestations x) :=
+  SettleRepeat.settle_inv (fun y => KeepsJH a y)
+    (fun y hy => KeepsJH.settlePass (KeepsJH.rerunDone hy)) x h
 
 theorem KeepsJH.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsJH a x) : KeepsJH a (tellLateReview x ti entry c row) := by
@@ -1883,8 +1744,7 @@ theorem startsJH_of_kept {s : State} (hK : Progress.JoinedHead.JoinedHeadKept s)
   · have hm : s.tasks.getD i default ∈ s.tasks := by
       rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, Option.getD_some]
       exact List.getElem_mem hi
-    refine ⟨hK.2.2.1 _ hm, fun hr => ⟨⟨fun hj => hK.2.2.2.1 _ hm hr hj, hK.1 _ hm hr.2.1⟩,
-      fun hj r hr' he hp => hK.2.1 r hr' _ hm he.symm hp hr hj⟩⟩
+    exact ⟨hK.2.1 _ hm, fun hr => ⟨fun hj => hK.2.2.1 _ hm hr hj, hK.1 _ hm hr.2.1⟩⟩
   · have hnr : ¬ Reads s.attests (s.tasks.getD i default) := by
       rw [getD_default_of_le (by omega)]
       rintro ⟨-, -, ⟨p, hp⟩, -⟩
@@ -1892,32 +1752,41 @@ theorem startsJH_of_kept {s : State} (hK : Progress.JoinedHead.JoinedHeadKept s)
       exact absurd hp (by decide)
     exact ⟨fun hr => absurd hr hnr, fun hr => absurd hr hnr⟩
 
-/-- The report's task, running at a step whose phase the report is current at, has a joined head where the field reads
-it: the report is of that step's role (`ReportOfStep`) and of a run (`ReportServing`: a report serving no run names a
-task the state holds, which `Serves` refuses), so it names that step's run (`ReportFresh`), and a task with a run has a
-joined head (`RunJ`). -/
+/-- **A taken report's task, running at a step it is current at, has a joined head where the field reads it**
+(ProgressProof 2026-12-20, the C8 drop: this lemma read a run of the task before it, which `RunJ` turned into a head).
+Where it has none, `JGt` leaves it waiting for its join, waiting for its attestation while it attests an input there,
+or unstarted or ended, which its running at a step place excludes. Rule 9a refuses a current report of a task that
+waits for its join (`JoinWaiting`, `JoinWaitingRules.join_waiting_refused`), and rule 14c refuses one of a task that
+waits for its attestation where it attests an input: the plan attests (the field reads it), the step is a step place
+(`AttestsAtSteps`, since the step attests), the inputs are not empty and the report is no late review, so
+`AttestRules.attestCode` reaches ATTESTATION_WAITING. Both are `RefusedLater`, which a taken report is not. -/
 theorem hasHead_report {s : State} {r : Report} (hK : Progress.JoinedHead.JoinedHeadKept s) (hT : Taken s r)
-    (hR : SelfCovStep.ReportOK s r) (hc : Case.current s r = true) (hst : (Case.task s r).state = TaskRunning)
-    (hok : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true) : HasHead s (Case.index s r) := by
-  have hrp : reportedPhase s r (standing (Case.task s r)) = standing (Case.task s r) := by
-    have h := hc
-    simp only [Case.current, Bool.and_eq_true, beq_iff_eq] at h
-    exact h.1
-  have hrole : (stepAt (Case.task s r) (Case.task s r).«at»).1.role = r.role := hR.ofStep hst hok hrp
-  have hserv : r.serving ≠ 0 := by
-    intro h0
-    rcases hT.1.1.1.1.2 with ⟨-, hnf⟩ | ⟨hne, -⟩
-    · rw [hR.serving h0] at hnf
-      exact absurd hnf (by decide)
-    · exact hne h0
-  obtain ⟨hlt, hid⟩ := taskIndex_found_proof hT.1.1.1.2.2.1
+    (hc : Case.current s r = true) (hst : (Case.task s r).state = TaskRunning)
+    (hok : (stepAt (Case.task s r) (Case.task s r).«at»).2 = true)
+    (hl : Case.late s r = false) : HasHead s (Case.index s r) := by
+  obtain ⟨hlt, -⟩ := taskIndex_found_proof hT.1.1.1.2.2.1
   have hmem : Case.task s r ∈ s.tasks := by
     show s.tasks.getD (taskIndex s.tasks (scopeTask s r)).1 default ∈ s.tasks
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hlt, Option.getD_some]
     exact List.getElem_mem hlt
-  have hrun := (hR.fresh hserv _ hmem hid hst hrole).1
-  obtain ⟨hin, htask, hpl, -⟩ := (ProgressReport.entryRun_spec s.runs _ _ _).2 hrun
-  exact fun hr => hK.2.1 _ hin _ hmem htask.symm (by rw [hpl]; exact Int64.le_refl _) hr
+  intro hr hj
+  rcases hK.2.1 _ hmem hr with h | ⟨hw, -⟩ | ⟨hw, -, -, hai⟩ | hU | hd | hd
+  · exact h hj
+  · exact hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨hc, hw⟩))))))))) 
+  · refine hT.2 (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl fun hcode => ?_)))))
+    have ha := (attested_ok hai).2
+    have hpl := hK.2.2.2.2.2 _ hmem _ (SelfCovStep.stepAt_mem_of_attests ha) ha
+    have hsp : isStepPlace (Case.task s r) (Case.task s r).«at» = true := by
+      rw [Progress.Heads.isStepPlace_eq, hok, hpl]
+      rfl
+    rw [hc, hl] at hcode
+    rcases Progress.Heads.code_cases hcode with hn | he | hwe
+    · exact hn ⟨hr.1, hsp⟩
+    · exact hai he
+    · rw [hw] at hwe; exact absurd hwe (by decide)
+  · exact Progress.Heads.ne_zero_of_stepOk hok hU.2.2
+  · rw [hst] at hd; exact absurd hd (by decide)
+  · rw [hst] at hd; exact absurd hd (by decide)
 
 theorem KeepsJH.readStep {a x : Stepping} {s : State} {t : Core.Time} {r : Report} (h : KeepsJH a x) :
     KeepsJH a (Workflow.readStep s t r x) := by
@@ -1946,7 +1815,7 @@ theorem KeepsJH.stepTaken {a : Stepping} {s : State} {t : Core.Time} {r : Report
 runs at a step the report is current at (`standing_run`), where the task has a joined head (`hasHead_report`), which
 the taking keeps (`hHb`). -/
 theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progress.JoinedHead.JoinedHeadKept s)
-    (hT : Taken s r) (hR : SelfCovStep.ReportOK s r) (hNb : ((Workflow.takenSt s t r).s.tasks.map (·.id)).Nodup)
+    (hT : Taken s r) (_hR : SelfCovStep.ReportOK s r) (hNb : ((Workflow.takenSt s t r).s.tasks.map (·.id)).Nodup)
     (hSb : StartsJH (Workflow.takenSt s t r)) (hlen : (Workflow.takenSt s t r).s.tasks.length = s.tasks.length)
     (hHb : HasHead s (Case.index s r) → HasHead (Workflow.takenSt s t r).s (Case.index s r)) :
     KeepsJH (Workflow.takenSt s t r) (Workflow.afterTaken s t r) := by
@@ -1955,10 +1824,12 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
   have hpass : (Case.task s r).state ≠ TaskPassed := hT.1.1.1.2.2.2
   have hti' : Case.index s r < (Workflow.takenSt s t r).s.tasks.length := by rw [hlen]; exact hti
   have hH : ∀ P : Phase, Case.stands s r = P → P ≠ Admitted → P ≠ Held → P ≠ AwaitingChildren → P ≠ Verifying →
-      P ≠ Done → Case.current s r = true → HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
-    fun P hP h1 h2 h3 h4 h5 hc =>
+      P ≠ Done → Case.current s r = true →
+      lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false →
+      HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
+    fun P hP h1 h2 h3 h4 h5 hc hlf =>
     have hs := Progress.Heads.standing_run hP hpass h1 h2 h3 h4 h5
-    hHb (hasHead_report hK hT hR hc hs.1 hs.2.1)
+    hHb (hasHead_report hK hT hc hs.1 hs.2.1 (by simp only [Case.late, hlf, Bool.and_false]))
   cases hc : Case.current s r with
   | false =>
     rw [afterTaken_left hc]
@@ -1984,14 +1855,14 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
       simpa only [Bool.or_eq_true, beq_iff_eq] using hp
     have hHT : HasHead (Workflow.takenSt s t r).s (Case.index s r) := by
       rcases hP with h | h
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     exact KeepsJH.readStep (KeepsJH.rateStep (KeepsJH.moveOn hx hHT))
   have hp' := Bool.eq_false_iff.mpr hp
   by_cases hi : (Case.stands s r == Implementing) = true
   · rw [afterTaken_implementing hc hl hp' hi]
     have hHT : HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
-      hH _ (by simpa only [beq_iff_eq] using hi) (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      hH _ (by simpa only [beq_iff_eq] using hi) (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     exact KeepsJH.readStep (KeepsJH.rateStep (kj_ite (KeepsJH.tellPullRequestAtAnotherHead hx)
       (kj_ite (KeepsJH.moveOn hx hHT) hx)))
   have hi' := Bool.eq_false_iff.mpr hi
@@ -2001,8 +1872,8 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
       have hP : Case.stands s r = Testing ∨ Case.stands s r = StepPhase := by
         simpa only [Bool.or_eq_true, beq_iff_eq] using ht
       rcases hP with h | h
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
-      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
+      · exact hH _ h (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     have hxs : KeepsJH (Workflow.takenSt s t r) (Workflow.stepTaken s t r) := KeepsJH.stepTaken hx
     have hti'' : Case.index s r < (Workflow.stepTaken s t r).s.tasks.length := by rw [hxs.2.1]; exact hti'
     exact KeepsJH.readStep (KeepsJH.rateStep
@@ -2011,7 +1882,7 @@ theorem keepsJH_afterTaken {s : State} {t : Core.Time} {r : Report} (hK : Progre
   by_cases hv : (Case.stands s r == Reviewing) = true
   · rw [afterTaken_reviewing hc hl hp' hi' ht' hv]
     have hHT : HasHead (Workflow.takenSt s t r).s (Case.index s r) :=
-      hH _ (by simpa only [beq_iff_eq] using hv) (by decide) (by decide) (by decide) (by decide) (by decide) hc
+      hH _ (by simpa only [beq_iff_eq] using hv) (by decide) (by decide) (by decide) (by decide) (by decide) hc hl
     exact KeepsJH.readStep (KeepsJH.rateStep (KeepsJH.settleRound hx hti' hHT))
   · rw [afterTaken_other hc hl hp' hi' ht' (Bool.eq_false_iff.mpr hv)]
     exact KeepsJH.readStep (KeepsJH.rateStep hx)
@@ -2065,7 +1936,7 @@ theorem KeepsJH.engineWait {a st : Stepping} {ti : Nat} (h : KeepsJH a st)
     have hT := h.task ti
     rcases hf with hH | ⟨hf, hai⟩
     · exact hT.headed rfl rfl hH
-    · refine hT.keep rfl rfl (fun hr hnu => (hT.2 hr).1 fun hU => hnu ?_) (fun hd => hd) rfl rfl
+    · refine hT.keep rfl rfl (fun hr hnu => (hT.2 hr).1 fun hU => hnu ?_) rfl
       have hai' := attested_of_keeps h hr.1 (T' := { st.s.tasks.getD ti default with wait := WaitAttestation }) rfl hai
       rcases hU with ⟨-, hs⟩ | ⟨-, hs, -⟩ | ⟨hs, -, -⟩ | hs | hs
       · exact Or.inr (Or.inl ⟨rfl, hs, hf, hai'⟩)
@@ -2196,8 +2067,8 @@ theorem KeepsJH.engineMergeAttested {a st : Stepping} {ti : Nat} (h : KeepsJH a 
 
 /-- The rejoin of an attester whose own work is on main writes its task running (`SettleAttest.Rejoined`) and a
 join (`engineRejoinAttester`), or, where it implements or its first attesting place is off its line, the wait for its
-attestation: its runs as `RejoinOK` reads them, its first attesting place on its line where it implements nothing. -/
-theorem KeepsJH.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsJH a st) (hR : RejoinOK a st ti)
+attestation: the rejoin writes its task running and waiting for its join, which `JGt` admits. -/
+theorem KeepsJH.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsJH a st)
     (hok : implements (st.s.tasks.getD ti default) = true ∨
       (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true) :
     KeepsJH a (Workflow.engineRejoinAttester st ti) := by
@@ -2213,8 +2084,7 @@ theorem KeepsJH.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsJH a
       · exact hasHead_of_implements h hi
       · rw [hk] at hk'; exact absurd hk' (by decide)
   · refine KeepsJH.arrived (KeepsJH.engineTell (KeepsJH.put h rfl rfl ?_))
-    exact TaskJH.keepGen (KeepsJH.task h ti) rfl rfl (fun _ hnu => absurd (Or.inl ⟨rfl, rfl⟩) hnu) hR
-      (fun hd => absurd ((isDone_running rfl).symm.trans hd) (by decide)) rfl
+    exact TaskJH.joinWait (KeepsJH.task h ti) rfl rfl rfl rfl rfl
 
 /-! ### The engine's moves, which may err (`Option`) -/
 
@@ -2424,11 +2294,9 @@ theorem KeepsJH.engineReturnAttested {a st : Stepping} {ti : Nat} {row : Row} (h
   · have hl : (z.s.tasks.getD ti default).line = (st.s.tasks.getD ti default).line :=
       (shape_eq ((hz.task ti).1.trans (h.task ti).1.symm)).2.2
     split
-    · refine JHWalk.opt_pure (KeepsJH.engineRejoinAttester hz (fun hr hj r hr' he hp => ?_) (Or.inr ?_))
-      · rw [firstAttesting_line hl] at hp
-        exact (((h.task ti).2 hr).2.2.1 hj).2.1 r hr' he (Int64.le_trans hp hfa)
-      · rw [stepAt_line hl, firstAttesting_line hl]
-        exact firstAttesting_on hpos hLn
+    · exact JHWalk.opt_pure (KeepsJH.engineRejoinAttester hz (Or.inr (by
+        rw [stepAt_line hl, firstAttesting_line hl]
+        exact firstAttesting_on hpos hLn)))
     · exact JHWalk.opt_pure hz
 
 /-- The review handler's gate on the task at `ti` (its contract `AttestsAnInput`): on a plan that attests, it implements

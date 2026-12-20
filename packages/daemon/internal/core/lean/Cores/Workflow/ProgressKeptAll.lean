@@ -36,7 +36,7 @@ proofs' act contracts, and the shape of the lines the fact leaves:
 - `shapes`: each task of the fact's result has the line's shape (`Heads.Shape`): fewer than `2 ^ 62` steps, the step
   places first, implementation and attestation only at a step place, a step place at all, each step of its role's
   phase. A loader contract: the plan's line is its steps, then the retro, then the merge (`plan.Line`,
-  `packages/daemon/internal/plan/plan.go:657-675`; `record.Line`, `record/plan.go:731-741`;
+  `packages/daemon/internal/plan/plan.go:657-675`; `record.Line`, `record/plan.go:731-741` at 1f57adef;
   `corerun/workflowcore/line.go:34-43, 174-176`), each step of its role's phase (`plan.RunsAs`, `plan.go:554-561`).
 - `pulls`, `closePulls` and `postPulls`: `ActsPullOf` for the acts and for the close's acts before and after its
   `AgentAvailable` (`ProgressPullKept.lean`): each report's
@@ -126,7 +126,7 @@ theorem factOf_keptAll {s : State} {acts : List Act} {«at» : Core.Time} {mid p
   have hH := Heads.factOf_headsKept h.headsInv hN hF (actsHeadsOf_step _ _ hL.heads)
     (actsHeadsOf_step _ _ hL.closeHeads) (actsHeadsOf_step _ _ hL.postHeads)
   have hJ := JHWalk.factOf_joinedHeadKept
-    (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
+    (h.joinedHead.imp id fun hj => ⟨hj, hN, hj.2.2.2.2.1, fun u hu => (h.frame.lines u hu).1⟩)
     h.headsInv hN hL.contract (actsHeadsOf_step _ _ hL.heads) (actsHeadsOf_step _ _ hL.closeHeads)
     (actsHeadsOf_step _ _ hL.postHeads) hL.readsCommit
   exact ⟨factOf_kept h.kept hN hF, (heads_of_headsInv hH.1).1, (heads_of_headsInv hH.1).2,

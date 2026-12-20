@@ -614,6 +614,7 @@ theorem acceptance_move (s : State) (i : Nat) (ph : String) (hi : i < s.tasks.le
     (Or.inr (Or.inl ⟨hrun, hidle.2, hst⟩)) (fun h => absurd h (by decide)) (Or.inl rfl) (fun _ => Or.inl rfl)
     (by show (s.tasks.getD i default).wait ≠ WaitJoin; rw [hidle.2]; decide)
     (fun hw => absurd (hidle.2.symm.trans hw) (by decide))
+    (fun hm => absurd (hacc.symm.trans hm) (by decide))
   rw [ite_eq_right hnd] at hW
   have hW' : EngineWrite s s' (if ¬ (phaseAt t' = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
       s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at» + 1)] else []) [] := by
@@ -706,7 +707,7 @@ theorem acceptance_releases (s : State) (i : Nat) (hi : i < s.tasks.length)
         Heads.ne_zero_of_stepOk (by rw [hat, Rows.stepAt_place _ hj hSt.1])
       have hJ : (s.tasks.getD i default).joinedHead ≠ "" := by
         rcases JoinedHead.jg_of_kept hK htm ha himp hL h0 (by rw [hidle.1]; decide) (by rw [hidle.1]; decide)
-          with h | ⟨hw, -⟩ | hw
+          with h | hw | hw
         · exact h
         · rw [hidle.2] at hw; exact absurd hw (by decide)
         · rw [hidle.2] at hw; exact absurd hw (by decide)
@@ -854,7 +855,7 @@ theorem engineMove_releases (s : State) (i : Nat) (t : Task) (hi : i < s.tasks.l
   have h := EngineWrite.engineMove s i t false s.runningAgents hi ht hpass hhead hA hrec
     (fun hp => absurd hd (by unfold isDone; rw [hp]; decide)) (fun _ => hsU) (fun hU => absurd hU hsU) hfin
     (Or.inl ⟨hd, hw⟩)
-    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj hwa
+    (fun h => absurd h (by decide)) (Or.inl rfl) hjh hwj hwa (fun _ hr' => absurd hr' hr)
   rw [ite_eq_right (fun hc => hr hc.1), ite_eq_left hd] at h
   exact h
 
@@ -1067,11 +1068,11 @@ runs at its first step (place 1), waiting for its join, its handoff cleared; its
 join's answer (naming a head on an attesting plan, `hhead`) and the start of its run (`join_run`) then give the start:
 the task is started, idle, its run open (M3). The engine starts no task while the issue stands in verifying (`hV`):
 there the change is over, and a task waiting at no act is one a kept request added, whose move is the judge's change at
-the controller's next tick (`EngineWrite.keptChange`, M9's kept case above, `startReady_releases`). No run of the task
-stands at its first step place (`hRun`, `EngineWrite.readyJoin`'s named gap, ClassifyLateCompletion). -/
+the controller's next tick (`EngineWrite.keptChange`, M9's kept case above, `startReady_releases`). The named gap "no
+run of the task stands at its first step place" is dropped (ProgressProof 2026-12-20, after LEGION's rule 9a of
+2026-12-19 18:27:35Z: a current report of a task that waits for its join is refused), so this statement is stronger. -/
 theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool)
     (r : OpenRun) (hR : ReadyAt s i) (hN : (s.tasks.map (·.id)).Nodup) (hV : VersionRules.verifying s = false)
-    (hRun : ∀ r' ∈ s.runs, r'.task = (s.tasks.getD i default).id → r'.place ≠ 1)
     (hM : (stepAt (s.tasks.getD i default) 1).1.phase = Merging → s.pullRequest.state = PullRequestMerged →
       s.pullRequest.mergedIntoIssueBase = true ∨ s.closeHeld = true)
     (hrg : r.generation = s.generation) (hrt : r.task = (s.tasks.getD i default).id) (hrp : r.place = 1)
@@ -1122,7 +1123,7 @@ theorem startReady_join_releases (s : State) (i : Nat) (head : String) (inputs :
       exact hM hph' hm)
     (by show (stepAt tj 1).1.role = r.role; rw [Rows.stepAt_congr (a := tj) (b := t) rfl]; exact hrr)
     (by rw [hru1, hen1]; exact hE) (fun ha => hhead (hat1 ▸ ha))
-  exact ⟨CloseAct.readyJoin s i hR hRun, EngineWrite.readyJoin s i hR hV hRun, hget, fun _ => NextMove.join hu.1 rfl,
+  exact ⟨CloseAct.readyJoin s i hR, EngineWrite.readyJoin s i hR hV, hget, fun _ => NextMove.join hu.1 rfl,
     hW2, hW3,
     hC3, hget3, hidle, fun h => by have h3 : (1 : Int64) = 0 := h.2.2; exact absurd h3 (by decide), hopen⟩
 
@@ -1133,14 +1134,15 @@ first version (`EngineWrite.replan`: `takeFirstPlan`, `workflow/plan.go:164-190`
 tree, `admit/admit.go:3705-3730`): the plan's tasks, each with an id and waiting at no act, take its place, and it is
 no task of the state after; each of them is then M9's or M6's (`needsWait`) as its needs stand. The version meets the
 plan contract (`hP`: a task with no implementer needs a task, `noImplementer`, `plan/validate_steps.go:99-108`; `hI`:
-each step of an implementing phase implements, `ImplementingImplements`), its tasks hold no joined inputs where they
-hold no joined head (`hJI`: the version writes no join, `record/plan.go:924-927`), and the run with no plan rows holds
-runs of its one task alone (`hR`), so no task the version adds has a run. -/
+each step of an implementing phase implements, `ImplementingImplements`; `hAS`: each attesting step stands at a step
+place, `AttestsAtSteps`), and its tasks hold no joined inputs where they hold no joined head (`hJI`: the version
+writes no join, `record/plan.go:924-927`). -/
 theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String) (line : List LineStep)
     (hl : s.lingers = false) (hwf : s.outOfWorkflow = false) (hT : s.tasks = [noPlanTask TaskRunning 0 line])
     (hU : ∀ t' ∈ tasks, Unstarted t') (hN : (tasks.map (·.id)).Nodup) (hid : ∀ t' ∈ tasks, t'.id ≠ "")
     (hP : ∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) (hI : ∀ t' ∈ tasks, ImplementingImplements t')
-    (hJI : ∀ t' ∈ tasks, t'.joinedHead = "" → t'.joinedInputs = []) (hR : ∀ r ∈ s.runs, r.task = "") :
+    (hAS : ∀ t' ∈ tasks, AttestsAtSteps t')
+    (hJI : ∀ t' ∈ tasks, t'.joinedHead = "" → t'.joinedInputs = []) :
     EngineWrite s { s with tasks, rows := [], planRoles } [] [] ∧ noPlanTask TaskRunning 0 line ∉ tasks := by
   have hV : VersionAtWork s tasks := by
     intro _ hv
@@ -1154,7 +1156,7 @@ theorem noPlan_releases (s : State) (tasks : List Task) (planRoles : List String
     subst hu
     exact absurd huid.symm (hid t ht)
   refine ⟨EngineWrite.replan s tasks [] planRoles hl hV (fun t ht hnu => ?_) (fun t' ht' _ => hU t' ht') hN hRows hP
-    hI (fun t' ht' _ r hr he _ => hid t' ht' (he.symm.trans (hR r hr))) (fun t' ht' _ => hJI t' ht')
+    hI hAS (fun t' ht' _ => hJI t' ht')
     (fun w hw => absurd hw List.not_mem_nil) (fun t ht hnu => ?_), fun hm => hid _ hm rfl⟩
   all_goals
     rw [hT, List.mem_singleton] at ht

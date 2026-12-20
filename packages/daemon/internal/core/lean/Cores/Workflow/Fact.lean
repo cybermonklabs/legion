@@ -482,6 +482,21 @@ def ImplementingImplements (u : Task) : Prop := ∀ step ∈ u.line, step.phase 
 
 instance (u : Task) : Decidable (ImplementingImplements u) := by unfold ImplementingImplements; infer_instance
 
+/-- **Plan contract (L)** (ProgressProof 2026-12-20, for `JoinedHeadKept`): each step of `u`'s line that attests
+stands at a step place, that is, is neither the retro nor the merge. The loader reads a step as attesting only at a
+step place: `lineSteps` (`corerun/workflowcore/line.go:160-180` at main e3ffe20c) sets `Attests` only where
+`tp.Kind == record.PlaceStep && found` (`:175-176`), from `record.AttestingStep` (`record/attestations.go:18`), so a
+retro or merge place never attests. Only a version writes a line, so the writes that write lines carry it, as they
+carry `ImplementingImplements`. The field reads it where a task attests an input at its place: rule 14c then judges
+the report (`AttestRules.attestCode` reads `isStepPlace`) instead of returning before it, and refuses the report of a
+task that waits for its attestation. Its Go tests: the merge half is `TestTheLoaderKeepsTheMergeContract`
+(`corerun/workflowcore/merge_contract_test.go:161`, its check `unattesting`, `:124-126`); the retro half's Go test is
+pending (ContractTests, `infra-6532/progress-contract-tests`). -/
+def AttestsAtSteps (u : Task) : Prop :=
+  ∀ step ∈ u.line, step.attests = true → step.phase ≠ Retro ∧ step.phase ≠ Merging
+
+instance (u : Task) : Decidable (AttestsAtSteps u) := by unfold AttestsAtSteps; infer_instance
+
 /-- G23, G25. The rows of a cleared generation: every handoff, decision, reviewed commit and history emptied
 (`runStatements`, `record/store_generation.go:333-404`; the sign-offs of the generation left are no rows,
 `load.go:504`), and the completion reset to the zero time with them (LEGION 2026-12-19 09:35:20Z, (2'), in
@@ -542,9 +557,14 @@ def Carries (s' : State) (task : String) (place : Int64) : Bool :=
 /-- G23, G24. The open runs a re-admission leaves (LEGION 2026-12-18 22:40Z, OwesApart, (a) in its remap form, its
 08:34Z item 10): in the re-admission's own fact each open run of an old generation whose task the new generation
 carries at its place moves into the new generation, and every other open run ends; no run of an old generation stays
-open. -/
+open. A run at place 0 (the retro of no phase: beside the merge, or after the close, on a line with no retro) never
+moves: Go ends the issue's open retro at the re-admission (`EndOpenRetro(…, RetroEndTodo)`, `admit/admit.go:2338-2340`
+at daemon-cutover 1f57adef, `:2375-2377` at #10082's head 73d2c816) and at a next change's start
+(`EndOpenRetro(…, RetroEndNextChange)`, `workflow/next_change.go:183-185`), so its run reads no retro open and the
+settle ends it (`runOver`, `Step.lean:947-958`). Copy fidelity (Main, 2026-12-20): before, a place-0 run moved where
+the new generation carried its task at place 0, a task waiting at no act. -/
 def carriedRuns (s' : State) (rs : List OpenRun) : List OpenRun :=
-  (rs.filter fun r => Carries s' r.task r.place).map fun r => { r with generation := s'.generation }
+  (rs.filter fun r => r.place != 0 && Carries s' r.task r.place).map fun r => { r with generation := s'.generation }
 
 /-- G3, a named gap: where a task stands idle at its merge and the issue's own pull request merged into another
 issue's branch, the GitHub write keeps that merge (see `EngineWrite.gitHub`). -/
@@ -579,8 +599,8 @@ theorem carried_apart (s' : State) (os : List Owed) (rs : List OpenRun) (hnd : (
       r.generation = s'.generation := by
   intro o ho r hr hto
   simp only [carriedOwes, List.mem_filter] at ho
-  simp only [carriedRuns, List.mem_map, List.mem_filter] at hr
-  obtain ⟨r0, ⟨_, hc⟩, rfl⟩ := hr
+  simp only [carriedRuns, List.mem_map, List.mem_filter, Bool.and_eq_true] at hr
+  obtain ⟨r0, ⟨_, _, hc⟩, rfl⟩ := hr
   refine ⟨?_, rfl⟩
   simp only [Carries, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at hc ho
   obtain ⟨t, ht, ⟨⟨hti, hta⟩, _⟩⟩ := hc
@@ -858,7 +878,14 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   task's first step place, the join's start (`line.go:532-546`); the merge's take (`pullrequest.go:1556`) moves only a
   task at its merge, to verifying or done; the review handler (`review.go:1766, 1775`) is `reviewHandler`. Its Go test
   is `TestNoTransitionMovesAnUnjoinedTaskWaitingForAttestation` (`workflow/unjoined_attester_test.go`); the route
-  showing it matters is `JoinedHead.attestWaitMove_breaks` (`ProgressJoinedHead.lean`). -/
+  showing it matters is `JoinedHead.attestWaitMove_breaks` (`ProgressJoinedHead.lean`). **A move of a task at its merge
+  back into its steps leaves no retro of the issue's generation open** (copy fidelity, Main 2026-12-20, on
+  RunStartCheck's 1f): Go ends the open retro beside the merge in the move's own transaction (`endRetroAtReturn`,
+  `workflow/engine_transition.go:113-121` → `retro.go:803-817` at daemon-cutover 1f57adef; `engine_transition.go:118`
+  at #10082's head 73d2c816) where the move's place is a place of the line that ranks below the merge's
+  (`Walk.MovesBack`, `workflow/line.go:345-347`). The copy writes that end as its own write (`retroOpens` to false, of
+  the generation, whose `stopRetro` it cites) before the move. Before this premise the copy's move left the retro open
+  beside a task no longer at its merge. -/
   | engineMove (s : State) (i : Nat) (t : Task) (merger : Bool) (ra : List AgentOccupant) : i < s.tasks.length →
       t = { taskAt s i with «at» := t.«at», state := t.state, wait := t.wait, pass := t.pass,
                             passedHead := t.passedHead, joinedHead := t.joinedHead, joinUnqueued := false } →
@@ -884,6 +911,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (implements (taskAt s i) = false → t.joinedHead = (taskAt s i).joinedHead ∨ t.joinedHead ≠ "") →
       (taskAt s i).wait ≠ WaitJoin →
       ((taskAt s i).wait = WaitAttestation → implements (taskAt s i) = false → (taskAt s i).joinedHead ≠ "") →
+      (phaseAt (taskAt s i) = Merging → t.state = TaskRunning → t.«at» < (taskAt s i).«at» →
+        ∀ r ∈ s.openRuns, r.generation = s.generation → r.retroOpen = false) →
       EngineWrite s { moveWrite s i t merger with runningAgents := ra }
         (if t.state = TaskRunning ∧ ¬ (phaseAt t = Merging ∧ s.pullRequest.state = PullRequestMerged ∧
             s.pullRequest.mergedIntoIssueBase = true) then [(t.id, t.«at»)] else [])
@@ -1031,17 +1060,18 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         joinAttempt := (taskAt s i).joinAttempt + 1, joinUnqueued := false }) [] []
   /-- G9. The start of a ready task that waits for its join (`joinStart`; `startReady`, `workflow/tasks.go:96-222`,
   from the gate's opening, a register_plan, a task's move to done and the core's `runReady`): no start is owed, the
-  join's answer gives it (`joinAnswer`). LEGION's core-start rule of 2026-12-18 16:53Z (b1980c61). **Named gap (kind
-  G), ClassifyLateCompletion (ProgressProof 2026-12-19, sent to Main, classifying late completions on #10082's
-  600e9942, HANDOFF_RUN_SUPERSEDED): no run of the task stands at its first step place.** A task stopped there and added
-  again by a version, with no joined head, keeps its old ended run of the generation (`RunOfClaim` takes the open run,
-  else the latest, `record/step_starts.go:761-763`; FactNext's C8Readd). Started again at that place, waiting for its
-  first join, a late completion of the old run is refused by the API only at an attesting or implementation step
-  (`ATTESTATION_WAITING`, `api/attestation.go:43-54`); at any other step the core takes it and moves the task with no
-  joined head. If the class comes back refused by Go, this premise becomes that guard's contract; if a stall, LEGION
-  rules. The route is `JoinedHead.lateRunJoin_breaks` (`ProgressJoinedHead.lean`). -/
+  join's answer gives it (`joinAnswer`). LEGION's core-start rule of 2026-12-18 16:53Z (b1980c61).
+
+  The late-completion named gap this write carried, "no run of the task stands at its first step place"
+  (ClassifyLateCompletion, ProgressProof 2026-12-19, on #10082's 600e9942), is dropped (ProgressProof 2026-12-20).
+  LEGION ruled the class on 2026-12-19 18:27:35Z: a current report of a task that waits for its join is refused 409
+  HANDOFF_JOIN_WAITING, its key unspent, whatever the step (`JoinWaitingRules.join_waiting_refused`,
+  `JoinWaitingRules.lean`). A task stopped at its first step place and added again by a version keeps its old ended
+  run of the generation (`RunOfClaim`, `record/step_starts.go:761-763`; FactNext's C8Readd), and a late completion of
+  that run no longer moves it. The write is therefore admitted where such a run stands, so this statement is stronger
+  than the one before the drop. -/
   | readyJoin (s : State) (i : Nat) : ReadyAt s i → VersionRules.verifying s = false →
-      (∀ r ∈ s.runs, r.task = (taskAt s i).id → r.place ≠ 1) → EngineWrite s (joinStart s i) [] []
+      EngineWrite s (joinStart s i) [] []
   /-- G10. The run's start recorded (`markRunStarted`, `workflow/engine_phase_start.go:228-256`, from `arrive` out of
   admitted, `engine_transition.go:481-499`; `record.MarkRunStarted`, `record/run_retro.go:131-157`): where no row of the
   run stands, the row it inserts attests (the column's default, migration 20261206214137) and walks the retro beside
@@ -1057,10 +1087,11 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   migration `20261126164240_run_retros` wrote
   one for every started run and its ancestors, and later migrations (`20261201090000`, `20261206214137`) keep existing
   rows' lines. **Named deploy-time gap**: a database where a daemon older than that migration starts runs after it, or
-  rolled back past it, which the migration's header forbids. Every run's task has started and does not wait for its
-  join (a Go guard): a run starts only by the start move, after the join of a task with needs (`line.go:532-546`, the
-  join's answer `task_copy.go:116`, then `StartRun`) (ProgressProof 2026-12-19, for `JoinedHeadKept`'s run clause,
-  which the plan's turning attesting starts reading). **Contract (L)**: no task holds joined inputs where it holds no
+  rolled back past it, which the migration's header forbids. The run clause this write carried ("every run's task has
+  started and does not wait for its join") is dropped with `JoinedHeadKept`'s run clause (ProgressProof 2026-12-20,
+  after LEGION's rule 9a): rules 9a and 14c refuse every current report of a head-less task the field reads, so its
+  runs move it no more, and the write holds under its remaining premises alone. **Contract (L)**: no task holds
+  joined inputs where it holds no
   joined head (ProgressProof 2026-12-19, for `JoinedHeadKept`'s `InputsJ`, which the plan's turning attesting starts
   reading): the join writes the joined head and its inputs together (`SetJoinedHeads`, `task_copy.go:116`), and none is
   answered before the run's start: every task is unstarted or at its first step with its join not yet answered (the
@@ -1074,7 +1105,6 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (∀ t ∈ s.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       (∀ t ∈ s.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) →
-      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
       (∀ t ∈ s.tasks, t.joinedHead = "" → t.joinedInputs = []) →
       EngineWrite s { s with attests := true, tasks } [] []
   /-- G11. The owner's sign-off (`signOff`, `workflow/engine_acceptance.go:279-321`, past `signOffRefusal`
@@ -1114,11 +1144,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   the next change it opens (`versionChange`), not this write (`VersionAtWork`, LEGION 2026-12-19 05:54:34Z).
   **Plan contract (L)**: a task with no implementer needs a task (`noImplementer`,
   `plan/validate_steps.go:99-108`; Go's test `TestATaskThatNeedsAnotherTaskMayHaveNoImplementer`,
-  `plan/validate_test.go:774`), and each step of an implementing phase implements (`ImplementingImplements`). A task the
-  version adds has no run of its id (a Go guard): runs hang off the stored
-  task's identity (`insertRun`, `record/step_starts.go:574-575`; `StartRun` of a stored task identity), a version
-  removes only a waiting or stopped task (`DeleteTasks`, `record/plan.go:1615-1649`), and a task it adds is a new
-  stored task (ProgressProof 2026-12-19, for `JoinedHeadKept`'s run clause). **Contract (L)**: a task the version adds
+  `plan/validate_test.go:774`), each step of an implementing phase implements (`ImplementingImplements`) and each
+  attesting step stands at a step place (`AttestsAtSteps`). The clause "a task the version adds has no run of its id"
+  this write carried is dropped with `JoinedHeadKept`'s run clause (ProgressProof 2026-12-20, after LEGION's rule 9a),
+  so this statement is stronger. **Contract (L)**: a task the version adds
   or keeps unstarted holds no joined inputs where it holds no joined head: the join writes the joined head and its
   inputs together (`SetJoinedHeads`, `workflow/task_copy.go:116`), and the version's write of a task writes neither
   (`record/plan.go:924-927`; Go's test `TestAVersionsNewTaskHoldsNoJoin`, `record/plan_test.go`), ProgressProof
@@ -1136,8 +1165,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) →
       (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → Unstarted t') →
       (tasks.map (·.id)).Nodup → RowsOnLines s tasks rows → (∀ t' ∈ tasks, implements t' = false → t'.needs ≠ []) →
-      (∀ t' ∈ tasks, ImplementingImplements t') →
-      (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ s.runs, r.task = t'.id → ¬ r.place ≤ t'.«at») →
+      (∀ t' ∈ tasks, ImplementingImplements t') → (∀ t' ∈ tasks, AttestsAtSteps t') →
       (∀ t' ∈ tasks, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → t'.joinedHead = "" → t'.joinedInputs = []) →
       (∀ w ∈ rows, w ∈ s.rows) →
       (∀ t ∈ s.tasks, ¬ Unstarted t → ∀ t' ∈ tasks, t'.id = t.id → t'.line ≠ t.line →
@@ -1160,13 +1188,15 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`VersionKeptPlace`), the version is written and starts nothing instead (`versionKept`). **Plan contract (L)**, as
   on `replan` (ProgressProof 2026-12-19, for `JoinedHeadKept`): a task of the version with no implementer needs a task
   (`noImplementer`, `plan/validate_steps.go:99-108`), each step of an implementing phase implements
-  (`ImplementingImplements`), and a task it writes that waits at no act holds no joined inputs where it holds no joined
+  (`ImplementingImplements`), each attesting step stands at a step place (`AttestsAtSteps`, ProgressProof
+  2026-12-20), and a task it writes that waits at no act holds no joined inputs where it holds no joined
   head (the version writes no join, `record/plan.go:924-927`). -/
   | versionChange (s : State) (v : VersionRules.Version) : s.lingers = false → s.outOfWorkflow = false →
       VersionRules.verifying s = true → VersionRules.added s v ≠ [] →
       (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true) ∧ t.wait = "") →
       (∀ t ∈ s.tasks, ∃ t' ∈ v.tasks, t'.id = t.id) → (v.tasks.map (·.id)).Nodup →
       (∀ t' ∈ v.tasks, implements t' = false → t'.needs ≠ []) → (∀ t' ∈ v.tasks, ImplementingImplements t') →
+      (∀ t' ∈ v.tasks, AttestsAtSteps t') →
       (∀ t' ∈ VersionRules.written s v, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → t'.joinedHead = "" →
         t'.joinedInputs = []) →
       EngineWrite s (VersionRules.openChange s (VersionRules.written s v)) [] []
@@ -1190,15 +1220,15 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`admit/admit.go:5663`, in `:5658-5684`). The state is kernel-checked in `Witnesses.HeadsRoutes.keptRequest_stalls`
   (`keptChild`, `keptState`: `Inv`, in the workflow, the request kept), and `keptChange_moves` is its release: the
   judge's change marks the carried needs, the added task's join answers and it starts. **Plan contract (L)**, as on
-  `versionChange`, and no task the version adds or keeps waiting at no act has a run of its id at its place (as
-  `replan`'s run clause: runs hang off the stored task's identity, `record/step_starts.go:574-575`). -/
+  `versionChange`: a task with no implementer needs a task, each step of an implementing phase implements and each
+  attesting step stands at a step place (`AttestsAtSteps`). The run clause this write carried is dropped with
+  `JoinedHeadKept`'s (ProgressProof 2026-12-20, after LEGION's rule 9a), so this statement is stronger. -/
   | versionKept (s : State) (v : VersionRules.Version) : s.lingers = false → VersionKeptPlace s →
       VersionRules.verifying s = true →
       (∀ t ∈ s.tasks, (t.state = TaskPassed ∨ isDone t = true ∨ Unstarted t) ∧ t.wait = "") →
       (∀ t ∈ s.tasks, ∃ t' ∈ v.tasks, t'.id = t.id) → (v.tasks.map (·.id)).Nodup →
       (∀ t' ∈ v.tasks, implements t' = false → t'.needs ≠ []) → (∀ t' ∈ v.tasks, ImplementingImplements t') →
-      (∀ t' ∈ VersionRules.written s v, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ s.runs,
-        r.task = t'.id → ¬ r.place ≤ t'.«at») →
+      (∀ t' ∈ v.tasks, AttestsAtSteps t') →
       (∀ t' ∈ VersionRules.written s v, (∀ t ∈ s.tasks, t.id = t'.id → Unstarted t) → t'.joinedHead = "" →
         t'.joinedInputs = []) →
       EngineWrite s { s with tasks := VersionRules.written s v } [] []
@@ -1237,6 +1267,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       (st = TaskRunning ∧ «at» = 0 ∧ s'.outOfWorkflow = false ∨ st = TaskDone ∧ s'.outOfWorkflow = true) →
       ClearedRows s'.rows → ClearedPulls s s' → OpenRunsRemapped s.openRuns rs → s.movedAt ≤ s'.movedAt →
       implements (noPlanTask st «at» line) = true → ImplementingImplements (noPlanTask st «at» line) →
+      AttestsAtSteps (noPlanTask st «at» line) →
       s' = { s with
         generation := s'.generation, tasks := s'.tasks, runs := [], evidence := [], told := [],
         rows := s'.rows, pullRequest := s'.pullRequest, linked := s'.linked, openRuns := carriedRuns s' rs,
@@ -1422,22 +1453,20 @@ inductive CloseAct : State → Act → Prop
   no needs: Go's start of a task with needs waits for its join (`moveTask`, `workflow/line.go:532-546`, `joinsNeeds`
   `:617-619`), which is `readyJoin`. -/
   | readyMove (s : State) (i : Nat) : ReadyAt s i → (taskAt s i).needs = [] → CloseAct s (.write (readyWrite s i))
-  /-- W4, G9. The start of a ready task that waits for its join (`joinStart`), no run of it standing at its first step
-  place: `EngineWrite.readyJoin`'s named gap. -/
-  | readyJoin (s : State) (i : Nat) : ReadyAt s i →
-      (∀ r ∈ s.runs, r.task = (taskAt s i).id → r.place ≠ 1) → CloseAct s (.write (joinStart s i))
+  /-- W4, G9. The start of a ready task that waits for its join (`joinStart`): `EngineWrite.readyJoin`, whose
+  late-completion named gap is dropped (ProgressProof 2026-12-20, after LEGION's rule 9a). -/
+  | readyJoin (s : State) (i : Nat) : ReadyAt s i → CloseAct s (.write (joinStart s i))
   /-- G1 inside the close: `startReady`'s move marks the issue moved (`engine_transition.go:459`). -/
   | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → CloseAct s (.write { s with movedAt := m })
   /-- G10 inside the close: `startReady`'s move out of admitted records the run's start
-  (`engine_transition.go:481-499`), with `EngineWrite.runStarted`'s premises (the same `markRunStarted`), the run
-  clause among them. -/
+  (`engine_transition.go:481-499`), with `EngineWrite.runStarted`'s premises (the same `markRunStarted`), whose run
+  clause is dropped since the C8 drop (ProgressProof 2026-12-20, after LEGION's rule 9a). -/
   | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
         ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →
       (∀ t ∈ s.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) →
       (∀ t ∈ s.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) →
-      (∀ r ∈ s.runs, ∀ t ∈ s.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧ t.wait ≠ WaitJoin) →
       (∀ t ∈ s.tasks, t.joinedHead = "" → t.joinedInputs = []) →
       CloseAct s (.write { s with attests := true, tasks })
   /-- The hand-off of a start the fact queued to the core (`Events.Start`, `corerun/workflowcore/events.go:156-192`, from
@@ -1478,6 +1507,7 @@ theorem readyWrite_engineMove (s : State) (i : Nat) (hi : i < s.tasks.length)
       rw [hU.1]; decide))
     (Or.inr (Or.inl ⟨hU.1, hU.2.1, h1⟩)) (fun h => by simp at h) (Or.inl rfl) (fun _ => Or.inl rfl)
     (by rw [hU.2.1]; decide) (fun hw => absurd (hU.2.1.symm.trans hw) (by decide))
+    (fun _ _ hlt => absurd hlt (by show ¬ ((1 : Int64) < (taskAt s i).«at»); rw [hU.2.2]; decide))
   have hr : ({ taskAt s i with «at» := 1, joinUnqueued := false } : Task).state = TaskRunning := hU.1
   have c2 : ¬ (isDone { taskAt s i with «at» := 1, joinUnqueued := false } = true) := by
     show ¬ (((taskAt s i).state == TaskVerifying || (taskAt s i).state == TaskDone) = true)

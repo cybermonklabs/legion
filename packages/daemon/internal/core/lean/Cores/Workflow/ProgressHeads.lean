@@ -6869,8 +6869,8 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | gitHub {s s' h0 h1 h2} : HeadsNarrowed (EngineWrite.gitHub s s' h0 h1 h2)
   | snapshot {s ra h1} : HeadsNarrowed (EngineWrite.snapshot s ra h1)
   | ancestry {s tasks h1} : HeadsNarrowed (EngineWrite.ancestry s tasks h1)
-  | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16} :
-      HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16)
+  | engineMove {s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17} :
+      HeadsNarrowed (EngineWrite.engineMove s i t merger ra h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12 h13 h14 h15 h16 h17)
   | wanted {s} : HeadsNarrowed (EngineWrite.wanted s)
   | reviewHandler {s t0 v h1 h2 h3} : HeadsNarrowed (EngineWrite.reviewHandler s t0 v h1 h2 h3)
   | roundSettle {s t0 task before said answered h1 h2 h3} :
@@ -6883,21 +6883,21 @@ inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → 
   | passHead {s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.passHead s i head passed h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | joinAgain {s i h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.joinAgain s i h1 h2 h3 h4 h5)
-  | readyJoin {s i h1 h2 h3} : HeadsNarrowed (EngineWrite.readyJoin s i h1 h2 h3)
-  | runStarted {s tasks h1 h2 h3 h4 h5 h6 h7} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4 h5 h6 h7)
+  | readyJoin {s i h1 h2} : HeadsNarrowed (EngineWrite.readyJoin s i h1 h2)
+  | runStarted {s tasks h1 h2 h3 h4 h5 h6} : HeadsNarrowed (EngineWrite.runStarted s tasks h1 h2 h3 h4 h5 h6)
   | signedOff {s i c h1 h2 h3 h4} : HeadsNarrowed (EngineWrite.signedOff s i c h1 h2 h3 h4)
   | signOffTaken {s i h1 h2} : HeadsNarrowed (EngineWrite.signOffTaken s i h1 h2)
   | retroOpens {s g b rs h1 h2} : HeadsNarrowed (EngineWrite.retroOpens s g b rs h1 h2)
   | rowWrite {s rows h1} : HeadsNarrowed (EngineWrite.rowWrite s rows h1)
   | replan {s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12} :
       HeadsNarrowed (EngineWrite.replan s tasks rows planRoles h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11 h12)
-  | versionChange {s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
-      HeadsNarrowed (EngineWrite.versionChange s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
+  | versionChange {s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11} :
+      HeadsNarrowed (EngineWrite.versionChange s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11)
   | versionKept {s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
       HeadsNarrowed (EngineWrite.versionKept s v h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
   | keptChange {s h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.keptChange s h1 h2 h3 h4 h5)
-  | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9 h10} :
-      HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9 h10)
+  | newRun {s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11} :
+      HeadsNarrowed (EngineWrite.newRun s s' st t0 line rs h1 h2 h3 h4 h5 h6 h7 h8 h9 h10 h11)
   | readmitCarried {s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9} :
       HeadsNarrowed (EngineWrite.readmitCarried s s' rs h1 h2 h3 h4 h5 h6 h7 h8 h9)
   | treeClear {s s' h1 h2 h3 h4 h5 h6 h7 h8} : HeadsNarrowed (EngineWrite.treeClear s s' h1 h2 h3 h4 h5 h6 h7 h8)
@@ -8227,7 +8227,7 @@ theorem write_ended {s s' : State} {Q R : List (String × Int64)} (hw : EngineWr
     exact ⟨Or.inl (headsKept_openChange (fun t ht => Or.inl ht) hfin
         (fun t ht hp => absurd hp (ended_not_passed h ht))),
       startsKept_openChange (fun t ht => Or.inl ht) (fun t ht _ => ht) hN hfin hS⟩
-  | newRun s' st «at» line rs _ htasks _ _ _ _ _ _ _ heq =>
+  | newRun s' st «at» line rs _ htasks _ _ _ _ _ _ _ _ heq =>
     refine ⟨Or.inl (writeB_newRun hr (congrArg State.attests heq)), fun t ht _ n hn => ?_, fun v hv hw => ?_⟩
     · rw [htasks, List.mem_singleton] at ht
       subst ht
@@ -8381,7 +8381,7 @@ theorem write_out {s s' : State} {Q R : List (String × Int64)} (hw : EngineWrit
   | reviewHandler «at» v => exact Or.inl ((reviewHandler_outOfWorkflow s «at» v).trans ho)
   | roundSettle «at» task before said answered =>
     exact Or.inl ((roundSettle_outOfWorkflow s «at» task before said answered).trans ho)
-  | newRun s' st «at» line rs _ htasks _ _ _ _ _ _ _ heq =>
+  | newRun s' st «at» line rs _ htasks _ _ _ _ _ _ _ _ heq =>
     refine Or.inr ⟨writeB_newRun hr (congrArg State.attests heq), fun t ht _ n hn => ?_, fun v hv hw => ?_⟩
     · rw [htasks, List.mem_singleton] at ht
       subst ht

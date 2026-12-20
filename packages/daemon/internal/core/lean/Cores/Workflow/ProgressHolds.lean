@@ -94,7 +94,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   cases h with
   | owed hi _ => exact hr hi.1
   | held _ hs _ _ _ _ _ _ => exact hr hs
-  | report hi _ => exact hr hi.1
+  | report hi _ _ => exact hr hi.1
   | read ha _ =>
     rcases ha with ha | ha
     · exact hp ha
@@ -120,7 +120,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   cases h with
   | owed _ ho => exact hO ho
   | held _ _ hw' _ _ _ _ _ => rw [hw] at hw'; exact absurd hw' (by decide)
-  | report _ hr =>
+  | report _ _ hr =>
     obtain ⟨r, hr, h1, h2, h3, _⟩ := hr
     exact hR ⟨r, hr, h1, h2, h3⟩
   | read ha _ =>
@@ -159,7 +159,7 @@ theorem waiting_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs :
   cases h with
   | owed hi _ => exact hne hi.2
   | held i _ _ hh _ _ _ _ => exact hH ⟨i, hh⟩
-  | report hi _ => exact hne hi.2
+  | report hi _ _ => exact hne hi.2
   | read ha _ =>
     rcases ha with ha | ha
     · exact hnp ha
@@ -188,7 +188,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   cases h with
   | owed hi _ => exact hni hi
   | held i _ _ hH hb _ _ _ => exact hB i hH hb
-  | report hi _ => exact hni hi
+  | report hi _ _ => exact hni hi
   | read ha _ => exact hna ha
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact hna ha

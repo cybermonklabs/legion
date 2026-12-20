@@ -29,7 +29,13 @@ lemmas, `ProgressRelease.lean`):
   dispatch://INFRA-6532/ask/bbf64aa1-900e-47bb-9c09-b7d4782148d2): something holds the agent (`Blocked`: a running step,
   or an earlier held start), and each task that holds that agent can move itself. A held start whose agent is free is
   no move (Main, 2026-12-19): the close's `AgentAvailable` leaves none (`HeldBlocked`).
-- M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep).
+- M3 `report`: the run of its step is open and its report is owed (R17, R34, R42's silence sweep). The task has
+  started: a task waiting at no act stands at no step (`Retro.place_zero_no_step`), so an open run at its place 0 is
+  no run of its step, and its report moves no step of it (Main, 2026-12-20, on RunStartCheck's 1f: the retro beside
+  the merge left open under a stopped task that waits at no act for its needs, `plan_stop.go:484-491` at 1f57adef, a
+  named gap pending t-retro-end, `infra-6532/retro-end-main`, `Engine.endRetroAtReturn`; `Faults/RetroAtNoAct.lean`).
+  The proofs build M3 only for a task that has started (`Close.idle_direct`); a task
+  waiting at no act moves by M9 or M6 (`Close.byRank_next`).
 - M4 `read`: the read of its own head is due (R24).
 - M5 `join`: its join is asked (R8, R24).
 - M6 `waitsOn`: it waits for another open task's milestone (R7, R24), and that task can move. `NextMove` is inductive,
@@ -245,8 +251,9 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
       (∀ a, OccupantHolds s i a → ∀ u ∈ s.tasks, u.id = a.task → NextMove reaches s u) →
       (∀ j, EarlierHolds s i j → ∀ u ∈ s.tasks, u.id = (s.agentWaiters.getD j default).task → NextMove reaches s u) →
       NextMove reaches s t
-  /-- M3 -/
-  | report {t : Task} : Idle t → ReportOwed s t → NextMove reaches s t
+  /-- M3. Of a task that has started (Main's decision of 2026-12-20; the module's docstring): before it, M3 read
+  `Idle t → ReportOwed s t → NextMove reaches s t`, which an open run at place 0 met for a task waiting at no act. -/
+  | report {t : Task} : Idle t → ¬ Unstarted t → ReportOwed s t → NextMove reaches s t
   /-- M4 -/
   | read {t : Task} : Attesting t → ReadDue s t → NextMove reaches s t
   /-- M5 -/
@@ -607,7 +614,7 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   cases h with
   | owed hi _ => exact hI hi
   | held _ hs hw _ _ _ _ _ => exact hA ⟨hs, hw⟩
-  | report hi _ => exact hI hi
+  | report hi _ _ => exact hI hi
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2

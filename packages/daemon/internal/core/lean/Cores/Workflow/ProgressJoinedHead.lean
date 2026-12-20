@@ -137,15 +137,19 @@ def JGt (s : State) (u : Task) : Prop :=
     (u.wait = WaitAttestation ∧ u.state = TaskRunning ∧ firstAttesting u ≤ u.«at» ∧
       attestedInputs s u u.«at» ≠ []) ∨ Unstarted u ∨ u.state = TaskDone ∨ u.state = TaskVerifying
 
-/-- A task of `s` with a run at or before its current place has a joined head where the field reads it. The runs are
-the issue's generation's (the loader drops a run of another generation, `corerun/workflowcore/load.go:604-607`), so the
-copy's `Run` carries no generation. A run past the task's place is not read: Go keeps an ended run of the generation
-(`RunOfClaim` takes the open run, else the latest, `record/step_starts.go:761-763`), and a task stopped and added again
-by a version, with no joined head, keeps its old ended run at its old place (ProgressProof's C8Readd, FactNext
-2026-12-19) while it stands at place 0. Reading the runs at or before the place (ProgressProof 2026-12-19) keeps the
-field across the settle's rejoin, which moves a task back to its first attesting place. -/
-def RunJ (a : Bool) (s : State) : Prop :=
-  ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → r.place ≤ u.«at» → Reads a u → u.joinedHead ≠ ""
+/-- **The plan contract `Progress.AttestsAtSteps`** (`Fact.lean`, which the writes that write lines carry, as they
+carry `ImplementingImplements`) **in the step-place form the heads' invariant reads** (`Heads.AttestsAtSteps`): the
+loader reads a step as attesting only at a step place (`lineSteps`, `corerun/workflowcore/line.go:160-180` at main
+e3ffe20c, sets `Attests` only where `tp.Kind == record.PlaceStep && found`, `:175-176`, from `record.AttestingStep`,
+`record/attestations.go:18`), so a retro or merge place never attests, and only a version writes a line. The field
+reads it where a task attests an input at its place: the step there is then a step place, so rule 14c judges the
+report (`AttestRules.attestCode`) rather than returning before it. -/
+theorem attestsAtSteps_of_phases {u : Task} (h : Progress.AttestsAtSteps u) : Heads.AttestsAtSteps u := by
+  intro step hs ha
+  obtain ⟨h1, h2⟩ := h step hs ha
+  unfold Heads.stepPlaced
+  simp only [Bool.and_eq_true, bne_iff_ne, ne_eq]
+  exact ⟨h1, h2⟩
 
 /-- A task the field reads with no joined head has no joined inputs: only a join's answer writes them, with its head
 (`EngineWrite.joinAnswer`; the core's report writes the report's commit with its read's inputs, `keepAttestations`, a
@@ -153,62 +157,59 @@ read's answer takes a task with a run, `EngineWrite.readAnswer`). -/
 def InputsJ (a : Bool) (s : State) : Prop :=
   ∀ u ∈ s.tasks, Reads a u → u.joinedHead = "" → u.joinedInputs = []
 
-/-- A done task the field reads with no joined head has no run. -/
-def DoneNoRun (s : State) : Prop :=
-  ∀ u ∈ s.tasks, Reads s.attests u → u.joinedHead = "" → isDone u = true → ∀ r ∈ s.runs, r.task ≠ u.id
+/-- **The invariant.** Every task with no implementer has a need (the plan contract); every task keeps `JGt`; one the
+field reads with no joined head has no joined inputs (`InputsJ`: the settle rejoins a task waiting for its attestation
+with no joined head, since no join of its needs is current on it); each step of an implementing phase implements
+(`ImplementingImplements`, a plan contract: the core's pull-request event moves only a task standing at an implementing
+step, which the field then does not read); each step that implements stands at a step place
+(`Rows.ImplementsAtSteps`, a copy of `Rows.Contract`'s, which `Inv` carries: no retro implements, so a line walked
+beside its merge implements where the line does, `runStarted`); and each attesting step stands at a step place
+(`AttestsAtSteps`).
 
-/-- What the settle's rerun of the done attesters reads (`rerunDone`, `rerunsDone`): the issue out of the workflow, or
-an ended state (`Heads.EndedState`: out of the workflow or a task verifying), where the rerun takes no task; or a done
-task the field reads with no joined head has no run (`DoneNoRun`), so the rerun, which takes it back to its first
-attesting place, finds no run of it there. The end of every task leaves an ended state (an old run of a task stopped
-and added again by a version may stand past its place then), and the next change that leaves it clears the runs
-(`VersionRules.openChange`). ProgressProof 2026-12-19, for `RunJ`. -/
-def RerunSafe (s : State) : Prop := s.outOfWorkflow = true ∨ Heads.EndedState s ∨ DoneNoRun s
+It reads no run (ProgressProof 2026-12-20, the C8 drop): rule 9a refuses a current report of a task that waits for its
+join (`JoinWaitingRules.join_waiting_refused`), and rule 14c refuses one of a task that waits for its attestation
+where it attests an input (ATTESTATION_WAITING, `AttestRules.attestCode`), so no run of a head-less task the field
+reads can move it. Every theorem below is therefore stronger than its form before the drop: the writes that carried a
+run premise (`replan`, `versionKept`, `runStarted` and `CloseAct.runStarted`, `readyJoin`'s late-completion gap) keep
+the field under their remaining premises alone.
 
-/-- **The invariant.** Every task with no implementer has a need (the plan contract); a task with a run at or before
-its place has a joined head where the field reads it; every task keeps `JGt`; one the field reads with no joined head
-has no joined inputs (`InputsJ`: the settle rejoins a task waiting for its attestation with no joined head, since no
-join of its needs is current on it); each step of an implementing phase implements (`ImplementingImplements`, a plan
-contract: the core's pull-request event moves only a task standing at an implementing step, which the field then does
-not read); each step that implements stands at a step place (`Rows.ImplementsAtSteps`, a copy of `Rows.Contract`'s,
-which `Inv` carries: no retro implements, so a line walked beside its merge implements where the line does,
-`runStarted`); and the settle's rerun is safe (`RerunSafe`). -/
+**No write of a task the field reads writes an empty joined head** (ClassifyJoinedNoHead on main 3d2dda5d: the
+question is unreachable, so `KeptAll.joinedHead` stands as proved). For a task that implements nothing the test at
+`workflow/engine_transition.go:150` always holds, so `SetPassedHead` runs first at `:151` and refuses an empty head
+(`record/attestations.go:248-250`), the fact rolls back, and `:156` never writes `""` for such a task; `:156` writes
+`""` only for a task that implements, which the field does not read. `workflow/review.go:1775` and
+`workflow/join.go:396` are the same. Go test: `workflow/joined_head_signoff_test.go` on
+`origin/infra-6532/classify-joined-no-head` 9b029557, with a control that removes the refusal. -/
 def JoinedHeadKept (s : State) : Prop :=
-  (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ RunJ s.attests s ∧ (∀ u ∈ s.tasks, JGt s u) ∧
+  (∀ u ∈ s.tasks, implements u = false → u.needs ≠ []) ∧ (∀ u ∈ s.tasks, JGt s u) ∧
     InputsJ s.attests s ∧ (∀ u ∈ s.tasks, ImplementingImplements u) ∧ (∀ u ∈ s.tasks, Rows.ImplementsAtSteps u) ∧
-    RerunSafe s
+    (∀ u ∈ s.tasks, Heads.AttestsAtSteps u)
 
 /-! The invariant decides on a concrete state (`LastAccept` by its index form), so a witness or a planted fault decides
 it with `decide +kernel`. -/
 
 noncomputable instance (a : Bool) (u : Task) : Decidable (Reads a u) := by unfold Reads; infer_instance
 noncomputable instance (s : State) (u : Task) : Decidable (JGt s u) := by unfold JGt Unstarted; infer_instance
-noncomputable instance (a : Bool) (s : State) : Decidable (RunJ a s) := by unfold RunJ; infer_instance
 noncomputable instance (a : Bool) (s : State) : Decidable (InputsJ a s) := by unfold InputsJ; infer_instance
-noncomputable instance (s : State) : Decidable (DoneNoRun s) := by unfold DoneNoRun; infer_instance
-noncomputable instance (s : State) : Decidable (RerunSafe s) := by unfold RerunSafe Heads.EndedState; infer_instance
 instance (u : Task) : Decidable (Rows.ImplementsAtSteps u) := by unfold Rows.ImplementsAtSteps; infer_instance
 noncomputable instance (s : State) : Decidable (JoinedHeadKept s) := by unfold JoinedHeadKept; infer_instance
 
 /-- `u`, a task of `s`, as the field reads it: on a plan that attests, where `u` implements nothing, its last step place
-is an acceptance, it stands past place 0 and it has not ended, it has a joined head, or waits for its first join with no
-run of its own at its place, or waits for its attestation (before its first join, `fj_moves`, until the settle rejoins
-it). -/
+is an acceptance, it stands past place 0 and it has not ended, it has a joined head, or waits for its first join, or
+waits for its attestation (before its first join, `fj_moves`, until the settle rejoins it). The join-wait case carries
+no run clause since the C8 drop (ProgressProof 2026-12-20): rule 9a refuses the report of a task that waits for its
+join, so no run of such a task moves it. -/
 def JG (s : State) (u : Task) : Prop :=
   s.attests = true → implements u = false → LastAccept u → u.«at» ≠ 0 → u.state ≠ TaskDone →
     u.state ≠ TaskVerifying →
-      u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ ∀ r ∈ s.runs, r.task = u.id → r.place ≠ u.«at») ∨
-        u.wait = WaitAttestation
+      u.joinedHead ≠ "" ∨ u.wait = WaitJoin ∨ u.wait = WaitAttestation
 
 /-- The invariant gives `JG` of each task. -/
 theorem jg_of_kept {s : State} (h : JoinedHeadKept s) {u : Task} (hu : u ∈ s.tasks) : JG s u := by
   intro ha hi hl h0 hd hv
-  rcases h.2.2.1 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | ⟨hw, -, -⟩ | hU | hD | hV
+  rcases h.2.1 u hu ⟨ha, hi, hl⟩ with hj | ⟨hw, -⟩ | ⟨hw, -, -⟩ | hU | hD | hV
   · exact Or.inl hj
-  · by_cases hj : u.joinedHead = ""
-    · exact Or.inr (Or.inl ⟨hw, fun r hr hid hp =>
-        h.2.1 r hr u hu hid.symm (by rw [hp]; exact Int64.le_refl _) ⟨ha, hi, hl⟩ hj⟩)
-    · exact Or.inl hj
+  · exact Or.inr (Or.inl hw)
   · exact Or.inr (Or.inr hw)
   · exact absurd hU.2.2 h0
   · exact absurd hD hd
@@ -239,31 +240,16 @@ instance readsCommitDec : (acts : List Act) → Decidable (ReadsCommit acts)
 
 /-- `JG` of a task whose conclusion holds. -/
 theorem jg_of {s : State} {u : Task}
-    (h : u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ ∀ r ∈ s.runs, r.task = u.id → r.place ≠ u.«at») ∨
-      u.wait = WaitAttestation) :
+    (h : u.joinedHead ≠ "" ∨ u.wait = WaitJoin ∨ u.wait = WaitAttestation) :
     JG s u :=
   fun _ _ _ _ _ _ => h
 
 /-- No `JG` of a task the field reads, past place 0, not ended, whose conclusion fails. -/
 theorem not_jg {s : State} {u : Task} (ha : s.attests = true) (hi : implements u = false) (hl : LastAccept u)
     (h0 : u.«at» ≠ 0) (hd : u.state ≠ TaskDone) (hv : u.state ≠ TaskVerifying)
-    (hc : ¬ (u.joinedHead ≠ "" ∨ (u.wait = WaitJoin ∧ ∀ r ∈ s.runs, r.task = u.id → r.place ≠ u.«at») ∨
-      u.wait = WaitAttestation)) :
+    (hc : ¬ (u.joinedHead ≠ "" ∨ u.wait = WaitJoin ∨ u.wait = WaitAttestation)) :
     ¬ JG s u :=
   fun h => hc (h ha hi hl h0 hd hv)
-
-/-- `RunJ` where every task with a run has a joined head. -/
-theorem runJ_of_heads {a : Bool} {s : State} (h : ∀ r ∈ s.runs, ∀ u ∈ s.tasks, u.id = r.task → u.joinedHead ≠ "") :
-    RunJ a s :=
-  fun r hr u hu hid _ _ => h r hr u hu hid
-
-/-- `RunJ` on a plan that does not attest: the field reads no task. -/
-theorem runJ_of_false {s : State} : RunJ false s := fun _ _ _ _ _ _ hR => absurd hR.1 (by decide)
-
-/-- No `RunJ` where a task the field reads has a run at or before its place and no joined head. -/
-theorem not_runJ {a : Bool} {s : State} {r : Run} {u : Task} (hr : r ∈ s.runs) (hu : u ∈ s.tasks)
-    (hid : u.id = r.task) (hp : r.place ≤ u.«at») (hR : Reads a u) (hj : u.joinedHead = "") : ¬ RunJ a s :=
-  fun h => h r hr u hu hid hp hR hj
 
 namespace Routes
 
@@ -600,45 +586,38 @@ def rsState : State :=
 end Routes
 
 open Routes in
-/-- **Route of `EngineWrite.replan`'s run clause.** A version that adds `x` again, not started and with no joined head,
-where a run of the id `x` stands, meets every other premise of `replan`; the run then counts for a task the field
-reads that has no joined head: the state before keeps `RunJ`, the state after does not. -/
-theorem replan_rerun_breaks :
+/-- **Control of `EngineWrite.replan`'s dropped run clause** (ProgressProof 2026-12-20, the C8 drop). The version that
+adds `x` again, not started and with no joined head, where a run of the id `x` stands, is the state the dropped clause
+refused. It keeps the field all the same: `x` has not started, so `JGt` admits it, and no report of it is taken while
+it waits for its join (rule 9a) or for its attestation where it attests an input (rule 14c). Before the drop this
+state broke `RunJ`, the clause this route carried; the clause is gone and the write's remaining premises hold. -/
+theorem replan_rerun_kept :
     rpState.lingers = false ∧ VersionAtWork rpState rpTasks ∧
       (∀ t ∈ rpState.tasks, ¬ Unstarted t → ∃ t' ∈ rpTasks, t' = { t with line := t'.line } ∧ t.line <+: t'.line ∧
         (∀ st ∈ t'.line.drop t.line.length, st.phase = Retro ∨ st.phase = Merging) ∧
         (t'.line ≠ t.line → t.state ≠ TaskPassed)) ∧
       (∀ t' ∈ rpTasks, (∀ t ∈ rpState.tasks, t.id = t'.id → Unstarted t) → Unstarted t') ∧
       (rpTasks.map (·.id)).Nodup ∧ (∀ t' ∈ rpTasks, implements t' = false → t'.needs ≠ []) ∧
-      ¬ (∀ t' ∈ rpTasks, (∀ t ∈ rpState.tasks, t.id = t'.id → Unstarted t) → ∀ r ∈ rpState.runs, r.task = t'.id →
-        ¬ r.place ≤ t'.«at») ∧
-      RunJ rpState.attests rpState ∧
-      ¬ RunJ ({ rpState with tasks := rpTasks, rows := [], planRoles := [] } : State).attests
-        { rpState with tasks := rpTasks, rows := [], planRoles := [] } := by
+      (∃ r ∈ rpState.runs, ∃ t' ∈ rpTasks, r.task = t'.id ∧ r.place ≤ t'.«at») ∧
+      JoinedHeadKept rpState ∧
+      JoinedHeadKept ({ rpState with tasks := rpTasks, rows := [], planRoles := [] } : State) := by
   refine ⟨rfl, by decide +kernel, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
-    by decide +kernel, by decide +kernel, by unfold Unstarted; decide +kernel,
-    runJ_of_heads (by decide +kernel),
-    not_runJ (r := rpState.runs.getD 0 default) (u := newX) (by decide +kernel) (by decide +kernel) rfl
-      (by decide +kernel) ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
+    by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 open Routes in
-/-- **Route of `EngineWrite.runStarted`'s run clause.** The run's start recorded where a run of `x`, which waits for its
-join with no joined head, stands: every other premise of `runStarted` holds; the plan turns attesting, and the run then
-counts for a task the field reads that has no joined head: the state before keeps `RunJ` (the plan did not attest), the
-state after does not. -/
-theorem runStarted_join_breaks :
+/-- **Control of `EngineWrite.runStarted`'s dropped run clause** (ProgressProof 2026-12-20, the C8 drop). The run's
+start recorded where a run of `x`, which waits for its join with no joined head, stands: the plan turns attesting and
+the run stands at `x`'s place, which the dropped clause refused. The field holds all the same: `x` waits for its join,
+which `JGt` admits, and rule 9a refuses every current report of it. -/
+theorem runStarted_join_kept :
     rsState.attests = false ∧
       (∀ t ∈ rsState.tasks, Unstarted t ∨
         (t.«at» = 1 ∧ t.state = TaskRunning ∧ t.wait ≠ WaitAttestation ∧ phaseAt t ≠ Retro ∧ phaseAt t ≠ Merging)) ∧
       (∀ t ∈ rsState.tasks, ¬ Unstarted t → t.wait = WaitJoin ∨ t.needs = []) ∧
-      ¬ (∀ r ∈ rsState.runs, ∀ t ∈ rsState.tasks, t.id = r.task → r.place ≤ t.«at» → ¬ Unstarted t ∧
-        t.wait ≠ WaitJoin) ∧
-      RunJ rsState.attests rsState ∧
-      ¬ RunJ ({ rsState with attests := true } : State).attests { rsState with attests := true } := by
+      (∃ r ∈ rsState.runs, ∃ t ∈ rsState.tasks, t.id = r.task ∧ r.place ≤ t.«at» ∧ t.wait = WaitJoin) ∧
+      JoinedHeadKept rsState ∧ JoinedHeadKept ({ rsState with attests := true } : State) := by
   refine ⟨rfl, by unfold Unstarted; decide +kernel, by unfold Unstarted; decide +kernel,
-    by unfold Unstarted; decide +kernel, runJ_of_false,
-    not_runJ (r := rsState.runs.getD 0 default) (u := joiningX) (by decide +kernel) (by decide +kernel) rfl
-      (by decide +kernel) ⟨rfl, by decide +kernel, lastAccept_line rfl tested_lastAccept⟩ rfl⟩
+    by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 namespace Routes
 
@@ -775,11 +754,11 @@ end Workflow
 /-- info: 'Workflow.Progress.JoinedHead.readHead_clears' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.readHead_clears
 
-/-- info: 'Workflow.Progress.JoinedHead.replan_rerun_breaks' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.JoinedHead.replan_rerun_breaks
+/-- info: 'Workflow.Progress.JoinedHead.replan_rerun_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.replan_rerun_kept
 
-/-- info: 'Workflow.Progress.JoinedHead.runStarted_join_breaks' depends on axioms: [propext, Quot.sound] -/
-#guard_msgs in #print axioms Workflow.Progress.JoinedHead.runStarted_join_breaks
+/-- info: 'Workflow.Progress.JoinedHead.runStarted_join_kept' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Workflow.Progress.JoinedHead.runStarted_join_kept
 
 /-- info: 'Workflow.Progress.JoinedHead.waitAttestJoin_breaks' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Workflow.Progress.JoinedHead.waitAttestJoin_breaks

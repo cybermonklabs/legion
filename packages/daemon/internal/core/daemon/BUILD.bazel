@@ -22,6 +22,7 @@ go_test(
         "r9_inputs_test.go",
         "table_names_field_test.go",
         "table_test.go",
+        "workflow_asked_test.go",
         "workflow_lean_test.go",
         "workflow_start_workpoint_test.go",
         "workflow_test.go",

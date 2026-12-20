@@ -166,7 +166,7 @@ theorem stuck (reaches : Notice → Prop) :
     rw [hw] at hm
     exact absurd hm List.not_mem_nil
   | held _ _ hwa _ _ _ _ => exact absurd hwa (by decide +kernel)
-  | report _ hs =>
+  | report _ _ hs =>
     obtain ⟨r, hm, -⟩ := hs
     rw [hr] at hm
     exact absurd hm List.not_mem_nil
@@ -284,7 +284,7 @@ theorem control (reaches : Notice → Prop) :
     FactActs step 101 [] [] ghBefore [] newActs ∧ mergingM ∈ copied.tasks ∧ copied.openRuns = [mergerOpen] ∧
       NextMove reaches copied mergingM := by
   have ht : copied.tasks = [mergingM] := by decide +kernel
-  refine ⟨?_, by rw [ht]; simp, by decide +kernel, .report (by decide +kernel) (by decide +kernel)⟩
+  refine ⟨?_, by rw [ht]; simp, by decide +kernel, .report (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩
   simp only [newActs, FactActs, ActsOK, Progress.CloseOK, true_and]
   refine ⟨[("m", 1)], [], new_write, ?_⟩
   repeat' apply And.intro
