@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Scheduling is the placement the operator gives Legion's pods, which share the cluster's general
@@ -428,8 +429,8 @@ type Options struct {
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
 	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
-	// same working copy.
+	// the start of a next change's working copy at its branch, and the read of whether the
+	// workspace holds work that origin does not hold. Each snapshots the same working copy.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -454,12 +455,12 @@ type Options struct {
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
 	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
-	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
-	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
-	// every configured rename alias, and one more under the owner of repo for each other
-	// repository that owner serves, less every directory the mints of roles' own Apps found
-	// GitHub refuses a lease for, which no bundle of those Apps holds and so no pod of them
-	// projects (appauth.LeftOut). A
+	// GitHubDirs are the directories a gh bundle built now would hold for repo alone
+	// (appauth.GitHubDirs), sorted: the directory repo routes to and any configured rename
+	// alias, or, for the controller's zero repo, one per owner of the project's live
+	// repositories, less every directory the mints of roles' own Apps found GitHub refuses a
+	// lease for, which no bundle of those Apps holds and so no pod of them projects
+	// (appauth.LeftOut). A
 	// running pod's projection is fixed at the directories of its
 	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
 	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
@@ -517,6 +518,13 @@ type Options struct {
 	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
 	GitBaseURL string
 	GitCA      []byte
+	// OriginTips reads what origin holds of a repository now, every commit its branches and tags
+	// name (workspace.NewOriginTips): the daemon's reads origin under GitBaseURL and GitCA with the
+	// implement App's lease of the repository, the token Tokens mints. A workspace read that lists
+	// work is weighed against it (leaveOutOriginHeld), since the pod's clone counts as work each
+	// commit its own last fetch of origin did not bring. nil weighs no read against origin, as a
+	// daemon with no Apps, which can mint no lease, and a test that reads no origin.
+	OriginTips workspace.OriginTips
 	// KeptPodStart is a role's start in a pod whose Sandbox owns the issue's kept volume
 	// (runtime.KeptPodStart): it records the pod with its volume for the issue's update round. At
 	// each role start in a pod of such a Sandbox the runtime asks it before the start is sent

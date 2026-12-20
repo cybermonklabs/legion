@@ -34,6 +34,7 @@ go_test(
         "answer_steps_test.go",
         "answerer_test.go",
         "blocks_test.go",
+        "estimate_test.go",
         "events_test.go",
         "export_test.go",
         "filter_golden_test.go",
