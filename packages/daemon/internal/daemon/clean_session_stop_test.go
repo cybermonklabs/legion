@@ -63,6 +63,13 @@ type listenerRecorder struct {
 func (l *listenerRecorder) server(t *testing.T) *httptest.Server {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// A daemon with an envoy_url also runs the registry mirror (registryRecorder), whose writes
+		// to the Legion agent registry arrive beside a stop's requests and on goroutines of their
+		// own. The real listener takes each one; none is part of a stop, so none is recorded here.
+		if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/v1/legion/") {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		asked := &l.read
 		if r.Method == http.MethodDelete {
 			asked = &l.delete
