@@ -224,15 +224,15 @@ type uploadHold struct {
 
 // capturePendingAuthors reads R in tx, which holds the document's advisory lock, as tx sees it -
 // the rows the table holds and the rows tx has queued (transactionPendingAuthors) - with the
-// document's latest person sender (readLastPerson), and takes whom a version lists
-// (captureAuthors), with the in-flight credits observed through `through`, under room's state
-// lock.
+// document's latest person sender as tx's queued writes leave it (transactionLastPerson), and
+// takes whom a version lists (captureAuthors), with the in-flight credits observed through
+// `through`, under room's state lock.
 func (s *Service) capturePendingAuthors(ctx context.Context, tx pgx.Tx, room string, write *liveWrite, actor *model.Actor, through uint64) (authorCapture, error) {
 	owed, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
 		return authorCapture{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, room)
+	durableLatest, err := transactionLastPerson(ctx, tx, room)
 	if err != nil {
 		return authorCapture{}, err
 	}
@@ -534,6 +534,7 @@ func markSettlementPending(ctx context.Context, tx pgx.Tx, rooms []string, lastA
 	if err != nil {
 		return err
 	}
+	recordQueuedOwedRows(ctx, tx, rooms, lastActor, setLastActor, person, setPerson)
 	return statement.write(ctx, tx)
 }
 
@@ -613,6 +614,50 @@ func settlementPendingStatement(rooms []string, lastActor *model.Actor, setLastA
 	}, nil
 }
 
+// queuedOwedRow is a document's pending-settlement row as the writes a transaction has queued of
+// it leave it (Ledger.owedRows): whether any is queued, which inserts the row where the table
+// holds none, and the edit source and the latest person sender named by the last queued write
+// that sets each (sourceSet, personSet), nil for none.
+type queuedOwedRow struct {
+	queued               bool
+	sourceSet, personSet bool
+	source, person       *model.Actor
+}
+
+// recordQueuedOwedRows records, on the ledger that queues tx's writes, what a
+// settlementPendingStatement of rooms queued there leaves in each row (Ledger.owedRows). A
+// statement tx runs at once leaves it in the table, and nothing is recorded. Every writer that
+// queues the statement records it here (markSettlementPending, appendWrites).
+func recordQueuedOwedRows(ctx context.Context, tx pgx.Tx, rooms []string, lastActor *model.Actor, setLastActor bool, person *model.Actor, setPerson bool) {
+	ledger := queueFor(ctx, tx)
+	if ledger == nil {
+		return
+	}
+	if ledger.owedRows == nil {
+		ledger.owedRows = make(map[string]queuedOwedRow, len(rooms))
+	}
+	for _, room := range rooms {
+		row := ledger.owedRows[room]
+		row.queued = true
+		if setLastActor {
+			row.sourceSet, row.source = true, lastActor
+		}
+		if setPerson {
+			row.personSet, row.person = true, person
+		}
+		ledger.owedRows[room] = row
+	}
+}
+
+// queuedOwedRowOf is room's row as the writes tx has queued leave it, the zero row where tx
+// queues none.
+func queuedOwedRowOf(ctx context.Context, tx pgx.Tx, room string) queuedOwedRow {
+	if ledger := queueFor(ctx, tx); ledger != nil {
+		return ledger.owedRows[room]
+	}
+	return queuedOwedRow{}
+}
+
 // encodeActor is actor as the jsonb text the pending-settlement row stores, nil for none.
 func encodeActor(actor *model.Actor) (any, error) {
 	if actor == nil {
@@ -646,6 +691,18 @@ func readLastPerson(ctx context.Context, q store.Queryer, room string) (*model.A
 	return &actor, nil
 }
 
+// transactionLastPerson is the document's latest person sender as tx sees it: the one the last
+// write tx has queued that sets it names (Ledger.owedRows), and otherwise the table's
+// (readLastPerson). A version's transaction stores the room's updates before it reads it
+// (Ledger.flushThrough), and each of those appends writes the sender of the edit it stores; where
+// its writes are queued the table holds none of them yet.
+func transactionLastPerson(ctx context.Context, tx pgx.Tx, room string) (*model.Actor, error) {
+	if queued := queuedOwedRowOf(ctx, tx, room); queued.personSet {
+		return queued.person, nil
+	}
+	return readLastPerson(ctx, tx, room)
+}
+
 // readOwedSettlement reports whether room owes a settlement and the latest edit source its row
 // names. A room's load reads it on the pool reserved for loads and takes no advisory lock, which
 // a durable writer can hold for as long as its transaction runs; a settlement reads the source in
@@ -671,27 +728,28 @@ func readOwedSettlement(ctx context.Context, q store.Queryer, room string) (owed
 	return true, &actor, nil
 }
 
-// readSettlementEditSource reads, for a settlement in its own transaction under the document's
-// advisory lock, the latest edit source the document's pending-settlement row names, nil when the
-// row is gone or names none, and whether that source is the very editor doc_closed_edit_sources
-// keeps for the document, the value a write that named no edit source of its own copied into the
-// row it inserted (settlementPendingStatement). The settlement credits that editor with the text
-// they wrote and names them on no version that adds none of it (settlementAuthors).
-func readSettlementEditSource(ctx context.Context, q store.Queryer, room string) (recorded *model.Actor, kept bool, err error) {
-	var encoded []byte
-	err = q.QueryRow(ctx, `
-		select p.last_actor, coalesce(p.last_actor = kept.last_actor, false)
-		from doc_settlements_pending p
-			left join doc_closed_edit_sources kept on kept.artifact_id = p.artifact_id
-		where p.artifact_id = $1
-	`, room).Scan(&encoded, &kept)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, false, nil
-	}
+// readSettlementEditSource reads, for a settlement in its own transaction tx under the document's
+// advisory lock, the latest edit source the document's pending-settlement row names, as the writes
+// tx has queued leave the row (Ledger.owedRows), nil when there is no row or it names none, and
+// whether that source is the very editor doc_closed_edit_sources keeps for the document, the value
+// a write that named no edit source of its own copied into the row it inserted
+// (settlementPendingStatement). The settlement credits that editor with the text they wrote and
+// names them on no version that adds none of it (settlementAuthors). The settlement stores the
+// room's updates before it reads the source (Ledger.flushThrough), and where its writes are
+// queued the table holds none of those appends' sources yet: an edit its own read point credited,
+// after the credits it captures, is named only there.
+func readSettlementEditSource(ctx context.Context, tx pgx.Tx, room string) (recorded *model.Actor, kept bool, err error) {
+	queued := queuedOwedRowOf(ctx, tx, room)
+	source, err := encodeActor(queued.source)
 	if err != nil {
+		return nil, false, fmt.Errorf("encode the document's queued edit source: %w", err)
+	}
+	var present bool
+	var encoded []byte
+	if err := tx.QueryRow(ctx, settlementEditSourceQuery, room, source, queued.sourceSet, queued.queued).Scan(&present, &encoded, &kept); err != nil {
 		return nil, false, fmt.Errorf("read the document's latest edit source: %w", err)
 	}
-	if encoded == nil {
+	if !present || encoded == nil {
 		return nil, false, nil
 	}
 	var actor model.Actor
@@ -700,6 +758,22 @@ func readSettlementEditSource(ctx context.Context, q store.Queryer, room string)
 	}
 	return &actor, kept, nil
 }
+
+// settlementEditSourceQuery is readSettlementEditSource's one statement over the document $1: the
+// row's edit source is $2 where a queued write sets it ($3), else the stored row's, else, where a
+// queued write ($4) inserts the row, the kept source that insert copies. The first column says
+// whether a row stands, stored or queued.
+const settlementEditSourceQuery = `
+	select $3::boolean or $4::boolean or p.artifact_id is not null, source.last_actor,
+		coalesce(source.last_actor = kept.last_actor, false)
+	from (select $1::uuid as id) document
+		left join doc_settlements_pending p on p.artifact_id = document.id
+		left join doc_closed_edit_sources kept on kept.artifact_id = document.id
+		cross join lateral (select case
+			when $3::boolean then $2::jsonb
+			when p.artifact_id is not null then p.last_actor
+			else kept.last_actor
+		end as last_actor) source`
 
 // settlementRowFacts is one reading of a document's pending-settlement row: whether a row was
 // there and, where it was, the age it carries (marked_at) and the latest edit source it names

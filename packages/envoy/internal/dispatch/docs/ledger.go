@@ -186,6 +186,14 @@ type Ledger struct {
 	// versions this transaction writes read them from here as well as from the table
 	// (transactionPendingAuthors).
 	owedAuthors map[string]map[string]model.Actor
+	// owedRows holds, per document, its pending-settlement row's edit source and latest person
+	// sender as the doc_settlements_pending writes this transaction has queued leave them
+	// (recordQueuedOwedRows, which every writer that queues that row's statement records
+	// through): the appends it makes for a room name the edit source of the browser edits they
+	// store, and the table holds none of it until the write phase has run, so the versions this
+	// transaction writes read the row from here as well as from the table
+	// (readSettlementEditSource, transactionLastPerson).
+	owedRows map[string]queuedOwedRow
 	// askAuthors holds, per document, the durable ask block authors this transaction has queued
 	// writes of (queueAskAuthors, which every writer of doc_ask_block_authors' insert queues
 	// through), by block id: doc_ask_block_authors holds none of those rows until the write

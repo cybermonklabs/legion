@@ -2187,13 +2187,15 @@ func (s *Service) readSettlementTree(state *roomState, doc *crdt.Doc, room strin
 // settlementCredit is whom a settlement's version of read, a read of room, lists
 // (settlementAuthors): the pending authors, the edit source the document's pending-settlement row
 // names and whether it is the document's closed edit source (readSettlementEditSource), and the
-// latest person sender the row names, all read in tx under the document's advisory lock, and the
-// room's in-flight credits no committed version has listed that were observed before the read.
-// Taken once the settlement has stored the room's updates through the read
-// (Ledger.flushThrough), the pending authors hold the authors those appends wrote - the ones its
-// queue has yet to write among them (transactionPendingAuthors) - so a credit observed after the
-// bound whose update the settlement stored is listed too; one whose update the read lacks stays
-// pending for the next version.
+// latest person sender the row names (transactionLastPerson), all read in tx under the document's
+// advisory lock as tx's queued writes leave them, and the room's in-flight credits no committed
+// version has listed that were observed before the read. Taken once the settlement has stored the
+// room's updates through the read (Ledger.flushThrough), the pending authors hold the authors
+// those appends wrote - the ones its queue has yet to write among them
+// (transactionPendingAuthors) - and the row names the edit source and the person sender of the
+// last of them that names one, so a credit observed after the bound whose update the settlement
+// stored is listed and named too; one whose update the read lacks stays pending for the next
+// version.
 func settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room string, read settlementRead) (settlementVersionCredit, error) {
 	owed, err := transactionPendingAuthors(ctx, tx, room)
 	if err != nil {
@@ -2203,7 +2205,7 @@ func settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room str
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
-	durableLatest, err := readLastPerson(ctx, tx, room)
+	durableLatest, err := transactionLastPerson(ctx, tx, room)
 	if err != nil {
 		return settlementVersionCredit{}, err
 	}
@@ -2221,12 +2223,13 @@ func settlementCredit(ctx context.Context, tx pgx.Tx, state *roomState, room str
 // depend on which process settles it: recorded, the edit source doc_settlements_pending.last_actor
 // names, which every append of a credited browser edit (appendUpdateTxClass) and every committed
 // write or seed (Ledger.recordSettlementCredit) writes under the document's advisory lock, on
-// whichever process made it, and which the settlement read under that lock. Only an edit whose
-// append has not landed is newer than every stored row - the settlement holds that lock, so the
-// append is still to come - and among the in-flight credits the capture took, the one observed
-// last names its edit source in recorded's place, nil for an edit no one peer can be credited
-// with. durableLatest, the latest person sender the row names, is what the capture names as the
-// person who edited last for the version's edit notice (captureAuthors, latestEditSource).
+// whichever process made it, and which the settlement read under that lock, its own flush's
+// appends included. Only an edit whose append has not landed is newer than every stored or queued
+// row - the settlement holds that lock, so the append is still to come - and among the in-flight
+// credits the capture took, the one observed last names its edit source in recorded's place, nil
+// for an edit no one peer can be credited with. durableLatest, the latest person sender the row
+// names, is what the capture names as the person who edited last for the version's edit notice
+// (captureAuthors, latestEditSource).
 //
 // recordedKept says recorded is the editor a settlement on the document's closed issue kept
 // (doc_closed_edit_sources), which a write that named no edit source of its own put on the row it

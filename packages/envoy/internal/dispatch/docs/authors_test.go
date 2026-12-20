@@ -167,8 +167,9 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 // transaction has released the document, so a settlement can read the room before the observer of
 // an edit it holds has run. Its read point classifies and credits that edit itself, and the
 // settlement stores it, with that credit, before it versions (Ledger.flushThrough): the version
-// credits the edit's author, the edit's own settlement finds the document already versioned and
-// writes none, and no later version credits the author again.
+// credits the edit's author and names him as its latest editor, from the edit source its own
+// flush queued (readSettlementEditSource), the edit's own settlement finds the document already
+// versioned and writes none, and no later version credits the author again.
 func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -191,6 +192,9 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	versioned := latestVersionNumber(t, service, artifactID)
 	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
+	}
+	if actor := latestVersionEventActor(t, service.store, artifactID); actor != bob {
+		t.Fatalf("version %d names %+v, want %+v, whose edit it stored last", versioned, actor, bob)
 	}
 
 	release()

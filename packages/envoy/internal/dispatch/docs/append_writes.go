@@ -357,6 +357,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		return appendPlan{}, err
 	}
 	plan.add(owedStatement)
+	recordQueuedOwedRows(ctx, tx, []string{room}, owed.lastActor, owed.credited, owed.person, owed.setPerson)
 	// The pending authors and the authors of the ask blocks this run's renders first showed go
 	// through the one helper per table that queues the statement and records what it will leave
 	// on the ledger (queuePendingAuthors, queueAskAuthors), so no writer can do one without the
