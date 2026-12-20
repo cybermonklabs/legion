@@ -28,13 +28,16 @@ go_test(
         "without_jit_test.go",
     ],
     # The tests that run the host's go are textcheck_go_list_test's, and the
-    # credential check that reads the whole repository is in its own part.
+    # credential check that reads the whole repository is in its own part. The rest read the
+    # module's go.mod and its Go files (testexec.RequireGuarded and the JIT walk, from the module's
+    # root) and the classify package's source, so their data is those files.
     args = [
         "-test.skip",
         anchored(_GO_LIST_TESTS + _REPOSITORY_WALK),
     ],  # keep
     data = [
-        "//packages/daemon:tree",  # keep
+        "//packages/daemon:go_source_files",  # keep
+        "//packages/daemon:go_test_sources",  # keep
         "//packages/daemon/internal/classify:files_any_go_but_all_any_test_go",  # keep
     ],
     deadline = 900,  # keep

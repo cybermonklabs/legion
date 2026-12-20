@@ -1,4 +1,16 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+# The boundary inventory's tests, which run the host go in the checkout (testcheckout): go list of
+# the daemon module and type checks of its packages through testtypes, which read the workspace and
+# module files (//:go_work) and the trees of the modules the daemon builds from. They run in
+# fault_boundary_inventory_test, whose data holds those trees; fault_test skips them, so a change to
+# the daemon or Envoy outside this package's data reaches that part alone.
+BOUNDARY_INVENTORY = [
+    "TestNoCodeOutsideABoundaryPolicyReadsItsCodes",
+    "TestTheBoundaryInventoryNamesAKubernetesStatusCodeRead",
+    "TestTheBoundaryInventoryNamesCopiedCodesAndPassedProcRoots",
+    "TestTheBoundaryInventoryNamesEveryFormOfASQLStateOrConnectErrorRead",
+]
 
 go_library(
     name = "fault",
@@ -45,16 +57,16 @@ go_test(
         "provider_test.go",
         "rules_test.go",
     ],
-    # The boundary inventory lists and type-checks the daemon module in the checkout: the go
-    # command reads the workspace and module files (//:go_work) and the trees of the modules the
-    # daemon builds from.
-    data = glob(["testdata/**"]) + [
-        "//:go_work",  # keep
-        "//packages/daemon:tree",  # keep
-        "//packages/envoy:tree",  # keep
-    ],
+    # Every test but the boundary inventory's (BOUNDARY_INVENTORY), which read only this package's
+    # files and testdata.
+    args = [
+        "-test.skip",
+        anchored(BOUNDARY_INVENTORY),
+    ],  # keep
+    data = glob(["testdata/**"]),
     embed = [":fault"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # The boundary inventory's tags, which fault_boundary_inventory_test inherits: its tests run the
+    # host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -77,5 +89,22 @@ go_test(
         "@io_k8s_apimachinery//pkg/runtime/schema",
         "@org_golang_x_sys//unix",
         "@org_golang_x_tools//go/cfg",
+    ],
+)
+
+# The boundary inventory (BOUNDARY_INVENTORY), with what the go command reads in its data. It runs
+# with fault_test's tags: the host go in the checkout, with the runner's module cache.
+# keep
+go_test_part(
+    name = "fault_boundary_inventory_test",
+    of = "fault_test",
+    args = [
+        "-test.run",
+        anchored(BOUNDARY_INVENTORY),
+    ],
+    data = glob(["testdata/**"]) + [
+        "//:go_work",
+        "//packages/daemon:tree",
+        "//packages/envoy:tree",
     ],
 )

@@ -249,8 +249,8 @@ tree_files(
 # skips itself, and the module's go.mod, which a walk finds the module's root by
 # (bazel/tree_files.bzl). An edit to a test file, a document, a prompt or any other file of the
 # module leaves those walks cached. Readers: internal/api's api_contract_walk_test, internal/dispatch's
-# dispatch_approval_scan_test, internal/record's record_copy_writers_test and internal/platform/pg's
-# pg_source_walk_test.
+# dispatch_approval_scan_test, internal/record's record_copy_writers_test, internal/platform/pg's
+# pg_source_walk_test, and internal/textcheck's textcheck_test, with go_test_sources.
 # keep
 tree_files(
     name = "go_source_files",
@@ -264,7 +264,8 @@ tree_files(
 # The module's Go test files, for the walks that read every test file of the module: every
 # *_test.go file of :tree, and the module's go.mod, which a walk finds the module's root by. An edit
 # to a production file, a document or any other file of the module leaves those walks cached.
-# Readers: internal/testtmp's testtmp_test and internal/fixtureenv's fixtureenv_test.
+# Readers: internal/testtmp's testtmp_test, internal/fixtureenv's fixtureenv_test, and
+# internal/textcheck's textcheck_test, with go_source_files.
 # keep
 tree_files(
     name = "go_test_sources",
