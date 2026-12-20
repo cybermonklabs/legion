@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"regexp"
 	"slices"
 	"strings"
@@ -289,6 +290,19 @@ func ParseBlock(final FinalBlock) (Block, error) {
 		return Block{}, err
 	}
 	return Block{Kind: kind, Title: strings.TrimSpace(final.Title), Source: spec.Source, Params: spec.Params, spec: spec}, nil
+}
+
+// shownWords is each piece of words the block shows its reader that the model wrote, rather than
+// its read, by the spec field that writes it: every kind's title, and a metric's label and
+// compare_label, which name its figures. Every other field of a spec names a table or a field of
+// the read's rows, such as a progress block's label, the field whose values name its bars, so the
+// reader is shown what the read returned there.
+func (b Block) shownWords() iter.Seq2[string, string] {
+	return func(yield func(field, words string) bool) {
+		if yield("title", b.Title) && b.Kind == BlockMetric && yield("label", b.spec.Label) {
+			yield("compare_label", b.spec.CompareLabel)
+		}
+	}
 }
 
 // settle checks the fields kind draws are named, and fills the ones a kind fixes or defaults.
