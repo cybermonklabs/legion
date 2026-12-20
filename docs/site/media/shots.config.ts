@@ -248,6 +248,10 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
         const sidebar = page.locator("[data-issue-sidebar]");
         await sidebar.scrollIntoViewIfNeeded();
         await expect(sidebar).toBeVisible();
+        // The Review group says it is loading until what stands above it has settled.
+        await expect(sidebar.locator("[data-approval-loading]")).toHaveCount(0, {
+          timeout: 45_000,
+        });
       },
     },
     {
