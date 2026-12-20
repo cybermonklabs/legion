@@ -107,7 +107,7 @@ func TestTwoAdmitsOfOneClearedKeyAdmitOne(t *testing.T) {
 		must(t, records.ClearCloseCommentAttempt(ctx, tx, comment.Key, attempted))
 	})
 
-	a, err := st.Pool().Begin(ctx)
+	a, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		t.Fatalf("begin A: %v", err)
 	}
