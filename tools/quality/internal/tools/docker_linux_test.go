@@ -82,7 +82,7 @@ func startDockerContainer(t *testing.T, parent context.Context, root string) *do
 		}
 	})
 	go func() {
-		_, c.err = dockerRunNamed(ctx, root, c.name, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
+		_, c.err = dockerRunNamed(ctx, root, c.name, dockerCleanupWait, "--cpus", "0.25", "--memory", "64m", "--entrypoint", "sh", ShellCheckImage,
 			"-c", "echo quality-container-ready; exec sleep 300")
 		close(c.done)
 	}()
@@ -127,14 +127,36 @@ func waitDockerContainer(t *testing.T, parent context.Context, root, name string
 	return ""
 }
 
+// requireDockerContainerRemoved waits for Docker to report the container absent. A cancellation's
+// `docker rm -f` can outlast the cleanup's allowance (dockerCleanupWait) on a loaded machine, and
+// the daemon finishes the removal it began after the client gave up, so a single read right after
+// the run returns finds a container that is on its way out.
 func requireDockerContainerRemoved(t *testing.T, parent context.Context, root, id string) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	out, err := command(ctx, root, nil, "docker", "inspect", id)
-	if !dockerInspectReportsContainerAbsent(out, err, id) {
-		t.Fatalf("owned container %s was not removed: %+v, %v", id, out, err)
+	var (
+		last    output
+		lastErr error
+	)
+	for ctx.Err() == nil {
+		out, err := command(ctx, root, nil, "docker", "inspect", id)
+		if dockerInspectReportsContainerAbsent(out, err, id) {
+			return
+		}
+		// An inspect the bound cut off says nothing of the container, so the failure below names
+		// the last one that finished.
+		if ctx.Err() == nil {
+			last, lastErr = out, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(25 * time.Millisecond):
+		}
 	}
+	state, stateErr := command(parent, root, nil, "docker", "inspect", "--format", "{{.State.Status}}", id)
+	t.Fatalf("owned container %s was not removed within 30 s: at the bound Docker read its state as %q (stderr %q, %v); the last inspect that finished before it: %+v, %v",
+		id, strings.TrimSpace(string(state.Stdout)), strings.TrimSpace(string(state.Stderr)), stateErr, last, lastErr)
 }
 
 // dockerInspectReportsContainerAbsent reports whether a failed inspect printed Docker's not-found

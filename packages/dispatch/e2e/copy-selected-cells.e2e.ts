@@ -1,8 +1,11 @@
 /** @stack real the priority's description editor loads the description the server stores, and the
  *  server stores what a paste writes back and keeps each version in the priority's history */
+import { SAVE_AFTER_MS } from "../web/src/features/priorities/InPlaceField";
 import { createPriority, getPriorityHistory, listPriorities } from "./api";
 import { engineTables } from "./read-back";
+import { spendPageClock } from "./round-trips";
 import { expect, type Locator, type Page, test } from "./test";
+import { watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 // Go's parse pads a short row, so no stored document and no corpus file can hold the table below;
@@ -44,9 +47,9 @@ async function dragAcrossCells(page: Page, editor: Locator, from: string, to: st
   await page.mouse.up();
 }
 
-// SLOW(>=2s): one open of a priority's page, a mouse drag and Ctrl+C, a 1 s absence window in which
-// the drag and the copy must write nothing, a click and Ctrl+V, and the poll of the stored
-// description until the server holds the pasted table.
+// SLOW(>=2s): one open of a priority's page, a mouse drag and Ctrl+C, the editor's save wait spent
+// on the page's clock, a click and Ctrl+V, and the poll of the stored description until the server
+// holds the pasted table.
 test("a copy of b to d across the short row of a table in a priority's description, pasted into 1 of the table after it, writes b, an empty cell and d there and no other cell, and the drag and the copy write no version", async ({
   browser,
 }) => {
@@ -68,6 +71,10 @@ test("a copy of b to d across the short row of a table in a priority's descripti
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
+    // The page's clock, which the absence window below runs, and the watch of the page's requests,
+    // which says when none is out: both from the load on.
+    await page.clock.install();
+    const traffic = watchApiRequests(page);
     await page.goto(`/priorities/${priority.id}`);
     const editor = page.getByRole("textbox", { exact: true, name: "Description" });
     await expect
@@ -97,10 +104,17 @@ test("a copy of b to d across the short row of a table in a priority's descripti
     ).toHaveCount(2);
     await page.keyboard.press("ControlOrMeta+C");
     await expect(page.locator("body")).toHaveAttribute("data-copies", "1");
-    // An absence window, in which the drag and the copy must write nothing: the editor writes
-    // the description 500 ms after its last change (`SAVE_AFTER_MS`), so a version either of them
-    // wrote would reach the server inside this second.
-    await page.waitForTimeout(1_000);
+    // An absence window, in which the drag and the copy must write nothing: the editor writes the
+    // description `SAVE_AFTER_MS` after its last change, so the save wait is spent on the page's
+    // clock, and once the requests that span started have ended, a version either of them wrote
+    // has reached the server.
+    await spendPageClock(
+      page,
+      SAVE_AFTER_MS,
+      () => traffic.quietFor(0),
+      true,
+      "a request the page sent in the save wait never ended"
+    );
     expect(
       { description: await storedDescription(), versions: await descriptionVersions() },
       "the drag or the copy, neither of them an edit, wrote a version of the description"

@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+    The Dispatch live view draws the rows of a Claude Code session in transcript order. Dispatch
+    orders rows by their time (`at`) alone, and rows of one time by a digest of their ids, so it
+    drew rows Claude Code wrote in one millisecond, such as the context it attaches when a session
+    opens, in digest order: the agent list above the tool list. Each row's time is now its own time
+    or a millisecond after the row before it in the transcript, whichever is later, and a row has
+    that one time live, in a replay, in an earlier page and after a restart. A row the plugin
+    appends live is shown once Claude Code writes its transcript line, which during a running
+    request can be seconds later; a streamed response keeps the time it was first shown at unless
+    the transcript holds a row written after it began. A transcript row with no time stands a
+    millisecond after the row before it instead of being left out. The time a row shows can be a
+    few milliseconds later than the time Claude Code stamped on it. The row identities the plugin
+    keeps beside the transcript now keep each row's time.
+time: 2026-12-09T15:00:00Z
+custom:
+    Issue: pr6995

@@ -98,16 +98,27 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 	t.Run("bucket max value", func(t *testing.T) {
 		formatted := make(chan error, 1)
 		go func() { formatted <- kv.tooLarge(key, valueSize, bucketRefusal) }()
-		// Wait for the real STREAM.INFO send to reach nats.go's lock, after it checked
-		// its context. Moving the clock earlier could make the send return on its own.
-		testwait.Until(t, "the bucket-size read to reach the connection lock", func() (string, bool) {
+		// Wait for the real STREAM.INFO send to wait in nats.go's request, after it checked its
+		// context (requestWaiting). Moving the clock earlier could make the send return on its own.
+		var early error
+		answeredEarly := false
+		testwait.Until(t, "the bucket-size read to wait in nats.go's request, past its context check", func() (string, bool) {
+			select {
+			case early = <-formatted:
+				answeredEarly = true
+				return "", true
+			default:
+			}
 			for _, trace := range goroutinetest.Traces() {
-				if strings.Contains(trace, "KeyValue.tooLarge") && strings.Contains(trace, "(*Conn).useOldRequestStyle(") {
+				if requestWaiting(trace, "KeyValue.tooLarge") {
 					return trace, true
 				}
 			}
-			return "no bucket-size read at nats.go's request lock", false
+			return "no bucket-size read waiting in nats.go's request", false
 		})
+		if answeredEarly {
+			t.Fatalf("the bucket-size diagnostic answered %v before its read was seen waiting in nats.go's request: the frozen write let the read through", early)
+		}
 		end := start.Add(RequestTimeout)
 		standJustBefore(t, fake, end, "the bucket-size read's RequestTimeout")
 		requireNothingYet(t, formatted, "the bucket-size diagnostic")
@@ -122,6 +133,25 @@ func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
 			t.Fatalf("diagnostic returned %v, want %q wrapping ErrTooLarge and the stream's refusal", got, want)
 		}
 	})
+}
+
+// requestWaiting reports whether trace, one goroutine's stack (goroutinetest.Traces), is a request
+// that caller made, parked in nats.go's request after its check of the request's context
+// (nats.go@v1.55.0 context.go:49). Past that check the request waits in one of three places, each
+// inside requestWithContext: the read lock of the request style (useOldRequestStyle, :57), the
+// connection lock its send takes (createNewRequestAndSend, :60), and its reply or its context's
+// end (:67). From none of them can the read return while a frozen write holds the lock: at the
+// first two it waits on that lock, which no context ends, and at the third, once its context ends,
+// it takes the same lock to delete its entry in respMap (:75-78). The row's earlier wait matched the
+// first alone. A read that waits at either of the others, as one does once the lock has been let go
+// between the write the row froze and the next, was never matched, and that wait polled until the
+// test binary's deadline. A goroutine that runs is at none of them.
+func requestWaiting(trace, caller string) bool {
+	header, _, _ := strings.Cut(trace, "\n")
+	if strings.Contains(header, "[running") || strings.Contains(header, "[runnable") {
+		return false
+	}
+	return strings.Contains(trace, caller) && strings.Contains(trace, "(*Conn).requestWithContext(")
 }
 
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {

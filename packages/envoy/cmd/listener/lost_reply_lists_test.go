@@ -58,7 +58,7 @@ func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) 
 	}
 	t.Cleanup(client.Close)
 	now := &stateClock{}
-	rig := sweepOver(newSessionConsumerRigOn(t, client, hold.URL(), sweepSessionOptions(sweepRecordTTL, now)...), now)
+	rig := sweepOver(newSessionConsumerRigAt(t, client, hold.URL(), now.Now, sweepSessionOptions(sweepRecordTTL)...), now)
 	const sessionID = "ses_sweep_lost_list"
 	rig.register(t, sessionID)
 	rig.now.advance(sweepLapse)
@@ -77,7 +77,7 @@ func TestASweepWhoseListTheDropCutOffListsAgainOnTheNewConnection(t *testing.T) 
 		t.Fatalf("the sweep's pass gave its list up at the drop rather than list again on the new connection:\n%s", logs)
 	}
 	name, _ := bus.SessionConsumerName(sessionID)
-	js, err := testnats.Connect(t, url).JetStream()
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}
@@ -102,7 +102,7 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	const sessionID = "ses_relay_lost_list"
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 	name, _ := bus.SessionConsumerName(sessionID)
-	js, err := testnats.Connect(t, url).JetStream()
+	js, err := testnats.Connect(t, url).JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the server: %v", err)
 	}

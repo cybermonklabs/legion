@@ -302,7 +302,12 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the synthetic corpus's database: %v", err)
 	}
-	steps := []string{fmt.Sprintf("migration %v", time.Since(started).Round(time.Millisecond))}
+	// Migration 0072 builds the all-kind graph, which a server of this release drops once it
+	// serves (store.RetireIndexes), so the corpus is timed without it, as production runs.
+	if _, err := database.RetireIndexes(ctx); err != nil {
+		t.Fatalf("retire the retired indexes of the synthetic corpus's database: %v", err)
+	}
+	steps := []string{fmt.Sprintf("migration and retirement %v", time.Since(started).Round(time.Millisecond))}
 
 	var embedded, logged, indexed bool
 	if err := database.Pool.QueryRow(ctx, `
@@ -595,12 +600,13 @@ func buildAsOfSyntheticCorpus(t *testing.T, database *store.Store, counts asOfSy
 	return append(steps, asOfSyntheticFinish(t, database, memory, workers)...)
 }
 
-// asOfSyntheticVectorIndexes is every HNSW index of embeddings: embeddings_cosine, which holds
-// every kind's vectors, and the index of each kind's vectors alone that search's issue, ask and
-// message arms read (searchMeaningArmIndexes). The load drops each, so no row is inserted into a
-// graph one at a time, and asOfSyntheticFinish builds each again.
+// asOfSyntheticVectorIndexes is every HNSW index of embeddings that this release keeps: the index
+// of each kind's vectors alone that search's issue, ask and message arms read
+// (searchMeaningArmIndexes). The all-kind graph embeddings_cosine is retired (store.RetiredIndexes)
+// and stands on no database a test opens. The load drops each, so no row is inserted into a graph
+// one at a time, and asOfSyntheticFinish builds each again.
 var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine", "embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
 }
 
 // dropAsOfSyntheticVectorIndexes drops each of asOfSyntheticVectorIndexes before a bulk load of
@@ -1491,11 +1497,11 @@ type asOfSyntheticWindowKind struct {
 	window func(owner, number int, random *rand.Rand) asOfSyntheticWindow
 }
 
-// windowKinds is the windows of each kind the arms read, spread evenly over the items of that kind:
+// windowKinds is the corpus's windows of each indexed kind, spread evenly over the items of that kind:
 // the i-th window of a kind is the item i modulo the items' count, so each item holds as many as
 // any other, give or take one, and an issue holds one. A window's id is the shape the indexer
-// writes and the arms parse: an issue's key; a document's id and the id of the block the window
-// starts at; an item's owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
+// writes: an issue's key; a document's id and the id of the block the window starts at; an item's
+// owner key (refs.ItemKind.WindowOwnerKey) and the part it starts at.
 func (c *asOfSyntheticCorpus) windowKinds() []asOfSyntheticWindowKind {
 	documents := c.documentsOfKindDoc()
 	item := func(kind refs.ItemKind, post asOfSyntheticPost, number int) asOfSyntheticWindow {

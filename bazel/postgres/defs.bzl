@@ -2,7 +2,7 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
-def postgres_server(name, args = [], deps = [], visibility = None):
+def postgres_server(name, args = [], deps = [], scram_iterations = 1, visibility = None):
     """An itest_service of a PostgreSQL 18 server, a new cluster on the port svcinit assigns it.
 
     The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
@@ -17,6 +17,9 @@ def postgres_server(name, args = [], deps = [], visibility = None):
       name: the service's name.
       args: options for postgres' command line after pg_server.sh's settings; a later -c wins.
       deps: the services svcinit starts, and waits on, before this one.
+      scram_iterations: the iterations of the SCRAM verifier initdb stores for postgres's password:
+        1, where every client authenticates by one HMAC (pg_server.sh says why), or 4096 for a
+        server whose clients include Bun's SQL client, which refuses fewer.
       visibility: the service's visibility.
     """
     itest_service(
@@ -33,6 +36,7 @@ def postgres_server(name, args = [], deps = [], visibility = None):
             "LOCALE_CTYPE": "$(rlocationpath //bazel/postgres:locale_ctype)",
             "PORT": "$${PORT}",
             "POSTGRES": "$(rlocationpath //bazel/postgres:bin_postgres)",
+            "SCRAM_ITERATIONS": str(scram_iterations),
         },
         exe = "//bazel/postgres:pg_server",
         health_check = "//bazel/postgres:pg_ready",

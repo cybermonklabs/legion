@@ -61,9 +61,19 @@ type References struct {
 // one-time filter the planner re-reads on each loop. Only a target that probe finds no row for is
 // followed through moved_to_reach, the SQL function every resolver reads a move through, so a
 // block that stands costs the probe alone.
+//
+// The lateral ends in `offset 0`, which keeps it a subquery of its own, and that is what keeps
+// its to_kind test a one-time filter. Without it the planner pulls the lateral up into the left
+// join, and the test becomes the join's Join Filter, which runs after the probe and after
+// moved_to_reach: every link the statement reads is probed and followed, a document's, an
+// issue's or a comment's as much as a block's. On production's database, for the issue with the
+// most 503s, that was 20,170 calls of moved_to_reach for 217 links to blocks: 549 ms of the out
+// statement's 746 ms under the generic plan. Taking the `offset 0` out as tidying puts that back;
+// TestTheOutStatementResolvesOnlyALinkToABlockAsABlock fails on it.
 var (
 	documentBlockHeld = `left join lateral (` + movedTarget(`r.to_id`) + `
 				where r.to_kind = 'block'
+				offset 0
 			) block_target on true`
 	documentTarget   = `(r.to_kind in ('artifact', 'block') and (r.to_kind = 'artifact' or block_target.node_id is not null or block_target.ask_document is not null))`
 	documentOfTarget = `case when r.to_kind = 'block' then coalesce(split_part(block_target.node_id, '#', 1), block_target.ask_document) else r.to_id end`
@@ -474,11 +484,25 @@ var linksInQuery = sync.OnceValue(func() string {
 		ownItems = append(ownItems, own+` as (
 			select x.id from `+tables.items+` x where x.issue_key = $1 and `+unhiddenKind(string(item), `x.id::text`, closureSeen)+`
 		)`)
+		// The blocks of each own item are read item by item, a lateral that `offset 0` keeps a
+		// nested loop keyed by the item: the read by key is the cheaper one for any issue whose
+		// items are a small share of the table, as every issue's are. Without it the planner may
+		// join the whole table: on production's database, under a custom plan, it estimated one
+		// issue's comments at 2,810 (they are 2,473) and their current blocks at 119,139, 42 each,
+		// where they hold 7,158, 2.89 each, and read all 3.8 million rows of comment_blocks by a
+		// Seq Scan for a Hash Join: 967 ms of the statement's 1,971 ms. Taking the `offset 0` out
+		// as tidying puts that back; TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem fails
+		// on it.
 		targets = append(targets,
 			`select '`+string(item)+`', o.id::text from `+own+` o`,
 			`select '`+item.BlockKind()+`', b.node_id
-			from `+own+` o join `+tables.blocks+` b on b.`+tables.item+` = o.id
-			where `+itemBlockCurrent+` and `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
+			from `+own+` o
+			cross join lateral (
+				select b.node_id from `+tables.blocks+` b
+				where b.`+tables.item+` = o.id and `+itemBlockCurrent+`
+				offset 0
+			) b
+			where `+unhiddenKind(item.BlockKind(), `b.node_id`, closureSeen))
 		ranges = append(ranges, `select '`+item.BlockKind()+`', `+nodeIDRange(`'`+string(item)+`/' || o.id::text`)+`, '`+string(item)+`', o.id::text from `+own+` o`)
 		columns := `'` + string(item) + `', r.` + tables.item + `::text, r.kind, r.to_kind, r.to_id,
 					` + itemBlockCurrent + ` and ` + unhiddenKind(item.BlockKind(), `r.from_node`, closureSeen)

@@ -14,19 +14,19 @@
 -- took Bastiat (20261123174710) and Chesterton stands here.
 --
 -- Every catalogue constraint is the far end of exactly one constrained_by tuple from a lens_kind
--- node, and this writes no other constraint node, so cybermonklabs/legion#4177's project clause
--- (the catalogue list of its refs/catalogue.go) reads every node here as the catalogue, which every
--- viewer sees. Every node is project-visible and live, in no project and between no parties, made
--- by the catalogue's writer, and each constraint's id is a uuid fixed here.
+-- node, and this writes no other constraint node, so refs.LensCatalogue reads every node here as
+-- the catalogue, which every viewer sees. Every node is project-visible and live, in no project
+-- and between no parties, made by the catalogue's writer, and each constraint's id is a uuid
+-- fixed here.
 --
 -- It is numbered after 20261123174710, so it runs after that file on every store, and like that
 -- file above backfillVersion (cmd/dispatch/supertag_nodes_test.go): a store of the releases that
 -- may have run `backfill-graph-store` applies it after the backfill.
 --
--- Each statement is one insert of literal `values` rows, every row written out whole, as
--- 20261123174710 writes its own: graph_nodes and graph_tuples are above the census's size limit in
--- production, and on a table above it the census admits only literal `values` rows, each statement
--- with a fixed row count. So no row is read back off another (no `select`, no CTE) and none is
+-- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:e1474b1a257eb008600549e7f2b28377285edc978eb7594d38986418a5e4e11e
+-- replaces: 20261123174720_lens_catalogue_further_kinds.up.sql sha256:40f00437594c50a503f36c8bf9a8c06189d55142fe86d5481759bd6722032446
+-- Each statement inserts literal VALUES rows, written out whole, as 20261123174710 does, with a
+-- fixed row count. No row is read back off another (no SELECT or CTE) and none is
 -- skipped where the store already holds it (no `on conflict`, no `not exists`): the file runs
 -- once, as the runner runs every migration, and a second run is refused on graph_nodes' primary
 -- key and writes nothing. The nodes stand in ascending (kind, id), all before any tuple, and the

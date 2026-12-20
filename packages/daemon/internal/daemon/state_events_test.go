@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // stateTestRun is the run id the state rows these tests write carry, as a daemon run's own rows
@@ -63,7 +65,7 @@ func newStateRig(t *testing.T) *stateRig {
 	r := &stateRig{pool: isolatedOutboxPool(t), records: record.NewStore(), publisher: &outboxPublisher{}, logged: &syncBuffer{}}
 	r.records.PublishState(stateTestRun, nil)
 	r.runner = &outbox{pool: r.pool, records: r.records, notices: r.publisher, project: "legion", dispatchProject: "LEGION",
-		log: slog.New(slog.NewJSONHandler(r.logged, nil)), now: time.Now}
+		log: slog.New(slog.NewJSONHandler(r.logged, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return r
 }
 
@@ -72,7 +74,7 @@ func newStateRig(t *testing.T) *stateRig {
 // is published is what the writes after it change.
 func (r *stateRig) seed(t *testing.T, write func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error) {
 	t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return write(ctx, tx, record.NewStore())
 	}); err != nil {
 		t.Fatalf("seed the records: %v", err)
@@ -164,7 +166,7 @@ func stateKindNames() []string {
 // each time it is woken (outbox.drain).
 func (r *stateRig) drain(t *testing.T) {
 	t.Helper()
-	if drained, _ := r.runner.drain(store.ForConcurrentWorker(context.Background()), "LEGION", stateKinds); !drained {
+	if drained, _ := r.runner.drain(pg.Worker(context.Background(), pg.ClassSupervise), "LEGION", stateKinds); !drained {
 		t.Fatalf("the state lane did not drain; log:\n%s", r.logged.String())
 	}
 }
@@ -694,7 +696,7 @@ func newAdmissionStateRig(t *testing.T) *admissionStateRig {
 	t.Helper()
 	r := &admissionStateRig{stateRig: newStateRig(t)}
 	log := quietLogger()
-	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log)
+	engine := workflow.New(r.records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, log, workflowtest.Core)
 	r.admission = admit.New(r.records, engine, 1, "LEGION", log)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, "LEGION"), engine, r.admission}
 	r.serveState(t, source{runtime: "tmux", admissionCap: 1, startedAt: time.Now()})

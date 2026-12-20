@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -150,11 +151,13 @@ const appWebhookDeliveryGrant = "the App's own JSON Web Token: only GET /app/hoo
 
 // profileViewOf is p as the page prints it, from the live profiles file, the record's own target
 // and the hosts its credential may go to (requests.RecordProfile, hostsWords). A GitHub profile
-// that names no repository reaches every one its installations on its accounts reach, and a record
-// that names no target asks for the whole profile; the page says both rather than print nothing,
-// since each is part of what an approval grants. A profile of the App's own token says its
-// default scope (appTokenGrant) or selected scope (appWebhookDeliveryGrant) in place of both
-// and of the accounts and permissions, none of which it has.
+// that names no repository reaches every one its installations on its accounts reach, one in the
+// project form (policy.RepositoriesProject) only the repositories its target names of the
+// requesting credential's projects' issues, and a record that names no target asks for the whole
+// profile; the page says each rather than print nothing, since each is part of what an approval
+// grants. A profile of the App's own token says its default scope (appTokenGrant) or selected
+// scope (appWebhookDeliveryGrant) in place of both and of the accounts and permissions, none of
+// which it has.
 func profileViewOf(p requests.RecordProfile) profileView {
 	v := profileView{Name: p.Name, Source: p.Profile.Source, ProxyHosts: hostsWords(p)}
 	if block := p.Profile.GitHub; block != nil && block.Value == githubname.ValueApp {
@@ -165,7 +168,10 @@ func profileViewOf(p requests.RecordProfile) profileView {
 	} else if block != nil {
 		v.Accounts = strings.Join(block.Accounts, ", ")
 		v.Repositories = "every repository the App's installations on these accounts reach"
-		if block.Repositories != nil {
+		switch {
+		case block.ProjectRepositories():
+			v.Repositories = "the repositories of the requesting credential's projects' issues that the target names"
+		case block.Repositories != nil:
 			v.Repositories = strings.Join(block.Repositories, ", ")
 		}
 		levels := make([]string, 0, len(block.Permissions))
@@ -1011,7 +1017,7 @@ func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session
 			return "refused: " + err.Error(), "", false, false
 		}
 		return "refused: " + err.Error(), refusedPolicy, false, false
-	case errors.Is(err, requests.ErrProjectAccessUnavailable):
+	case errors.Is(err, requests.ErrProjectAccessUnavailable), errors.Is(err, podperson.ErrRosterUnavailable):
 		return "unavailable: " + err.Error(), "", false, false
 	case errors.As(err, new(*projectaccess.MemberKindUncheckable)):
 		// Dispatch could not say whether the request's person or the deciding person is a

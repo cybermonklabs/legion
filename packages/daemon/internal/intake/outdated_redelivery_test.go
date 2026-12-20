@@ -508,7 +508,7 @@ func applyThroughTheDaemonsHandlers(t *testing.T, pool *pgxpool.Pool, project st
 	_, _, _, handlers := daemonHandlers(project, 10, slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil)))
 	var answers []int64
 	for i, fact := range facts {
-		result, err := intake.ApplyFact(context.Background(), pool, "dispatch", fmt.Sprintf("fact-%d", i), fact, handlers...)
+		result, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), "dispatch", fmt.Sprintf("fact-%d", i), fact, handlers...)
 		if err != nil {
 			t.Fatalf("apply fact %d: %v", i, err)
 		}
@@ -531,7 +531,7 @@ func TestAMarkSentWithAnIssueEventIsNotTrusted(t *testing.T) {
 	recorder := markRecorder(func(fact intake.DispatchIssue) { marks = append(marks, fact.OutdatedBy) })
 	event := intake.DispatchIssue{Key: key, Seq: 5, Type: "issue.updated", Status: "todo", Title: key, Rank: "M",
 		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo, OutdatedBy: 99}
-	result, err := intake.ApplyFact(context.Background(), pool, "dispatch", "marked-by-its-sender", event, append(handlers, recorder)...)
+	result, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), "dispatch", "marked-by-its-sender", event, append(handlers, recorder)...)
 	if err != nil {
 		t.Fatalf("ApplyFact: %v", err)
 	}

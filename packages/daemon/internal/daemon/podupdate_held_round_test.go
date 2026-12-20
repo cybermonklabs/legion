@@ -56,7 +56,7 @@ func (r *podUpdateRig) stallDelivery() map[string][]record.Notice {
 	listener := &holderPublisher{}
 	listener.holds(legionController, "ses_controller")
 	runner := &outbox{log: quietLogger(), pool: r.pool, records: r.records, notices: listener, supervisor: r.sup,
-		project: podUpdateProject, dispatchProject: "LEGION", now: time.Now}
+		project: podUpdateProject, dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for _, kind := range []record.OutboxKind{record.OutboxKindNotice, record.OutboxKindControllerNotice} {
 		for _, row := range r.rows(kind) {
 			row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)

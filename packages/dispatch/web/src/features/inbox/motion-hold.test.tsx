@@ -473,6 +473,26 @@ test("without pointer movement, the next render adopts data synchronously", () =
   }
 });
 
+// The Inbox draws its whole list, and the reading column under it, from what the hold gives: a
+// refetch that lands with the pointer at rest is drawn in one render, never in a second one that
+// catches the hold's own state up with it.
+test("without pointer movement, each new answer draws the list once", () => {
+  const drawn: (string | undefined)[] = [];
+  function Counted({ data }: { data: string | undefined }) {
+    const root = useRef<HTMLDivElement>(null);
+    drawn.push(useMotionHold(data, root));
+    return <div ref={root} />;
+  }
+  const view = render(<Counted data="first" />);
+  try {
+    view.rerender(<Counted data="second" />);
+    view.rerender(<Counted data="third" />);
+    expect(drawn).toEqual(["first", "second", "third"]);
+  } finally {
+    view.unmount();
+  }
+});
+
 test("the pointer moving onto the card a row opened keeps the hold until it settles", () => {
   jest.useFakeTimers();
   const view = render(<Harness card="own" data="first" />);

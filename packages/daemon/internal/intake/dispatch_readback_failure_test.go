@@ -373,7 +373,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
-		if _, err := ApplyFact(context.Background(), r.raw, "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
+		if _, err := ApplyFact(context.Background(), countedFixturePool(r.raw), "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
 			t.Fatalf("record %s as applied: %v", pair.eventID(), err)
 		}
 		given := r.givenUp(pair.subject, pair.envelope, 10)
