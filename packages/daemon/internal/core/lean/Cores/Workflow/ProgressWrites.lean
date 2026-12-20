@@ -909,7 +909,7 @@ theorem carried_joinWaiting {s : State} {t : Task} (hu : Unstarted t) (hs : (ste
   have hr : (joinWaiting t).state = TaskRunning := hu.1
   have hni : ¬ Idle (joinWaiting t) := fun h => absurd (h.2.symm.trans hw) (by decide)
   refine (carried_iff s _).2 ⟨?_, fun h => absurd h hni, fun h => absurd h hni,
-    fun _ h => absurd (h.symm.trans hw) (by decide)⟩
+    fun _ h => absurd (h.symm.trans hw) (by decide), fun p hra => absurd hra.1 hni⟩
   refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs, fun h => ?_, fun h => ?_, fun h => ?_⟩
   · rcases h with h | h
     · exact absurd (hr.symm.trans h) (by decide)
