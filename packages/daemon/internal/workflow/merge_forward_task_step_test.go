@@ -3,7 +3,7 @@ package workflow
 // Two tasks of one plan stand at step at one time, each at a step of its own role the deployment
 // defines, and a merge forward of one task's pull request reaches that task's step alone: the ask's
 // hold and its landed message go to that task's agent (mergeForward, mergeForwardLanded), the
-// completion fence tells that agent alone to wait (mergedForwardRefusal), and the ready of a launch
+// completion fence tells that agent alone to wait (the workflow core's mergedForwardRefusal), and the ready of a launch
 // holds that agent again, and no agent of the other task (holdSentWorker). The worker of a place
 // is selected from the task's stored run (record.Issue.RunWorkerAt with the pull request's task);
 // the other task's step runs first in task id order.
@@ -138,45 +138,20 @@ func TestAMergeForwardOfOneTaskAtStepHoldsAndTellsThatTasksRoleAlone(t *testing.
 }
 
 // While the implementer's ask of b's head, made at step, stands on b's #45, b's critic is held and
-// a's checker is not: a completion of b's critic crit-b at the head an earlier merge forward of #45
-// replaced is fenced and told to wait for the landing (mergedForwardRefusalOf, mergedForwardFence.Wait),
-// while a completion of a's checker check-a at a head of a's own #42, which holds no ask, is not
-// fenced; and the ready of a launch of crit-b holds it again (claimReady, holdSentWorker), while the
-// ready of check-a holds no one.
+// a's checker is not: the ready of a launch of crit-b holds it again (claimReady, holdSentWorker),
+// while the ready of check-a holds no one.
 //
 // The first control is Issue.RunWorkerAt dropping its task != "" && step.Task != task filter,
-// selecting a's checker instead of b's critic. The fence then fails to tell crit-b to wait, and
-// its ready holds nothing. The independent ready control is holdSentWorker passing "" instead
-// of task to e.mergeForwardWorker: the aggregate's first worker is a's checker, which does not
-// match crit-b's role, so b's ready receives no hold.
-func TestTheHoldOfOneTaskAtStepFencesAndHoldsAgainThatTasksAgentAlone(t *testing.T) {
+// selecting a's checker instead of b's critic, under which crit-b's ready holds nothing. The
+// independent ready control is holdSentWorker passing "" instead of task to e.mergeForwardWorker:
+// the aggregate's first worker is a's checker, which does not match crit-b's role, so b's ready
+// receives no hold.
+func TestTheHoldOfOneTaskAtStepHoldsAgainThatTasksAgentAlone(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	ask := ownTaskAsk(phase.Step)
 	ask.Earlier = []record.LandedMergeForward{{Head: "head-b-before", Landed: ownTaskHeadB}}
 	engine := twoStepTasks(t, pool, &ask)
-
-	var fence mergedForwardFence
-	var fenced bool
-	onTaskB(t, pool, engine, func(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
-		var err error
-		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s, "critic", phase.Step, "head-b-before", pr)
-		return err
-	})
-	if !fenced || !fence.Wait || fence.Own != "" {
-		t.Errorf("the completion of b's critic crit-b at a replaced head is fenced %t with %+v, want it told to wait for the landing", fenced, fence)
-	}
-	onTask(t, pool, engine, "LEGION-208", "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequestOfTask(ctx, tx, s.taskID)
-		if err != nil {
-			return err
-		}
-		fence, fenced, err = engine.mergedForwardRefusalOf(ctx, tx, s, "checker", phase.Step, "head-a-before", pr)
-		return err
-	})
-	if fenced {
-		t.Errorf("the completion of a's checker check-a is fenced with %+v, want no fence: a's #42 holds no ask", fence)
-	}
 
 	applyRefusingNothing(t, pool, engine, intake.ClaimReady{Issue: "LEGION-208", Role: "checker", Claim: agentClaim(t, "LEGION-208", "check-a"), Launch: 2})
 	if got := mergeForwardMessagesOf(t, pool, record.MergeForwardHold); len(got) != 0 {

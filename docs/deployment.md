@@ -1008,15 +1008,19 @@ apply to that server and to the daemon's sessions and windows.
 
 ## What a pane's Dispatch credential is
 
-A pane's Dispatch bearer is the daemon's own. The daemon reads `dispatch_token_file` once at boot
-(`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and writes the value to
-`<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
-of the pane user's group under a pane user), with
+A pane's Dispatch bearer is the file `dispatch_token_file` names, never the daemon's own
+credential: the daemon's own Dispatch calls present the token it trades at the secrets broker under
+`dispatch_token_broker`, which a daemon that configures `dispatch_url` must set
+(`docs/kubernetes.md`, "The daemon's own Dispatch credential"). The daemon reads
+`dispatch_token_file` once at boot (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and
+writes the value to `<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in
+a 02750 directory of the pane user's group under a pane user), with
 `WriteDispatchTokenFile` (`packages/daemon/internal/runtime/secretfiles.go`, called from
 `prepareTmux` in `packages/daemon/internal/daemon/daemon_tmux.go`). It then tells every pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
 `packages/daemon/internal/runtime/tmux/spawn.go`). The value never enters tmux's argv or a pane's
-environment. So a pane holds the daemon's own credential, not one of its own.
+environment. So every pane holds the same bearer, neither the daemon's credential nor one of its
+own.
 
 The Envoy listener bearer reaches a pane the same way. It is a launch secret, `ENVOY_TOKEN`
 (`launchSecrets`, `packages/daemon/internal/daemon/launchsecrets.go`), and the tmux runtime writes
@@ -1045,9 +1049,9 @@ bearer as a service token or a personal token (`optionalActor`, the same file), 
 session then carries that token's service or owner as well. A personal token acts for its owner,
 so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
-(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): a daemon whose
-`dispatch_token_file` holds one records no step. `dispatch whoami` in a pane tells a shared token
-from the other bearers: for a shared agent token it answers
+(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): the daemon writes
+them with its own traded token, never with the file's. `dispatch whoami` in a pane tells a shared
+token from the other bearers: for a shared agent token it answers
 `Session <id> runs under the shared token: no owner, …`
 (`packages/envoy-client/src/dispatch-commands/session.ts`). A pod's side of this is in `docs/kubernetes.md`,
 "Anatomy of a Sandbox pod". A person's own session on the same box trades the person's sign-in
@@ -1366,7 +1370,6 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `LEGION_STALL_REMINDER_MS` | sets | How long after a settle that earned a reminder the pane's plugin delivers it; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_RESUME_MS` | sets | How long after a resume the pane's plugin waits before it asks the daemon whether the claim owes work; told only where the daemon's own environment holds it. |
 | `LEGION_STALL_STEP_MS` | sets | The gap between the steps of the pane's plugin's recovery ladder for an overdue tool call; told only where the daemon's own environment holds it. |
-| `LEGION_STALL_WAITING_MS` | sets | How long a WAITING reply buys before the pane's plugin reminds the worker again; told only where the daemon's own environment holds it. |
 | `HOME` | sets | Under a pane user, that user's home, where the pane keeps its Oh My Pi profile and sessions: the daemon's own home is the daemon user's, which the pane user cannot write. |
 | `USER` | sets | Under a pane user, that user's name: the pane's processes run as that account, and the daemon's own name would tell them they run as the daemon's user. |
 | `LOGNAME` | sets | Under a pane user, the same name, for a program that reads `LOGNAME` rather than `USER`. |
@@ -1375,7 +1378,7 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `GITHUB_TOKEN` | empties | The same, for gh's other token variable. |
 | `GH_HOST` | empties | A host in the daemon's own environment would send the pane's gh to another GitHub than the bundle's files name. |
 | a credential-shaped name | removes | A name ending `_TOKEN`, `_KEY`, `_SECRET`, `_SEED`, `_PASSWORD`, `_PAT`, `_GRANT` or `_CREDENTIALS`, or holding `PRIVATE_KEY`, and the `_FILE` pointer of such a name: the operator's own credentials are not the pane's, and a provider key exported in the daemon's shell must reach Oh My Pi as `provider_keys` and not by inheritance. |
-| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. |
+| a value holding a URL with a password | removes | A value holding a URL with a password anywhere in it, whatever its name: a password in its userinfo (`scheme://user:password@…`, wherever libpq, pgx or Go's `net/url` end the userinfo), or a `password` or `sslpassword` query parameter libpq and pgx read (`scheme://host/db?password=…`, after the `?` or an `&`); each `scheme://` in the value starts a URL that runs to the value's end, and the daemon's database URL is one either way, as is a NATS URL with credentials. The secrets broker's airlock proxy is no exception: `HTTPS_PROXY`, `https_proxy`, `HTTP_PROXY` or `http_proxy` naming it (its user `agent-secrets`), as `agent-secrets NAME -- command` sets it, carries the grant as its password, and tmux's command line would show it to every process of the host. The daemon writes each such variable to the provider-env directory beside the provider keys, and every pane's shim exports it into its agent's environment alone, so the agent's git and gh still send their placeholder through the airlock; GitHub answers the placeholder 401 anywhere else. `pane_env` refuses it as any other such value. Where the daemon's environment holds that proxy, every pane gets the host of its `ANTHROPIC_BASE_URL` (`pane_env`'s, else the daemon's) added to `NO_PROXY` and `no_proxy`, since the airlock opens no tunnel to a model endpoint its grant does not name. |
 | `LEGION_*` | removes | Every name Legion sets itself, the daemon's own settings among them: an inherited one would tell a pane it is another claim, or point it at another deployment's state. |
 | `PGHOST` | removes | The database host the daemon's connection reads; a pane that inherited the `PG*` set would reach the deployment's database as the daemon does. |
 | `PGPORT` | removes | The database port of that connection. |
@@ -1418,6 +1421,10 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `OMP_SESSION_ID` | removes | The same, for Oh My Pi's own session id. |
 | `PI_SESSION_ID` | removes | The same, for the agent's session id. |
 | `PI_SESSION_FILE` | removes | The same, for the file that session is kept in. |
+| `AGENT_SECRETS_MACHINE_IDENTITY` | removes | The kind of machine identity a process proves at the secrets broker. Under `dispatch_token_broker` it is the daemon's own, which the daemon trades for a token of the session `legion-daemon:<project>`, so a pane told it could trade it for that token; its token file, `AGENT_SECRETS_MACHINE_TOKEN_FILE`, is a credential-shaped name. |
+| `AGENT_SECRETS_MACHINE_AUDIENCE` | removes | The audience that identity is proved for. |
+| `AGENT_SECRETS_POOL_ACCOUNT` | removes | The account a pool identity is proved as. |
+| `AGENT_SECRETS_POOL_AUDIENCE` | removes | The audience a pool identity is proved for. |
 | `GIT_CONFIG_COUNT` | removes | Git configuration carried in the environment outranks every file a repository holds and can name a credential helper, so provisioning strips the same names from the git commands it runs. |
 | `GIT_CONFIG_KEY_*` | removes | The numbered keys that count names. |
 | `GIT_CONFIG_VALUE_*` | removes | The numbered values beside them. |
