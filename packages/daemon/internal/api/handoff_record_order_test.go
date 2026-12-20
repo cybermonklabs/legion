@@ -201,13 +201,19 @@ func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 	var firstAnswer *httptest.ResponseRecorder
 	mu.Lock()
 	inject = func() {
-		firstAnswer = h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete",
+		answer := h.requestUnsettled(http.MethodPost, "/legion/v1/handoff/complete",
 			HandoffCompleteRequest{GrantID: firstGrant, Summary: "implemented", Commit: headSHA, Report: first}, nil)
+		mu.Lock()
+		firstAnswer = answer
+		mu.Unlock()
 	}
 	mu.Unlock()
 	secondAnswer := h.complete(HandoffCompleteRequest{GrantID: secondGrant, Summary: "implemented", Commit: headSHA, Report: second})
-	if fired != 1 || firstAnswer == nil {
-		t.Fatalf("the first copy was not sent while the second read GitHub: the hook ran %d times", fired)
+	mu.Lock()
+	ran, firstCopy := fired, firstAnswer
+	mu.Unlock()
+	if ran != 1 || firstCopy == nil {
+		t.Fatalf("the first copy was not sent while the second read GitHub: the hook ran %d times", ran)
 	}
 	codeOf := func(r *httptest.ResponseRecorder) string {
 		if r.Code == http.StatusOK {
@@ -217,10 +223,10 @@ func TestAChangedCopyRacingItsFirstIsRefusedRetryChanged(t *testing.T) {
 		_ = json.Unmarshal(r.Body.Bytes(), &failure)
 		return failure.Code
 	}
-	got := []string{codeOf(firstAnswer), codeOf(secondAnswer)}
+	got := []string{codeOf(firstCopy), codeOf(secondAnswer)}
 	if !slices.Contains(got, "200") || !slices.Contains(got, "HANDOFF_RETRY_CHANGED") {
 		t.Fatalf("the two copies were answered %v (first %d %s, second %d %s), want one taken (200) and the other refused HANDOFF_RETRY_CHANGED",
-			got, firstAnswer.Code, firstAnswer.Body, secondAnswer.Code, secondAnswer.Body)
+			got, firstCopy.Code, firstCopy.Body, secondAnswer.Code, secondAnswer.Body)
 	}
 	if writes := handoffWrites(h, key, "implement"); len(writes) != 1 {
 		t.Fatalf("Dispatch holds %d implement records of %s, want 1: %+v", len(writes), key, writes)
