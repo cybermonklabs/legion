@@ -316,6 +316,11 @@ test("a read's route is the table's most specific, a literal segment over a wild
   expect(routeOf("/api/v1/issues/resolve")).toBe("/api/v1/issues/resolve");
   expect(routeOf("/api/v1/issues/CORE-1")).toBe("/api/v1/issues/{key}");
   expect(routeOf("/api/v1/issuesX")).toBeUndefined();
+  expect(
+    routeOf(
+      "/api/v2/artifacts/7d432ff7-f1ea-4f39-8927-99fd01738306/blocks/a1234567-1234-4234-8234-123456789abc/readiness"
+    )
+  ).toBe("/api/v2/artifacts/{id}/blocks/{block_id}/readiness");
 });
 
 test("a read is listed only where the list names the route the table serves it by", () => {
@@ -326,13 +331,14 @@ test("a read is listed only where the list names the route the table serves it b
         "/api/v1/artifacts/7d432ff7-f1ea-4f39-8927-99fd01738306/text",
         "/api/v1/projects/CORE/artifacts/runbook",
         "/api/v1/issues",
+        "/api/v2/artifacts/7d432ff7-f1ea-4f39-8927-99fd01738306/blocks/a1234567-1234-4234-8234-123456789abc/readiness",
       ])
     )
   ).toEqual([]);
   // A sign-in read the list names.
   expect(unlistedShotReads(new Set(["/auth/whoami"]))).toEqual([]);
   // A route the list does not name, though a listed wildcard would match its path, a path no
-  // route of the table serves, and a sign-in read the list does not name.
+  // route of the table serves, of either version, and a sign-in read the list does not name.
   expect(
     unlistedShotReads(
       new Set([
@@ -341,6 +347,8 @@ test("a read is listed only where the list names the route the table serves it b
         "/api/v1/search",
         "/api/v1/issues/CORE-1/asks/extra",
         "/api/v1/issuesX",
+        "/api/v2/asks",
+        "/api/v2/artifacts/7d432ff7-f1ea-4f39-8927-99fd01738306/blocks/a1234567-1234-4234-8234-123456789abc/readiness/extra",
         "/auth/start",
       ])
     )
@@ -350,6 +358,8 @@ test("a read is listed only where the list names the route the table serves it b
     "/api/v1/issues/resolve (/api/v1/issues/resolve)",
     "/api/v1/issuesX (no route)",
     "/api/v1/search (/api/v1/search)",
+    "/api/v2/artifacts/7d432ff7-f1ea-4f39-8927-99fd01738306/blocks/a1234567-1234-4234-8234-123456789abc/readiness/extra (no route)",
+    "/api/v2/asks (/api/v2/asks)",
     "/auth/start (sign-in read)",
   ]);
 });
