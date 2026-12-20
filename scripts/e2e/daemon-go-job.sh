@@ -169,7 +169,9 @@ daemon_go_modules() {
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" checkout-index --prefix="$tree/" -- "${module_files[@]}"
   proxy="file://$(go env GOMODCACHE)/cache/download,$(go env GOPROXY)"
   for dir in "${module_dirs[@]}"; do
-    GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
+    # The Job's go finds go.work as the default GOWORK=auto does; a GOWORK this shell sets would
+    # download another module set.
+    GOWORK=auto GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS='-mod=mod -modcacherw' go -C "$tree/$dir" mod download || return 1
   done
   # The Go release the tested tree asks for, so a worker image with an older Go switches to it from
   # the cache and not from the module proxy. A client on that release downloads no toolchain above.
