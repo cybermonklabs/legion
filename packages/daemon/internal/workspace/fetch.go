@@ -741,7 +741,8 @@ const CacheWaitTimeout = CacheFetchTimeout + CacheStartTimeout
 // FetchBudget is the issue-pod fill's clocked budget: CacheWaitTimeout for a narrowed cache to
 // become ready, then BucketFetchTimeout for the attempt on the cache's bucket (its /packs, its
 // downloads and their verification), then FetchTimeout to verify the tar StreamCache unpacked when
-// that attempt failed, and FetchTimeout for the GitHub delta, which has a bound of its own so that
+// that attempt failed, and FetchTimeout for the transfers from GitHub, the read of its object format
+// before the clone's git init (issuePodClone) and the delta, which have a bound of their own so that
 // a slow verification cannot leave the delta minutes to run in (sjawhar/legion#2235): 205 minutes.
 // A bucket attempt that runs its whole bound and fails leaves /tar's verification and the delta
 // theirs. The tar stream itself holds its low-speed bound instead of a clock, so a stream that keeps

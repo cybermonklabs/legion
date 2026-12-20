@@ -443,7 +443,7 @@ var gitHubTransfers = []struct {
 	{name: "the issue pod's fill", before: 1, transfer: func(t *testing.T, ctx context.Context, run Runner, token func() (string, error), clock Clock, log func(string)) (string, error) {
 		clone := filepath.Join(t.TempDir(), "widgets")
 		runSetup(t, filepath.Dir(clone), "git", "init", "--quiet", clone)
-		_, _, _, err := fetchIssuePod(ctx, run, clone, issuePodRemote(t, token, "", clock, log), true)
+		_, _, _, err := fetchIssuePod(ctx, run, clone, issuePodRemote(t, token, "", clock, log), true, 0)
 		return filepath.Join(clone, ".git"), err
 	}},
 }
@@ -727,6 +727,109 @@ func (c *removingClock) Sleep(ctx context.Context, d time.Duration) error {
 		}
 	}
 	return c.testClock.Sleep(ctx, d)
+}
+
+// An issue pod's read of its origin's object format, the fill's first transfer from GitHub, is run
+// as every transfer from GitHub is (transferWithRetries). A listing GitHub fails with a 502 is run
+// again after the first backoff, the failure logged, on the provisioning token as its file stands
+// then, and the clone is made in the origin's format. A listing that keeps failing ends the fill
+// after the last retry, as a failure outside the issue's volume, so `workspace-init provision`
+// exits 3, and leaves no clone. The read and the GitHub delta share one bound: a read that took all
+// but two seconds of it leaves the delta those two, so the delta's listing GitHub fails once is not
+// run again, its retry being due past the bound.
+func TestAnIssuePodsFormatReadIsRetriedAsATransferFromGitHub(t *testing.T) {
+	t.Parallel()
+	for _, format := range objectFormats {
+		t.Run(format+", failed once", func(t *testing.T) {
+			t.Parallel()
+			origin := newFormatOrigin(t, format)
+			run := &failsListings{recordingRunner: origin.runner(), failures: 1}
+			file := tokenFile(t, "ghs_stale")
+			clock := &rewritingClock{testClock: newTestClock(), file: file, token: "ghs_fresh"}
+			var logged []string
+
+			clone, err := fillIssueClone(t, run, clock, issuePodRemote(t, tokenFrom(file), "", clock, func(line string) { logged = append(logged, line) }))
+			if err != nil {
+				t.Fatalf("the fill after a listing GitHub failed once: %v", err)
+			}
+			if !slices.Equal(clock.waits, fetchBackoff[:1]) {
+				t.Errorf("the fill waited %v, want the first backoff alone", clock.waits)
+			}
+			retried := "ls-remote attempt 1 failed; retrying in " + fetchBackoff[0].String() + ": "
+			if !slices.ContainsFunc(logged, func(line string) bool { return strings.HasPrefix(line, retried) }) {
+				t.Errorf("the fill logged %q, want a line beginning %q", logged, retried)
+			}
+			if len(run.presented) < 2 || run.presented[0] != "ghs_stale" || slices.Contains(run.presented[1:], "ghs_stale") {
+				t.Errorf("the listings held %q, want the stale token on the failed one, then the rewritten one alone", run.presented)
+			}
+			origin.requireCloneOf(clone)
+		})
+	}
+	t.Run("failed every time", func(t *testing.T) {
+		t.Parallel()
+		run := &failsListings{recordingRunner: newLocalRunner(t), failures: len(fetchBackoff) + 1}
+		clock := newTestClock()
+
+		clone, err := fillIssueClone(t, run, clock, issuePodRemote(t, staticToken(testInstallationToken), "", clock, func(string) {}))
+		limit := "ls-remote attempt " + strconv.Itoa(len(fetchBackoff)+1) + " failed, and the fetch retries a ls-remote at most " + strconv.Itoa(len(fetchBackoff)) + " times"
+		if err == nil || !strings.Contains(err.Error(), "error: 502") || !strings.Contains(err.Error(), limit) || !errors.Is(err, ErrOutsideVolume) {
+			t.Fatalf("the fill = %v, want GitHub's 502 after the last retry (%q), outside the volume (ErrOutsideVolume)", err, limit)
+		}
+		if !slices.Equal(clock.waits, fetchBackoff) || len(run.presented) != len(fetchBackoff)+1 {
+			t.Errorf("the fill waited %v over %d listings, want each backoff once, a listing after each", clock.waits, len(run.presented))
+		}
+		if entries, err := os.ReadDir(filepath.Dir(clone)); err != nil || len(entries) != 0 {
+			t.Errorf("the failed fill left %v (%v) where the clone goes, want nothing", entries, err)
+		}
+	})
+	t.Run("the read and the delta share one bound", func(t *testing.T) {
+		t.Parallel()
+		clock := newTestClock()
+		run := &failsListings{recordingRunner: newLocalRunner(t), after: 1, took: time.Minute - 2*time.Second, clock: clock, failures: 1}
+		source := issuePodRemote(t, staticToken(testInstallationToken), "", clock, func(string) {})
+		source.issue.bound = time.Minute
+
+		_, err := fillIssueClone(t, run, clock, source)
+		past := "ls-remote attempt 1 failed, and a retry in " + fetchBackoff[0].String() + " would start past the fetch's 1m0s bound"
+		if err == nil || !strings.Contains(err.Error(), past) {
+			t.Fatalf("the fill = %v, want the delta's failed listing not run again (%q)", err, past)
+		}
+		if len(run.presented) != 2 {
+			t.Errorf("the fill made %d listings, want the read's and the delta's failed one", len(run.presented))
+		}
+	})
+}
+
+// failsListings is the recording runner that runs its first after listings (`git ls-remote`), each
+// taking took on clock, then fails each of the next failures as git does when GitHub answers one
+// with a 502, and runs every other command, the listings after those included, as the recording
+// runner does. presented is the provisioning token each listing's one-shot credential held as the
+// listing started.
+type failsListings struct {
+	*recordingRunner
+	after     int
+	took      time.Duration
+	clock     *testClock
+	failures  int
+	presented []string
+}
+
+func (r *failsListings) Run(ctx context.Context, command Command) (Result, error) {
+	if command.Argv[0] != "git" || !slices.Contains(command.Argv, "ls-remote") {
+		return r.recordingRunner.Run(ctx, command)
+	}
+	token, err := os.ReadFile(commandEnv(command, provisioningTokenFileEnv))
+	if err != nil {
+		return Result{}, err
+	}
+	r.presented = append(r.presented, string(token))
+	if n := len(r.presented); n <= r.after {
+		r.clock.advance(r.took)
+		return r.recordingRunner.Run(ctx, command)
+	} else if n > r.after+r.failures {
+		return r.recordingRunner.Run(ctx, command)
+	}
+	return fatal("fatal: unable to access 'https://github.com/acme/widgets/': The requested URL returned error: 502\n"), nil
 }
 
 // The repository cache's first fill makes an empty bare repository in a temporary sibling of the
@@ -2282,10 +2385,14 @@ func TestStreamCacheRefusesARepositoryCacheItCannotUse(t *testing.T) {
 			}
 			// The one read of GitHub is the listing the clone's object format comes from, before
 			// the cache: nothing is fetched from GitHub.
+			var reached [][]string
 			for _, call := range run.Calls() {
-				if slices.Contains(call.Argv, GitHubURL(ghrepo.MustParse("acme/widgets"))) && !commandWith(call.Argv, "git", "ls-remote", "--symref") {
-					t.Errorf("the fill reached GitHub past its read of the object format: %q", call.Argv)
+				if slices.Contains(call.Argv, GitHubURL(ghrepo.MustParse("acme/widgets"))) {
+					reached = append(reached, call.Argv)
 				}
+			}
+			if len(reached) != 1 || !slices.Contains(reached[0], "ls-remote") {
+				t.Errorf("the fill reached GitHub with %q, want its read of the object format alone", reached)
 			}
 			if entries, err := os.ReadDir(filepath.Dir(clone)); err != nil || len(entries) != 0 {
 				t.Errorf("the fill left %v (%v) where the clone goes, want nothing", entries, err)

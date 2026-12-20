@@ -78,9 +78,7 @@ PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 // one write: who started it (WINIT_GIT_STARTER, "jj" for fakeJJ's children, else workspace-init),
 // GIT_CONFIG_COUNT, each GIT_CONFIG_KEY_<i>=GIT_CONFIG_VALUE_<i> pair in order, and its argv,
 // separated by tabs (gitConfigCalls). jj's own git children reach this git too: the runner hands jj
-// --config=git.executable-path=<this git>, and fakeJJ passes that flag on. The read of GitHub's
-// HEAD in no repository, the fill's read of the object format before its clone's git directory
-// exists, is mapped and recorded as the read in a repository is.
+// --config=git.executable-path=<this git>, and fakeJJ passes that flag on.
 const fakeGit = `#!/bin/sh
 if [ -n "$WINIT_GIT_CONFIG_LOG" ]; then
 	tab=$(printf '\t')
@@ -121,11 +119,6 @@ if [ "$2 $3 $4 $5" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]
 	first="$1"
 	shift 5
 	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" "$first" ls-remote --symref "$WINIT_REMOTE" HEAD "$@"
-fi
-if [ "$1 $2 $3 $4" = "ls-remote --symref https://github.com/acme/widgets HEAD" ]; then
-	printf '%s %s\n' "$LEGION_PROVISIONING_TOKEN_FILE" "$(cat "$LEGION_PROVISIONING_TOKEN_FILE")" >> "$WINIT_CREDENTIAL_LOG"
-	shift 4
-	GIT_ALLOW_PROTOCOL="$GIT_ALLOW_PROTOCOL:file" exec "$WINIT_REAL_GIT" ls-remote --symref "$WINIT_REMOTE" HEAD "$@"
 fi
 exec "$WINIT_REAL_GIT" "$@"
 `

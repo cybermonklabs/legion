@@ -3,8 +3,7 @@
 --
 -- Each check is replaced under its own name, with commitid.Pattern written out
 -- (packages/envoy/commitid, generated from packages/contracts' COMMIT_ID); store's
--- TestEveryPredicateCheckAgreesWithItsGoCode holds each to commitid.Valid with rows built from
--- commitid.Formats().
+-- TestEveryPredicateCheckAgreesWithItsGoCode holds each to commitid.Valid.
 --
 -- Each alter is catalog-only: drop without cascade and add check not valid. No stored row is
 -- scanned, and ACCESS EXCLUSIVE on each table lasts only for its catalog write under the runner's
