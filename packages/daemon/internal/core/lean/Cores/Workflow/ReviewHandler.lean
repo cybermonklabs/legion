@@ -579,6 +579,19 @@ def engineTellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round)
       to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason } }
   return st
 
+/-- `tellStuckReview` (`deferred_review.go:117-133`): the architect hears of the stuck round, under the reviewer's
+topic where the reviewer's claim is an issue's. -/
+def engineTellStuckReview (st : Stepping) (t : Task) (r : Round) (said : String) : Stepping := Id.run do
+  let mut topic := ""
+  let reviewer := reviewerClaim st.s t
+  if reviewer != "" && isIssueKey st.s.issue then
+    topic := roleTopicPrefix ++ reviewer
+  return engineTell st { (default : Effect) with
+    kind := EffectNotice
+    notice := { (default : Notice) with
+      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason,
+      topic } }
+
 /-- `settleReview`'s round stuck other than on the merge state (`review.go:1780-1806`): undecided and not the
 reviewer's answer, a deferral of this head waits, one of another head is cleared (`clearDeferredReview`), and a reviewed
 head in conflict owed a merge forward waits; a round stuck as before tells nothing; else the architect hears
@@ -601,16 +614,7 @@ def engineStuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) (
       return st
   if r.stuckAs before then
     return st
-  let mut topic := ""
-  let reviewer := reviewerClaim st.s t
-  if reviewer != "" && isIssueKey st.s.issue then
-    topic := roleTopicPrefix ++ reviewer
-  st := engineTell st { (default : Effect) with
-    kind := EffectNotice
-    notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := said, why := r.reason,
-      topic } }
-  return st
+  return engineTellStuckReview st t r said
 
 /-- `settleReview` (`review.go:1737-1809`), no join reachable. Its moves follow Go's `transition` (FactNext §5):
 a rejection is applied by `engineRejectedAttestation` (`:1757-1762`), which runs for every task on an attesting plan

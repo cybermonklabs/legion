@@ -1024,6 +1024,11 @@ theorem Ph.engineTellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r :
   ok_unfold [Workflow.engineTellStuckMergeState]
   repeat' ph_step
 
+theorem Ph.engineTellStuckReview {st : Stepping} {t : Task} {r : Round} {said : String} (h : Ph st) :
+    Ph (engineTellStuckReview st t r said) := by
+  ok_unfold [Workflow.engineTellStuckReview]
+  repeat' ph_step
+
 theorem Ph.engineStuckRound {st : Stepping} {t : Task} {row : Row} {before r : Round} {answered : Bool}
     {said : String} (h : Ph st) : Ph (engineStuckRound st t row before r answered said) := by
   ok_unfold [Workflow.engineStuckRound]
