@@ -189,6 +189,8 @@ type Counts struct {
 	// ForeignDuplicates and MsgIDRefused their copy writers' (scan.Counts).
 	Receipts, RefusedReceipts, DeliveredAgain uint64
 	ForeignDuplicates, MsgIDRefused           uint64
+	// RefusedSenderNotices is the addressed owners' live decoder-refusal count (scan.Counts).
+	RefusedSenderNotices uint64
 }
 
 // addOwner adds an owner's counts, but its stored series, which the router counts.
@@ -198,6 +200,7 @@ func (c *Counts) addOwner(o scan.Counts) {
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
 }
 
 func (c *Counts) add(o Counts) {
@@ -209,4 +212,5 @@ func (c *Counts) add(o Counts) {
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
 }

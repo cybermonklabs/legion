@@ -119,7 +119,8 @@ type Partition struct {
 	// retirements are the retirement requests the core owed that the owner has not stored yet.
 	retirements []protocol.Write
 
-	stored atomic.Uint64
+	stored               atomic.Uint64
+	refusedSenderNotices atomic.Uint64
 }
 
 // delivery is one delivery of the partition's durable: its source's sequence and how it is
@@ -583,10 +584,9 @@ func (p *Partition) Fill() (mailboxes, notifications softlimit.Fill) {
 	return p.mailboxes.Fill(), p.notifications.Fill()
 }
 
-// Counts are what the owner counted: for partition 0 each source it took, and the readers' and
-// the copy writer's counts.
+// Counts are this activation's counts; source and sender-notice counts exclude recovery replay.
 func (p *Partition) Counts() Counts {
-	c := Counts{Stored: p.stored.Load()}
+	c := Counts{Stored: p.stored.Load(), RefusedSenderNotices: p.refusedSenderNotices.Load()}
 	if p.positions != nil {
 		c.Receipts, c.RefusedReceipts, c.DeliveredAgain = p.positions.Receipts(), p.positions.RefusedReceipts(), p.positions.DeliveredAgain()
 	}
@@ -1149,6 +1149,9 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	}
 	if p.partition == 0 && !p.rebuilding {
 		p.stored.Add(1)
+	}
+	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
+		p.refusedSenderNotices.Add(1)
 	}
 	if result.Pending != nil {
 		p.held = &heldSource{src: src, before: before}

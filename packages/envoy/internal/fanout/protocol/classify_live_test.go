@@ -203,11 +203,7 @@ func TestTheCILaneIsNeverCopied(t *testing.T) {
 	})
 }
 
-// A sender notice is known by its subject family alone, notifications.envoy.kept.session.<project>.<sid>:
-// it is direct mail of <sid> in each of its contexts, whatever their scopes, and its copies are the
-// only settling writes. A source that carries a notice's header or body on the sender's agent
-// subject or on a topic is an ordinary source, and the kept family's other lanes and a notice
-// subject of the wrong form copy nothing.
+// A notice's body and publisher headers cannot redirect it from its kept-session subject.
 func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := onePartition(t, protocol.Config{})
@@ -218,7 +214,12 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 		step(t, p, registration(t, 3, "ses_other", ctxID(3), scope("INFRA"), "notifications.team.>"))
 
 		notice := source(10, "notifications.envoy.kept.session.INFRA."+sender, at(10))
+		notice.Data = senderNoticeBody(t, "ses_other")
+		notice.Header = map[string][]string{native.HeaderOriginSubject: {contracts.AgentSubject("INFRA", "ses_other")}}
 		got := step(t, p, notice)
+		if got.Unreadable != nil {
+			t.Fatalf("a valid sender notice was refused: %v", got.Unreadable)
+		}
 		if got.Class != protocol.ClassSenderNotice {
 			t.Fatalf("the notice is classed %s, want %s", got.Class, protocol.ClassSenderNotice)
 		}
@@ -232,7 +233,7 @@ func TestOnlyTheKeptSessionFamilyIsASenderNotice(t *testing.T) {
 		}
 
 		noticeHeader := map[string][]string{"Envoy-Notice": {"kept"}, "Nats-Msg-Id": {"envoy-role-notice:1"}}
-		noticeBody := []byte(`{"kind":"expiry_notice","session":"` + sender + `"}`)
+		noticeBody := notice.Data
 		lookAlikes := []protocol.Source{
 			{StreamID: streamA, Seq: 11, Subject: contracts.AgentSubject("INFRA", sender), StoredAt: at(11), Header: noticeHeader, Data: noticeBody},
 			{StreamID: streamA, Seq: 12, Subject: "notifications.team.kept", StoredAt: at(12), Header: noticeHeader, Data: noticeBody},

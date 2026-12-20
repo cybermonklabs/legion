@@ -387,11 +387,10 @@ func (w *world) directMail(t *testing.T, sid string) uint64 {
 	return w.publish(t, w.writer, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Data: []byte(`{"test":"direct"}`)})
 }
 
-// notice stores, as the role-service stand-in, a sender notice of session sid on
-// notifications.envoy.kept.session.<project>.<sid>, and returns its sequence.
+// notice publishes as the role-service stand-in so the fixture crosses its real account grant.
 func (w *world) notice(t *testing.T, sid string) uint64 {
 	t.Helper()
-	return w.publish(t, w.role, &natsgo.Msg{Subject: bus.KeptTopicPrefix + "session." + project + "." + sid, Data: []byte(`{"kind":"expiry_notice"}`)})
+	return w.publish(t, w.role, &natsgo.Msg{Subject: contracts.KeptSessionSubjectPrefix + project + "." + sid, Data: senderNoticeBody(t, sid)})
 }
 
 // messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.
