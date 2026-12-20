@@ -1598,7 +1598,9 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
 // shows the list again while the selection still names it. That list is not hidden, so a row the
 // focus rests in there is under the reader's hand, and a read that drops it keeps it (R1). The
 // focus is the hand here, not the pointer, since a pointer moved onto a row holds the read itself
-// until it settles (`useMotionHold`).
+// until it settles (`useMotionHold`). The asks stand drawn from an earlier read while the first
+// thread read is out (`asksReadBefore`: a reader who opened Done, then the list), and each read of
+// the asks below is a second Inbox read beside that one, which answers while the first stays out.
 test("below 1280 px the list drawn again while the first thread read is out keeps a dropped row under the focus", async () => {
   const user = userEvent.setup();
   const rows = [
@@ -1611,7 +1613,18 @@ test("below 1280 px the list drawn again while the first thread read is out keep
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { queryClient, unmount } = renderInbox();
+  const { queryClient, unmount } = renderInbox("/", { asksReadBefore: rows });
+  /** Reads the asks again: its own Inbox read, answered while the first thread read stays out. */
+  const readAsksAgain = async () => {
+    const read = threads.nextRead();
+    let refetched = Promise.resolve();
+    await act(async () => {
+      refetched = queryClient.refetchQueries({ queryKey: ["inbox"] });
+      await read.requested;
+    });
+    await read.land([]);
+    await act(() => refetched);
+  };
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
@@ -1622,9 +1635,7 @@ test("below 1280 px the list drawn again while the first thread read is out keep
     // The server takes the open row away: the view gives way to the list, which is drawn, while
     // the address still names the row the view showed.
     served = rows.slice(1);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?item=ask-a");
     expect(screen.getByTestId("inbox-list").closest("[hidden]")).toBeNull();
@@ -1634,9 +1645,7 @@ test("below 1280 px the list drawn again while the first thread read is out keep
     // reader saw it, and the other row goes, so the read was drawn.
     act(() => shortRow("ask-b").focus());
     served = [];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await readAsksAgain();
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
     expect(shortRow("ask-b")).toHaveFocus();
 
@@ -2450,7 +2459,7 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
   }
 });
 
-test("below 1280 px a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
+test("below 1280 px a return onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -2458,16 +2467,17 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
   const getIssue = mockIssueReads();
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
   const threads = holdThreadsRead();
-  // The history a reload keeps: the entry the open pushed over the list's own names the thread.
-  const { unmount } = renderInbox([
-    "/agents",
-    "/",
-    { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } },
-  ]);
+  // The history a reload or a Back keeps: the entry the open pushed over the list's own names the
+  // thread. The asks stand drawn from an earlier read (`asksReadBefore`: a reader who opened Done,
+  // then came back), and the threads' first read is still out.
+  const { unmount } = renderInbox(
+    ["/agents", "/", { pathname: "/", search: "?item=reply:c1", state: { inboxOverList: true } }],
+    { asksReadBefore: rows }
+  );
 
   try {
-    // The asks' read has landed and the list draws its row; the threads' read is still out, so
-    // the row the address names is not listed yet - which is no row that left.
+    // The asks are drawn and the list draws its row; the threads' read is still out, so the row
+    // the address names is not listed yet - which is no row that left.
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
     expect(address()).toBe("/?item=reply:c1");
 
@@ -3305,12 +3315,15 @@ interface FirstScreenLoad {
   queryClient: QueryClient;
 }
 
-/** Waits for `ready` on the real clock, then starts the visit and runs `timed` on the held clock. */
+/** Waits for `ready` on the real clock, then starts the visit and runs `timed` on the held clock.
+ *  `asksReadBefore` stands those asks drawn from an earlier read, so the page's first read of the
+ *  threads goes out alone (`seedAsksReadBefore`). */
 async function onFirstScreenOfLoad<T>(
   key: string,
   route: string,
   ready: (queryClient: QueryClient) => Promise<T>,
-  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
+  timed: (loaded: T, load: FirstScreenLoad) => Promise<void>,
+  { asksReadBefore }: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
   // A static import would share the page-lifetime observer across rows.
   const timings: typeof BrowserTimings = await import(`../../lib/browser-timings.ts?${key}`);
@@ -3321,7 +3334,7 @@ async function onFirstScreenOfLoad<T>(
   const rum = spyOnRum("navigation");
   const elementTiming = elementTimingObserver();
   const originalURL = location.href;
-  const { queryClient, unmount } = renderInbox(route, { main: true });
+  const { queryClient, unmount } = renderInbox(route, { asksReadBefore, main: true });
   try {
     const loaded = await ready(queryClient);
     // The held clock starts at 0, so the watcher's bound counts no real time.
@@ -3354,18 +3367,25 @@ async function onFirstScreenOfLoad<T>(
 async function timesFirstScreenOfLoad(
   key: string,
   route: string,
-  drawn: () => Promise<{ painted: Element; target: Element }>
+  drawn: () => Promise<{ painted: Element; target: Element }>,
+  options: { readonly asksReadBefore?: readonly InboxRow[] } = {}
 ): Promise<void> {
-  await onFirstScreenOfLoad(key, route, drawn, async ({ painted, target }, { mark, paint }) => {
-    expect(watchedTarget()).toBe(target);
-    await jump(310);
-    paint(painted, 300);
-    expect(mark.mock.calls).toEqual([
-      [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
-    ]);
-    await jump(PRESS_LIMIT_MS);
-    expect(mark).toHaveBeenCalledTimes(1);
-  });
+  await onFirstScreenOfLoad(
+    key,
+    route,
+    drawn,
+    async ({ painted, target }, { mark, paint }) => {
+      expect(watchedTarget()).toBe(target);
+      await jump(310);
+      paint(painted, 300);
+      expect(mark.mock.calls).toEqual([
+        [TIMING_MARK.firstScreen, { duration_ms: 300, render_source: "element" }],
+      ]);
+      await jump(PRESS_LIMIT_MS);
+      expect(mark).toHaveBeenCalledTimes(1);
+    },
+    options
+  );
 }
 
 test.each([
@@ -3439,15 +3459,22 @@ test.each([
     });
     mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
     try {
-      await timesFirstScreenOfLoad(`credential-requests-${width}-${threads}`, "/", async () => {
-        if (threads === "refused") await screen.findByText("Could not load your replies.");
-        await screen.findByRole("heading", { name: "Credential requests" });
-        await waitFor(() =>
-          expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
-        );
-        const heading = screen.getByRole("heading", { name: "Credential requests" });
-        return { painted: heading, target: heading };
-      });
+      // A refused thread read beside asks that answered: a cold load reads both in one request, so
+      // the refused row starts from asks an earlier read left, and only its thread read goes out.
+      await timesFirstScreenOfLoad(
+        `credential-requests-${width}-${threads}`,
+        "/",
+        async () => {
+          if (threads === "refused") await screen.findByText("Could not load your replies.");
+          await screen.findByRole("heading", { name: "Credential requests" });
+          await waitFor(() =>
+            expect(screen.queryByRole("status", { name: "Loading your inbox" })).toBeNull()
+          );
+          const heading = screen.getByRole("heading", { name: "Credential requests" });
+          return { painted: heading, target: heading };
+        },
+        threads === "refused" ? { asksReadBefore: [] } : {}
+      );
     } finally {
       getCredentialCapabilities.mockRestore();
       listMyReplies.mockRestore();
@@ -3494,7 +3521,10 @@ test("a listed credential request waits for the thread skeleton to settle, then 
         ]);
         await jump(PRESS_LIMIT_MS);
         expect(mark).toHaveBeenCalledTimes(1);
-      }
+      },
+      // The thread skeleton stands beside asks that answered: the asks an earlier read left, with
+      // only the first thread read out (`seedAsksReadBefore`).
+      { asksReadBefore: [] }
     );
   } finally {
     threads.restore();
@@ -3558,7 +3588,11 @@ test.each([
           expect(watchedTarget()).toBe(target);
           paint(target, PRESS_LIMIT_MS + 300);
           expect(mark).not.toHaveBeenCalled();
-        }
+        },
+        // A refused asks read is the one Inbox read refused, asks and threads together. A thread
+        // read that fails or is held beside asks that answered starts from asks an earlier read
+        // left, so only the thread read goes out (`seedAsksReadBefore`).
+        failure === "asks" ? {} : { asksReadBefore: [] }
       );
     } finally {
       heldThreads?.restore();
@@ -3599,7 +3633,10 @@ test("a credential failure beside a held thread read keeps watching and times th
         ]);
         await jump(PRESS_LIMIT_MS);
         expect(mark).toHaveBeenCalledTimes(1);
-      }
+      },
+      // The held thread read beside asks that answered: the asks an earlier read left, with only
+      // the first thread read out (`seedAsksReadBefore`).
+      { asksReadBefore: [] }
     );
   } finally {
     threads.restore();

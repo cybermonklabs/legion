@@ -104,7 +104,7 @@ test("a person nobody signed in with waits on nothing: no asks, and the threads 
   const thread = replyRow("thread-1");
   const getMyInbox = spyOn(api, "getMyInbox").mockImplementation(async (query = {}) => {
     if (query.waiting_on === "carol") {
-      throw new ApiError(400, { code: "ASSIGNEE_NOT_ALLOWED", message: "carol has not signed in" });
+      throw new ApiError(400, { code: "ASSIGNEE_NOT_ALLOWED", error: "carol has not signed in" });
     }
     return {
       answer: answerOf([issueAsk({ id: "ask-own" })], [thread]),

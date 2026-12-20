@@ -16,7 +16,6 @@ import {
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxRead,
   lastEventSeq,
   logReads,
   openInboxDrawer,
@@ -156,16 +155,15 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
   try {
     const page = await context.newPage();
     const shownOnPage = await watchShown(page, `Assignee of ${key}`, "main");
-    // The drawer lists the reader's own rows: the issue's row is listed, and draws its priority
-    // picker, while the issue's question waits on her - while she is its assignee. Its card names
-    // whose turn it is only where the turn is not the reader's own: a question
-    // that waits on bob says "Waiting on bob", and one that waits on alice, read by alice, names
-    // no turn at all.
+    // The drawer lists the reader's own rows as the server reads them (`waiting_on=me`): the
+    // issue's question waits on bob until the pick's save lands, so the drawer lists no row of the
+    // issue while the save is out, and lists it, waiting on her, once it has landed. Its card names
+    // whose turn it is only where the turn is not the reader's own: a question that waits on bob
+    // says "Waiting on bob", and one that waits on alice, read by alice, names no turn at all.
     const listedInDrawer = await watchShown(page, `Priority of ${key}`, inDrawer);
     const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
-    const inboxReads = logReads(page, inboxRead);
     const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);
@@ -178,21 +176,20 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const fromPick = shownOnPage.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
-    // A rename of the issue, straight to the server, with the issue's row painted in the drawer
-    // and the save held: its live event has the page read the issue and its Inbox rows again, and
-    // each answer, carrying bob, lands while the save is held.
+    await expect(drawer(page).getByTestId("inbox-list")).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
+    // A rename of the issue, straight to the server, with the save held: its live event has the
+    // page read the issue again, and that answer, carrying bob, lands while the save is held.
     const renamedAt = Date.now();
     await patchIssue(key, { title: renamed });
-    await expect
-      .poll(() => [detailReads, inboxReads].every((reads) => readAnsweredSince(reads, renamedAt)))
-      .toBe(true);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect.poll(() => readAnsweredSince(detailReads, renamedAt)).toBe(true);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     held.release();
     await savesEnded(page, held);
+    // The save names alice: its event reads her asks again, and the issue's row joins the drawer.
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
 
     expectReadWhileHeld(detailReads, held, renamedAt);
-    expectReadWhileHeld(inboxReads, held, renamedAt);
 
     expect(
       shownOnPage.values.slice(fromPick),

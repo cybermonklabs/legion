@@ -29,6 +29,7 @@ import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
+import { inboxRead } from "./pick-writes";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
 import { assertPageFits } from "./unclipped";
@@ -54,8 +55,8 @@ const CONTENT_STARTS_BY = 56;
 const FROZEN_AT_MOST = 44;
 /** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
 const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
-/** The Inbox's one read, which the shell's count and the page share. */
-const INBOX_READ = /\/api\/v1\/inbox(\?|$)/;
+/** The Inbox's own read: the one Inbox read in its list form. */
+const INBOX_READ = inboxRead;
 
 /** Where an element's edges are on the screen. */
 function edges(locator: Locator): Promise<{ bottom: number; top: number }> {

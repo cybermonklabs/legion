@@ -143,11 +143,12 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${ASKS}`);
     await page.setViewportSize({ height: 720, width: 1280 });
 
-    // The Agents page counts the accepted Send's reply alone: the twenty Agent rows' replies
-    // are read, and that one was never an Inbox row to mark.
+    // The Agents page counts the accepted Send's reply alone, on its session's row: the twenty
+    // Agent rows' replies are read, and that one was never an Inbox row to mark. The navigation
+    // draws no count of agent replies of its own: the Inbox number counts them.
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "New reply 1" }).first()).toBeVisible();
+    await expect(page.getByRole("button", { name: /^New reply 1 from / })).toHaveCount(1);
 
     // A reply written after the list loaded comes in unread, and a second click marks it.
     await page.goto("/");
