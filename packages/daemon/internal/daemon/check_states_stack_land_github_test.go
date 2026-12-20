@@ -50,6 +50,7 @@ type statesLandGitHub struct {
 	proof              *statesProof
 	broker             *ciphertest.AccountSessionRig
 	active             atomic.Bool
+	rulesReads         atomic.Int64
 	mu                 sync.Mutex
 	checks             map[string][]statesLandCheck
 	runs               map[int64]statesLandRun
@@ -114,6 +115,7 @@ func (g *statesLandGitHub) answer(req *http.Request, body []byte) (int, any, boo
 	case method == http.MethodGet && path == "/":
 		return http.StatusOK, map[string]any{"id": w.github.repoID, "full_name": repo, "default_branch": "main", "archived": false}, true
 	case method == http.MethodGet && path == "/rules/branches/main":
+		g.rulesReads.Add(1)
 		return http.StatusOK, []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{
 			map[string]any{"context": "ci-ok", "integration_id": 15368}, map[string]any{"context": "merge-bot", "integration_id": statesWriterApp},
 		}}}}, true

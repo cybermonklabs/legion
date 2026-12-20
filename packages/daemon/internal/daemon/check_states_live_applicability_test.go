@@ -199,7 +199,7 @@ func (r *statesProof) appPair(issue *statesIssue) (*statesApplicablePull, *state
 	return r.appOpen(issue, "acme/legion", ".a", 1), r.appOpen(issue, "acme/infra", ".b", 2)
 }
 
-func (r *statesProof) appWait(assertion string, read func() (bool, string)) {
+func (r *statesProof) appWait(assertion string, read func() (bool, string), onTimeout ...func()) {
 	deadline := time.Now().Add(statesWait)
 	for {
 		ok, detail := read()
@@ -207,6 +207,9 @@ func (r *statesProof) appWait(assertion string, read func() (bool, string)) {
 			return
 		}
 		if time.Now().After(deadline) {
+			for _, diagnostic := range onTimeout {
+				defer diagnostic()
+			}
 			r.fail(assertion, "within %s: %s", statesWait, detail)
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -318,6 +321,8 @@ type statesAppGroup struct {
 	ID      string    `json:"id"`
 	PassAt  time.Time `json:"pass_at"`
 	Mode    string    `json:"mode"`
+	BaseSHA string    `json:"base_sha"`
+	Waits   string    `json:"waits"`
 	Members []struct {
 		Number int    `json:"number"`
 		Head   string `json:"head"`
@@ -326,6 +331,7 @@ type statesAppGroup struct {
 		Number int    `json:"number"`
 		Head   string `json:"head"`
 		Reason string `json:"reason"`
+		Check  string `json:"check"`
 		Fact   string `json:"fact"`
 	} `json:"left_out"`
 }
@@ -547,6 +553,23 @@ func (r *statesProof) appUnnamedGates() {
 			afterNamed[a.repo], afterNamed[b.repo] = ma.at, mb.at
 		}
 		return landedA && landedB, fmt.Sprintf("named pull requests: %s#%d=%+v, %s#%d=%+v", a.repo, a.pull.number, ma, b.repo, b.pull.number, mb)
+	}, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		var open *bool
+		var present bool
+		err := r.dispatchDB.QueryRow(ctx, `select open, open_present from design_gate_publications where issue=$1`, issue.key).Scan(&open, &present)
+		if err != nil {
+			fmt.Printf("   %s design gate unread: %v\n", issue.key, err)
+		} else {
+			value := "null"
+			if open != nil {
+				value = strconv.FormatBool(*open)
+			}
+			fmt.Printf("   %s design gate: open=%s open_present=%t\n", issue.key, value, present)
+		}
+		fmt.Printf("   %s groups: %+v\n", a.repo, r.appGroups(a.repo))
+		fmt.Printf("   %s groups: %+v\n", b.repo, r.appGroups(b.repo))
 	})
 	r.appWait("unnamed-held-after-merges", func() (bool, string) {
 		for _, pull := range []*statesApplicablePull{c, d} {

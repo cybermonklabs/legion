@@ -3,6 +3,8 @@
 package daemon
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -25,6 +27,13 @@ func startStatesLand(r *statesProof) {
 
 func (r *statesProof) appStartLand() time.Time {
 	r.dispatch.stop()
+	// Only the window's complete pass reads the branch rules, and a restarted Dispatch runs none in
+	// a five-minute period its first process already served (duty.Exclusive's duty_passes row), so
+	// the land rules would otherwise wait for the next period.
+	if _, err := r.dispatchDB.Exec(context.Background(),
+		`delete from duty_passes where lease = 'merge-window-reconcile' or lease like 'merge-window-reconcile/%'`); err != nil {
+		r.t.Fatalf("clear the window reconcile's served period: %v", err)
+	}
 	r.land.active.Store(true)
 	broker := r.land.broker
 	r.dispatch.env = append(r.dispatch.env,
@@ -40,5 +49,9 @@ func (r *statesProof) appStartLand() time.Time {
 	started := time.Now()
 	r.dispatch.start()
 	r.github.awaitReconcileToken(started, statesWait)
+	r.appWait("land-rules-read", func() (bool, string) {
+		reads := r.land.rulesReads.Load()
+		return reads > 0, fmt.Sprintf("the window read the land rules %d times since the restart", reads)
+	})
 	return started
 }
