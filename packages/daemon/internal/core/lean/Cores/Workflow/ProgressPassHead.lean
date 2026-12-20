@@ -894,7 +894,7 @@ theorem Ph.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   rw [Workflow.clearRejoinedRound_eq]
   exact h
 
-theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
+theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ph st) : Ph (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step
 

@@ -4,7 +4,7 @@ import Cores.Workflow.FirstJoinRules
 # FirstJoinStalls: a task waiting for attestation before its first join is never rejoined
 
 LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532): once its inputs pass again, the settle rejoins a task
-that waits for attestation with no joined head. A settle without that clause (`passBefore`) skips every task waiting
+that waits for attestation before its first join. A settle without that clause (`passBefore`) skips every task waiting
 for attestation whose work does not stand, so a task the request for changes sent to its attestation wait before its
 first join waits for a report of its own that never comes: its reviewer's start was the one held behind the join.
 

@@ -154,11 +154,11 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
 /-- `SettleStep` before the restatement, read with the rule's three rejoin cases (`Rejoins`, its third
-`RejoinsUnjoined`, LEGION 2026-12-19 11:30:16Z). -/
+`RejoinsUnjoined`, LEGION 2026-12-19 11:30:16Z, whose join is carried). -/
 def OldSettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   let T := st.s.tasks.getD k default
   (Rejoins st.s T →
-    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k) ∧
+    ((stepAt T (firstAttesting T)).2 = true → Y = rejoinedFrom X k (decide (RejoinsUnjoined st.s T))) ∧
     ((stepAt T (firstAttesting T)).2 = false → Y = X)) ∧
   (SettleAttest.MovesOn st.s T → OldMovedStep st k X Y) ∧
   (¬ Rejoins st.s T → ¬ SettleAttest.MovesOn st.s T → Y = X)

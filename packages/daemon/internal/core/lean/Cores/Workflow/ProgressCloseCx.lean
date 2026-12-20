@@ -24,7 +24,8 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
   `read_after_return_control` (a read answered after its need returned leaves no deadlock), `unreadableGate_control`
   (the gate-unreadable rejoin of the merge task), `pullMoved_answer_refused` (E1's guard refuses a read answer at a
   head the task's pull request has left), and `cx_mainUnjoined_rejoins` and `workNotStanding_unjoined_rejoins` (the
-  settle rejoins a wait whose work does not stand with no joined head, `SettleAttest.RejoinsUnjoined`, on main and off).
+  settle rejoins a wait before its first join whose work does not stand, `SettleAttest.RejoinsUnjoined`, on main and
+  off).
 
 Dropped from b66fed97, each a control of a SHARED fix #10082 lacks, whose state now stalls and is that stall's control
 in `ProgressStalls.lean`: `pullMoved_control` (`Stalls.pullMoved_stalls`), `approvalBehind_control`
@@ -338,7 +339,7 @@ theorem cx_workNotStandingImpl : CloseCx implUnstood 300 WorkNotStanding := by
 /-- The merge task `m` implements nothing; it waits for its attestation at its test, place 1, its own pull request
 merged to main; its tester's row is not written, and no read of its own head stands. It joined once (its joined head
 `hm`): the settle's rejoin before a first join (LEGION 2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only
-a task with no joined head. -/
+a task with no joined head and no run at its first attesting place. -/
 def mainWaits : Task :=
   { (default : Task) with
     id := "m", line := [testStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
@@ -361,7 +362,8 @@ theorem cx_workNotStandingMain : CloseCx mainUnstood 300 WorkNotStanding := by
   exact not_progressing_of (t := mainWaits) (by decide +kernel) (by decide +kernel) (by decide +kernel)
     (no_move_all (by decide +kernel) _ · (by decide +kernel))
 
-/-- `m` of `cx_workNotStandingMain` with no joined head: the case `SettleAttest.RejoinsUnjoined`. -/
+/-- `m` of `cx_workNotStandingMain` before its first join, no joined head and no run: the case
+`SettleAttest.RejoinsUnjoined`. -/
 def mainUnjoinedWaits : Task := { mainWaits with joinedHead := "", joinAttempt := 0 }
 
 def mainUnjoined : State :=
@@ -369,7 +371,7 @@ def mainUnjoined : State :=
     attests := true, owner := "L-1/architect", tasks := [mainUnjoinedWaits], runningAgentsKnown := true }
 
 /-- **The part of `WorkNotStanding` that the settle moves, on main** (LEGION 2026-12-19 11:30:16Z, option (a),
-`FirstJoinRules`): with no joined head, `m` waits for attestation in the case `SettleAttest.RejoinsUnjoined`, whether or
+`FirstJoinRules`): before its first join, `m` waits for attestation in the case `SettleAttest.RejoinsUnjoined`, whether or
 not its work is on main, so the close's settle rejoins it at its test, waiting for its join at the next attempt with its
 pass counted: no stall. -/
 theorem cx_mainUnjoined_rejoins :
@@ -382,14 +384,15 @@ theorem cx_mainUnjoined_rejoins :
       ((step mainUnjoined (NewSettle 300)).1.tasks.getD 0 default).pass = 1 := by
   decide +kernel
 
-/-- `w` of `Stalls.workNotStanding_stalls` with no joined head: the case `SettleAttest.RejoinsUnjoined`. -/
+/-- `w` of `Stalls.workNotStanding_stalls` before its first join, no joined head and no run: the case
+`SettleAttest.RejoinsUnjoined`. -/
 def unjoinedWait : Task := { unstoodWait with joinedHead := "", joinedInputs := [], joinAttempt := 0 }
 
 def workUnjoined : State :=
   { (default : State) with attests := true, tasks := [doneImpl, unjoinedWait], runningAgentsKnown := true }
 
 /-- **The part of `WorkNotStanding` that the settle moves, off main** (LEGION 2026-12-19 11:30:16Z, option (a),
-`FirstJoinRules`): with no joined head, `w` waits for attestation in the case `SettleAttest.RejoinsUnjoined`, so the
+`FirstJoinRules`): before its first join, `w` waits for attestation in the case `SettleAttest.RejoinsUnjoined`, so the
 close's settle rejoins it at its test, waiting for its join at the next attempt with its pass counted: no stall. -/
 theorem workNotStanding_unjoined_rejoins :
     SettleAttest.RejoinsUnjoined workUnjoined unjoinedWait ∧ WorkNotStanding workUnjoined ∧

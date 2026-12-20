@@ -261,7 +261,7 @@ theorem finishAttested_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (fin
     exact ho
 
 /-- An attester asked to rejoin waits for its join, and every start owed to it is withdrawn: no live start. -/
-theorem rejoin_calm (x : Stepping) (ti : Nat) : Calm x.s (rejoinAttester x ti).s := by
+theorem rejoin_calm (x : Stepping) (ti : Nat) {c : Bool} : Calm x.s (rejoinAttester x ti c).s := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -290,9 +290,9 @@ theorem settleAttestations_keeps_of
     have hti : taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id = (n, true) := by
       rw [← SettleFrame.getD_id hx.2 n]
       exact SettleFrame.taskIndex_nodup hx.1.2.2 hxl
-    have hrej : AgentInv (rejoinAttester x n).s ∧
-        (rejoinAttester x n).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
-      ⟨calm_keeps (rejoin_calm x n) hx.1, (SettleFrame.rejoin_frame x n).1.1.2.2.1.trans hx.2⟩
+    have hrej : ∀ c, AgentInv (rejoinAttester x n c).s ∧
+        (rejoinAttester x n c).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
+      fun c => ⟨calm_keeps (rejoin_calm x n) hx.1, (SettleFrame.rejoin_frame x n c).1.1.2.2.1.trans hx.2⟩
     have hmv : ∀ c e w, AgentInv (moveOn x n c e w).s ∧
         (moveOn x n c e w).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
       fun c e w => ⟨hmove x n c e w hxl hx.1,
@@ -301,14 +301,14 @@ theorem settleAttestations_keeps_of
     rw [hti]
     try dsimp only
     split
-    · exact ⟨_, rfl, hrej⟩
+    · exact ⟨_, rfl, hrej _⟩
     split
     · exact ⟨_, rfl, hx⟩
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact hx
-      | with_reducible exact hrej
+      | with_reducible exact hrej _
       | with_reducible exact hmv _ _ _
 
 /-! ## The return pass -/

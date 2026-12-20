@@ -396,7 +396,8 @@ theorem Fields.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {st
   rw [clearRejoinedRound_eq]
   exact h
 
-theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} (h : Fields a st) : Fields a (rejoinAttester st ti) := by
+theorem Fields.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Fields a st) :
+    Fields a (rejoinAttester st ti c) := by
   fields_unfold [Workflow.rejoinAttester]
   repeat' fields_step
 

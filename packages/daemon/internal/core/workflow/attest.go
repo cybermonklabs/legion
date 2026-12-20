@@ -156,9 +156,10 @@ type ReadInputs struct {
 
 // Join is the join of Task's needs at Attempt (record.TaskBranch) and the start it holds until the
 // join is made (record.WaitedStart): the Role, Place and Phase of the step, the phase From the move
-// left, moved back, and the Reason. Carried marks the join of a wait a re-admission carried from a
-// generation the issue has left (the settle's joinCarried): the start the task's row keeps stands as
-// it is, so the join carries no From, MovedBack or Reason of its own.
+// left, moved back, and the Reason. Carried marks a join whose start the task's row keeps as it is:
+// the join of a wait a re-admission carried from a generation the issue has left (the settle's
+// joinCarried), and the rejoin of a task whose step never started (rejoinAttester's carried). It
+// carries no From, MovedBack or Reason of its own.
 type Join struct {
 	Task    string
 	Attempt int64
@@ -1003,10 +1004,11 @@ func tasksWaitingOn(tasks []Task, task string) []string {
 // task that has not started (At 0, its first step not yet entered), passed or running, is not
 // rejoined: its first start reads its inputs, and a rejoin in its place would count a pass and move a
 // start back that never ran (the copy's FirstStartRejoin). A task that only attests and waits for
-// attestation with no joined head (before its first join, where a request for changes sent an input
-// back before its step ever ran, or after a pass that recorded no head) has no work that stands on a
-// join, so once its join is ready it reads its inputs again (LEGION 2026-12-19 11:30:16Z; the copy's
-// RejoinsUnjoined).
+// attestation before its first join (no joined head, and no run of its own at its first attesting
+// place), where a request for changes sent an input back before its step ever ran, has no work that
+// stands on a join: once its join is ready it reads its inputs again, and since its step never
+// started, the start its first join kept stands for the new join (Carried; LEGION 2026-12-19
+// 11:30:16Z; the copy's RejoinsUnjoined).
 //
 // Obligations (C5): it opens, closes and withdraws only what the moves it makes do. A task sent back
 // (rejoinAttester) has each task still owed for it withdrawn as entry superseded. A task moved on
@@ -1025,7 +1027,7 @@ func (st *stepping) settleAttestations() {
 		if !implements(t) && ready && t.At != 0 &&
 			(t.State == TaskPassed || t.State == TaskRunning && t.Wait == "" && !t.JoinBlocked) &&
 			!joinedCurrent(settled.Tasks, t) {
-			st.rejoinAttester(ti)
+			st.rejoinAttester(ti, false)
 			continue
 		}
 		step, ok := stepAt(t, t.At)
@@ -1036,8 +1038,8 @@ func (st *stepping) settleAttestations() {
 		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
 		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
-			if !implements(t) && t.JoinedHead == "" {
-				st.rejoinAttester(ti)
+			if _, ran := latestRunAt(settled.Runs, t.ID, firstAttesting(t)); !implements(t) && t.JoinedHead == "" && !ran {
+				st.rejoinAttester(ti, true)
 			}
 			continue
 		}
@@ -1047,7 +1049,7 @@ func (st *stepping) settleAttestations() {
 		// approval decides it, and a person's approval the row holds stays held for the new join's
 		// report (rejoinedRow).
 		if !implements(t) && (rejected || unreported(row) || !joinedCurrent(settled.Tasks, t)) {
-			st.rejoinAttester(ti)
+			st.rejoinAttester(ti, false)
 			continue
 		}
 		// A merged task's wait is not held for its review: it moves on, and its gate opens on its own
@@ -1143,8 +1145,10 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
 // reads (rejoinedRow). So a decision recorded before the rejoin neither passes nor rejects the new
-// join, and a person's approval waits for a report given on it.
-func (st *stepping) rejoinAttester(ti int) {
+// join, and a person's approval waits for a report given on it. A carried join (Join.Carried) keeps
+// the start the task's row holds and names no From or Reason: the caller passes it for a step that
+// never started, whose first join's start stands for the join that replaces it.
+func (st *stepping) rejoinAttester(ti int, carried bool) {
 	t := st.s.Tasks[ti]
 	place := firstAttesting(t)
 	step, ok := stepAt(t, place)
@@ -1156,8 +1160,11 @@ func (st *stepping) rejoinAttester(ti int) {
 	t.At, t.State, t.Wait, t.Pass, t.JoinAttempt = place, TaskRunning, WaitJoin, t.Pass+1, t.JoinAttempt+1
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	st.clearRejoinedRound(t, place, step)
-	st.emit(Effect{Kind: EffectJoin, Join: Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase,
-		From: from, Reason: rejoinReason}})
+	join := Join{Task: t.ID, Attempt: t.JoinAttempt, Role: step.Role, Place: place, Phase: step.Phase, Carried: carried}
+	if !carried {
+		join.From, join.Reason = from, rejoinReason
+	}
+	st.emit(Effect{Kind: EffectJoin, Join: join})
 }
 
 func firstAttesting(t Task) int64 {

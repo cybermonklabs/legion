@@ -2155,9 +2155,9 @@ theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
 
 /-- The settle pass's rejoin of a task that implements nothing, at an event that runs that pass with attestation on
 (`hev`, `ha`, `hl`): its join answers for the task's withdrawn owed work. -/
-theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
+theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ok s e A st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
-    (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti) := by
+    (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti c) := by
   unfold Workflow.rejoinAttester
   simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_eq]
   split

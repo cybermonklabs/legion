@@ -895,10 +895,10 @@ theorem rejoin_leaf (st : Stepping) (j : Nat) (m : Owed → Bool) (by_ : Core.Wi
   obtain ⟨l, hl, hm⟩ := emit_effect hX.1.2.2.2 e
   exact ⟨hX.same (same_emit _ _), Or.inr ⟨hp, l, hl, _, hm, hk, ht⟩⟩
 
-theorem rejoin_frame (st : Stepping) (j : Nat) :
-    Frame j st (rejoinAttester st j) ∧
-    (rejoinAttester st j = st ∨ implements (st.s.tasks.getD j default) = false ∧
-      ∃ l, (rejoinAttester st j).effects = st.effects ++ l ∧
+theorem rejoin_frame (st : Stepping) (j : Nat) (c : Bool := false) :
+    Frame j st (rejoinAttester st j c) ∧
+    (rejoinAttester st j c = st ∨ implements (st.s.tasks.getD j default) = false ∧
+      ∃ l, (rejoinAttester st j c).effects = st.effects ++ l ∧
         ∃ f ∈ l, f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
@@ -970,9 +970,9 @@ theorem Inv.step {st0 x y : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n
     exact hn m l hl (hM j)
   · exact (hM j).done (hrest j hj) l
 
-theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} (h : Inv st0 S n x) :
-    Inv st0 S (n + 1) (rejoinAttester x n) := by
-  obtain ⟨hF, hr⟩ := rejoin_frame x n
+theorem rejoin_step {st0 x : Stepping} {S : List Task} {n : Nat} {c : Bool} (h : Inv st0 S n x) :
+    Inv st0 S (n + 1) (rejoinAttester x n c) := by
+  obtain ⟨hF, hr⟩ := rejoin_frame x n c
   refine h.step hF fun m l hl hM => ?_
   rcases hr with hr | ⟨hi, l', hl', f, hf, hk, ht⟩
   · rw [hr] at hl ⊢

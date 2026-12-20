@@ -387,7 +387,7 @@ theorem Kept.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
-theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (rejoinAttester st ti) := by
+theorem Kept.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Kept a st) : Kept a (rejoinAttester st ti c) := by
   kept_unfold [Workflow.rejoinAttester]
   repeat' kept_step
 

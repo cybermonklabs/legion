@@ -8023,6 +8023,11 @@
       "test": "TestLean_FirstJoinRules_joined_waits"
     },
     {
+      "name": "Workflow.FirstJoinRules.ran_waits",
+      "module": "Cores.Workflow.FirstJoinRules",
+      "test": "TestLean_FirstJoinRules_ran_waits"
+    },
+    {
       "name": "Workflow.FirstJoinRules.not_ready_waits",
       "module": "Cores.Workflow.FirstJoinRules",
       "test": "TestLean_FirstJoinRules_not_ready_waits"

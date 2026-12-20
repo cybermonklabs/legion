@@ -5428,7 +5428,8 @@ theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : Keep
   · show b.effects ++ [_] = _
     rw [hm, List.append_assoc]
   · simp at h0
-theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : KeepsAt i st (rejoinAttester st ti) := by
+theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) {c : Bool} :
+    KeepsAt i st (rejoinAttester st ti c) := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   split
@@ -6142,7 +6143,7 @@ theorem Al.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame st t place step
   rw [hr]; exact h
 
-theorem Al.rejoinAttester {st : Stepping} {ti : Nat} (h : Al L st) : Al L (rejoinAttester st ti) := by
+theorem Al.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Al L st) : Al L (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' al_step
 

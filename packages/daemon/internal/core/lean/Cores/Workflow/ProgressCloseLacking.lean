@@ -703,7 +703,7 @@ theorem returnLacking_grows (st : Stepping) : ProgressEntry.Grows st (returnLack
     · rw [← returnInput_moved]
       exact ProgressEntry.grows_returnInput _ _ _ _ _
     · split
-      · exact ProgressEntry.grows_rejoinAttester _ _
+      · exact ProgressEntry.grows_rejoinAttester _ _ _
       · exact ProgressEntry.Grows.refl _
 
 theorem step_settle_effects (s : State) («at» : Core.Time) :

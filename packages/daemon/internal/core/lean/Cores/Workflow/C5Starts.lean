@@ -780,8 +780,8 @@ theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int6
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
   rw [hr]; exact h
 
-theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
-    KeepsStarts a (rejoinAttester x ti) := by
+theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : KeepsStarts a x) :
+    KeepsStarts a (rejoinAttester x ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
 

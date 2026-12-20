@@ -11,17 +11,19 @@ settle skipped `x`: its reviewer's row holds a person's request for changes and 
 stand (the skip in the core's `settleAttestations`, `core/workflow/attest.go`). The rejoin of a task whose work stands
 and was rejected (`RejoinsWaiting`) cannot apply: `x` has no report of its own, and its reviewer's start was the one
 held behind the join. LEGION ruled option (a): once its inputs pass again, the settle rejoins a task that waits for
-attestation with no joined head (`RejoinsUnjoined`, `Step.lean`'s `settleAttestations`): before its first join, as
-`x`, or after a pass that recorded no head. It does not change what a rejection does to the waiting task.
+attestation before its first join: no joined head, and no run of its own at its first attesting place
+(`RejoinsUnjoined`, `Step.lean`'s `settleAttestations`). Its step never started, so its join is carried: the start its
+first join kept stands for the new one. It does not change what a rejection does to the waiting task.
 
 - `UnjoinedIn p`: the rule over a pass `p`. The copy's pass keeps it (`unjoined_in`, from `SettleAttest.settle_rule`).
 - `fjCase`: `fj_moves`'s state in the copy's words after the request for changes and `a`'s pass again (`fjState`). The
   pass rejoins `x` at its review, running, waiting for its join at attempt 2 with its pass counted, and asks the join
-  (`fj_rejoins`); the whole settle, Go's `Settle` event (`settle`), does the same (`fj_settle_rejoins`).
-  `Faults/FirstJoinStalls.lean` plants the skip.
+  (`fj_rejoins`); the whole settle, Go's `Settle` event (`settle`), does the same, its join of `x` carried
+  (`fj_settle_rejoins`). `Faults/FirstJoinStalls.lean` plants the skip.
 - Controls, each left as it was by the pass and by the whole settle: `x` with a joined head (`joined_waits`: the clause
-  takes only a task with no joined head), and `x` while `a` is back at its implementation (`not_ready_waits`: its join
-  is not ready, so the rejection's wait stands until `a` passes again).
+  takes only a task with no joined head), `x` with a run of its reviewer (`ran_waits`: its step ran, so this is no
+  first join), and `x` while `a` is back at its implementation (`not_ready_waits`: its join is not ready, so the
+  rejection's wait stands until `a` passes again).
 -/
 
 namespace Workflow.FirstJoinRules
@@ -113,6 +115,13 @@ def joinedCase : Stepping := { fjCase with s := fjState aPassed "x0" }
 /-- Control: `a` back at its implementation. -/
 def returnedCase : Stepping := { fjCase with s := fjState aReturned "" }
 
+/-- `x`'s reviewer's run of entry 1 at its review. -/
+def xRun : Run :=
+  { (default : Run) with task := "x", place := 1, role := Reviewer, claim := "LEG-9/rev", entry := 1, given := true }
+
+/-- Control: `x`'s reviewer ran at its review. -/
+def ranCase : Stepping := { fjCase with s := { fjState aPassed "" with runs := [aRun 1, aRun 2, xRun] } }
+
 theorem fj_ids : (fjCase.s.tasks.map (·.id)).Nodup := by decide +kernel
 
 /-- **The rule on `fj_moves`'s state.** `x` waits for attestation before its first join and `a` passed again, so the pass
@@ -134,7 +143,8 @@ theorem fj_rejoins :
   decide +kernel
 
 /-- The whole settle, Go's `Settle` event (`settle`: the pass, then the run end, the held retros' release, the carried
-joins and the lacking returns), leaves `x` rejoined the same way, its join asked. -/
+joins and the lacking returns), leaves `x` rejoined the same way, its join asked and carried, and no join of `x` that
+is not carried. -/
 theorem fj_settle_rejoins :
     ((settle fjCase.s fjCase.«at»).1.tasks.getD 1 default).«at» = 1 ∧
     ((settle fjCase.s fjCase.«at»).1.tasks.getD 1 default).state = TaskRunning ∧
@@ -142,7 +152,10 @@ theorem fj_settle_rejoins :
     ((settle fjCase.s fjCase.«at»).1.tasks.getD 1 default).joinAttempt = 2 ∧
     ((settle fjCase.s fjCase.«at»).1.tasks.getD 1 default).pass = 1 ∧
     (settle fjCase.s fjCase.«at»).2.any
-      (fun f => f.kind == EffectJoin && f.join.task == "x" && f.join.attempt == 2 && f.join.place == 1) = true := by
+      (fun f => f.kind == EffectJoin && f.join.task == "x" && f.join.attempt == 2 && f.join.place == 1 &&
+        f.join.carried) = true ∧
+    (settle fjCase.s fjCase.«at»).2.all
+      (fun f => f.kind != EffectJoin || f.join.task != "x" || f.join.carried) = true := by
   decide +kernel
 
 /-- **Control: a joined head.** The same state with `x`'s joined head `x0`: it is in no case of the rule's new clause,
@@ -152,6 +165,16 @@ theorem joined_waits :
     (settleAttestations joinedCase).s.tasks.getD 1 default = joinedCase.s.tasks.getD 1 default ∧
     (settle joinedCase.s joinedCase.«at»).1.tasks.getD 1 default = joinedCase.s.tasks.getD 1 default ∧
     ((settle joinedCase.s joinedCase.«at»).1.tasks.getD 1 default).wait = WaitAttestation := by
+  decide +kernel
+
+/-- **Control: a run of its reviewer.** The same state with `x`'s reviewer's run at its review: its step ran, so it is
+in no case of the rule's new clause, and the pass and the whole settle leave it waiting for its attestation as it
+was. -/
+theorem ran_waits :
+    ¬ RejoinsUnjoined ranCase.s (ranCase.s.tasks.getD 1 default) ∧
+    (settleAttestations ranCase).s.tasks.getD 1 default = ranCase.s.tasks.getD 1 default ∧
+    (settle ranCase.s ranCase.«at»).1.tasks.getD 1 default = ranCase.s.tasks.getD 1 default ∧
+    ((settle ranCase.s ranCase.«at»).1.tasks.getD 1 default).wait = WaitAttestation := by
   decide +kernel
 
 /-- **Control: inputs not all passed again.** The same state with `a` back at its implementation: `x`'s join is not
@@ -172,6 +195,8 @@ theorem not_ready_waits :
 #guard_msgs in #print axioms fj_settle_rejoins
 /-- info: 'Workflow.FirstJoinRules.joined_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms joined_waits
+/-- info: 'Workflow.FirstJoinRules.ran_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ran_waits
 /-- info: 'Workflow.FirstJoinRules.not_ready_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms not_ready_waits
 

@@ -552,7 +552,8 @@ def doneImpl : Task :=
 
 /-- Task `w` implements nothing; it needs `a` and waits for its attestation at its test, place 1, whose row is not
 written. It joined once, on `a` at `h1` (its joined head `h1`): the settle's rejoin before a first join (LEGION
-2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only a task with no joined head. -/
+2026-12-19 11:30:16Z, `SettleAttest.RejoinsUnjoined`) takes only a task with no joined head and no run at its first
+attesting place. -/
 def unstoodWait : Task :=
   { (default : Task) with
     id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
@@ -570,7 +571,7 @@ after-cutover PR: the review handler as an engine write, `infra-6532/review-hand
 not on main, has joined once, and waits for its attestation at its test, its input `a` done, while its row there is not
 completed and holds no approval (the engine's review handler writes a decision on a row no report completed). The close
 changes nothing: #10082's settle skips a wait whose work does not stand (`Step.lean`'s `settleAttestations`) unless it
-has no joined head (`Close.Cx.workNotStanding_unjoined_rejoins`). No run of `w` stands, so no read is due, and it
+waits before its first join (`Close.Cx.workNotStanding_unjoined_rejoins`). No run of `w` stands, so no read is due, and it
 waits for no task. With the unstood rejoin (`ProgressCloseCx.workUnstood_control` on b66fed97) the settle rejoins it
 (M5). -/
 theorem workNotStanding_stalls :

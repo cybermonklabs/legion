@@ -196,8 +196,8 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-    if !implements t && t.joinedHead == "" then
-      return .yield (rejoinAttester st ti)
+    if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+      return .yield (rejoinAttester st ti true)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
   if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
@@ -298,13 +298,13 @@ def MovesOn (s : State) (t : Task) : Prop :=
 
 /-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
 `fj_moves`): a task that implements nothing, running and waiting for attestation at a place of its line, its join
-ready, whose work does not stand, and with no joined head. Before its first join, a request for changes at that join
-sent an input back (`returnAttested`) before any join of its own, so it has no report a later settle could stand on and
-its step's start was the one held behind the join; after a pass that recorded no head (`passAttested` at no commit and
-no pull request) it is in the same case. Once its inputs pass again it is rejoined. -/
+ready, whose work does not stand, before its first join: no joined head, and no run of its own at its first attesting
+place. A request for changes at that join sent an input back (`returnAttested`) before its step ever ran, so it has no
+report a later settle could stand on, and its step's start was the one held behind the join. Once its inputs pass
+again it is rejoined, its join carried. -/
 def RejoinsUnjoined (s : State) (t : Task) : Prop :=
   implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
-    (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t
+    (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t ∧ (latestRunAt s.runs t.id (firstAttesting t)).2 = false
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance
 instance (s : State) (t : Task) : Decidable (WorkStands s t) := by unfold WorkStands; infer_instance
@@ -320,7 +320,7 @@ instance (s : State) (t : Task) : Decidable (RejoinsUnjoined s t) := by unfold R
 
 /-- The settle's rejoin cases, the three a task that implements nothing goes back to its first attesting place in:
 idle with a stale join (`RejoinsIdle`), waiting at a step whose work stands and sends it back (`RejoinsWaiting`), and
-waiting with no joined head at a step whose work does not stand (`RejoinsUnjoined`). -/
+waiting before its first join at a step whose work does not stand (`RejoinsUnjoined`). -/
 def Rejoins (s : State) (t : Task) : Prop := RejoinsIdle s t ∨ RejoinsWaiting s t ∨ RejoinsUnjoined s t
 
 instance (s : State) (t : Task) : Decidable (Rejoins s t) := by unfold Rejoins; infer_instance
