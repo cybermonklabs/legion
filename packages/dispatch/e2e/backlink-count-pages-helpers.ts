@@ -388,11 +388,11 @@ async function diagnosticAcceptFunctions(): Promise<CatalogDifference["functions
   const read = JSON.parse(
     await sql(`select json_build_object(
       'functions', (select json_agg(json_build_object(
-        'oid', p.oid, 'signature', f.signature) order by f.signature)
-        from public.diagnostic_accept_mark_functions f
-        join pg_catalog.pg_proc p on p.oid = pg_catalog.to_regprocedure(f.signature)
-        where f.signature = p.oid::regprocedure::text
-          and f.definition_md5 = pg_catalog.md5(pg_catalog.pg_get_functiondef(p.oid))),
+        'oid', r.oid, 'signature', r.signature) order by r.signature)
+        from (select f.signature, f.definition_md5, pg_catalog.to_regprocedure(f.signature)::oid as oid
+          from public.diagnostic_accept_mark_functions f) r
+        where r.oid::regprocedure::text = r.signature
+          and r.definition_md5 = pg_catalog.md5(pg_catalog.pg_get_functiondef(r.oid))),
       'triggers_before', (select count(*) from public.diagnostic_accept_mark_triggers),
       'triggers_after', (select count(*) from pg_catalog.pg_trigger
         where tgname like 'issue_backlink_mark%' and not tgisinternal))::text`)
