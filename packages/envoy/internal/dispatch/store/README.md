@@ -275,6 +275,14 @@ The append's heap-only updates clear each page's all-visible bit, which a vacuum
 Once 25% to 30% of the pages are not all-visible, the planner leaves both indexes for a sequential scan and a sort: the page of every project took 723 ms at 175,020 issues with 49.8% of the pages not all-visible, against 160 ms at 0%.
 The `alter table … set` takes `SHARE UPDATE EXCLUSIVE` on `issues`, which no read or write of an issue waits on, and writes the table's `pg_class` row alone.
 
+**`issue_updated_at` holds each issue's `updated_at` beside its key.**
+Migration `20261220171500_issue_updated_at` creates the table, one row for each issue, with `key` its primary key, which references `issues (key)` `on delete cascade on update cascade`, and `updated_at`, and no index on `updated_at`.
+A first page of a continued `/api/v2` issue list with an `updated_at` window reads its list in order by an index-only walk of `issues_list_order` or `issues_project_list_order`, and tests each key against this table's keys in the window, hashed once, rather than reading the heap row of every issue for its `updated_at`.
+Two row triggers on `issues` keep the table, rather than the code that writes issues, since the release before also writes issues during a rolling release: `after insert`, and `after update` where `updated_at` or `key` changes, each an upsert by the new key that writes nothing where the row already holds that `updated_at`.
+A change of `key` deletes the old key's row first, so the issue keeps one row whichever runs first of the trigger and the foreign key's cascade; no write of Dispatch changes an issue's key, and `issue_resolved`'s foreign key refuses one.
+The indexes of `issues` do not change, so the append's update of `issues` stays heap-only, and the table's own update of `updated_at`, which no index of it covers, can be heap-only too: the table is `fillfactor = 90`.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `issues` until the migration's transaction commits, so no write of an issue lands between the triggers and the migration's fill of the table from `issues`.
+
 **`priority_members_recompute` reads the `advances` facts of the issues its climb reaches, and of no other.**
 Migration `20261214010117_priority_members_recompute_ancestors` replaces the function's body so that `seeds` reads the facts of each ancestor by its key, in a lateral subquery over `priority_tuples_current` with `from_id` in the index condition, and what a call reads does not grow with the facts the deployment holds.
 The bodies before it, `20261203101732`'s, `20261206010100`'s and `20261206095642`'s, named the ancestors as `t.from_id in (select ancestor_key from ancestors)`, which the planner answered, on tables without statistics, with a hash semi-join over every `advances` fact of the database, so each write whose trigger called the function paid at its commit for every fact the deployment holds.

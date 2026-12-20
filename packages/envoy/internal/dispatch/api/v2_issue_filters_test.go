@@ -89,6 +89,7 @@ type storedIssueMeta struct {
 	Priority    *int16
 	Rank        string
 	CreatedAt   time.Time
+	UpdatedAt   time.Time
 	Labels      []string
 	Route       *string
 	ClosedAt    *time.Time
@@ -101,7 +102,7 @@ func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssu
 	ctx := t.Context()
 	rows, err := database.Pool.Query(ctx, `
 		select i.key, i.project_key, i.parent_key, i.status, i.priority, i.rank, i.created_at,
-		       i.labels, i.route, i.closed_at,
+		       i.updated_at, i.labels, i.route, i.closed_at,
 		       (select max(e.id) from events e where e.issue_key = i.key) as max_event_id
 		from issues i
 	`)
@@ -113,7 +114,7 @@ func loadStoredIssues(t *testing.T, database *store.Store) map[string]storedIssu
 	for rows.Next() {
 		var m storedIssueMeta
 		if err := rows.Scan(&m.Key, &m.Project, &m.Parent, &m.Status, &m.Priority, &m.Rank,
-			&m.CreatedAt, &m.Labels, &m.Route, &m.ClosedAt, &m.LastEventID); err != nil {
+			&m.CreatedAt, &m.UpdatedAt, &m.Labels, &m.Route, &m.ClosedAt, &m.LastEventID); err != nil {
 			t.Fatalf("scan stored issue: %v", err)
 		}
 		out[m.Key] = m

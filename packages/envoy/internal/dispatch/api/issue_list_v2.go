@@ -590,16 +590,28 @@ var issuePlainFilterArmsV2 = issueListStatusFilter + `
 // and its pages read issues_list_order or issues_project_list_order alone and probe the term's
 // hash for each issue. The test stands inside the arm's disjunction, which Postgres keeps as a
 // subplan it hashes, never a join it would choose by its estimates.
-var issuePlainStoredFilterArmsV2 = issueListStatusFilter + `
+var issuePlainStoredFilterArmsV2 = issuePlainStoredFilterArmsOver(issueUpdatedWindowOnRow)
+
+// issuePlainStoredFilterArmsOver are issuePlainStoredFilterArmsV2 with window's arms.
+func issuePlainStoredFilterArmsOver(window issueUpdatedWindow) string {
+	return issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
-		  and ` + issueListUpdatedFromFilter + `
+		  and ` + window.from + `
 		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
 		  and ((cardinality($7::smallint[]) = 0 and not $8::boolean) or i.key in (select key from priority_keys))
 		  and ` + issueListClosedFilter + `
 		  and ` + issueListAdvancesFilter + `
-		  and ` + issueListUpdatedToFilter + `
+		  and ` + window.to + `
 		  and ` + issueListAccessFilterV2 + issueMovedTypeGuard
+}
+
+// issueUpdatedWindow is the two arms of the updated_at window a text tests, updated_from ($4) and
+// updated_to ($18): on the issue's own row (issueUpdatedWindowOnRow), or in issue_updated_at in a
+// first page's key statement over the plain list (issueUpdatedWindowSide).
+type issueUpdatedWindow struct{ from, to string }
+
+var issueUpdatedWindowOnRow = issueUpdatedWindow{issueListUpdatedFromFilter, issueListUpdatedToFilter}
 
 // issueMovedTypeGuard is an arm over $14 (moved=true, the gate on the move read, issueMovedJoin)
 // for a text that binds $1 to $19 and reads no move: the plain texts and a filtered routes text.
@@ -1157,13 +1169,13 @@ const (
 // (issueMovedJoin), so $14 (moved) stands as a constant guard to keep the parameter types
 // ($1..$19) of the paged and the routes texts the same.
 func issueFilteredRowFilter(routes bool) string {
-	return issueFilteredRowFilterOver(false, routes)
+	return issueFilteredRowFilterOver(false, routes, issueUpdatedWindowOnRow)
 }
 
 // issueFilteredRowFilterOver is issueFilteredRowFilter over one project (issuePlainOneProjectFilterV2
 // when oneProject is true, so the generic plan of a plain one-project key statement can read
-// issues_project_list_order) or across projects (issueListProjectFilterV2).
-func issueFilteredRowFilterOver(oneProject, routes bool) string {
+// issues_project_list_order) or across projects (issueListProjectFilterV2), with window's arms.
+func issueFilteredRowFilterOver(oneProject, routes bool, window issueUpdatedWindow) string {
 	project := issueListProjectFilterV2
 	if oneProject {
 		project = issuePlainOneProjectFilterV2
@@ -1176,8 +1188,8 @@ func issueFilteredRowFilterOver(oneProject, routes bool) string {
 		  and ` + issueListAccessFilterV2 + `
 		  and ` + issueListStatusFilter + `
 		  and ` + issueListParentFilterV2 + `
-		  and ` + issueListUpdatedFromFilter + `
-		  and ` + issueListUpdatedToFilter + `
+		  and ` + window.from + `
+		  and ` + window.to + `
 		  and ` + issueListLabelFilterV2 + `
 		  and ` + issueListOpenFilter + `
 		  and ` + issueListClosedFilter + movedTypeGuard

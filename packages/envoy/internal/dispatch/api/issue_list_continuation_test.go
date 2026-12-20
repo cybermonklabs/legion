@@ -794,8 +794,11 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // filter terms (priority=, advances=, advances= with own=true, both and none) and each in its routes
 // form under route_status, on both routes, listed by name from v2IssueListBuiltByKey so a key
 // statement with no row fails, one row for ref=, the index form with status= on both routes (the
-// statuses that hold more than a page, short of all), and in each other order of sort= the index
-// form on both routes and ancestor=, whose oracle is in that order. Each row reads the list without
+// statuses that hold more than a page, short of all), in each other order of sort= the index form
+// on both routes and ancestor=, whose oracle is in that order, and the updated_at window, which the
+// key statements over the plain list read from issue_updated_at, on both routes in the status and
+// rank orders (updated_from and updated_to in the plain form, updated_to in its routes form and in
+// the stored form with priority=). Each row reads the list without
 // continuation=true whole by offset pages, then a first page with continuation=true over
 // continuationCorpus, more than 250 matches where its filters allow, so its key rows cross a
 // chunk, and holds: the list read whole,
@@ -970,6 +973,64 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 						(!form.advances || oracleAdvances(corpus.issues, corpus.stated, m.Key, advanced, form.own))
 				},
 			})
+		}
+	}
+	// The updated_at window, which every key statement over the plain list reads from
+	// issue_updated_at (issueUpdatedWindowSide), on both routes and in the status and rank orders:
+	// updated_from of the corpus's newest tenth and updated_to of the nine tenths before it, in the
+	// plain form and its routes form; and updated_to with priority= in the stored form.
+	window := corpus.UpdatedWindow.From
+	for _, on := range []struct {
+		path, route, project, prefix string
+	}{
+		{"/api/v2/issues", "GET /api/v2/issues", "", "plain"},
+		{"/api/v2/projects/" + corpus.PublicProject + "/issues", "GET /api/v2/projects/{key}/issues", corpus.PublicProject, "plain_project"},
+	} {
+		for _, o := range []struct {
+			order   v2Order
+			sort    string
+			compare func(a, b storedIssueMeta) int
+		}{{v2OrderStatus, "", nil}, {v2OrderRank, "rank", oracleCompareRank}} {
+			for _, w := range []struct {
+				param string
+				older bool
+			}{{"updated_from", false}, {"updated_to", true}} {
+				inWindow := func(m storedIssueMeta) bool {
+					return (on.project == "" || m.Project == on.project) && m.UpdatedAt.Before(window) == w.older
+				}
+				query := func(more url.Values) url.Values {
+					q := url.Values{"limit": {strconv.Itoa(limit)}, w.param: {window.Format(time.RFC3339Nano)}}
+					if o.sort != "" {
+						q.Set("sort", o.sort)
+					}
+					maps.Copy(q, more)
+					return q
+				}
+				label := " " + w.param
+				rows = append(rows, row{
+					name: on.prefix + "_continued" + o.order.name(), label: label,
+					path: on.path, route: on.route, query: query(nil), limit: limit, crossesChunk: w.older,
+					compare: o.compare, keep: inWindow,
+				})
+				if !w.older {
+					continue
+				}
+				rows = append(rows,
+					row{
+						name: on.prefix + "_routes_continued" + o.order.name(), label: label,
+						path: on.path, route: on.route, query: query(url.Values{"route_status": {model.RouteLive}}), limit: limit,
+						routeStatus: true, compare: o.compare,
+						keep: func(m storedIssueMeta) bool { return inWindow(m) && corpus.live(m) },
+					},
+					row{
+						name: on.prefix + "_stored_continued" + o.order.name(), label: label,
+						path: on.path, route: on.route, query: query(url.Values{"priority": {strconv.Itoa(int(corpus.level))}}), limit: limit,
+						stored: true, compare: o.compare,
+						keep: func(m storedIssueMeta) bool {
+							return inWindow(m) && oracleResolvesTo(corpus.issues, m.Key, corpus.level)
+						},
+					})
+			}
 		}
 	}
 	storedDatabase := storetest.Open(t)

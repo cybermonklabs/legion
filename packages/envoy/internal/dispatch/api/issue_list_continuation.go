@@ -428,10 +428,10 @@ func issuePlainIndexContinuedV2Query(oneProject bool, order v2Order) string {
 // issueStoredContinuedV2Query writes the key statement of a first page with continuation=true of
 // the plain list whose priority= or advances= the same list read without continuation=true reads
 // from the stored membership (v2IssueListRead.stored): `filtered` reads `issues i` under the
-// stored texts' terms (issueChainFilterTermsV2Stored) and arms (issuePlainStoredFilterArmsV2),
-// over one project where oneProject, as issuePlainListingV2Query's stored keys read it, so it keeps
-// the issues that list answers and walks no parent chain; then the keys' write
-// (issueContinuedKeyWrite).
+// stored texts' terms (issueChainFilterTermsV2Stored) and arms, with the updated_at window in
+// issue_updated_at (issuePlainStoredFilterArmsOver, issueUpdatedWindowSide), over one project where
+// oneProject, as issuePlainListingV2Query's stored keys read it, so it keeps the issues that list
+// answers and walks no parent chain; then the keys' write (issueContinuedKeyWrite).
 //
 // Parameters: $1 to $19 as issuePlainFiltersV2 binds them, then the page's limit and the row's id,
 // owner, route, path and filters (issueContinuationRow.arguments).
@@ -440,7 +440,7 @@ func issueStoredContinuedV2Query(oneProject bool, order v2Order) string {
 	limit := param()
 	return `with recursive ` + issueChainFilterTermsV2Stored + `, ` +
 		issueContinuedFiltered("issues i", "", issueContinuedColumns, `where `+issuePlainProjectFilterV2(oneProject)+`
-		  and `+issuePlainStoredFilterArmsV2) + `, ` +
+		  and `+issuePlainStoredFilterArmsOver(issueUpdatedWindowSide)) + `, ` +
 		issueContinuedKeyWrite(param, limit, order, true)
 }
 
@@ -523,15 +523,16 @@ func issueContinuedPlainTerms(terms v2IssueFilterTerms) string {
 
 // issueContinuedPlainFilters is the where clause of a key statement of the plain list in the form
 // terms, over `issues i`: the arms one row decides alone with the reader's access
-// (issueFilteredRowFilterOver, using issuePlainOneProjectFilterV2 when oneProject is true), the
-// priority filter's arm (issueListPriorityFilter) where the form holds its terms, and the advances
-// filter's arm with the one disjunct the request's own= value reads
-// (issueListAdvancesOriginatingFilter under own, issueListAdvancingFilter otherwise) where it holds
-// theirs. Each is the arm the list's own text reads (issueListFilterTerms), so the key statement
-// keeps the rows the list keeps for every request that chooses the form (v2IssueFilterTermsOf). A
-// filter whose terms the form leaves out holds its parameters to their types alone.
+// (issueFilteredRowFilterOver, using issuePlainOneProjectFilterV2 when oneProject is true, and the
+// updated_at window in issue_updated_at, issueUpdatedWindowSide), the priority filter's arm
+// (issueListPriorityFilter) where the form holds its terms, and the advances filter's arm with the
+// one disjunct the request's own= value reads (issueListAdvancesOriginatingFilter under own,
+// issueListAdvancingFilter otherwise) where it holds theirs. Each keeps the rows the list's own
+// text keeps (issueListFilterTerms), so the key statement keeps the rows the list keeps for every
+// request that chooses the form (v2IssueFilterTermsOf). A filter whose terms the form leaves out
+// holds its parameters to their types alone.
 func issueContinuedPlainFilters(oneProject bool, terms v2IssueFilterTerms) string {
-	filters := `where ` + issueFilteredRowFilterOver(oneProject, true)
+	filters := `where ` + issueFilteredRowFilterOver(oneProject, true, issueUpdatedWindowSide)
 	if terms.Priority {
 		filters += "\n\t\t  and " + issueListPriorityFilter
 	} else {
@@ -562,6 +563,20 @@ func issueContinuedFiltered(from, pinnedJoin, columns, filters string) string {
 		from ` + from + pinnedJoin + `
 		` + filters + `
 	)`
+}
+
+// issueUpdatedWindowSide is the updated_at window of a key statement over the plain list
+// (issueContinuedPlainFilters, issueStoredContinuedV2Query): each arm tests the issue's key against
+// the keys of issue_updated_at in the window (migration 20261220171500), so the statement reads the
+// list's keys in order by an index-only walk of issues_list_order or issues_project_list_order and
+// reads no issue's heap row for updated_at. The test stands inside the arm's disjunction, which
+// Postgres keeps as a subplan it hashes once. The table's trigger writes an issue's row in the
+// transaction that writes the issue, so the statement's snapshot sees one updated_at in both. A
+// form that starts from ancestor= or key= reads each candidate's row anyway, and keeps the row's
+// own updated_at (issueUpdatedWindowOnRow).
+var issueUpdatedWindowSide = issueUpdatedWindow{
+	from: `($4::timestamptz is null or i.key in (select u.key from issue_updated_at u where u.updated_at >= $4))`,
+	to:   `($18::timestamptz is null or i.key in (select u.key from issue_updated_at u where u.updated_at < $18))`,
 }
 
 // issueContinuationFilteredProjects computes the sorted projects array of the index form's
