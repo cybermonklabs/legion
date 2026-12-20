@@ -258,7 +258,7 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     deadline_test too: the servers start before with-tools.sh runs, and the deadline bounds their
     startup and cleanup. env_inherit names none of the variables the tools set: Bazel gives an
     inherited variable the client's value over env when the client sets it, so a tool variable a
-    target inherits from its base (daemon_test's LEGION_TEST_OMP) would name the client's host path
+    target inherits from its base (LEGION_TEST_OMP, for one) would name the client's host path
     where with-tools.sh reads a runfile.
 
     images, the oci_load targets (bazel/images) of a requires-docker test, which with-tools.sh runs

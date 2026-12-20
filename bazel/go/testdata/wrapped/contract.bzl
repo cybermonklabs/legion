@@ -475,10 +475,10 @@ def shared_contract():
         _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
 
 def inherited_tool_contract():
-    """A part that names a tool whose variable its base inherits (daemon_test inherits
-    LEGION_TEST_OMP) gets the tool's runfile in that variable, not the client's value: Bazel gives an
-    inherited variable the client's value over env, and with-tools.sh resolves each tool variable as
-    a runfile. A shared part and a part of its own both run under with_tools_test."""
+    """A part that names a tool whose variable its base inherits (a base that runs Oh My Pi
+    inherits LEGION_TEST_OMP) gets the tool's runfile in that variable, not the client's value: Bazel
+    gives an inherited variable the client's value over env, and with-tools.sh resolves each tool
+    variable as a runfile. A shared part and a part of its own both run under with_tools_test."""
     go_test(
         name = "inherited_tool_base_test",
         srcs = ["pipeline_test.go"],

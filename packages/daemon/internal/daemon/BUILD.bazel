@@ -286,15 +286,13 @@ go_test(
         "testdata/claude-plugin-layout/head/launches/D-deployment-head/pod.log.command.json",
     ],
     # Its pool is the target's nats_jetstream_pool service (testnats), eight servers, since its
-    # tests hold servers at once (-test.parallel=8), not the job's NATS, which is core-only nats
-    # 2.15.1. Its Postgres is the target's postgres service, a server of its own with the job's
-    # settings (bazel/postgres/pg_server.sh), so no server a job runs reaches it and Bazel may
-    # reuse its result. The groups 1 to 5 inherit its env and services; daemon_kept_property_test
-    # takes the one NATS server and its own Postgres.
+    # tests hold servers at once (-test.parallel=8). Its Postgres is the target's postgres service,
+    # a server of its own (bazel/postgres/pg_server.sh), so it reads no server a job runs and Bazel
+    # may reuse its result. The groups 1 to 5 inherit its env and services;
+    # daemon_kept_property_test takes the one NATS server and a Postgres of its own. It inherits no
+    # LEGION_TEST_OMP: the tests that run Oh My Pi are daemon_plugin_pack_test's (PLUGIN_PACK), so
+    # a raise of that pin does not re-key the race targets.
     env = _DAEMON_TEST_ENV,  # keep
-    # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes.
-    # daemon_group1_test and daemon_group2_test inherit it.
-    env_inherit = ["LEGION_TEST_OMP"],  # keep
     race = "on",  # keep
     services = [
         "nats_jetstream_pool",
@@ -619,7 +617,6 @@ go_test_part(
 # owner keeps: bazel/go/services.bzl's service_test_tags). Both rows open a database on a Postgres
 # server of the part's own (services), which gives them LEGION_TEST_PG_DSN, and fail without it
 # (testdb.RequireUnderBazel). It takes no NATS service: not daemon_test's pool, nor the job's NATS.
-# env_inherit drops daemon_test's LEGION_TEST_OMP, which neither row runs.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
@@ -633,7 +630,6 @@ go_test_part(
     env = _DAEMON_TEST_ENV | {
         "LEGION_TEST_NATS_IMAGE_HELPER": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsimage)",
     },  # keep
-    env_inherit = [],
     services = ["postgres"],
     shared = True,
     tags = [
