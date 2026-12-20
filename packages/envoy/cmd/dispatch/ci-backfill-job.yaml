@@ -22,7 +22,6 @@ metadata:
   generateName: dispatch-ci-backfill-
   namespace: <namespace>
 spec:
-  backoffLimit: 0
   template:
     spec:
       restartPolicy: Never

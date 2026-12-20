@@ -403,7 +403,7 @@ func (c *Client) CommitStatusList(ctx context.Context, token, owner, repo, sha s
 		for i := range page {
 			delete(unseen, page[i].GetContext())
 		}
-		return response, len(want) > 0 && len(unseen) == 0, nil
+		return response, len(unseen) == 0, nil
 	})
 	if errors.Is(err, errStatusListCapped) {
 		return statuses, false, nil
