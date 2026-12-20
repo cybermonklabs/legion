@@ -57,7 +57,6 @@ import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { IssueHeader, STATUS_TRIGGER_SELECTOR } from "./IssueHeader";
-import { IssueReferencedBy } from "./IssueReferencedBy";
 import { ISSUE_SIDEBAR_SELECTOR, SidebarFold } from "./IssueSidebar";
 import { IssueTabs } from "./IssueTabs";
 import { ItemMatchList } from "./ItemMatchList";
@@ -823,7 +822,6 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           >
             {activatedTabs.collaborators ? <CollaboratorsTab issueKey={issueKey} /> : null}
           </div>
-          <IssueReferencedBy issue={issue.data} />
         </div>
       </div>
     </section>
