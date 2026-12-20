@@ -122,9 +122,9 @@ same step before and after its change, and compares the two rows.
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
 | `routes-INFRA-7293.txt` | The route mix of [INFRA-7293](dispatch://INFRA-7293)'s read limits: each of its routes at its rate a second (The INFRA-7293 mix, below) |
 | `routes-INFRA-7548.txt` | The route mix of [INFRA-7548](dispatch://INFRA-7548)'s issue list: each form of the issue list at its rate a second, with the encoding and the headers of the clients that send it (The INFRA-7548 mix, below) |
-| `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second, read with a person's token as the reader who sees every project but the private one, and the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project, and as the restricted reader, who sees one small project alone, each paging through its whole answer, which the issue list's Job's `v2-explain` mode explains and its `v2-tenfold` mode runs (The INFRA-7548 mix, below) |
+| `routes-INFRA-7548-v2-tenfold.txt` | The route mix of R7, the `/api/v2` issue list at ten times the data: each `/api/v2` form c-v2-tenfold names at 1 a second, read with a person's token as the reader who sees every project but the private one, the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project, and as the restricted reader, who sees one small project alone, and the `priority=none`, four-level and `priority=3` forms as the walk reader `person-11`, who sees the largest project alone, each paging through its whole answer, which the issue list's Job's `v2-explain` mode explains and its `v2-tenfold` mode runs (The INFRA-7548 mix, below) |
 | `routes-INFRA-7548-v2-tenfold.counts.sql` | The count by SQL of the issues each form of that mix keeps and its reader may read, with which the Job's `v2-tenfold` mode compares each page's `total` (The INFRA-7548 mix, below) |
-| `routes-INFRA-7548-v2-priority-gate.txt` | The query-plan gate's priority forms at ten times the data: `GET /api/v2/issues` and the largest project's route, each with `priority=none`, with every priority level (`priority=0` to `3` and `none`) and with `advances=none`, as c-v2-tenfold's three readers and as the walk reader `person-11`, whom the Tenfold seed lists on the largest project alone; a form the v2 mix names too is the same line there, and the `advances=none` forms are the gate's alone; the Job's `v2-explain` mode reads it after the v2 mix, with the boot fills of `priority_members` and `issue_resolved` done and then held not done, and no step runs it (The issue list's checks in a Job, below) |
+| `routes-INFRA-7548-v2-priority-gate.txt` | The query-plan gate's priority forms at ten times the data: `GET /api/v2/issues` and the largest project's route, each with `priority=none`, with every priority level (`priority=0` to `3` and `none`), with the four levels without `none` (`priority=0` to `3`), with `priority=3` and with `advances=none`, as c-v2-tenfold's three readers and as the walk reader `person-11`, whom the Tenfold seed lists on the largest project alone; a form the v2 mix names too is the same line there, and the `advances=none` forms are the gate's alone; the Job's `v2-explain` mode reads it after the v2 mix, with the boot fills of `priority_members` and `issue_resolved` done and then held not done, and no step runs it (The issue list's checks in a Job, below) |
 | `testdata/accesslog/` | Dispatch's access lines as the real systems wrote them, for `loadgen accesslog`'s tests: `production.txt`, one line of each shape from production's log, each host, caller, address and peer replaced by a placeholder; `issue-list-production.txt`, production's lines of the issue list in each size class and of `GET /api/v2/issues`, read the same way; `issue-list-new-shapes.txt`, the lines of each shape the request line gained for the issue list, which `TestTheRequestLineShapesForTheJudge` (`internal/dispatch/accesslog`) prints; and `issue-list-advances-forms.txt`, the lines of four advances forms, which `TestTheRequestLineNamesTheAdvancesFormAndNoID` (`internal/dispatch/api`) writes under `ISSUE_LIST_CAPTURE_DIR` (The access-log report, below) |
 | `testdata/changedafter/` | The `/api/v2` issue list's `changed_after` pages as a built server answered them, which `TestTheV2IssueFiltersAnswerOnABuiltServer` (`cmd/dispatch`) writes under `ISSUE_LIST_CAPTURE_DIR`, and the base's refusal of the filter, `base-refused.json`: the load client's cursor is tested on them |
 | `testdata/heaponly/` | Two made-up `heap-only.json` in `heap_only_summary`'s shape, a base run and a head run, over which `heaponly_test.go` runs `job/issue-list-run.sh heap-only-judge` (The issue list's checks in a Job, below) |
@@ -2041,16 +2041,17 @@ set again.
 
 `routes-INFRA-7548-v2-tenfold.txt` is R7's mix of the `/api/v2` list at ten times the data,
 over the corpus `seed-issue-lists -profile tenfold` writes:
-each form c-v2-tenfold names, one line a form at 1 a second, `--requests 57` in all.
+each form c-v2-tenfold names, one line a form at 1 a second, `--requests 73` in all.
 `GET /api/v2/issues` and `GET /api/v2/projects/{il_big_project}/issues` are each read with no filter
-and with each of `status`, `parent`, `label`, `priority`, `advances` with and without `own`, `open`,
+and with each of `status`, `parent`, `label`, `priority` (`priority=0`; every level, `0` to `3` and `none`;
+the four levels without `none`; and `priority=3`), `advances` with and without `own`, `open`,
 `moved`, `pinned` (as `person:person-0`), `route_status`, the `updated` and `closed` windows,
 `ancestor` (the largest subtree), `changed_after` and `key`, and `GET /api/v2/issues` with `ref` too,
-which the project's route does not take: 33 forms, each at `limit=250`, in `identity`, with a person's own token.
+which the project's route does not take: 39 forms, each at `limit=250`, in `identity`, with a person's own token.
 The seed makes one project private (The issue list's corpus, above), and a personal token sees the public projects alone,
 so each of those forms reads as the reader who sees every project but the private one;
 the pinned forms read as `person-0`, who owns every project, the private one included, so as a reader who sees every project.
-The `changed_after`, `priority`, `advances` and `advances` with `own` forms run twice more, as c-v2-tenfold asks,
+The `changed_after`, `priority` (each of its four forms), `advances` and `advances` with `own` forms run twice more, as c-v2-tenfold asks,
 each reader's forms named apart, so the report gives each reader's rows apart:
 as `person:person-7`, alone on the private project's list, who sees every project
 (`v2-listed-priority` and the rest on both routes);
@@ -2058,6 +2059,8 @@ and as the restricted reader, `person:person-10`, who sees one small project alo
 (`v2-restricted-priority` and the rest on `GET /api/v2/issues`,
 and `v2-project-restricted-priority` and the rest on `GET /api/v2/projects/{il_restricted_project}/issues`, the project the reader sees,
 since the project's route answers `404 PROJECT_NOT_FOUND` to a reader who may not see the project).
+The `priority=none`, four-level and `priority=3` forms run as the walk reader, `person:person-11`,
+whom the seed lists on the largest project alone, on both routes (`v2-walk-priority-none` and the rest).
 `issuelist.go`'s `v2Reader` names each reader in one place.
 The plain forms are 1 a second too: ten times their baseline means
 (297 and 3 requests in the 24 hours from 2026-11-30T04:00Z) are below 1 a second.
@@ -2076,23 +2079,28 @@ one statement for each form, each with the form's own filter written in SQL
 as `internal/dispatch/api` defines the `/api/v2` filters
 (the priority an issue resolves to, the `advances` relations it states or inherits, and the rest),
 over the projects its reader may read: the public projects for a token,
-every project for `person-0` and `person-7`, and the one project `person-10` owns or is listed on;
+every project for `person-0` and `person-7`, the one project `person-10` owns or is listed on,
+and the largest project, the one project `person-11` is listed on;
 a chain each statement reads ends at the first issue its reader may not read,
 so `priority=`, `advances=`, `own=true` and `ancestor=` take nothing from above a hidden issue;
 a null row for each `changed_after` form, whose `total` is null;
-and four checks of the readers: the one private project is the corpus's `private_project`,
+and five checks of the readers: the one private project is the corpus's `private_project`,
 each token's person is a full member on no private project's list,
-`person-0` and `person-7` see every project, and `person-10` is a restricted member who reads one project.
+`person-0` and `person-7` see every project, `person-10` is a restricted member who reads one project,
+and `person-11` is a restricted member who reads the largest project alone.
 `v2-tenfold` runs it with psql, its variables from the corpus as the load client renders its placeholders,
 and `route_status=no_holder`'s from the listener's roster: the sessions a route reaches and the roles whose holder it reaches.
 `TestTheV2TenfoldCountsHoldOneStatementForEachForm` holds the file to the mix and each statement to its reader,
 and `TestTheV2TenfoldCountsCountWhatTheFormsKeep`, which takes a database (`DISPATCH_TEST_DATABASE_URL`),
-runs it on Production's corpus beside the restricted reader and the private project as the seed writes them,
+runs it on Production's corpus beside the walk reader, the restricted reader and the private project as the seed writes them,
 with each check's control (`person-1` on the private project's list, `person-7` off it, a second private project,
-`person-10` on a second list) making that check 1;
-checks ten forms' counts against counts made another way:
-the plain list's and the project's, `status=`'s from the event log, `ancestor=`'s on both routes by a walk up each issue's chain,
+`person-10` on a second list, `person-11` on the private project's list) making that check 1;
+checks thirteen forms' counts against counts made another way:
+the plain list's and the project's, and so the every priority level forms' of the token reader on both routes and of `person-7` on the list,
+`status=`'s from the event log, `ancestor=`'s on both routes by a walk up each issue's chain,
 and `open=`, `person-7`'s `advances=`, `pinned=` and `key=` against the corpus's own counts;
+that the walk reader's `priority=none` counts the same on both routes,
+and that on each route its four levels and its `priority=none` add up to the largest project's issues;
 `route_status=no_holder`'s over three rosters: none, the corpus's role held, and that role held with every session it routes to reached;
 that the token reader's `priority=` and `advances=` count fewer issues on both routes than the same filters with whole chains, the cut;
 and the first page of every form but the `changed_after` and `route_status` forms against the total of a Dispatch built from the tree,
@@ -4586,7 +4594,8 @@ mode, which the script's header describes in full:
   and the private project, The issue list's corpus, above);
   and after it `routes-INFRA-7548-v2-priority-gate.txt`, the query-plan gate's priority forms:
   `GET /api/v2/issues` and the largest project's route, each with `priority=none`,
-  with every priority level (`priority=0`, `1`, `2`, `3` and `none`) and with `advances=none`,
+  with every priority level (`priority=0`, `1`, `2`, `3` and `none`), with the four levels without `none`
+  (`priority=0`, `1`, `2` and `3`), with `priority=3` and with `advances=none`,
   as the v2 mix's three readers (`person-10` on its own project's route) and as the walk reader,
   whom the seeded template must hold as the corpus names it (`walk-reader.txt`);
   a form both mixes name is the same line in each and is read once.
@@ -4627,20 +4636,23 @@ mode, which the script's header describes in full:
   so a CTE's time is also inside the time of the term that scans it:
   each share is of the whole execution, and the shares do not add up to 100.
   No step: it passes once both files are in the bucket, every statement ran under `EXPLAIN`,
-  and every read of the gate's forms answered 200 within the bound, each form's first page read in both passes;
-  a read over the bound or not answered 200 fails the run (exit 3).
+  and every read of the gate's forms with the fills done answered 200 within the bound, each form's first page read in both passes;
+  such a read over the bound or not answered 200 fails the run (exit 3).
+  The reads with the fills not done are reported and not judged: the walk is the only answer then, and that state lasts only while a boot fill runs.
   The base side builds the base commit's Dispatch with this tree's harness, seed and `loadgen`, as `load`'s does.
 - `v2-tenfold`, c-v2-tenfold, R7's run of the `/api/v2` list at ten times the data,
   at the base or at the head (`ISSUE_LIST_SIDE`, as for `load`):
   `v2-explain`'s setup and seed with `routes-INFRA-7548-v2-tenfold.txt` over `Tenfold`'s corpus, no `EXPLAIN`,
   and `load`'s step, its sessions, writes and 5-minute warm-up, and a 30-minute window,
-  the mix at its 57 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
+  the mix at its 73 requests a second, each form at 1 a second (the plain forms too, as the mix's header says),
   each form paging through its whole answer at `limit=250` and then from its first page again,
   by offset and the `changed_after` forms by `changed_through` (The INFRA-7548 mix, above),
   every form with a person's token, as the reader who sees every project but the private one,
   but the pinned forms, as `person-0`, who owns every project,
-  and the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project,
-  and as the restricted reader, `person-10`, who sees one small project alone (The issue list's corpus, above).
+  the `changed_after`, `priority` and `advances` forms twice more, as `person-7`, who sees every project,
+  and as the restricted reader, `person-10`, who sees one small project alone,
+  and the `priority=none`, four-level and `priority=3` forms as the walk reader, `person-11`,
+  who sees the largest project alone (The issue list's corpus, above).
   The step's `--before-window` script, `job/v2-tenfold-start-state.sh`, makes the start state of `issues`
   after the step's reset and before its probe and warm-up (the script's header, `v2-start-state`):
   at least 50% of its heap pages not all-visible, read right after its updates (the reading `after the updates`),
@@ -4676,7 +4688,8 @@ mode, which the script's header describes in full:
   which counts each form as its own reader and whose `route_status=no_holder` count takes the roster;
   the run fails on its checks of the readers (a private project other than the seed's,
   a token's person who is not a full member or is on a private project's list,
-  `person-0` or `person-7` not seeing every project, `person-10` not a restricted member who reads one project),
+  `person-0` or `person-7` not seeing every project, `person-10` not a restricted member who reads one project,
+  `person-11` not a restricted member who reads the largest project alone),
   and on a roster that moved between its read before the `route_status` forms' pages, which are read first, and its read after them.
   Each form is read one request at a time as the load client sends it, as its own reader:
   by offset at up to 20 pages spread evenly over the pages of its count, the first and the last among them,
@@ -4817,8 +4830,8 @@ Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or
 read limits, which the base `load` run's `GET /api/v1/issues` line must be: c-limits' negative
 control; a form over the read limits, a form whose pager reached no last page, a visibility of
 `issues` that did not recover before the window or a page whose `total` is not its form's count by
-SQL, which `v2-tenfold`'s controls must give; a `priority=none` read over the query-plan gate's
-bound in `v2-explain`; a test that failed; a base verdict other than the test's doc
+SQL, which `v2-tenfold`'s controls must give; a read of the query-plan gate's forms with the fills
+done over its bound in `v2-explain`; a test that failed; a base verdict other than the test's doc
 names; a new lint finding)
 or 4 when the harness could not run it, which it reads from the text its tools print as well as
 from their status. The manifest's `podFailurePolicy` ends the Job on 3 and 4, and a reclaimed pod
@@ -4847,8 +4860,8 @@ that still holds a `${NAME}`.
 `load` runs on the on-demand class with 32 GiB, a 4-hour deadline and a CPU request and limit of 16,
 so Dispatch's `GOMAXPROCS` (`ISSUE_LIST_CPUS`) is the same in every `load` run of a base and a head;
 `heap-only` likewise with a 2-hour deadline, which holds two runs of at most about 51 minutes with the kinds phase, its quiet gate's 10 minutes at most and each kind's row counts' minute at most to settle among them (`render_mode`'s row),
-`v2-explain` likewise with a 4.5-hour deadline, about twice its run's estimate (`render_mode`'s row: the Tenfold seed's commit, priority_members' deferred triggers, about an hour of it),
-`v2-tenfold` likewise with a 5-hour deadline, which holds two runs of about 2 h 20 min: `v2-explain-1`'s measured seed, the step, the judge and the totals of 49 forms, each with the page past its end (`render_mode`'s row),
+`v2-explain` likewise with a 4.5-hour deadline, which holds two runs of a base side, about 90 minutes each, whose EXPLAINs run to their statement timeout, where a head's run took 33 to 41 minutes (`render_mode`'s row),
+`v2-tenfold` likewise with a 5-hour deadline, which holds two runs of about 2 h 25 min: `v2-explain-1`'s measured seed, the step, the judge and the totals of 73 forms, each with the page past its end (`render_mode`'s row),
 and the other modes on Spot, `check-stream` with a 6-hour deadline and `v1-same` with a 6.5-hour one,
 each of which holds one full rerun after a reclaim at the first run's end: twice its measured run plus 30 minutes (`render_mode`'s row).
 Every mode mounts a 2 GiB memory-backed `/dev/shm`, where the stack's Postgres keeps the dynamic shared memory of its parallel queries:

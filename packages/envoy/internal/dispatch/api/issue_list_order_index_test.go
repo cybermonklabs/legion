@@ -29,8 +29,10 @@ var appendWrittenIssueColumns = []string{"last_seq", "last_event_at", "last_even
 // key, with project_key first in the project's index. A status added to model.IssueStatuses
 // without a migration that builds the indexes again fails here, naming each index, rather than
 // turning the page into a sort of every issue. Each index's include columns are the ones that,
-// with its key, let a read of the keys answer project_key and status from the index alone; each
-// key column is ascending with nulls last, as the listing reads it; neither index has a predicate;
+// with its key, let a read of the keys answer project_key and status from the index alone, and in
+// the project's index parent_key too, which the stored texts' cut roots read by project
+// (issueChainFilterTermsV2Stored); each key column is ascending with nulls last, as the listing
+// reads it; neither index has a predicate;
 // and no column an index covers, in its key, its expression or its include columns (pg_depend), is
 // one the append writes.
 func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
@@ -44,7 +46,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 		include []string
 	}{
 		{"issues_list_order", []string{statusCase, "rank", "created_at", "key"}, []string{"project_key", "status"}},
-		{"issues_project_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status"}},
+		{"issues_project_list_order", []string{"project_key", statusCase, "rank", "created_at", "key"}, []string{"status", "parent_key"}},
 	} {
 		t.Run(want.index, func(t *testing.T) {
 			var (
@@ -87,7 +89,7 @@ func TestTheListOrderIndexesHoldTheListOrder(t *testing.T) {
 					want.index, strings.Join(keys, ", "), strings.Join(want.keys, ", "), want.index)
 			}
 			if include := columns[keyCount:]; !slices.Equal(include, want.include) {
-				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause and a status filter from the index alone",
+				t.Errorf("%s's include columns are (%s), want (%s): with them a read of the keys answers the reader's access clause and a status filter, and a read of one project's parents its cut roots, from the index alone",
 					want.index, strings.Join(include, ", "), strings.Join(want.include, ", "))
 			}
 			rows, err = database.Pool.Query(ctx, `

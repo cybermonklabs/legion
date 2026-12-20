@@ -188,10 +188,11 @@ const (
 )
 
 // c-v2-tenfold's mix reads its changed_after, priority=, advances= and advances= with own=true forms,
-// and the form of every priority level (priority=0..3 and none), on both routes, as three readers,
-// each a v2Reader: the reader who sees every project but the Tenfold seed's private project
-// (writePrivateProject), the reader who sees every project, and the reader who sees one small
-// project; and its priority=none form as a fourth, the walk reader, who sees the largest project
+// the form of every priority level (priority=0..3 and none), the form of the four levels without
+// none (priority=0..3) and priority=3, on both routes, as three readers, each a v2Reader: the
+// reader who sees every project but the Tenfold seed's private project (writePrivateProject), the
+// reader who sees every project, and the reader who sees one small project; and its priority=none,
+// four-level and priority=3 forms as a fourth, the walk reader, who sees the largest project
 // alone. Every other form reads as the first, but the pinned forms, which read as the corpus's
 // pinner, person-0 in the identity header: person-0 owns every project of the corpus, the private
 // one included, so they read as a reader who sees every project.

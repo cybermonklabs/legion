@@ -967,13 +967,21 @@ func issueAdvancesFilterTermsWalking(live string, atCut bool, seen func(alias st
 // seeds are every relation then. `advances_originating` is the issues whose own relation to a
 // live priority no issue 1 to parentDepthCap links above them states too: the stored row's `own`
 // and not its `inherited`, which the table reads over the same climb as advancesOriginTerms. It
-// is read only under `?own=true`.
+// is read only under `?own=true`, in one arm for the ids named and one for any ($13), each gated
+// by a test of no column: in one arm whose filter held `or $13`, the generic plan could not leave
+// it out and read every row of the table's issue index, at more than twice the buffers of the plan
+// made for the request's values.
 var issueAdvancesFilterTermsStored = `advances_originating as (
 		select m.issue_key as key, bool_or(m.priority_id = any($11::text[])) as named
 		from priority_members m
 		` + priorityMembersLive + `
-		where $15::boolean and (cardinality($11::text[]) > 0 or $13::boolean) and m.own and not m.inherited
-			and (m.priority_id = any($11::text[]) or $13::boolean)
+		where $15::boolean and not $13::boolean and m.own and not m.inherited and m.priority_id = any($11::text[])
+		group by m.issue_key
+		union all
+		select m.issue_key, bool_or(m.priority_id = any($11::text[]))
+		from priority_members m
+		` + priorityMembersLive + `
+		where $15::boolean and $13::boolean and m.own and not m.inherited
 		group by m.issue_key
 	), advancing as (
 		select m.issue_key as key, true as named

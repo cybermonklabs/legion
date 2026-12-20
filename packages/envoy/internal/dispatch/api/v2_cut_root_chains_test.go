@@ -162,10 +162,38 @@ func (read cutChainRead) keeps(issues map[string]storedIssueMeta, stated map[str
 }
 
 // cutChainAnswer is what one issue answers a reader that priority= and advances= read: the
-// priority it resolves to, the priorities it advances, own or inherited, and those it originates,
-// its own that no issue above it carries.
+// priority it resolves to and the issue it comes from ("" for its own or none), the priorities it
+// advances, own or inherited, and those it originates, its own that no issue above it carries.
 type cutChainAnswer struct {
-	priority, advances, originates string
+	priority, source, advances, originates string
+}
+
+// The conditions a stored row of issue_resolved puts an issue in for a restricted reader who may
+// read it, each of which the stored texts keep the issue on by a test of its own: a priority of
+// its own, no priority at all, a priority from an issue above it that the reader reaches through
+// issues it may read, and one from beyond a cut, which the reader reads as none.
+const (
+	cutChainOwnPriority     = "a priority of its own"
+	cutChainNoPriority      = "no priority at all"
+	cutChainReachedPriority = "a priority from an issue above that the reader reaches"
+	cutChainCutPriority     = "a priority from an issue above beyond a cut"
+)
+
+// cutChainConditions are the four conditions, in the order the test names them.
+var cutChainConditions = []string{cutChainOwnPriority, cutChainNoPriority, cutChainReachedPriority, cutChainCutPriority}
+
+// cutChainCondition is the condition stored, an issue's stored row, puts it in for a reader who
+// resolves its priority to resolved (cutChainLevel's spelling).
+func cutChainCondition(stored cutChainAnswer, resolved string) string {
+	switch {
+	case stored.source == "" && stored.priority != "none":
+		return cutChainOwnPriority
+	case stored.source == "":
+		return cutChainNoPriority
+	case resolved != "none":
+		return cutChainReachedPriority
+	}
+	return cutChainCutPriority
 }
 
 // Each reader's priority= and advances= answers, on GET /api/v2/issues and on GET
@@ -183,6 +211,9 @@ type cutChainAnswer struct {
 // own=true beside each priority, pages through its whole answer twice: with the fills of
 // priority_members and issue_resolved recorded not done, when the server sends the walking texts,
 // and recorded done, when it sends the stored texts; each page is held to the texts of its phase.
+// For each restricted reader the fixture holds issues it may read in each condition its stored
+// row of issue_resolved can put it in (cutChainConditions), and the stored texts answer each such
+// issue on the read of its stored level and on priority=none as the oracle does.
 // A stored text whose descent from a cut root steps into a child with a priority of its own
 // answers SEEN-14 to priority=none for a restricted reader, where it resolves SEEN-13's level.
 func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
@@ -240,6 +271,23 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 			t.Errorf("each restricted reader reads every issue of %q as the stored rows answer it, so the tree decides nothing", chain.name)
 		}
 	}
+	resolvedBy := func(reader cutChainReader, key string) string {
+		priority, _ := oracleReadablePriority(issues, key, reader.sees)
+		return cutChainLevel(priority)
+	}
+	for _, reader := range readers[1:] {
+		held := map[string]int{}
+		for key, m := range issues {
+			if reader.sees(m) {
+				held[cutChainCondition(stored[key], resolvedBy(reader, key))]++
+			}
+		}
+		for _, condition := range cutChainConditions {
+			if held[condition] == 0 {
+				t.Errorf("%s may read no issue whose stored row holds %s, so no read tests the stored texts' answer to it", reader.name, condition)
+			}
+		}
+	}
 
 	reads := []cutChainRead{}
 	for level := range int16(4) {
@@ -272,6 +320,7 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 			recordV2ChainFills(t, database, phase.filled)
 			trace := &speedTrace{}
 			handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+			answered := map[string][]string{}
 			for _, reader := range readers {
 				for _, route := range routes {
 					for _, read := range reads {
@@ -285,9 +334,34 @@ func TestEachReaderResolvesPriorityAndAdvancesByItsCutChain(t *testing.T) {
 						if len(want) == 0 {
 							t.Fatalf("%s as %s answers no issue by the oracle, so it proves nothing", target, reader.name)
 						}
-						if got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.filled); !slices.Equal(got, want) {
+						got := readCutChainKeys(t, handler, trace, names, reader.login, target, phase.filled)
+						answered[reader.login+" "+target] = got
+						if !slices.Equal(got, want) {
 							t.Errorf("%s as %s answered %d issues, want %d: missing %v, extra %v", target, reader.name, len(got), len(want),
 								cutChainLess(want, got), cutChainLess(got, want))
+						}
+					}
+				}
+			}
+			if !phase.filled {
+				return
+			}
+			for _, reader := range readers[1:] {
+				for _, key := range slices.Sorted(maps.Keys(issues)) {
+					if !reader.sees(issues[key]) {
+						continue
+					}
+					resolved := resolvedBy(reader, key)
+					condition := cutChainCondition(stored[key], resolved)
+					asked := []string{"none"}
+					if stored[key].priority != "none" {
+						asked = append(asked, stored[key].priority)
+					}
+					for _, level := range asked {
+						target := "/api/v2/issues?priority=" + level
+						if got, want := slices.Contains(answered[reader.login+" "+target], key), resolved == level; got != want {
+							t.Errorf("%s as %s answered %s, whose stored row holds %s (%s from %q), %t, want %t",
+								target, reader.name, key, condition, stored[key].priority, stored[key].source, got, want)
 						}
 					}
 				}
@@ -359,30 +433,33 @@ func writeCutChains(t *testing.T, database *store.Store) {
 }
 
 // loadCutChainStored reads what the stored rows answer for each issue (cutChainAnswer): its
-// priority from issue_resolved, and from priority_members the priorities it advances and those
-// whose row is its own and not inherited.
+// priority and the issue it comes from from issue_resolved, and from priority_members the
+// priorities it advances and those whose row is its own and not inherited.
 func loadCutChainStored(t *testing.T, database *store.Store) map[string]cutChainAnswer {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select r.issue_key, r.priority,
+		select r.issue_key, r.priority, coalesce(r.priority_source, ''),
 		       coalesce(array_agg(m.priority_id order by m.priority_id collate "C") filter (where m.priority_id is not null), '{}'),
 		       coalesce(array_agg(m.priority_id order by m.priority_id collate "C") filter (where m.own and not m.inherited), '{}')
 		from issue_resolved r
 		left join priority_members m on m.issue_key = r.issue_key
-		group by r.issue_key, r.priority`)
+		group by r.issue_key, r.priority, r.priority_source`)
 	if err != nil {
 		t.Fatalf("read the stored rows: %v", err)
 	}
 	defer rows.Close()
 	answers := map[string]cutChainAnswer{}
 	for rows.Next() {
-		var key string
+		var key, source string
 		var priority *int16
 		var advances, originates []string
-		if err := rows.Scan(&key, &priority, &advances, &originates); err != nil {
+		if err := rows.Scan(&key, &priority, &source, &advances, &originates); err != nil {
 			t.Fatalf("scan a stored row: %v", err)
 		}
-		answers[key] = cutChainAnswer{priority: cutChainLevel(priority), advances: strings.Join(advances, ","), originates: strings.Join(originates, ",")}
+		answers[key] = cutChainAnswer{
+			priority: cutChainLevel(priority), source: source,
+			advances: strings.Join(advances, ","), originates: strings.Join(originates, ","),
+		}
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the stored rows: %v", err)
@@ -392,7 +469,7 @@ func loadCutChainStored(t *testing.T, database *store.Store) map[string]cutChain
 
 // cutChainOracle is what the issue key answers a reader whom sees describes, by the oracle.
 func cutChainOracle(issues map[string]storedIssueMeta, stated map[string][]string, key string, sees func(storedIssueMeta) bool) cutChainAnswer {
-	priority, _ := oracleReadablePriority(issues, key, sees)
+	priority, from := oracleReadablePriority(issues, key, sees)
 	own, inherited := oracleReadableAdvances(issues, stated, key, sees)
 	var originates []string
 	for _, id := range slices.Sorted(maps.Keys(own)) {
@@ -401,11 +478,15 @@ func cutChainOracle(issues map[string]storedIssueMeta, stated map[string][]strin
 		}
 	}
 	maps.Copy(inherited, own)
-	return cutChainAnswer{
+	answer := cutChainAnswer{
 		priority:   cutChainLevel(priority),
 		advances:   strings.Join(slices.Sorted(maps.Keys(inherited)), ","),
 		originates: strings.Join(originates, ","),
 	}
+	if from != nil {
+		answer.source = *from
+	}
+	return answer
 }
 
 // cutChainLevel spells a resolved priority: its level, or none.

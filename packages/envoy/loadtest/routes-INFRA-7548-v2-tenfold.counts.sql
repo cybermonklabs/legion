@@ -163,6 +163,30 @@ where i.project_key in (select r.key from readable r)
 
 with recursive readable as (
 	select p.key from projects p where p.visibility = 'public'
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-priority-levels' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive readable as (
+	select p.key from projects p where p.visibility = 'public'
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-priority-3' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority = 3);
+
+with recursive readable as (
+	select p.key from projects p where p.visibility = 'public'
 ), stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
@@ -303,6 +327,32 @@ where i.project_key = :'big_project' and i.project_key in (select r.key from rea
 
 with recursive readable as (
 	select p.key from projects p where p.visibility = 'public'
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-project-priority-levels' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive readable as (
+	select p.key from projects p where p.visibility = 'public'
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-project-priority-3' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.key in (select start from climb where priority = 3);
+
+with recursive readable as (
+	select p.key from projects p where p.visibility = 'public'
 ), stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
@@ -392,7 +442,7 @@ with readable as (select p.key from projects p where p.visibility = 'public')
 select 'v2-project-keys' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r) and i.key = any(:'keys'::text[]);
 
--- The changed_after, priority, every priority level and advances forms as person-7, who sees every project
+-- The changed_after, priority, every priority level, four-level, priority=3 and advances forms as person-7, who sees every project
 
 with recursive climb as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
@@ -414,6 +464,26 @@ with recursive climb as (
 select 'v2-listed-priority-all' as form, count(*) as total from issues i
 where i.key in (select start from climb where priority in (0, 1, 2, 3))
 	or i.key not in (select start from climb where priority is not null);
+
+with recursive climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32
+)
+select 'v2-listed-priority-levels' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32
+)
+select 'v2-listed-priority-3' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority = 3);
 
 with recursive stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
@@ -477,6 +547,26 @@ where i.project_key = :'big_project'
 	and (i.key in (select start from climb where priority in (0, 1, 2, 3))
 		or i.key not in (select start from climb where priority is not null));
 
+with recursive climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key = :'big_project'
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32
+)
+select 'v2-project-listed-priority-levels' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key = :'big_project'
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32
+)
+select 'v2-project-listed-priority-3' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.key in (select start from climb where priority = 3);
+
 with recursive stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
@@ -518,7 +608,7 @@ where i.project_key = :'big_project' and i.key in (select key from seeds)
 
 select 'v2-project-listed-changed-after' as form, null::bigint as total;
 
--- The changed_after, priority, every priority level and advances forms as person-10, who sees one small project
+-- The changed_after, priority, every priority level, four-level, priority=3 and advances forms as person-10, who sees one small project
 
 with recursive readable as (
 	select p.key from projects p
@@ -549,6 +639,34 @@ select 'v2-restricted-priority-all' as form, count(*) as total from issues i
 where i.project_key in (select r.key from readable r)
 	and (i.key in (select start from climb where priority in (0, 1, 2, 3))
 		or i.key not in (select start from climb where priority is not null));
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-restricted-priority-levels' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-restricted-priority-3' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority = 3);
 
 with recursive readable as (
 	select p.key from projects p
@@ -635,6 +753,36 @@ with recursive readable as (
 	select p.key from projects p
 	where p.owner = 'person-10' or exists (
 		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	where i.project_key = (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-project-restricted-priority-levels' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r) and i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	where i.project_key = (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-project-restricted-priority-3' as form, count(*) as total from issues i
+where i.project_key = (select r.key from readable r) and i.key in (select start from climb where priority = 3);
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-10' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-10')
 ), stated as (
 	select distinct on (t.from_id) t.from_id as key, t.asserted
 	from priority_tuples t
@@ -681,7 +829,7 @@ where i.project_key = (select r.key from readable r) and i.key in (select key fr
 
 select 'v2-project-restricted-changed-after' as form, null::bigint as total;
 
--- The priority=none form as person-11, the walk reader, who sees the largest project alone
+-- The priority=none, four-level and priority=3 forms as person-11, the walk reader, who sees the largest project alone
 
 with recursive readable as (
 	select p.key from projects p
@@ -703,6 +851,34 @@ with recursive readable as (
 	where p.owner = 'person-11' or exists (
 		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-11')
 ), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-walk-priority-levels' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-11' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-11')
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i where i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-walk-priority-3' as form, count(*) as total from issues i
+where i.key in (select start from climb where priority = 3);
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-11' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-11')
+), climb as (
 	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
 	where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
 	union all
@@ -713,3 +889,33 @@ with recursive readable as (
 select 'v2-project-walk-priority-none' as form, count(*) as total from issues i
 where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
 	and i.key not in (select start from climb where priority is not null);
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-11' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-11')
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-project-walk-priority-levels' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.key in (select start from climb where priority in (0, 1, 2, 3));
+
+with recursive readable as (
+	select p.key from projects p
+	where p.owner = 'person-11' or exists (
+		select 1 from project_access a where a.project_key = p.key and a.principal_kind = 'person' and a.principal = 'person-11')
+), climb as (
+	select i.key as start, i.parent_key, i.priority, 0 as depth from issues i
+	where i.project_key = :'big_project' and i.project_key in (select r.key from readable r)
+	union all
+	select c.start, p.parent_key, p.priority, c.depth + 1
+	from climb c join issues p on p.key = c.parent_key
+	where c.priority is null and c.depth < 32 and p.project_key in (select r.key from readable r)
+)
+select 'v2-project-walk-priority-3' as form, count(*) as total from issues i
+where i.project_key = :'big_project' and i.key in (select start from climb where priority = 3);

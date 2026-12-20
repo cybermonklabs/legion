@@ -60,10 +60,11 @@ type keySetRead struct {
 // is not hashed runs again for each issue it tests, and so does the inner side of a nested loop.
 //
 // The reads are those whose key sets are the largest, on Production's corpus, on both routes:
-// priority=none, every level and none at once, which keeps every issue, and advances=none, each as
-// keySetWalkReader, as person-0 and as keySetCutReader. Each is made before the fills of
-// priority_members and issue_resolved end, when /api/v2 sends the walking terms, and once they end,
-// when it sends the stored texts; /api/v1's listing of the largest project and of every project,
+// priority=none, every level and none at once, which keeps every issue, the four levels without
+// none, which keep most issues but not all, and advances=none, each as keySetWalkReader, as
+// person-0 and as keySetCutReader. Each is made before the fills of priority_members and
+// issue_resolved end, when /api/v2 sends the walking terms, and once they end, when it sends the
+// stored texts; /api/v1's listing of the largest project and of every project,
 // which reads the walking terms always, is read before.
 //
 // Each statement is run under the plan made for its arguments and under the generic plan, and again
@@ -112,6 +113,7 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 	databaseWorkMem := workMemOf(t, ctx, database.Pool)
 
 	everyLevel := "priority=0&priority=1&priority=2&priority=3&priority=none"
+	fourLevels := "priority=0&priority=1&priority=2&priority=3"
 	var reads []keySetRead
 	for _, route := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.LargestProject + "/issues"} {
 		reads = append(reads,
@@ -119,6 +121,9 @@ func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
 			keySetRead{keySetWalkReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
 			keySetRead{issuelistseed.Login(0), route + "?" + everyLevel + "&limit=250", priorityKeySets},
 			keySetRead{keySetCutReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
+			keySetRead{keySetWalkReader, route + "?" + fourLevels + "&limit=250", priorityKeySets},
+			keySetRead{issuelistseed.Login(0), route + "?" + fourLevels + "&limit=250", priorityKeySets},
+			keySetRead{keySetCutReader, route + "?" + fourLevels + "&limit=250", priorityKeySets},
 			keySetRead{keySetWalkReader, route + "?advances=none&limit=250", advancesKeySets},
 			keySetRead{issuelistseed.Login(0), route + "?advances=none&limit=250", advancesKeySets},
 			keySetRead{keySetCutReader, route + "?advances=none&limit=250", advancesKeySets},

@@ -357,19 +357,23 @@ const issuePriorityAskedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) a
 //     above it lies beyond one; an issue that states a priority and carries it from above
 //     originates it to the reader where it is a cut root or its parent is so reached. The walk
 //     grows with the cut roots, not with the reader's projects, whose every issue a walk down from
-//     their priorities would read. Each test of a tainted term is a conjunct of its own arm, which
-//     Postgres plans as a hashed join against the walk's rows read once; under a disjunction it is
-//     a subplan that scans the walk again for each row.
+//     their priorities would read. priority_keys reads issue_resolved once, joined to
+//     priority_tainted, and keeps a row whose priority is its own or none where the request asks
+//     for it, one carried from above and not cut where the request names it, and one cut where the
+//     request asks for none, so the table is scanned once and only the walk's rows are hashed.
+//     advancing tests advances_tainted as a conjunct of its own arm, which Postgres plans as a
+//     hashed join against the walk's rows read once; under a disjunction it would be a subplan
+//     that scans the walk again for each row.
 //
 // Each arm is gated by subqueries that name no column, so the planner makes them one-time filters
 // and a statement reads one arm: the others, and the terms they alone read, read nothing.
 var issueChainFilterTermsV2Stored = `v2_cut_roots as (
-		select c.key, c.priority
+		select c.key
 		from issues p ` + refs.IssueChildrenLateral("c", "p.key") + `
 		where ` + v2ReaderCutsFromHidden + ` and p.project_key = any(` + v2ProjectsOfReader(false) + `)
 		  and c.project_key = any(` + v2ProjectsOfReader(true) + `)
 		union all
-		select c.key, c.priority
+		select c.key
 		from issues c
 		join issues p on p.key = c.parent_key
 		where ` + v2ReaderCutsFromSeen + ` and c.project_key = any(` + v2ProjectsOfReader(true) + `)
@@ -419,7 +423,7 @@ var issueChainFilterTermsV2Stored = `v2_cut_roots as (
 		select c.key, 0 as depth
 		from v2_cut_roots c
 		join issue_resolved r on r.issue_key = c.key
-		where c.priority is null and ` + issuePriorityAskedV2 + `
+		where r.priority_source is not null and ` + issuePriorityAskedV2 + `
 		union all
 		select c.key, t.depth + 1
 		from priority_tainted t ` + refs.IssueChildrenLateral("c", "t.key") + `
@@ -431,17 +435,13 @@ var issueChainFilterTermsV2Stored = `v2_cut_roots as (
 		union all
 		select r.issue_key
 		from issue_resolved r
-		where ` + v2ReaderCuts + ` and r.priority_source is null and ` + priorityResolvedAskedV2 + `
-		union all
-		select r.issue_key
-		from issue_resolved r
-		where ` + v2ReaderCuts + ` and r.priority_source is not null and r.priority = any($7::smallint[])
-		  and not exists (select 1 from priority_tainted t where t.key = r.issue_key)
-		union all
-		select r.issue_key
-		from issue_resolved r
-		where ` + v2ReaderCuts + ` and $8::boolean and r.priority_source is not null
-		  and exists (select 1 from priority_tainted t where t.key = r.issue_key)
+		left join priority_tainted t on t.key = r.issue_key
+		where ` + v2ReaderCuts + ` and (cardinality($7::smallint[]) > 0 or $8::boolean)
+		  and case
+			when r.priority_source is null then ` + priorityResolvedAskedV2 + `
+			when t.key is null then r.priority = any($7::smallint[])
+			else $8::boolean
+		  end
 	)`
 
 // priorityResolvedAskedV2 is the test of a row of issue_resolved aliased r that priority= reads

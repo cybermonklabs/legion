@@ -125,11 +125,12 @@
 #                 names person-7 alone); and after it routes-INFRA-7548-v2-priority-gate.txt, the
 #                 query-plan gate's priority forms: GET /api/v2/issues and the largest project's
 #                 route, each with priority=none, with every priority level (priority=0, 1, 2, 3
-#                 and none) and with advances=none, as the v2 mix's three readers (person-10 on its
-#                 own project's route) and as the walk reader, whom the seeded template must hold
-#                 as the corpus names it (v2_walk_reader_check, walk-reader.txt); a form both mixes
-#                 name is the same line in each and is read once. Then load's EXPLAIN of the forms
-#                 of both mixes, each form at its first page and at its last:
+#                 and none), with the four levels without none (priority=0, 1, 2 and 3), with
+#                 priority=3 and with advances=none, as the v2 mix's three readers (person-10 on
+#                 its own project's route) and as the walk reader, whom the seeded template must
+#                 hold as the corpus names it (v2_walk_reader_check, walk-reader.txt); a form both
+#                 mixes name is the same line in each and is read once. Then load's EXPLAIN of the
+#                 forms of both mixes, each form at its first page and at its last:
 #                 the last as a form of its own, <form>-last, at offset= the last multiple of the
 #                 page's limit below the first page's total, or, where the total is null
 #                 (changed_after), at changed_after= the first page's changed_through, while it
@@ -154,12 +155,13 @@
 #                 and fill state beside the gate's bound, 300 ms of server time on one read at
 #                 rest, with the fills' readings. No step: it passes once both files are in the
 #                 bucket, every statement EXPLAINed within explain_statement_timeout, and every
-#                 gate read answered 200 within the bound with each form's first page read in both
-#                 passes; a read over the bound, or not answered 200, fails the run (3).
+#                 gate read with the fills done answered 200 within the bound, with each form's
+#                 first page read in both passes; such a read over the bound, or not answered 200,
+#                 fails the run (3). The reads with the fills not done are reported, not judged.
 #   v2-tenfold    c-v2-tenfold, R7's run of the /api/v2 list at ten times the data, at
 #                 ISSUE_LIST_SIDE's commit in load's Job shape: v2-explain's setup and seed
 #                 (routes-INFRA-7548-v2-tenfold.txt over the Tenfold corpus), no EXPLAIN, and
-#                 load's step at the mix's 57 requests a second (each form at 1 a second, the plain
+#                 load's step at the mix's 73 requests a second (each form at 1 a second, the plain
 #                 forms too, as the mix's header says), load's sessions, writes and 5-minute
 #                 warm-up, and a 30-minute window. Each form pages through its whole answer at
 #                 limit 250, a page a request in its own slots, and then from its first page again
@@ -167,10 +169,12 @@
 #                 and the changed_after forms by changed_through to changed_complete. Every form
 #                 reads with a person's token, the reader who sees every project but the seed's
 #                 private one (a token sees the public projects alone), but the pinned forms, as
-#                 person-0, who owns every project; and the changed_after, priority, advances and
-#                 advances with own forms read twice more, as person-7, on the private project's
-#                 list, who sees every project, and as person-10, whom the seed lists on one small
-#                 project alone (loadtest/issuelist.go, v2Reader). The step's
+#                 person-0, who owns every project; the changed_after, priority=0, every priority
+#                 level, four-level, priority=3, advances and advances with own forms read twice
+#                 more, as person-7, on the private project's list, who sees every project, and as
+#                 person-10, whom the seed lists on one small project alone; and the priority=none,
+#                 four-level and priority=3 forms as person-11, the walk reader, whom the seed
+#                 lists on the largest project alone (loadtest/issuelist.go, v2Reader). The step's
 #                 --before-window script, job/v2-tenfold-start-state.sh, makes the start state of
 #                 issues after the step's reset and before its probe and warm-up (v2-start-state,
 #                 below): at least 50% of its heap pages not all-visible, read right after its
@@ -210,7 +214,8 @@
 #                 roster, which route_status=no_holder's count takes; the run fails on its checks
 #                 of the readers (a private project other than the seed's, a token person who is
 #                 not a full member or is on a private project's list, person-0 or person-7 not
-#                 seeing every project, person-10 not a restricted member who reads one project).
+#                 seeing every project, person-10 not a restricted member who reads one project,
+#                 person-11 not a restricted member who reads the largest project alone).
 #                 Each form is then read one request at a time as the load client sends it, as its
 #                 own reader, the route_status forms first, after which the roster is read again
 #                 and must not have moved: by offset at up to 20 pages spread evenly over the pages
@@ -352,8 +357,8 @@
 # read limits, which the base load run's GET /api/v1/issues line must be: c-limits' negative
 # control; a form over the read limits, a form whose pager reached no last page, a visibility of
 # issues that did not recover before the window or a page whose total is not its form's count by
-# SQL, which v2-tenfold's controls must give; a priority=none read over the query-plan gate's
-# bound in v2-explain; a test that failed; a base verdict other than the test's
+# SQL, which v2-tenfold's controls must give; a read of the query-plan gate's forms with the fills
+# done over its bound in v2-explain; a test that failed; a base verdict other than the test's
 # doc names; a new lint finding) or 4 when the harness could not run it, which it reads from the
 # text its tools print as well as from their status (a build that failed, a seed or a step that did
 # not say it was done, a probe that did not pass, a step set aside, a named test that reported SKIP
@@ -530,21 +535,18 @@ render_mode() {
     v2-explain)
       # class: the on-demand class, as load: the run cannot resume, and one rerun from scratch would
       # cost its whole run (references/sizing.md, "Which class").
-      # deadline: [placeholder] about 1 h 50 min estimated. The setup and start: about 1.3 min in
-      # the run load-head-3 (run.txt's start to the seed's). The seed: Tenfold's corpus measured in
-      # the issue pod (2026-12-04, PostgreSQL 18 on 2 CPUs, a scratch test over issuelistseed.Seed):
-      # its writes 3 min 22 s, and its commit more than 31 min, stopped unfinished. The commit runs
-      # the deferred triggers, and priority_members' take its time: issues_priority_members_insert
-      # calls priority_members_recompute once for each issue, whose own time was 24.2 s, 85.7 s
-      # and 481.0 s at 17,502, 35,004 and 70,008 issues (pg_stat_user_functions, track_functions
-      # all), within commits of 26.8 s, 96.0 s and 517.7 s; each call costs more as the corpus
-      # grows, so the commit grows faster than the square of the issues (3.6 and then 5.4 times
-      # each doubling), about 1 to 1.25 h at 163,710 issues, extrapolated. Then the stack's own
-      # seed, references, tokens and seed-finish, about 9.5 min of load-head-3's 675 s
-      # (seed.log); and the EXPLAIN of 49 forms and their last pages, about 22 min (load-head-3's
-      # of 27 forms took 2.2 min, each statement here about ten times slower). 4.5 h holds two such
-      # runs, the first and one rerun, with the node's start and the clone, under the class's
-      # 43,200 s.
+      # deadline: [measured] the head's run 33 to 41 min, a base side's about 90 min.
+      # The head (v2-explain-head-gate2 and -gate3, run.txt's start to logs.tgz): the setup, the
+      # build and the seed 25 min (seed.meta.json's seed_seconds 1,104 to 1,384), the EXPLAIN of the
+      # 73 forms of both mixes they read and their last pages with the fills done about 6.5 min,
+      # and the gate's 24 forms with them not done and the report about 6 min. The base side
+      # (v2-explain-before-gate1, 07:04Z to 08:34Z): the same seed, and an EXPLAIN whose 28 plans
+      # each ran to explain_statement_timeout. [placeholder] Both mixes name 89 forms (73 of the v2
+      # mix and the gate's 16 more), the gate 40: at the head's rates, about 1.5 min more of the
+      # EXPLAIN and 4 min more of the pass with the fills not done; a base side's plans of the 16
+      # forms more are not measured, and each that runs to explain_statement_timeout adds 1 min.
+      # 4.5 h holds two base runs, the first and one rerun, with the node's start and the clone,
+      # under the class's 43,200 s.
       # cpu: load's, since R7 measures in c-limits' Job shape: a CPU request equal to its limit of
       # 16, the label theorem.dev/cpu-qos "guaranteed" and no runtimeClassName (render), so the
       # plans it times are those of the build c-v2-tenfold times.
@@ -555,7 +557,7 @@ render_mode() {
     v2-tenfold)
       # class and disk: load's, build-nosandbox and local-ssd, for load's reasons: the run cannot
       # resume, and c-v2-tenfold's commits flush the WAL as c-limits' do.
-      # deadline: about 2 h 20 min estimated, from: the setup and start, [measured] 2.3 min in
+      # deadline: about 2 h 25 min estimated, from: the setup and start, [measured] 2.3 min in
       # v2-explain-1 (run.txt's start at 10:57:46Z to envoy-dispatch.json at 11:00:05Z); the seed,
       # [measured] 4,095 s in v2-explain-1 (seed.meta.json's seed_seconds: the Tenfold corpus
       # about 57 min of it, then the stack's own seed, references, tokens and seed-finish); the
@@ -563,9 +565,9 @@ render_mode() {
       # explain-dispatch.log at 02:47:09Z to its step.log at 03:23:35Z: the reset, the probe, the
       # 5-minute warm-up, the 30-minute window, the grace and the tables), and more here for the
       # reset's clone of a template ten times as large; the judge and its uploads, [measured] 32 s
-      # in load-head-3 (step.log to report.md); and the totals, [placeholder] about 25 min: a
+      # in load-head-3 (step.log to report.md); and the totals, [placeholder] about 30 min: a
       # second reset, the counts by SQL (a few seconds over Production's corpus, in
-      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 43 forms' 20 pages and the page past
+      # TestTheV2TenfoldCountsCountWhatTheFormsKeep), and 67 forms' 20 pages and the page past
       # each one's end, and the six changed_after chains (at most a few hundred pages each, the
       # restricted reader's two a page or two) and the page past each one's end, read one at a
       # time, each in about 1 s at most (the base's plain list's p95 was 1,081 ms in INFRA-7641's
@@ -1945,14 +1947,14 @@ run_load() {
 # v2_explain_how: how explain-v2.md and explain-v2.json read what they give, which both print.
 v2_explain_how="How: one request of each form of routes-INFRA-7548-v2-tenfold.txt and of routes-INFRA-7548-v2-priority-gate.txt (a form both name once) at its first page, and one of its last page as a form of its own, <form>-last, where its first page is not its last (offset= the last multiple of the page's limit below the first page's total, or, where the total is null, changed_after= the first page's changed_through), one at a time, on a clone of the seeded template; then the forms of routes-INFRA-7548-v2-priority-gate.txt so again with the boot fills of priority_members and issue_resolved not done (The query-plan gate's priority forms, below); each statement of a request (explain.md says which are its own) but a cursor's fetches prepared and run under EXPLAIN (ANALYZE, BUFFERS) with its logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, at the work_mem the read's transaction set where the request's window holds its set_config of work_mem (a plain /api/v2 read's: the record's work_mem), in a transaction rolled back. The server time is elapsed_ms, db_ms and db_calls of the request's line of Dispatch's log (explain-dispatch.log, and explain-not-done-dispatch.log for the pass with the fills not done, by its User-Agent loadgen-issue-list/<form>). Shared hit and read are the top node's buffers, which count every node below it, and the rows the top node's actual rows times its loops. A statement's terms are each CTE, InitPlan and SubPlan that hangs off its main plan's tree, and the main plan: a term's time is its node's actual total time times its actual loops, and its share that time as a percentage of the statement's execution time. A node's time holds every node's below it, and PostgreSQL runs a CTE's plan where its CTE Scan first reads it, so a CTE's time is also inside the time of the term that scans it, the main plan or another CTE: each share is of the whole execution, and the shares do not add up to 100."
 
-# v2_gate_mix is the route mix of the query-plan gate's priority forms (priority=none and every
-# priority level, as four readers), which v2-explain reads after the v2 mix: each of its forms is
-# read in explain_forms' pass with the boot fills of priority_members and issue_resolved done
-# (once, beside the v2 mix's forms, where that mix names it too), and in v2_gate_not_done's with
-# them not done. v2_gate_bound_ms is the gate's bound: the server time (the request line's
-# elapsed_ms) of one read at rest. v2_fill_hold is the application_name of the session that holds
-# the fills' progress rows for update through the pass with the fills not done, and
-# v2_fill_hold_pid its psql's pid.
+# v2_gate_mix is the route mix of the query-plan gate's priority forms (priority=none, every
+# priority level, the four levels without none, priority=3 and advances=none, as four readers),
+# which v2-explain reads after the v2 mix: each of its forms is read in explain_forms' pass with
+# the boot fills of priority_members and issue_resolved done (once, beside the v2 mix's forms,
+# where that mix names it too), and in v2_gate_not_done's with them not done. v2_gate_bound_ms is
+# the gate's bound: the server time (the request line's elapsed_ms) of one read at rest.
+# v2_fill_hold is the application_name of the session that holds the fills' progress rows for
+# update through the pass with the fills not done, and v2_fill_hold_pid its psql's pid.
 v2_gate_mix=routes-INFRA-7548-v2-priority-gate.txt
 v2_gate_bound_ms=300
 v2_fill_hold=issue-list-fill-hold
@@ -2082,8 +2084,10 @@ v2_server_lines() {
 # rows, each top-level term's time and share and each hash node's buckets, batches and memory
 # (plan_terms), and the file of its whole plan in explain.tgz or explain-not-done.tgz (plan_file);
 # and the gate's priority forms' reads, each as its reader and with the fills done and not done,
-# beside v2_gate_bound_ms, with the gate's verdict: a pass where every read answered 200 within the
-# bound and each form's first page was read in both passes.
+# beside v2_gate_bound_ms, with the gate's verdict: a pass where every read with the fills done
+# answered 200 within the bound and each form's first page was read in both passes. The reads with
+# the fills not done are reported and not judged: the walk is the only answer then, and that state
+# lasts only while a boot fill runs.
 v2_explain_report() {
   v2_server_lines "$out/explain-dispatch.log" "$out/explain/server.jsonl"
   v2_server_lines "$out/explain-not-done-dispatch.log" "$out/explain-not-done/server.jsonl"
@@ -2113,18 +2117,19 @@ v2_explain_report() {
        how: $how, forms: $done, forms_fills_not_done: $notDone,
        fills: {done: $donefills, not_done: $heldfills},
        priority_gate: {mix: $gatemix, bound_ms: $bound, reads: $reads, missing: $missing,
-         verdict: (if all($reads[]; .within) and $missing == [] then "pass" else "fail" end),
-         said: ("\([$reads[] | select(.within)] | length) of \($reads | length) reads of the priority forms answered 200 within \($bound) ms of server time"
+         verdict: (if all($reads[] | select(.fills == "done"); .within) and $missing == [] then "pass" else "fail" end),
+         said: ("\([$reads[] | select(.fills == "done" and .within)] | length) of \([$reads[] | select(.fills == "done")] | length) reads of the priority forms with the fills done answered 200 within \($bound) ms of server time"
+           + "; with the fills not done, reported and not judged, \([$reads[] | select(.fills == "not done" and .within)] | length) of \([$reads[] | select(.fills == "not done")] | length) did"
            + (if $missing == [] then "" else "; no first page read of \($missing | join(", "))" end))}}' \
     >"$out/explain-v2.json" || fail "could not write explain-v2.json (explain/ and explain-not-done/: forms.jsonl, plans.jsonl, server.jsonl, fills)"
   {
     printf '# R7: the /api/v2 issue list at ten times the data, run %s, the %s\n\n' "$run" "$side"
     jq -r '"Dispatch \(.dispatch_commit) (the \(.side)), harness \(.harness_commit); \(.postgres). The corpus \(.corpus.profile): \(.corpus.issues) issues (\(.corpus.open) open) and \(.corpus.events) events, the largest project \(.corpus.largest_project) of \(.corpus.largest_project_issues), its walk reader \(.corpus.largest_project_reader). The mixes \(.mix) and \(.priority_gate.mix).\n\n\(.how)\n"' "$out/explain-v2.json"
     printf '## The query-plan gate'"'"'s priority forms\n\n'
-    jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) on one read at rest. Each form of \(.priority_gate.mix) (priority=none, every priority level: priority=0, 1, 2, 3 and none, and advances=none) at its first page and at its last, as its reader: with the boot fills of priority_members and issue_resolved done, in the pass of every form on a reset of the seeded template (\(.fills.done | map("\(.table) done \(.done) \(.when)") | join("; "))); and with them not done, on a Dispatch booted on progress rows set done false, which a session of the harness held for update from before that boot until after the pass, so no batch of the fills moved them (\(.fills.not_done | map("\(.table) done \(.done), cursor \(.cursor), \(.when)") | join("; "))).\n",
+    jq -r '"The query-plan gate'"'"'s bound: \(.priority_gate.bound_ms) ms of server time (the request line'"'"'s elapsed_ms) on one read at rest. Each form of \(.priority_gate.mix) (priority=none; every priority level: priority=0, 1, 2, 3 and none; the four levels without none: priority=0, 1, 2 and 3; priority=3; and advances=none) at its first page and at its last, as its reader: with the boot fills of priority_members and issue_resolved done, in the pass of every form on a reset of the seeded template (\(.fills.done | map("\(.table) done \(.done) \(.when)") | join("; "))), which the gate judges; and with them not done, on a Dispatch booted on progress rows set done false, which a session of the harness held for update from before that boot until after the pass, so no batch of the fills moved them (\(.fills.not_done | map("\(.table) done \(.done), cursor \(.cursor), \(.when)") | join("; "))), which the gate reports and does not judge.\n",
       "| Form | Reader | Page | Fills | Status | Server ms | db ms | db calls | Within \(.priority_gate.bound_ms) ms |",
       "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
-      (.priority_gate.reads[] | "| \(.form) | \(.reader) | \(.page) | \(.fills) | \(.status)\(if .error_code != "" then " " + .error_code else "" end) | \(.server.elapsed_ms // "-") | \(.server.db_ms // "-") | \(.server.db_calls // "-") | \(if .within then "yes" else "NO" end) |"),
+      (.priority_gate.reads[] | "| \(.form) | \(.reader) | \(.page) | \(.fills) | \(.status)\(if .error_code != "" then " " + .error_code else "" end) | \(.server.elapsed_ms // "-") | \(.server.db_ms // "-") | \(.server.db_calls // "-") | \(if .within then "yes" else "NO" end)\(if .fills == "done" then "" else " (not judged)" end) |"),
       "\n\(if .priority_gate.verdict == "pass" then "PASS" else "FAIL" end): \(.priority_gate.said).\n"' "$out/explain-v2.json"
     printf '## Each form and page\n\n'
     jq -r '"| Form | Page | Fills | Status | Bytes | Server ms | db ms | db calls | Statements | Path |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -2158,8 +2163,9 @@ v2_explain_report() {
 # two mixes name read once (the gate's form files less the v2 mix's names), the gate's pass with
 # them not done (v2_gate_not_done), and explain-v2.md and explain-v2.json, uploaded beside
 # explain_forms' plans (explain.tgz, explain-plans.jsonl). It fails (4) where a statement did not
-# EXPLAIN, and else (3) where the gate fails: a read of its forms over v2_gate_bound_ms of server
-# time or answered other than 200, or a form's first page not read in a pass.
+# EXPLAIN, and else (3) where the gate fails: a read of its forms with the fills done over
+# v2_gate_bound_ms of server time or answered other than 200, or a form's first page not read in a
+# pass.
 run_v2_explain() {
   load_setup routes-INFRA-7548-v2-tenfold.txt tenfold
   fills_done "${fills_v2[@]}"
@@ -2191,7 +2197,7 @@ v2_total_pages=20
 v2_chain_pages=2000
 
 # v2_totals_how: how the totals read what they give, which report.md and v2-tenfold.json print.
-v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of priority=, advances= and own=true cuts at the first issue the reader may not read; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, its chains cut alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, and person-10 not a restricted member who reads one project. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
+v2_totals_how="How: after the window, stack.sh start-dispatch starts Dispatch again, which the step stopped, on the step's database as the window's writes left it, with no write running, so no total moves while it is read; NATS and the listener keep running, with the sessions the window's load registered. The listener's roster is read (GET /v1/sessions?include=unresponsive): the sessions it lists live or unresponsive, and the roles they hold, as Dispatch judges a route by them. psql runs loadtest/routes-INFRA-7548-v2-tenfold.counts.sql, with its variables from the corpus as the load client renders its placeholders and from that roster, which counts by SQL the issues each form's filters keep that the form's own reader may read: a person's token, every project but the seed's private one, whose chains a count of priority=, advances= and own=true cuts at the first issue the reader may not read; person-0, who reads the pinned forms, and person-7, every project; and person-10, its one small project, and person-11, the walk reader, the largest project, their chains cut alike. Its checks fail the run on a private project other than the seed's, a token person who is not a full member or stands on a private project's list, person-0 or person-7 not seeing every project, person-10 not a restricted member who reads one project, and person-11 not a restricted member who reads the largest project alone. Each form is read one request at a time as the load client sends it (its identity, encoding and User-Agent), as its own reader, the route_status forms first, after which the roster is read again and must not have moved: a form paged by offset at up to $v2_total_pages pages spread evenly over the pages of its count, the first and the last among them, and a changed_after form along its whole chain of changed_through from the corpus's cursor to changed_complete; then each form's first page past its end, by offset at the first multiple of the limit at or past its count, and of a changed_after form from its chain's last changed_through. A page is equal when it answered 200 with its form's count as its total (null for changed_after), and a form passes when it read the first page past its end and every page it read is equal."
 
 # v2_count_vars: into count_vars, psql's -v NAME=VALUE for each variable of the counts file: from
 # the corpus the seed wrote (issue-list-corpus.json), each as the load client's placeholder renders
