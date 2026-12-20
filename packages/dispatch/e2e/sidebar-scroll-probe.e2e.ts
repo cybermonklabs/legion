@@ -21,6 +21,51 @@ test("diagnose preference swap scroll", async ({ browser }) => {
     await nextFrames(page);
     await page.keyboard.press("Shift+M");
     await expect(detailsClose(page)).toBeFocused();
+    page.on("console", (message) => {
+      if (message.text().startsWith("SCROLL_CALL")) console.log(message.text());
+    });
+    await page.evaluate(() => {
+      const trace = (kind: string, target: EventTarget | null, args: unknown) => {
+        const node = target instanceof Element ? `${target.tagName}#${target.id}.${target.className}` : String(target);
+        console.log("SCROLL_CALL", JSON.stringify({ kind, node, args, scroll: window.scrollY, stack: new Error().stack }));
+      };
+      const to = window.scrollTo;
+      window.scrollTo = (...args: Parameters<typeof window.scrollTo>) => {
+        trace("window.scrollTo", window, args);
+        return Reflect.apply(to, window, args);
+      };
+      const by = window.scrollBy;
+      window.scrollBy = (...args: Parameters<typeof window.scrollBy>) => {
+        trace("window.scrollBy", window, args);
+        return Reflect.apply(by, window, args);
+      };
+      const intoView = Element.prototype.scrollIntoView;
+      Element.prototype.scrollIntoView = function (...args) {
+        trace("scrollIntoView", this, args);
+        return Reflect.apply(intoView, this, args);
+      };
+      const elementTo = Element.prototype.scrollTo;
+      Element.prototype.scrollTo = function (...args: Parameters<typeof elementTo>) {
+        trace("element.scrollTo", this, args);
+        return Reflect.apply(elementTo, this, args);
+      };
+      const focus = HTMLElement.prototype.focus;
+      HTMLElement.prototype.focus = function (...args) {
+        trace("focus", this, args);
+        return Reflect.apply(focus, this, args);
+      };
+      const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      if (scrollTop?.set) {
+        Object.defineProperty(Element.prototype, "scrollTop", {
+          ...scrollTop,
+          set(value) {
+            trace("scrollTop", this, value);
+            return Reflect.apply(scrollTop.set!, this, [value]);
+          },
+        });
+      }
+      window.addEventListener("scroll", (event) => trace("scroll event", event.target, null), true);
+    });
     await page.evaluate(() => {
       const report: string[] = [];
       const anchor = document.elementFromPoint(195, 200);
