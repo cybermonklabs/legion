@@ -162,6 +162,7 @@ go_library(
         "issue_resolved_fill.go",
         "issue_role_holders.go",
         "issue_route_status.go",
+        "issue_spec_search.go",
         "issue_summary.go",
         "item_blocks.go",
         "json_members.go",
