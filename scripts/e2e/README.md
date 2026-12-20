@@ -201,6 +201,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [lockout-generations.sh](docs/lockout-generations.md)
+
 ## [first-message-receipt.sh](docs/first-message-receipt.md)
 
 ## [first-message-reviewer-wait.sh](docs/first-message-reviewer-wait.md)
@@ -248,6 +250,8 @@ The default runs same-tree panes; explicit server and plugin refs use the separa
 ## [parent-waits.sh](docs/parent-waits.md)
 
 ## [held-merge-close.sh](docs/held-merge-close.md)
+
+## [left-issue-reads.sh](docs/left-issue-reads.md)
 
 ## [approved-version-news.sh](docs/approved-version-news.md)
 

@@ -1725,14 +1725,17 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 // layout the close's stored read keeps (record.CheckReadAnswer): the results, the results at the
 // recorded merge's final head where the close needs them, the issue's children, the Verification
 // document's approval, and the directed ancestry GitHub showed for a different selected
-// after_merge basis. It is nil where the read failed, and Failure then says why. The workflow
-// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
+// after_merge basis. It is nil where the read failed, and Failure then says why. A read that
+// failed after Dispatch's results answered names the Verification document those results named
+// (VerificationArtifactID), which a failed read's stored record keeps no answer to name. The
+// workflow stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
-	Issue      string
-	Generation uint64
-	ReadAt     time.Time
-	Failure    string
-	Answer     *record.CheckReadAnswer
+	Issue                  string
+	Generation             uint64
+	ReadAt                 time.Time
+	Failure                string
+	Answer                 *record.CheckReadAnswer
+	VerificationArtifactID string
 }
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -2584,22 +2587,52 @@ func (f GateRegistered) StaleGeneration(now uint64) *Refusal {
 	return staleGeneration("GATE_STALE_GENERATION", "the registration", f.Issue, f.Generation, now, "Register the document again for the run that stands. This registration changed nothing.")
 }
 
-// CloseRoot is a tree root's architect ending its tree before the tree's first phase starts, with
-// the reason it gives: a human decided no change at the design gate, or the issue is moot. By and
-// Generation are the architect's claim and the root's generation its route read (api's
-// closeRoot), which the workflow judges again under the fact lock (ArchitectRequest).
+// CloseRoot is a tree root's architect ending its tree before any of its work ran, with the reason
+// it gives: a human decided no change at the design gate, the issue is moot, or a person decided to
+// end a root held before its first worker's turn. By and Generation are the architect's claim and
+// the root's generation its route read (api's closeRoot), which the workflow judges again under the
+// fact lock (ArchitectRequest). Held is what the route read on GitHub of the branches of a root it
+// found held (api's heldRootRead), which the workflow's judgement of a held root reads (workflow's
+// heldCloseRefusal); nil for a root the route did not find held.
 type CloseRoot struct {
 	Issue      string
 	Reason     string
 	By         claim.Token
 	Generation uint64
+	Held       *HeldRead
 }
+
+// HeldRead is GitHub's answer on each branch of a held root (record.IssueBranches), in that order,
+// as the close_root route read it before it wrote anything.
+type HeldRead struct {
+	Branches []BranchRead
+}
+
+// BranchRead is one branch as GitHub showed it: the commits it holds that the issue's default
+// branch lacks (githubrest.Comparison.AheadBy, 0 for a branch GitHub does not hold), and the number
+// of each open pull request on it (githubrest.Client.OpenPullRequestsOn).
+type BranchRead struct {
+	Branch           string
+	Ahead            int
+	OpenPullRequests []int
+}
+
+// CloseBranchesUnread is the code of the close of a held root that no read of its branches
+// decides: the workflow refuses with it a close whose HeldRead is nil or misses a branch, and the
+// route answers it where GitHub does not answer. The route's judgement of a held root before it
+// reads GitHub (api's refusedBeforeRead) passes over it, since that judgement carries no read.
+const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
 
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 // Message is what the close posts on the issue: that its architect closed it before its first
-// phase, and the reason it gave.
+// phase, or, for a held root (Held), before its work ran, and the reason it gave. The held words
+// are the shorter of the two, so the route's measure of the post, made before it reads whether the
+// root is held (api's closeRoot), holds for both.
 func (f CloseRoot) Message() string {
+	if f.Held != nil {
+		return "Closed by its architect before its work ran: " + f.Reason
+	}
 	return "Closed by its architect before its first phase: " + f.Reason
 }
 

@@ -614,7 +614,9 @@ root's own version. `basis` names the ancestor `issue`, its `artifactId`, the ap
 the `approver` and `approvedAt`, and `approvedVersion` is the root's version that its architect
 registered. A step that reads `pending_on_basis` is closed until a person approves the ancestor's
 version that `basis` names; `basis.askId` is the open approval request, so read that request on the
-ancestor, not an approval request on the root. On a root, `treeRuns` says whether its tree runs:
+ancestor, not an approval request on the root. A root that leaves the workflow ends the wait. The
+daemon then drops the read of the request it had queued, and a read that runs after the wait ended
+reads nothing of Dispatch. On a root, `treeRuns` says whether its tree runs:
 `false` on a root that lingers, or that waits in the line for its tree to open after a
 re-admission, whatever its architect's claim reads.
 
@@ -844,21 +846,23 @@ record carries that failure under the cause word `provider_error`, with the same
 
 **OpenAI's refusal coded `cyber_policy` clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
-Within the refused turn, Oh My Pi sends the refused content to no other OpenAI model and to no chat
-model whose family its catalog cannot tell (a web search engine and an on-device model still
-proceed), and goes on to a model of another family in the session's `retry.fallbackChains` where
-one is left; where none is left, the turn ends refused. Oh My Pi itself cools no route for this
-refusal and keeps nothing of it past that turn (`session/refusal-scope.ts` of the pinned build).
-pi-legion reads the refusal as a content filter, as it reads every provider's: where Oh My Pi left
-the refusal in place, pi-legion records it with Oh My Pi (`ctx.models.recordFailure`), which cools
-that route as any recorded failure does, and makes no switch of its own. So a session whose
-refused turn a model of another family took over serves on its own model again from the next
-turn, while one whose refused turn ended in place waits out the cooldown pi-legion recorded before
-it serves on that model again. pi-legion keeps no deadline, and makes no return of its own. The
-daemon sends the task again on the ladder above, as for every error that clears, and the re-sent
-prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal
-of this session's content`. The return sends the session's history to OpenAI again, the refused
-content included, so OpenAI may refuse the next turn too, which then falls back the same way. The
+Oh My Pi ends the request OpenAI refused, and that request's own fallback walk sends the refused
+content to no other OpenAI model and to no chat model whose family its catalog cannot tell (a web
+search engine and an on-device model still proceed), and goes on to a model of another family in
+the session's `retry.fallbackChains` where one is left; where none is left, the turn ends refused.
+Oh My Pi itself cools no route for this refusal and keeps nothing of it past that request's walk,
+so no later request, the next turn's among them, skips a route for it (`RefusalWalk`,
+`packages/ai/src/refusal-walk.ts` of the pinned build).
+pi-legion reads the refusal as a content filter, as it reads every provider's, but records nothing
+for it: a `cyber_policy` refusal is about the content of the one request OpenAI refused, not about
+the route, so pi-legion cools no route for it either, and makes no switch of its own. So the
+refusal adds no cooldown, whether a model of another family took over the refused turn or it ended
+in place, and Oh My Pi's router chooses the route of the session's next run as it does for any
+run. pi-legion keeps no deadline, and makes no return of its own. The daemon sends the task again
+on the ladder above, as for every error that clears, and the re-sent prompt and the
+`provider-errors` notice name `OpenAI's cyber_policy refusal of this session's content`. A run the
+router sends to OpenAI sends the session's history again, the refused content included, so OpenAI
+may refuse that turn too, which then falls back the same way. The
 cyber_policy ladder that retried the refused request four times inside the turn is removed, with
 its `LEGION_CYBER_POLICY_*` settings.
 
@@ -1928,9 +1932,50 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   workspace as the last pod left it. That volume goes when the issue leaves the workflow, when its
   disk's shape changes, or when the daemon resets it after a failed init container
   (`docs/kubernetes.md` in the repository, "A kept volume on a microVM pod").
-- **`worker-stream: rejected hello (stale worker generation)`** in the daemon's log is the fence
-  working: a pod from an older generation of a claim tried to connect after a newer one replaced it.
-  Nothing to do.
+
+- **`worker-stream: rejected hello (stale worker generation)`** means an older generation tried to connect after the daemon launched a newer one.
+  The daemon sends that shim a stop frame before closing the connection.
+  The line names `claim`, the hello's `generation`, and `boundGeneration` where another connection is bound.
+  A shim from an older worker image may ignore a stop frame before its hello is acknowledged; it keeps redialling until its pod runs the newer image.
+
+- **`worker-stream: rejected hello (already bound to a live stream)`** means a second process of the bound generation tried to connect.
+  It stays refused; the existing connection is kept.
+  The line names `claim`, `generation` and `boundGeneration`.
+
+- **`worker-stream: rejected hello (already bound to a live stream of an older generation, which has been told to stop)`** means the daemon launched the current process while an older generation's connection stayed open.
+  The older connection gets one stop frame.
+  The current process binds on its next hello after that connection closes.
+
+- **`worker-stream: told an older generation's connection to stop`** records a successful stop-frame write, with `claim`, the newer `generation` and `boundGeneration`.
+  It does not mean the older process has exited.
+
+- **`worker-stream: ended an older generation's connection that sent nothing after its stop frame`** means the older connection sent no line in the two minutes after its stop frame.
+  The daemon asked for its state throughout that window, then closed it so the newer process could bind.
+  A connection that sends any line in that window is kept.
+
+- **`worker-stream: could not tell an older generation's connection to stop`** means the stop-frame write failed.
+  The failed write closes that older connection; the newer process binds on its next hello.
+
+- **`supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing`** means the current process is waiting for the older connection to close.
+  The held deadline spends no launch failure and starts no further generation.
+
+- **`supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing`** means the lock-out ended shortly before the launch's deadline.
+  The launch gets a whole registration window from the older connection's close; if it still has not registered by then, its deadline charges it as usual.
+
+- **`worker-stream: could not set keepalive on an accepted connection`** or **`worker-stream: could not set TCP_USER_TIMEOUT on an accepted connection`** means the kernel refused a TCP setting.
+  Inspect the line's `error`: keepalive is 15 seconds idle, 15 seconds between probes and nine probes; Linux's user timeout is two minutes.
+  Together they bound a connection whose far end acknowledges nothing, even with a stop frame waiting unacknowledged.
+  Unix sockets use neither setting.
+
+- **`[worker-shim] told to stop before its hello was acked, with no wrapped process; exiting`** means the daemon recognised a replaced launch's boot token and told its shim to stop.
+  The shim exits 143 without starting Oh My Pi.
+  If its wrapped process already runs, the shim sends it SIGTERM and kills it after the five-second grace if it has not exited.
+
+- **`LEGION FLEET ALERT` with `case=newer_process_refused`** means the newer process has waited five minutes and the older connection remains bound after showing activity in the two-minute window following its stop frame.
+  The line names `claim`, the newer `generation` and `boundGeneration`, once until that connection closes.
+  A person must inspect and end the older process on its node; the newer process binds once the older connection closes.
+  The controller receives no notice of this case.
+
 - **`worker-stream: could not resolve a hello's boot token; the shim redials`** means the daemon's
   Postgres did not answer while a pod's shim said hello. The hello is not refused: the shim
   redials, and the hello is accepted once the store answers. If the line keeps coming, look at the
@@ -3336,7 +3381,11 @@ tells nothing: that completion decides the issue.
   GitHub failing; `this Dispatch does not answer the webhook App check` is a Dispatch older than
   the check: upgrade it. None of these leaves the repository out or stops the daemon.
   For a linked pull request, a failed lookup, including `BROKER_UNAVAILABLE`, leaves its read incomplete rather than refusing it as unserved.
-  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and failed outbox attempts stay queued on the existing retry backoff.
+  The boot queues incomplete reads in the durable outbox even when the link is saved as unserved or unreadable, and a failed read is made again 1 s later, then twice as long after each failure, up to an hour, and a merge or close of the pull request reads it again at once.
+  A change of the issue's links does not make a failed read again; it reads a new link, and a link saved as unserved or unreadable.
+  A linked pull request's read of an issue out of the workflow ends after its 24th failed attempt, and a gate seed of such an issue at its first failure a day or more after it was queued.
+  Each ends with one ERROR line, `outbox row ends: its issue is out of the workflow and its read kept failing past its bound`, which names the issue, the kind, the bound and the last error.
+  A re-admission reads the links again and seeds its gates again, and a next change reads the links again.
   Once the lookup answers that the App is installed, a retry records eligible pull requests and clears their saved refusals without editing links or restarting again.
   Confirmed `installed:false` and a missing webhook-check route remain deterministic unserved refusals, checked again at a later boot or a change of the issue's links.
 - **`intake: a missing durable consumer is created at the last message it applied`** (an info line

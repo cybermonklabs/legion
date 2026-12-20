@@ -1348,6 +1348,16 @@ type ClaimView struct {
 	// claimInTurn, supervise's Deps.IssueInTurn, TurnIn): two roles of one issue that each read
 	// the other as idle would otherwise adopt it at the same moment.
 	SendInFlight bool
+	// OwedStops are the project pause's stops the machine owes the store (owedClaimWrite.stops,
+	// persistStop), oldest first, one per pause, and nil for none: each a stop whose transaction
+	// did not land, so the store holds neither its row nor the hold of its pod, with the pod it
+	// stopped the role in (PauseStop.PodUID) and when (PauseStop.At). A stop leaves it once its
+	// transaction lands (putStops). The daemon reads it to count such a stop as a hold of the
+	// pod while a pause stands and as covering that pod after (Machine.OwedPauseStops), without
+	// waiting on the decision in flight: that decision may be the one that owes the stop. No
+	// publish shows the claim stopped by a pause whose stop is owed without that stop here
+	// (persistStop).
+	OwedStops []PauseStop
 	// SendCopy is the working copy the send in flight adopts and asks for a turn in, by its branch
 	// (Delivery.BranchOf): the copy of the phase task it sends (sending.copy). It is "" while no
 	// send is in flight, and for a send of a prompt that names no copy, which the agent takes
@@ -1539,6 +1549,9 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+	// An older connection can prevent a healthy launch from registering; nil holds no deadline.
+	// With none bound now, it reports how long ago the last lock-out of that generation ended.
+	LockedOut func(token claim.Token, generation uint64) (locked bool, endedAgo time.Duration, ended bool)
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -4188,7 +4201,8 @@ func (m *Machine) Claim() Claim {
 // as the decision in flight last tried to write it to the store. It never waits, where Claim waits
 // out a decision that holds the machine through its runtime call — a Sandbox relaunch waits minutes
 // for its pods — so a reader of every claim, like the operator's listing, reads View. The waiting
-// wake's moment is the pacer's estimate for its place as of this read (publishedView.due).
+// wake's moment is the pacer's estimate for its place as of this read (publishedView.due), and the
+// owed stops are a copy of the published ones (ClaimView.OwedStops).
 func (m *Machine) View() ClaimView {
 	p := m.view.Load()
 	v := p.ClaimView
@@ -4196,6 +4210,7 @@ func (m *Machine) View() ClaimView {
 	if p.WakeWaiting != nil {
 		v.WakeWaiting = &WakeWaiting{Kind: p.WakeWaiting.Kind, At: p.due()}
 	}
+	v.OwedStops = slices.Clone(p.OwedStops)
 	return v
 }
 
@@ -4340,11 +4355,15 @@ func StoredClaim(c Claim) Claim {
 // (the start and load-end lines are its record). A launch held
 // for its claim's failed launches (waitOutLaunchFailures) is published as a wake of its own kind,
 // WakeLaunchHeld, with the moment the hold ends (publishedView.until), which nothing moves: it is
-// the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The caller
-// holds mu.
+// the moment TimerRelaunch raises the launch again, and no estimate of the pacing's. The pause
+// stops the machine owes the store go with it as a copy of the mark's (ClaimView.OwedStops), which
+// oweStop and putStops change in place. The caller holds mu.
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil, AgentCopy: m.agentCopy},
 		bootRelaunchOwed: m.bootRelaunchOwed}
+	if owed := m.owedStops(); len(owed) > 0 {
+		view.OwedStops = slices.Clone(owed)
+	}
 	if m.send != nil {
 		view.SendCopy = m.send.copy
 	}
@@ -4628,6 +4647,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		}
 		if m.launchRecordsNoProcess() {
 			m.dropStale("StreamHello", "process", fmt.Sprint(ev.Generation), "none")
+			return false, nil
+		}
+	case StreamClosed:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StreamClosed", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
 			return false, nil
 		}
 	case StreamAnswered:
@@ -7910,11 +7934,15 @@ func (m *Machine) armBoot() {
 // one a tmux launch (ProvisionBound always zero) gets throughout, and so does a claim registered
 // (register, or restored there), whose agent has that long to say it is ready.
 func (m *Machine) armRegistration() {
+	m.arm(TimerRegistration, m.registrationWindow(), "")
+}
+
+func (m *Machine) registrationWindow() time.Duration {
 	grace := time.Duration(0)
 	if m.claim.State == StateLaunching {
 		grace = m.deps.Runtime.ProvisionBound()
 	}
-	m.arm(TimerRegistration, runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace), "")
+	return runtime.RegistrationDeadline(m.deps.Timeouts.Boot, m.deps.Timeouts.RegistrationIntervals, grace)
 }
 
 // arm schedules one timer of a kind for a wait, replacing any of that kind already armed. Its

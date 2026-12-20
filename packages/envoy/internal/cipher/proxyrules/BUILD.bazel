@@ -113,7 +113,6 @@ go_srcs(
 # keep
 with_tools_test(
     name = "formal_model_airlock",
-    test = "//bazel/sh:checkout.sh",
     args = [
         "--",
         "bash",
@@ -125,9 +124,9 @@ with_tools_test(
     data = [
         ":formal_model_go_srcs",
         ":tree",
+        "//:.github/ci-tools.yaml",
         "//.github/actions/install-model-tools:all_files",
         "//.github/scripts:ci-tools.sh",
-        "//:.github/ci-tools.yaml",
         "//:go_work",
         "//packages/envoy/modelreplay/fixturelock:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
@@ -137,7 +136,13 @@ with_tools_test(
     ],
     deadline = 1500,
     tags = ["exclusive"],
-    tools = ["go", "jq", "lean", "source_tree"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "go",
+        "jq",
+        "lean",
+        "source_tree",
+    ],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

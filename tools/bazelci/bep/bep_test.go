@@ -227,6 +227,50 @@ func TestCanonicalOptionsAreTheOptionsTheCommandRan(t *testing.T) {
 	}
 }
 
+func TestEachConfigurationKeepsItsOutputDirectoryAndCPU(t *testing.T) {
+	t.Parallel()
+	s := readShape(t, "flaky")
+	want := []bep.Configuration{{ID: "15645e102c68920be8875ce56059a0a8c2431a56f69c7760459feb147ac748a7", Mnemonic: "k8-fastbuild", CPU: "k8"}}
+	got := slices.Clone(s.Configurations)
+	for i := range got {
+		got[i].Event = 0
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("configurations %+v, want %+v", s.Configurations, want)
+	}
+	if r := s.TestResults[0]; r.ID.Configuration != want[0].ID {
+		t.Errorf("the result's configuration %q is not the configuration event's %q", r.ID.Configuration, want[0].ID)
+	}
+}
+
+func TestConfigurationRefusesOneIDWithTwoOutputDirectories(t *testing.T) {
+	t.Parallel()
+	event := func(mnemonic string) string {
+		return `{"id":{"configuration":{"id":"c1"}},"configuration":{"mnemonic":"` + mnemonic + `","cpu":"k8"}}` + "\n"
+	}
+	if _, err := bep.Read(strings.NewReader(event("k8-fastbuild") + event("k8-fastbuild"))); err != nil {
+		t.Errorf("the same configuration twice: %v, want it read", err)
+	}
+	if _, err := bep.Read(strings.NewReader(event("k8-fastbuild") + event("k8-opt"))); err == nil || !strings.Contains(err.Error(), "k8-opt") {
+		t.Errorf("one id with two output directories: %v, want a refusal naming the second", err)
+	}
+}
+
+func TestACompletedTestKeepsItsTimeLimit(t *testing.T) {
+	t.Parallel()
+	for shape, want := range map[string]int64{"flaky": 300, "timeout": 3} {
+		s := readShape(t, shape)
+		if len(s.Completed) != 1 || s.Completed[0].TestTimeoutSeconds != want {
+			t.Errorf("%s: completed %+v, want one test with a time limit of %d s", shape, s.Completed, want)
+		}
+	}
+	for _, c := range readShape(t, "cold").Completed {
+		if c.Label == "//:gen" && c.TestTimeoutSeconds != 0 {
+			t.Errorf("the build target //:gen has a time limit of %d s, want none", c.TestTimeoutSeconds)
+		}
+	}
+}
+
 func TestReportReferencesWithSameNameStayDistinct(t *testing.T) {
 	t.Parallel()
 	s := readShape(t, "flaky")
