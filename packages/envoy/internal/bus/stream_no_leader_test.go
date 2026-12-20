@@ -19,8 +19,7 @@ import (
 )
 
 // noLeaderWaitLine is the line a start logs once a request of its stream ensure draws the answer
-// of a cluster with no JetStream leader (sentAgain, updateStream). The test reads it as text, not
-// through the product's name, so that the rows also build against code without the wait.
+// of a cluster with no JetStream leader (sentAgain, updateStream).
 const noLeaderWaitLine = "envoy nats stream request answered that JetStream has no leader yet; sending it again"
 
 // noLeaderReply is a member's answer to a JetStream API request of kind (create, update) it
@@ -48,6 +47,11 @@ var atCreate = noLeaderForcing{read: []byte(noStreamAnswer), refused: "create"}
 
 // atRaise is the forcing of a start that raises the notification stream as it stood at read: its
 // read finds that stream, and its update draws 10008.
+
+// atPurge is the forcing of a start that migrates the notification stream's subjects off a stream
+// whose read answers with legacy role-lane subjects: its read finds that stream, and its purge
+// draws 10008. The start must retry the purge (sentAgain), not end at it.
+func atPurge(read []byte) noLeaderForcing { return noLeaderForcing{read: read, refused: "purge"} }
 func atRaise(read []byte) noLeaderForcing { return noLeaderForcing{read: read, refused: "update"} }
 
 // startMeetingNoLeader runs a start of a deployed program (ConnectOwningStream with options) on
@@ -62,8 +66,12 @@ func atRaise(read []byte) noLeaderForcing { return noLeaderForcing{read: read, r
 // start returned.
 func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLeaderForcing, thaw bool, options ...ConnectOption) (*Client, error) {
 	t.Helper()
-	member := (max(cluster.MetaLeader(), 0) + 1) % len(cluster.Servers)
-	if member == cluster.MetaLeader() {
+	leader := cluster.MetaLeader()
+	if leader < 0 {
+		t.Fatal("control: the cluster has no metadata leader before the routes are frozen")
+	}
+	member := (leader + 1) % len(cluster.Servers)
+	if member == leader {
 		t.Fatalf("control: member %d leads the JetStream metadata group, want a member that does not", member)
 	}
 	answering := testnats.Connect(t, cluster.Servers[member].URL())
@@ -145,8 +153,7 @@ func startMeetingNoLeader(t *testing.T, cluster *testnats.Cluster, forcing noLea
 
 // startOnClusterAfterNoLeader is startOnCluster through a cluster whose leader answers only after
 // the start's create drew the answer that JetStream has none (startMeetingNoLeader, atCreate). A
-// row takes it in place of startOnCluster to put its start through that answer, as the forced run
-// of stream_replicas_test.go's raise row does, which this PR's body reports as its control.
+// row takes it in place of startOnCluster to put its start through that answer.
 func startOnClusterAfterNoLeader(t *testing.T, cluster *testnats.Cluster, options ...ConnectOption) *Client {
 	t.Helper()
 	client, err := startMeetingNoLeader(t, cluster, atCreate, true, options...)
@@ -279,5 +286,51 @@ func TestNoLeaderReadsTheNoLeaderAnswerOfEitherClient(t *testing.T) {
 		if got := noLeader(row.err); got != row.want {
 			t.Errorf("%s: noLeader(%v) = %t, want %t", row.name, row.err, got, row.want)
 		}
+	}
+}
+
+// A start whose role-lane migration draws 10008 retries the purge and succeeds. The first start
+// creates the stream with subjects that include role lanes (the layout before the migration); the
+// second, whose current subjects do not, reconciles the stream and migrates: its purge draws
+// 10008 from the isolated member. With the fix, sentAgain retries within the hang guard.
+func TestAStartWhoseMigrationPurgeMeetsNoLeaderRetriesIt(t *testing.T) {
+	t.Parallel()
+	cluster := testnats.StartCluster(t, 3)
+	member := 0
+	uri := cluster.Servers[member].URL()
+	conn := testnats.Connect(t, uri)
+	js, err := conn.JetStream(nats.MaxWait(RequestTimeout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Create the stream with legacy subjects that capture role lanes.
+	legacy := *streamCfg
+	legacy.Subjects = slices.Concat(streamCarriedSubjects, roleLaneSubjects)
+	legacy.Replicas = 1
+	if _, err := js.AddStream(&legacy); err != nil {
+		t.Fatalf("create legacy stream: %v", err)
+	}
+	// Add a consumer with the old broad filter, as the migration expects.
+	if _, err := js.AddConsumer(Stream, &nats.ConsumerConfig{
+		Durable:       "legacy-consumer",
+		FilterSubject: "notifications.>",
+		AckPolicy:     nats.AckExplicitPolicy,
+	}); err != nil {
+		t.Fatalf("add legacy consumer: %v", err)
+	}
+	// Read the stream as the forced member will answer the second start.
+	read, err := conn.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.INFO."+Stream, nil)
+	if err != nil {
+		t.Fatalf("read the legacy stream: %v", err)
+	}
+	conn.Close()
+	// The second start: its reconcile migrates the subjects. Its purge draws 10008 from the
+	// isolated member; with sentAgain, it retries once the routes thaw.
+	client, err := startMeetingNoLeader(t, cluster, atPurge(read.Data), true, WithReplicas(1))
+	if err != nil {
+		t.Fatalf("the start whose migration purge met 10008: %v", err)
+	}
+	if client == nil {
+		t.Fatal("the start returned nil without an error")
 	}
 }

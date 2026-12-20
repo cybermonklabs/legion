@@ -1178,10 +1178,9 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return info.Config.Subjects, nil
 	}
 	written := func(step string, write func() error) error {
-		_, answered, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, write() })
-		if !answered {
-			return fmt.Errorf("%s %s: no answer when the wait ended: %w", step, Stream, context.Cause(ctx))
-		}
+		_, err := sentAgain(ctx, logger, step, func() (struct{}, error) {
+			return struct{}{}, write()
+		})
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
