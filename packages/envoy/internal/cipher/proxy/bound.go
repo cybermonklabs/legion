@@ -378,6 +378,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(pair{}), http.StatusForbidden, codeProtocolSwitch, "refusing an upgrade to h2c: it would carry HTTP/2 in the clear past the requests the proxy reads")
 		return
 	}
+	// The route of a call to GitHub's API (githubRoute), which every call line of the request names:
+	// its path alone until its GraphQL body, if it is one, is read below.
+	if info.host == s.gitHubAPIHost {
+		info.route = githubRoute(r.Method, r.URL.Path, githubGraphQL{})
+	}
 	// The grant behind this connection's password, read again for this request. A grant that
 	// has ended, been revoked, had its enrollment's lease lapse or had this name withheld
 	// since the CONNECT must stop at the next request on the connection, and the connection's
@@ -555,12 +560,19 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// swap, the watcher and the call line, and secret becomes the chosen secret's values.
 	var account githubAccount
 	// The GraphQL request of a call the chooser decides, read once, bounded, and put back for the
-	// call (readGitHubGraphQL); a request allow rows of an operation alone admit is read below
+	// call (readGitHubGraphQL): every reader of the call reads this one parse, the call line's
+	// route among them. A request allow rows of an operation alone admit is read below
 	// (operationRefused) where the chooser did not read it, and every other call's body streams to
-	// its service unread.
+	// its service unread, its route on GitHub's API host naming graphql alone.
 	var graphql githubGraphQL
-	if routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost); holdsPlaceholder && routed != nil {
+	routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost)
+	if holdsPlaceholder && routed != nil {
 		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+	}
+	if info.host == s.gitHubAPIHost {
+		info.route = githubRoute(r.Method, r.URL.Path, graphql)
+	}
+	if holdsPlaceholder && routed != nil {
 		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
 		// line every call writes, marked owner_lookup (ownerLookupFields).
 		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
@@ -964,16 +976,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
 		}
-		// A call to GitHub's API names its route (githubRoute) and the rate limit GitHub counted
-		// it under, so an hour of lines is counted by what each call asked and what it cost.
+		// A call to GitHub's API names the rate limit GitHub counted it under, beside the route
+		// callFields names, so an hour of lines is counted by what each call asked and what it cost.
 		if info.host == s.gitHubAPIHost {
-			fields = append(fields, "route", githubRoute(r.Method, r.URL.Path, graphql))
+			fields = append(fields, result.rate.fields()...)
 		}
-		fields = append(fields, result.rate.fields()...)
 		if aborted {
 			fields = append(fields, "aborted", true)
 		}
-		s.log.Info(callMessage, fields...)
+		// The whole list passes the cut (answer.ClipFields), the fields added after callFields'
+		// among them: ratelimit_resource is the service's own header.
+		s.log.Info(callMessage, answer.ClipFields(fields)...)
 	}
 	returned := false
 	defer func() {
@@ -1419,14 +1432,16 @@ type call struct {
 	// (requests.EndedGrant, endedOf), which the refusal of that read names, and nil for every
 	// other call and for a password no row holds.
 	ended *requests.EndedGrant
-	// user is the caller the connection's proxy credential named (proxyUser): the session, the
+	// caller is the caller the connection's proxy credential named (proxyCaller): the session, the
 	// machine and the invocation each line of the call names where it names one.
-	user proxyUser
+	caller proxyCaller
+	// route is the route of a call to the GitHub API host (githubRoute), "" for any other host.
+	route string
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
 func (info connInfo) callFor(chosen pair) call {
-	return call{grant: info.grant, host: info.host, chosen: chosen, user: info.user}
+	return call{grant: info.grant, host: info.host, chosen: chosen, caller: info.caller, route: info.route}
 }
 
 // refuse answers a call the airlock will not carry, and it is the one writer of this port's
@@ -1463,8 +1478,10 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // name the call was handled for as its secrets, once one was chosen, listed and counted by the API
 // port's rule (answer.SecretNames) - and beside them the host, the reason, the path and the
 // client's address before the caller's correlation id, and after it the issue the grant was given
-// for, the session and the runtime its enrollment names, the slot, and, for a refusal before any
-// grant, the start of the hash of the password presented (presentedPlaceholder). Never the value
+// for, the session its enrollment names or, where the proxy user names one, that user's session,
+// that user's machine and invocation, the runtime the enrollment names, the slot, and, for a
+// refusal before any grant, the start of the hash of the password presented
+// (presentedPlaceholder). Never the value
 // and never the placeholder: no field is read from a header the swap puts one in, nor from the
 // body, and the password is written as a hash alone. The method, the host, the path and the
 // correlation id (X-Correlation-Id) are the caller's own text, and a reason may quote the host
@@ -1507,18 +1524,13 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 		session, runtime, placeholderGrant = c.ended.SessionID, c.ended.RuntimeID, c.ended.GrantID
 	}
 	// A session the caller's proxy user names is the session the call was made for, which the
-	// grant's own cannot say: every session of a box spends its enrollment's grant.
-	if c.user.session != "" {
-		session = c.user.session
+	// grant's own cannot say: every session of a box spends its enrollment's grant. Where the user
+	// names none, the line names the grant's.
+	caller := c.caller
+	if caller.session == "" {
+		caller.session = session
 	}
-	if session != "" {
-		trailing = append(trailing, "session", session)
-	}
-	for _, field := range [...]struct{ name, value string }{{"machine", c.user.machine}, {"invocation", c.user.invocation}} {
-		if field.value != "" {
-			trailing = append(trailing, field.name, field.value)
-		}
-	}
+	trailing = append(trailing, caller.fields()...)
 	if runtime != "" {
 		trailing = append(trailing, "runtime", runtime)
 	}
@@ -1585,8 +1597,14 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 		fields = append(fields, "reason", reason)
 	}
 	// Who the call was made for, where its proxy user names it: the session, the machine and the
-	// one gh invocation (proxyUser). The grant's enrollment names none of the three.
-	fields = append(fields, c.user.fields()...)
+	// one gh invocation (proxyCaller). The grant's enrollment names none of the three.
+	fields = append(fields, c.caller.fields()...)
+	// The route of a call to GitHub's API: the path with each part that names one object a
+	// placeholder, or a GraphQL call's operation and field (githubRoute). It keeps each segment no
+	// rule makes a placeholder as the caller wrote it, so it is cut as every caller's text is.
+	if c.route != "" {
+		fields = append(fields, "route", c.route)
+	}
 	return answer.ClipFields(fields)
 }
 

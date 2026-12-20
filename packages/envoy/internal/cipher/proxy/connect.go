@@ -29,9 +29,9 @@ import (
 // resolves anywhere but where upstreamAddresses allows. reads is the context of the CONNECT's
 // grant reads (grantReads), which its enrollment read runs under; the lookup, the dial and the
 // tunnel keep the request's own, since a tunnel runs for as long as its service answers. user is
-// the caller the CONNECT's proxy credential named, which the decrypted connection carries for its
-// calls' lines.
-func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyUser, grant requests.AirlockConnection) {
+// the caller the CONNECT's proxy credential named, which each refusal of the CONNECT names, and
+// which the decrypted connection carries for its calls' lines.
+func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection) {
 	target := r.Host
 	if _, _, err := net.SplitHostPort(target); err != nil {
 		target = net.JoinHostPort(target, "443")
@@ -43,7 +43,7 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 	// placeholder among it.
 	host, port, err := net.SplitHostPort(target)
 	if err != nil {
-		s.refuse(w, r, call{grant: grant, host: requestHost(r)}, http.StatusBadRequest, codeConnectTarget, fold.ASCII(r.Host)+" is no host and port")
+		s.refuse(w, r, call{grant: grant, host: requestHost(r), caller: user}, http.StatusBadRequest, codeConnectTarget, fold.ASCII(r.Host)+" is no host and port")
 		return
 	}
 	// An address literal written as every address check reads it (netaddr.Host): the bound-host
@@ -54,12 +54,12 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 	// port: the text that is no port is the command's own, which may be anything at all.
 	connectPort, ok := portNumber(port)
 	if !ok {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusBadRequest, codeConnectTarget, "the CONNECT to "+host+" names no port from 1 to 65535")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusBadRequest, codeConnectTarget, "the CONNECT to "+host+" names no port from 1 to 65535")
 		return
 	}
 	port = strconv.FormatUint(uint64(connectPort), 10)
 	target = net.JoinHostPort(host, port)
-	if s.mintedHostOnly(w, r, grant, host, connectPort) {
+	if s.mintedHostOnly(w, r, user, grant, host, connectPort) {
 		return
 	}
 	// Whether this CONNECT may be decrypted and read: whether a (name, slot) pair of the grant,
@@ -80,7 +80,7 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 	// about and another port of one name is another service.
 	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, connectPort)
 	if err != nil {
-		s.refuseRead(reads, w, r, call{grant: grant, host: host}, "enrollment", err)
+		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
 		return
 	}
 	// The addresses this name has, read and checked once: the tunnel below dials these and
@@ -97,7 +97,7 @@ func (s *Server) serveConnect(reads context.Context, w http.ResponseWriter, r *h
 		addrs, err = s.checkedAddresses(r.Context(), host, port)
 	}
 	if err != nil {
-		s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeAddressRefused, err.Error())
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
 		return
 	}
 	hijacker, ok := w.(http.Hijacker)
@@ -133,12 +133,13 @@ func portNumber(port string) (uint16, bool) {
 // reads, so its placeholder opens no tunnel and no plain forward to any other host or port, and is no
 // egress password of the broker's address. Every other grant keeps the airlock's rule that it
 // blocks nothing it does not bind. It is answered before anything is resolved or dialled, with
-// codeMintedHostOnly and the rule's words.
-func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, grant requests.AirlockConnection, host string, port uint16) bool {
+// codeMintedHostOnly and the rule's words, and its line names user, the caller the request's
+// proxy credential named, as every refusal's line does.
+func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, user proxyCaller, grant requests.AirlockConnection, host string, port uint16) bool {
 	if !grant.Minted || len(candidates(s.grants.AirlockRules(), grant, host, port)) > 0 {
 		return false
 	}
-	s.refuse(w, r, call{grant: grant, host: host}, http.StatusForbidden, codeMintedHostOnly,
+	s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeMintedHostOnly,
 		"a minted capability's grant carries its requests to the host its grant binds and nowhere else: refusing "+net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10)))
 	return true
 }
@@ -150,7 +151,7 @@ func (s *Server) mintedHostOnly(w http.ResponseWriter, r *http.Request, grant re
 // grant again with that password and builds its own candidates from what that read answers
 // (serveBound), so a grant that ends or a name that is withheld between two requests stops at
 // the second one.
-func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyUser, grant requests.AirlockConnection, target, host string, port uint16) {
+func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, placeholder string, user proxyCaller, grant requests.AirlockConnection, target, host string, port uint16) {
 	client, err := hijack(hijacker)
 	if err != nil {
 		return
@@ -184,7 +185,7 @@ func (s *Server) connectBound(w http.ResponseWriter, hijacker http.Hijacker, pla
 		},
 	})
 	connection := net.Conn(decrypted)
-	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, user: user, grant: grant, cut: cut})
+	s.conns.Store(connection, connInfo{target: target, host: host, port: port, password: placeholder, caller: user, grant: grant, cut: cut})
 	s.track(connection)
 	if !s.innerLn.hand(connection) {
 		// The drain closed the listener between the hijack and here.

@@ -29,8 +29,10 @@ func githubRoute(method, path string, graphql githubGraphQL) string {
 // and the repository after /repos/ ({owner}/{repo}), the owner after /orgs/ and /users/
 // ({owner}), each segment of digits alone ({id}: a run, a job, a pull request, an issue, a
 // repository's id), each 40-hex commit ({sha}), and the whole rest of a path after contents,
-// compare and branches, and after git/refs ({path}), which is a file's path or a ref of its own
-// and may hold slashes. Every other segment is one of GitHub's own words and stays as written.
+// compare and branches, after git/refs, git/ref and git/matching-refs, and after releases/tags
+// ({path}), which is a file's path, a ref or a tag of its own and may hold slashes. Every other
+// segment stays as written: a word of GitHub's own, or a name no rule here templates. A trailing
+// slash stays too, since GitHub answers such a path 404 and it is another call.
 func restRoute(path string) string {
 	segments := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	out := make([]string, 0, len(segments))
@@ -41,7 +43,7 @@ func restRoute(path string) string {
 			out = append(out, "{owner}")
 		case i == 2 && segments[0] == "repos":
 			out = append(out, "{repo}")
-		case i > 0 && rest(segments, i):
+		case i > 0 && rest(out):
 			out = append(out, "{path}")
 			i = len(segments)
 		case segment != "" && allDigits(segment):
@@ -55,14 +57,20 @@ func restRoute(path string) string {
 	return "/" + strings.Join(out, "/")
 }
 
-// rest reports whether segments[i] starts the part of a path that is a file's path or a ref: the
-// segment after contents, compare or branches, or after git/refs.
-func rest(segments []string, i int) bool {
-	switch segments[i-1] {
+// rest reports whether the segment after route, the route so far, starts the part of a path that
+// is a file's path, a ref or a tag: the segment after contents, compare or branches, after
+// git/refs, git/ref or git/matching-refs, or after releases/tags. The words are read from the
+// route, not the path, so an owner or a repository named contents, git or releases is a
+// placeholder there and starts nothing.
+func rest(route []string) bool {
+	n := len(route)
+	switch route[n-1] {
 	case "contents", "compare", "branches":
 		return true
-	case "refs":
-		return i >= 2 && segments[i-2] == "git"
+	case "refs", "ref", "matching-refs":
+		return n >= 2 && route[n-2] == "git"
+	case "tags":
+		return n >= 2 && route[n-2] == "releases"
 	}
 	return false
 }
@@ -81,43 +89,68 @@ func isCommitSHA(s string) bool {
 	return true
 }
 
-// graphqlRoute is "graphql <operation> <field>": the type of the document's operation, query where
-// it opens with a bare selection set, and the first field that operation selects (the field after
+// graphqlRoute is "graphql <operation> <field>": the type of the operation GitHub runs, query
+// where it is a bare selection set, and the first field that operation selects (the field after
 // an alias, not the alias), read from the document's tokens (graphQLTokens), which hold no comment
-// and read each string as one token, so no field is read from inside either. The operation's name,
-// its variable definitions and its directives are passed over, and so is every fragment
-// definition before it. A request that was not read, or a document this reader cannot follow to a
-// field, is "graphql" alone or "graphql <operation>", never a guess.
+// and read each string as one token, so no field is read from inside either. The operation GitHub
+// runs is the one the body's operationName names, and, where the body names none, the document's
+// one operation: a document of two operations and no operationName is one GitHub refuses, and its
+// route is "graphql" alone. Every operation of another name, and every fragment definition, is
+// passed over whole, and so are the operation's name, its variable definitions and its
+// directives. A request that was not read, or a document this reader cannot follow to a field, is
+// "graphql" alone or "graphql <operation>", never a guess.
 func graphqlRoute(graphql githubGraphQL) string {
 	if !graphql.read {
 		return "graphql"
 	}
 	tokens := graphql.tokens
+	// picked is the route of the one operation of a body that names none, once it is read.
+	picked := ""
 	for i := 0; i < len(tokens); {
 		token := tokens[i]
+		// operation is the definition's type, "" for a fragment; name the operation's name; open
+		// the index of the "{" that opens the definition's selection set.
+		operation, name, open := "", "", i
+		var found bool
 		switch {
 		case token.kind == 'p' && token.text == "{":
-			return graphqlNamed("query", graphqlFirstField(tokens[i+1:]))
-		case token.kind == 'n' && token.text == "fragment":
-			// fragment Name on Type @directives { ... }: passed over whole.
-			open, found := graphqlSkipTo(tokens, i+1, "{")
-			if !found {
-				return "graphql"
-			}
-			end, closed := graphqlSkipBalanced(tokens, open+1, "{", "}")
-			if !closed {
-				return "graphql"
-			}
-			i = end
+			operation = "query"
 		case token.kind == 'n' && (token.text == "query" || token.text == "mutation" || token.text == "subscription"):
-			open, found := graphqlSkipTo(tokens, i+1, "{")
-			if !found {
-				return "graphql " + token.text
+			operation = token.text
+			if i+1 < len(tokens) && tokens[i+1].kind == 'n' {
+				name = tokens[i+1].text
 			}
-			return graphqlNamed(token.text, graphqlFirstField(tokens[open+1:]))
+			if open, found = graphqlSkipTo(tokens, i+1, "{"); !found {
+				if picked != "" || (graphql.operationName != "" && name != graphql.operationName) {
+					return "graphql"
+				}
+				return "graphql " + operation
+			}
+		case token.kind == 'n' && token.text == "fragment":
+			// fragment Name on Type @directives { ... }: passed over whole below.
+			if open, found = graphqlSkipTo(tokens, i+1, "{"); !found {
+				return "graphql"
+			}
 		default:
 			return "graphql"
 		}
+		switch {
+		case operation == "":
+		case graphql.operationName != "" && name == graphql.operationName:
+			return graphqlNamed(operation, graphqlFirstField(tokens[open+1:]))
+		case graphql.operationName == "" && picked != "":
+			return "graphql"
+		case graphql.operationName == "":
+			picked = graphqlNamed(operation, graphqlFirstField(tokens[open+1:]))
+		}
+		end, closed := graphqlSkipBalanced(tokens, open+1, "{", "}")
+		if !closed {
+			break
+		}
+		i = end
+	}
+	if picked != "" {
+		return picked
 	}
 	return "graphql"
 }
