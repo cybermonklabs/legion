@@ -40,6 +40,7 @@ filegroup(
         ":all_files",
         "//packages/envoy/infra/aws:all_files",
         "//packages/envoy/infra/aws/rendering:all_files",
+        "//packages/envoy/infra/barrierread:all_files",
         "//packages/envoy/infra/buckets:all_files",
         "//packages/envoy/infra/cmd/envoy-infra:all_files",
         "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:all_files",

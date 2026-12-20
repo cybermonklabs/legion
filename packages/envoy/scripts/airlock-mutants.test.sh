@@ -44,6 +44,36 @@
 #     run fails. The unpatched copy still runs both protocols;
 #   - an invalid protocol or two `# fails in:` lines are refused;
 #   - a deadline of 30s or an invalid duration is refused.
+#
+# The fixture packages/envoy and packages/envoy/infra are Go modules, as in the tree, and the
+# stand-in go refuses a package built from a module that does not hold it, or without GOWORK=off.
+# Its nats fixture packages (natsgrant, infra/routes, infra/core) hold a fixture.go that says each
+# test's outcome, `// <Test>[/<row>...]=<pass|fail|skip|hangs|callout> [<seconds>] [writes]`; the
+# stand-in go answers each with another stand-in binary, which prints go test's nested RUN lines and
+# indented verdicts, takes `<seconds>` for the time the test took (a deadline shorter than that is a
+# hang), and for `callout` passes while the calloutd that ENVOY_TEST_BINARIES names under TEST_SRCDIR
+# says grant=narrow, and gives no verdict where there is none. The stand-in go builds calloutd,
+# whose version names its tree, from internal/cipher/natscallout/fixture.go's GRANT line, and fails to build
+# it once internal/testnats/cmd/calloutd/main.go says BUILDS=no. For the nats-* class it holds the
+# script to:
+#   - a mutant its named test catches is PASS, prints the test's BASELINE, runs the unpatched test on
+#     $TMPDIR/airlock-mutants/original under the 30m baseline deadline and the patched one on
+#     $TMPDIR/airlock-mutants/copy, and the run exits 0; one its named test does not catch is FAIL and
+#     the run exits 1;
+#   - a header with no `# package:` line, a package that names no test, or two patches of one name
+#     is refused before anything runs, and the run exits 2, as for an invalid baseline deadline;
+#   - a mutant naming tests of two packages is caught only when both fail, and a package under
+#     ./infra/ is built from the copy's infra module;
+#   - a subtest of one level and of two levels is run by its anchored levels and its indented
+#     verdict counts;
+#   - a mutant named twice runs and prints its baseline once;
+#   - a baseline longer than AIRLOCK_MUTANT_RUN_TIMEOUT still passes, and sizes the patched run's
+#     deadline at twice the baseline plus 30s;
+#   - a baseline that fails, skips or gives no verdict leaves the mutant UNKNOWN, and so does a
+#     patched run that gives no verdict or a calloutd that does not build from the patched copy;
+#   - an ./infra/core/ test reaches the calloutd built from its own tree, unpatched and patched, by
+#     cmdtest's ENVOY_TEST_BINARIES manifest and TEST_SRCDIR;
+#   - a patched copy that is not the unpatched tree once the patch is reversed fails the run.
 set -uo pipefail
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -136,8 +166,83 @@ proxy_mutant proxy-fixture-duplicate pass http/1.1 http/1.1
 proxy_mutant proxy-fixture-skips skips
 proxy_mutant proxy-fixture-crashes crashes
 
-export FIXTURE_RUNS="$work/runs"
-unset AIRLOCK_MUTANT_RUN_TIMEOUT AIRLOCK_PROXY_TEST_PROTOCOL
+printf 'module github.com/sjawhar/envoy\n' >"$envoy/go.mod"
+mkdir -p "$envoy/infra" "$envoy/natsgrant/testdata/mutants" "$envoy/infra/routes/testdata/mutants" \
+	"$envoy/infra/core/testdata/mutants" "$envoy/internal/cipher/natscallout" "$envoy/internal/testnats/cmd/calloutd"
+printf 'module github.com/sjawhar/envoy/infra\n' >"$envoy/infra/go.mod"
+cat >"$envoy/natsgrant/fixture.go" <<'EOF'
+package natsgrant
+
+// nats fixture
+// TestNatsGrant=pass
+// TestNatsHole=pass
+// TestNatsRows/narrow=pass
+// TestNatsRows/held/narrow=pass
+// TestNatsSlow=pass 40
+// TestNatsBaselineFails=fail
+// TestNatsBaselineSkips=skip
+// TestNatsBaselineHangs=hangs
+// TestNatsHangs=pass
+// TestNatsWrites=pass
+EOF
+printf 'package routes\n\n// nats fixture\n// TestRoutes=pass\n' >"$envoy/infra/routes/fixture.go"
+printf 'package core\n\n// nats fixture\n// TestCalloutGrantIsNarrow=callout\n' >"$envoy/infra/core/fixture.go"
+printf 'package natscallout\n\n// GRANT=narrow\n' >"$envoy/internal/cipher/natscallout/fixture.go"
+printf 'package main\n\n// BUILDS=yes\n' >"$envoy/internal/testnats/cmd/calloutd/main.go"
+nats_diff() { # <file under packages/envoy> <one of its lines> <the line a patch writes in its place>
+	diff -u --label "a/packages/envoy/$1" --label "b/packages/envoy/$1" "$envoy/$1" <(sed "s|^$2\$|$3|" "$envoy/$1")
+}
+nats_mutant() { # <registered directory> <name> <header line>...; its diff on stdin
+	{
+		printf '# %s: a fixture nats mutant.\n' "$2"
+		printf '%s\n' "${@:3}"
+		echo
+		cat
+	} >"$envoy/$1/testdata/mutants/$2.patch"
+}
+nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
+	nats_mutant natsgrant nats-fixture-caught '# package: ./natsgrant/' '# must fail: TestNatsGrant'
+nats_diff natsgrant/fixture.go '// TestNatsHole=pass' '// TestNatsHole=pass 0' |
+	nats_mutant natsgrant nats-fixture-missed '# package: ./natsgrant/' '# must fail: TestNatsHole'
+nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
+	nats_mutant natsgrant nats-fixture-no-package '# must fail: TestNatsGrant'
+nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
+	nats_mutant natsgrant nats-fixture-package-without-test '# package: ./natsgrant/'
+for dir in natsgrant infra/routes; do
+	nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
+		nats_mutant "$dir" nats-fixture-twice '# package: ./natsgrant/' '# must fail: TestNatsGrant'
+done
+{
+	nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail'
+	nats_diff infra/routes/fixture.go '// TestRoutes=pass' '// TestRoutes=fail'
+} | nats_mutant infra/routes nats-fixture-two-packages '# package: ./natsgrant/' '# must fail: TestNatsGrant' \
+	'# package: ./infra/routes/' '# must fail: TestRoutes'
+nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
+	nats_mutant infra/routes nats-fixture-two-packages-one-missed '# package: ./natsgrant/' '# must fail: TestNatsGrant' \
+		'# package: ./infra/routes/' '# must fail: TestRoutes'
+nats_diff natsgrant/fixture.go '// TestNatsRows/narrow=pass' '// TestNatsRows/narrow=fail' |
+	nats_mutant natsgrant nats-fixture-subtest '# package: ./natsgrant/' '# must fail: TestNatsRows/narrow'
+nats_diff natsgrant/fixture.go '// TestNatsRows/held/narrow=pass' '// TestNatsRows/held/narrow=fail' |
+	nats_mutant natsgrant nats-fixture-subtest-two-levels '# package: ./natsgrant/' '# must fail: TestNatsRows/held/narrow'
+nats_diff natsgrant/fixture.go '// TestNatsSlow=pass 40' '// TestNatsSlow=fail 40' |
+	nats_mutant natsgrant nats-fixture-slow '# package: ./natsgrant/' '# must fail: TestNatsSlow'
+for outcome in Fails Skips Hangs; do
+	nats_diff natsgrant/fixture.go '// TestNatsGrant=pass' '// TestNatsGrant=fail' |
+		nats_mutant natsgrant "nats-fixture-baseline-${outcome,}" '# package: ./natsgrant/' "# must fail: TestNatsBaseline$outcome"
+done
+nats_diff natsgrant/fixture.go '// TestNatsHangs=pass' '// TestNatsHangs=hangs' |
+	nats_mutant natsgrant nats-fixture-hangs '# package: ./natsgrant/' '# must fail: TestNatsHangs'
+nats_diff natsgrant/fixture.go '// TestNatsWrites=pass' '// TestNatsWrites=fail 0 writes' |
+	nats_mutant natsgrant nats-fixture-writes '# package: ./natsgrant/' '# must fail: TestNatsWrites'
+nats_diff internal/cipher/natscallout/fixture.go '// GRANT=narrow' '// GRANT=wide' |
+	nats_mutant infra/core nats-fixture-callout '# package: ./infra/core/' '# must fail: TestCalloutGrantIsNarrow'
+{
+	nats_diff internal/cipher/natscallout/fixture.go '// GRANT=narrow' '// GRANT=wide'
+	nats_diff internal/testnats/cmd/calloutd/main.go '// BUILDS=yes' '// BUILDS=no'
+} | nats_mutant infra/core nats-fixture-calloutd-breaks '# package: ./infra/core/' '# must fail: TestCalloutGrantIsNarrow'
+
+export FIXTURE_RUNS="$work/runs" FIXTURE_NATS_RUNS="$work/nats-runs" FIXTURE_BUILDS="$work/builds" FIXTURE_TMP="$work"
+unset AIRLOCK_MUTANT_RUN_TIMEOUT AIRLOCK_MUTANT_BASELINE_TIMEOUT AIRLOCK_PROXY_TEST_PROTOCOL
 cat >"$work/bin/fixture.test" <<'EOF'
 #!/usr/bin/env bash
 run=""
@@ -200,12 +305,132 @@ exit "$status"
 EOF
 chmod +x "$work/bin/fixture.test"
 
+cat >"$work/bin/nats.test" <<'EOF'
+#!/usr/bin/env bash
+run=""
+deadline=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-test.run) run="$2"; shift ;;
+	-test.timeout) deadline="$2"; shift ;;
+	esac
+	shift
+done
+root="${PWD%%/packages/envoy/*}"
+tree="$root"
+case "$root" in
+"$FIXTURE_TMP/airlock-mutants/original") tree=original ;;
+"$FIXTURE_TMP/airlock-mutants/copy") tree=copy ;;
+esac
+printf '%s ./%s/ %s %s\n' "$tree" "${PWD#"$root"/packages/envoy/}" "$run" "$deadline" >>"$FIXTURE_NATS_RUNS"
+name="$(sed 's|\$/^|/|g; s|^\^||; s|\$$||' <<<"$run")"
+outcome="$(sed -n "s|^// $name=||p" fixture.go)"
+if [[ -z "$outcome" ]]; then
+	printf 'testing: warning: no tests to run\nPASS\n'
+	exit 0
+fi
+read -r verdict seconds writes <<<"$outcome"
+seconds="${seconds:-0}"
+IFS=/ read -ra levels <<<"$name"
+path=""
+for level in "${levels[@]}"; do
+	path="${path:+$path/}$level"
+	echo "=== RUN   $path"
+done
+if [[ "$verdict" == hangs || "${deadline%s}" -lt "$seconds" ]]; then
+	printf 'panic: test timed out after %s\n\trunning tests:\n\t\t%s (%s)\n' "$deadline" "$name" "$deadline"
+	exit 2
+fi
+if [[ "$verdict" == callout ]]; then
+	# The calloutd cmdtest starts is the one the manifest names under TEST_SRCDIR. With none, the
+	# stand-in gives no verdict, so a run that misses it never reads as a catch.
+	calloutd="${TEST_SRCDIR:-}/.test-bin/calloutd"
+	if [[ "${ENVOY_TEST_BINARIES:-}" != '{"command":"calloutd","binaries":[{"flags":[],"path":".test-bin/calloutd"}]}' ||
+		-z "${TEST_SRCDIR:-}" || ! -x "$calloutd" ]]; then
+		printf 'panic: no calloutd: ENVOY_TEST_BINARIES=%s TEST_SRCDIR=%s\n' "${ENVOY_TEST_BINARIES:-}" "${TEST_SRCDIR:-}"
+		exit 2
+	fi
+	verdict=fail
+	if [[ "$("$calloutd")" == *" grant=narrow" ]]; then
+		verdict=pass
+	fi
+fi
+if [[ "$writes" == writes ]]; then
+	: >stray.txt
+fi
+word=PASS
+case "$verdict" in
+fail) word=FAIL ;;
+skip)
+	word=SKIP
+	echo "    fixture_test.go:1: the stand-in skips"
+	;;
+esac
+indent=""
+path=""
+for level in "${levels[@]}"; do
+	path="${path:+$path/}$level"
+	shown="$word"
+	if [[ "$path" != "$name" && "$word" == SKIP ]]; then
+		shown=PASS
+	fi
+	printf '%s--- %s: %s (%s.00s)\n' "$indent" "$shown" "$path" "$seconds"
+	indent="$indent    "
+done
+if [[ "$word" == FAIL ]]; then
+	echo FAIL
+	exit 1
+fi
+echo PASS
+EOF
+chmod +x "$work/bin/nats.test"
+
 cat >"$work/bin/go" <<'EOF'
 #!/usr/bin/env bash
-[ "$1" = test ] || { echo "stand-in go: only go test is answered, not $*" >&2; exit 2; }
+root="${PWD%%/packages/envoy*}"
+tree="$root"
+case "$root" in
+"$FIXTURE_TMP/airlock-mutants/original") tree=original ;;
+"$FIXTURE_TMP/airlock-mutants/copy") tree=copy ;;
+esac
+# go refuses a package of a module nested below the one it runs in.
+in_module() { # <package>
+	local dir=. part parts
+	if [[ "${GOWORK:-}" != off || ! -f go.mod ]]; then
+		echo "stand-in go: run from a module's root with GOWORK=off, not from $PWD" >&2
+		return 1
+	fi
+	IFS=/ read -ra parts <<<"${1#./}"
+	for part in "${parts[@]}"; do
+		dir="$dir/$part"
+		if [[ -f "$dir/go.mod" ]]; then
+			echo "main module does not contain package $1" >&2
+			return 1
+		fi
+	done
+	[[ -d "$1" ]] || { echo "stand-in go: no package $1 in $PWD" >&2; return 1; }
+}
+if [[ "$1" == build && "$2" == -o && "$4" == ./internal/testnats/cmd/calloutd ]]; then
+	in_module "$4" || exit 1
+	if grep -Fxq '// BUILDS=no' "$4/main.go"; then
+		echo "$4/main.go:3:1: syntax error: the stand-in's calloutd does not build" >&2
+		exit 1
+	fi
+	grant="$(sed -n 's|^// GRANT=||p' internal/cipher/natscallout/fixture.go)"
+	printf 'calloutd %s grant=%s\n' "$tree" "$grant" >>"$FIXTURE_BUILDS"
+	printf '#!/usr/bin/env bash\necho "calloutd root=%s grant=%s"\n' "$root" "$grant" >"$3" && chmod +x "$3"
+	exit
+fi
+[ "$1" = test ] || { echo "stand-in go: only go test and calloutd's go build are answered, not $*" >&2; exit 2; }
 shift
 if [[ "$1" == -c && "$2" == -o ]]; then
-	cp "$(dirname "$0")/fixture.test" "$3"
+	in_module "$4" || exit 1
+	binary=fixture.test
+	if grep -Fxq '// nats fixture' "$4/fixture.go"; then
+		binary=nats.test
+		printf 'test %s %s %s\n' "$tree" "${PWD#"$root"/}" "$4" >>"$FIXTURE_BUILDS"
+	fi
+	cp "$(dirname "$0")/$binary" "$3"
 	exit $?
 fi
 run=""
@@ -232,11 +457,14 @@ check() { # <label> <want exit> <want text> <run's output> <run's exit>
 		failures=$((failures + 1))
 	fi
 }
+check_log() { # <label> <log file> <want log>
+	local actual status=0
+	actual="$(<"$2")"
+	[[ "$actual" == "$3" ]] || status=1
+	check "$1" 0 "$3" "$actual" "$status"
+}
 check_runs() { # <label> <want run log>
-	local actual_runs runs_status=0
-	actual_runs="$(<"$FIXTURE_RUNS")"
-	[[ "$actual_runs" == "$2" ]] || runs_status=1
-	check "$1" 0 "$2" "$actual_runs" "$runs_status"
+	check_log "$1" "$FIXTURE_RUNS" "$2"
 }
 run() { # <database url, or "" for none> <args...>
 	local url="$1"
@@ -339,6 +567,104 @@ check "a proxy mutant naming h3 is refused" 1 \
 out="$(run "" proxy-fixture-duplicate)"
 check "a proxy mutant with two fails-in lines is refused" 1 \
 	"FAIL: proxy-fixture-duplicate — the patch header has more than one '# fails in:' line" "$out" $?
+
+: >"$FIXTURE_NATS_RUNS"
+out="$(run "" nats-fixture-caught)"
+status=$?
+check "a nats-* mutant its named test catches is caught" 0 \
+	"PASS: nats-fixture-caught — caught by each test it names: ./natsgrant/ TestNatsGrant" "$out" $status
+check "a nats-* mutant prints its named test's baseline" 0 "BASELINE: ./natsgrant/ TestNatsGrant 0" "$out" $status
+check "a nats-* mutant's patched run takes the 90s minimum over a short baseline" 0 \
+	"DEADLINE: ./natsgrant/ TestNatsGrant 90s" "$out" $status
+check_log "a nats-* mutant's test runs on the original under the baseline deadline, then on the patched copy" \
+	"$FIXTURE_NATS_RUNS" $'original ./natsgrant/ ^TestNatsGrant$ 1800s\ncopy ./natsgrant/ ^TestNatsGrant$ 90s'
+
+out="$(run "" nats-fixture-missed)"
+check "a nats-* mutant its named test does not catch fails the run" 1 \
+	"FAIL: nats-fixture-missed — not caught by every test it names: ./natsgrant/ TestNatsHole (passed)" "$out" $?
+
+out="$(run "" nats-fixture-no-package)"
+check "a nats-* mutant whose header names no package is refused" 2 \
+	"airlock-mutants: nats-fixture-no-package: the patch header names no package" "$out" $?
+
+out="$(run "" nats-fixture-package-without-test)"
+check "a nats-* mutant whose package names no test is refused" 2 \
+	"airlock-mutants: nats-fixture-package-without-test: the patch header's '# package: ./natsgrant/' names no test" "$out" $?
+
+out="$(run "" nats-fixture-twice)"
+check "two nats-* patches of one name are refused" 2 "airlock-mutants: two patches are named nats-fixture-twice" "$out" $?
+
+out="$(AIRLOCK_MUTANT_BASELINE_TIMEOUT=soon run "" nats-fixture-caught)"
+check "an invalid baseline deadline exits 2" 2 "invalid AIRLOCK_MUTANT_BASELINE_TIMEOUT soon" "$out" $?
+
+: >"$FIXTURE_BUILDS"
+out="$(run "" nats-fixture-two-packages)"
+check "a nats-* mutant naming tests of two packages is caught when both fail" 0 \
+	"PASS: nats-fixture-two-packages — caught by each test it names: ./natsgrant/ TestNatsGrant, ./infra/routes/ TestRoutes" "$out" $?
+check_log "a package under ./infra/ is built from the infra module, unpatched and patched" "$FIXTURE_BUILDS" \
+	$'test original packages/envoy ./natsgrant/\ntest original packages/envoy/infra ./routes/\ntest copy packages/envoy ./natsgrant/\ntest copy packages/envoy/infra ./routes/'
+
+out="$(run "" nats-fixture-two-packages-one-missed)"
+check "a nats-* mutant naming tests of two packages is a hole when one passes" 1 \
+	"FAIL: nats-fixture-two-packages-one-missed — not caught by every test it names: ./infra/routes/ TestRoutes (passed)" "$out" $?
+
+: >"$FIXTURE_NATS_RUNS"
+out="$(run "" nats-fixture-subtest nats-fixture-subtest-two-levels)"
+check "a subtest of one level and one of two levels are caught by their indented verdicts" 0 "2 mutants, each caught" "$out" $?
+check_log "each level of a subtest's name is anchored in -test.run" "$FIXTURE_NATS_RUNS" \
+	$'original ./natsgrant/ ^TestNatsRows$/^narrow$ 1800s\ncopy ./natsgrant/ ^TestNatsRows$/^narrow$ 90s\noriginal ./natsgrant/ ^TestNatsRows$/^held$/^narrow$ 1800s\ncopy ./natsgrant/ ^TestNatsRows$/^held$/^narrow$ 90s'
+
+: >"$FIXTURE_NATS_RUNS"
+out="$(run "" nats-fixture-caught nats-fixture-caught)"
+status=$?
+check "a nats-* mutant named twice is caught twice" 0 "2 mutants, each caught" "$out" $status
+baselines="$(grep -c '^BASELINE: ./natsgrant/ TestNatsGrant ' <<<"$out")"
+once=0
+[[ "$baselines" == 1 ]] || once=1
+check "a baseline named twice prints its line once" 0 "1" "$baselines" $once
+check_log "a baseline named twice runs once" "$FIXTURE_NATS_RUNS" \
+	$'original ./natsgrant/ ^TestNatsGrant$ 1800s\ncopy ./natsgrant/ ^TestNatsGrant$ 90s\ncopy ./natsgrant/ ^TestNatsGrant$ 90s'
+
+: >"$FIXTURE_NATS_RUNS"
+out="$(AIRLOCK_MUTANT_RUN_TIMEOUT=31s run "" nats-fixture-slow)"
+status=$?
+check "a baseline longer than the patched run's minimum deadline still qualifies" 0 "PASS: nats-fixture-slow" "$out" $status
+check "the slow baseline prints its 40 seconds" 0 "BASELINE: ./natsgrant/ TestNatsSlow 40" "$out" $status
+check "the patched run's deadline is twice the baseline plus 30s" 0 "DEADLINE: ./natsgrant/ TestNatsSlow 110s" "$out" $status
+check_log "the slow test runs under the baseline deadline, then under the sized one" "$FIXTURE_NATS_RUNS" \
+	$'original ./natsgrant/ ^TestNatsSlow$ 1800s\ncopy ./natsgrant/ ^TestNatsSlow$ 110s'
+
+out="$(AIRLOCK_MUTANT_BASELINE_TIMEOUT=35s run "" nats-fixture-slow)"
+check "a baseline past AIRLOCK_MUTANT_BASELINE_TIMEOUT leaves the mutant UNKNOWN" 3 \
+	"UNKNOWN: nats-fixture-slow — its named tests fail without the mutant: ./natsgrant/ TestNatsSlow (no verdict: its deadline or a kill ended it)" "$out" $?
+
+for outcome in "fails failed" "skips skipped" "hangs no verdict: its deadline or a kill ended it"; do
+	read -r name result <<<"$outcome"
+	out="$(run "" "nats-fixture-baseline-$name")"
+	check "a baseline that $name leaves the mutant UNKNOWN" 3 \
+		"UNKNOWN: nats-fixture-baseline-$name — its named tests fail without the mutant: ./natsgrant/ TestNatsBaseline${name^} ($result)" "$out" $?
+done
+
+out="$(run "" nats-fixture-hangs)"
+check "a patched run with no verdict leaves the mutant UNKNOWN, never caught" 3 \
+	"UNKNOWN: nats-fixture-hangs — a test it names gave no verdict: ./natsgrant/ TestNatsHangs (no verdict: its deadline or a kill ended it)" "$out" $?
+
+: >"$FIXTURE_BUILDS"
+out="$(run "" nats-fixture-callout)"
+check "an ./infra/core/ test reaches the calloutd its own patched tree built" 0 \
+	"PASS: nats-fixture-callout — caught by each test it names: ./infra/core/ TestCalloutGrantIsNarrow" "$out" $?
+check_log "calloutd is built in the unpatched and the patched tree before their test binaries" "$FIXTURE_BUILDS" \
+	$'calloutd original grant=narrow\ntest original packages/envoy/infra ./core/\ncalloutd copy grant=wide\ntest copy packages/envoy/infra ./core/'
+
+out="$(run "" nats-fixture-calloutd-breaks)"
+check "a calloutd that does not build from the patched copy leaves the mutant UNKNOWN, never caught" 3 \
+	"UNKNOWN: nats-fixture-calloutd-breaks — calloutd did not build from the patched copy" "$out" $?
+
+out="$(run "" nats-fixture-writes)"
+status=$?
+check "a patched copy that is not the unpatched tree once the patch is reversed fails the run" 1 \
+	"FAIL: nats-fixture-writes — the copy is not the unpatched tree once the patch is reversed" "$out" $status
+check "the line names what differs" 1 "natsgrant: stray.txt" "$out" $status
 
 if [ "$failures" -gt 0 ]; then
 	printf '%d check(s) of airlock-mutants.sh failed\n' "$failures"
