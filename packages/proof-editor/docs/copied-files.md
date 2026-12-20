@@ -344,7 +344,9 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     A level whose widest text is in its own font keeps `20ch`.
     A level is given its room only where the level around it, whose room it inherits, keeps another.
 
-93. The structural carry.
+93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+
+94. The structural carry.
     `src/lib.ts` installs `installStructuralCarry` from `./structural-carry-plugin`, legion's own, right after `collabService.bindDoc`, with a comment naming the module, and hands it the new `deliberateDeleteReporter` option of `CreateProofEditorOptions`, whose doc comment says what it reports.
     The reporter names compensating deletes and replaced elements the alignment's size bound sends to the fallback; the option's comment names the two lengths a fallback reports.
     It calls that carry's `adopted` in the build's `adopt`, once the collab service has connected, and its `destroy` in `destroy`, right after the popover hook is unregistered.
