@@ -4,6 +4,8 @@ import (
 	"context"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
 // coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
@@ -48,6 +50,22 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}
 	before := emptyStore(t)
 	migrateThrough(t, before, coreRunnerVersion-1)
+	// The earlier release includes main's later-stamped defect-head widening. Its way back
+	// deliberately leaves that wider constraint in place, so it belongs in the comparison.
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := 0
+	for _, migration := range all {
+		if migration.Version == 20261217212751 {
+			execAll(t, before, migration.SQL)
+			found++
+		}
+	}
+	if found != 1 {
+		t.Fatalf("defect-head widening migrations = %d, want one", found)
+	}
 	if got, want := schemaShape(t, st), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the way back left a schema other than the release before's: extra %q; missing %q", extra, missing)

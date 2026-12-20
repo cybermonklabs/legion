@@ -7,6 +7,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/natsversion"
 	"github.com/sjawhar/envoy/tlsalert"
 )
 
@@ -18,6 +19,7 @@ const (
 	NATSAsync          Op = "nats_async"
 	NATSStreamGet      Op = "nats_stream_get"
 	NATSConsumerGet    Op = "nats_consumer_get"
+	NATSConsumerCreate Op = "nats_consumer_create"
 	NATSConsumerDelete Op = "nats_consumer_delete"
 	NATSMessageGet     Op = "nats_message_get"
 	NATSAckProgress    Op = "nats_ack_progress"
@@ -29,12 +31,24 @@ func busError(input string, class Class, target error) rule[error] {
 
 var natsConsumerGone = busError("consumer_not_found", Gone, jetstream.ErrConsumerNotFound)
 
+// A stream at its consumer limit refuses every new consumer until one is deleted: no retry of the
+// same create clears it.
+var natsConsumerLimit = rule[error]{input: "maximum_consumers_limit", class: Permanent, matches: func(err error) bool {
+	var api *jetstream.APIError
+	return errors.As(err, &api) && api.ErrorCode == jetstream.JSErrCodeMaximumConsumersLimit
+}}
+
 var natsPolicy = [...]ruleRow[error]{
 	{NATSConnect, Log, []rule[error]{
 		busError("permission_violation", Permanent, nats.ErrPermissionViolation),
 		busError("authorization_violation", Permanent, nats.ErrAuthorization),
 		{input: "tls_alert", class: Permanent, matches: tlsalert.In},
 		busError("no_servers", Transient, nats.ErrNoServers),
+		// A daemon connection keeps no reconnect buffer (natsauth.Connect), so a request made
+		// while it is cut fails at once, and a version read made then ends not connected: the
+		// boot waits a cut out as it waits for a server not up yet.
+		busError("reconnect_buffer_exceeded", Transient, nats.ErrReconnectBufExceeded),
+		busError("not_connected", Transient, natsversion.ErrNotConnected),
 		{input: "network_operation", class: Transient, matches: func(err error) bool {
 			var opErr *net.OpError
 			return errors.As(err, &opErr)
@@ -47,6 +61,7 @@ var natsPolicy = [...]ruleRow[error]{
 	{NATSAsync, Log, []rule[error]{busError("permission_violation", Permanent, nats.ErrPermissionViolation)}},
 	{NATSStreamGet, Controller, []rule[error]{busError("stream_not_found", Gone, jetstream.ErrStreamNotFound)}},
 	{NATSConsumerGet, Controller, []rule[error]{natsConsumerGone}},
+	{NATSConsumerCreate, Controller, []rule[error]{natsConsumerLimit}},
 	// No answer before the deadline is ambiguous: NATS does not answer a
 	// delete the user's grant denies, and a slow server may yet delete it.
 	{NATSConsumerDelete, Controller, []rule[error]{natsConsumerGone, busError("deadline_exceeded", Transient, context.DeadlineExceeded)}},

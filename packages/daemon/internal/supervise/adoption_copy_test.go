@@ -164,24 +164,24 @@ func TestAPhaseTaskOfAnotherWorkingCopyGoesWhileAClaimOfItsIssueWorks(t *testing
 
 // Background work goes on in the working copy of the task whose turn started it after that task
 // retires: the agent's copy is that of the last phase task whose prompt it took
-// (ClaimView.AgentCopy), which the retirement keeps. So the implementer's job, reported running
-// after task a's turn ended and its task retired, holds the tester's phase task of the issue's own
-// copy until the session reports that nothing runs, and holds no phase task of task b's copy. A
-// claim whose copy its machine does not know, as one that has taken no phase task, holds every
-// copy.
-func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testing.T) {
+// (ClaimView.AgentCopy), which the retirement keeps. Another claim's job holds no phase task of
+// any copy all the same (Machine.AdoptionClaim): the implementer's job, reported running after a
+// task's turn ended and its task retired, holds the tester's phase task neither of that task's copy
+// nor of the copy beside it, and neither does a job of an implementer whose copy its machine does
+// not know, as one that has taken no phase task.
+func TestAPhaseTaskGoesBesideAnotherClaimsBackgroundWorkInAnyWorkingCopy(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		branch  string
 		took    bool
-		held    bool
 		agentIn string
 	}{
 		{name: "task b's copy, beside a job of task a's", branch: taskBCopy, took: true, agentIn: issueCopy},
-		{name: "task a's copy, under a job of task a's", took: true, held: true, agentIn: issueCopy},
+		{name: "task a's copy, under a job of task a's", took: true, agentIn: issueCopy},
 		{name: "the issue's copy, beside a retired task b's job", took: true, agentIn: taskBCopy},
-		{name: "task b's copy, under a retired task b's job", branch: taskBCopy, took: true, held: true, agentIn: taskBCopy},
-		{name: "task b's copy, beside a job of an agent in no copy its machine knows", branch: taskBCopy, held: true},
+		{name: "task b's copy, under a retired task b's job", branch: taskBCopy, took: true, agentIn: taskBCopy},
+		{name: "task b's copy, beside a job of an agent in no copy its machine knows", branch: taskBCopy},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newCopyRig(t)
@@ -197,18 +197,10 @@ func TestAPhaseTaskWaitsOnlyForBackgroundWorkThatMayRunInItsWorkingCopy(t *testi
 			r.running = true
 
 			r.deliverTesterTask(tc.branch)
-			if !tc.held {
-				r.wantTesterSent(tc.branch, "beside a job in another working copy")
-				return
+			r.wantTesterSent(tc.branch, "beside another claim's job")
+			if lines := r.tester.logs.lines("holds on background activity"); len(lines) != 0 {
+				t.Fatalf("background hold lines = %v, want none", lines)
 			}
-			r.wantTesterHeld("a job that may run in its working copy was reported running")
-			if lines := r.tester.logs.lines("holds on background activity", "background="+string(testToken)); len(lines) != 1 {
-				t.Fatalf("background hold lines = %v, want one naming the implementer", lines)
-			}
-
-			r.running = false
-			r.tester.observe(runtime.Alive)
-			r.wantTesterSent(tc.branch, "once the job's session reported nothing running")
 		})
 	}
 }
@@ -257,7 +249,7 @@ func TestTheWorkingCopyAClaimsAgentWorksInIsThatOfThePhaseTaskItLastTook(t *test
 // A successful adoption followed by a lost prompt leaves the agent's location ambiguous.
 // A rebuild must not infer that location from the new task, or from a turn that tentatively
 // confirmed it before the send answered. Retiring the last taken task also leaves no durable
-// copy fact: an idle rebuilt claim holds nothing, but its jobs must hold every possible copy.
+// copy fact: an idle rebuilt claim holds nothing, and its jobs hold no other claim's task either.
 func TestAnUnknownWorkingCopyAfterARebuildBroadensOnlyExistingWorkHolds(t *testing.T) {
 	t.Run("a lost cross-copy prompt", func(t *testing.T) {
 		h := adoptingHarness(t)
@@ -300,10 +292,7 @@ func TestAnUnknownWorkingCopyAfterARebuildBroadensOnlyExistingWorkHolds(t *testi
 		}
 		r.running = true
 		r.deliverTesterTask(taskBCopy)
-		r.wantTesterHeld("a rebuilt claim's job may use any copy")
-		r.running = false
-		r.tester.observe(runtime.Alive)
-		r.wantTesterSent(taskBCopy, "once that job ended")
+		r.wantTesterSent(taskBCopy, "beside a rebuilt claim's job, which holds no other claim's task")
 	})
 }
 

@@ -1,19 +1,3 @@
-// Package intake turns durable Envoy notifications and Go API observations into one transactional fact path.
-//
-// Hand-offs. The Envoy listener hands the Legion daemon every message for one of its agents that is
-// not running, in place of refusing or dropping it: a direct send to the agent's session, a publish
-// to its role, and a bus message on its agent topic that no listener delivers. It publishes each
-// one, wrapped as a Handoff, to the retained subject notifications.legion.<P>.agents.<session>
-// (listenerwire.LegionHandoffSubject), P the Legion project token role tokens carry
-// (claim.ProjectToken, not the Dispatch project key) and session the agent session the message is
-// for, with a JetStream message id derived from the envelope's dedupe key, so the copies two
-// listeners publish for one bus message collapse. The notification stream retains
-// notifications.legion.> (packages/envoy/internal/bus/stream.go), and the daemon reads every
-// hand-off of its project through one durable consumer on notifications.legion.<P>.agents.>
-// (OpenHandoffs), which hands each to the answer loop and acknowledges it only once the loop has
-// recorded it; one the loop keeps failing on is delivered again, given up and kept as an intake
-// message is (consumeHandoff). The same shape is the TypeScript contract's LegionAgentHandoffSchema
-// (packages/contracts/src/legion-handoff.ts).
 package intake
 
 import (
@@ -1725,14 +1709,17 @@ func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }
 // layout the close's stored read keeps (record.CheckReadAnswer): the results, the results at the
 // recorded merge's final head where the close needs them, the issue's children, the Verification
 // document's approval, and the directed ancestry GitHub showed for a different selected
-// after_merge basis. It is nil where the read failed, and Failure then says why. The workflow
-// stores it as the issue's newest read (record.CheckRead) and judges the close on it.
+// after_merge basis. It is nil where the read failed, and Failure then says why. A read that
+// failed after Dispatch's results answered names the Verification document those results named
+// (VerificationArtifactID), which a failed read's stored record keeps no answer to name. The
+// workflow stores it as the issue's newest read (record.CheckRead) and judges the close on it.
 type CloseChecksRead struct {
-	Issue      string
-	Generation uint64
-	ReadAt     time.Time
-	Failure    string
-	Answer     *record.CheckReadAnswer
+	Issue                  string
+	Generation             uint64
+	ReadAt                 time.Time
+	Failure                string
+	Answer                 *record.CheckReadAnswer
+	VerificationArtifactID string
 }
 
 func (f CloseChecksRead) namedIssue() (string, bool) { return f.Issue, true }
@@ -1984,7 +1971,8 @@ type Push struct {
 	// runs under it (workflow's push). Empty where it is Repo.
 	BaseRepo string
 	// Before is the head the push replaced, After the head it left. A push that deleted the branch
-	// leaves no head: its After is record.NoCommit, which decodePush makes no fact.
+	// leaves no head: its After is GitHub's zero commit (commitid.Zero), which decodePush makes no
+	// fact.
 	Before string
 	After  string
 	// Pusher is the push's pusher login (the listener's `pusher`, GitHub's pusher.name).

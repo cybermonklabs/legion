@@ -26,12 +26,14 @@ _GENERATED = [
 ]
 
 # Job test-arm64: the package's test script (`bun run test`). Two cases of
-# scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions without
-# one. Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
+# scripts/adopt-api-layout.test.ts run jj, and the Go generator's test pipes its output through
+# gofmt: both are declared tools, first on PATH.
+# Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
 # assembles; the install of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so
 # the copy holds it, built once from the committed entries (API_GENERATED).
 bun_test(
     name = "bun_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 185.5 s
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -44,6 +46,10 @@ bun_test(
         "//skills:tree",
     ],
     overlay = API_GENERATED,
+    tools = [
+        "gofmt",
+        "jj",
+    ],
 )
 
 # What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
@@ -61,13 +67,16 @@ filegroup(
 # Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
 bun_script_test(
     name = "typecheck",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 54.0 s
     data = [":typecheck_files"],
+    tools = ["node"],
 )
 
 # Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
 # own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
 bun_script_test(
     name = "build",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = glob(
         ["**"],
         exclude = _GENERATED,
@@ -76,9 +85,11 @@ bun_script_test(
 )
 
 # Job test-x86_64: the Go contracts' check (`bun run check:go`): gen-go.ts renders every Go output,
-# pipes each through the host's gofmt (on PATH) and compares it with the committed file.
+# pipes each through gofmt (the declared tool, first on PATH) and compares it with the committed
+# file.
 bun_script_test(
     name = "check_go",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     data = glob(
         ["**"],
         exclude = _GENERATED,
@@ -86,6 +97,7 @@ bun_script_test(
     deadline = 600,
     script = "check:go",
     tags = ["x86_64"],
+    tools = ["gofmt"],
 )
 
 # The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the
@@ -742,6 +754,14 @@ filegroup(
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
     ],
+)
+
+# The authoritative Slack fixture replays written by the Go normalizer tests.
+# keep
+filegroup(
+    name = "files_fixtures_slack_envelopes",
+    srcs = glob(["fixtures/slack-envelopes/**"]),
+    visibility = ["//packages/envoy/internal/contracts:__pkg__"],
 )
 
 # Files the tests of other packages read, each named in the data of that test.

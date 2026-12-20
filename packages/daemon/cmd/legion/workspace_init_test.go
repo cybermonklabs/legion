@@ -1364,21 +1364,23 @@ func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
 	}
 }
 
-// holdsNoToken fails when any file under dir contains the provisioning token.
+// holdsNoToken fails when any file under dir contains the provisioning token. A path below dir that
+// is gone before the walk reads it is passed over, since a serving cache makes and removes the
+// repository of each history check beside its clone while the walk runs; dir itself must be there.
 func holdsNoToken(t *testing.T, dir, when string) {
 	t.Helper()
 	err := filepath.WalkDir(dir, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || !entry.Type().IsRegular() {
-			return err
+		if err == nil && entry.Type().IsRegular() {
+			var body []byte
+			body, err = os.ReadFile(path)
+			if err == nil && bytes.Contains(body, []byte("ghs_test")) {
+				t.Errorf("%s, %s holds the provisioning token", when, path)
+			}
 		}
-		body, err := os.ReadFile(path)
-		if err != nil {
-			return err
+		if path != dir && errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-		if bytes.Contains(body, []byte("ghs_test")) {
-			t.Errorf("%s, %s holds the provisioning token", when, path)
-		}
-		return nil
+		return err
 	})
 	if err != nil {
 		t.Fatalf("walk %s: %v", dir, err)

@@ -222,10 +222,12 @@ func indentOutput(text string) string {
 // pod, whose memory rules send every build of this package to a build Job): the checkout the run
 // packs the panes' plugins from, since the path compiled into the driver is the build Job's, and
 // the `legion` that Job built from the same commit. Unset, the driver's own checkout and a
-// `legion` built here.
+// `legion` built here. proofDeclaredLegionEnv is a Bazel test's: the runfile of the
+// //packages/daemon/cmd/legion its target declares (testbin.Runfile).
 const (
-	proofCheckoutEnv = "LEGION_E2E_CHECKOUT_ROOT"
-	proofLegionEnv   = "LEGION_E2E_LEGION_BINARY"
+	proofCheckoutEnv       = "LEGION_E2E_CHECKOUT_ROOT"
+	proofLegionEnv         = "LEGION_E2E_LEGION_BINARY"
+	proofDeclaredLegionEnv = "LEGION_TEST_BUILD_LEGION"
 )
 
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
@@ -233,7 +235,9 @@ const (
 // directory names the checkout. A driver run on another machine is told its checkout through
 // proofCheckoutEnv. Under Bazel the compiled path is relative to the workspace
 // (rules_go trims it), so it names no directory, and the root is four directories above the
-// checkout's directory of this package (testcheckout), which the test's runfiles link to.
+// checkout's directory of this package (testcheckout): the tree of the target's declared files
+// where it names source_tree. The root holds .bazelversion, which every checkout holds and every
+// Bazel test declares (//:bazel_pins).
 func proofCheckoutRoot(t *testing.T) string {
 	t.Helper()
 	root := os.Getenv(proofCheckoutEnv)
@@ -248,21 +252,29 @@ func proofCheckoutRoot(t *testing.T) string {
 			root = testcheckout.In(t, up)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(root, "go.work")); err != nil {
+	if _, err := os.Stat(filepath.Join(root, ".bazelversion")); err != nil {
 		t.Fatalf("%s is not the checkout root: %v", root, err)
 	}
 	return root
 }
 
 // buildProofLegion builds the `legion` every pane's shim and every operator command of a live
-// proof is, from this checkout, or takes the one a build Job built from it (proofLegionEnv).
+// proof is, from this checkout, or takes the one a Bazel test declares (proofDeclaredLegionEnv)
+// or a build Job built from it (proofLegionEnv).
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
 	binary := filepath.Join(work, "legion")
-	if prebuilt := os.Getenv(proofLegionEnv); prebuilt != "" {
+	prebuilt, _, err := testbin.Runfile(proofDeclaredLegionEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prebuilt == "" {
+		prebuilt = os.Getenv(proofLegionEnv)
+	}
+	if prebuilt != "" {
 		body, err := os.ReadFile(prebuilt)
 		if err != nil {
-			t.Fatalf("%s names %s, which cannot be read: %v", proofLegionEnv, prebuilt, err)
+			t.Fatalf("the prebuilt legion %s cannot be read: %v", prebuilt, err)
 		}
 		if err := testexec.WriteFile(binary, body, 0o755); err != nil {
 			t.Fatalf("copy %s to %s: %v", prebuilt, binary, err)
@@ -283,8 +295,9 @@ func buildProofLegion(t *testing.T, root, work string) string {
 // HOME, as scripts/e2e/lib/install-plugin-profile.sh does for a stage proof — through the Oh My Pi
 // the run's panes run rather than a mise pin, since a pod on a worker image from before
 // dispatch://INFRA-3257 has no mise, and the mise of an image since then holds no Oh My Pi until it
-// downloads one from GitHub. The profile's natives are linked from the shared cache, so no pane
-// downloads a native module.
+// downloads one from GitHub. A Bazel test takes each tarball its target built with that script
+// (declaredPack) rather than pack one. The profile's natives are linked from the shared cache, so
+// no pane downloads a native module.
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
@@ -293,23 +306,27 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Cleanup(func() { takeDownOmpHome(t, home) })
 	testbin.OMPHome(t, omp, home)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
-		packed := filepath.Join(work, "pack-"+pkg)
-		pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
-		pack.Dir = root
-		tarball, err := pack.Output()
-		if err != nil {
-			// Output keeps the script's stderr in the exit error alone; it holds the cause.
-			var exited *exec.ExitError
-			if errors.As(err, &exited) {
-				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+		tarball := declaredPack(t, pkg)
+		if tarball == "" {
+			packed := filepath.Join(work, "pack-"+pkg)
+			pack := exec.Command("bash", filepath.Join(root, "scripts", "e2e", "lib", "pack-plugin.sh"), pkg, packed)
+			pack.Dir = root
+			out, err := pack.Output()
+			if err != nil {
+				// Output keeps the script's stderr in the exit error alone; it holds the cause.
+				var exited *exec.ExitError
+				if errors.As(err, &exited) {
+					t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
+				}
+				t.Fatalf("pack %s: %v", pkg, err)
 			}
-			t.Fatalf("pack %s: %v", pkg, err)
+			tarball = strings.TrimSpace(string(out))
 		}
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		unpack := exec.Command("tar", "xzf", strings.TrimSpace(string(tarball)), "-C", dest, "--strip-components=1")
+		unpack := exec.Command("tar", "xzf", tarball, "-C", dest, "--strip-components=1")
 		if out, err := unpack.CombinedOutput(); err != nil {
 			t.Fatalf("unpack %s: %v\n%s", pkg, err, out)
 		}

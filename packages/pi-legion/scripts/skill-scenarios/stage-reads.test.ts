@@ -66,7 +66,8 @@ const document = (id: string, kind = "doc") => ({
 });
 
 /** The same issue and document sets the stage already follows, including a file and an ancestor's
- *  document whose text it does not follow. The turn's own filing has no captured issue. */
+ *  document, each issue's bare events, and an empty documents list. The turn's own filing has no
+ *  captured issue. */
 function world(): Map<string, unknown> {
   const answers = new Map<string, unknown>();
   for (const [key, parent, artifacts] of [
@@ -89,10 +90,11 @@ function world(): Map<string, unknown> {
     answers.set(`${route}/asks`, [{ id: `ask-${key}`, state: "answered" }]);
     answers.set(`${route}/artifacts`, artifacts);
     answers.set(`${route}/events?after=0&limit=10`, []);
+    answers.set(`${route}/events`, []);
   }
   answers.set("/api/v1/issues/DEMO-99/comments", []);
   answers.set("/api/v1/issues/DEMO-99/asks", [{ id: "outside-ask", state: "open" }]);
-  for (const id of ["art-21", "art-20", "art-24", "outside"]) {
+  for (const id of ["art-21", "art-20", "art-24", "ancestor-document", "outside"]) {
     const route = `/api/v1/artifacts/${id}/text`;
     const text = { markdown, token, version: 1, asks: [] };
     answers.set(route, text);
@@ -187,7 +189,9 @@ test("the stage captures each followed document's blocks and each followed issue
   );
   expect(added.map(({ route }) => route).sort()).toEqual(
     [
-      ...["art-21", "art-20", "art-24"].map((id) => `/api/v1/artifacts/${id}/text?blocks=true`),
+      ...["art-21", "art-20", "art-24", "ancestor-document"].map(
+        (id) => `/api/v1/artifacts/${id}/text?blocks=true`
+      ),
       ...["DEMO-21", "DEMO-20", "DEMO-24", "DEMO-1", "DEMO-2"].map(
         (key) => `/api/v1/issues/${key}/asks`
       ),
@@ -199,9 +203,27 @@ test("the stage captures each followed document's blocks and each followed issue
     const captured = bundle.dispatch.find(({ path }) => path === read.route);
     expect(captured).toMatchObject({ status: 200, body: JSON.stringify(world().get(read.route)) });
   }
-  expect(requested.some(({ route }) => route.includes("ancestor-document/text"))).toBe(false);
   expect(requested.some(({ route }) => route.includes("file-21/text"))).toBe(false);
   expect(requested.some(({ route }) => route.startsWith("/api/v1/issues/DEMO-22"))).toBe(false);
+});
+
+// Catches: a walked ancestor's documents list or its document's text left out of the capture, so
+// a child owner's read of its root's spec meets REBUILD_NOT_CAPTURED, as run (b) at b42a587f met
+// it; the owner's documents list left out; or an issue's bare events route, the page
+// `dispatch api --path` reads, left out for an issue the fixed reads read.
+test("the stage captures each read issue's documents list and bare events, and each walked ancestor's documents' texts", async () => {
+  const { bundle } = await stage();
+  const keys = ["DEMO-21", "DEMO-20", "DEMO-24", "DEMO-1", "DEMO-2"];
+  for (const route of [
+    ...keys.flatMap((key) => [`/api/v1/issues/${key}/artifacts`, `/api/v1/issues/${key}/events`]),
+    "/api/v1/artifacts/ancestor-document/text",
+    "/api/v1/artifacts/ancestor-document/text?blocks=true",
+  ]) {
+    expect({ route, read: bundle.dispatch.find(({ path }) => path === route) }).toMatchObject({
+      route,
+      read: { status: 200, body: JSON.stringify(world().get(route)) },
+    });
+  }
 });
 
 // Catches companion reads being restricted to fixed planning keys instead of the turn's own reads.

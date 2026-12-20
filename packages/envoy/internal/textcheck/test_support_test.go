@@ -82,6 +82,21 @@ var envoySupportList = []supportListEntry{
 	},
 	{
 		kind:   entryTestSupport,
+		entry:  "internal/dispatch/model/answercases",
+		reason: "The ask-answer line table that model's tests and its readers' tests share.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/fencecases",
+		reason: "The fence table that the tests of every reader of a fence share.",
+	},
+	{
+		kind:   entryTestSupport,
+		entry:  "internal/dispatch/text/units16cases",
+		reason: "The UTF-16 count table that the tests of text and its readers share.",
+	},
+	{
+		kind:   entryTestSupport,
 		entry:  "internal/dispatch/legionfacts/independent",
 		reason: "The independent reading of the per-issue Legion facts, the second side of their checks.",
 	},
@@ -163,7 +178,7 @@ var envoySupportList = []supportListEntry{
 	{
 		kind:   entryNamedMain,
 		entry:  "internal/dispatch/store/cmd/connections",
-		reason: "Computes CI's Postgres connection budget for .github/scripts/pg-connection-ceiling.sh.",
+		reason: "Prints the Postgres connection counts the Dispatch e2e harness and the skill-scenario rig size their servers by.",
 	},
 	{
 		kind:   entryNamedMain,

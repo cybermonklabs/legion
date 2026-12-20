@@ -108,6 +108,7 @@ var mainEntriesBelowTheFloor = []int{
 	20261215201949, // stable-delivery-id (main's #9914, merged at 91611d77; the floor before this one)
 	20261216100342, // narrowed-github-credentials
 	20261217042417, // failed-inputs-on-main (main's #9982, with this change's text folded in)
+	20261217215649, // sha256-defect-heads (main's, merged with the merge bot's window 2)
 }
 
 // floorEntry is the id of the entry this build numbers DaemonAPIFloor(), the floor's entry.

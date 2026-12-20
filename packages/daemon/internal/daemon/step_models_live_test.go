@@ -1094,13 +1094,32 @@ func newStepModelsLive(t *testing.T) *stepModelsLive {
 	return r
 }
 
+// claudeEnvoyEnv is a Bazel test's variable naming the runfile of the claude-envoy plugin its target
+// declares (//packages/claude-envoy:plugin, the same scripts/build.ts --out).
+const claudeEnvoyEnv = "LEGION_TEST_BUILD_CLAUDE_ENVOY"
+
 // buildClaudeEnvoy builds the claude-envoy plugin the live proofs' Claude panes load, from this
-// checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it. The daemon
-// resolves it from LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which
-// overrides.environ carries.
+// checkout, as packages/claude-envoy/tests/legion-phase-hook-claude.test.ts builds it, or copies
+// the one a Bazel test declares (claudeEnvoyEnv) into real, writable files: a runfiles tree holds
+// links, and the test's directory must be removable. The daemon resolves it from
+// LEGION_CLAUDE_PLUGIN_DIR in its own environment (resolveClaude), which overrides.environ
+// carries.
 func buildClaudeEnvoy(t *testing.T, root, work, bun string) string {
 	t.Helper()
 	out := filepath.Join(work, "claude-envoy")
+	declared, _, err := testbin.Runfile(claudeEnvoyEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declared != "" {
+		if output, err := exec.Command("cp", "-RL", declared, out).CombinedOutput(); err != nil {
+			t.Fatalf("copy the claude-envoy plugin %s into %s: %v\n%s", declared, out, err, output)
+		}
+		if output, err := exec.Command("chmod", "-R", "u+w", out).CombinedOutput(); err != nil {
+			t.Fatalf("make the copy %s writable: %v\n%s", out, err, output)
+		}
+		return out
+	}
 	build := exec.Command(bun, filepath.Join(root, "packages", "claude-envoy", "scripts", "build.ts"), "--out", out)
 	build.Dir = root
 	if output, err := build.CombinedOutput(); err != nil {
@@ -1778,7 +1797,7 @@ func (r *stepModelsLive) readSteps(issue *stepModelsIssue) {
 	r.t.Helper()
 	want := stepModelsRuns[issue.name]
 	read := func() bool {
-		out, code := r.personsShell().bun(nil, dispatchCLI(r.root), "steps", "--issue", issue.key)
+		out, code := r.personsShell().bun(nil, personsDispatchCLI(r.t, r.root), "steps", "--issue", issue.key)
 		issue.printed = string(out.stdout)
 		if code != 0 {
 			issue.readErr = fmt.Errorf("exit %d: %s%s", code, out.stdout, out.stderr)

@@ -79,19 +79,20 @@ func (r *rankProject) stateOnlyOnce() (*atomic.Bool, *atomic.Int64) {
 
 // stateProxy starts a proxy of r's daemon for Dispatch's whole reads, and answers its URL, which
 // r's Legion setting names in place of the daemon's own. It refuses each state read while blocked
-// holds, counts each it forwards in reads, and lays on each the daemon's operator bearer: a daemon
-// serves its state only to a credential of its own (contract entry 20261130025255), and Dispatch
-// presents one only from DISPATCH_LEGION_STATE_TOKEN_DIR and DISPATCH_LEGION_STATE_TOKEN_URLS,
-// which bind a project's key to its daemon's URL when Dispatch starts, before a step has made
-// either. A base daemon, from before that entry, serves its state to any caller.
+// holds, counts each it forwards in reads, and lays on each the daemon's read-only bearer
+// (state_token_file), the one a deployment's Dispatch presents: a daemon serves its state only to
+// a credential of its own (contract entry 20261130025255), and Dispatch presents one only from
+// DISPATCH_LEGION_STATE_TOKEN_DIR and DISPATCH_LEGION_STATE_TOKEN_URLS, which bind a project's key
+// to its daemon's URL when Dispatch starts, before a step has made either. A base daemon, from
+// before that entry, serves its state to any caller.
 func (r *rankProject) stateProxy(blocked *atomic.Bool, reads *atomic.Int64) string {
 	endpoint, err := url.Parse(r.d.base)
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	bearer, err := os.ReadFile(r.d.cfg.OperatorTokenFile)
+	bearer, err := os.ReadFile(r.d.cfg.StateTokenFile)
 	if err != nil {
-		r.t.Fatal(err)
+		r.t.Fatalf("read %s's state bearer: %v", r.cfg.Project, err)
 	}
 	authorization := "Bearer " + strings.TrimSpace(string(bearer))
 	proxy := httputil.NewSingleHostReverseProxy(endpoint)
