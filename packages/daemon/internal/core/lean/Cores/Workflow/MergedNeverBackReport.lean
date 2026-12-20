@@ -232,6 +232,7 @@ elab "mreach_step" : tactic => do
     | _, false => `(tactic| apply MReach.pre)
     | some ``Workflow.tellLateReview, true => `(tactic| apply C5Reach.Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply C5Reach.Pre.pullRequest)
+    | some ``Workflow.tellRequestOnMain, true => `(tactic| apply C5Reach.Pre.tellRequestOnMain)
     | some ``Workflow.keepAttestations, true => `(tactic| apply C5Reach.Pre.keep)
     | some ``Workflow.mergerCompleted, true => `(tactic| apply C5Reach.Pre.merger)
     | some ``Workflow.Stepping.mk, true => `(tactic| apply C5Reach.Pre.rows)
@@ -335,6 +336,7 @@ theorem pre_keeps {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN :
     rw [emit_eq]
     exact KeepsMerged.mk ih rfl
   | rows rows hp ih => exact KeepsMerged.mk ih rfl
+  | told told hp ih => exact KeepsMerged.mk ih rfl
   | lateReview ti entry c row hp ih => exact KeepsMerged.tellLateReview ih
   | pullRequest T commit pr hp ih => exact KeepsMerged.tellPullRequestAtAnotherHead ih
   | ite _ _ iha ihb =>
