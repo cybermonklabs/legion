@@ -1,3 +1,4 @@
+-- replaces: 20261206134926_server_process_registrations.up.sql sha256:f69f463a95cb57a6ac824c7ca29d889093f2dd3bef01a1ec0af214f055a06676
 -- 20261206134926_server_process_registrations.up.sql
 -- Creates the registration tables server_process_keyword_spec_vectors (20261202072449) and
 -- server_process_excerpts_owed_by_document (20261205112557) for databases that ran either
@@ -12,6 +13,10 @@
 -- this build's unused columns at their defaults, so its own pass stays held and its excerpt
 -- writes also set each mention row null. Neither table has a foreign key: the statements take no
 -- lock on server_processes or any other existing table.
+--
+-- Readers ignore orphan registrations because every read starts from live `server_processes` rows.
+--
+
 create table if not exists server_process_excerpts_owed_by_document (
   instance uuid primary key
 );

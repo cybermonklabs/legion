@@ -423,7 +423,8 @@ func (r *processRig) readWakes(t *testing.T) {
 	}
 }
 
-// aloneListenerBinary is the listener binary of aloneRig and replayRig: this tree's, built with
+// aloneListenerBinary is the listener binary of aloneRig, replayRig and the CI lane rows
+// (startCILaneListener): this tree's, built with
 // -ldflags "-X main.publishAckWaitBuild=<aloneProcessWindow>
 // -X main.consumerAckWaitBuild=<aloneProcessAckWait>
 // -X main.storeRequestWaitBuild=<processStoreRequestWait>

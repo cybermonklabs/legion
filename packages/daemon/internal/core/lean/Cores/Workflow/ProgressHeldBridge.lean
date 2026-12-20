@@ -1,0 +1,127 @@
+import Cores.Workflow.HeldRelease
+import Cores.Workflow.ProgressCloseWhole
+import Cores.Workflow.ProgressHeldChain
+
+/-!
+# Guarantee 1's close is HeldReleaseFix's close (INFRA-6532)
+
+HeldReleaseFix 216cc20f models the close of a fact as `HeldRelease.closeFact s at mid hs` (`HeldRelease.lean:58-77`):
+the core's `Settle`, the engine's writes `mid : State → State`, each start the fact handed the core given
+(`SettleStartAgain` of its place with entry 0 and no role, then `AwaitAgent`), then the hand-on (`AgentAvailable` at
+the generation the hand-offs leave). Guarantee 1's close (`Progress.closeFact step s at mid post`, `Fact.lean`) is the
+same up to its `AgentAvailable`, then that apply's own end (`AvailAct`: the start of each held start it released, which
+Go writes in that apply, `corerun/workflowcore/carry.go:1051-1079` and `:341-372` at 216cc20f). Its contract
+(`CloseOK`) asks Go's order of the acts before the `AgentAvailable` (`HandOrder`: the engine's writes, then the
+hand-offs, none interleaved).
+
+- `close_eq_heldRelease`: under `CloseOK`, the acts before the `AgentAvailable` are writes, then the hand-offs `hs`,
+  and the close is `HeldRelease.closeFact` with those writes (`fun x => runActs step x writes`) and those hand-offs,
+  then the acts `post`.
+- **The loader's contracts `HeldRelease.LoadContract` reads**, both of which `Inv` gives (`loadContract_of_inv`):
+  `WaitersRunNothing` (`waitersRunNothing_of_inv`: `Occupants` names, for each running step, a task that waits for
+  nothing at a step or for its join, and the ids are distinct), and `HeldStartsOwned`, every held start the core's own
+  (`Contract`'s `∀ w ∈ s.agentWaiters, w.episode ≠ 0`). Neither says the tasks of two held starts differ: `Inv` admits
+  a task with two held starts of its generation, neither stale, and HeldReleaseFix's close still releases every held
+  start there (`Twin.inv_two_held_starts`), since two held starts of one task record one agent and the later never
+  starts while the earlier stands (`HeldRelease.waitAgentOf_twin`, `not_ready_of_twin`; the same argument
+  `agentAvailable_blocked` makes in `ProgressHeldBlocked.lean`).
+-/
+
+namespace Workflow
+namespace Progress
+namespace HeldBridge
+
+open Close
+
+/-- `HeldRelease.gives` leaves the state the hand-off acts leave. -/
+theorem gives_fst («at» : Core.Time) : ∀ (o : State × List Effect) (hs : List Owe),
+    (HeldRelease.gives o «at» hs).1 = runActs step o.1 (handActs «at» hs)
+  | o, [] => rfl
+  | o, h :: hs => by
+    rw [HeldRelease.gives, gives_fst «at» _ hs]
+    simp only [handActs, List.flatMap_cons, runActs, List.foldl_append]
+    rfl
+
+/-- **Guarantee 1's close is HeldReleaseFix's close, then the `AgentAvailable` apply's own end.** Under the close's
+contract the acts before the `AgentAvailable` are the engine's writes, with no hand-off among them, then the hand-offs
+`hs`; the state the close leaves before `post` is `HeldRelease.closeFact` of the same writes and hand-offs (the
+generation the hand-on reads is the settle's: the acts keep it, `MidKeeps.generation`). -/
+theorem close_eq_heldRelease (s : State) («at» : Core.Time) (mid post : List Act)
+    (hM : CloseOK step «at» mid post s) :
+    ∃ writes hs, mid = writes ++ handActs «at» hs ∧ (∀ a ∈ writes, NotHandOff a) ∧
+      closeFact step s «at» mid post =
+        runActs step (HeldRelease.closeFact s «at» (fun x => runActs step x writes) hs).1 post := by
+  have h2 := hM.2
+  obtain ⟨-, hpost⟩ := acts_final mid _ [] h2
+  have hO : HandOrder «at» mid := acts_final post _ [] hpost
+  obtain ⟨writes, hs, he, hw⟩ := hO.split
+  refine ⟨writes, hs, he, hw, ?_⟩
+  have hgen := (mid_keeps (fun _ _ h => h) _ mid _ [] h2).generation
+  have hg : (HeldRelease.gives (HeldRelease.settled s «at» fun x => runActs step x writes) «at» hs).1 =
+      runActs step (step s (NewSettle «at»)).1 mid := by
+    rw [gives_fst, he]
+    simp only [HeldRelease.settled, runActs, List.foldl_append]
+  simp only [HeldRelease.closeFact, HeldRelease.handOn, HeldRelease.handed]
+  rw [hg, hgen]
+  rfl
+
+/-- **`WaitersRunNothing` holds in every state `Inv` admits**: each running step names a task that waits for nothing at
+a step or for its join (`Occupants`), and the first task of that id is it (the ids are distinct). -/
+theorem waitersRunNothing_of_inv {s : State} (hI : Inv s) : HeldRelease.WaitersRunNothing s := by
+  intro o ho
+  obtain ⟨t, ht, hid, hst⟩ := hI.2.2.2.2 o ho
+  cases hf : taskWithId s o.task with
+  | none => rfl
+  | some u =>
+    have hu : u ∈ s.tasks := List.mem_of_find?_eq_some hf
+    have huid : u.id = o.task := HeldRelease.taskWithId_id hf
+    have : u = t := C5Frames.eq_of_ids_nodup (nodup_of_inv hI) hu ht (huid.trans hid.symm)
+    subst this
+    have hw : u.wait ≠ WaitAgent := by
+      rcases hst with ⟨hi, -⟩ | ⟨-, hj⟩
+      · rw [hi.2]; decide
+      · rw [hj]; decide
+    simp [Option.all, hw]
+
+/-- **`Inv` gives both of the loader's contracts the hand-on reads**: no running step is of a task that waits for its
+agent, and every held start is the core's own. -/
+theorem loadContract_of_inv {s : State} (hI : Inv s) : HeldRelease.LoadContract s :=
+  ⟨waitersRunNothing_of_inv hI, fun w hw => hI.1.2.2.2.2.2.1 w hw⟩
+
+namespace Twin
+
+open HeldChain.EH
+
+/-- `EH.s` with a second held start of `t` (episode 3), at the same place: neither stale. -/
+def s2 : State := { s with agentWaiters := s.agentWaiters ++ [waitOf t stepT 3] }
+
+/-- **The premise really dropped**: `Inv` admits a task with two held starts of its generation, neither stale, and the
+restated `close_releases_held` still applies there, for `Inv` gives the loader's contracts (`loadContract_of_inv`):
+at the close of a fact over `s2` no held start is left that may start. -/
+theorem inv_two_held_starts :
+    Inv s2 ∧ (∃ w ∈ s2.agentWaiters, ∃ u ∈ s2.agentWaiters, w ≠ u ∧ w.task = u.task ∧
+      Workflow.staleWait s2 w = "" ∧ Workflow.staleWait s2 u = "") ∧
+      HeldRelease.LoadContract s2 ∧
+      ∀ («at» : Core.Time) (mid : State → State) (hs : List Owe),
+        (HeldRelease.handed s2 «at» mid hs).1.lingers = false →
+        HeldRelease.LoadContract (HeldRelease.handed s2 «at» mid hs).1 →
+        ∀ j, ¬ StartReady (HeldRelease.closeFact s2 «at» mid hs).1 j := by
+  have hI : Inv s2 := by inv_dec (fun _ => 0)
+  exact ⟨hI, ⟨s2.agentWaiters.getD 1 default, by decide +kernel, s2.agentWaiters.getD 2 default, by decide +kernel,
+      by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩,
+    loadContract_of_inv hI, fun «at» mid hs => HeldRelease.close_releases_held s2 «at» mid hs⟩
+
+end Twin
+
+/-- info: 'Workflow.Progress.HeldBridge.close_eq_heldRelease' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms close_eq_heldRelease
+/-- info: 'Workflow.Progress.HeldBridge.waitersRunNothing_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waitersRunNothing_of_inv
+/-- info: 'Workflow.Progress.HeldBridge.Twin.inv_two_held_starts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms Twin.inv_two_held_starts
+/-- info: 'Workflow.Progress.HeldBridge.loadContract_of_inv' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms loadContract_of_inv
+
+end HeldBridge
+end Progress
+end Workflow
