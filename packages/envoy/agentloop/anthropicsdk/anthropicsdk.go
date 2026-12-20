@@ -43,9 +43,10 @@ func (SDK) AzureModel(baseURL, modelID, deployment string, token func(context.Co
 
 // Options puts a Final reply's schema in output_config.format rather than in a forced json tool,
 // which would override the tool choice the last call is made with. The loop's "off" is thinking
-// disabled at effort low, the lowest effort the Messages API takes (it refuses none): with thinking
-// disabled alone, claude-opus-5-5 still streamed a thinking block before its text. Effort applies
-// to the reply's text too, so an "off" reply is also written at low.
+// disabled at effort low, the lowest effort the Messages API takes (it refuses none). A model that
+// always thinks, such as claude-opus-5-5 behind the operator's LiteLLM gateway, has its disabled
+// thinking dropped and runs adaptive thinking, so the low effort is what keeps that thinking short;
+// effort applies to the reply's text too. Low effort limits thinking and does not promise none.
 func (SDK) Options(effort string) provider.ProviderOption {
 	options := anthropic.AnthropicOptions{StructuredOutputMode: anthropic.StructuredOutputFormat}
 	if effort == "off" {
