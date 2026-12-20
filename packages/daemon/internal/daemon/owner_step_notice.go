@@ -67,8 +67,9 @@ var ownerStepKey = []byte(`"ownerStep":`)
 // and nil for every other row: what the finish of a row reads to end the notice (finishOwnerStep).
 // Only a notice row whose payload holds the owner-step's key is decoded, so the finish of every
 // other row decodes nothing the executor decoded already. It reads only a row the runner claimed,
-// and the claim leases only a row that decodes (record.Store.ClaimRow), so a notice this build
-// cannot read answers an error, never a run: its finish then writes nothing.
+// and the claim leases only a row that decodes (record.Store.ClaimRow), so a notice holding the
+// owner-step's key that this build cannot read answers an error, never a run: its finish then
+// writes nothing.
 func ownerStepOfRow(row record.OutboxRow) (*record.NoticeStep, error) {
 	if row.Kind != record.OutboxKindNotice || !bytes.Contains(row.Payload, ownerStepKey) {
 		return nil, nil

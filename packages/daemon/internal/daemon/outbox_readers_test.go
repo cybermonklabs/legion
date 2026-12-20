@@ -197,7 +197,10 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 	})
 	// The four readers below never see a row this build cannot read, since each reads only a row
 	// the runner claimed, and the claim leases only a row that decodes (record.Postgres.ClaimRow).
-	// So each answers an error for such a row if it is handed one (R6), and writes nothing.
+	// So each answers an error, and writes nothing, for such a row of the rows it decodes if it is
+	// handed one (R6): finishesItsOwnRow an issue bundle, ownerStepOfRow a notice holding the
+	// owner-step key, refusedNoReaderEnd a notice or a controller notice, and
+	// expediteNextRoleMessage a role message.
 	t.Run("finishesItsOwnRow", func(t *testing.T) {
 		row := record.OutboxRow{ID: 9, Kind: record.OutboxKindIssueBundle, Issue: "LEGION-208", Payload: []byte(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"role":"tester","closeRoles":["tester"]}`)}
 		if finishes, err := finishesItsOwnRow(row); err != nil || !finishes {
@@ -226,6 +229,10 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 		plain := mustOutboxRow(t, "LEGION-208", record.Notice{Kind: "pr-merged", Role: claim.RoleArchitect}, time.Now())
 		if step, err := ownerStepOfRow(plain); err != nil || step != nil {
 			t.Fatalf("readable notice with no owner step = %#v, %v; want none", step, err)
+		}
+		// A null owner step holds the key, so the decode reads it.
+		if step, err := ownerStepOfRow(readerRowWith(t, plain, "ownerStep", `null`)); err != nil || step != nil {
+			t.Fatalf("readable notice with a null owner step = %#v, %v; want none", step, err)
 		}
 		for name, unreadable := range map[string]record.OutboxRow{
 			"crit":  criticalReaderRow(t, readable),
@@ -521,8 +528,9 @@ func TestEveryReaderOfAnOutboxRowLeavesAnUnreadableRowAlone(t *testing.T) {
 			t.Errorf("reader table %s has %d sites, want %d", key, found[key], want)
 		}
 		// Only the decoder's verdict tells a row this build cannot read, so a reader that acts on
-		// such a row takes it; a raw read sees a row with an unknown value as a readable one.
-		if (choice == "skip" || choice == "opaque" || choice == "end-batch") && len(raw[key]) > 0 {
+		// such a row takes it; a raw read sees a row with an unknown value as a readable one. A
+		// reader that never sees one takes it too, since it answers an error for one (R6).
+		if (choice == "skip" || choice == "opaque" || choice == "end-batch" || choice == "never") && len(raw[key]) > 0 {
 			t.Errorf("reader %s reads a stored outbox row with encoding/json at %v; a reader whose choice is %s takes record.DecodeOutboxPayload's verdict", key, raw[key], choice)
 		}
 		if choice != "not-a-stored-row" && choice != "decoder" {
