@@ -4361,7 +4361,7 @@ func lateJoinStopped() workflow.State {
 // lateJoinReport is the completion of x's planner's run, entry 1 of generation 3.
 func lateJoinReport() workflow.Report {
 	return workflow.Report{Key: "planner-late", Claim: "p", Role: workflow.Planner, Task: "x", Generation: 3, Serving: 3,
-		Entry: 1, Write: workflow.WriteWritten, Record: "rec-plan", Version: 1, Session: "s-p", Body: "plan"}
+		Entry: 1, Record: "rec-plan", Version: 1, Session: "s-p", Body: "plan"}
 }
 
 // mergedUnreadHead is #9982's state: a is done at head-a; c needs a, passed at head-c, its record only
