@@ -407,5 +407,5 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 // gives it, and the approval check the window reads (DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 // DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID).
 func dispatchChecks(boot bootConfig) cievents.DispatchChecks {
-	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: boot.MergeWindowApprovalCheck}
+	return cievents.DispatchChecks{VerdictAppID: boot.VerdictAppID, Approval: mergewindow.ApprovalCheck{Name: boot.MergeWindowApprovalCheck.Name, AppID: 5341305}}
 }
