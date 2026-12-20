@@ -252,14 +252,20 @@ func (s *Store) JournalHeads(ctx context.Context, repo string) ([]mergebot.Merge
 	})
 }
 
-// DayMergeJournal is every row of repo's journal written, posted, confirmed, refused, whose
-// failure was posted, or a layer of which landed on the UTC day of day, oldest write first.
+// DayMergeJournal is every row of repo's journal written, posted or confirmed on the UTC day of
+// day, or a layer of which landed on it, and every unit row open at that day's start: written
+// before it, and neither confirmed nor its failure posted before it. A row belongs to each day it is
+// open, so it is also on each day the bot refused it or posted its failure, and the merge GitHub
+// makes of a unit the bot has not settled yet, such as a stack merge it runs after the bot stopped
+// its landing, is on a day whose answer holds the unit's row. A layer's landing day names a row the
+// bot found merged and wrote after the merge. Oldest write first.
 func (s *Store) DayMergeJournal(ctx context.Context, repo string, day time.Time) ([]mergebot.MergeAction, error) {
 	start, end := dayBounds(day)
 	return scanMerges(s.pool.Query(ctx, `select `+mergeColumns+` from merge_bot_merges where repo=$1 and (
 		(intended_at >= $2 and intended_at < $3) or (posted_at >= $2 and posted_at < $3) or (confirmed_at >= $2 and confirmed_at < $3)
-		or (refused_at >= $2 and refused_at < $3) or (failure_posted_at >= $2 and failure_posted_at < $3)
-		or exists (select 1 from jsonb_array_elements(layers) l where (l->>'landed_at')::timestamptz >= $2 and (l->>'landed_at')::timestamptz < $3))
+		or exists (select 1 from jsonb_array_elements(layers) l where (l->>'landed_at')::timestamptz >= $2 and (l->>'landed_at')::timestamptz < $3)
+		or (staging is not null and intended_at < $2 and (confirmed_at is null or confirmed_at >= $2)
+			and (action <> 'failure_posted' or failure_posted_at >= $2)))
 		order by intended_at,id`, repo, start, end))
 }
 

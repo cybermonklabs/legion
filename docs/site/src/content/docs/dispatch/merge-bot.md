@@ -640,11 +640,13 @@ from the operation descriptions and response schemas:
   when that day has none. Bound members contain only public pull-request identities, not private
   issue rank fields.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
-  refused or whose failure was posted on that day, or a layer of which landed that day, oldest
-  written first. An entry names its `id` (the row's id, the same on each day that lists it), its
-  `staging` (empty for a `drained` row), its `action`, `main_before` (the commit the bot read
-  before its post), `layers` (each layer bottom first: `number`, tested `head`, `commit`, its
-  squash commit, empty until it merged, and `landed_at`, when it merged: GitHub's `merged_at`, or
+  refused or whose failure was posted on that day, or a layer of which landed that day, and each
+  unit row open at that day's start (written before it, and neither confirmed nor its failure
+  posted before it), oldest written first. A unit row is thus in the answer of every day from its
+  write to its confirmation or failure post. An entry names its `id` (the row's id, the same on
+  each day that lists it), its `staging` (empty for a `drained` row), its `action`, `main_before`
+  (the commit the bot read before its post), `layers` (each layer bottom first: `number`, tested
+  `head`, `commit`, its squash commit, and `landed_at`, when it merged: GitHub's `merged_at`, or
   the committer date of the squash commit the bot's own merge call made, which GitHub sets when it
   makes that commit, up to a second before the pull request's `merged_at`),
   `refused_kind` (empty for none: `github_refused` where GitHub refused the bot's merge call,
@@ -652,11 +654,12 @@ from the operation descriptions and response schemas:
   layer merged, but not as the bot's merge lands it), `refused_reason` (the refusal's words),
   `intended_at` (when the bot wrote the row, before its post), `posted_at`, `confirmed_at`,
   `refused_at` (when the bot first recorded the refusal) and `failure_posted_at` (when it first
-  recorded `merge-bot` failure posted on each head that did not merge). The bot records a layer's
-  `landed_at` when it confirms the row or settles its failure, so it is null until then, also for a
-  layer GitHub already merged, and the route lists the row on that landing day only once the bot
-  has recorded it. A time a release before it did not record is null, also once this release
-  records the same refusal again. A Dispatch without merge bot records answers 404 `FEATURE_OFF`.
+  recorded `merge-bot` failure posted on each head that did not merge). A layer's `commit` is empty
+  and its `landed_at` null until the bot records its merge, as it confirms the row or posts its
+  failure, also for a layer GitHub already merged; the row is still in the answer of the day GitHub
+  merged the layer, as a row written that day or open at its start. A time a release before it did
+  not record is null, also once this release records the same refusal again. A Dispatch without
+  merge bot records answers 404 `FEATURE_OFF`.
 
 A staging's members are historical membership, not a claim that those heads remain ready now.
 A current acceptance refusal appears in the group's `left_out`; it does not fabricate a historical

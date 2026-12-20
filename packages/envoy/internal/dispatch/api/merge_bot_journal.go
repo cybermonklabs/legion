@@ -47,12 +47,12 @@ type mergeBotJournalEntryV2 struct {
 }
 
 // mergeBotJournalLayerV2 is one layer of a journalled unit: the pull request at the head its
-// staging tested, the squash commit its merge made on the base branch, "" while it has not merged,
-// and landed_at, when it merged: GitHub's merged_at, or the committer date of the squash commit the
-// bot's own merge call made, which GitHub sets when it makes that commit, up to a second before the
-// pull request's merged_at. The bot records landed_at when it confirms the row or settles its
-// failure, so it is null until then, also for a layer GitHub already merged, and null where the
-// layer did not merge or a release before it confirmed it.
+// staging tested, the squash commit its merge made on the base branch, and landed_at, when it
+// merged: GitHub's merged_at, or the committer date of the squash commit the bot's own merge call
+// made, which GitHub sets when it makes that commit, up to a second before the pull request's
+// merged_at. The commit is "" and landed_at null until the bot records the layer's merge, as it
+// confirms the row or posts its failure, also for a layer GitHub already merged; landed_at is also
+// null where the layer did not merge or a release before it confirmed it.
 type mergeBotJournalLayerV2 struct {
 	Number   int        `json:"number"`
 	Head     string     `json:"head"`
