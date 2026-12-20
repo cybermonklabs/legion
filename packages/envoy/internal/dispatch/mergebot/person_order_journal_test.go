@@ -52,7 +52,7 @@ func TestAFailedGroupWriteJournalsNoFollowedOrder(t *testing.T) {
 			b := &Bot{Modes: Modes{repo: ModeLand}, GroupSizes: GroupSizes{repo: 4}, Store: store}
 			pr := mergewindow.PullRequest{Number: 1, Head: head, FactsHead: head, ChecksHead: head, BaseRef: "main",
 				Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true},
-				Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: time.Now().Add(-time.Hour), Proof: mergewindow.Readiness{Ready: true}}}}
+				Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head, At: time.Now().Add(-time.Hour)}}}
 			evaluation := mergewindow.Evaluation{Judgement: 1, PassAt: time.Now(), InputFingerprint: "input",
 				Heads: []mergewindow.HeadVerdict{{Head: head, PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.Held}}}}}
 			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}}, evaluation)
