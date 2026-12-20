@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -30,7 +29,7 @@ func withProvider(t *testing.T, adjust func(*oauth.Config)) func(*api.Deps) {
 	t.Helper()
 	return func(d *api.Deps) {
 		store := oauthstore.New(d.MachineLogin.Store.Pool)
-		store.Reused = enroll.RevokeReusedCredential
+		store.Reused = d.Enroll.RevokeReusedCredential
 		secret, err := store.Secret(context.Background())
 		if err != nil {
 			t.Fatalf("Secret: %v", err)
