@@ -989,13 +989,12 @@ for (const abort of ["abort", "abort_and_restore_queue"] as const) {
 // the plugin sends no fold wake for it). The prompt marks the host busy, and its run's
 // `agent_start` comes only after the `before_agent_start` handlers, envoy.ts's open-asks read among
 // them, which the stand-in holds here. A card sent then is queued as an aside. RPC `abort` cancels
-// the setup with no loop running, and abort's `finally` drains the queued card. The pinned build
-// folds it with no turn, because the interrupt came after its send (agent-session.ts
-// `#strandedRecordWakes`): that is the host's own hold, which the fork's release removes, after
-// which this card starts a turn. The hold is released after the abort, inside the read's 3 s
-// timeout, which would otherwise let the prompt run.
+// the setup with no loop running, and the host then drains the queued card. The pinned build
+// starts the turn the card's `triggerTurn` asks for, though the interrupt came after its send
+// (agent-session.ts `#strandedRecordWakes`). The hold is released after the abort, inside the
+// read's 3 s timeout, which would otherwise let the prompt run.
 test.skipIf(skip)(
-  "the pinned host folds a card sent while a prompt is set up when an interrupt follows, and the plugin adds no wake",
+  "a card sent while a prompt is set up gets the host's own turn when an interrupt follows, and the plugin adds no wake",
   async () => {
     const session = await startSession({ holdSetup: true });
     await session.command({ type: "prompt", message: "Start case e." });
@@ -1009,12 +1008,17 @@ test.skipIf(skip)(
     await session.command({ type: "abort" });
     session.releaseSetup();
 
-    // No turn after the interrupt: the card is folded, and no wake follows it.
-    const request = await probe(session, 0);
+    // The interrupt folds no card: the first model request is the card's own turn, which the host
+    // starts with no wake, and no wake follows that turn.
+    const woken = await session.nextTurn("the turn the card starts after the interrupt");
+    expect(woken.index).toBe(0);
+    expect(conversation(woken.request)).toContain(card);
+    expect(conversation(woken.request)).not.toMatch(WAKE_TEXT);
+    woken.reply([text("Read the card.")]);
+    const request = await probe(session, woken.index + 1);
+    expect(conversation(request)).not.toMatch(WAKE_TEXT);
     const entries = await session.cardEntries();
     expect(entries.filter((entry) => entry.includes(card))).toHaveLength(1);
-    expect(conversation(request)).toContain(card);
-    expect(conversation(request)).not.toMatch(WAKE_TEXT);
   }
 );
 
@@ -1083,12 +1087,12 @@ test.skipIf(skip)(
   }
 );
 
-// Plan mode is the host's other fold with no turn, and no case here reaches it: the pinned build's
-// `/plan` is a TUI-only built-in (a `handleTui` and no `handle` in slash-commands/builtin-modes.ts),
-// which RPC's builtin dispatch (`executeAcpBuiltinSlashCommand`) skips, so over RPC the text is an
-// ordinary prompt and no RPC surface reaches plan mode. A plan-mode fold reaches pi-envoy as the
-// same card `message_end` with no interrupt, so its wake runs the fold path the compaction case
-// above proves, and src/card-wake.test.ts's fold cases cover the rules.
+// Plan mode folds no card: the pinned build starts the turn a card's `triggerTurn` asks for in plan
+// mode too (agent-session.ts `#dispatchCustomMessage`'s `turnRequested` and
+// `#strandedRecordWakes`). No case here reaches plan mode in any event: the pinned build's `/plan`
+// is a TUI-only built-in (a `handleTui` and no `handle` in slash-commands/builtin-modes.ts), which
+// RPC's builtin dispatch (`executeAcpBuiltinSlashCommand`) skips, so over RPC the text is an
+// ordinary prompt and no RPC surface reaches plan mode.
 
 /** What of a persisted `envoy-message` entry the hand-over assertions read: the host keeps the
  *  card's `details` (src/card-wake.ts, `EnvoyCardMarker`) on the entry it writes to the file. */
@@ -1220,7 +1224,7 @@ test.skipIf(skip)(
 // A card that reaches pi-envoy while Oh My Pi starts holds none of the host's RPC input. The
 // stand-in holds the registration envoy.ts's `session_start` awaits, with the relay subject
 // already open (it is opened before the registration that asks for the consumer), so both cards
-// reach pi-envoy inside the host's startup. The pinned build (18.18.6-sami.20261215-204018) reads
+// reach pi-envoy inside the host's startup. The pinned build (18.18.6-sami.20261219-064046) reads
 // RPC input while its startup runs (`rpc-mode.ts` `runRpcMode`): it answers at once a command
 // that starts no turn, as `get_state`, holds one that starts a turn or changes the session
 // (`waitsForStartup`) until its startup is over, and calls `initializeExtensions` with

@@ -42,7 +42,7 @@ func TestATextFilesTextIsADocumentItemOfTheSearchTable(t *testing.T) {
 	seedFileTextIssue(t, store)
 	file := seedFileTextArtifact(t, store, "file", "audit.sql")
 	body := "select key from issues -- whose project label differs from its owner\n"
-	insertFileVersion(t, store, objects, file, 1, []byte(body), true)
+	storeFileVersion(t, store, objects, file, 1, []byte(body), true)
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "the text file", file, 1, "text", body)
 	drainSearchItems(t, store)
@@ -70,7 +70,7 @@ func TestATextFilesTextIsADocumentItemOfTheSearchTable(t *testing.T) {
 		}
 	}
 
-	insertFileVersion(t, store, objects, file, 2, []byte("binary\x00bytes"), true)
+	storeFileVersion(t, store, objects, file, 2, []byte("binary\x00bytes"), true)
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "the file's binary version", file, 2, "not_text", "")
 	drainSearchItems(t, store)

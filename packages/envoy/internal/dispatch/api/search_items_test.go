@@ -142,7 +142,7 @@ func insertSearchFile(id, slug, text string) []searchItemsStatement {
 }
 
 // deleteSearchFile removes a file as the removal route does: its versions, then the artifact, whose
-// delete takes its file_text row (20261218080734's key cascades).
+// delete takes its file_text row (20261220184214's key cascades).
 func deleteSearchFile(id string) []searchItemsStatement {
 	return []searchItemsStatement{
 		searchItemsSQL(`delete from artifact_versions where artifact_id = $1`, id),
@@ -458,8 +458,9 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 	}
 }
 
-// The latency the search items worker is held to: with the real worker loop and the file text
-// extractor running, 210 writes one after another, cycling through the five kinds and an uploaded
+// The latency the search items worker is held to: with two server processes' worker loops and file
+// text extractors running on one database, as production's two app pods each run one of each, 210
+// writes one after another, cycling through the five kinds and an uploaded
 // file (INFRA-9261 R5: this build's upload, a request to the server's upload route, which writes
 // the file text in the version's transaction, and the release before's, which leaves it to the
 // extractor, in turn), and through an insert, a change of text and a deletion of each item, each
@@ -473,8 +474,8 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 // one before, 28 of them writes whose text the extractor writes, so that their p95 is a percentile
 // of 28 samples. A newly owed version that waited for a backlog read, or a write that waited behind
 // a queue of backlog items each holding the search items lock for about a second, would miss 2 s.
-// Two extractors run, as production's two app pods each run one; their backlog lanes take the one
-// turn they share (store.TakeFileTextBacklogTurn) in turn. One worker drains.
+// The two processes' workers take the search items lock in turn, and their backlog lanes take the
+// one turn they share (store.TakeFileTextBacklogTurn) in turn.
 //
 // Negative controls: a worker that drains every 5 s (searchItemsWorkerInterval) fails the latency,
 // its p95 near 5 s; an extractor that claims every 5 s (fileTextExtractorInterval) fails the
@@ -490,9 +491,11 @@ func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) 
 	handler, database, _ := newTestServer(t, testServerOptions{files: objects})
 	seedSearchItemsParent(t, database)
 	issue := fileIssue(t, handler)
+	second := storetest.SecondProcess(t, database)
 	startSearchItemsWorker(t, database)
+	startSearchItemsWorker(t, second)
 	startFileTextExtractor(t, database, objects)
-	startFileTextExtractor(t, database, objects)
+	startFileTextExtractor(t, second, objects)
 	followWritesWithinTheLatency(t, database, handler, issue, 70, "", false)
 	t.Run("while the file text extractor reads a backfill", func(t *testing.T) {
 		// 2,000 files of the release before, their bytes in the file store and owed their text as

@@ -478,8 +478,8 @@ func WithRateCounter(counter *githubrate.Counter) Option {
 }
 
 // WithHTTPClient sets the HTTP client every GitHub call is sent through. Without it the client
-// builds one of its own, which is what a deployment does; a test passes one whose transport sees
-// each request's context.
+// builds one of its own on a transport of its own (ownTransport), which is what a deployment does;
+// a test passes one whose transport sees each request's context.
 func WithHTTPClient(httpClient *http.Client) Option {
 	return func(c *Client) { c.http = httpClient }
 }
@@ -647,9 +647,10 @@ const installationsCacheTTL = 10 * time.Minute
 
 // New builds a client from the loaded App credentials. It returns (nil, nil)
 // when app is nil or carries no private key — the caller keeps the nil client
-// and methods answer ErrNoAppKey — and an error only for a malformed key, so
-// a misconfigured deployment fails at boot. base overrides the GitHub API
-// origin (DISPATCH_GITHUB_API_BASE); empty means api.github.com.
+// and methods answer ErrNoAppKey — and an error only for a malformed key or an
+// API origin the REST client cannot be built on (buildREST), so a misconfigured
+// deployment fails at boot. base overrides the GitHub API origin
+// (DISPATCH_GITHUB_API_BASE); empty means api.github.com.
 func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	if app == nil || app.PEM == "" {
 		return nil, nil
@@ -662,12 +663,9 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		base = defaultBase
 	}
 	c := &Client{
-		app:  *app,
-		key:  key,
-		base: strings.TrimSuffix(base, "/"),
-		// No Timeout here: the REST transport and send apply callTimeout to the
-		// call's context. A caller can set a shorter bound on the context it passes.
-		http:           &http.Client{},
+		app:            *app,
+		key:            key,
+		base:           strings.TrimSuffix(base, "/"),
 		now:            time.Now,
 		rateApp:        app.ClientID,
 		limitClock:     clock.Real(),
@@ -681,6 +679,11 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	for _, option := range options {
 		option(c)
 	}
+	if c.http == nil {
+		// No Timeout here: the REST transport and send apply callTimeout to the
+		// call's context. A caller can set a shorter bound on the context it passes.
+		c.http = &http.Client{Transport: ownTransport()}
+	}
 	if err := c.buildREST(); err != nil {
 		return nil, fmt.Errorf("configure GitHub REST client: %w", err)
 	}
@@ -690,6 +693,21 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	return c, nil
+}
+
+// ownTransport is the transport of the HTTP client New builds where no WithHTTPClient gives one: a
+// clone of Go's default, whose idle connections nothing else in the process closes.
+// httptest.Server.Close closes those of http.DefaultTransport, and an answer with no body, such as
+// GitHub's redirect of an artifact download, puts its connection back among the idle ones before
+// the request returns, so a close in that gap breaks a request whose answer had come
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). A default that is
+// no *http.Transport, as testtransport.Install leaves it, no server's Close reaches, and the client
+// sends on it as it is.
+func ownTransport() http.RoundTripper {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok {
+		return base.Clone()
+	}
+	return http.DefaultTransport
 }
 
 // appJWT signs the App-authentication JWT. GitHub accepts the App's client ID
@@ -1031,12 +1049,23 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 		return nil, ErrNoAppKey
 	}
 	return c.installationRepos.get(ctx, installationID, installationRepositoriesCalls, func(ctx context.Context) ([]string, error) {
-		token, err := c.Token(ctx, installationID)
-		if err != nil {
-			return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
-		}
-		return listInstallationRepositories(ctx, c, token)
+		return c.ReadInstallationRepositoriesByID(ctx, installationID)
 	})
+}
+
+// ReadInstallationRepositoriesByID is ListInstallationRepositoriesByID as GitHub answers it now,
+// read past the repository cache and leaving that cache as it was. The merge-state reader resolves
+// a topic's lossy repository spelling from this list once for each trigger it owes, so a cached
+// list taken before a repository was installed or renamed would resolve that trigger without it.
+func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	token, err := c.Token(ctx, installationID)
+	if err != nil {
+		return nil, fmt.Errorf("mint token for installation %d: %w", installationID, err)
+	}
+	return listInstallationRepositories(ctx, c, token)
 }
 
 func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
@@ -1439,6 +1468,14 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 	return Source{InstallationID: installation.ID, AppSlug: installation.AppSlug}, nil
 }
 
+// AppID is the numeric id of the App this client signs as, 0 where its configuration names none.
+func (c *Client) AppID() int64 {
+	if c == nil {
+		return 0
+	}
+	return c.app.ID
+}
+
 // TokenScope is the shared rate-limit scope of a call made with token: its installation's when
 // this client minted the token, until the next mint after its expiry forgets it, and empty
 // otherwise, since nothing then says whose it is.
@@ -1447,6 +1484,19 @@ func (c *Client) TokenScope(token string) string {
 		return InstallationScope(minted.installation)
 	}
 	return ""
+}
+
+// RegisterInstallationToken makes token, a token of installation that this client did not mint,
+// such as a placeholder a credential broker released for that installation's token, scope its
+// calls as installation's (TokenScope) and count them under it, as a minted token's are, until
+// expires.
+func (c *Client) RegisterInstallationToken(token string, installation int64, expires time.Time) {
+	if c == nil || token == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rememberTokenLocked(token, installation, expires)
 }
 
 func (c *Client) mintedToken(token string) (mintedToken, bool) {
@@ -1787,26 +1837,48 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 
 // CommitTree reads the root tree of a commit.
 func (c *Client) CommitTree(ctx context.Context, token, owner, repo, sha string) (string, error) {
+	commit, err := c.GitCommit(ctx, token, owner, repo, sha)
+	return commit.Tree, err
+}
+
+// GitCommit is a commit's root tree and its parents, as GitHub's git data names them.
+type GitCommit struct {
+	Tree    string
+	Parents []string
+}
+
+// GitCommit reads the root tree and the parents of a commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`).
+func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) (GitCommit, error) {
 	if c == nil {
-		return "", ErrNoAppKey
+		return GitCommit{}, ErrNoAppKey
 	}
 	body, _, err := c.readRepositoryJSON(ctx, token, RepoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
 	if err != nil {
-		return "", err
+		return GitCommit{}, err
 	}
 	var commit struct {
 		SHA  string `json:"sha"`
 		Tree struct {
 			SHA string `json:"sha"`
 		} `json:"tree"`
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
 	}
 	if err := json.Unmarshal(body, &commit); err != nil {
-		return "", fmt.Errorf("decode commit tree: %w", err)
+		return GitCommit{}, fmt.Errorf("decode commit tree: %w", err)
 	}
 	if commit.SHA != sha || !commitSHA.MatchString(commit.Tree.SHA) {
-		return "", fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
+		return GitCommit{}, fmt.Errorf("commit %s: GitHub answered another commit or no whole root tree", sha)
 	}
-	return commit.Tree.SHA, nil
+	answer := GitCommit{Tree: commit.Tree.SHA, Parents: make([]string, len(commit.Parents))}
+	for i, p := range commit.Parents {
+		if !commitSHA.MatchString(p.SHA) {
+			return GitCommit{}, fmt.Errorf("commit %s: GitHub answered a parent that is no whole commit", sha)
+		}
+		answer.Parents[i] = p.SHA
+	}
+	return answer, nil
 }
 
 // DirFiles reads every file of a Dir listing (one blob read each, base64),

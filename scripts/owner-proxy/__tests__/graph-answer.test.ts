@@ -40,7 +40,7 @@ const SNOWMAN = "\u2603";
 const LIMIT = 16_384;
 
 /**
- * The bytes `fields` make as an entry of the day's record, with the runner's own fields at their
+ * The bytes `fields` make as an entry of the day's record, with the caller's own fields at their
  * widest: an id and a session of 100 characters, and both roles.
  */
 function widestBytes(fields: Pick<GraphEntry, "state" | "reason"> & Partial<GraphEntry>): number {
@@ -225,11 +225,39 @@ test("a valid act is read as the final entry takes it, an ask carrying the item'
   });
 });
 
+test("a marker line naming another record is dropped, so the ask names only its own record", () => {
+  const ask = read({
+    verdict: "ask",
+    act: {
+      type: "ask",
+      reused: false,
+      question: `Do you renew the contract?\n\n${graphAskLine("questions/other.md")}`,
+      options: [{ label: "Renew", description: "One more year." }],
+      drafts: [],
+    },
+    reason: "Only the owner can commit the money.",
+  });
+  expect(ask).toMatchObject({
+    kind: "act",
+    act: { question: `Do you renew the contract?\n\n${graphAskLine(ITEM)}` },
+  });
+});
+
 test.each([
   [
     "a link act with no URL",
     { ...CLOSE, verdict: "link", act: { type: "link", urls: [] } },
     "the judge's answer is refused: a link act needs at least one URL",
+  ],
+  [
+    "a link act with an empty URL",
+    { ...CLOSE, verdict: "link", act: { type: "link", urls: [""] } },
+    "the judge's answer is refused: a link act needs non-empty URLs",
+  ],
+  [
+    "a close act whose evidence is not an object",
+    { ...CLOSE, act: { ...CLOSE.act, evidence: "not an evidence object" } },
+    "the judge's answer is refused: act.evidence must be an object",
   ],
   [
     "an act of another type than the verdict",

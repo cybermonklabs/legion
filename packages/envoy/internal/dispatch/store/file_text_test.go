@@ -22,8 +22,8 @@ import (
 // artifact_versions that owes each new file version its text and owes the latest version of each
 // file stored before it.
 const (
-	fileTextTableVersion   = 20261218080734
-	fileTextTriggerVersion = 20261218080735
+	fileTextTableVersion   = 20261220184214
+	fileTextTriggerVersion = 20261220184215
 	// fileTextSearchQueueVersion is the migration that queues a file's search item when its file
 	// text changes, and owes the item of each file whose text was written before it in
 	// file_text_search_owed, which the backlog lane queues one at a time.
@@ -120,11 +120,11 @@ func seedSessionFile(t *testing.T, store *Store, session, name string) string {
 	return id
 }
 
-// insertFileVersion inserts version number of artifactID holding body as the upload of a build
+// storeFileVersion inserts version number of artifactID holding body as the upload of a build
 // before file_text stores it (api's queueFileVersion): the bytes in the row where inRow, as with
 // no file store or while a server process has no bucket, and otherwise in objects alone, the row
 // naming them by their hash. It writes no file text.
-func insertFileVersion(t *testing.T, store *Store, objects *filestest.Memory, artifactID string, number int, body []byte, inRow bool) {
+func storeFileVersion(t *testing.T, store *Store, objects *filestest.Memory, artifactID string, number int, body []byte, inRow bool) {
 	t.Helper()
 	ctx := context.Background()
 	sha := files.SHA256(body)
@@ -167,7 +167,7 @@ func TestEachLaneClaimsItsOwnRowsAndNoRowTwice(t *testing.T) {
 	file := func(name string, owedAgo time.Duration) string {
 		t.Helper()
 		id := seedFileTextArtifact(t, store, "file", name)
-		insertFileVersion(t, store, nil, id, 1, []byte(name+" in its row\n"), true)
+		storeFileVersion(t, store, nil, id, 1, []byte(name+" in its row\n"), true)
 		seedSearchItemsExec(t, store, "when "+name+" became owed", `update file_text set owed_at = now() - $2::interval where artifact_id = $1`, id, owedAgo.String())
 		return id
 	}
@@ -234,11 +234,11 @@ func TestTheTextFilesTheSearchTableLacksAreOwedTheirItems(t *testing.T) {
 	store := openTestStore(t)
 	seedFileTextIssue(t, store)
 	kept := seedFileTextArtifact(t, store, "file", "kept.log")
-	insertFileVersion(t, store, nil, kept, 1, []byte("a file whose item stays\n"), true)
+	storeFileVersion(t, store, nil, kept, 1, []byte("a file whose item stays\n"), true)
 	lost := seedFileTextArtifact(t, store, "file", "lost.log")
-	insertFileVersion(t, store, nil, lost, 1, []byte("a file whose item the release before deleted\n"), true)
+	storeFileVersion(t, store, nil, lost, 1, []byte("a file whose item the release before deleted\n"), true)
 	binary := seedFileTextArtifact(t, store, "file", "dump.bin")
-	insertFileVersion(t, store, nil, binary, 1, []byte("PK\x03\x04\x00\x00 an archive"), true)
+	storeFileVersion(t, store, nil, binary, 1, []byte("PK\x03\x04\x00\x00 an archive"), true)
 	extractFileTexts(t, store, nil)
 	drainSearchItems(t, store)
 	seedSearchItemsExec(t, store, "the release before's delete of an item", `delete from search_items where kind = 'document' and id = $1`, lost)
@@ -309,7 +309,7 @@ func TestTheBacklogTurnIsOneAtATime(t *testing.T) {
 	}
 
 	file := seedFileTextArtifact(t, store, "file", "owed.log")
-	insertFileVersion(t, store, nil, file, 1, []byte("a version owed before the lane's start\n"), true)
+	storeFileVersion(t, store, nil, file, 1, []byte("a version owed before the lane's start\n"), true)
 	first := take("the first lane", true)
 	take("another lane while the first holds it", false)
 	end(first, 0)
@@ -361,14 +361,14 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
 	inRow := seedFileTextArtifact(t, store, "file", "audit.sql")
-	insertFileVersion(t, store, objects, inRow, 1, []byte("-- the version the second replaced\n"), true)
-	insertFileVersion(t, store, objects, inRow, 2, []byte("-- whose project label differs from its owner\n"), true)
+	storeFileVersion(t, store, objects, inRow, 1, []byte("-- the version the second replaced\n"), true)
+	storeFileVersion(t, store, objects, inRow, 2, []byte("-- whose project label differs from its owner\n"), true)
 	inStore := seedFileTextArtifact(t, store, "file", "notes.jsonl")
-	insertFileVersion(t, store, objects, inStore, 1, []byte("{\"note\":\"a phrase kept in the bucket\"}\n"), false)
+	storeFileVersion(t, store, objects, inStore, 1, []byte("{\"note\":\"a phrase kept in the bucket\"}\n"), false)
 	binary := seedFileTextArtifact(t, store, "file", "dump.bin")
-	insertFileVersion(t, store, objects, binary, 1, []byte("PK\x03\x04\x00\x00 an archive"), false)
+	storeFileVersion(t, store, objects, binary, 1, []byte("PK\x03\x04\x00\x00 an archive"), false)
 	image := seedFileTextArtifact(t, store, "image", "photo.png")
-	insertFileVersion(t, store, objects, image, 1, []byte("\x89PNG\r\n\x1a\n not text either way"), true)
+	storeFileVersion(t, store, objects, image, 1, []byte("\x89PNG\r\n\x1a\n not text either way"), true)
 	document := seedFileTextArtifact(t, store, "doc", "design.md")
 	seedSearchItemsExec(t, store, "the document's version", `
 		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, '# Design', '[]')`, document)
@@ -434,7 +434,7 @@ func TestFileTextReachesFilesFromBeforeTheChange(t *testing.T) {
 		t.Errorf("the binary file has the search item %q, want none", text)
 	}
 
-	insertFileVersion(t, store, objects, inStore, 2, []byte("a phrase the previous build stored\n"), false)
+	storeFileVersion(t, store, objects, inStore, 2, []byte("a phrase the previous build stored\n"), false)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "pending", "")
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "the version the previous build inserted", inStore, 2, "text", "a phrase the previous build stored\n")
@@ -454,23 +454,23 @@ func TestAFileTextRowTakesOnlyAVersionAtLeastItsOwn(t *testing.T) {
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
 	file := seedFileTextArtifact(t, store, "file", "data.txt")
-	insertFileVersion(t, store, objects, file, 1, []byte("version one\n"), true)
+	storeFileVersion(t, store, objects, file, 1, []byte("version one\n"), true)
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "version 1", file, 1, "text", "version one\n")
 
 	// A stand-in for a row a later version wrote: the trigger is the row's only writer that moves
 	// it to a version, and the versions a server inserts come in order.
 	seedSearchItemsExec(t, store, "the row at version 3", `update file_text set number = 3 where artifact_id = $1`, file)
-	insertFileVersion(t, store, objects, file, 2, []byte("version two\n"), true)
+	storeFileVersion(t, store, objects, file, 2, []byte("version two\n"), true)
 	requireFileText(t, store, "the row after version 2, below its own", file, 3, "text", "version one\n")
 
 	seedSearchItemsExec(t, store, "a claim of the row", `update file_text set claimed_at = now() where artifact_id = $1`, file)
-	insertFileVersion(t, store, objects, file, 3, []byte("version three\n"), true)
+	storeFileVersion(t, store, objects, file, 3, []byte("version three\n"), true)
 	row, _ := readFileTextRow(t, store, file)
 	if row.number != 3 || row.state != "pending" || row.text != nil || row.claimed {
 		t.Fatalf("the row after version 3, its own number = %+v, want version 3 pending with no text and no claim", row)
 	}
-	insertFileVersion(t, store, objects, file, 4, []byte("version four\n"), true)
+	storeFileVersion(t, store, objects, file, 4, []byte("version four\n"), true)
 	extractFileTexts(t, store, objects)
 	requireFileText(t, store, "version 4", file, 4, "text", "version four\n")
 }
@@ -505,7 +505,7 @@ func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 	objects := &gatedObjects{Memory: filestest.NewMemory(), reached: make(chan struct{}), release: make(chan struct{})}
 	seedFileTextIssue(t, store)
 	file := seedFileTextArtifact(t, store, "file", "data.txt")
-	insertFileVersion(t, store, objects.Memory, file, 1, []byte("phrase A of version one\n"), false)
+	storeFileVersion(t, store, objects.Memory, file, 1, []byte("phrase A of version one\n"), false)
 
 	type batch struct {
 		claimed int
@@ -517,7 +517,7 @@ func TestAnExtractorThatReadAnOlderVersionDoesNotWriteItsText(t *testing.T) {
 		done <- batch{result.Claimed, err}
 	}()
 	testwait.Receive(t, "the extractor's read of version 1 from the file store", objects.reached)
-	insertFileVersion(t, store, objects.Memory, file, 2, []byte("\x00\x01 a binary version two"), true)
+	storeFileVersion(t, store, objects.Memory, file, 2, []byte("\x00\x01 a binary version two"), true)
 	close(objects.release)
 	if result := testwait.Receive(t, "the extractor's batch", done); result.err != nil || result.claimed != 1 {
 		t.Fatalf("the extractor's batch = (%d, %v), want it to have claimed version 1's row", result.claimed, result.err)
@@ -539,7 +539,7 @@ func TestAClaimedFileTextIsTakenAgainOnlyAfterItsClaimLapses(t *testing.T) {
 	seedFileTextIssue(t, store)
 	file := seedFileTextArtifact(t, store, "file", "late.txt")
 	body := []byte("bytes the bucket did not hold at first\n")
-	insertFileVersion(t, store, objects, file, 1, body, false)
+	storeFileVersion(t, store, objects, file, 1, body, false)
 	objects.Delete(files.SHA256(body))
 
 	if claimed := extractFileTexts(t, store, objects); claimed != 1 {
@@ -573,7 +573,7 @@ func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 	seedFileTextIssue(t, store)
 	file := seedFileTextArtifact(t, store, "file", "gone.txt")
 	body := []byte("bytes the bucket lost\n")
-	insertFileVersion(t, store, objects, file, 1, body, false)
+	storeFileVersion(t, store, objects, file, 1, body, false)
 	objects.Delete(files.SHA256(body))
 	// wait reads the row's failures and how long until a batch may claim it again: none where no
 	// claim holds it.
@@ -600,7 +600,7 @@ func TestAFileWhoseBytesCannotBeReadIsReadLessOftenEachTime(t *testing.T) {
 			t.Fatalf("after failed read %d: a batch at once claimed %d rows, want none", round+1, claimed)
 		}
 	}
-	insertFileVersion(t, store, objects, file, 2, []byte("a new version, in its row\n"), true)
+	storeFileVersion(t, store, objects, file, 2, []byte("a new version, in its row\n"), true)
 	if failures, _ := wait(); failures != 0 {
 		t.Fatalf("a new version left failures = %d, want 0", failures)
 	}
@@ -626,7 +626,7 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	for index := range backfill {
 		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
 		seedFileTextFileWithID(t, store, id, fmt.Sprintf("old-%02d.txt", index))
-		insertFileVersion(t, store, objects, id, 1, []byte(fmt.Sprintf("a file stored before the change, number %d\n", index)), true)
+		storeFileVersion(t, store, objects, id, 1, []byte(fmt.Sprintf("a file stored before the change, number %d\n", index)), true)
 	}
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
@@ -634,7 +634,7 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	const first, last = "00000000-0000-4000-8000-000000000000", "ffffffff-ffff-4fff-bfff-ffffffffffff"
 	for _, id := range []string{first, last} {
 		seedFileTextFileWithID(t, store, id, "new-"+id[:1]+".txt")
-		insertFileVersion(t, store, objects, id, 1, []byte("a version the previous build stored during the backfill\n"), true)
+		storeFileVersion(t, store, objects, id, 1, []byte("a version the previous build stored during the backfill\n"), true)
 	}
 
 	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
@@ -651,6 +651,41 @@ func TestAVersionOwedNowIsClaimedBeforeTheBackfill(t *testing.T) {
 	}
 }
 
+// TestTheBackfillReadsTheNewestFilesFirst: the migration owes each file stored before it at the
+// time its latest version was created, so the extractor's first batch over more files than one
+// batch claims takes the newest of them and leaves the oldest owed, whatever their key order: here
+// the oldest files come first in key order, and a backfill owed all at one time would take them.
+func TestTheBackfillReadsTheNewestFilesFirst(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openMigratedTestStore(t, fileTextTableVersion-1)
+	objects := filestest.NewMemory()
+	seedFileTextIssue(t, store)
+	backfill := FileTextBatch + 4
+	ids := make([]string, backfill)
+	for index := range backfill {
+		// Key order is age order: the first id is the oldest file, created backfill hours ago.
+		ids[index] = fmt.Sprintf("00000000-0000-4000-8000-%012d", index+1)
+		seedFileTextFileWithID(t, store, ids[index], fmt.Sprintf("stored-%02d.txt", index))
+		storeFileVersion(t, store, objects, ids[index], 1, []byte(fmt.Sprintf("a file stored before the change, number %d\n", index)), true)
+		seedSearchItemsExec(t, store, "the version's age", `update artifact_versions set created_at = now() - make_interval(hours => $2) where artifact_id = $1`, ids[index], backfill-index)
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
+		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
+	}
+
+	if claimed := extractFileTexts(t, store, objects); claimed != FileTextBatch {
+		t.Fatalf("the first batch claimed %d rows, want a full batch of %d of the %d owed", claimed, FileTextBatch, backfill)
+	}
+	oldest := backfill - FileTextBatch
+	for index, id := range ids {
+		row, _ := readFileTextRow(t, store, id)
+		if read := row.state != "pending"; read != (index >= oldest) {
+			t.Errorf("file %d of %d by age (oldest first) is %s after the first batch, want the %d oldest still pending", index+1, backfill, row.state, oldest)
+		}
+	}
+}
+
 // TestAFileAnAgentSessionOwnsHasNoFileText: search reads the files of issues and projects alone
 // (INFRA-9261's decision d-scope), so a file an agent session owns is owed no file text, neither
 // by the migration, for one stored before it, nor by the trigger, for a version inserted after it,
@@ -662,7 +697,7 @@ func TestAFileAnAgentSessionOwnsHasNoFileText(t *testing.T) {
 	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
 	session := seedSessionFile(t, store, "01a2b3c4-session", "notes.txt")
-	insertFileVersion(t, store, objects, session, 1, []byte("a session's note\n"), true)
+	storeFileVersion(t, store, objects, session, 1, []byte("a session's note\n"), true)
 	var project string
 	if err := store.Pool.QueryRow(ctx, `
 		insert into artifacts (project_key, slug, name, kind, created_by)
@@ -671,13 +706,13 @@ func TestAFileAnAgentSessionOwnsHasNoFileText(t *testing.T) {
 	`).Scan(&project); err != nil {
 		t.Fatalf("seed the project's file: %v", err)
 	}
-	insertFileVersion(t, store, objects, project, 1, []byte("a project's report\n"), true)
+	storeFileVersion(t, store, objects, project, 1, []byte("a project's report\n"), true)
 	if err := store.migrate(ctx, migrationsThrough(t, fileTextTriggerVersion)); err != nil {
 		t.Fatalf("migrate through %d: %v", fileTextTriggerVersion, err)
 	}
 	requireFileText(t, store, "the project's file stored before the migration", project, 1, "pending", "")
-	insertFileVersion(t, store, objects, session, 2, []byte("a session's second note\n"), true)
-	insertFileVersion(t, store, objects, project, 2, []byte("a project's second report\n"), true)
+	storeFileVersion(t, store, objects, session, 2, []byte("a session's second note\n"), true)
+	storeFileVersion(t, store, objects, project, 2, []byte("a project's second report\n"), true)
 	requireFileText(t, store, "the project's file after its version 2", project, 2, "pending", "")
 	if row, ok := readFileTextRow(t, store, session); ok {
 		t.Fatalf("the session's file has the file_text row %+v, want none", row)
