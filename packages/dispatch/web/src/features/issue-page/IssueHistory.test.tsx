@@ -4578,6 +4578,7 @@ function stepsOf(...tasks: (readonly StepRecord[])[]): IssueSteps {
   return {
     issue: KEY,
     tasks: tasks.map((records) => ({
+      document: null,
       needs: null,
       steps: [...records],
       task: records[0]?.task ?? "default",
@@ -5276,7 +5277,7 @@ type StepTask = NonNullable<IssueSteps["tasks"]>[number];
 
 /** A task of the plan none of whose steps has run: its one step, a tester, not started. */
 function waitingTask(task: string, needs: string[] | null = []): StepTask {
-  return { needs, planned: [{ name: "tester", state: "not started", step: 1 }], steps: [], task };
+  return { document: null, needs, planned: [{ name: "tester", state: "not started", step: 1 }], steps: [], task };
 }
 
 /** `count` passed runs of the task `task`, each its own record, `<task>-1` and on. */
@@ -5352,18 +5353,21 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
     issue: KEY,
     tasks: [
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "docs-1", step: 1, task: "docs" })],
         task: "docs",
       },
       {
+        document: null,
         needs: [],
         planned: [{ name: "implementer", state: "passed", step: 1 }],
         steps: [stepRecord({ id: "default-1", step: 1 })],
         task: "default",
       },
       {
+        document: null,
         needs: ["docs", "default"],
         planned: [{ name: "tester", state: "running", step: 1 }],
         steps: [
@@ -5380,6 +5384,7 @@ test("each task names the tasks of the plan it needs above its runs, and says wh
       },
       waitingTask("cleanup", null),
       {
+        document: null,
         needs: null,
         steps: [stepRecord({ id: "earlier-1", step: 1, task: "earlier" })],
         task: "earlier",

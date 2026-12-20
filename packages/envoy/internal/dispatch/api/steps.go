@@ -551,7 +551,7 @@ func issueStepTasks(issue string, plans []workflowstore.MadePlan, steps []workfl
 func planInForce(plans []workflowstore.MadePlan, step workflowstore.StepRead) *workflowstore.PlanDocument {
 	for index := len(plans) - 1; index >= 0; index-- {
 		plan := plans[index]
-		if plan.Plan.Generation == step.Generation {
+		if plan.Plan.Generation == step.Generation && (step.StartedAt == nil || !plan.Made.After(*step.StartedAt)) {
 			return plan.Plan.Document
 		}
 	}
