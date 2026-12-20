@@ -26,8 +26,8 @@ import {
   asObject,
   type CommandContext,
   type DispatchToolResult,
-  givenDeleteCount,
   optionalBoolean,
+  optionalNumber,
   optionalString,
   type ReadingContext,
   type ResolvedArtifact,
@@ -429,7 +429,7 @@ export async function editAskCommand(context: CommandContext): Promise<DispatchT
   const options = args.options;
   const multiple = optionalBoolean(args, "multiple");
   const urgency = askUrgency(args);
-  const given = givenDeleteCount(input.tool, args);
+  const given = optionalNumber(args, "delete_count");
   const { id, read } = await resolveAskArgument(input.tool, args, client, hostSession);
   // An ask held in a document's block is reworded in that document's text, so the edit names the
   // count of deletes of the read the caller's wording was made at, else of its own read of that

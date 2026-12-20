@@ -187,7 +187,14 @@ export function formatZodIssues(
         // model that mistyped a document-edit operation's key back with the same operation.
         const here = Object.keys(shapeOf(schemaAt(schema, issue.path)) ?? {}).join(", ") || allowed;
         const where = path === "" ? "" : ` in ${path}`;
-        return issue.keys.map((key) => `unknown field "${key}"${where}; allowed: ${here}`);
+        const topLevel = shapeOf(schema) ?? {};
+        return issue.keys.map((key) =>
+          // A key the command takes as its own flag, put inside a JSON flag (a write's
+          // delete_count inside --precondition-json), is named by that flag.
+          cliTool !== undefined && Object.hasOwn(topLevel, key)
+            ? `unknown field "${key}"${where}; name it with its own flag, ${fieldFlag(cliTool, key)}`
+            : `unknown field "${key}"${where}; allowed: ${here}`
+        );
       }
       case "invalid_value":
         return [

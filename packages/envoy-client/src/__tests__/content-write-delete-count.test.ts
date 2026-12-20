@@ -533,7 +533,10 @@ describe("a command that names the count its content was made at", () => {
       const refused = await refusal(run(row.tool, row.args, fetchImpl));
 
       expect(refused).toBeInstanceOf(ToolInputError);
-      expect(String((refused as Error).message)).toContain("--delete-count");
+      // The problem itself names the flag, not only the help's list of every flag.
+      expect((refused as ToolInputError).problems).toEqual([
+        'unknown field "delete_count" in --precondition-json; name it with its own flag, --delete-count',
+      ]);
       expect(sent).toEqual([]);
     }
   );

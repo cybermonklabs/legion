@@ -23,7 +23,6 @@ import {
   type DispatchToolResult,
   type DryRunContext,
   type DryRunVerdict,
-  givenDeleteCount,
   numberArg,
   optionalBoolean,
   optionalNumber,
@@ -201,7 +200,7 @@ function guardedBlockList(blocks: readonly EditBlockPrecondition[], kind: string
 /** `dispatch doc-edit`: apply one batch of block operations to a live document. */
 export async function docEditCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, linkBase, documentOwner, resolveDocument } = context;
-  const given = givenDeleteCount(input.tool, args);
+  const given = optionalNumber(args, "delete_count");
   const resolved = await resolveDocument(documentOwner(), optionalString(args, "artifact"));
   const ops = args.ops as EditOp[];
   const summary = optionalString(args, "summary");
@@ -626,7 +625,7 @@ const STORED_KIND_WORDS: Readonly<Record<Artifact["kind"], string>> = {
 /** `dispatch artifact`: upload a document, a picture or a file to an issue or a project. */
 export async function artifactCommand(context: CommandContext): Promise<DispatchToolResult> {
   const { args, client, actor, input, documentOwner, issue, newClient } = context;
-  const given = givenDeleteCount(input.tool, args);
+  const given = optionalNumber(args, "delete_count");
   const summary = optionalString(args, "summary");
   const name = stringArg(args, "name");
   const content = optionalString(args, "content");

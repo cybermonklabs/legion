@@ -23,7 +23,6 @@ import {
 } from "../dispatch-http";
 import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
-import { ToolInputError } from "../tool-input-errors";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
 
@@ -275,23 +274,6 @@ export function optionalPrecondition<Guard>(args: Record<string, unknown>): Guar
   const { precondition } = args;
   if (typeof precondition !== "object" || precondition === null) return undefined;
   return precondition as Guard;
-}
-
-/**
- * The count of deletes the caller names as the one a write's content was made at: `delete_count`
- * (`--delete-count`), undefined where it names none. A write's count travels in that one field,
- * on the wire as in a tool's input: a precondition carries no count, so one named inside
- * `--precondition-json` is refused, with the flag that takes it. The tool's own schema already
- * held the count to an integer of 0 or more.
- */
-export function givenDeleteCount(tool: string, args: Record<string, unknown>): number | undefined {
-  const { precondition } = args;
-  if (typeof precondition === "object" && precondition !== null && "delete_count" in precondition) {
-    throw new ToolInputError(tool, [
-      "precondition.delete_count: a precondition carries no count of deletes; name the count your read printed (`Delete count: <n>`) with --delete-count",
-    ]);
-  }
-  return optionalNumber(args, "delete_count");
 }
 
 /** One field of a call's input, or no field at all when the argument was absent. An input whose

@@ -125,6 +125,18 @@ describe("formatZodIssues", () => {
     ]);
   });
 
+  // A key the command takes as its own flag, put inside a nested object, is named by that flag:
+  // `allowed: op, find, …` would not tell the caller where the field goes.
+  test("names a field's own flag for a top-level field put inside a nested object", () => {
+    expect(
+      problemsFor("dispatch_doc_edit", {
+        issue: "DSP-42",
+        artifact: "spec",
+        ops: [{ op: "replace", find: "old", with: "new", summary: "why" }],
+      })
+    ).toEqual(['unknown field "summary" in --ops-json[0]; name it with its own flag, --summary']);
+  });
+
   // An empty with is how a caller deletes a replace's match on purpose; only a replace that names
   // no with at all is refused.
   test("passes a replace whose with is empty", () => {
