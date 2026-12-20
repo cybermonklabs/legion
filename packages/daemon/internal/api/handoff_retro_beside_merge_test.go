@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -200,17 +201,36 @@ func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Run("a retro beside the merge stopped by the merger's return", func(t *testing.T) {
 		h, _, facts := newEntryHarness(t)
 		implementer, run := newRetroBesideMergeClaim(t, h)
+		// The retro's own step run, of task a at the retro place, which the merger's return ended,
+		// is the run whose task the refusal's log line names (record.RetroTaskOf).
 		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := record.NewStore().EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
+			records := record.NewStore()
+			retroRun, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, run, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+				record.RunStart{Claim: implementer.token, StartedAt: retroStepStartedAt, Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(implementer.token),
+						Generation: run, StartedAt: &retroStepStartedAt}
+				}})
+			if err != nil {
+				return err
+			}
+			if _, _, err := records.EndRun(ctx, tx, retroRun.Ref, ""); err != nil {
+				return err
+			}
+			_, _, err = records.EndRetroAfterClose(ctx, tx, key, run, retroStepStartedAt.Add(time.Hour),
 				record.RetroOutcomeStopped, record.RetroEndReturn)
 			return err
 		}); err != nil {
-			t.Fatalf("end the retro beside the merge by the merger's return: %v", err)
+			t.Fatalf("end the retro beside the merge and its run by the merger's return: %v", err)
 		}
 
 		message := refused(t, h.complete(retroReportBy(implementer.grant(t))), http.StatusConflict, "RETRO_NOT_OPEN")
 		if !strings.Contains(message, "stopped when the merger sent the work back") {
 			t.Fatalf("the RETRO_NOT_OPEN refusal is %q, want it to name the merger's return stop", message)
+		}
+		if lines := h.serverLog.lines("api: a report of a retro that is not open is refused", "issue="+key, "task=a",
+			fmt.Sprintf("run=%d", run), "ended_by=return"); len(lines) != 1 {
+			t.Fatalf("the log lines of the refused late report = %q, want one naming %s, task a, run %d and its end by the return:\n%s",
+				lines, key, run, h.serverLog.String())
 		}
 		if got := facts.recorded(); len(got) != 0 {
 			t.Fatalf("facts = %#v, want none: the refusal is written before any fact is applied", got)
