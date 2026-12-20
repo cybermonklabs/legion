@@ -69,11 +69,15 @@ func AccountOf(stream string) string {
 	return StoreAccount
 }
 
-// PrivateWakeLane is the private wake lane of every project,
-// private.<project>.notifications.legion.<token>.wake (listenerwire.ProjectWakeSubject), which the
-// provisioning table's row of ENVOY_NOTIFICATIONS captures and fan-out publishes a private
-// project's wake on.
-var PrivateWakeLane = "private.*." + contracts.LegionWakeSubject("*")
+// PublicWakeLane is the public wake lane of every project, notifications.legion.<token>.wake, and
+// PrivateWakeLane its private one, private.<project>.notifications.legion.<token>.wake
+// (listenerwire.ProjectWakeSubject), which the provisioning table's row of ENVOY_NOTIFICATIONS
+// captures; fan-out publishes a project's wake on the lane its visibility names, and on no other
+// wake subject.
+var (
+	PublicWakeLane  = contracts.LegionWakeSubject("*")
+	PrivateWakeLane = "private.*." + PublicWakeLane
+)
 
 // NotificationsSubjects are ENVOY_NOTIFICATIONS' subjects as the provisioning table's row declares
 // them: internal/bus's (bus.StreamCarriedSubjects), with the native control families (the copy
@@ -209,9 +213,9 @@ func Crossings(fanoutAccount string, durables []string) []Crossing {
 //     the stored-message reads its leader answers, the liveness bucket's writes, direct gets and
 //     information, and the direct gets and information of envoy_private_projects;
 //   - and, each an Addition: deletes of single messages of both streams, by sequence, for the fence
-//     versions it replaces; and its readiness report on the shared wake lane (bus.LegionWakeTopic),
-//     and a project's wake on its public lane, notifications.legion.<token>.wake, and its private
-//     one, PrivateWakeLane.
+//     versions it replaces; and a project's wake on its public lane, PublicWakeLane, and on its
+//     private one, PrivateWakeLane. No crossing carries its publish to the shared wake lane,
+//     bus.LegionWakeTopic.
 func fanoutCrossings(into string, durables []string) []Crossing {
 	notifications, mailboxes := bus.Stream, native.MailboxStream
 	contextRecords := "KV_" + native.ContextRecordsBucket
@@ -249,8 +253,7 @@ func fanoutCrossings(into string, durables []string) []Crossing {
 		added(from(mailboxes, OneAnswer, jetStreamAPI+"STREAM.MSG.DELETE."+mailboxes)),
 		added(from(notifications, OneAnswer,
 			jetStreamAPI+"STREAM.MSG.DELETE."+notifications,
-			bus.LegionWakeTopic,
-			contracts.LegionWakeSubject("*"),
+			PublicWakeLane,
 			PrivateWakeLane,
 		)),
 		from(contextRecords, OneAnswer,

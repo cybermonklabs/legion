@@ -19,13 +19,13 @@ import (
 )
 
 // Fan-out's storage user holds only its grant. On a rig whose stores Stores made, the server
-// refuses the user's publish into the agent-input family, into a role's mailbox and on the
-// sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, and its reads of
-// envoy_transfers, a subscription to the bucket's keys and a direct get of one; JetStream stores
-// its readiness report on the shared wake lane and a project's wake on the project's public lane
-// and on its private one, each crossing from fan-out's serving account into the Notifications
-// account through the import of its lane. The proxy between the user and the cluster recorded
-// every one of those publishes, in the order the connection sent them.
+// refuses the user's publish into the agent-input family, into a role's mailbox, on the
+// sender-notice lane, notifications.envoy.kept.session.<project>.<sid>, and on the shared wake lane,
+// bus.LegionWakeTopic, and its reads of envoy_transfers, a subscription to the bucket's keys and a
+// direct get of one; JetStream stores a project's wake on the project's public lane and on its
+// private one, each crossing from fan-out's serving account into the Notifications account through
+// the import of its lane. The proxy between the user and the cluster recorded every one of those
+// publishes, in the order the connection sent them.
 func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 	rig := fanouttest.StartRig(t, fanouttest.RigConfig{})
 	fanouttest.Stores(t, rig.ConnectOperators(t, 0), fanouttest.Options{})
@@ -49,6 +49,7 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 		agentInput,
 		roleMailbox,
 		bus.KeptTopicPrefix + "session.INFRA." + sid,
+		bus.LegionWakeTopic,
 		"$JS.API.DIRECT.GET.KV_" + native.TransfersBucket + "." + transferKey,
 	} {
 		requirePublishRefused(t, conn, subject)
@@ -73,7 +74,6 @@ func TestTheFanoutUserIsRefusedOutsideItsPermissions(t *testing.T) {
 		subject string
 		report  listenerwire.WakeReport
 	}{
-		{bus.LegionWakeTopic, listenerwire.WakeReport{Kind: listenerwire.WakeKindFanoutReady, At: now, Service: "envoy-fanout"}},
 		{public, listenerwire.WakeReport{Kind: listenerwire.WakeKindAgentMessage, Session: sid, At: now, Service: "envoy-fanout"}},
 		{private, listenerwire.WakeReport{Kind: listenerwire.WakeKindAgentMessage, Session: sid, At: now, Service: "envoy-fanout"}},
 	} {
