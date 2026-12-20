@@ -432,8 +432,10 @@ func (r *run) read(ctx, parent context.Context) ending {
 // toolUse. On any call, a call cut at the output_tokens bound (StopLength) ends the answer at its
 // message_end, as Length: Oh My Pi runs no tool call of a cut message, a complete reply call among
 // them, and answers each itself as not run, so an answer that waited for the prompt's result would
-// run on to the model_calls bound. A reply call Oh My Pi refuses itself on the last allowed call
-// ends the answer at the refused call's result (refusedReply, Malformed).
+// run on through Oh My Pi's re-samples of the cut message, up to three in a row
+// (MAX_CUT_TOOL_CALL_CONTINUATIONS in agent-loop.ts at the pin), or to the model_calls bound where
+// that comes first. A reply call Oh My Pi refuses itself on the last allowed call ends the answer
+// at the refused call's result (refusedReply, Malformed).
 //
 // What holds Oh My Pi after the answer ends is a host tool call the engine leaves pending: Oh My Pi
 // calls the model again only once every call of the turn has its result. On the last allowed call

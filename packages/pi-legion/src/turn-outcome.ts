@@ -23,16 +23,16 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * A run with no assistant reply of its own (`createRunEnds`) reports as clean, unless Oh My Pi
  * ended it before its first provider request with recorded input or an unanswered tool call. Its
  * router, cost cap or `--max-time` deadline can stop a run before that request
- * (`packages/agent/src/agent-loop.ts:1682-1686, 1806-1836, 2146-2205` at the pinned tag).
+ * (`packages/agent/src/agent-loop.ts:1692-1696, 1817-1847, 2159-2218` at the pinned tag).
  * Reporting such a stop clean ended the daemon's run of provider errors, so the daemon sent the
  * task again with no notice at six. This plugin reports it refused: a terminal end with work owed,
  * no reply of its own, no provider request since its `agent_start` (`before_provider_request`),
  * and no abort. The host gives an abort's end neither
  * a `session_stop` pass nor a wait on a background job (`AgentSession.#settleStoppedAgentEnd` and
- * `#emitSessionStopEvent`, `agent-session.ts:8837-8853, 8970-8978` there), so an end with either
+ * `#emitSessionStopEvent`, `agent-session.ts:8860-8874, 8991-8999` there), so an end with either
  * is no abort's. Its message is this plugin's own (`STOPPED_BEFORE_REQUEST`) and it
  * carries no code: the pinned host gives an extension no stop of its router (the stop stays on
- * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8828-8835`, sends no `stop`).
+ * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8851-8858`, sends no `stop`).
  * The daemon reads the stop's class from the result of its own prompt, which carries the stop's
  * code. The transcript of a run with no reply can still contain an earlier refusal, which must not
  * give this run that refusal's code or status.
@@ -65,9 +65,12 @@ import { createRunEnds, turnGoesOn } from "./turn-end";
  * `prompt_result`'s `code`; this plugin reads none of the provider's words itself. The class wins
  * over the status, which says nothing the daemon can act on there: a gateway relays the refusal
  * as a 503 or a 400. The daemon fails nothing for that class, whatever the status: the refusal
- * ends only the turn that got it, the claim stays live in the same session, and the daemon judges
- * the turn as it judges every other refusal that can clear, above (`codeCyberPolicy` and
- * `classifyProviderError` in `packages/daemon/internal/supervise/providererror.go`, over the
+ * ends only the request it answers, whose own fallback walk passes over the other OpenAI routes,
+ * and Oh My Pi keeps nothing of it for a later request (`RefusalWalk`,
+ * `packages/ai/src/refusal-walk.ts` at the pinned tag), so the claim stays live in the same
+ * session, and the daemon judges the turn as it judges every other refusal that can clear, above
+ * (`codeCyberPolicy` and `classifyProviderError` in
+ * `packages/daemon/internal/supervise/providererror.go`, over the
  * `cyber_policy` rule of `packages/daemon/internal/fault/provider.go`). A prompt's turn carries the
  * class too, and the daemon reads it there not at all: that prompt's result carries the same
  * class, and the daemon sends that prompt's task to the same session again on its provider-error
