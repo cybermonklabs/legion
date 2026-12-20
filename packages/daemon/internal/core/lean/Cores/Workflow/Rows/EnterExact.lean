@@ -63,11 +63,13 @@ def WaitWanted (s : State) (t : Task) (w : AgentWaiter) : Prop :=
       w.start.phase = (stepAt t w.place).1.phase)
 
 /-- doc.go 382-383 and 390-392: the held start `w` is still valid in `s`: of the current generation (a prior one moots
-it by RunEnd), and the task with its id neither removed, nor superseded at its place, nor changed in its claim. The
-exact conditions (`WaitKept`, `WaitWanted`) have no doc.go words; `waitStale_eq` proves them the copy's
-`invalidAgentWait`. -/
+it by RunEnd), and the task with its id neither removed, nor superseded at its place, nor changed in its claim. A wait
+of a member of a group of joined steps (R25) is not superseded while that member stands (`memberStanding`): its task
+waits for nothing and stands at its group's first member, beside the other members' runs. The exact conditions
+(`WaitKept`, `WaitWanted`) have no doc.go words; `waitStale_eq` proves them the copy's `invalidAgentWait`. -/
 def WaitValid (s : State) (w : AgentWaiter) : Prop :=
-  w.generation = s.generation ∧ ∃ t, firstWithId s w.task = some t ∧ WaitKept t w.place ∧ WaitWanted s t w
+  w.generation = s.generation ∧ ∃ t, firstWithId s w.task = some t ∧
+    (WaitKept t w.place ∨ memberStanding t w.place = true) ∧ WaitWanted s t w
 
 /-- The place whose step `u` runs: its own, or, for a task held for its children at the merge outside its owner's
 retro, its last implementing place (no doc.go words; doc.go 115-116 says only that a caller without RunningAgents
@@ -225,7 +227,7 @@ def waitStale (s : State) (w : AgentWaiter) : Core.Withdrawal :=
   else match firstWithId s w.task with
     | none => Core.TaskWithdrawn
     | some t =>
-      if ¬ WaitKept t w.place then Core.EntrySuperseded
+      if ¬ (WaitKept t w.place ∨ memberStanding t w.place = true) then Core.EntrySuperseded
       else if ¬ WaitWanted s t w then Core.NoLongerWanted
       else ""
 
@@ -236,11 +238,13 @@ theorem waitValid_stale (s : State) (w : AgentWaiter) : WaitValid s w ↔ waitSt
     cases firstWithId s w.task with
     | none => simp [Core.TaskWithdrawn]
     | some t =>
-      by_cases hk : WaitKept t w.place
+      by_cases hk : WaitKept t w.place ∨ memberStanding t w.place = true
       · by_cases hw : WaitWanted s t w
-        · simp [hk, hw]
-        · simp [hk, hw, Core.NoLongerWanted]
-      · simp [hk, Core.EntrySuperseded]
+        · rcases hk with hk | hk <;> simp [hk, hw]
+        · rcases hk with hk | hk <;> simp [hk, hw, Core.NoLongerWanted]
+      · have hk1 : ¬ WaitKept t w.place := fun h => hk (Or.inl h)
+        have hk2 : memberStanding t w.place = false := by simpa using fun h => hk (Or.inr h)
+        simp [hk1, hk2, Core.EntrySuperseded]
   · simp [hg, Core.RunEnd]
 
 theorem findIdx_loop (id : String) : ∀ (l : List Task) (k : Nat),
@@ -316,7 +320,50 @@ theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgen
   by_cases hg : w.generation = s.generation
   · cases found
     · simp [hg]
-    · by_cases hk : WaitKept t w.place
+    · by_cases hm : memberStanding t w.place = true
+      · -- A member's own wait (R25): the copy's place test passes for a standing member, as the rule's does.
+        have hst : t.state = TaskRunning ∨ t.state = TaskHeld := by
+          have h := hm
+          unfold memberStanding at h
+          simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+          exact h.1.1.1
+        have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
+            ¬t.state = TaskHeld) := by
+          rcases hst with h | h <;> simp [h]
+        simp only [hg, hm, hs, eq_self_iff_true, or_true, not_true_eq_false, ↓reduceIte, Bool.true_eq_false,
+          Bool.false_eq_true, false_and, not_false_eq_true]
+        by_cases hw : WaitWanted s t w
+        · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
+          simp only [agentOn_eq] at hw4
+          simp only [hw1, hw2, hw3, WaitWanted, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true, true_and,
+            and_self, or_self, Bool.true_eq_false, false_or, or_false, agentOn_eq]
+          by_cases he : w.episode = 0
+          · simp [he]
+          · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
+            simp [he, a1, a2, a3, a4, a5, a6, a7]
+        · simp only [hw, not_false_eq_true, ↓reduceIte]
+          unfold WaitWanted at hw
+          simp only [agentOn_eq] at hw
+          by_cases hA : (stepAt t w.place).snd = true
+          · by_cases hB : (stepAt t w.place).fst.role = w.role
+            · by_cases hC : claimOf s t w.place = w.claim
+              · by_cases he : w.episode = 0
+                · exact absurd ⟨hA, hB, hC, fun h => absurd he h⟩ hw
+                · have hn := fun h => hw ⟨hA, hB, hC, fun _ => h⟩
+                  simp only [hA, hB, hC, he, Bool.true_eq_false, not_true_eq_false, or_self, ↓reduceIte,
+                    not_false_eq_true]
+                  split
+                  · rfl
+                  · rename_i hx
+                    simp only [not_or, Classical.not_not] at hx
+                    exact absurd ⟨hx.1.1.1.1.1.1, hx.1.1.1.1.1.2, hx.1.1.1.1.2, hx.1.1.1.2, hx.1.1.2, hx.1.2,
+                      hx.2⟩ hn
+              · simp [hC]
+            · simp [hB]
+          · simp [hA]
+      have hm' : memberStanding t w.place = false := by simpa using hm
+      simp only [hm, hm', Bool.false_eq_true, or_false, eq_self_iff_true, true_and]
+      by_cases hk : WaitKept t w.place
       · obtain ⟨hk1, hk2, hk3⟩ := hk
         have hs : ¬ (((¬t.state = TaskRunning ∧ ¬t.state = TaskAwaitingChildren) ∧ ¬t.state = TaskHeldForChildren) ∧
             ¬t.state = TaskHeld) := by
@@ -324,16 +371,16 @@ theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgen
         by_cases hw : WaitWanted s t w
         · obtain ⟨hw1, hw2, hw3, hw4⟩ := hw
           simp only [agentOn_eq] at hw4
-          simp only [hg, hk1, hk2, hk3, hs, hw1, hw2, hw3, WaitKept, WaitWanted, ne_eq, not_true_eq_false,
-            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, false_or, or_false,
-            agentOn_eq]
+          simp only [hg, hm, hk1, hk2, hk3, hs, hw1, hw2, hw3, WaitKept, WaitWanted, ne_eq, not_true_eq_false,
+            ↓reduceIte, not_false_eq_true, true_and, and_self, or_self, Bool.true_eq_false, Bool.false_eq_true,
+            true_or, false_or, or_false, agentOn_eq]
           by_cases he : w.episode = 0
-          · simp [he]
+          · simp [he, hm]
           · obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := hw4 he
-            simp [he, a1, a2, a3, a4, a5, a6, a7]
+            simp [he, hm, a1, a2, a3, a4, a5, a6, a7]
         · have hkk : WaitKept t w.place := ⟨hk1, hk2, hk3⟩
-          simp only [hg, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
-            Bool.true_eq_false, not_true, or_self, false_or]
+          simp only [hg, hm, hkk, hw, hk1, hk2, hs, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true,
+            Bool.true_eq_false, Bool.false_eq_true, not_true, true_or, or_self, false_or, or_false]
           unfold WaitWanted at hw
           simp only [agentOn_eq] at hw
           by_cases hA : (stepAt t w.place).snd = true
@@ -354,17 +401,57 @@ theorem waitStale_eq (s : State) (w : AgentWaiter) : waitStale s w = invalidAgen
             · simp [hB]
           · simp [hA]
       · have hkk := hk
-        simp only [hg, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true]
+        simp only [hg, hm, hkk, ne_eq, not_true_eq_false, ↓reduceIte, not_false_eq_true, or_false]
         unfold WaitKept at hk
         by_cases hw1 : t.wait = WaitAgent
         · by_cases ha : t.«at» = w.place
           · have hs : ¬ (t.state = TaskRunning ∨ t.state = TaskAwaitingChildren ∨ t.state = TaskHeldForChildren ∨
                 t.state = TaskHeld) := fun h => hk ⟨hw1, ha, h⟩
             simp only [not_or] at hs
-            simp [hw1, ha, hs]
-          · simp [ha]
-        · simp [hw1]
+            simp [hw1, ha, hs, hm]
+          · simp [ha, hm]
+        · simp [hw1, hm]
   · simp [hg]
+
+namespace StaleMember
+
+/-- Task `a`: an implementation at 1, then a tester at 2 and a reviewer at 3 joined to it. `a` runs at its group's
+first member, 2, and waits for nothing. -/
+def memberTask : Task :=
+  { (default : Task) with
+    id := "a", «at» := 2, state := TaskRunning,
+    line := [{ (default : LineStep) with phase := Implementing, role := Implementer, claim := "i" },
+      { (default : LineStep) with phase := Testing, role := Tester, claim := "t" },
+      { (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "v", together := true }] }
+
+def memberState : State := { (default : State) with issue := "LEG-7", generation := 1, tasks := [memberTask] }
+
+/-- The reviewer's wait at its own place 3, which no held start holds yet. -/
+def memberWait : AgentWaiter :=
+  { (default : AgentWaiter) with task := "a", place := 3, role := Reviewer, claim := "v", generation := 1 }
+
+/-- The control: the same task's wait at place 1, the implementation, no member of `a`'s group. -/
+def otherWait : AgentWaiter := { memberWait with place := 1, role := Implementer, claim := "i" }
+
+/-- The member branch of `WaitValid` and `waitStale` on a concrete state: the reviewer's wait is valid while its member
+stands, as the copy's `invalidAgentWait` reads it, where the rule without that branch (`WaitKept` alone: the task waits
+for its agent at the wait's place) read it superseded. The control: a wait of the same task at a place no member stands
+at is still superseded, by both. -/
+theorem waitStale_member :
+    memberStanding memberTask 3 = true ∧ ¬ WaitKept memberTask 3 ∧
+      invalidAgentWait memberState memberWait = "" ∧ waitStale memberState memberWait = "" ∧
+      memberStanding memberTask 1 = false ∧ ¬ WaitKept memberTask 1 ∧
+      invalidAgentWait memberState otherWait = Core.EntrySuperseded ∧
+      waitStale memberState otherWait = Core.EntrySuperseded := by
+  decide +kernel
+
+end StaleMember
+
+/-- info: 'Workflow.Rows.waitStale_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms waitStale_eq
+
+/-- info: 'Workflow.Rows.StaleMember.waitStale_member' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms StaleMember.waitStale_member
 
 theorem skip_or_done {β : Type} (k m : Bool) (y d : β) :
     (if k = true then pure (ForInStep.yield y) else if m = true then pure (ForInStep.done d)
