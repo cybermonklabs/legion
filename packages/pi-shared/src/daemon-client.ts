@@ -596,6 +596,7 @@ function isNetworkOrTimeoutError(error: unknown): boolean {
   return (
     code === "ConnectionRefused" ||
     code === "ConnectionTimeout" ||
+    code === "FailedToOpenSocket" ||
     code === "EAI_AGAIN" ||
     code === "ECONNREFUSED" ||
     code === "ECONNRESET" ||
@@ -703,7 +704,15 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
   }
   if (!(error instanceof Error)) return undefined;
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ConnectionRefused" || code === "ECONNREFUSED") return "refused";
+  if (
+    code === "ConnectionRefused" ||
+    code === "FailedToOpenSocket" ||
+    code === "ECONNREFUSED" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN"
+  ) {
+    return "refused";
+  }
   if (code === "ConnectionClosed" || code === "ECONNRESET" || code === "EPIPE") return "dropped";
   return error instanceof TypeError &&
     (error.message === "Failed to fetch" || error.message === "fetch failed")

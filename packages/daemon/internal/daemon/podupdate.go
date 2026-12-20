@@ -2625,9 +2625,10 @@ func noReaderOfPod(pod string, failed error) error {
 // roundReplaced, roundPodEndsAtLaunch, the finish after a restart, the release's check): who made
 // it, the role or the pod's launcher, its scope and the pod it read, and what it found — the
 // working-copy commit, whether it held a change, the first work commits and how many there are in
-// all — and the merged heads the read was sent, so a reader can tell which commits kept the pod
-// and against which heads; or the error it failed with (runtime.ReadAttrs). A person's
-// confirmation that authorized the act is named beside it (confirmationAttrs).
+// all — the merged heads the read was sent, and the commits the runtime left out because origin's
+// branches or tags hold them (runtime.WorkspaceWork.OriginHeld), so a reader can tell which commits
+// kept the pod and against which heads; or the error it failed with (runtime.ReadAttrs). A
+// person's confirmation that authorized the act is named beside it (confirmationAttrs).
 func (r workspaceRead) attrs() []any {
 	by := "launcher"
 	if r.role != "" {
@@ -5702,7 +5703,7 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // startPodLack, or its review commits), the moment its row records (record.WaitingStart.Since), and
 // of each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
-// names (startPodLack, claimSlot) or lacks the recorded review commits of its role, a review role
+// names (startPodLack, supervise.Claim.Slot) or lacks the recorded review commits of its role, a review role
 // on the issue by plans (podPlanRoles.reviews, runtime.IssuePodReviewCommits), the moment that
 // wait began (AwaitsPodSince), and of each claim of group whose process runs in pod, whose role
 // lacks those commits there and for which a delivery is held on pod (holds, reviewRolePods.held),
@@ -5745,7 +5746,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		if podOf(c.AwaitsPod) != pod {
 			continue
 		}
-		waits := startPodLack(rt, issue, pod, claimSlot(c), c.Role, "", podPlanRoles{}).Any()
+		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, "", podPlanRoles{}).Any()
 		if !waits {
 			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
 		}
