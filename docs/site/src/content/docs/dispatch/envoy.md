@@ -177,7 +177,7 @@ Fields in these lines are quoted except the numeric `records`.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
 record's `github ci record failed: <error>`), names after the error the delivery, its event and,
-for a publish, the topic that failed: `delivery="<guid>" event=<event> topic=<topic>`. A
+for a publish, the topic that failed: `delivery="<guid>" event="<event>" topic=<topic>`. A
 redelivery's failure logs the same line behind `redelivery <delivery>: `. A Slack event's
 `slack publish failed` line names its `event_id`, its type and its topic the same way.
 

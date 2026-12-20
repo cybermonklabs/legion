@@ -87,13 +87,15 @@ func deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn
 type failedOn struct{ delivery, event, topic string }
 
 // failureLine is the line a failed delivery logs, `<action> <result>: <error>` and then on's
-// fields, `delivery="<id>" event=<event>` and `topic=<topic>` where on names one. Its `refused`
-// and `failed` results are what the listener's `webhook-refused` and `publish-failure` alarms
-// count, which read the line's first words, so on's fields come after the error, never before.
+// fields, `delivery="<id>" event="<event>"` and `topic=<topic>` where on names one. The event is
+// quoted, as the identity line quotes it: a sender sets X-GitHub-Event, which no signature covers,
+// so a quoted value cannot add a field of its own to the line. Its `refused` and `failed` results
+// are what the listener's `webhook-refused` and `publish-failure` alarms count, which read the
+// line's first words, so on's fields come after the error, never before.
 // A GitHub delivery that fails again logs this same line behind its own `redelivery <delivery>: `
 // prefix (*failedDeliveries.deliveryFailed), which no alarm counts, so both lines are written here.
 func failureLine(action, result string, err error, on failedOn) string {
-	line := fmt.Sprintf("%s %s: %v delivery=%q event=%s", action, result, err, on.delivery, on.event)
+	line := fmt.Sprintf("%s %s: %v delivery=%q event=%q", action, result, err, on.delivery, on.event)
 	if on.topic != "" {
 		line += " topic=" + on.topic
 	}

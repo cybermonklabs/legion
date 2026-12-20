@@ -111,7 +111,7 @@ func TestACILanePublishFailureLogsTheLineThePublishFailureAlarmCounts(t *testing
 					}
 				}
 				lines := loggedLines(logged)
-				first := fmt.Sprintf("github publish %s: %v delivery=%q event=%s topic=%s", row.counted, row.err, delivery, event, lane.subject)
+				first := fmt.Sprintf("github publish %s: %v delivery=%q event=%q topic=%s", row.counted, row.err, delivery, event, lane.subject)
 				var counted int
 				var named []string
 				for _, line := range lines {
@@ -147,7 +147,7 @@ func TestACILaneDeliveryIDThatIsNoGUIDLogsTheLineTheRefusedAlarmCounts(t *testin
 	if rec := postToLane(t, handler, contracts.GithubWorkflowJob, "not-a-guid", recordedJob(t, "completed")); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("answered %d %q, want 422", rec.Code, rec.Body.String())
 	}
-	want := fmt.Sprintf("github publish refused: %v delivery=%q event=%s", errCILaneNoGUID, "not-a-guid", contracts.GithubWorkflowJob)
+	want := fmt.Sprintf("github publish refused: %v delivery=%q event=%q", errCILaneNoGUID, "not-a-guid", contracts.GithubWorkflowJob)
 	var counted []string
 	for _, line := range loggedLines(logged) {
 		if countedAsARefusedPublish(line) {

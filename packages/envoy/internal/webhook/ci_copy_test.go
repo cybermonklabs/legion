@@ -352,7 +352,7 @@ func TestACopyThatIsNotStoredNamesItsDeliveryEventAndTopic(t *testing.T) {
 			if rec := serveSigned(handler, row.event, delivery, row.body, "integration", ciCopyStatusApp); rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status = %d %q, want 503", rec.Code, rec.Body.String())
 			}
-			want := fmt.Sprintf("github publish failed: the test's bus stores no copy delivery=%q event=%s topic=%s", delivery, row.event, row.copy)
+			want := fmt.Sprintf("github publish failed: the test's bus stores no copy delivery=%q event=%q topic=%s", delivery, row.event, row.copy)
 			if got := linesStarting(logged.String(), "github publish failed: "); !slices.Equal(got, []string{want}) {
 				t.Errorf("failure lines = %q, want %q", got, want)
 			}

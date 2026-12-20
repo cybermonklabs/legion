@@ -211,7 +211,7 @@ func TestASlackPublishFailureNamesItsEventAndTopic(t *testing.T) {
 	if rec.Code != 503 || len(pub.published) != 1 {
 		t.Fatalf("status = %d with %d publishes, want 503 after one", rec.Code, len(pub.published))
 	}
-	want := `slack publish failed: nats down delivery="ev-9" event=message topic=` + pub.published[0].Topic
+	want := `slack publish failed: nats down delivery="ev-9" event="message" topic=` + pub.published[0].Topic
 	if got := linesStarting(logged.String(), "slack publish "); len(got) != 1 || got[0] != want {
 		t.Fatalf("failure lines = %q, want %q", got, want)
 	}

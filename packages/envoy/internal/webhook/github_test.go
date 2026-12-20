@@ -431,7 +431,7 @@ func TestAPublishRefusedAsTooLargeIsNotLoggedAsAFailure(t *testing.T) {
 	log.SetFlags(0)
 	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	push := []byte(`{"ref":"refs/heads/main","repository":{"name":"legion","owner":{"login":"sjawhar"},"full_name":"sjawhar/legion"}}`)
-	const named = ` delivery="d-log" event=push topic=notifications.github.sjawhar.legion.push.branch.main`
+	const named = ` delivery="d-log" event="push" topic=notifications.github.sjawhar.legion.push.branch.main`
 	for _, tc := range []struct {
 		name      string
 		err       error
@@ -526,7 +526,7 @@ func TestARedeliveredGitHubFailureLogsTheCountedLineOnce(t *testing.T) {
 				}
 			}
 			want := func(delivery string) string {
-				line := fmt.Sprintf("%s: %v delivery=%q event=%s", tc.line, tc.err, delivery, tc.event)
+				line := fmt.Sprintf("%s: %v delivery=%q event=%q", tc.line, tc.err, delivery, tc.event)
 				if tc.topic != "" {
 					line += " topic=" + tc.topic
 				}

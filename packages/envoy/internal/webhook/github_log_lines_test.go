@@ -1005,9 +1005,9 @@ func TestGitHubDeliveryOutcomeFollowsProcessing(t *testing.T) {
 		{name: "ignored", event: "unknown", fixture: "push", effect: "ignored"},
 		{name: "CI ignored", event: "check_run", fixture: "check-run-first", effect: "ignored", untrustedVerdict: true},
 		{name: "publish failed", event: "push", fixture: "push", publisherError: true,
-			failure: `github publish failed: refused delivery="outcome-delivery" event=push topic=notifications.github.example-org.example-repo.push.branch.main`},
+			failure: `github publish failed: refused delivery="outcome-delivery" event="push" topic=notifications.github.example-org.example-repo.push.branch.main`},
 		{name: "CI failed", event: "check_run", fixture: "check-run-first", recorderError: true,
-			failure: `github ci record failed: refused delivery="outcome-delivery" event=check_run`},
+			failure: `github ci record failed: refused delivery="outcome-delivery" event="check_run"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logged := captureLog(t)
