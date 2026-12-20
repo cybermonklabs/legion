@@ -390,8 +390,10 @@ func createDaemonNotificationStream(t *testing.T, js jetstream.JetStream) jetstr
 // publish's ack says the stream stored the message, and nats-server counts it for each consumer
 // only afterwards, so a lag read the moment the publish returns can find nothing waiting yet. The
 // wait, and each read in it, is bounded by the row's hang guard alone (testwait.Remaining), never
-// by a span of its own. A count past n is a message from outside the row, and fails at once, and so
-// does a read that fails. It is a copy of internal/intake's awaitWaiting and ConsumerWaiting
+// by a span of its own; its failure names the last count read. testwait.Holds asks once more after
+// the guard, when requests has already ended, so a read the guard's end cuts off ends the wait, not
+// the test. A count past n is a message from outside the row, and fails at once, and so does a read
+// that fails before the guard. It is a copy of internal/intake's awaitWaiting and ConsumerWaiting
 // (consumer_lag_test.go), which this package's tests cannot import: keep the two in step.
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {
 	t.Helper()
@@ -404,6 +406,9 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	var waiting uint64
 	if testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		info, err := consumer.Info(requests)
+		if requests.Err() != nil {
+			return false
+		}
 		if err != nil {
 			t.Fatalf("read the %s consumer's info: %v", name, err)
 		}

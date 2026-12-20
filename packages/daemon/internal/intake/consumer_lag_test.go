@@ -347,9 +347,11 @@ func publishStored(t *testing.T, js jetstream.JetStream, stream jetstream.Stream
 // moment the publish returns can find nothing waiting yet: merge-group run 44087318326 and run
 // 45387283087 read the wake consumer Waiting 0. The wait, and each read in it, is bounded by the
 // row's hang guard alone (testwait.Remaining), never by a span of its own; its failure names the
-// last count read. A count past n is a message from outside the row, and fails at once, and so
-// does a read that fails. internal/daemon's nats_permissions_test.go holds a copy of it, which
-// that package's tests need and cannot import: keep the two in step.
+// last count read. testwait.Holds asks once more after the guard, when requests has already ended,
+// so a read the guard's end cuts off ends the wait, not the test. A count past n is a message from
+// outside the row, and fails at once, and so does a read that fails before the guard.
+// internal/daemon's nats_permissions_test.go holds a copy of it, which that package's tests need
+// and cannot import: keep the two in step.
 func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) {
 	t.Helper()
 	requests, cancel := context.WithTimeout(context.Background(), testwait.Remaining(t))
@@ -361,6 +363,9 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	var waiting uint64
 	if testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
 		count, err := ConsumerWaiting(requests, consumer)
+		if requests.Err() != nil {
+			return false
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
