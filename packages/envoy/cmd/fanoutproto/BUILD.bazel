@@ -17,7 +17,6 @@ go_library(
         "//packages/envoy/internal/fanout/scan",
         "//packages/envoy/internal/fanout/store",
         "//packages/envoy/internal/serviceboot",
-        "//packages/envoy/internal/softlimit",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsurl",
         "@com_github_nats_io_nats_go//:nats_go",
