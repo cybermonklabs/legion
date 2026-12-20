@@ -84,8 +84,21 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 	return input, writtenOnly
 }
 
-// words says what g lacks, as a detail names it.
+// words says what g lacks, as a detail names it. A gap with no suite and a name is a status
+// context's (record_statuses.go), or, for a repair that gave up, a status's or a run's whose suite
+// the need did not name, and names it.
 func (g Gap) words() string {
+	if g.SuiteID == 0 && g.Name != "" {
+		switch g.Reason {
+		case GapStatusBeforeLaneGap:
+			return fmt.Sprintf("the newest status of the context %q the record holds is older than a gap of the CI lane, so a newer one may have been lost", g.Name)
+		case GapBodyOmitted:
+			return fmt.Sprintf("the CI lane carried a status of the context %q without its body, and no read of GitHub has filled it", g.Name)
+		case GapRepairGaveUp:
+			return fmt.Sprintf("the CI repair gave up its read of %q a day after it fell due", g.Name)
+		}
+		return fmt.Sprintf("the record lacks a fact of %q", g.Name)
+	}
 	suite := "a check suite the record does not know"
 	if g.SuiteID != 0 {
 		suite = fmt.Sprintf("check suite %d", g.SuiteID)
@@ -107,6 +120,8 @@ func (g Gap) words() string {
 		return fmt.Sprintf("the record lacks an attempt of the workflow run of %s below its newest", suite)
 	case GapSuiteShort:
 		return fmt.Sprintf("%s counts more runs of its newest attempt than the record holds", suite)
+	case GapRepairGaveUp:
+		return fmt.Sprintf("the CI repair gave up its read of %s or of one of its runs a day after it fell due", suite)
 	}
-	return fmt.Sprintf("the record holds a gap of %s (%s)", suite, g.Reason)
+	return fmt.Sprintf("the record lacks a fact of %s", suite)
 }
