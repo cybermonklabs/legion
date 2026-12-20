@@ -134,12 +134,13 @@ type Request struct {
 	Body    string      `json:"body"`
 }
 
-// CipherRepositoryHeader is the request header a command names a repository in, for the
-// broker to mint a GitHub token for that one repository. The broker reads it nowhere yet, and
-// a command may send it all the same, so the proxy removes it from every request it reads
-// (Rewrite, and the sign path of internal/cipher/proxy, which does not go through Rewrite)
-// before it forwards it: no service ever sees it. It is held ASCII-lower-cased, which is how
-// every header name in this package is compared.
+// CipherRepositoryHeader is the request header a command names a repository in, OWNER/REPO, for
+// a call whose path names none (gh api rate_limit, gh api graphql). The broker's proxy reads it
+// first of the names a GitHub call's account is chosen by (internal/cipher/proxy's
+// chooseGitHubAccount), and still removes it from every request it reads (Rewrite, and the sign
+// path of internal/cipher/proxy, which does not go through Rewrite) before it forwards it: no
+// service ever sees it. It is held ASCII-lower-cased, which is how every header name in this
+// package is compared.
 const CipherRepositoryHeader = "cipher-repository"
 
 // kindNameOK reports whether a kind's name is one lowercase word: a-z alone, never empty.

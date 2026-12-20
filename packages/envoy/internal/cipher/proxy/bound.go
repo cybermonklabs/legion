@@ -259,10 +259,12 @@ func (s *Server) DropName(name string) {
 
 // boundResult belongs to one forwarded call. The transport records the service's status
 // before a conditional response can replace it. The body reader finishes the cache result
-// before serveBound writes the call's line.
+// before serveBound writes the call's line. account is the GitHub chooser's answer for the call
+// (chooseGitHubAccount), zero for a call no chooser ran for, which the call's line names.
 type boundResult struct {
 	upstreamStatus int
 	cache          string
+	account        githubAccount
 }
 
 type boundStatusTransport struct {
@@ -472,21 +474,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeFederatedSwap, "refusing to swap "+chosen.name+"'s federated token into a request that is no token request: that token leaves the broker only in an exchange at the token authority")
 		return
 	}
-	// The placeholder the command sent for this slot, before accountSlot may change which
-	// account's token the swap puts in. The scan swaps this one out of the headers.
+	// The placeholder the command sent for this slot, whichever secret and slot of the grant the
+	// GitHub chooser below hands the request to. The scan swaps this one out of the headers.
 	commandPlaceholder := info.grant.Names[chosen.name].Slots[chosen.slot]
-	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) {
-		// Which account's token a GitHub call gets: the account its path names, where the
-		// name holds an installation on it, whichever account's placeholder the command sent
-		// (accountSlot). The placeholder in the request stays the one swapped out, and the
-		// value swapped in for it is that account's token.
-		if slot, held := accountSlot(info.host, r.URL.Path, info.grant.Names[chosen.name].Slots); held {
-			chosen.slot = slot
-		}
-	}
 	// The secret this request is handled for and the placeholder of its slot: what the decision
 	// and the swap below are over, and what a minted capability's admission decides first. The
-	// placeholder is the command's: accountSlot may have chosen a different account's slot for
+	// placeholder is the command's: the chooser may hand the request to another secret or slot for
 	// the value, but the command's headers carry the placeholder it sent.
 	grant := proxyrules.Grant{Secret: chosen.name, Placeholder: commandPlaceholder}
 	if way == proxyrules.WayDPoP {
@@ -513,6 +506,30 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
+	}
+	// The one chooser of a GitHub call's secret and installation (chooseGitHubAccount), for a
+	// request carrying the placeholder of a routed name, or of a github-app name of no serves: the
+	// account comes from the request alone, never from the placeholder it carries, and a request
+	// whose account cannot be read, or that no routed secret of the grant serves, is refused before
+	// anything of it is sent. The chosen secret and slot replace chosen for the decision, the
+	// swap, the watcher and the call line, and secret becomes the chosen secret's values.
+	var account githubAccount
+	if routed := githubRoutedFor(rules, info, chosen, values); holdsPlaceholder && routed != nil {
+		picked, refusal := s.chooseGitHubAccount(r.Context(), r, githubGraphQLBody(r, s.gitHubAPIHost, info.host), routed, githubOwnerLookup{s})
+		if refusal != nil {
+			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
+			return
+		}
+		chosen = pair{name: picked.Secret, slot: githubSlotOf(routed, picked), way: rules.Lookup(picked.Secret).Way}
+		way = chosen.way
+		if s.noKind {
+			// Options.NoKind, as above: no routed name's way is dpop.
+			way = proxyrules.WaySwap
+		}
+		grant.Secret = chosen.name
+		secret = values[chosen.name]
+		picked.Installation = secret.GitHubScopes[chosen.slot].InstallationID
+		account = picked
 	}
 	if !slotReleased(secret, chosen.slot) {
 		// The grant holds a placeholder for a slot the broker's read of this name no longer
@@ -760,7 +777,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the transport above.
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
-	result := &boundResult{}
+	result := &boundResult{account: account}
 	transport = &boundStatusTransport{base: transport, result: result}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
@@ -855,7 +872,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
 	// that panicked.
 	logCarried := func(aborted bool) {
-		fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+		// The account the chooser sent the call under, beside the secret and slot callFields names:
+		// a name the request matched to a routed secret's serves, so it is never longer than one.
+		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), result.account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
 		}
@@ -879,7 +898,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	logCarried(false)
-	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) && secret.GitHubValue == githubname.ValueToken {
+	// GitHub refused a scope's token: a value-token profile's, or a routed App's slot token, which
+	// the broker serves from the same scope-token cache, one token per account.
+	if result.upstreamStatus == http.StatusUnauthorized && holdsPlaceholder && policy.ServesGitHubTokens(secret.Type) &&
+		(secret.GitHubValue == githubname.ValueToken || (len(secret.Serves) > 0 && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix))) {
 		if refuser, ok := s.grants.(scopeTokenRefuser); ok {
 			// In the background: the handler's return is what ends the answer's stream, and
 			// the confirm, a call to GitHub, must not hold the command's 401 open.
