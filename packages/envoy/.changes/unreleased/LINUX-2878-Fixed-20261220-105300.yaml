@@ -14,3 +14,6 @@ body: |-
   with its spec row, which answers byte for byte what it answered before. A title write no longer
   rewrites an embeddings row that holds a vector: it records the issue in `embeddings_issue_owed`,
   as a spec version does, and meaning search keeps the old vector until the queue writes the new one.
+  Before a rollback past the cutover to an earlier release, run `envoy-dispatch issue-search-widen`,
+  which refuses the cutover and writes every narrowed issue row whole again in bounded batches, and
+  roll back only once it exits 0. An issue's spec row is deleted with the issue.
