@@ -69,6 +69,9 @@ interface Run {
   source: "hook" | "frame";
   /** Whether its end frame came, whose end state is the release's own judgment of the run. */
   framedEnd: boolean;
+  /** Whether its binding's stop ended it, which says nothing of how it went: the release's end
+   *  frame that may follow still judges it (`task/executor.ts:5436`, then `:5583`). */
+  stopped?: boolean;
   /** The serving of its session it started in. */
   readonly serving: number;
 }
@@ -125,10 +128,10 @@ export interface OmpLiveBinding {
     entries?: () => readonly unknown[] | undefined,
     openedAt?: () => number | undefined
   ): void;
-  /** Its `session_before_switch` or `session_before_branch` from `session`, which comes before
-   *  the release's awaits of the move (`session/agent-session.ts:20030-20146`,
-   *  `:20663-20716`). */
-  beforeSwitch(agent: OmpLiveAgent | undefined, session: string): void;
+  /** Its `session_before_switch`, or its `session_before_branch` where `branch` says so, from
+   *  `session`, which comes before the release's awaits of the move
+   *  (`session/agent-session.ts:20030-20146`, `:20663-20716`). */
+  beforeSwitch(agent: OmpLiveAgent | undefined, session: string, branch: boolean): void;
   /** Its `session_switch` to `session` for `reason`: a new serving begins, but for a reload of the
    *  session it serves. The session left, where the release cancelled every job it owns first
    *  (`/new`, `/resume`). */
@@ -217,8 +220,9 @@ export interface OmpLiveSource {
    *  later, under a new id after a heal or after its view was let go of, starts from it
    *  (`AgentWorkOptions.takenUp`), so the work that take-up ended keeps its end. */
   readonly takenUp: () => { readonly at: number; readonly lastAt?: number } | undefined;
-  /** A reader took the session up at `at`, its branch's newest record written at `lastAt`: kept
-   *  as the first take-up where the serving has none. */
+  /** A reader took the session up at `at`, the newest record of the processes before it written
+   *  at `lastAt`, or a record it read later moved that on: kept as the serving's first take-up,
+   *  its time the first one's. */
   readonly tookUp: (at: number, lastAt: number | undefined) => void;
 }
 
@@ -281,11 +285,13 @@ export class OmpLiveRuns {
      *  and moved the session's serving to as a heal does. The move's event, which comes after the
      *  host took its new id (`session/agent-session.ts:20136-20255`), moves that serving back
      *  under the session left. A move another extension cancelled sends no event (`:20038-20040`,
-     *  `:20671-20673`), so a heal after it stands, and the next `agent_start` of the top-level
-     *  agent ends the move: a run starts only once the switch returned, and the switch sends its
-     *  event before it returns (`:20254-20260`, `:20419`). */
+     *  `:20671-20673`), so a heal after it stands. The next `agent_start` of the top-level agent
+     *  ends a switch, since a run starts only once a switch returned and a switch sends its event
+     *  before it returns (`:20254-20260`, `:20419`), but no branch, since a turn may start while a
+     *  branch's hook awaits (`:20675`): a cancelled branch is under way until the next move. */
     let leaving: string | undefined;
     let healedTo: string | undefined;
+    let branching = false;
     /** Whose binding this is, once its `session_start` came: frames before it are of no run this
      *  binding can place. */
     let role: "main" | "sub" | undefined;
@@ -343,9 +349,11 @@ export class OmpLiveRuns {
         const main = mainOf(agent);
         const own = served();
         if (main !== undefined) {
-          leaving = undefined;
-          healedTo = undefined;
-          this.#serving(session, main, owner);
+          if (!branching) leaving = undefined;
+          if (leaving === undefined) {
+            healedTo = undefined;
+            this.#serving(session, main, owner);
+          }
         } else if (own !== undefined) {
           this.#started(own.session, own.id, Date.now());
         }
@@ -354,10 +362,11 @@ export class OmpLiveRuns {
         const facts = mainOf(agent) === undefined ? subFacts() : undefined;
         if (facts !== undefined) facts.reason = text(event.reason);
       },
-      beforeSwitch: (agent, session) => {
+      beforeSwitch: (agent, session, branch) => {
         if (mainOf(agent) === undefined) return;
         leaving = session;
         healedTo = undefined;
+        branching = branch;
       },
       branched: (agent, session) => moved(agent, session, true),
       frame: (data, at) => {
@@ -400,7 +409,7 @@ export class OmpLiveRuns {
         // A disposing session stops its binding (`session/agent-session.ts:10020`) before the
         // release empties its entries (`:10214`, `session/session-manager.ts:9311-9328`), so its
         // records are read from the storage from here on, which needs none of the results kept.
-        // A run still open ran until then.
+        // A run still open ran until then, an end its end frame can still judge.
         const own = served();
         const facts = subFacts();
         if (own !== undefined && facts !== undefined && facts.entries === ownEntries) {
@@ -410,6 +419,7 @@ export class OmpLiveRuns {
           if (open !== undefined) {
             open.end = Date.now();
             open.state = "incomplete";
+            open.stopped = true;
             this.#notify(own.session, own.id);
           }
         }
@@ -500,21 +510,23 @@ export class OmpLiveRuns {
         const serving = this.#sessions.get(session);
         const known = serving?.agents.get(id);
         if (serving === undefined || known === undefined) return undefined;
-        return known.runs.map(({ end, first, serving: number, source, start, state }, place) => ({
-          current: number === serving.number,
-          first,
+        return known.runs.map((run, place) => ({
+          current: run.serving === serving.number,
+          first: run.first,
           index: known.dropped + place,
-          source,
-          ...(start !== undefined && { start }),
-          ...(end !== undefined && { end }),
-          ...(state !== undefined && { state }),
+          source: run.source,
+          ...(run.start !== undefined && { start: run.start }),
+          ...(run.end !== undefined && { end: run.end }),
+          ...(run.state !== undefined && { state: run.state }),
+          ...(run.stopped === true && { stopped: true }),
         }));
       },
       takenUp: () => this.#sessions.get(session)?.takenUp,
       tookUp: (at, lastAt) => {
         const serving = this.#sessions.get(session);
-        if (serving !== undefined)
-          serving.takenUp ??= { at, ...(lastAt !== undefined && { lastAt }) };
+        if (serving === undefined) return;
+        const first = serving.takenUp ?? { at };
+        serving.takenUp = { at: first.at, ...(lastAt !== undefined && { lastAt }) };
       },
     };
   }
@@ -683,6 +695,7 @@ export class OmpLiveRuns {
     } else if (last?.serving === serving.number && !last.framedEnd) {
       last.state = FRAME_ENDS[frame.status];
       last.framedEnd = true;
+      last.stopped = false;
     } else if (last?.serving !== serving.number) {
       this.#push(facts, named === true, {
         end: at,

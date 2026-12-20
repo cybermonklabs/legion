@@ -11,11 +11,13 @@ import {
   type AgentWorkState,
   ends,
   keepLater,
+  OmittedByScope,
   older,
   openCount,
   ownedEnd,
   REMEMBERED,
   RememberedWork,
+  readableScopes,
   stateOf,
   type Work,
 } from "./agent-work-remembered";
@@ -50,6 +52,9 @@ export interface AgentWorkOptions<T> {
   /** The session's first take-up, which a reader of the session before this one made: this one
    *  starts from it as from a first take-up of its own (`takeUp`). */
   readonly takenUp?: { readonly at: number; readonly lastAt?: number };
+  /** Hears the session's first take-up each time it is made or a record read later moves its
+   *  `lastAt` on (`recorded`), so a later reader of the session starts from it (`takenUp`). */
+  readonly tookUp?: (at: number, lastAt: number | undefined) => void;
 }
 
 /** The work one call started. */
@@ -126,9 +131,8 @@ export class AgentWork<T> {
   #runningOmitted = 0;
   /** When the processes that ran the work ended (`processGone`, `takeUp`). */
   readonly #ends: ProcessEnds;
-  /** Of `omitted`, how many children each subagent's own records started, by the subagent, with
-   *  its scope (`#countOmitted`). */
-  readonly #scopeOmitted = new Map<string, { readonly path: readonly string[]; count: number }>();
+  /** Of `omitted`, how many children each subagent's own records started. */
+  readonly #scopeOmitted = new OmittedByScope(() => readableScopes(this.#kept.values()));
   #revision = 0;
   /** `openScopes` as worked out at `revision`, so a pass that finds the work unchanged walks none
    *  of it. */
@@ -141,7 +145,8 @@ export class AgentWork<T> {
     this.#ends = new ProcessEnds(
       options.takenUp,
       (id) => this.#work(id)?.toolCallId,
-      () => this.#readable()
+      () => readableScopes(this.#kept.values()),
+      options.tookUp
     );
   }
 
@@ -489,14 +494,65 @@ export class AgentWork<T> {
     );
     const ran = new Set(gone);
     const children = new Set(gone.filter((work) => work.child).map((work) => work.id));
+    const ended: Work[] = [];
     this.#endRan(
       at,
       (path, work) =>
         (work !== undefined && ran.has(work)) || path.some((scope) => children.has(scope)),
       [...children],
-      (work) => this.#ends.takenUpEnd(work.stateAt)
+      (work) => {
+        ended.push(work);
+        return this.#ends.takenUpEnd(work.stateAt);
+      }
+    );
+    for (const work of ended) work.takenUp = true;
+    this.#report();
+  }
+
+  /**
+   * A record dated `at` of one of the session's files was read. One of the processes before the
+   * session's first take-up that is newer than the newest record that take-up had moves on the
+   * end it gave each piece of work, since those processes ran until then (`takeUp`'s `lastAt`).
+   */
+  recorded(at: number): void {
+    if (!this.#ends.recordRead(at)) return;
+    if (this.#moveTakenUpEnds((work) => this.#ends.takenUpEnd(work.stateAt))) this.#report();
+  }
+
+  /**
+   * The session's process recorded its exit at `at`: as `processGone` ends what it ran, each child
+   * and job with no end ends then, and so does the work a take-up ended at an earlier record, as
+   * where that exit comes after another process took the session up. Whether any work moved.
+   */
+  processExited(at: number): boolean {
+    this.#ends.sessionGone(at, true);
+    const moved = this.#moveTakenUpEnds(() => at);
+    const changed = this.#endRan(
+      at,
+      () => true,
+      [],
+      () => at,
+      true
     );
     this.#report();
+    return changed || moved;
+  }
+
+  /** Moves the end a take-up gave each piece of work to `endedAt(work)` where that is later.
+   *  Whether any moved. */
+  #moveTakenUpEnds(endedAt: (work: Work) => number | undefined): boolean {
+    let changed = false;
+    for (const work of this.#known()) {
+      if (work.takenUp !== true || work.state !== "incomplete") continue;
+      const at = endedAt(work);
+      if (at === undefined || at <= (work.endedAt ?? Number.NEGATIVE_INFINITY)) continue;
+      this.#touch(work.toolCallId);
+      work.endedAt = at;
+      this.#calls.get(work.toolCallId)?.ends.set(work.id, at);
+      changed = true;
+    }
+    if (changed) this.#revision += 1;
+    return changed;
   }
 
   /**
@@ -688,17 +744,6 @@ export class AgentWork<T> {
     return [...Array.from(this.#kept.values(), ({ work }) => work), ...this.#remembered.values()];
   }
 
-  /** The ids of the kept children and of every child whose file holds a kept child's record: the
-   *  scopes whose file the adapter can still read and move to another branch. */
-  #readable(): Set<string> {
-    const readable = new Set<string>();
-    for (const { work } of this.#kept.values()) {
-      readable.add(work.id);
-      for (const scope of work.scope) readable.add(scope);
-    }
-    return readable;
-  }
-
   /** Ends the work of the call `toolCallId` that the module no longer knows by id and has no end;
    *  whether there was any. */
   #endCallWork(toolCallId: string, call: CallWork): boolean {
@@ -777,11 +822,7 @@ export class AgentWork<T> {
       this.#runningOmitted -= call.forgottenRunning;
       this.#calls.delete(toolCallId);
     }
-    for (const [id, omitted] of this.#scopeOmitted) {
-      if (!omitted.path.includes(scope)) continue;
-      this.#omitted -= omitted.count;
-      this.#scopeOmitted.delete(id);
-    }
+    this.#omitted -= this.#scopeOmitted.take(scope);
     this.#report();
     return held;
   }
@@ -858,6 +899,7 @@ export class AgentWork<T> {
     recorded: boolean
   ): void {
     work.recorded = recorded;
+    work.takenUp = false;
     work.endedAt = at ?? work.endedAt;
     work.message = message;
     work.stateAt = at ?? work.stateAt;
@@ -886,19 +928,18 @@ export class AgentWork<T> {
   /** Ends `work`, which a record dated `at` started, where that record is of a process that has
    *  ended: dated at or before the newest dated end of the process. Where the take-up is that end,
    *  the work ends as the take-up ends it, its newest record being `at` (`takenUpEnd`); where a
-   *  child's process is, at that process's end, as `processGone` ends the work that process ran. */
+   *  child's process or a recorded exit of the session's is, at that end, as `processGone` ends
+   *  the work that process ran. */
   #endIfGone(work: Work, at: number | undefined): void {
     const boundary = this.#ends.boundary(work);
     if (boundary === undefined || at === undefined || at > boundary.at) return;
+    const byProcess = boundary.by === "child" || boundary.by === "exit";
     const endedAt =
-      boundary.by === "takeUp"
-        ? this.#ends.takenUpEnd(at)
-        : boundary.by === "child"
-          ? boundary.at
-          : undefined;
-    if (boundary.by === "child") this.#endByProcess(work, endedAt);
+      boundary.by === "takeUp" ? this.#ends.takenUpEnd(at) : byProcess ? boundary.at : undefined;
+    if (byProcess) this.#endByProcess(work, endedAt);
     else this.#end(work, "incomplete", endedAt, undefined, false);
     work.goneAt = boundary.at;
+    work.takenUp = boundary.by === "takeUp";
     if (work.child) this.#ends.scopeGone(work.id, boundary.at);
   }
 
@@ -922,7 +963,7 @@ export class AgentWork<T> {
       this.#kept.delete(kept.work.id);
       this.#revision += 1;
       this.#omitted += 1;
-      this.#countOmitted(kept.work.scope, 1);
+      this.#scopeOmitted.add(kept.work.scope, 1);
       this.#runningOmitted += openCount(kept.work.state);
       this.#remembered.remember(kept.work);
       this.#forget?.(kept.work.id, kept.facts, true);
@@ -935,26 +976,5 @@ export class AgentWork<T> {
     if (call === undefined) return;
     call.held -= 1;
     if (work.child) call.forgottenRunning += openCount(work.state);
-  }
-
-  /** Counts `count` children the file of `path`'s last child recorded among those forgotten past
-   *  the limit, so a move of that file to another branch takes them out of `omitted` again. Past
-   *  the bound, the count of the oldest scope no readable file lies under moves to its parent's
-   *  scope, where a move of a file above it still finds it; a top-level child's count stays only
-   *  in `omitted`. */
-  #countOmitted(path: readonly string[], count: number): void {
-    const id = path.at(-1);
-    if (id === undefined) return;
-    const known = this.#scopeOmitted.get(id);
-    if (known !== undefined) known.count += count;
-    else this.#scopeOmitted.set(id, { count, path });
-    if (this.#scopeOmitted.size <= REMEMBERED) return;
-    const readable = this.#readable();
-    for (const [scope, folded] of this.#scopeOmitted) {
-      if (readable.has(scope)) continue;
-      this.#scopeOmitted.delete(scope);
-      this.#countOmitted(folded.path.slice(0, -1), folded.count);
-      return;
-    }
   }
 }

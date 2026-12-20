@@ -117,6 +117,7 @@ function session(
       tookUp: () => undefined,
       ...live,
     },
+    loadedAt: Number.POSITIVE_INFINITY,
     mint: (body) => publisher.mintCursor(body),
     sessionFile: () => sessionFile,
     storage: () => fileSessionStorage,

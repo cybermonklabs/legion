@@ -214,6 +214,11 @@ export interface OmpAgentStreamHost {
   readonly watch: (path: string, changed: () => void) => () => void;
   /** What this process's own events say of the session's subagents and calls. */
   readonly live: OmpLiveSource;
+  /** When this binding of the extension loaded: a record dated later is this process's own,
+   *  among them those the release writes on a resume before `session_start`, an interrupted
+   *  turn's end and a model or service tier (`sdk.ts:2523-2540`, `:4066-4080`, `:5597-5602`),
+   *  after it loads the extensions (`:2389`). */
+  readonly loadedAt: number;
 }
 
 /** What answering a cursor reads, at the moment a viewer asks. */
@@ -293,6 +298,7 @@ export class OmpAgentStreamTools {
         if (pastLimit) this.#host.live.forgotten(id);
       },
       takenUp: host.live.takenUp(),
+      tookUp: (at, lastAt) => host.live.tookUp(at, lastAt),
     });
   }
 
@@ -352,13 +358,12 @@ export class OmpAgentStreamTools {
     }
     if (jobs !== undefined) {
       const at = Date.now();
-      const lastAt = entryTime(branch.at(-1));
+      const earlier = branch.findLast((entry) => (entryTime(entry) ?? at) <= this.#host.loadedAt);
       noteWork(
         this.#work,
-        { at, jobs, kind: "listed", lastAt, owned: this.#host.live.owned },
+        { at, jobs, kind: "listed", lastAt: entryTime(earlier), owned: this.#host.live.owned },
         this.#sessionKeeper
       );
-      this.#host.live.tookUp(at, lastAt);
     }
     this.#stopped = false;
     this.#syncWatches();
@@ -519,11 +524,6 @@ export class OmpAgentStreamTools {
   /** Of those, the ones with no recorded end (`setSubagents`'s `runningOmitted`). */
   runningOmittedSubagents(): number {
     return this.#work.runningOmitted;
-  }
-
-  /** Whether any child or background job the session's records give has no end. */
-  holdsOpenWork(): boolean {
-    return this.#work.open().length > 0;
   }
 
   /** Stops watching every child's file, and keeps each read begun before from changing anything.

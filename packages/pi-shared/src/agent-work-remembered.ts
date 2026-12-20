@@ -53,6 +53,8 @@ export interface Work {
   /** Whether a record of it says how it ended (`ended`, or a child's end where it says how its
    *  jobs went), not the process's end or a failed child's, which say nothing of how it went. */
   recorded: boolean;
+  /** Whether its end is the one the session's take-up gave it (`AgentWork.recorded`). */
+  takenUp?: boolean;
   /** Whether a run of it started after an end (`restarted`): a later run, not the one its call
    *  began. */
   again?: boolean;
@@ -224,5 +226,64 @@ export class RememberedWork {
     this.#apart.clear();
     this.#apartCount = 0;
     this.#owned.clear();
+  }
+}
+
+/** The ids of the kept children (`kept`) and of every child whose file holds a kept child's
+ *  record: the scopes whose file the adapter can still read and move to another branch. */
+export function readableScopes(kept: Iterable<{ readonly work: Work }>): Set<string> {
+  const readable = new Set<string>();
+  for (const { work } of kept) {
+    readable.add(work.id);
+    for (const scope of work.scope) readable.add(scope);
+  }
+  return readable;
+}
+
+/**
+ * Of the children `AgentWork` forgot past its limit, how many each subagent's own records
+ * started, by the subagent, with its scope, so a move of that subagent's file to another branch
+ * takes them out of the count again. Past the bound, the count of the oldest scope no readable
+ * file lies under (`readable`) moves to its parent's scope, where a move of a file above it still
+ * finds it; a top-level child's count stays only in the module's total.
+ */
+export class OmittedByScope {
+  readonly #byScope = new Map<string, { readonly path: readonly string[]; count: number }>();
+  readonly #readable: () => ReadonlySet<string>;
+
+  constructor(readable: () => ReadonlySet<string>) {
+    this.#readable = readable;
+  }
+
+  /** Counts `count` children the file of `path`'s last child recorded. */
+  add(path: readonly string[], count: number): void {
+    const id = path.at(-1);
+    if (id === undefined) return;
+    const known = this.#byScope.get(id);
+    if (known !== undefined) known.count += count;
+    else this.#byScope.set(id, { count, path });
+    if (this.#byScope.size <= REMEMBERED) return;
+    const readable = this.#readable();
+    for (const [scope, folded] of this.#byScope) {
+      if (readable.has(scope)) continue;
+      this.#byScope.delete(scope);
+      this.add(folded.path.slice(0, -1), folded.count);
+      return;
+    }
+  }
+
+  /** Lets go of the counts of the file of `scope` and those below it: how many they held. */
+  take(scope: string): number {
+    let count = 0;
+    for (const [id, omitted] of this.#byScope) {
+      if (!omitted.path.includes(scope)) continue;
+      count += omitted.count;
+      this.#byScope.delete(id);
+    }
+    return count;
+  }
+
+  clear(): void {
+    this.#byScope.clear();
   }
 }

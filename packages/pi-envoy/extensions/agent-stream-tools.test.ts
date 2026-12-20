@@ -966,10 +966,10 @@ describe("envoy OMP extension", () => {
       )
     );
     let branch: readonly BranchEntry[] = [...running, ...later];
-    // Each child's file as it stands before its job's end. A `task` child is kept alive
-    // (`task/executor.ts:5441`), so the release writes its `session_exit` only when it parks the
-    // idle child after its run returned and its job ended (`:3950-3957`): the recording's exits
-    // come five seconds after the `wait` result.
+    // Each child's file as it stands before its job's end. A `task` child that completes is kept
+    // alive (`task/executor.ts:5441`), so the release writes its `session_exit` only when it parks
+    // the idle child after its run returned and its job ended (`:3950-3957`): the recording's
+    // exits come five seconds after the `wait` result.
     const directory = scratch();
     const file = path.join(directory, "session.jsonl");
     writeFileSync(file, readFileSync(SESSION_FILE));

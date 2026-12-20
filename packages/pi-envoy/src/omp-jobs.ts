@@ -23,18 +23,6 @@ export const TOOL_EXECUTION_START = "tool_execution_start";
 /** The message Oh My Pi delivers a background job's end in (`ASYNC_RESULT_MESSAGE_TYPE`). */
 const ASYNC_RESULT = "async-result";
 
-/**
- * The entry pi-envoy appends to a session the host is about to leave with a move that cancels its
- * jobs, while its view holds work that runs: from its `session_before_switch` or
- * `session_before_branch` hook, which the release awaits before it aborts, cancels and flushes the
- * session (`session/agent-session.ts:17895-17926`, `:20031-20049`, `:20663-20681`), so it lands in
- * that session's own storage (`appendCustomEntry`, `session/session-manager.ts:10875-10879`). It
- * dates the cut: live, the end of the work the move's cancel ends, and after a restart, as that
- * session's newest record, the take-up's end of it. A `custom` entry of a type of its own reaches
- * no model (`isContextEntry`, `session/session-context.ts:1161-1176`) and draws no row.
- */
-export const SESSION_LEAVE = "envoy-session-leave";
-
 /** A background job's state, as Oh My Pi's job statuses give it. */
 type JobState = "running" | "completed" | "failed";
 
@@ -174,7 +162,8 @@ function resultRecord(result: CallResult): Extract<JobRecord, { readonly kind: "
 export function jobRecord(raw: unknown): JobRecord | undefined {
   const entry = fields(raw);
   if (entry?.type === "custom" && entry.customType === SESSION_EXIT) {
-    return { at: entryTime(raw), kind: "exit" };
+    const recordedAt = Date.parse(String(fields(entry.data)?.recordedAt));
+    return { at: Number.isFinite(recordedAt) ? recordedAt : entryTime(raw), kind: "exit" };
   }
   if (entry?.type === "custom_message" && entry.customType === ASYNC_RESULT) {
     return { at: entryTime(raw), jobs: fields(entry.details)?.jobs, kind: "jobs" };
@@ -203,9 +192,13 @@ export interface OmpLiveRun {
   /** When it started, by its start frame or its `agent_start`; none where only its end was
    *  heard. */
   readonly start?: number;
-  /** When it ended, by its `agent_end` or its end frame; none while it runs or waits on work. */
+  /** When it ended, by its `agent_end`, its end frame or its binding's stop; none while it runs
+   *  or waits on work. */
   readonly end?: number;
   readonly state?: AgentWorkEnd;
+  /** Whether its binding's stop ended it and no end frame judged it since: an end of its process,
+   *  not of how it went. */
+  readonly stopped?: boolean;
   /** Whether it is the run the subagent's `task` call began, at whose end the release cancels
    *  and reaps every job the subagent owns (`task/executor.ts:5417`, `:5456`, `:5461`); a later
    *  run, a wake turn, reaps none. */
@@ -309,7 +302,9 @@ export function noteWork<T extends ChildTimes>(
   scope?: readonly string[]
 ): boolean {
   if (record.kind === "exit") {
-    work.processGone(record.at, scope?.at(-1));
+    const child = scope?.at(-1);
+    if (child === undefined && record.at !== undefined) work.processExited(record.at);
+    else work.processGone(record.at, child);
     return false;
   }
   if (record.kind === "jobs") {
@@ -367,6 +362,8 @@ export function noteWork<T extends ChildTimes>(
 export interface RunsNoted {
   readonly runs: number;
   readonly ended: boolean;
+  /** Whether that end was its binding's stop, which an end frame may judge later. */
+  readonly stopped: boolean;
 }
 
 /**
@@ -383,7 +380,7 @@ export function noteRuns<T>(
   work: AgentWork<T>,
   id: string,
   runs: readonly OmpLiveRun[],
-  noted: RunsNoted = { ended: false, runs: 0 }
+  noted: RunsNoted = { ended: false, runs: 0, stopped: false }
 ): RunsNoted {
   const last = runs.at(-1);
   for (const run of runs) {
@@ -397,15 +394,20 @@ export function noteRuns<T>(
         work.restarted(id, run.start);
       }
     }
-    if (run.end !== undefined && (fresh || !noted.ended)) {
-      work.ended(id, { at: run.end, state: run.state ?? "completed" });
+    if (run.end !== undefined && (fresh || !noted.ended || (noted.stopped && !run.stopped))) {
+      if (run.stopped) work.processGone(run.end, id);
+      else work.ended(id, { at: run.end, state: run.state ?? "completed" });
       if (run.first) work.processGone(run.end, id);
     }
-    if (run === last && run.state !== undefined && run.state !== "completed") {
+    if (run === last && !run.stopped && run.state !== undefined && run.state !== "completed") {
       work.endJudged(id, run.state, run.end);
     }
   }
-  return { ended: last?.end !== undefined, runs: last === undefined ? 0 : last.index + 1 };
+  return {
+    ended: last?.end !== undefined,
+    runs: last === undefined ? 0 : last.index + 1,
+    stopped: last?.stopped === true,
+  };
 }
 
 /** A `task` call's details (`TaskToolDetails`): each child's progress, and each one's result once
@@ -651,6 +653,9 @@ export class BranchCalls<T extends ChildTimes> {
 
   add(raw: unknown): void {
     const entry = fields(raw);
+    const at = entryTime(raw);
+    // A child's own file dates the processes before the session's take-up as its own records do.
+    if (at !== undefined && this.#scope !== undefined) this.#work.recorded(at);
     // A prompt runs the session it is handed to, and so does a delivery, an `async-result` or an
     // IRC message among them, that the session records as starting a turn (`startedTurn`,
     // `session/session-entries.ts:499-500`, set at `session/agent-session.ts:6513-6519`); one
@@ -661,7 +666,7 @@ export class BranchCalls<T extends ChildTimes> {
       (entry?.type === "message" && fields(entry.message)?.role === "user");
     const record = jobRecord(raw);
     // A process's own end is no activity of the session, and dates no end it gives.
-    if (record?.kind !== "exit") this.#dated(entryTime(raw), runs);
+    if (record?.kind !== "exit") this.#dated(at, runs);
     if (record !== undefined) {
       this.#note(record, false);
       return;

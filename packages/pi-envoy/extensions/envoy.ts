@@ -301,7 +301,7 @@ import {
   REPLAY_STATE_ENTRY,
   replaySnapshot,
 } from "../src/missed-messages";
-import { entryTime, SESSION_LEAVE } from "../src/omp-jobs";
+import { entryTime } from "../src/omp-jobs";
 import { OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
 import { watchChildSession } from "../src/omp-session-file";
 import { opensAsk } from "../src/opens-ask";
@@ -1045,6 +1045,7 @@ function stopReplyCutoff(
 }
 
 export default async function envoyExtension(hostApi: PiApi): Promise<void> {
+  const loadedAt = Date.now();
   // Every notice, tool answer and tool error this extension gives the host passes the scrub of
   // the secrets this process holds, the backstop under the rules that name no peer's text.
   const pi = scrubbedHost(hostApi);
@@ -4345,6 +4346,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const tools: OmpAgentStreamTools = new OmpAgentStreamTools({
         changed: () => publishAgentStreamTools(session),
         live: liveRuns.source(session),
+        loadedAt,
         mint: (body) => created.mintCursor(body),
         sessionFile: () => served()?.getSessionFile(),
         storage: () => served()?.getStorage?.(),
@@ -7618,29 +7620,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (from === "" || sessionID === "") return;
     announced = { from, reason };
   };
-  /** The cut of the move the host is about to make, in the session it leaves (`SESSION_LEAVE`):
-   *  appended where the move cancels that session's jobs, a `/new`, a `/resume` of another session
-   *  or a branch, and its view holds work that runs, which the move's cancel then ends at it. */
+  /** When the move the host is about to make arrived, in the session it leaves: a `/new`, a
+   *  `/resume` of another session or a branch, whose cancel then ends that session's jobs. */
   let leaveCut: { readonly session: string; readonly at: number } | undefined;
   const markLeave = (context: SessionContext, cancels: boolean): void => {
     leaveCut = undefined;
     if (!cancels || shuttingDown || context.agent?.kind === "sub") return;
-    const session = context.sessionManager.getSessionId();
-    const ring = agentStreams.get(session);
-    if (ring === undefined || agentStreamTools.get(ring)?.holdsOpenWork() !== true) return;
-    pi.appendEntry(SESSION_LEAVE, {});
-    const leaf = context.sessionManager.getEntry?.(context.sessionManager.getLeafId?.() ?? "");
-    leaveCut = { at: entryTime(leaf) ?? Date.now(), session };
+    leaveCut = { at: Date.now(), session: context.sessionManager.getSessionId() };
   };
   pi.on("session_before_switch", async (event, context) => {
-    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId());
+    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), false);
     const target = "targetSessionFile" in event ? event.targetSessionFile : undefined;
     const reload = target !== undefined && target === context.sessionManager.getSessionFile();
     markLeave(context, (event.reason === "new" || event.reason === "resume") && !reload);
     announce(event.reason, context);
   });
   pi.on("session_before_branch", async (_event, context) => {
-    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId());
+    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), true);
     markLeave(context, true);
     announce(undefined, context);
   });
