@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -246,8 +247,15 @@ func TestAnIssuesSpecRowIsDeletedWithItsIssue(t *testing.T) {
 	if rows := specRows(); rows != 1 {
 		t.Fatalf("%s has %d spec rows after the owed writes, want 1", key, rows)
 	}
-	if _, err := store.Pool.Exec(ctx, `delete from issues where key = $1`, key); err != nil {
-		t.Fatalf("delete %s: %v", key, err)
+	// The issue's documents first: their foreign key does not cascade.
+	for _, deleted := range []string{
+		`delete from artifact_versions where artifact_id in (select id from artifacts where issue_key = $1)`,
+		`delete from artifacts where issue_key = $1`,
+		`delete from issues where key = $1`,
+	} {
+		if _, err := store.Pool.Exec(ctx, deleted, key); err != nil {
+			t.Fatalf("delete %s and its documents: %v", key, err)
+		}
 	}
 	if rows := specRows(); rows != 0 {
 		t.Errorf("%s's spec row outlived its issue's delete: %d rows, want none", key, rows)
@@ -496,5 +504,55 @@ func TestAFillBatchLeavesAnIssueAWriterHoldsInItsRetryList(t *testing.T) {
 	var specRows int
 	if err := store.Pool.QueryRow(ctx, `select count(*) from issue_spec_search`).Scan(&specRows); err != nil || specRows != len(keys) {
 		t.Fatalf("%d spec rows stand (%v); want %d", specRows, err, len(keys))
+	}
+}
+
+// coldReadMS is the time of one 8 KiB read on the storage the 5 s rule is measured against: the
+// recipe's storage screen admits a node at 0.687 ms a read or slower.
+const coldReadMS = 0.687
+
+// titleWriteBuffers runs the title write the PATCH makes (api/issue_patch.go) under EXPLAIN
+// (ANALYZE, BUFFERS) and answers the shared buffers its statement touched, read or hit, the index
+// entries it enters included.
+func titleWriteBuffers(t *testing.T, ctx context.Context, store *Store, key, title string) int64 {
+	t.Helper()
+	var raw []byte
+	if err := store.Pool.QueryRow(ctx, `explain (analyze, buffers, format json)
+		update issues set title = $2, updated_at = greatest(updated_at, clock_timestamp()) where key = $1`, key, title).Scan(&raw); err != nil {
+		t.Fatalf("explain the title write of %s: %v", key, err)
+	}
+	var plans []struct {
+		Plan struct {
+			Hit  int64 `json:"Shared Hit Blocks"`
+			Read int64 `json:"Shared Read Blocks"`
+		} `json:"Plan"`
+	}
+	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+		t.Fatalf("read the plan of the title write: %v (%d plans)", err, len(plans))
+	}
+	return plans[0].Plan.Hit + plans[0].Plan.Read
+}
+
+// The title write of an issue whose spec holds 15,000 words, once the cutover is set and the row
+// narrowed, enters only its key's and title's lexemes in issues_search: counting every buffer the
+// statement touches as a cold read at coldReadMS, it stays under the 5 s rule. A whole row entered
+// one issues_search entry for each of the spec's words, a buffer access or more each.
+func TestATitleWriteOfAnIssueWithALargeSpecStaysUnderTheColdBoundOnceNarrowed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	var spec strings.Builder
+	for i := range 15000 {
+		fmt.Fprintf(&spec, "w%dx ", i)
+	}
+	key := seedSpecIssue(t, ctx, store, 1, "Plan", spec.String())
+	writeAllOwedIssueSearch(t, ctx, store)
+	stepIssueSpecSearchToDone(t, ctx, store)
+	touched := titleWriteBuffers(t, ctx, store, key, "Plan B")
+	if bound := float64(touched) * coldReadMS; bound >= 5000 {
+		t.Errorf("the title write of a narrowed issue with a 15,000-word spec touched %d buffers, %.0f ms at %.3f ms a cold read; want under 5,000 ms",
+			touched, bound, coldReadMS)
+	} else {
+		t.Logf("the title write touched %d buffers, at most %.0f ms cold", touched, bound)
 	}
 }
