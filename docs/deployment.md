@@ -359,8 +359,13 @@ reads it before the command line and a URL-scoped `sslVerify=false` there beats 
 command line forces; or any include (`include.path`, `includeIf.<condition>.path`, whatever its
 condition and whether or not its file is there), or `extensions.worktreeConfig` on, since a git
 gh runs later, after a checkout or in another worktree (`pr checkout --worktree`, `pr merge
---delete-branch`), would read a configuration the check did not. With no `git` on `PATH` that
-check reads nothing, since gh then runs no git either.
+--delete-branch`), would read a configuration the check did not. Every worktree shares
+`extensions.worktreeConfig`, and a sparse checkout keeps its settings (`core.sparseCheckout`) in
+its `config.worktree`, so unsetting the extension from any worktree drops them: the refusal says
+to run gh from a directory in no git repository, with `-R <owner>/<repo>` (for `gh api`, in the
+endpoint), and to unset the extension only if no worktree of the repository keeps settings in its
+`config.worktree`. With no `git` on `PATH` that check reads nothing, since gh then runs no git
+either.
 `legion gh` starts the real gh for a command's help only the first time:
 it keeps each help in the role's own state volume, under `/var/run/legion/state/legion-gh/help`, one file for each command path and each set of values of the `GH_*`, `CLICOLOR`, `CLICOLOR_FORCE`, `NO_COLOR`, `TERM` and `COLORTERM` variables gh is handed, which nothing removes.
 Where that volume is missing or the role's user cannot write it, as in a tmux pane, it keeps them in `$XDG_STATE_HOME/legion-gh/help` instead, or in `$HOME/.local/state/legion-gh/help` where `XDG_STATE_HOME` is unset or relative, and where the volume is there it never reads a copy under either.
