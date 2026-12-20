@@ -215,8 +215,8 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 		stopRelay()
 		testwait.Receive(t, "the relay to return once its context ended", returned)
 	}()
-	// This wait reads two subscriptions apart too, but it is safe: while the hold keeps back the
-	// write's reply, a correct relay sends no frame, so a frame seen here is only a defect.
+	// This wait reads the hold and the frame subscription apart too, but it is safe: while the hold
+	// keeps back the write's reply, a correct relay sends no frame, so a frame seen here is only a defect.
 	reached := testwait.Until(t, "the relay's first write to the selection bucket to be withheld, or its first frame", func() (string, bool) {
 		select {
 		case <-held.Withheld():
@@ -248,9 +248,9 @@ func TestARelayInTheFreshModeWritesItsLastFloorAgainOnceALostWritesConnectionIsB
 	}
 	// Both subjects deliver into one channel on one connection, which nats.go fills from its read
 	// loop in the order the server sent them (processMsg), so the first value is the first of the
-	// two the relay sent. The relay sends them in that order, in one goroutine on one connection:
-	// the read of the selection bucket its write begins with (recordLastFloor, session_relay.go
-	// :2207), then the frame its pull after that write publishes (publishFrame, :2386). Two
+	// two the relay sent. The relay sends them in that order, in one goroutine on one connection: the
+	// read of the selection bucket its write begins with (recordLastFloor, session_relay.go:2207),
+	// then the frame its pull after that write publishes (publishFrame, session_relay.go:2386). Two
 	// subscriptions sampled one after the other cannot see that order: a non-blocking check of the
 	// read, then a wait on the frame, reports the frame first whenever both arrive during that
 	// wait, which a loaded machine stretches.
