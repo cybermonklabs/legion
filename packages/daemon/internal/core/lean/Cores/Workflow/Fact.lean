@@ -1088,11 +1088,10 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   the next change it opens (`versionChange`), not this write (`VersionAtWork`, LEGION 2026-12-19 05:54:34Z).
   **Plan contract (L)**: a task with no implementer needs a task (`noImplementer`,
   `plan/validate_steps.go:99-108`; Go's test `TestATaskThatNeedsAnotherTaskMayHaveNoImplementer`,
-  `plan/validate_test.go:774`), and each step of an implementing phase implements (`ImplementingImplements`). A task the
-  version adds has no run of its id (a Go guard): runs hang off the stored
-  task's identity (`insertRun`, `record/step_starts.go:574-575`; `StartRun` of a stored task identity), a version
-  removes only a waiting or stopped task (`DeleteTasks`, `record/plan.go:1615-1649`), and a task it adds is a new
-  stored task (ProgressProof 2026-12-19, for `JoinedHeadKept`'s run clause). **Contract (L)**: a task the version adds
+  `plan/validate_test.go:774`), each step of an implementing phase implements (`ImplementingImplements`) and each
+  attesting step stands at a step place (`AttestsAtSteps`). The clause "a task the version adds has no run of its id"
+  this write carried is dropped with `JoinedHeadKept`'s run clause (ProgressProof 2026-12-20, after LEGION's rule 9a),
+  so this statement is stronger. **Contract (L)**: a task the version adds
   or keeps unstarted holds no joined inputs where it holds no joined head: the join writes the joined head and its
   inputs together (`SetJoinedHeads`, `workflow/task_copy.go:116`), and the version's write of a task writes neither
   (`record/plan.go:924-927`; Go's test `TestAVersionsNewTaskHoldsNoJoin`, `record/plan_test.go`), ProgressProof
@@ -1133,7 +1132,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   (`VersionKeptPlace`), the version is written and starts nothing instead (`versionKept`). **Plan contract (L)**, as
   on `replan` (ProgressProof 2026-12-19, for `JoinedHeadKept`): a task of the version with no implementer needs a task
   (`noImplementer`, `plan/validate_steps.go:99-108`), each step of an implementing phase implements
-  (`ImplementingImplements`), and a task it writes that waits at no act holds no joined inputs where it holds no joined
+  (`ImplementingImplements`), each attesting step stands at a step place (`AttestsAtSteps`, ProgressProof
+  2026-12-20), and a task it writes that waits at no act holds no joined inputs where it holds no joined
   head (the version writes no join, `record/plan.go:924-927`). -/
   | versionChange (s : State) (v : VersionRules.Version) : s.lingers = false → s.outOfWorkflow = false →
       VersionRules.verifying s = true → VersionRules.added s v ≠ [] →
@@ -1386,8 +1386,8 @@ inductive CloseAct : State → Act → Prop
   /-- G1 inside the close: `startReady`'s move marks the issue moved (`engine_transition.go:459`). -/
   | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → CloseAct s (.write { s with movedAt := m })
   /-- G10 inside the close: `startReady`'s move out of admitted records the run's start
-  (`engine_transition.go:481-499`), with `EngineWrite.runStarted`'s premises (the same `markRunStarted`), the run
-  clause among them. -/
+  (`engine_transition.go:481-499`), with `EngineWrite.runStarted`'s premises (the same `markRunStarted`), whose run
+  clause is dropped since the C8 drop (ProgressProof 2026-12-20, after LEGION's rule 9a). -/
   | runStarted (s : State) (tasks : List Task) : s.attests = false → tasks.length = s.tasks.length →
       (∀ k, k < s.tasks.length → tasks.getD k default = { taskAt s k with line := (tasks.getD k default).line } ∧
         ((tasks.getD k default).line = (taskAt s k).line ∨ (tasks.getD k default).line = besideMerge (taskAt s k).line)) →

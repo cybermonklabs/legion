@@ -14,10 +14,10 @@ The walk is `ProgressPassedNoMerge.lean`'s (itself `DoneOnlyWalk.lean`'s), for t
 acceptance). `KeepsJH a b`: `b` keeps `a`'s task count, each task's shape (`DoneOnly.shape`), and each task as `TaskJH`
 says: where the field reads it, its joined head is empty just where `a`'s is, and where `a`'s is empty it stands as
 `Unjoined` says (waiting for its join, unstarted, or ended); and every run of `b` is `a`'s or of a task whose joined head
-`a` holds (`HasHead`). A task moves out of `Unjoined`, or gains a run, only where its joined head is known (`HasHead`): the
-report's own task (its run, `ReportFresh`, and `RunJ`), a task the settle moves (it waits for its attestation), a task
-released from its agent's wait or its children's hold. The joined head a report writes is its commit, not empty
-(`ReadsCommit`), and only of the report's own task.
+`a` holds (`HasHead`). A task moves out of `Unjoined`, or gains a run, only where its joined head is known (`HasHead`):
+the report's own task (`hasHead_report`, from rules 9a and 14c since the C8 drop, ProgressProof 2026-12-20), a task the
+settle moves (it waits for its attestation), a task released from its agent's wait or its children's hold. The joined
+head a report writes is its commit, not empty (`ReadsCommit`), and only of the report's own task.
 -/
 
 namespace Workflow
