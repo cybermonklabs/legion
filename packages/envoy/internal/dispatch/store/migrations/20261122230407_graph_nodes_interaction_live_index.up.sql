@@ -1,4 +1,5 @@
 -- pgmigrate:non-transactional
+-- replaces: 20261122230407_graph_nodes_interaction_live_index.up.sql sha256:a4a23f4f8d1603bcd2554d2ef371bf865cc87f668f225fa90c9cfb4e1a422dff
 -- 20261122230407_graph_nodes_interaction_live_index.up.sql — the index the sweep's read of the
 -- runs whose row is gone takes.
 --
@@ -7,7 +8,7 @@
 -- sweepGoingRequests). The sweep also states gone, once a minute, each interaction node of a run
 -- that is not gone, more than an hour old, and whose going_requests row is no longer there, which
 -- a process of the release before leaves when it deletes a run's rows an hour old during a roll or
--- after a rollback (goingRowlessRuns). The gone nodes grow with every run asked, so a read of the
+-- after a rollback (goingRowlessRuns in internal/dispatch/api/going.go). The gone nodes grow with every run asked, so a read of the
 -- interaction nodes by kind and state would walk every run ever written. This index holds the
 -- runs that read wants alone: it is partial on the interaction kind, on every state but `gone`,
 -- and on `source` `going_requests` (graphstore.AttributeSource), the literals the read binds, so a
@@ -20,5 +21,13 @@
 -- the release before reads and writes graph_nodes as it did. A failed concurrent build leaves an
 -- INVALID index of this name, which the runner drops with DROP INDEX CONCURRENTLY and builds again
 -- on the next attempt.
+--
+-- api.TestTheSweepReadsOfTheRunsPastTheHourAreBounded holds the read to this index in the plan
+-- for the sweep's values and in the generic plan a prepared statement settles on.
+-- Built concurrently outside the runner's transaction, as every later graph_nodes index is.
+-- replaces: 20261122230407_graph_nodes_interaction_live_index.up.sql sha256:e5e8ff513a2a4104ba2d3d26bb527d615be73d2c96cc98f768e0d15d619dc83d
+-- The by-hand rollback script is
+-- 20261122230407_graph_nodes_interaction_live_index.down.sql; after it the read scans graph_nodes.
+
 create index concurrently if not exists graph_nodes_interaction_live
     on graph_nodes (made_at) where kind = 'interaction' and state <> 'gone' and attributes->>'source' = 'going_requests';

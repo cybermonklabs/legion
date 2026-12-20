@@ -463,7 +463,7 @@ func TestANoticeThePauseHeldWakesItsArchitectWithThatPause(t *testing.T) {
 
 			pause := r.pauseProject()
 			r.awaitState(architect, supervise.StateSuspended, "the pause stops the idle architect")
-			notice := r.enqueue(issue, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"})
+			notice := r.enqueue(issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"})
 			if tc.dueBefore > 0 {
 				if _, err := r.pool.Exec(r.ctx, `update outbox set next_at = $2 where id = $1`, notice, pause.Since.Add(-tc.dueBefore)); err != nil {
 					t.Fatalf("make the notice due before the pause: %v", err)
@@ -631,7 +631,7 @@ func TestANoticeQueuedAfterTheResumeWakesAnArchitectThePauseStoppedWithThatPause
 	if c := r.claim(architect); !c.Released() {
 		t.Fatalf("the architect after the resume is %s by %s, want it still stopped: the pause stopped it owing nothing", c.State, c.SuspendedBy)
 	}
-	r.enqueue(issue, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: "review_round_cap"})
+	r.enqueue(issue, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"})
 	testwait.Eventually(t, "the notice queued after the resume to wake its architect", func() bool {
 		return r.count(`select count(*) from pod_resumes where issue = $1 and role = 'architect' and kind = $2`, issue, pods.WakeDelivery) == 1
 	})
