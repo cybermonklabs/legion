@@ -32,10 +32,12 @@ The initial target is:
 
 Stub targets name BUN-REL's commit and no other, so their trees hold no member-only capability tests. Member targets
 name the member's head. Port targets name the capabilities ported onto upstream `main`; they publish nothing.
-`target.sh read` validates the whole file before printing any fields. The `mode` job fails on invalid data, and no
-build or test starts. Neither the branch name nor `GITHUB_SHA` chooses the mode or Bun commit.
+`target.sh read` validates the whole file before printing any fields, and prints BUN-REL's commit as `OMP_BUN_REL`
+beside the mode and the Bun commit; `publish.sh` takes BUN-REL's commit from there. The `mode` job fails on invalid
+data, and no build or test starts. Neither the branch name nor `GITHUB_SHA` chooses the mode or Bun commit.
 
-On the Job route, add this object to a member target. Replace each placeholder with its recorded value:
+On the Job route, add this object to a member target; a target that names a Job on BUN-REL's own commit is refused.
+Replace each placeholder with its recorded value:
 
 ```json
 "job": {
@@ -259,15 +261,37 @@ Step summaries contain what `measure.sh` and `compare.ts` also print in logs and
 
 ## Publishing by hand
 
-Use the scripts from the reviewed run's branch commit, or from a later commit of this branch whose stub run passed.
-Read all test-attempt verdicts, not only the latest.
+Read all test-attempt verdicts, not only the latest. A stub draft is made with its own run's scripts. Any other run is
+published with the `publish.sh` and `target.sh` of the newest commit of this branch whose stub run and stub draft
+passed; those scripts are the run's own or later ones, since no script change reaches a member target without its own
+stub run. So take the stub draft after every stub run of a script change. Run every step from a checkout of that
+commit with no changed files: `prepare` records the commit as `scripts_sha`, refuses changed files and refuses a stub
+run whose branch commit is not `scripts_sha`, and `identify` and `release` refuse another commit.
+
+First run the kind check on its four fixture copies of an earlier stub draft's saved `release.json`, one for each
+setting of the `draft` and `prerelease` flags:
+
+```sh
+bash omp-ci/publish.test.sh
+```
+
 `publish.sh prepare` downloads the run again with the role's own `gh`, refuses non-green or port runs, verifies that the
 completed output scan covers every archive and nested member, checks build-info and archive hashes, writes
-`SHASUMS256.txt`, and records the release's kind in `prepared.txt`. It makes no GitHub write.
+`SHASUMS256.txt`, and writes `prepared.txt`. It makes no GitHub write.
 
 ```sh
 omp-ci/publish.sh prepare "$run" "$work/output-scan.json" "$work/publish"
 ```
+
+`prepare` takes the release's kind from the target alone, with BUN-REL's commit as `target.sh read` prints it, and
+writes it as `release_kind`. No argument sets it, and `identify` and `release` refuse a stored kind that the stored mode
+and commit do not give:
+
+| `release_kind` | Run | Release | Create flags |
+| --- | --- | --- | --- |
+| `final` | member run of a member commit | `omp-bun-1.4.5-<12 hex>`, final, not marked latest | `--latest=false` |
+| `prerelease` | member run of BUN-REL's own commit: BUN-SRC, a control build of the official base that nothing pins | `omp-bun-1.4.5-<12 hex>`, pre-release | `--prerelease` |
+| `stub-draft` | stub run, whose target always names BUN-REL's commit | `omp-bun-stub-<run id>-<attempt>`, pre-release draft, read back and deleted | `--draft --prerelease` |
 
 The publisher is the brokered App `sjawhar-agent[bot]`. The profile name remains a parameter. Every call that writes a
 release or asset runs inside `agent-secrets`, narrowed to cybermonklabs/bun. The script takes its token only from the
@@ -284,9 +308,10 @@ agent-secrets "$profile" --target cybermonklabs/bun --reason "<why>" -- \
 `identify` reads the authenticated identity from GitHub and refuses any other identity. It writes
 `token-record.txt` before a release exists: profile, identity, grant id, session and issue time, never the token.
 The operator records that file on the work issue before publication. It also writes `body.md` and
-`release-preview.json`. Every body says, in one line, that `omp-bun.yml` links its builds without Bun's symbol order
-file, with the startup cost measured on its build of BUN-REL's own commit. Scan the preview with the normal trusted
-text scanner, which writes a digest-bound receipt:
+`release-preview.json`. A `final` or `prerelease` body, not a stub draft's, whose zips are BUN-REL's own Buildkite
+builds, holds one line, with no link, saying that the build links without Bun's symbol order file and giving the start
+difference measured on BUN-SRC; `release` refuses a preview without that line before it creates anything. Scan the
+preview with the normal trusted text scanner, which writes a digest-bound receipt:
 
 ```sh
 agent-secrets PRIVATE_NAME_TERMS -- \
@@ -297,23 +322,24 @@ agent-secrets PRIVATE_NAME_TERMS -- \
   omp-ci/private-names-scan.sh release "$work/publish/release.json"
 ```
 
-`prepare` takes the release's kind from the target's commit alone; no argument sets it. A member run of a member commit
-creates `omp-bun-1.4.5-<12 hex>` at that commit as a final release, not marked latest. A member run of BUN-REL's own
-commit is BUN-SRC, a control build of the official base that nothing pins, and creates the same tag as a pre-release.
-Stub mode, whose target is always BUN-REL's commit, uses the same path under `omp-bun-stub-<run id>-<attempt>` as a
-pre-release draft, reads it back and deletes it. The saved `release.json` remains available for the final scan after
-deletion.
+`release` makes a new release by one create call with its kind's flags. A stub draft's saved `release.json` remains
+available for the final scan after the draft is deleted.
 
 On the Job route, the existing release must be a pre-release whose body names the Job uid and full Bun commit and
 whose sole asset is the target's public Linux ZIP with its recorded SHA-256. `publish.sh` preserves that asset and its
 creation record, uploads only the other files without `--clobber`, adds the run record above the original Job body,
-and makes the release final (a BUN-SRC release stays a pre-release). Any other pre-existing release is refused without
-overwriting assets.
+and makes the release final. Any other pre-existing release is refused without overwriting assets.
 
-Read-back checks the release's kind (a draft in stub mode alone, a pre-release exactly when `prepared.txt` says so), the
-tag and target, downloads and hashes every asset, and checks the release author and every uploader
-against the token record. `publish-record.txt` combines the token record with each API `created_at`, uploader and
+The read-back saves `release.json` before any check, then runs `publish.sh check-kind <release json> <kind>`, which
+writes nothing: a `final` release has neither the `draft` nor the `prerelease` flag, a `prerelease` release has
+`prerelease` alone, and a `stub-draft` has both. It then checks the tag and target, downloads and hashes every asset,
+and checks the release author and every uploader against the token record. `publish-record.txt` combines the token
+record with the run's `branch_sha`, the `scripts_sha`, the release kind, and each API `created_at`, uploader and
 downloaded digest. A missing token record, missing metadata-scan receipt or different identity fails.
+
+A release that a publish created and whose read-back then fails stays as it is: `publish.sh` neither deletes nor redoes
+it, apart from a stub draft, which the next publish of its run deletes. The release, its saved `release.json`, the token
+record and the failure go to the architect, who decides whether it is deleted.
 
 ## Records and scripts
 
@@ -326,9 +352,11 @@ downloaded digest. A missing token record, missing metadata-scan receipt or diff
 | Every comparison and self-check attempt | `test-<platform>-attempt-<n>`; JSON and markdown retain run, branch, Bun and optional Job provenance |
 | Output-name coverage | local `output-scan.json`, including the pinned scanner result and term-count line |
 | Publisher and release identities and times | local `token-record.txt`, `publish-record.txt` and read-back `release.json` |
+| Release kind and the commit of the publishing scripts | local `prepared.txt` and `publish-record.txt` |
 
 `target.sh` validates JSON and checkout identity. `choose-list.sh` selects the mode's test list.
 `setup-toolchain.sh` installs the pins from the chosen Bun tree; `bun-rel.sh` fetches BUN-REL and can print its pin.
 `build.sh` configures and builds or fetches the archive. `compare.ts` implements the unchanged comparison and eighteen
-plants. `measure.sh` records runner use. The download, output scan, text scan, permission reading and publish scripts
-run only in the pod, never as credentialed Actions jobs.
+plants. `measure.sh` records runner use. `publish.test.sh` checks `publish.sh check-kind` on its four fixture copies.
+The download, output scan, text scan, permission reading and publish scripts run only in the pod, never as
+credentialed Actions jobs.

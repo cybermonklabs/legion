@@ -10,15 +10,17 @@
 #   mode     stub, member or port
 #   commit   the cybermonklabs/bun commit, 40 lowercase hex digits; in stub mode BUN-REL's
 #            (a7733435cf40429e3b35c36072769df2052b80f1) and no other
-#   job      member mode only, on the builds Job route: the Job that built linux-x64 and the public asset it left
+#   job      member mode only, on the builds Job route, and never on BUN-REL's commit: the Job that built linux-x64
+#            and the public asset it left
 #            {"name": <Job name>, "uid": <Job uid>, "scripts_commit": <legion commit whose scripts the Job ran>,
 #             "asset": {"name": "bun-linux-x64.zip",
 #                       "url": "https://github.com/cybermonklabs/bun/releases/download/omp-bun-1.4.5-<commit's first 12
 #                               hex>/bun-linux-x64.zip",
 #                       "sha256": <64 lowercase hex digits>}}
 #
-# `read` prints OMP_MODE and OMP_TREE_SHA, and with a job OMP_JOB_NAME, OMP_JOB_UID, OMP_JOB_SCRIPTS_SHA,
-# OMP_ASSET_NAME, OMP_ASSET_URL and OMP_ASSET_SHA256; it prints nothing unless the whole file is valid.
+# `read` prints OMP_MODE, OMP_TREE_SHA and OMP_BUN_REL (BUN-REL's commit, which publish.sh takes from here), and with a
+# job OMP_JOB_NAME, OMP_JOB_UID, OMP_JOB_SCRIPTS_SHA, OMP_ASSET_NAME, OMP_ASSET_URL and OMP_ASSET_SHA256; it prints
+# nothing unless the whole file is valid.
 set -euo pipefail
 
 die() {
@@ -81,10 +83,12 @@ if mode not in ("stub", "member", "port"):
 commit = matches(target["commit"], "commit", r"[0-9a-f]{40}")
 if mode == "stub" and commit != BUN_REL:
     fail(f"a stub target names BUN-REL's commit {BUN_REL} and no other, not {commit}")
-lines = [f"OMP_MODE={mode}", f"OMP_TREE_SHA={commit}"]
+lines = [f"OMP_MODE={mode}", f"OMP_TREE_SHA={commit}", f"OMP_BUN_REL={BUN_REL}"]
 if "job" in target:
     if mode != "member":
         fail(f"only a member target has a job, not a {mode} target")
+    if commit == BUN_REL:
+        fail(f"a builds Job builds a member's commit, not BUN-REL's own commit {BUN_REL}")
     job = target["job"]
     keys(job, "job", ["name", "uid", "scripts_commit", "asset"])
     keys(job["asset"], "job.asset", ["name", "url", "sha256"])
