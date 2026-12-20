@@ -975,7 +975,10 @@ func TestAMarkAllWhoseStatementWaitsPastItsBoundAnswersTheTimeoutAndMarksNothing
 	testwait.Receive(t, "the press to answer once its statement bound ended its wait on the held row", press.done)
 	// pgx hands TraceQueryEnd Postgres's own error, whose text names its SQLSTATE: 57014 with this
 	// message is a statement_timeout, where a cancel of the request would read "due to user request".
-	if ends := locking.ended(); len(ends) != 1 || ends[0] == nil ||
+	locking.mu.Lock()
+	ends := slices.Clone(locking.ends)
+	locking.mu.Unlock()
+	if len(ends) != 1 || ends[0] == nil ||
 		!strings.HasSuffix(ends[0].Error(), "canceling statement due to statement timeout (SQLSTATE 57014)") {
 		t.Fatalf("the press's lock of alice's threads ended %v, want once, with Postgres's statement timeout (57014)", ends)
 	}
@@ -1013,11 +1016,4 @@ func (s *statementEnds) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ends = append(s.ends, data.Err)
-}
-
-// ended is each run's error, nil for a run that succeeded, in the order the runs ended.
-func (s *statementEnds) ended() []error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.ends)
 }
