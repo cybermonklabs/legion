@@ -172,6 +172,8 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-model-tools",
 		"Pull the test container images",
 		"Set up Bazel",
+		"Read whether this leg runs a test that reads the build graph",
+		"Write the build graph for this leg's tests that read it",
 	} {
 		checks = append(checks, setup("test-arm64", step))
 	}
@@ -217,6 +219,8 @@ var RequiredChecks = func() []Check {
 		"Pull the test container images",
 		"Install the prepush strace recorder",
 		"Set up Bazel",
+		"Read whether this leg runs a test that reads the build graph",
+		"Write the build graph for this leg's tests that read it",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}
@@ -225,7 +229,9 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, legSetup("test-browser")...)
 	checks = append(checks,
 		setup("test-browser", "uses ./.github/actions/setup-bun"),
-		setup("test-browser", "Set up Bazel"))
+		setup("test-browser", "Set up Bazel"),
+		setup("test-browser", "Read whether this leg runs a test that reads the build graph"),
+		setup("test-browser", "Write the build graph for this leg's tests that read it"))
 	checks = append(checks, legChecks("test-browser", false)...)
 
 	return append(checks,
