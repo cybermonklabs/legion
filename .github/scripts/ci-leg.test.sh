@@ -1190,21 +1190,22 @@ leg service test-arm64 1
 export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 # A machine's /proc/vmstat and a job cgroup's memory.events, each with its oom_kill line. The
 # planted kill raises each by 1, as the kernel's killer does when it ends the planted process, and
-# the stand-in Bazel raises each by 1 again while it runs, as when the kernel kills a compiler.
+# exits 137, the SIGKILL that reaches the step through sudo and timeout; the stand-in Bazel raises
+# each by 1 again while it runs, as when the kernel kills a compiler.
 printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
 printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
-raise="for counts in $temp/vmstat $temp/memory.events; do awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' \"\$counts\" > \"\$counts.new\" && mv \"\$counts.new\" \"\$counts\"; done"
+raise="for counts in $temp/vmstat $temp/memory.events; do awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' \"\$counts\" > \"\$counts.new\" && mv \"\$counts.new\" \"\$counts\"; done; exit 137"
 export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL="$raise"
 leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "logs the planted kill's effect on each count, and the userspace killers' state" \
   "$(contains "$out" "^ci-leg: test-arm64 leg 1: a planted out-of-memory kill moved the counts: machine 3 to 4, job cgroup 0 to 1; a count it did not raise by 1 reads as unread; userspace killers: systemd-oomd [a-z]*, earlyoom [a-z]*$")"
-check "records each count before and after the run" \
-  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":1,"after":2}}')"
+check "records each count before and after the run, and that the planted kill ran" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":1,"after":2},"control":"ran"}')"
 check "logs both counts" \
   "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine 4 to 5, job cgroup 1 to 2$")"
 
-new_case "a count the planted kill does not raise by 1 reads as unread, since it is blind"
+new_case "a count the planted kill ran and did not raise by 1 reads as unread, since it is blind"
 select_leg test-arm64 1 '["//:pass_test"]'
 leg validate test-arm64 1
 leg service test-arm64 1
@@ -1212,14 +1213,29 @@ export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
 printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
 printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
 # The planted kill lands outside the job cgroup, as a systemd scope does: only the machine count sees it.
-raise="awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' $temp/vmstat > $temp/vmstat.new && mv $temp/vmstat.new $temp/vmstat"
+raise="awk '\$1 == \"oom_kill\" { \$2 += 1 } { print }' $temp/vmstat > $temp/vmstat.new && mv $temp/vmstat.new $temp/vmstat; exit 137"
 export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL="$raise"
 leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records the count the planted kill did not raise as unread before the run" \
-  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":null,"after":1}}')"
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":4,"after":5},"cgroup":{"before":null,"after":1},"control":"ran"}')"
 check "logs it as unreadable" \
   "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine 4 to 5, job cgroup unreadable$")"
+
+new_case "where the planted kill cannot run, as in a job container, the counts are used as read and marked unproven"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg validate test-arm64 1
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+printf '%s\n' 'pgfault 99' 'oom_kill 3' 'pgmajfault 4' > "$temp/vmstat"
+printf '%s\n' 'low 0' 'high 0' 'max 0' 'oom 1' 'oom_kill 0' 'oom_group_kill 0' > "$temp/memory.events"
+export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/memory.events" STUB_OOM_KILLS=1 CI_LEG_OOM_CONTROL='exit 1'
+leg ordinary test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "logs that the planted kill did not run, and that the counts are unproven" \
+  "$(contains "$out" "^ci-leg: test-arm64 leg 1: the planted out-of-memory kill did not run (exit 1), so the counts are used as read, unproven; userspace killers: systemd-oomd [a-z]*, earlyoom [a-z]*$")"
+check "records the counts as read, and that the planted kill did not run" \
+  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":1},"control":"not_run (exit 1)"}')"
 
 new_case "an out-of-memory count the step cannot read is recorded as unreadable, never as 0"
 select_leg test-arm64 1 '["//:pass_test"]'
@@ -1231,7 +1247,7 @@ export CI_LEG_VMSTAT="$temp/vmstat" CI_LEG_MEMORY_EVENTS="$temp/no-such-memory.e
 leg ordinary test-arm64 1
 check "exits 0" "$(is "$status" 0)"
 check "records a count with no oom_kill line, and one in no file, as null" \
-  "$(is "$(jq -c . "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":null,"after":null},"cgroup":{"before":null,"after":null}}')"
+  "$(is "$(jq -c '{vmstat, cgroup}' "$temp/leg/ordinary/oom-kills.json")" '{"vmstat":{"before":null,"after":null},"cgroup":{"before":null,"after":null}}')"
 check "logs each as unreadable" \
   "$(contains "$out" "^ci-leg: test-arm64 leg 1: the out-of-memory killer's count while Bazel ran: machine unreadable, job cgroup unreadable$")"
 

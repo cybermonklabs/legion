@@ -555,6 +555,7 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 		mark     string
 		kept     []string
 		oomKills string // the file's oom_kills
+		control  string // the file's oom_control
 	}{
 		{name: "an exit of none of 0, 1 and 3", exit: true, mark: "Bazel exited 36, none of 0, 1 and 3", kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged},
 		{name: "an infrastructure class", failure: `"spawn.REMOTE_CACHE_EVICTED","log":"` + line + `"`,
@@ -591,6 +592,13 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":1,"cgroup":0}`},
 		{name: "control: the counts unread beside failed tests alone", oom: `{"vmstat":{"before":null,"after":null},"cgroup":{"before":null,"after":null}}`,
 			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: `{"machine":null,"cgroup":null}`},
+		{name: "control: the planted kill did not run, the counts unchanged as read", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom:  `{"vmstat":{"before":3,"after":3},"cgroup":{"before":0,"after":0},"control":"not_run (exit 1)"}`,
+			kept: []string{"//a:a_test", "//b:b_test"}, oomKills: unchanged, control: "not_run (exit 1)"},
+		{name: "the planted kill did not run, and a count rose as read", failure: `"spawn.NON_ZERO_EXIT","log":"` + line + `","exit":1`,
+			oom:  `{"vmstat":{"before":3,"after":4},"cgroup":{"before":0,"after":0},"control":"not_run (exit 1)"}`,
+			mark: "the kernel's out-of-memory killer ended 1 process while the run lasted (/proc/vmstat oom_kill 3 to 4)", kept: []string{"//a:a_test", "//b:b_test"},
+			oomKills: `{"machine":1,"cgroup":0}`, control: "not_run (exit 1)"},
 	}
 	members := []mergebot.MemberChange{{Number: 7, Files: []string{"a/a_test.sh"}}, {Number: 8, Files: []string{"b/BUILD.bazel"}}}
 	for _, tc := range paths {
@@ -656,8 +664,9 @@ func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Equal(kept, tc.kept) || file.Infrastructure != tc.mark || string(oomKills) != tc.oomKills {
-				t.Fatalf("the file keeps %q, has the mark %q and oom_kills %s; want %q, %q and %s (%s)", kept, file.Infrastructure, oomKills, tc.kept, tc.mark, tc.oomKills, file.Reason)
+			if !slices.Equal(kept, tc.kept) || file.Infrastructure != tc.mark || string(oomKills) != tc.oomKills || file.OOMControl != tc.control {
+				t.Fatalf("the file keeps %q, has the mark %q, oom_kills %s and oom_control %q; want %q, %q, %s and %q (%s)",
+					kept, file.Infrastructure, oomKills, file.OOMControl, tc.kept, tc.mark, tc.oomKills, tc.control, file.Reason)
 			}
 			b, err := json.Marshal(file)
 			if err != nil {
