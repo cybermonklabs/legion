@@ -101,7 +101,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 			return r.publishRoleHolders(ctx, p)
 		}, outboxkit.Retry{Permanent: roleHoldersRefused, RouteWait: true}),
 		validated(r, r.validateCloseWait, r.closeWaitPublish, none),
-		// No validator: Dispatch's outage route answers a join after its item ended as ended, posting nothing, and replays a repeat under its effect's key (envoy's api/legion_outage.go postLegionOutage).
+		// No validator: a join after its item ended is answered ended, posting nothing, by Dispatch's outage route, and a repeat replays under its effect's key (packages/envoy/internal/dispatch/api/legion_outage.go, (*server).postLegionOutage); a daemon-side check would read what that route decides.
 		effect(r, r.coreOutage, outboxkit.Retry{Permanent: dispatchWriteRefused, RouteWait: true}),
 		// record.LaneRoleMessage
 		validated(r, r.validatePhaseEnded, r.phaseEnded, none),
@@ -147,7 +147,7 @@ func (r *outbox) descriptors() []outboxkit.Entry {
 			return r.stateEvents(ctx, row, p)
 		}, stateEventRetry),
 		// record.LaneCorePoint
-		// No validator: its one stale check, an obligation that ended, is the runner's, under its project and issue locks in the point's own apply (corerun's Runner.DeliverPoint, workflowcore's composedCore.PointEvent).
+		// No validator: its one stale check, an obligation the table holds no more, must run under the runner's lock in the point's own apply (packages/daemon/internal/corerun/apply.go, Runner.DeliverPoint; corerun/workflowcore/composed.go, composedCore.PointEvent; TestAPointOfAnEndedObligationIsNotDelivered): a validator outside that lock would race a concurrent apply and could drop a point still owed.
 		effect(r, func(ctx context.Context, row record.OutboxRow, p record.CorePoint) error {
 			return r.corePoint(ctx, row.Issue, p)
 		}, none),
