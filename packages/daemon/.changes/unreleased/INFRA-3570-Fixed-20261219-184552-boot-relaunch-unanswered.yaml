@@ -22,7 +22,9 @@ body: |-
     leaves it queued, as a reserved cleanup already did, instead of retrying every
     `probe_interval_seconds` without end. Where the tree reopened at a later epoch and a start of
     the reopened run left its task on the waiting role, the role is admitted at the open epoch and
-    launched for that task instead. New log lines: `supervise: the store did not answer the boot's
+    launched for that task instead, its budgets started afresh: a task of a phase, or one a row of
+    the open run carries with no phase of its own, which is a retro after a close, a retro's wake
+    or a production check look. New log lines: `supervise: the store did not answer the boot's
     relaunch of a launch the previous daemon left; trying it again at the probe interval`,
     `supervise: the store did not answer the launch made at the window's end; trying it again at
     the probe interval`, `supervise: the tree's lifecycle refuses the relaunch of a claim whose

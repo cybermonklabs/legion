@@ -507,19 +507,27 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 
 // openRunTask is the work of the task the claim holds where that task is of the tree's open run,
 // for a waiting launch whose bound epoch the tree has since closed and reopened (relaunchRefused):
-// a task of a phase that hands the claim work no turn has taken, and that its send would deliver
-// (pendingWorkHolds), since the issue's record, which the reopened run moved on, holds its phase
-// and run. Only a start of that run puts such a task on a claim waiting to launch (deliverLater):
-// a task of the closed run's work fails the record's judge, and a task of no phase, an operator's
-// own, is judged by no run. The error is the record's read, with nothing decided.
+// a task that hands the claim work no turn has taken, and that its send would deliver
+// (pendingWorkHolds), since the record the reopened run moved on holds the work it names. Only a
+// start of the open run puts such a task on a claim waiting to launch (deliverLater). A task of a
+// phase is of the run its start names, so the work is that phase and run; a task a row of the open
+// run carries with no phase of its own — a retro after a close, which reopens the lifecycle for
+// its own start (internal/daemon's reopenTreeForRetro), a retro's wake and a production check
+// look — is judged by its own fence, and its work is the zero StartWork, which the launch's judge
+// passes over (startLeftWhileParked). A task of the closed run's work fails the record's judge,
+// and an operator's own task, which no row of a run carries, is judged by no run and left to the
+// claim's next start. The error is the record's read, with nothing decided.
 func (m *Machine) openRunTask(ctx context.Context) (StartWork, bool, error) {
 	p := m.claim.Pending
-	if p == nil || p.Phase == "" {
+	if p == nil || (p.Phase == "" && p.RetroRun == 0 && !p.RetroWake() && p.CheckLook.Look <= 0) {
 		return StartWork{}, false, nil
 	}
 	holds, err := m.pendingWorkHolds(ctx)
 	if err != nil || !holds {
 		return StartWork{}, false, err
+	}
+	if p.Phase == "" {
+		return StartWork{}, true, nil
 	}
 	return StartWork{Phase: p.Phase, Generation: p.Generation, PlanTask: p.PlanTask, Agent: p.Agent}, true, nil
 }
@@ -530,14 +538,19 @@ func (m *Machine) openRunTask(ctx context.Context) (StartWork, bool, error) {
 // and so brought it back by no decision of its own. This is no old launch crossing the cleanup
 // confirmation that closed the bound epoch (revive): it is made for work the open run's record
 // holds, and through the admission, which binds the open epoch and is refused while the tree's
-// cleanup is reserved, as that start's own would be. The claim is put back to queued for the
-// admission, which runs on a claim that runs nothing, and to launching once the admission has
-// bound it, so the launch after it is judged as a waiting launch is: its lifecycle check's retry
-// (relaunchRefused) and the judge of its start (startLeftWhileParked) own what follows. An
-// admission that did not land leaves the claim as before but for its state: one the store did
-// not answer waits for the same relaunch at the probe interval, which meets the stale epoch
-// again, and one an answer refused ends the claim's session as a stale epoch otherwise does. A
-// claim write the store refused is left to its rebuild.
+// cleanup is reserved, as that start's own would be. The run before is over for the claim, so the
+// admission starts its budgets afresh, as the retry a start of a queued claim makes does (retry,
+// internal/daemon's outbox): the deaths, refused prompts and failed launches of the closed run
+// count against nothing in the run that reopened.
+//
+// The claim is put back to queued for the admission, which runs on a claim that runs nothing, and
+// to launching once the admission has bound it, so the launch after it is judged as a waiting
+// launch is: its lifecycle check's retry (relaunchRefused) and the judge of its start
+// (startLeftWhileParked) own what follows. An admission that did not land leaves the claim as
+// before, launching, which is what its state was and what the end of its session reads to keep the
+// claim's message mark (ended): one the store did not answer waits for the same relaunch at the
+// probe interval, which meets the stale epoch again, and one an answer refused ends the claim's
+// session as a stale epoch otherwise does. A claim write the store refused is left to its rebuild.
 func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch func(context.Context) error, start StartWork, stale error) error {
 	m.log.Info("supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim holds a task of the open run; admitting it at the open epoch for that task",
 		"error", stale, "delivery", m.claim.Pending.ID, "phase", string(start.Phase), "generation", start.Generation)
@@ -546,6 +559,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch f
 	err := m.revive(ctx, "relaunch", false, nil, start, "", func() {
 		admitted = true
 		m.claim.State = StateLaunching
+		m.claim.Budgets, m.claim.PendingCause = Budgets{}, ""
 	})
 	if err == nil || admitted || m.relaunch != nil || m.refusal != nil {
 		return err
@@ -553,6 +567,7 @@ func (m *Machine) admitForOpenRun(ctx context.Context, kind WakeKind, relaunch f
 	if m.launchUnmade(ctx, err, StateQueued) {
 		return m.retryLaunchAtProbe(ctx, kind, relaunch, err)
 	}
+	m.claim.State = StateLaunching
 	return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 }
 
