@@ -34,7 +34,7 @@ import {
   readNativeJson,
   wholeNumberText,
 } from "./envoy-native-text";
-import { SUBJECT_MAX_BYTES } from "./subject";
+import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
 
 /**
  * The headers of Envoy's native mailbox copies and of the frames a client takes them in, with the
@@ -152,17 +152,24 @@ export const SESSION_GAP_KINDS = [
 export const ROLE_GAP_KINDS = ["expired", "lost", "retention"] as const;
 /** The kinds a catch-up answer's `gap` names. */
 export const CATCHUP_GAP_KINDS = ["retention", "stream_replaced", "expired", "lost"] as const;
+/** The kinds of the gap a session catch-up frame carries itself, in `Envoy-Gap-Kind` beside
+ *  `Envoy-Gap-First-Seq`: a `retention` gap before the frame's copy, and a `withheld` gap that
+ *  stands in the place of a copy of the context's own mailbox that catch-up withholds. */
+export const SESSION_FRAME_GAP_KINDS = ["retention", "withheld"] as const;
 export type GapKind =
   | (typeof SESSION_GAP_KINDS)[number]
   | (typeof ROLE_GAP_KINDS)[number]
-  | (typeof CATCHUP_GAP_KINDS)[number];
+  | (typeof CATCHUP_GAP_KINDS)[number]
+  | (typeof SESSION_FRAME_GAP_KINDS)[number];
 export const GAP_FORMS = ["scalar", "range"] as const;
-/** Why a frame, or the stored copy a frame is built from, was refused, beside the header named. */
+/** Why a frame, or the stored copy a frame is built from, was refused, beside the header named:
+ *  for `forbidden_body`, the header whose value allows the frame no body. */
 export const FRAME_REFUSAL_REASONS = [
   "missing_header",
   "forbidden_header",
   "duplicate_header",
   "invalid_header",
+  "forbidden_body",
 ] as const;
 export type FrameRefusalReason = (typeof FRAME_REFUSAL_REASONS)[number];
 
@@ -646,6 +653,27 @@ export function serviceFrameMaxBytes(sourceLimit: number, contextCap: number): n
 }
 
 /**
+ * The encoded size of the largest role service frame with its wire overhead, the least byte bound
+ * an ordered role catch-up request names (`RoleCatchupRequest.max_bytes`):
+ * ROLE_SERVICE_FRAME_HEADER_MAX_BYTES + NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES +
+ * NATS_MAX_CONTROL_LINE_BYTES + 2 = 10,526 + 87,197 + 4,096 + 2 = 101,821 bytes.
+ * - The header block is the largest a service frame of a role copy carries. A role copy carries no
+ *   `Envoy-Session-Contexts`, so that block does not depend on the context cap: its value at the
+ *   largest cap the contracts admit, SESSION_CONTEXTS_MAX_IDS, is its value at every cap.
+ * - The body is the stored copy's, which the source limit bounds, here at the contracts' floor of
+ *   it, so one value serves every deployment.
+ * - The wire overhead is the NATS framing of the frame's delivery, one control line, which
+ *   NATS_MAX_CONTROL_LINE_BYTES bounds with its CRLF, and the CRLF after the payload, so the bound
+ *   admits one frame however a reader counts its bytes: header block and payload alone, or the
+ *   whole message as it arrives.
+ */
+export const ROLE_SERVICE_FRAME_MAX_BYTES =
+  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES +
+  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES +
+  NATS_MAX_CONTROL_LINE_BYTES +
+  LINE_END.length;
+
+/**
  * The `Envoy-Session-Contexts` value of `contexts`: each context id once, in bytewise order, joined
  * by single commas. Throws for no id, an id that is not 64 lowercase hexadecimal characters, an id
  * named twice, more ids than `contextCap`, or a cap outside 1 to SESSION_CONTEXTS_MAX_IDS.
@@ -821,8 +849,9 @@ export interface FanoutMarkerInput {
   readonly kind: FanoutMarkerKind;
   readonly mailboxSubject: string;
   readonly mailboxStreamId: string;
-  /** A registration marker's registration record: its position in ENVOY_NOTIFICATIONS, which the
-   *  marker carries in `Envoy-Source-Stream-Id` and `Envoy-Source-Seq` (`MarkerSource`). */
+  /** A registration marker's resolved pair, the pair `ResolveRegistration` returns for its
+   *  registration: a position in ENVOY_NOTIFICATIONS, which the marker carries in
+   *  `Envoy-Source-Stream-Id` and `Envoy-Source-Seq` (`MarkerSource`). */
   readonly sourceStreamId?: string;
   readonly sourceSeq?: bigint;
   /** A registration marker's registration identity, its origin and its revision (the positive
@@ -898,7 +927,7 @@ function checkFanoutMarker(input: FanoutMarkerInput): void {
       loss
     ) {
       throw new TypeError(
-        "a registration marker names its registration record's stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSON_SEQUENCE_MAX, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss"
+        "a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSON_SEQUENCE_MAX, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss"
       );
     }
   } else if (input.kind === "rebuild_complete") {
@@ -1059,9 +1088,11 @@ export type FrameCopy =
  * which also names the context it reports by its `ctx` (`context`, from `Envoy-Gap-Context`) and
  * its loss identity (`loss`, from `Envoy-Gap-Loss`), whose record key (`gapLossRecordKey`) the
  * report is kept under. A session catch-up frame's retention gap before its copy
- * (`NativeFrame.gap_before`) names its kind and `first_seq`, the copy's own sequence. A role gap
- * names its form and its gap digest: a scalar gap its covered sequence (a `lost` gap's is its own
- * marker's sequence), a range gap the descriptor's interval (`from`, `through`].
+ * (`NativeFrame.gap_before`) names its kind and `first_seq`, the copy's own sequence, and so does
+ * the `withheld` gap a session catch-up frame stands as, as its item, in the place of a copy that
+ * catch-up withholds, `first_seq` being the withheld copy's sequence. A role gap names its form and
+ * its gap digest: a scalar gap its covered sequence (a `lost` gap's is its own marker's sequence),
+ * a range gap the descriptor's interval (`from`, `through`].
  */
 export interface FrameGap {
   readonly kind: GapKind;
@@ -1075,9 +1106,9 @@ export interface FrameGap {
   readonly loss?: string;
 }
 
-/** The registration record a registration marker stands for: its position in
- *  ENVOY_NOTIFICATIONS, from the marker's `Envoy-Source-Stream-Id` and `Envoy-Source-Seq`. Fan-out
- *  derives the marker's copy id from that record, so a library knows the marker of its
+/** The resolved pair a registration marker carries, the pair `ResolveRegistration` returns for its
+ *  registration: a position in ENVOY_NOTIFICATIONS, from the marker's `Envoy-Source-Stream-Id` and
+ *  `Envoy-Source-Seq`. The marker's id derives from that pair, so a library knows the marker of its
  *  registration in force by it. */
 export interface MarkerSource {
   readonly stream_id: string;
@@ -1174,6 +1205,9 @@ const ITEM_HEADERS = [
   MARKER_HEADER,
   ...GAP_HEADERS,
 ];
+/** ITEM_HEADERS but `Envoy-Gap-Kind`: a withheld gap names none of the withheld copy's own
+ *  headers, so no origin, publication digest, session contexts or source reaches its reader. */
+const WITHHELD_FORBIDDEN_HEADERS = ITEM_HEADERS.filter((name) => name !== GAP_KIND_HEADER);
 const COPY_ONLY_HEADERS = [
   ORIGIN_SUBJECT_HEADER,
   ORIGIN_PROJECT_HEADER,
@@ -1181,8 +1215,8 @@ const COPY_ONLY_HEADERS = [
   SOURCE_SEQ_HEADER,
   SESSION_CONTEXTS_HEADER,
 ];
-/** COPY_ONLY_HEADERS but the source pair, which a registration marker carries for the
- *  registration record it stands for. */
+/** COPY_ONLY_HEADERS but the source pair, in which a registration marker carries its registration's
+ *  resolved pair. */
 const REGISTRATION_FORBIDDEN_HEADERS = [
   ORIGIN_SUBJECT_HEADER,
   ORIGIN_PROJECT_HEADER,
@@ -1264,6 +1298,20 @@ function readGapBefore(map: Map<string, string>, sequence: bigint): FrameGap | u
   return { kind: "retention", first_seq: firstSeq };
 }
 
+/**
+ * The `withheld` gap a session catch-up frame stands as, in the place of a copy of the context's
+ * own mailbox that catch-up withholds: `Envoy-Gap-Kind: withheld` with `Envoy-Gap-First-Seq`, the
+ * frame's own `Nats-Sequence`, which is the withheld copy's, none of the stored copy's own `Envoy-`
+ * headers and an empty body. Another sequence, any of those headers or a body is refused.
+ */
+function readWithheld(map: Map<string, string>, sequence: bigint, body: Uint8Array): FrameItem {
+  forbid(map, WITHHELD_FORBIDDEN_HEADERS);
+  const firstSeq = requiredSequence(map, GAP_FIRST_SEQ_HEADER);
+  if (firstSeq !== sequence) refuse("invalid_header", GAP_FIRST_SEQ_HEADER);
+  if (body.length > 0) refuse("forbidden_body", GAP_KIND_HEADER);
+  return { type: "gap", gap: { kind: "withheld", first_seq: firstSeq } };
+}
+
 /** The item a stored copy's `Envoy-` headers describe. A data copy carries no gap header but the
  *  retention gap's `Envoy-Gap-Kind`, where `gapBefore` says its frame carries one. */
 function readItem(
@@ -1313,8 +1361,8 @@ function readItem(
   ) {
     refuse("invalid_header", MARKER_HEADER);
   }
-  // A registration marker names the registration record it stands for by that record's position
-  // in ENVOY_NOTIFICATIONS; no other marker names a source.
+  // A registration marker names its registration's resolved pair, a position in
+  // ENVOY_NOTIFICATIONS; no other marker names a source.
   forbid(map, marker === "registration" ? REGISTRATION_FORBIDDEN_HEADERS : COPY_ONLY_HEADERS);
   // A role gap marker may keep the digest its id is made from; no other marker names one.
   if (mailbox === "role") {
@@ -1386,7 +1434,7 @@ function scalarGap(kind: GapKind, subject: string, streamId: string, covered: bi
   };
 }
 
-function decode(headers: NativeHeaders): NativeFrame {
+function decode(headers: NativeHeaders, body: Uint8Array): NativeFrame {
   const map = headerMap(headers);
   requiredValue(map, NATS_STREAM_HEADER, (value) => value === ENVOY_MAILBOXES_STREAM);
   const frame = map.get(FRAME_HEADER);
@@ -1442,14 +1490,20 @@ function decode(headers: NativeHeaders): NativeFrame {
     forbid(map, [ROLE_PREDECESSOR_HEADER]);
   }
   // The first copy a session catch-up read returns above the context's accounted_seq may carry
-  // the read's retention gap, which the frame gives before its copy; no other frame or item
-  // carries Envoy-Gap-First-Seq.
-  const gapBefore =
-    kind === "catchup" && mailbox === "session" && !map.has(MARKER_HEADER)
-      ? readGapBefore(map, sequence)
-      : undefined;
-  if (gapBefore === undefined) forbid(map, [GAP_FIRST_SEQ_HEADER]);
-  const item = readItem(map, mailbox, subject, sequence, streamId, gapBefore !== undefined);
+  // the read's retention gap, which the frame gives before its copy, and a session catch-up frame
+  // may stand as a withheld gap in the place of a copy; no other frame or item carries
+  // Envoy-Gap-First-Seq.
+  const sessionCatchup = kind === "catchup" && mailbox === "session";
+  let gapBefore: FrameGap | undefined;
+  let item: FrameItem;
+  if (sessionCatchup && map.get(GAP_KIND_HEADER) === "withheld") {
+    item = readWithheld(map, sequence, body);
+  } else {
+    gapBefore =
+      sessionCatchup && !map.has(MARKER_HEADER) ? readGapBefore(map, sequence) : undefined;
+    if (gapBefore === undefined) forbid(map, [GAP_FIRST_SEQ_HEADER]);
+    item = readItem(map, mailbox, subject, sequence, streamId, gapBefore !== undefined);
+  }
   // A live role frame's predecessor is its copy's stored one, which witnesses stored order.
   if (kind === "role" && lastSequence !== rolePredecessor) {
     refuse("invalid_header", NATS_LAST_SEQUENCE_HEADER);
@@ -1483,24 +1537,29 @@ function attempt<T>(run: () => T): FrameResult<T> {
 }
 
 /**
- * The frame `headers` describe, or the refusal of a frame a client drops and counts. A frame
- * with no `Envoy-Frame` is republished: it may carry the stored copy's `Nats-TTL`, `Nats-Msg-Id`
- * and expectations, and no `Envoy-Frame-Request`. A service frame carries `Envoy-Frame`
- * (`catchup` or `role`) and its request, and none of those four. Every frame carries
- * `Nats-Stream: ENVOY_MAILBOXES`, a mailbox `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`,
- * `Nats-Last-Sequence` and `Envoy-Mailbox-Stream-Id`; a role mailbox's item its
+ * The frame a received message's `headers` and `body` describe, or the refusal of a frame a client
+ * drops and counts. A frame with no `Envoy-Frame` is republished: it may carry the stored copy's
+ * `Nats-TTL`, `Nats-Msg-Id` and expectations, and no `Envoy-Frame-Request`. A service frame
+ * carries `Envoy-Frame` (`catchup` or `role`) and its request, and none of those four. Every frame
+ * carries `Nats-Stream: ENVOY_MAILBOXES`, a mailbox `Nats-Subject`, `Nats-Sequence`,
+ * `Nats-Time-Stamp`, `Nats-Last-Sequence` and `Envoy-Mailbox-Stream-Id`; a role mailbox's item its
  * `Envoy-Role-Predecessor`, which a live role frame's `Nats-Last-Sequence` equals. A session
  * mailbox's frame gives the session and context its `Nats-Subject` names, as `mailbox_session`
  * and `mailbox_context`, which a predecessor's mailbox in an inherited read's frame names too;
  * whether the context may read that mailbox is `acceptFrameMailbox`'s to decide. A session
  * catch-up frame of a data copy may carry the read's retention gap, `Envoy-Gap-Kind: retention`
  * with `Envoy-Gap-First-Seq` equal to its own `Nats-Sequence`, which it gives as `gap_before`,
- * before its item; either header alone is refused. A header of neither family is refused; an
- * `Envoy-` header the contract does not name is passed over, so a writer can add one without
- * breaking a deployed reader.
+ * before its item; either header alone is refused. A session catch-up frame may instead stand as
+ * a withheld gap in the place of a copy catch-up withholds, `Envoy-Gap-Kind: withheld` with
+ * `Envoy-Gap-First-Seq` equal to its own `Nats-Sequence` and none of the copy's own `Envoy-`
+ * headers, which it gives as its item, a gap at that sequence; `withheld` on any other frame is
+ * refused, and so is a body on a withheld gap (`forbidden_body`). The body is judged for that
+ * alone: a copy's body is its envelope, which the envelope's decoder reads. A header of neither
+ * family is refused; an `Envoy-` header the contract does not name is passed over, so a writer can
+ * add one without breaking a deployed reader.
  */
-export function decodeFrame(headers: NativeHeaders): FrameResult<NativeFrame> {
-  return attempt(() => decode(headers));
+export function decodeFrame(headers: NativeHeaders, body: Uint8Array): FrameResult<NativeFrame> {
+  return attempt(() => decode(headers, body));
 }
 
 /** A stored copy as a service read it. */
@@ -1526,6 +1585,10 @@ export type ServiceFrameInput =
       /** Whether this frame carries the read's retention gap: it is a session copy's, the first
        *  the read returns above the context's `accounted_seq`, of a read that reports one. */
       readonly retentionGap?: boolean;
+      /** Whether this frame stands as a withheld gap in the place of `stored`, a copy of the
+       *  context's own mailbox that catch-up withholds because the context's token no longer lists
+       *  the copy's project. */
+      readonly withheld?: boolean;
     }
   | {
       readonly kind: "role";
@@ -1536,6 +1599,10 @@ export type ServiceFrameInput =
       readonly holderEpoch: bigint;
     };
 
+// The builder writes a header block alone: its body is the stored copy's, which no frame judges but
+// a withheld gap's, and that one is empty.
+const NO_BODY = new Uint8Array(0);
+
 /**
  * The headers of a service frame of `stored`, in this order: `Nats-Stream: ENVOY_MAILBOXES`,
  * `Nats-Subject`, `Nats-Sequence`, `Nats-Time-Stamp`, `Nats-Last-Sequence`,
@@ -1543,13 +1610,17 @@ export type ServiceFrameInput =
  * stored copy's own `Envoy-` headers this contract names, unchanged, in ITEM_HEADERS' order, a
  * session copy's `Envoy-Session-Contexts` among them, and last, on a catch-up frame that carries
  * the read's retention gap, `Envoy-Gap-Kind: retention` and `Envoy-Gap-First-Seq`, the copy's own
- * sequence. A catch-up frame's `Nats-Last-Sequence` is the request chain's previous frame; a role
- * frame's is the copy's stored `Envoy-Role-Predecessor`, so a role frame of a copy without one is
- * refused. The stored copy's `Nats-` headers and its own `Envoy-Mailbox-Stream-Id` are not
- * carried, nor an `Envoy-` header the contract does not name, so the block keeps
- * `serviceFrameHeaderMaxBytes` of the cap the copy was written under. A stored copy the frame's
- * decoder would refuse is refused here, naming the same header, and so is a retention gap on any
- * frame but a session data copy's catch-up frame.
+ * sequence. A catch-up frame that stands as a withheld gap carries none of the stored copy's
+ * `Envoy-` headers and ends with `Envoy-Gap-Kind: withheld` and `Envoy-Gap-First-Seq`, the
+ * withheld copy's sequence; its message has an empty body. A catch-up frame's `Nats-Last-Sequence`
+ * is the request chain's previous frame; a role frame's is the copy's stored
+ * `Envoy-Role-Predecessor`, so a role frame of a copy without one is refused. The stored copy's
+ * `Nats-` headers and its own `Envoy-Mailbox-Stream-Id` are not carried, nor an `Envoy-` header the
+ * contract does not name, so the block keeps `serviceFrameHeaderMaxBytes` of the cap the copy was
+ * written under. A stored copy the frame's decoder would refuse is refused here, naming the same
+ * header, and so is a retention gap or a withheld gap on any frame but a catch-up frame of a
+ * session mailbox's data copy: a withheld gap in the place of a role mailbox's copy is refused for
+ * its `Nats-Subject`, and one in the place of a marker for its `Envoy-Marker`.
  */
 export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeHeaders> {
   return attempt(() => {
@@ -1563,27 +1634,34 @@ export function buildServiceFrame(input: ServiceFrameInput): FrameResult<NativeH
       lastSequence = requiredSequence(stored, ROLE_PREDECESSOR_HEADER);
       request = `${input.holder}.${formatSequence(input.holderGeneration)}.${formatSequence(input.holderEpoch)}`;
     }
+    const withheld = input.kind === "catchup" && input.withheld === true;
+    const sequence = formatSequence(input.stored.sequence);
     const headers: [string, string][] = [
       [NATS_STREAM_HEADER, ENVOY_MAILBOXES_STREAM],
       [NATS_SUBJECT_HEADER, input.stored.subject],
-      [NATS_SEQUENCE_HEADER, formatSequence(input.stored.sequence)],
+      [NATS_SEQUENCE_HEADER, sequence],
       [NATS_TIME_STAMP_HEADER, formatNatsTimeStamp(input.stored.storedAtNs)],
       [NATS_LAST_SEQUENCE_HEADER, formatSequence(lastSequence)],
       [MAILBOX_STREAM_ID_HEADER, input.readStreamId],
       [FRAME_HEADER, input.kind],
       [FRAME_REQUEST_HEADER, request],
     ];
-    for (const name of ITEM_HEADERS) {
-      const value = stored.get(name);
-      if (value !== undefined) headers.push([name, value]);
+    if (withheld) {
+      if (mailboxKindOf(input.stored.subject) !== "session") {
+        refuse("invalid_header", NATS_SUBJECT_HEADER);
+      }
+      forbid(stored, [MARKER_HEADER]);
+    } else {
+      for (const name of ITEM_HEADERS) {
+        const value = stored.get(name);
+        if (value !== undefined) headers.push([name, value]);
+      }
     }
     if (input.kind === "catchup" && input.retentionGap === true) {
-      headers.push(
-        [GAP_KIND_HEADER, "retention"],
-        [GAP_FIRST_SEQ_HEADER, formatSequence(input.stored.sequence)]
-      );
+      headers.push([GAP_KIND_HEADER, "retention"], [GAP_FIRST_SEQ_HEADER, sequence]);
     }
-    decode(headers);
+    if (withheld) headers.push([GAP_KIND_HEADER, "withheld"], [GAP_FIRST_SEQ_HEADER, sequence]);
+    decode(headers, NO_BODY);
     return headers;
   });
 }

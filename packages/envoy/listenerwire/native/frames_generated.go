@@ -115,12 +115,14 @@ const (
 	GapKindContextUnknown     = "context_unknown"
 	GapKindExpired            = "expired"
 	GapKindLost               = "lost"
+	GapKindWithheld           = "withheld"
 	GapFormScalar             = "scalar"
 	GapFormRange              = "range"
 	RefusalMissingHeader      = "missing_header"
 	RefusalForbiddenHeader    = "forbidden_header"
 	RefusalDuplicateHeader    = "duplicate_header"
 	RefusalInvalidHeader      = "invalid_header"
+	RefusalForbiddenBody      = "forbidden_body"
 )
 
 var (
@@ -147,6 +149,8 @@ var (
 // SessionServiceFrameHeaderBaseBytes are every line but Envoy-Session-Contexts.
 // NotificationsSourceLimitMinBytes is the least source limit every budget takes: a sourced head of
 // 82,589 bytes under its 4,608-byte header block, its subject not counted.
+// RoleServiceFrameMaxBytes is the largest role service frame with its wire overhead, the least
+// byte bound of an ordered role catch-up request.
 const (
 	SubjectMaxBytes                    = 4032
 	NatsMaxControlLineBytes            = 4096
@@ -162,6 +166,7 @@ const (
 	RepublishHeaderGrowthBytes         = 4206
 	SessionServiceFrameHeaderBaseBytes = 6742
 	RoleServiceFrameHeaderMaxBytes     = 10526
+	RoleServiceFrameMaxBytes           = 101821
 	StoredReadItemFixedMaxBytes        = 24288
 	StoredReadPageMetadataMaxBytes     = 224
 	StoredReadPageMaxItems             = 100

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
@@ -212,7 +212,7 @@ test("the shared context-record vectors hold every section", () => {
     refusal_refused: records.refusal_refused.length >= 7,
     bindings: records.bindings.length >= 2,
     binding_orders: records.binding_orders.length >= 3,
-    binding_refused: records.binding_refused.length >= 27,
+    binding_refused: records.binding_refused.length >= 28,
     challenges: records.challenges.length >= 2,
     challenge_orders: records.challenge_orders.length >= 3,
     challenge_refused: records.challenge_refused.length >= 12,
@@ -531,62 +531,67 @@ test("each change codec encodes to its vector and decodes to its record", () => 
 // the record its canonical text encodes; and each refused vector is refused, for its reason where
 // it names one, each form a byte past its maximum among them. The Go twin is
 // TestContextChallengeVectors (context_records_vectors_test.go).
-test("each binding and challenge answer encodes to its vector, whatever order its members came in", () => {
-  const forms = [
-    [records.bindings, decodeEnvoyContextBinding, encodeEnvoyContextBinding],
-    [records.challenges, decodeEnvoyContextChallenge, encodeEnvoyContextChallenge],
-  ] as const;
-  for (const [rows, decode, encode] of forms) {
-    for (const { name, value, record } of rows) {
-      const decoded = decode(value);
-      expect({ name, decoded }).toEqual({ name, decoded: record as never });
-      expect({ name, decoded: decode(textBytes(value)) }).toEqual({
+describe("TestContextChallengeVectors", () => {
+  test("each binding and challenge answer encodes to its vector, whatever order its members came in", () => {
+    const forms = [
+      [records.bindings, decodeEnvoyContextBinding, encodeEnvoyContextBinding],
+      [records.challenges, decodeEnvoyContextChallenge, encodeEnvoyContextChallenge],
+    ] as const;
+    for (const [rows, decode, encode] of forms) {
+      for (const { name, value, record } of rows) {
+        const decoded = decode(value);
+        expect({ name, decoded }).toEqual({ name, decoded: record as never });
+        expect({ name, decoded: decode(textBytes(value)) }).toEqual({
+          name,
+          decoded: record as never,
+        });
+        expect({ name, encoded: encode(decoded as never) }).toEqual({ name, encoded: value });
+      }
+    }
+    expect(records.bindings.map(({ record }) => record.reason)).toEqual([
+      ...ENVOY_CONTEXT_CHALLENGE_REASONS,
+    ]);
+    for (const { name, value, canonical } of records.binding_orders) {
+      expect(value).not.toBe(canonical);
+      expect({
         name,
-        decoded: record as never,
+        encoded: encodeEnvoyContextBinding(decodeEnvoyContextBinding(value)),
+      }).toEqual({
+        name,
+        encoded: canonical,
       });
-      expect({ name, encoded: encode(decoded as never) }).toEqual({ name, encoded: value });
     }
-  }
-  expect(records.bindings.map(({ record }) => record.reason)).toEqual([
-    ...ENVOY_CONTEXT_CHALLENGE_REASONS,
-  ]);
-  for (const { name, value, canonical } of records.binding_orders) {
-    expect(value).not.toBe(canonical);
-    expect({ name, encoded: encodeEnvoyContextBinding(decodeEnvoyContextBinding(value)) }).toEqual({
-      name,
-      encoded: canonical,
-    });
-  }
-  for (const { name, value, canonical } of records.challenge_orders) {
-    expect(value).not.toBe(canonical);
+    for (const { name, value, canonical } of records.challenge_orders) {
+      expect(value).not.toBe(canonical);
+      expect({
+        name,
+        encoded: encodeEnvoyContextChallenge(decodeEnvoyContextChallenge(value)),
+      }).toEqual({ name, encoded: canonical });
+    }
+    const refusals: [string, Refused[], (body: string | Uint8Array) => unknown][] = [
+      ["binding", records.binding_refused, decodeEnvoyContextBinding],
+      ["challenge answer", records.challenge_refused, decodeEnvoyContextChallenge],
+    ];
+    for (const [form, rows, decode] of refusals) {
+      for (const row of rows) {
+        const body = vectorBody(row.value, row.splice);
+        expect(
+          refusalOf(() => decode(body)),
+          `${form}: ${row.name}`
+        ).toEndWith(row.reason ?? "");
+      }
+    }
     expect({
-      name,
-      encoded: encodeEnvoyContextChallenge(decodeEnvoyContextChallenge(value)),
-    }).toEqual({ name, encoded: canonical });
-  }
-  const refusals: [string, Refused[], (body: string | Uint8Array) => unknown][] = [
-    ["binding", records.binding_refused, decodeEnvoyContextBinding],
-    ["challenge answer", records.challenge_refused, decodeEnvoyContextChallenge],
-  ];
-  for (const [form, rows, decode] of refusals) {
-    for (const row of rows) {
-      const body = vectorBody(row.value, row.splice);
-      expect(
-        refusalOf(() => decode(body)),
-        `${form}: ${row.name}`
-      ).toEndWith(row.reason ?? "");
-    }
-  }
-  expect({
-    bindingAtMaximum: holdsBytes(records.binding_orders, ENVOY_CONTEXT_BINDING_MAX_BYTES),
-    bindingPastIt: holdsBytes(records.binding_refused, ENVOY_CONTEXT_BINDING_MAX_BYTES + 1),
-    challengeAtMaximum: holdsBytes(records.challenge_orders, ENVOY_CONTEXT_CHALLENGE_MAX_BYTES),
-    challengePastIt: holdsBytes(records.challenge_refused, ENVOY_CONTEXT_CHALLENGE_MAX_BYTES + 1),
-  }).toEqual({
-    bindingAtMaximum: true,
-    bindingPastIt: true,
-    challengeAtMaximum: true,
-    challengePastIt: true,
+      bindingAtMaximum: holdsBytes(records.binding_orders, ENVOY_CONTEXT_BINDING_MAX_BYTES),
+      bindingPastIt: holdsBytes(records.binding_refused, ENVOY_CONTEXT_BINDING_MAX_BYTES + 1),
+      challengeAtMaximum: holdsBytes(records.challenge_orders, ENVOY_CONTEXT_CHALLENGE_MAX_BYTES),
+      challengePastIt: holdsBytes(records.challenge_refused, ENVOY_CONTEXT_CHALLENGE_MAX_BYTES + 1),
+    }).toEqual({
+      bindingAtMaximum: true,
+      bindingPastIt: true,
+      challengeAtMaximum: true,
+      challengePastIt: true,
+    });
   });
 });
 
@@ -594,32 +599,36 @@ test("each binding and challenge answer encodes to its vector, whatever order it
 // identity and each restore's identity and restored_through in chain order, so another order or
 // another current identity is another history; and an identity that is no stream identity or a
 // restored_through past JSON_SEQUENCE_MAX is refused.
-test("each history is its vector, and each refused history is refused", () => {
-  for (const { name, current, restores, history } of records.histories) {
-    expect({ name, history: envoyContextHistory(current, restores) }).toEqual({ name, history });
-  }
-  expect(new Set(records.histories.map(({ history }) => history)).size).toBe(
-    records.histories.length
-  );
-  for (const { name, current, restores } of records.history_refused) {
-    expect(() => envoyContextHistory(current, restores), name).toThrow();
-  }
+describe("TestContextHistoryVectors", () => {
+  test("each history is its vector, and each refused history is refused", () => {
+    for (const { name, current, restores, history } of records.histories) {
+      expect({ name, history: envoyContextHistory(current, restores) }).toEqual({ name, history });
+    }
+    expect(new Set(records.histories.map(({ history }) => history)).size).toBe(
+      records.histories.length
+    );
+    for (const { name, current, restores } of records.history_refused) {
+      expect(() => envoyContextHistory(current, restores), name).toThrow();
+    }
+  });
 });
 
 // A challenge's report is keyed by its binding's canonical text, `at` included: a binding decoded
 // from its members in any order gives the canonical text's key, and a binding read a nanosecond
 // later or against another history another key.
-test("a challenge's record key hashes the decoded binding's canonical text", () => {
-  const keyOf = new Map<string, string>();
-  for (const { name, binding, key } of records.challenge_record_keys) {
-    const decoded = decodeEnvoyContextBinding(binding);
-    expect({ name, key: gapChallengeRecordKey(decoded) }).toEqual({ name, key });
-    const canonical = encodeEnvoyContextBinding(decoded);
-    expect({ name, same: keyOf.get(canonical) ?? key }).toEqual({ name, same: key });
-    keyOf.set(canonical, key);
-  }
-  expect(new Set(keyOf.values()).size).toBe(keyOf.size);
-  expect(keyOf.size).toBeLessThan(records.challenge_record_keys.length);
+describe("TestGapChallengeRecordKeyVectors", () => {
+  test("a challenge's record key hashes the decoded binding's canonical text", () => {
+    const keyOf = new Map<string, string>();
+    for (const { name, binding, key } of records.challenge_record_keys) {
+      const decoded = decodeEnvoyContextBinding(binding);
+      expect({ name, key: gapChallengeRecordKey(decoded) }).toEqual({ name, key });
+      const canonical = encodeEnvoyContextBinding(decoded);
+      expect({ name, same: keyOf.get(canonical) ?? key }).toEqual({ name, same: key });
+      keyOf.set(canonical, key);
+    }
+    expect(new Set(keyOf.values()).size).toBe(keyOf.size);
+    expect(keyOf.size).toBeLessThan(records.challenge_record_keys.length);
+  });
 });
 
 const LONGEST_TIME = "2026-12-12T15:04:05.123456789Z";

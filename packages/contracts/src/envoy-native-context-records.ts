@@ -158,10 +158,11 @@ export interface EnvoyContextWatermark {
 }
 
 /**
- * The answer to a change once its commit has landed: the change, the sequence its record landed at
- * in ENVOY_NOTIFICATIONS, which is its cut, the registration in force's `registration_seq` and
- * `registration_stream` as its confirmation names them, and the registration's watermark. Each
- * sequence of a landed record is at least 1.
+ * The answer to a committed change: the change; `seq`, which is its cut, the sequence of the
+ * change's own record in ENVOY_NOTIFICATIONS, or for a registration its resolved pair's sequence;
+ * that resolved pair, the pair `ResolveRegistration` returns for the registration in force, as
+ * `registration_seq` and `registration_stream`; and the registration's watermark. `seq` and
+ * `registration_seq` are each at least 1.
  */
 export interface EnvoyContextCommitAnswer {
   readonly change: string;
@@ -391,8 +392,8 @@ const COMMIT_ANSWER_FIELDS = [
 ] as const;
 const WATERMARK_FIELDS = ["seq", "at"] as const;
 
-/** Decodes a commit answer. A sequence of a landed record, `seq` and `registration_seq`, is at least
- *  1; the watermark's `seq`, a mailbox tail, may be 0. */
+/** Decodes a commit answer. Its `seq` and `registration_seq`, each a sequence of a record in
+ *  ENVOY_NOTIFICATIONS, are at least 1; the watermark's `seq`, a mailbox tail, may be 0. */
 export function decodeEnvoyContextCommitAnswer(
   body: string | Uint8Array
 ): EnvoyContextCommitAnswer {

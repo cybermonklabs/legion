@@ -600,7 +600,7 @@ func TestContextChallengeVectors(t *testing.T) {
 	vectors := readContextRecordVectors(t)
 	atLeast(t, "bindings", len(vectors.Bindings), 2)
 	atLeast(t, "binding orders", len(vectors.BindingOrders), 3)
-	atLeast(t, "binding refusals", len(vectors.BindingRefused), 27)
+	atLeast(t, "binding refusals", len(vectors.BindingRefused), 28)
 	atLeast(t, "challenges", len(vectors.Challenges), 2)
 	atLeast(t, "challenge orders", len(vectors.ChallengeOrders), 3)
 	atLeast(t, "challenge refusals", len(vectors.ChallengeRefused), 12)

@@ -152,8 +152,8 @@ func (r *recordReader) contextChange() string {
 	return r.matching("change", isRandomID, "32 lowercase hexadecimal characters")
 }
 
-// landedSeq reads the sequence of a record that landed in a stream, which is at least 1.
-func (r *recordReader) landedSeq(key string) uint64 {
+// recordSeq reads the sequence of a record in a stream, which is at least 1.
+func (r *recordReader) recordSeq(key string) uint64 {
 	seq := r.integer(key, JSONSequenceMax)
 	if r.failed() == nil && seq == 0 {
 		r.fail("%s is not a whole number from 1 to %d", key, uint64(JSONSequenceMax))
@@ -177,10 +177,11 @@ type ContextWatermark struct {
 	At  time.Time
 }
 
-// ContextCommitAnswer is the answer to a change once its commit has landed: the change, the
-// sequence its record landed at in ENVOY_NOTIFICATIONS, which is its cut, the registration in
-// force's registration_seq and registration_stream as its confirmation names them, and the
-// registration's watermark. Each sequence of a landed record is at least 1.
+// ContextCommitAnswer is the answer to a committed change: the change; Seq, which is its cut, the
+// sequence of the change's own record in ENVOY_NOTIFICATIONS, or for a registration its resolved
+// pair's sequence; that resolved pair, the pair ResolveRegistration returns for the registration
+// in force, as RegistrationSeq and RegistrationStream; and the registration's watermark. Seq and
+// RegistrationSeq are each at least 1.
 type ContextCommitAnswer struct {
 	Change             string
 	Seq                uint64
@@ -222,16 +223,16 @@ func EncodeContextCommitAnswer(a ContextCommitAnswer) ([]byte, error) {
 	return raw, nil
 }
 
-// DecodeContextCommitAnswer reads a commit answer. A sequence of a landed record, seq and
-// registration_seq, is at least 1; the watermark's seq, a mailbox tail, may be 0.
+// DecodeContextCommitAnswer reads a commit answer. Its seq and registration_seq, each a sequence of
+// a record in ENVOY_NOTIFICATIONS, are at least 1; the watermark's seq, a mailbox tail, may be 0.
 func DecodeContextCommitAnswer(raw []byte) (ContextCommitAnswer, error) {
 	r := readRecord("context commit answer", raw, ContextCommitAnswerMaxBytes)
 	r.keys([]string{"v", "change", "seq", "registration_seq", "registration_stream", "watermark"})
 	r.version(ContextChangeVersion)
 	a := ContextCommitAnswer{
 		Change:             r.contextChange(),
-		Seq:                r.landedSeq("seq"),
-		RegistrationSeq:    r.landedSeq("registration_seq"),
+		Seq:                r.recordSeq("seq"),
+		RegistrationSeq:    r.recordSeq("registration_seq"),
 		RegistrationStream: r.matching("registration_stream", isDigestHex, "64 lowercase hexadecimal characters"),
 	}
 	if r.failed() == nil {

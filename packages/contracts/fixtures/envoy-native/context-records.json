@@ -1118,6 +1118,11 @@
       "reason": "generation is not a stream identity"
     },
     {
+      "name": "a generation longer than 64 characters",
+      "value": "{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d0\",\"revision\":41,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"}",
+      "reason": "generation is not a stream identity"
+    },
+    {
       "name": "a revision past JSON_SEQUENCE_MAX",
       "value": "{\"context\":\"bc810f69d77e5d7ab656357692f81d23c30171b48dcca130b2ffd33b62d8d47a\",\"generation\":\"8f2c4b1d9e0a7f3c5b6d2e1a0c9f8e7d\",\"revision\":9007199254740992,\"state\":\"7cf445f562c0f8b328f6156ee266ced106be5c85e7ecbdaa3202f38fb6722529\",\"history\":\"9b0747af53831c5b69567598a883db4401637df5768a3f9f24b1cb57b4cbe79b\",\"reason\":\"retired\",\"retirement\":{\"seq\":977,\"stream\":\"1f0e2d3c4b5a69788796a5b4c3d2e1f0\"},\"at\":\"2026-12-19T18:37:33.314319000Z\"}",
       "reason": "revision is not a whole number from 0 to 9007199254740991"

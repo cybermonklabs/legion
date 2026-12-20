@@ -82,6 +82,34 @@ func (in fanoutMarkerInput) idInputs() fanoutMarkerInput {
 	return in
 }
 
+// markerIDVector is a marker's committed id. The stream_replaced marker of a restore names the
+// restore, and its input names no gap of its own (input).
+type markerIDVector struct {
+	Name    string `json:"name"`
+	Restore *struct {
+		StreamID        string `json:"stream_id"`
+		RestoredThrough string `json:"restored_through"`
+	} `json:"restore"`
+	Input fanoutMarkerInput `json:"input"`
+	ID    string            `json:"id"`
+}
+
+// input is the vector's builder input. The stream_replaced marker of a restore takes its gap from
+// the restore: the restore's new stream identity, and restored_through + 1 as its first sequence,
+// in every mailbox.
+func (v markerIDVector) input() (fanoutMarkerInput, error) {
+	if v.Restore == nil {
+		return v.Input, nil
+	}
+	through, err := strconv.ParseUint(v.Restore.RestoredThrough, 10, 64)
+	if err != nil {
+		return fanoutMarkerInput{}, err
+	}
+	in := v.Input
+	in.GapStreamID, in.GapFirstSeq = v.Restore.StreamID, strconv.FormatUint(through+1, 10)
+	return in, nil
+}
+
 type fanoutMarkerVectors struct {
 	FanoutMarkers []struct {
 		Name      string            `json:"name"`
@@ -91,11 +119,11 @@ type fanoutMarkerVectors struct {
 		Republish [][2]string       `json:"republish"`
 		Frame     json.RawMessage   `json:"frame"`
 	} `json:"fanout_markers"`
-	FanoutMarkerIDs []struct {
+	FanoutMarkerIDs        []markerIDVector `json:"fanout_marker_ids"`
+	FanoutMarkerIDRefusals []struct {
 		Name  string            `json:"name"`
 		Input fanoutMarkerInput `json:"input"`
-		ID    string            `json:"id"`
-	} `json:"fanout_marker_ids"`
+	} `json:"fanout_marker_id_refusals"`
 	FanoutMarkerRefusals []struct {
 		Name  string            `json:"name"`
 		Input fanoutMarkerInput `json:"input"`
@@ -119,18 +147,16 @@ func withoutSourceLines(pairs [][2]string) [][2]string {
 // kind fan-out writes is built byte for byte: its block opens with the lines BuildFanoutCopyHeader
 // opens a copy with (Nats-TTL 72h, Nats-Msg-Id envoy-fanout: and the marker's id, the mailbox
 // fence pair), keeps CopyHeaderMaxBytes(1), and with the vector's republish lines decodes as the
-// marker of its kind, a registration marker naming its registration record and a context_unknown
-// marker its context and loss. Each id is the vector's, and two markers share an id exactly when
-// they differ only in fence, mailbox stream identity and nonce. Each refused input is refused, and
-// a marker's frame without a registration marker's source, or with a source on a rebuild_complete
-// marker, is refused for that source alone.
+// marker of its kind, a registration marker naming its registration's resolved pair and a
+// context_unknown marker its context and loss. Each refused input is refused, and a marker's frame
+// without a registration marker's source, or with a source on a rebuild_complete marker, is
+// refused for that source alone. TestRegistrationMarkerIDVectors runs the marker ids.
 func TestFanoutMarkerHeaderVectors(t *testing.T) {
 	t.Parallel()
 	var vectors fanoutMarkerVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "fan-out markers", len(vectors.FanoutMarkers), 8)
-	atLeast(t, "fan-out marker ids", len(vectors.FanoutMarkerIDs), 36)
-	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 43)
+	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 37)
 	atLeast(t, "fan-out marker frame refusals", len(vectors.FanoutMarkerFrameRefusals), 3)
 
 	kinds := map[string]bool{}
@@ -170,7 +196,7 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 			}
 
 			frameHeaders := append(slices.Clone(vector.Headers), vector.Republish...)
-			frame, err := native.DecodeFrame(headersOf(frameHeaders).Map())
+			frame, err := native.DecodeFrame(headersOf(frameHeaders).Map(), nil)
 			if err != nil {
 				t.Fatalf("DecodeFrame(the block and its republish lines): %v", err)
 			}
@@ -207,10 +233,57 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 		}
 	}
 
-	idsOf := map[fanoutMarkerInput]string{}
-	for _, vector := range vectors.FanoutMarkerIDs {
-		t.Run("id: "+vector.Name, func(t *testing.T) {
+	for _, vector := range vectors.FanoutMarkerRefusals {
+		t.Run("refused: "+vector.Name, func(t *testing.T) {
 			marker, err := vector.Input.fanoutMarker()
+			if err != nil {
+				return
+			}
+			if headers, err := native.BuildFanoutMarkerHeader(marker); err == nil {
+				t.Fatalf("BuildFanoutMarkerHeader = %q, want a refusal", pairsOf(headers))
+			}
+		})
+	}
+
+	for _, vector := range vectors.FanoutMarkerFrameRefusals {
+		t.Run("frame refused: "+vector.Name, func(t *testing.T) {
+			_, err := native.DecodeFrame(headersOf(vector.Headers).Map(), nil)
+			checkRefusal(t, err, vector.Refused)
+			base, ok := received[vector.Marker]
+			if !ok {
+				t.Fatalf("no fan-out marker vector %q decoded", vector.Marker)
+			}
+			if got, want := withoutSourceLines(vector.Headers), withoutSourceLines(base); !slices.Equal(got, want) {
+				t.Fatalf("the refused frame differs from %q's in more than its source lines:\n%q\nwant\n%q", vector.Marker, got, want)
+			}
+		})
+	}
+}
+
+// TestRegistrationMarkerIDVectors runs the committed marker-id vectors: a registration marker
+// resolved under two ENVOY_NOTIFICATIONS identities and one at two revisions, each with an id of
+// its own, and the refused registration identities, a revision of 0 among them; the
+// stream_replaced marker of one restore in two mailboxes, named at restored_through + 1 in each; a
+// context_unknown marker of one loss in two mailboxes; and each other kind's id. Each id is the
+// vector's and the one BuildFanoutMarkerHeader stores the marker under, and two markers share an id
+// exactly when they differ only in fence, mailbox stream identity and nonce.
+func TestRegistrationMarkerIDVectors(t *testing.T) {
+	t.Parallel()
+	var vectors fanoutMarkerVectors
+	readVectors(t, "frames", &vectors)
+	atLeast(t, "fan-out marker ids", len(vectors.FanoutMarkerIDs), 38)
+	atLeast(t, "fan-out marker id refusals", len(vectors.FanoutMarkerIDRefusals), 6)
+
+	idsOf := map[fanoutMarkerInput]string{}
+	restores, restoredMailboxes, restoredIDs := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	restored := 0
+	for _, vector := range vectors.FanoutMarkerIDs {
+		in, err := vector.input()
+		if err != nil {
+			t.Fatalf("%s: the vector's restore: %v", vector.Name, err)
+		}
+		t.Run("id: "+vector.Name, func(t *testing.T) {
+			marker, err := in.fanoutMarker()
 			if err != nil {
 				t.Fatalf("the vector's input: %v", err)
 			}
@@ -230,11 +303,19 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 				t.Fatalf("Nats-Msg-Id = %q, want %q", got, msgID)
 			}
 		})
-		key := vector.Input.idInputs()
+		key := in.idInputs()
 		if id, seen := idsOf[key]; seen && id != vector.ID {
 			t.Errorf("%s: id %s, while another marker of the same kind's inputs and mailbox has %s", vector.Name, vector.ID, id)
 		}
 		idsOf[key] = vector.ID
+		if vector.Restore != nil {
+			if vector.Input.Kind != native.GapKindStreamReplaced || vector.Input.GapStreamID != "" || vector.Input.GapFirstSeq != "" {
+				t.Errorf("%s: a restore's marker is a stream_replaced marker that takes its gap from the restore alone", vector.Name)
+			}
+			restored++
+			restores[vector.Restore.StreamID+":"+vector.Restore.RestoredThrough] = true
+			restoredMailboxes[vector.Input.MailboxSubject], restoredIDs[vector.ID] = true, true
+		}
 	}
 	owners := map[string]fanoutMarkerInput{}
 	for key, id := range idsOf {
@@ -243,29 +324,21 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 		}
 		owners[id] = key
 	}
+	if restored < 2 || len(restores) != 1 || len(restoredMailboxes) != restored || len(restoredIDs) != restored {
+		t.Errorf("%d restore vectors of %d restores in %d mailboxes with %d ids, want one restore's marker in at least two mailboxes, an id in each", restored, len(restores), len(restoredMailboxes), len(restoredIDs))
+	}
 
-	for _, vector := range vectors.FanoutMarkerRefusals {
+	for _, vector := range vectors.FanoutMarkerIDRefusals {
 		t.Run("refused: "+vector.Name, func(t *testing.T) {
 			marker, err := vector.Input.fanoutMarker()
 			if err != nil {
 				return
 			}
+			if id, err := native.FanoutMarkerID(marker); err == nil {
+				t.Fatalf("FanoutMarkerID = %s, want a refusal", id)
+			}
 			if headers, err := native.BuildFanoutMarkerHeader(marker); err == nil {
 				t.Fatalf("BuildFanoutMarkerHeader = %q, want a refusal", pairsOf(headers))
-			}
-		})
-	}
-
-	for _, vector := range vectors.FanoutMarkerFrameRefusals {
-		t.Run("frame refused: "+vector.Name, func(t *testing.T) {
-			_, err := native.DecodeFrame(headersOf(vector.Headers).Map())
-			checkRefusal(t, err, vector.Refused)
-			base, ok := received[vector.Marker]
-			if !ok {
-				t.Fatalf("no fan-out marker vector %q decoded", vector.Marker)
-			}
-			if got, want := withoutSourceLines(vector.Headers), withoutSourceLines(base); !slices.Equal(got, want) {
-				t.Fatalf("the refused frame differs from %q's in more than its source lines:\n%q\nwant\n%q", vector.Marker, got, want)
 			}
 		})
 	}
@@ -325,7 +398,7 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 		native.HeaderField{Name: native.HeaderNatsTimeStamp, Value: stamp},
 		native.HeaderField{Name: native.HeaderNatsLastSequence, Value: native.FormatSequence(sequence - 1)},
 	)
-	frame, err := native.DecodeFrame(republished.Map())
+	frame, err := native.DecodeFrame(republished.Map(), nil)
 	if err != nil {
 		t.Fatalf("DecodeFrame(the republished marker): %v", err)
 	}

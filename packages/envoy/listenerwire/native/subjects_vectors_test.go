@@ -119,6 +119,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"contextSubject":             twoTexts(native.ContextSubject),
 	"sessionReplyPrefix":         twoTexts(native.SessionReplyPrefix),
 	"deadLetterSubject":          twoTexts(native.DeadLetterSubject),
+	"roleDeadLetterSubject":      twoTexts(native.RoleDeadLetterSubject),
 	"sessionServiceSubject":      threeTexts(native.SessionServiceSubject),
 	"roleCatchupSubject":         twoTexts(native.RoleCatchupSubject),
 	"copyFenceSubject": func(args []any) (string, error) {
@@ -141,6 +142,7 @@ var subjectBuilders = map[string]func(args []any) (string, error){
 	"agentSubject":                   twoTexts(func(project, sid string) (string, error) { return contracts.AgentSubject(project, sid), nil }),
 	"authorityPassSubject":           func([]any) (string, error) { return native.AuthorityPassSubject, nil },
 	"agentInputCutSubject":           func([]any) (string, error) { return native.AgentInputCutSubject, nil },
+	"catchupVisibilitySubject":       func([]any) (string, error) { return native.CatchupVisibilitySubject, nil },
 }
 
 // sessionIDBuilders are the builders that take a session id, each in the session_id_bound
@@ -327,6 +329,106 @@ func TestNativeSubjectVectors(t *testing.T) {
 		if project, _, ok := contracts.SubjectProject(subject); project != contracts.NoProject || !ok {
 			t.Errorf("SubjectProject(%q) = %q, %t; want no project", subject, project, ok)
 		}
+	}
+}
+
+// buildersOf is the rows of vectors whose builder is fn.
+func buildersOf(vectors []builderVector, fn string) []builderVector {
+	return slices.DeleteFunc(slices.Clone(vectors), func(row builderVector) bool { return row.Fn != fn })
+}
+
+// Every role dead-letter subject of the shared vectors holds r, its project and its role after
+// DeadLetterPrefix, three tokens, and every session dead-letter subject holds its session and
+// context, two, a session id r's included, so notifications.envoy.deadletter.r.*.* and
+// notifications.envoy.deadletter.*.* match no common subject. Each subject is built here from its
+// vector's arguments, so a builder that drops the r token fails here and not only at its vector.
+// Both forms answer no project through the dead-letter family's one row of contracts.SubjectProject.
+// The vectors also hold a role whose subject is SubjectMaxBytes and refuse that role a byte longer,
+// so the refusal is the whole-subject bound's.
+func TestRoleDeadLetterSubjectsAreDisjointFromSessionSubjects(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Builders []builderVector `json:"builders"`
+		Refused  []builderVector `json:"refused"`
+	}
+	readVectors(t, "subjects", &vectors)
+	roles := buildersOf(vectors.Builders, "roleDeadLetterSubject")
+	sessions := buildersOf(vectors.Builders, "deadLetterSubject")
+	atLeast(t, "role dead-letter subjects", len(roles), 3)
+	if !slices.ContainsFunc(sessions, func(row builderVector) bool { return row.Args[0] == "r" }) {
+		t.Errorf("the shared session dead-letter subjects hold none of the session id r")
+	}
+	for _, row := range slices.Concat(roles, sessions) {
+		var want []string
+		if row.Fn == "roleDeadLetterSubject" {
+			want = []string{"r"}
+		}
+		for _, arg := range row.Args {
+			token, _ := arg.(string)
+			want = append(want, token)
+		}
+		subject, err := subjectBuilders[row.Fn](row.Args)
+		rest, under := strings.CutPrefix(subject, native.DeadLetterPrefix)
+		if got := strings.Split(rest, "."); err != nil || !under || !slices.Equal(got, want) {
+			t.Errorf("%s(%v) = %q, %v; want the tokens %q after %s", row.Fn, row.Args, subject, err, want, native.DeadLetterPrefix)
+		}
+		if project, repo, ok := contracts.SubjectProject(subject); project != contracts.NoProject || repo != "" || !ok {
+			t.Errorf("SubjectProject(%q) = %q, %q, %t; want no project", subject, project, repo, ok)
+		}
+	}
+	var rows []string
+	for _, family := range contracts.SubjectProjectFamilies() {
+		if strings.HasPrefix(family, native.DeadLetterPrefix) {
+			rows = append(rows, family)
+		}
+	}
+	if want := []string{native.DeadLetterPrefix + ">"}; !slices.Equal(rows, want) {
+		t.Errorf("the SubjectProject rows under %s are %q, want the one %q", native.DeadLetterPrefix, rows, want)
+	}
+
+	longest := slices.IndexFunc(roles, func(row builderVector) bool { return len(row.Want) == native.SubjectMaxBytes })
+	if longest < 0 {
+		t.Fatalf("no shared role dead-letter subject is %d bytes", native.SubjectMaxBytes)
+	}
+	project := roles[longest].Args[0]
+	role, _ := roles[longest].Args[1].(string)
+	longer := slices.IndexFunc(vectors.Refused, func(row builderVector) bool {
+		if row.Fn != "roleDeadLetterSubject" {
+			return false
+		}
+		refused, _ := row.Args[1].(string)
+		return row.Args[0] == project && strings.HasPrefix(refused, role) && len(refused) == len(role)+1
+	})
+	if longer < 0 {
+		t.Errorf("the shared refusals hold no role dead-letter subject of %v with a role one byte past the %d-byte role whose subject is %d bytes", project, len(role), native.SubjectMaxBytes)
+	}
+}
+
+// The catch-up visibility subject is one literal subject with no token after it, a family of its
+// own that contracts.SubjectProject names as it is and reads as no project.
+func TestCatchupVisibilitySubjectVectors(t *testing.T) {
+	t.Parallel()
+	var vectors struct {
+		Families []string        `json:"families"`
+		Builders []builderVector `json:"builders"`
+	}
+	readVectors(t, "subjects", &vectors)
+	rows := buildersOf(vectors.Builders, "catchupVisibilitySubject")
+	if len(rows) != 1 || rows[0].Want != "notifications.envoy.catchup.visibility" {
+		t.Fatalf("the shared catch-up visibility vectors are %+v, want one of notifications.envoy.catchup.visibility", rows)
+	}
+	want := rows[0].Want
+	if got, err := subjectBuilders[rows[0].Fn](rows[0].Args); err != nil || got != want || native.CatchupVisibilitySubject != want {
+		t.Errorf("the catch-up visibility subject = %q, %v; want %q", got, err, want)
+	}
+	if !slices.Contains(vectors.Families, want) || !slices.Contains(native.Families(), want) {
+		t.Errorf("%q is not among the shared families %q and Families() %q", want, vectors.Families, native.Families())
+	}
+	if !slices.Contains(contracts.SubjectProjectFamilies(), want) {
+		t.Errorf("contracts.SubjectProject has no row of its own for %q", want)
+	}
+	if project, repo, ok := contracts.SubjectProject(want); project != contracts.NoProject || repo != "" || !ok {
+		t.Errorf("SubjectProject(%q) = %q, %q, %t; want no project", want, project, repo, ok)
 	}
 }
 

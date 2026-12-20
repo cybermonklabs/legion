@@ -404,9 +404,9 @@ type FanoutMarker struct {
 	Kind            string
 	MailboxSubject  string
 	MailboxStreamID string
-	// SourceStreamID and SourceSeq are a registration marker's registration record: its position
-	// in ENVOY_NOTIFICATIONS, which the marker carries in Envoy-Source-Stream-Id and
-	// Envoy-Source-Seq (MarkerSource).
+	// SourceStreamID and SourceSeq are a registration marker's resolved pair, the pair
+	// ResolveRegistration returns for its registration: a position in ENVOY_NOTIFICATIONS, which
+	// the marker carries in Envoy-Source-Stream-Id and Envoy-Source-Seq (MarkerSource).
 	SourceStreamID string
 	SourceSeq      uint64
 	// RegistrationOrigin and RegistrationRevision are a registration marker's registration
@@ -448,7 +448,7 @@ func checkFanoutMarker(m FanoutMarker) error {
 	switch {
 	case m.Kind == MarkerRegistration:
 		if !ValidStreamID(m.SourceStreamID) || m.SourceSeq < 1 || !ValidStreamID(m.RegistrationOrigin) || m.RegistrationRevision < 1 || m.RegistrationRevision > JSONSequenceMax || !ValidStreamID(m.NotificationsStreamID) || rebuild || gap || loss {
-			return errors.New("native: a registration marker names its registration record's stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
+			return errors.New("native: a registration marker names its registration's resolved pair, a stream identity and a sequence above 0, its registration's origin and a revision from 1 to JSONSequenceMax, and the ENVOY_NOTIFICATIONS identity it was resolved under, and no recovery, gap or loss")
 		}
 	case m.Kind == MarkerRebuildComplete:
 		// A recovery id is one word of characters that print, with no white space.
