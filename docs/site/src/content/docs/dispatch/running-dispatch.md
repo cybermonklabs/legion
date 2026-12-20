@@ -762,8 +762,9 @@ the counter in a refusal too: about 6 + 2N core calls an hour of each such insta
 server, N being the App's installations. A secondary limit is different: GitHub asks a client to
 send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
 of this server's calls with an installation's token with a secondary limit, the server sends that
-installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
-at most an hour), and the line carries the hold as its `error`. A reading that fails carries
+installation's reading nothing for the full wait GitHub names: `Retry-After`, else until
+`x-ratelimit-reset` when the answer has no requests remaining, else one minute. The line carries
+the hold as its `error`. A reading that fails carries
 `error` in place of the counters: when GitHub refuses the installation's token mint (a limit that
 refusal names is still recorded in `github_rate_limits`, under the App's scope), the core read
 gets no answer or an answer without the counter, `GET /rate_limit` is refused, or a counter resets
