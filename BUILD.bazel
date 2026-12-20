@@ -629,7 +629,6 @@ filegroup(
         "//bazel/bun:all_files",
         "//bazel/deb:all_files",
         "//bazel/go:all_files",
-        "//bazel/go/testdata/narrow:all_files",
         "//bazel/go/testdata/wrapped:all_files",
         "//bazel/images:all_files",
         "//bazel/nats:all_files",

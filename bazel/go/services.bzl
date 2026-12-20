@@ -61,8 +61,7 @@ SERVICES = {
     # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
-    # (JOB_URLS). //bazel/nats:server_test and //bazel/bun:service_test check what a test that names
-    # it sees.
+    # (JOB_URLS).
     "nats": struct(
         label = "//bazel/nats:server",
         env = {
