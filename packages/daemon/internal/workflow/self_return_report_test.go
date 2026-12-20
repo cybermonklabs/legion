@@ -154,6 +154,7 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitNone)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitAgent)
+	first := newestTaskStart(t, pool, root.Key, "y")
 
 	fail := testerReportOf(t, pool, root, "y", "fail", "tests fail on y")
 	result, err := selfReturnApply(t, pool, engine, "y-tester-fail", fail)
@@ -164,8 +165,8 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertWaits(t, tasks, "y", stepPlace(1), record.StepWaitAgent)
 	assertWaits(t, tasks, "x", stepPlace(1), record.StepWaitNone)
-	if starts := startsOfTaskStep(t, pool, root.Key, claim.RoleTester, "y"); len(starts) != 1 {
-		t.Fatalf("y's tester starts after its failure = %+v, want its first alone: the start again waits for k", starts)
+	if waited := newestTaskStart(t, pool, root.Key, "y"); waited.Entry != first.Entry {
+		t.Fatalf("y's tester's newest start after its failure is of entry %d, want its first (%d): the start again waits for k", waited.Entry, first.Entry)
 	}
 
 	pass := testerReportOf(t, pool, root, "x", "pass", "tests pass on x")
@@ -174,10 +175,21 @@ func TestASelfReturnStartKeptForABusyAgentStartsWithItsReportOnceTheAgentIsFree(
 	}
 	mustTake(t, "x's tester's pass", result)
 	assertWaits(t, tasksOf(t, pool, engine, root.Key), "y", stepPlace(1), record.StepWaitNone)
-	starts := startsOfTaskStep(t, pool, root.Key, claim.RoleTester, "y")
-	if len(starts) != 2 || !strings.Contains(starts[1].Task, "tests fail on y") || !strings.Contains(starts[1].Task, "head-y") {
-		t.Fatalf("y's tester starts once k is free = %+v, want a second, told its own failure (tests fail on y, at head-y)", starts)
+	again := newestTaskStart(t, pool, root.Key, "y")
+	if again.Entry <= first.Entry || !strings.Contains(again.Task, "Handoff commit: head-y.") || !strings.Contains(again.Task, "Tester's verdict: fail.") {
+		t.Fatalf("y's tester's newest start once k is free = %+v, want a start after entry %d, told its own failure at head-y", again, first.Entry)
 	}
+}
+
+// newestTaskStart is the newest start of the tester in key's outbox of task's step, which fails the
+// test where it holds none.
+func newestTaskStart(t *testing.T, pool *pgxpool.Pool, key, task string) record.SuperviseRequest {
+	t.Helper()
+	starts := startsOfTaskStep(t, pool, key, claim.RoleTester, task)
+	if len(starts) == 0 {
+		t.Fatalf("the outbox of %s holds no start of task %s's tester", key, task)
+	}
+	return starts[len(starts)-1]
 }
 
 // testerReportOf is the tester's completion of task's run on root, with verdict and summary, at
