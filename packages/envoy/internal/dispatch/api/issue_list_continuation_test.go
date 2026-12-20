@@ -800,9 +800,9 @@ func requireOneRead(t testing.TB, label string, statements []speedStatement, wan
 // statuses that hold more than a page, short of all), in each other order of sort= the index form
 // on both routes and ancestor=, whose oracle is in that order, and the time windows, which the key
 // statements over the plain list read from issue_list_times, on both routes in the status and rank
-// orders (updated_from, updated_to, closed_from and closed_to in the plain form, and updated_to and
-// closed_to in its routes form and in the stored form with priority=). Each row reads the list without
-// continuation=true whole by offset pages, then a first page with continuation=true over
+// orders (updated_from, updated_to, closed_from and closed_to in the plain form, updated_to in its
+// routes form, and updated_to and closed_to in the stored form with priority=). Each row reads the
+// list without continuation=true whole by offset pages, then a first page with continuation=true over
 // continuationCorpus, more than 250 matches where its filters allow, so its key rows cross a
 // chunk, and holds: the list read whole,
 // the Go oracle's keys (oracleCompareIssues); its items, the oracle's first keys; its total, the
@@ -989,8 +989,10 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 	// The time windows, which every key statement over the plain list reads from issue_list_times
 	// (issueListWindowsSide), on both routes and in the status and rank orders: updated_from of the
 	// corpus's newest tenth and updated_to of the nine tenths before it, and closed_from and
-	// closed_to of the halves of the closed issues, each in the plain form; and each older half in
-	// its routes form and in the stored form with priority=.
+	// closed_to of the halves of the corpus's closed issues, each fewer than a page of 40 and so read
+	// in pages of 10, each in the plain form; and each older half in the stored form with priority=,
+	// and updated_to in the routes form, whose one text every window reads and which no closed
+	// issue's live route reaches.
 	var closes []time.Time
 	for _, m := range corpus.issues {
 		if m.ClosedAt != nil {
@@ -1018,12 +1020,13 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				param      string
 				bound      time.Time
 				at         func(storedIssueMeta) *time.Time
+				limit      int
 				older, big bool
 			}{
-				{"updated_from", corpus.UpdatedWindow.From, updatedAt, false, false},
-				{"updated_to", corpus.UpdatedWindow.From, updatedAt, true, true},
-				{"closed_from", closes[len(closes)/2], closedAt, false, false},
-				{"closed_to", closes[len(closes)/2], closedAt, true, false},
+				{"updated_from", corpus.UpdatedWindow.From, updatedAt, limit, false, false},
+				{"updated_to", corpus.UpdatedWindow.From, updatedAt, limit, true, true},
+				{"closed_from", closes[len(closes)/2], closedAt, 10, false, false},
+				{"closed_to", closes[len(closes)/2], closedAt, 10, true, false},
 			} {
 				inWindow := func(m storedIssueMeta) bool {
 					at := w.at(m)
@@ -1031,7 +1034,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				}
 				window := w.bound
 				query := func(more url.Values) url.Values {
-					q := url.Values{"limit": {strconv.Itoa(limit)}, w.param: {window.Format(time.RFC3339Nano)}}
+					q := url.Values{"limit": {strconv.Itoa(w.limit)}, w.param: {window.Format(time.RFC3339Nano)}}
 					if o.sort != "" {
 						q.Set("sort", o.sort)
 					}
@@ -1041,27 +1044,28 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				label := " " + w.param
 				rows = append(rows, row{
 					name: on.prefix + "_continued" + o.order.name(), label: label,
-					path: on.path, route: on.route, query: query(nil), limit: limit, crossesChunk: w.big,
+					path: on.path, route: on.route, query: query(nil), limit: w.limit, crossesChunk: w.big,
 					compare: o.compare, keep: inWindow,
 				})
 				if !w.older {
 					continue
 				}
-				rows = append(rows,
-					row{
+				rows = append(rows, row{
+					name: on.prefix + "_stored_continued" + o.order.name(), label: label,
+					path: on.path, route: on.route, query: query(url.Values{"priority": {strconv.Itoa(int(corpus.level))}}), limit: w.limit,
+					stored: true, compare: o.compare,
+					keep: func(m storedIssueMeta) bool {
+						return inWindow(m) && oracleResolvesTo(corpus.issues, m.Key, corpus.level)
+					},
+				})
+				if w.param == "updated_to" {
+					rows = append(rows, row{
 						name: on.prefix + "_routes_continued" + o.order.name(), label: label,
-						path: on.path, route: on.route, query: query(url.Values{"route_status": {model.RouteLive}}), limit: limit,
+						path: on.path, route: on.route, query: query(url.Values{"route_status": {model.RouteLive}}), limit: w.limit,
 						routeStatus: true, compare: o.compare,
 						keep: func(m storedIssueMeta) bool { return inWindow(m) && corpus.live(m) },
-					},
-					row{
-						name: on.prefix + "_stored_continued" + o.order.name(), label: label,
-						path: on.path, route: on.route, query: query(url.Values{"priority": {strconv.Itoa(int(corpus.level))}}), limit: limit,
-						stored: true, compare: o.compare,
-						keep: func(m storedIssueMeta) bool {
-							return inWindow(m) && oracleResolvesTo(corpus.issues, m.Key, corpus.level)
-						},
 					})
+				}
 			}
 		}
 	}
