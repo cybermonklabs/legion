@@ -648,7 +648,7 @@ func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []id
 // table the project's key names (meaning_vectors_partition_name, migration 20261212052520:29-32 at
 // B 9021eea7 and H), whether the catalog holds that table attached to meaning_vectors, and how many
 // rows of the project meaning_vectors_default holds, which the partition step moves into the table
-// it creates (store/meaning_vectors_partitions.go:109-114 at B and H).
+// it creates (store/meaning_vectors_partitions.go:110-115 at B and H).
 type identifierProjectPartition struct {
 	Table       string
 	Attached    bool
@@ -657,7 +657,7 @@ type identifierProjectPartition struct {
 
 // readProjectPartitions reads, by project key, the meaning vector partition of each project of the
 // database at pool, as the index build loop's pass finds the ones it lacks
-// (store/meaning_vectors_partitions.go:24-27 at B 9021eea7 and H), and nil for a database with no
+// (store/meaning_vectors_partitions.go:25-28 at B e8e1d26b and H), and nil for a database with no
 // table meaning_vectors, as W's.
 func readProjectPartitions(ctx context.Context, pool *pgxpool.Pool) (map[string]identifierProjectPartition, error) {
 	var partitioned bool
@@ -697,7 +697,7 @@ func readProjectPartitions(ctx context.Context, pool *pgxpool.Pool) (map[string]
 // The settle runs the partition step itself, but an attach that waits past its 500 ms
 // lock_timeout, behind any statement reading meaning_vectors_default, the table guard's fingerprint
 // among them, leaves its project to the next pass of RunMeaningVectorIndexBuild
-// (store/meaning_vectors_partitions.go:54-59,71,91 at B 9021eea7 and H), which every process runs
+// (store/meaning_vectors_partitions.go:55-60,72,92 at B e8e1d26b and H), which every process runs
 // with no lease and no setting and which sleeps a minute after each pass's index builds
 // (api/meaning_vectors_indexes.go:14-32 and cmd/dispatch/startup_store_loops.go:86 at B and H), so
 // the bound holds two passes and 30 s for their statements.
@@ -783,7 +783,7 @@ func identifierAwaitPartitions(ctx context.Context, read func(context.Context) (
 // the attached meaning vector partition of the one project the window created on its side. The
 // settle before the window leaves no other project without one (identifierAwaitPartitions), but the
 // index build loop's pass creates and attaches that project's in one transaction at whatever moment
-// its minute brings (store/meaning_vectors_partitions.go:64-119 at B 9021eea7 and H), the window's
+// its minute brings (store/meaning_vectors_partitions.go:65-120 at B e8e1d26b and H), the window's
 // own included. It is "" where either snapshot read no partitions, the window created no project or
 // more than one, the partition is not attached, or the window created any table but that one: each
 // table such a window created then fails as every other created table does.
@@ -871,7 +871,7 @@ var identifierOwnRequestTables = map[string]bool{"dpop_proofs": true, "agent_tok
 // group_rule.go:91 at W, :97 at B and H) and ConfirmSubject (:219-220 at W, :259-260 at B and H;
 // the domain rule's, domain_rule.go:117 at W, :123 at B and H). membership.go's lines are the same
 // at all three. The request's access line then names that person as its user (api/server.go:1657
-// at W, :1845 at B and H; accesslog.KindUser).
+// at W, :1846 at B and H; accesslog.KindUser).
 var identifierSignInRefreshColumns = []string{"confirmed_at", "refresh_token"}
 
 // identifierTableImage is a judged table as one snapshot read it: its rows by key, and what its
@@ -1193,7 +1193,7 @@ const (
 // use decides whether it must, may or must not move (identifierTokenUseOwed); where none did, the
 // build never authenticated the token and it must not move. Where the case's compared set holds the
 // token table (caseCompares), only last_used_at is judged here, the one column a token's use writes
-// (agentTokenUse, api/agent_tokens.go:45-48 at W 6cece6d2, :46-49 at B 9021eea7 and H): the comparison
+// (agentTokenUse, api/agent_tokens.go:45-48 at W 6cece6d2, B e8e1d26b and H): the comparison
 // judges every other column and every row the case's request added or deleted. A people row may
 // only take a sign-in refresh (identifierSignInRefreshProblems). Any other insert, delete or column
 // fails.
@@ -1375,7 +1375,7 @@ func identifierSignInRefreshesOf(before, after map[string]map[string]any, span i
 }
 
 // identifierTokenUseGap is how old a token's last use must be before a request's use of it stamps
-// it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, :46-49 at B 9021eea7 and H).
+// it again (api/agent_tokens.go agentTokenUse, :45-48 at W 6cece6d2, B e8e1d26b and H).
 const identifierTokenUseGap = time.Minute
 
 // identifierTokenUseOwed is whether a presented token's last_used_at must, may or must not move:
@@ -1408,7 +1408,7 @@ func identifierTokenUseOwed(before any, window identifierTimeWindow) (mustMove, 
 // :1313-1314 at H) and credential (:803 at W, :1323 at B, :1332 at H). caller_kind is anonymous
 // where no credential was resolved (KindAnonymous, :78 at W, :107 at B, :109 at H). A personal
 // token, of either table, is noted as caller_kind token with its owner as caller (api/server.go:1646
-// at W, :1834 at B and H); a session it then names takes the caller, and the token stays as
+// at W, :1835 at B and H); a session it then names takes the caller, and the token stays as
 // credential token:<owner> (accesslog.go Note, :399 at W, :573 at B, :575 at H). A session cookie
 // is noted as user with the person its sign-in names as caller, the person whose people row a
 // sign-in refresh writes (identifierSignInRefreshColumns); the shared agent token as shared-token
@@ -1645,7 +1645,7 @@ func identifierAccessNamesOwner(line identifierAccessLine, owner string) bool {
 // every request they can be that carried a token carried this one: two tokens among them are no
 // tie. A request the build answered without resolving the token (a route it does not mount, a
 // refusal before authentication) writes an anonymous line, and only an authenticated use stamps
-// the token's last use (api/agent_tokens.go agentTokenUse, :444-446 at W, :443-445 at B and H).
+// the token's last use (api/agent_tokens.go agentTokenUse, :444-446 at W, :438-440 at B and H).
 func identifierTokenAuthenticated(row map[string]any, span identifierAccessSpan) (bool, error) {
 	hash, owner := fmt.Sprint(row["token_hash"]), fmt.Sprint(row["owner"])
 	authenticated := false

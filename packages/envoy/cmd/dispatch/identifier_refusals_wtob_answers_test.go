@@ -359,7 +359,7 @@ func wtobBodyActor(c *identifierWToBCase) (kind, id string, ok bool) {
 }
 
 // wtobActorEmpty reports whether the body's actor id is empty after trimming, which is the one
-// actor id B refuses as ACTOR_KIND (api/server.go:2080-2082).
+// actor id B refuses as ACTOR_KIND (api/server.go:2085-2087).
 func wtobActorEmpty(c *identifierWToBCase) bool {
 	_, id, ok := wtobBodyActor(c)
 	return ok && strings.TrimSpace(id) == ""
@@ -907,7 +907,7 @@ func wtobAfterWhere(c *identifierWToBCase, table, column string, value any) ([]m
 // answered (api/agent_interrupts.go:157-160 at B); an ask rewrite that started its run
 // (wtobRewriteStarted); or a new deploy, which B answers 201 (recordDeploy,
 // api/results_deploys.go:131-136,193-199), since a build named again records nothing. The
-// interrupt and rewrite rows are mounted at /api/v1 too (mountRow, api/routes_versions.go:647-666).
+// interrupt and rewrite rows are mounted at /api/v1 too (mountRow, api/routes_versions.go:679-695).
 // The v2 deploy row is served at /api/v2 alone, and POST /api/v1/deploys is a declaration of its
 // own (api/route_api_v1_deploys+post.go:10-12) whose createDeploy calls the same recordDeploy
 // (api/results_deploys.go:92-111). A Define that sends a side question marks its audience unknown
@@ -1074,7 +1074,7 @@ func wtobContractWant(c *identifierWToBCase, admits wtobPatterns) (expectedWrite
 		if messageID, _ := ev.payload["message_id"].(string); ev.kind == "message.delivery" && broadcastMessages[messageID] {
 			continue
 		}
-		// B's capture holds only the events a handler publishes (publish, api/server.go:3070-3076 at
+		// B's capture holds only the events a handler publishes (publish, api/server.go:3081-3087 at
 		// B), and unsubscribeSession commits a removal's request event without publishing it
 		// (api/subscribers.go:695-706), so no snapshot names it.
 		if ev.kind == "subscription.remove_requested" {
@@ -1594,7 +1594,7 @@ func wtobWB3Observation(c *identifierWToBObservationCase, out *identifierWToBRul
 // ---- WB-4a: every kept keyed answer stores the outer writer's headers ----
 
 // wtobCopiedHeaders is the outer writer's headers B's kept answer stores beyond W's
-// (api/request_keys.go:2029-2034): the request's key, the version's Link, Vary and nosniff, and on
+// (api/request_keys.go:2031-2036): the request's key, the version's Link, Vary and nosniff, and on
 // /api/v1 the Deprecation date. A kept 204 or array stores WB-4c's Vary instead, so bare leaves
 // Vary to that entry.
 func wtobCopiedHeaders(key string, v1, bare bool) map[string][]string {
@@ -1687,7 +1687,7 @@ func wtobWB4aObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 // ---- WB-4b: keyed answers send Vary as one merged line ----
 
 // The keyed layer's own refusals, KEY_REUSED and KEY_COMMITTED, are written by refuseKeyed, which
-// skips keyedAnswer's Vary merge (api/request_keys.go:248-254,2085-2093 at B), so they are in no
+// skips keyedAnswer's Vary merge (api/request_keys.go:247-253,2070-2078 at B), so they are in no
 // state of this entry.
 func wtobWB4bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Origin != wtobReplayFresh && c.Origin != wtobReplayBCreated {
@@ -1716,7 +1716,7 @@ func wtobWB4bObservation(c *identifierWToBObservationCase, out *identifierWToBRu
 
 // wtobPrivateHeadersRule is the stored headers of a kept 204 or array beyond WB-4a's: Vary as one
 // merged line with Prefer, and the private recipients header, one line of JSON under the positive
-// value contract (api/request_keys.go:1764-1771); never the canonical header.
+// value contract (api/request_keys.go:1766-1773); never the canonical header.
 func wtobPrivateHeadersRule(id, at string, want expectedWriteRecipients) identifierWToBPathRule {
 	rule := wtobRule(id)
 	rule.UnwrapBody = func(left, right any, cfg identifierComparisonConfig, res *identifierComparisonResult) (any, any, bool, error) {
@@ -1871,7 +1871,7 @@ var wtobBroadcastPatterns = []string{"/api/v1/broadcasts", "/api/v2/broadcasts"}
 // r4/refusal/structured-exceptions' repeat of its keyed status change under the same key. The
 // status-change route resumes (api/request_keys.go:239-241 at B), so a repeat beside a stored
 // success and its recovery point is answered from the point by replayRecovered
-// (:1042-1043,1292-1309), which reads the interests of each topic subject of the stored event
+// (:1044-1045,1294-1311), which reads the interests of each topic subject of the stored event
 // (api/write_recipients.go:269-274): two at this B, where WB-10a adds the project-keyed subject.
 // Exactly those reads are taken out; any other read on the replay stays a difference, and every
 // other clause of WB-6a is a gap.

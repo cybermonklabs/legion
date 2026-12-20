@@ -779,7 +779,7 @@ var runtimeGenerated = []identifierTreeGenerated{
 	{Column: "search_text_versions_fill.event_at", Kind: identifierTreeGeneratedTime, Source: "created_at of the last event a keyword batch wrote (textversions/fill.go:363)"},
 	{Column: "search_text_versions_fill.reach", Kind: identifierTreeGeneratedTime, Source: "the reach a keyword batch computes (textversions/fill.go:363)"},
 	{Column: "search_text_versions_fill.holder", Kind: identifierTreeGeneratedID, Source: "the process's keyword-fill holder token (textversions/fill.go:336,363)"},
-	{Column: "search_coverage_filled.done_at", Kind: identifierTreeGeneratedTime, Source: "now() of the coverage fill's end (embedqueue/counts.go:232)"},
+	{Column: "search_coverage_filled.done_at", Kind: identifierTreeGeneratedTime, Source: "now() of the coverage fill's end (embedqueue/counts.go:231)"},
 	{Column: "priority_members_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
 	{Column: "priority_members_fields_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},
 	{Column: "priority_members_order_fill.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the fill's last batch (store/cursor_fill.go:227)"},

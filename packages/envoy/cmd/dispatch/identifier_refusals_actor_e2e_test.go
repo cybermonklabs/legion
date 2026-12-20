@@ -1276,8 +1276,8 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 // awaitProjectTermStats waits, failing the case by the project's name once r4WindowSettleBound
 // passes, until the related-terms refresh that the seeded issue's related check started for the
 // case's new project has committed (identifierAwaitTermStatsRefresh). That refresh runs on its own
-// goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:729 and :434-450 at
-// B 7e7470c1 and H, :727 and :434-450 at W) and drops every search_term_queue row of the project its
+// goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:728 and :433-449 at
+// B e8e1d26b and H, :727 and :434-450 at W) and drops every search_term_queue row of the project its
 // statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, B and H), so a queue row a later
 // seed writes stands at the request on each build only where that seed follows the commit.
 func (c *actorRowCase) awaitProjectTermStats() {

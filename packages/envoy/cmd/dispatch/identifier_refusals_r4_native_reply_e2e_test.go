@@ -549,7 +549,7 @@ const (
 //     session read is lost where Refresh read the state first: a holder the alphabet takes is sent
 //     and lost, and a holder it refuses, which nats.go refuses with nothing sent, is answered lost
 //     all the same where the read's wait saw the drop before that refusal came back
-//     (internal/bus/kv.go:879-888, :1052-1058 and internal/bus/request_lost.go:67 at both). Either
+//     (internal/bus/kv.go:880-889, :1053-1059 and internal/bus/request_lost.go:67 at both). Either
 //     session read's text holds the holder as Refresh writes it, "read session %s from the bucket:
 //     %w" (internal/session/registry.go:1625 at B, the holder as it is; :1626 at H, through
 //     lonecr.Diagnostic), under the resolution's and the listener's prefixes (below).
@@ -559,7 +559,7 @@ const (
 //     nats.go refuses any other key first. The answer names no holder: Refresh hands on the error of
 //     a read it answered as it is (internal/session/registry.go:1627 and :1703-1704 at B 8e79a101,
 //     :1628 and :1704-1705 at H), kvAnswer names the refusal "bus: " + ErrReconnecting
-//     (internal/bus/kv.go:550-552 and internal/bus/reconnecting.go:26 and :41 at both), the
+//     (internal/bus/kv.go:551-553 and internal/bus/reconnecting.go:26 and :41 at both), the
 //     resolution prefixes "read role holder session: " (internal/roles/roles.go:167 at both), and the
 //     listener writes "%s: %s" of its bus-unanswered prefix and that error (writeBusUnavailable,
 //     cmd/listener/api.go:427 at B, :428 at H).

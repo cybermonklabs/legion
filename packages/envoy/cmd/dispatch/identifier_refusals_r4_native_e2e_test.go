@@ -2789,7 +2789,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 		start := time.Now().UTC()
 		keepFalse := false
 		// Record the empirical native-capture finding: source:"dispatch" with keep:false
-		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1782 at B, :1783 at H.
+		// (and no dispatch_post / keep_for) is refused 400 first at cmd/listener/api.go:1787 at B, :1788 at H.
 		var dispObs, envObs identifierObservedAnswer
 		keepFalseDispatch, dispObs = r4NativeListenerCallObserved(t, s.Pool, s.DirectHTTP, http.MethodPost, s.Listener.url("/v1/messages/publish"), dispatchBearer, map[string]any{
 			"source":  "dispatch",
@@ -2848,7 +2848,7 @@ func r4NativeSlotDPublishForm(t *testing.T, h *identifierRefusalsHarness, form r
 	hDisp, hEnvoy, hObs, hLogs := probe(head)
 	r4NativeLogCompare(t, raw, "r4/native/slot-d/publish/"+form.name, wLogs, bLogs, hLogs, nil)
 	if hDisp.status != http.StatusBadRequest {
-		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1783), got %d", hDisp.status)
+		t.Errorf("H slot-d/publish: expected source:dispatch keep:false to refuse 400 first (cmd/listener/api.go:1788), got %d", hDisp.status)
 	}
 	if hEnvoy.status != http.StatusNotFound {
 		t.Fatalf("H slot-d/publish source:envoy status=%d, want 404", hEnvoy.status)
@@ -3621,7 +3621,7 @@ const (
 // send's path, which a cut may find answered or in flight without moving where it falls. The send's
 // own reads, at W 6cece6d2 and B 9021eea7 alike, are the role's claim from the role bucket stream's
 // leader, read by the send route (readRoleClaimHolder: cmd/listener/api.go:1100 and
-// role_keep.go:1503-1506 at W, api.go:1144 and role_keep.go:1902-1905 at B), the same claim again by
+// role_keep.go:1503-1506 at W, api.go:1149 and role_keep.go:1902-1905 at B), the same claim again by
 // the resolution from the leaders (send_role.go:67 at W and :68 at B, role_holder.go:126-127 and
 // internal/roles/roles.go:266 at both; leaderRoleClaims, role_keep.go:1524-1525 at W and
 // :1923-1924 at B; internal/store/roles.go:1198-1200 at W and :1220-1222 at B), and then the
@@ -3697,7 +3697,7 @@ func r4NativeMovedRoleCutMisplaced(landing r4NativeNATSCutLanding, isClaim func(
 // W 6cece6d2 and B 9021eea7; none sends a body. Each KV watcher reads its bucket's stream every 2 s
 // (streamProbeInterval, armProbe and probe: internal/kvwatch/stream.go:18, :202-208 and :217-231
 // at both; confirmStream, :115-128; armed at each watch's install, kvwatch.go:627 at W and :646 at
-// B) through bus.KeyValue.ReadStreamState (internal/bus/kv.go:1246-1247 at W, :1936-1937 at B),
+// B) through bus.KeyValue.ReadStreamState (internal/bus/kv.go:1246-1247 at W, :1941-1942 at B),
 // whose jetstream Stream sends none (jetstream/jetstream.go:823-827 and jetstream/api.go:127-132
 // of nats.go@v1.55.0 at W and of nats.go@v1.56.1-0.20261214110948-3817e088bf1f at B). The
 // listener's watchers are the role claims' (internal/store/kv.go:416 at W, :420 at B), the session
@@ -3753,7 +3753,7 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 //     B's and H's claim read from the stream's leader (roles.go:1166, which W lacks), of
 //     kv_leader_read.go:413's "read key %s of KV bucket %s from its stream's leader: %w" of it.
 //   - r4NativeMissTargetOvertook: the cut overtook a target read already started, which BoundedOn
-//     waits for until its context ends (internal/bus/kv.go:791-793 at H): the holder's read
+//     waits for until its context ends (internal/bus/kv.go:792-794 at H): the holder's read
 //     (internal/roles/roles.go:167) of RefreshFromLeader's "read session %s from the bucket: %w"
 //     (internal/session/registry.go:1516 and :1519 at W, :1655 and :1658 at B, :1656 and :1659 at H)
 //     with the context's deadline.
@@ -3771,7 +3771,7 @@ func r4NativeMovedRoleBackgroundStreamInfo(landing r4NativeNATSCutLanding, isCla
 // The last four are 503s of writeBusUnavailable, the bus-unanswered prefix
 // (contracts.BusUnansweredPrefix, generated.go:903 at W, :999 at B and H) and the error
 // (cmd/listener/api.go:413 at W, :414 at B, :415 at H). The lost request is a JetStream call's
-// (internal/bus/kv.go:759 at W, :1128 at B and H) ErrRequestLostWithConnection (request_lost.go:36
+// (internal/bus/kv.go:759 at W, :1129 at B and H) ErrRequestLostWithConnection (request_lost.go:36
 // at W, :69 at B and H). Any other answer names no miss.
 func r4NativeMovedRoleMiss(role, holder, shown string, status int, errText string) (string, bool) {
 	const lost = "bus: a JetStream call: bus: the request was lost with its NATS connection"
@@ -3819,8 +3819,8 @@ func r4NativeMovedRoleHit(holder, shown string, status int, errText string) bool
 	return false
 }
 
-// r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1291 at B
-// 9021eea7 and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
+// r4NativeNATSKeyValid is bus's natsKeyValid (internal/bus/kv.go:926 at W 6cece6d2, :1297 at B
+// e8e1d26b and H), nats.go's key alphabet, which RefusesRead runs on a key before any read of it:
 // a key that is not empty, neither starts nor ends in a dot, and holds only "-", "/", "_", "=",
 // ".", letters and digits.
 func r4NativeNATSKeyValid(key string) bool {

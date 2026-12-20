@@ -3084,7 +3084,7 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 
 // cmd/listener unconditionally publishes a listener_ready wake report on
 // notifications.legion.wake at boot and every listenerReadyInterval (5m;
-// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2630 on HEAD).
+// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2666 on HEAD).
 const idRefListenerReadyInterval = 5 * time.Minute
 
 func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
@@ -3649,7 +3649,7 @@ func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierP
 // once on the stack's database through a store of its own, which it closes again. For each project
 // without its partition the step creates the table, adds its check constraint, moves the project's
 // rows out of meaning_vectors_default, queuing their owners' repairs, and attaches the table, in one
-// transaction (store/meaning_vectors_partitions.go:15-115); the settle refuses a project with such
+// transaction (store/meaning_vectors_partitions.go:16-116); the settle refuses a project with such
 // rows before the step runs (identifierAwaitPartitions). The HNSW index builds are the pass's next
 // step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
 // The step this binary holds is the one B's process runs: the store package, the function
@@ -3990,7 +3990,7 @@ type identifierLapse struct {
 // identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
 // (identifierAwaitConsumer). The registration creates the consumer before it answers
 // (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4048 at B 9021eea7) and then
-// hands the session to its relay (:4228 at W, :4487 at B), whose restart deletes a consumer holding
+// hands the session to its relay (:4228 at W, :4492 at B), whose restart deletes a consumer holding
 // unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
 // then :702 at W, :838 then :857 at B) within one call budget of 5 s (relayRestartCallBudget,
 // cmd/listener/session_relay.go:1339 at W, :2139 at B; sessionConsumerCallTimeout,
@@ -4568,7 +4568,7 @@ const identifierSweepHoldBound = time.Minute
 // the sweep writes the cursor, sets swept or changes an outcome, and it deletes no row
 // (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :123-278 at B 9021eea7 and H); a request
 // inserts its suggestions 'ignored' and not swept (api/suggestions.go persistSuggestions, :1298 at
-// W, :1328 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
+// W, :1327 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
 // suggestion's source removes the row (0070's cascades). present is false on a database without
 // the cursor table, which no sweep writes.
 type identifierSweepMark struct {
@@ -5560,7 +5560,7 @@ func identifierAwaitSpecVectors(ctx context.Context, owed func(context.Context) 
 // 20261206090012), whose notification wakes the settler: it deletes the mark in the transaction
 // that publishes its issue's states, in its next pass, which starts a second after the pass before
 // it at the soonest, or after the process's next LISTEN where the notification came while it was
-// not listening (api/check_states.go:100-104, :124-127, :223-259 and :1329 at B 8e79a101 and H), so a
+// not listening (api/check_states.go:101-105, :125-128, :224-260 and :1330 at B e8e1d26b and H), so a
 // window closed before that pass holds the mark, a table outside every compared set. A mark due
 // later, which a settle leaves to read a CI record again, is no settle's to wait for.
 func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
@@ -9329,14 +9329,14 @@ var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v
 
 // identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
 // route pattern, for the lone CR in field, sent in the inventory branch: the field's refusal
-// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2951-2983,
+// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2962-2994,
 // which json.Encoder ends with a line feed), with "changed":[] as its last member on the one route
 // whose own layer adds it to each refusal (identifierChangedRoute) and on the status-change form of
 // the v2 issue patch (identifierV2PatchStatusChange), under the headers the route's chain sets on
 // it: the JSON type, the Vary on Accept-Encoding that compression adds before the Vary on
-// Dispatch-Trees (api/server.go:1308, 1471), nosniff (api/response_compression.go:56), and the
+// Dispatch-Trees (api/server.go:1308, 1472), nosniff (api/response_compression.go:56), and the
 // version's: /api/v2's service-desc Link (routes/service_desc.go), or /api/v1's Deprecation
-// (routes/router.go:1659) and the Link of the successor routes declares for the route
+// (routes/router.go:1651) and the Link of the successor routes declares for the route
 // (identifierV1RefusalLink).
 func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
@@ -9479,7 +9479,7 @@ func identifierAPIStringConstant(name string) (string, error) {
 // identifierParseV1Routes reads each /api/v1 route, and the successor it names, from src, package
 // api's route files and row files by file name: a route file's declareRoute with its Successor, or
 // for a test hook its own /api/v2/_test path, and a row file's declareRow served at both versions,
-// whose successor is the row itself (testHookRoutes and mountRow, api/routes_versions.go:650-680).
+// whose successor is the row itself (testHookRoutes and mountRow, api/routes_versions.go:679-706).
 // A value of a field it reads in a shape it does not know fails, naming the file, as does a route
 // file that names no successor and is no test hook or route awaitsV2 holds: a guessed successor
 // would hold the head to another route's Link. constant resolves a package-level string constant a
