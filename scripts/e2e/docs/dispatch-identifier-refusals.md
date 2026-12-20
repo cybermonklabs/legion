@@ -581,6 +581,21 @@ As it takes the hold, each window logs `suggestion-drain: role=<role> case=<case
 As it closes, each window logs `window-span: role=<role> case=<case> label=<label> span=<duration> bound=<duration>`, its span from the hold's taking to its closing snapshot beside 20 s (`identifierWindowSpanBound`) or a longer bound its case names on the opener (`openWindowWithin`, `beginR4WindowWithin`, `identifierBuiltRequest.WindowBound`), as `listener-reason`'s role and `d27-ms` windows do; neither line fails anything.
 A window that opens with no hold taken on its database fails naming the window, and so does a probe's snapshot (`captureEffectSnapshot`) that no opener readied.
 The sweep moving the cursor or changing a suggestion's `swept` or `outcome` between the hold's taking and its release fails the window naming the table, while a request's insert of a suggestion and a delete's cascade do not (`TestIdentifierWindowsOpenUnderTheSweepHold`).
+A request capture waits until no Dispatch process holds a broker answer its request could reuse: for a request that presents a broker token, until 5 s and 250 ms after the broker front last answered an introspection of any token, since one front serves every stack (`ciphertoken.AffirmativeCacheTTL`); and for every request, until as long after the front last relayed the broker's metadata document (`identifierBrokerCacheWait`).
+A request that presents a fresh broker token waits out no introspection.
+`identifierSharedRig.freshBrokerPersonToken` mints a token that the stub broker answers as it answers the rig's own, and every build of one read, or of one entry's form, presents the same token.
+Dispatch keeps a broker's answer in each process alone, keyed by the token (`ciphertoken`'s `Verifier.known`), so each process meets the token new in its own window.
+The introspection's form body, `token=<token>`, is the only compared byte the token reaches, and it is the same on both sides with nothing bound.
+The window must then hold the broker's introspection of that token, or the case fails, naming the request: its broker answer came from a cache entry a prior window filled (`identifierFreshBrokerAnswer`).
+The wait for the metadata document stays for every request.
+Each read of the family `reads` that uses a broker token presents a token of its own (`actRowReadKey`), and so does each captured `warning-build` and `refusal-build` request of an entry's form that uses a broker token (`presentFreshBrokerToken`), but for:
+
+- `W`'s request of an entry `W` lacks (`warningBuild` `absent`): `W`'s router answers 404 before it authenticates, so its window holds no introspection to check, and it keeps the wait;
+
+- a request whose builder signs a broker token of its own: an approval form's (`actRowApproveBrokerToken`), or a daemon's (`fieldRowDaemonHeaders`, whose builder fills Dispatch's cache on purpose before the capture); each keeps its token and the wait.
+
+`reads/cached-broker-answer-control`, which runs in `reads-get`, presents one token in two windows on one stack with no wait, and holds the check to naming the second window.
+`TestIdentifierReadsFreshBrokerTokenControls` holds the check, and the equal comparison of a shared token, to deltas of its own.
 The family `suggestion-sweep-hold` proves on one stack of `H` (`P` in production mode) that a pass that comes due inside a held window waits on the hold's lock and moves the cursor only after the window's closing snapshot.
 The family `compaction-run` proves on one stack of `H`, on a database of its own, that a request capture sent amid a run of compactions opens its window clear of them: its serving process writes 14 documents through its own routes, one every 10 s, each due 15 minutes after its edit, so its queue compacts each at its due moment; it sends one captured request 25 s before the first falls due, and fails where the capture fails, where its window's table guard names a document compaction that landed, or where a document of the run still owes its compaction after the capture.
 It then edits a fresh document again 65 s after its first edit and sends one captured request 30 s later, and fails where that document's first row has not moved when the capture closes, since its room's eviction, due from a minute after the edit, would then land after a window no settle held for it.
@@ -769,6 +784,9 @@ Each run but the union also writes `run-summary.json` into the evidence director
 - `go_test_run`, `non_proof_dev_selector`, `shard`
 
 - `test_seconds`: the seconds `go test` ran, a run its timeout ended included; with the manifest's `build_seconds` it is the run's wall time, so the next split of the shards rests on a measurement.
+
+- `subtest_seconds`: the seconds of each subtest one or two levels below `TestIdentifierRefusalsLive` that printed its result line: a family or phase, and each of its entries or cases.
+  A run its timeout ended prints none, so its `test_seconds` alone is measured.
 
 - `cases_started`: the cases the run started, as the verdict counts them ([Inputs and verdict contract](#inputs-and-verdict-contract))
 

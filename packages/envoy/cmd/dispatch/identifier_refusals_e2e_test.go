@@ -2182,6 +2182,16 @@ func (rig *identifierSharedRig) freshBrokerPersonToken(name string) string {
 	return token
 }
 
+// presentFreshBrokerToken gives req, a captured request of entry id's form, the broker token that
+// form presents on every build: W's at warning-build, and B's and H's at refusal-build, which each
+// compare with W's stored answer. A request whose builder signs a broker token of its own in its
+// headers (an approval form's, a daemon's) keeps that token and the capture's wait.
+func (h *identifierRefusalsHarness) presentFreshBrokerToken(req *identifierBuiltRequest, id, form string) {
+	if req.inventoryEffects != nil && req.Credential == credBrokerPerson && req.Headers.Get("DPoP") == "" {
+		req.FreshBrokerToken = h.Rig.freshBrokerPersonToken("entry-" + id + "-" + form)
+	}
+}
+
 type identifierDutyHolder struct {
 	conn  *pgx.Conn
 	users int
@@ -8575,6 +8585,11 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 					req := reg.Builder(t, env, entry, form)
 					if identifierRefusalBuildComparesWToB(inputs.Mode, spec.Class) || identifierRefusalBuildComparesWToHead(inputs.Mode, spec.Class) {
 						req.inventoryEffects = &identifierRequestEffectDelta{}
+						// W's router answers a route W lacks before it authenticates, so that window holds
+						// no introspection to check, and keeps the wait.
+						if entry.warningBuildMode() != "absent" {
+							h.presentFreshBrokerToken(&req, id, form)
+						}
 					}
 					if req.UserAgent == "" {
 						req.UserAgent = h.nextUserAgent("w-" + id + "-" + form)
@@ -8792,6 +8807,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									h.presentFreshBrokerToken(&baseReq, id, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, baseWindow, baseLogsRaw, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									var basePairedGET *identifierObservedAnswer
@@ -8835,6 +8851,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 								targetHead.openWindow(t, targetHead.Role+" before "+id+"/"+form)
 								before := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								req.inventoryEffects = &identifierRequestEffectDelta{}
+								h.presentFreshBrokerToken(&req, id, form)
 								ansHead, _, winHead, logLines, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								after := captureEffectSnapshot(t, context.Background(), targetHead.Pool, targetHead.Probes, req.ExtraTables)
 								if ansHead.status != spec.Compat.Status {
@@ -8867,6 +8884,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									h.presentFreshBrokerToken(&baseReq, id, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
@@ -8900,6 +8918,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 
 							case formClassOrdinary, formClassLineEndings:
 								req.inventoryEffects = &identifierRequestEffectDelta{}
+								h.presentFreshBrokerToken(&req, id, form)
 								ansHead, _, winHead, headLogsRaw, headClocks := targetHead.sendBuiltWitnessed(t, req)
 								if spec.Class == formClassOrdinary && ansHead.status != spec.HeadStatus {
 									t.Fatalf("%s (%s) on %s: status=%d, want %d", id, form, targetHead.Role, ansHead.status, spec.HeadStatus)
@@ -8917,6 +8936,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 									baseEnv := &identifierCaseEnv{Stack: targetBase, Project: idRefProjectKey, Form: form, Seq: env.Seq}
 									baseReq := reg.Builder(t, baseEnv, entry, form)
 									baseReq.inventoryEffects = &identifierRequestEffectDelta{}
+									h.presentFreshBrokerToken(&baseReq, id, form)
 									baseReq.UserAgent = h.nextUserAgent("b-" + id + "-" + form)
 									ansBase, _, winBase, _, baseClocks := targetBase.sendBuiltWitnessed(t, baseReq)
 									basePairedGET := targetBase.sendPairedGETWitnessed(t, "B "+id+"/"+form, baseReq, ansBase, winBase, baseClocks)
