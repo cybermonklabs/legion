@@ -46,6 +46,10 @@ type actRowCaseRecord struct {
 	// AgentTokenSecret is the secret the mint of AgentTokenID answered, the witness of which
 	// row's prefix and hash are that token's (actRowBindSeededTokenSecret).
 	AgentTokenSecret string
+	// ArtifactEventID is the events.id of the artifact.created event the upload that seeded
+	// ArtifactID appended, the cause that document's graph node names until the request writes it
+	// (actRowSeedEmptyIssueDoc).
+	ArtifactEventID string
 	// SeedTimes is each time a row the case seeded held right after its seed, keyed table.column
 	// (actRowNoteSeedTimes).
 	SeedTimes map[string]time.Time
@@ -265,6 +269,7 @@ func actRowBindCasePathIDs(lRec, rRec actRowCaseRecord, binder *identifierIDBind
 		{"asks.id", lRec.AskID, rRec.AskID},
 		{"artifacts.id", lRec.ArtifactID, rRec.ArtifactID},
 		{"artifacts.id", lRec.PrimaryDocID, rRec.PrimaryDocID},
+		{"events.id", lRec.ArtifactEventID, rRec.ArtifactEventID},
 		{"comments.id", lRec.CommentID, rRec.CommentID},
 		{"messages.id", lRec.MessageID, rRec.MessageID},
 		{"broadcasts.id", lRec.BroadcastID, rRec.BroadcastID},
@@ -1702,6 +1707,55 @@ func TestActRowComparisonRejectsWrongRowBindings(t *testing.T) {
 		}
 		if equal(actRowCaseRecord{}, rNode) {
 			t.Fatal("a path whose case recorded no lens must fail")
+		}
+	})
+
+	t.Run("removed-document-node-cause-binds-to-each-side's-own-creation-event", func(t *testing.T) {
+		const nodeID = "CTRL-1/document-1-md"
+		// removal is what B's or H's delete of the case's seeded document writes on a side whose
+		// events sequence drew created for the upload that made the document and the next id for the
+		// removal: its artifact.removed event, and the document's node stated gone under that event,
+		// whose before image names the creation event.
+		removal := func(win identifierTimeWindow, created int) *identifierRequestEffectDelta {
+			removed := created + 1
+			image := func(state string, cause int) map[string]any {
+				return map[string]any{"kind": "artifact", "id": nodeID, "state": state, "source_event": json.Number(strconv.Itoa(cause))}
+			}
+			return &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{
+					"events": {{Key: fmt.Sprintf("id=%d", removed), Columns: map[string]any{"operation": "added", "after": map[string]any{
+						"id": json.Number(strconv.Itoa(removed)), "issue_key": "CTRL-1", "type": "artifact.removed", "payload": map[string]any{"name": "document-1.md"},
+					}}}},
+					"graph_nodes": {{Key: "kind=artifact,id=" + nodeID, Columns: map[string]any{"operation": "changed", "before": image("live", created), "after": image("gone", removed)}}},
+				},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: win,
+			}
+		}
+		compare := func(rRec actRowCaseRecord) identifierComparisonResult {
+			built, binder := bindCase(newCase(actRowCaseRecord{ArtifactEventID: "49"}, rRec), http.MethodDelete, "/api/v1/artifacts/{id}")
+			answer := func(win identifierTimeWindow) identifierObservedAnswer {
+				return identifierObservedAnswer{Method: http.MethodDelete, Status: http.StatusNoContent, Header: http.Header{}, Window: win}
+			}
+			built.inventoryEffects = removal(rWin, 46)
+			return identifierRefusalBuildBToH(answer(lWin), answer(rWin), identifierBuiltRequest{inventoryEffects: removal(lWin, 49)}, built, binder, identifierEffectConfig{})
+		}
+		if res := compare(actRowCaseRecord{ArtifactEventID: "46"}); !res.Equal {
+			t.Fatalf("the node's cause each side's own upload created must bind: %v", res.Differences)
+		}
+		causeDiffers := func(res identifierComparisonResult) bool {
+			return slices.ContainsFunc(res.Differences, func(d string) bool {
+				return strings.HasPrefix(d, "table:graph_nodes[kind=artifact,id="+nodeID+"].before.source_event")
+			})
+		}
+		for name, rRec := range map[string]actRowCaseRecord{
+			"an-earlier-event-of-the-right-side": {ArtifactEventID: "45"},
+			"no-recorded-creation-event":         {},
+		} {
+			res := compare(rRec)
+			if res.Equal || !causeDiffers(res) {
+				t.Errorf("%s: the node's before cause must stay a difference: %v", name, res.Differences)
+			}
+			t.Logf("%s rejected: %v", name, res.Differences)
 		}
 	})
 
