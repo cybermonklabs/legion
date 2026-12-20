@@ -55,12 +55,15 @@ type filterGroup struct {
 	Pages []filterPage `json:"pages"`
 }
 
-// filterPage is one first page of a group as filterServerStats reads it around the page.
+// filterPage is one first page of a group as filterServerStats reads it around the page, with the
+// container's CPU counters across the page and the waits sampled while it ran.
 type filterPage struct {
 	Status   string          `json:"status"`
 	ClientMs float64         `json:"client_ms"`
 	At       time.Time       `json:"at"`
 	KeyStmt  json.RawMessage `json:"key_statement_delta"`
+	CPU      *filterCPU      `json:"cpu,omitempty"`
+	Waits    *filterWaits    `json:"waits,omitempty"`
 }
 
 // filterStatsStatement reads the server's statistics as one JSON object. key is the sum over the
@@ -225,8 +228,15 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 	for _, f := range append(slices.Clone(forms), closed...) {
 		byName[f.Name] = f
 	}
-	if set == "closed-dirty" {
+	switch set {
+	case "closed-dirty":
 		return closed, byName, notes, nil
+	case "times":
+		var times []filterForm
+		for _, name := range []string{"updated", "updated-label", "updated50", "updated50-label", "updated10", "updated10-label"} {
+			times = append(times, byName[name])
+		}
+		return append(times, closed...), byName, notes, nil
 	}
 	return forms, byName, notes, nil
 }
@@ -290,6 +300,11 @@ func runContinuationFilters(args []string) error {
 		return errors.New("connect to the Postgres -pg-file names: the URL or the server refused it")
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
+	sampler, err := pgx.Connect(ctx, pg)
+	if err != nil {
+		return errors.New("connect the wait sampler to the Postgres -pg-file names: the URL or the server refused it")
+	}
+	defer func() { _ = sampler.Close(context.Background()) }()
 	db := continuationDB{conn: conn}
 	client := newContinuationClient(baseURL, token)
 	limited := newContinuationClient(baseURL, limitedToken)
@@ -319,7 +334,7 @@ func runContinuationFilters(args []string) error {
 			'shared_preload_libraries', 'work_mem', 'synchronous_commit', 'lc_collate')`).Scan(&settings); err != nil {
 		return fmt.Errorf("read the server's settings: %w", err)
 	}
-	notes = append(notes, "settings: "+settings)
+	notes = append(notes, "settings: "+settings, "container CPU limit: "+filterCPULimit())
 	summary.Forms, summary.Notes = forms, notes
 	for _, n := range notes {
 		fmt.Printf("continuation-filters: %s\n", n)
@@ -357,6 +372,7 @@ func runContinuationFilters(args []string) error {
 		}
 		plans = append(plans, plan{"limited-status-" + form.Name + "-cont", filterTarget(continuationIssues.Path, "status", form, true), limited})
 	}
+	cpuMissing := false
 	runPlans := func(plans []plan) error {
 		for _, p := range plans {
 			if _, err := gate.wait(ctx, p.name); err != nil {
@@ -374,15 +390,30 @@ func runContinuationFilters(args []string) error {
 			g.Before = json.RawMessage(stats)
 			previous := g.Before
 			for range *requests {
+				cpuBefore, cpuErr := readFilterCPU()
+				stop, waits := make(chan struct{}), make(chan filterWaits, 1)
+				go sampleWaits(ctx, sampler, stop, waits)
 				started := time.Now()
 				page, err := p.client.get(ctx, p.target, p.name)
 				clientMs := float64(time.Since(started).Microseconds()) / 1000
+				close(stop)
+				pageWaits := <-waits
+				cpuAfter, cpuAfterErr := readFilterCPU()
+				// A container with no cgroup CPU file records no counters, and the run says so once.
+				var cpu *filterCPU
+				if cpuErr == nil && cpuAfterErr == nil {
+					delta := cpuAfter.minus(cpuBefore)
+					cpu = &delta
+				} else if !cpuMissing {
+					cpuMissing = true
+					summary.Notes = append(summary.Notes, "no cgroup CPU counters: "+errors.Join(cpuErr, cpuAfterErr).Error())
+				}
 				// A first page past the client's 2 minutes is recorded, and a group stops at its second.
 				var timeout net.Error
 				if errors.As(err, &timeout) && timeout.Timeout() {
 					g.Sent++
 					g.Statuses["timeout"]++
-					g.Pages = append(g.Pages, filterPage{Status: "timeout", ClientMs: clientMs, At: started.UTC()})
+					g.Pages = append(g.Pages, filterPage{Status: "timeout", ClientMs: clientMs, At: started.UTC(), CPU: cpu, Waits: &pageWaits})
 					if g.Statuses["timeout"] == 2 {
 						break
 					}
@@ -407,7 +438,7 @@ func runContinuationFilters(args []string) error {
 					return err
 				}
 				previous = json.RawMessage(stats)
-				g.Pages = append(g.Pages, filterPage{Status: page.answer(), ClientMs: clientMs, At: started.UTC(), KeyStmt: delta})
+				g.Pages = append(g.Pages, filterPage{Status: page.answer(), ClientMs: clientMs, At: started.UTC(), KeyStmt: delta, CPU: cpu, Waits: &pageWaits})
 			}
 			g.After = previous
 			g.EndedAt = time.Now().UTC()
@@ -423,7 +454,41 @@ func runContinuationFilters(args []string) error {
 	if err := runPlans(plans); err != nil {
 		return err
 	}
-	if *set == "closed-dirty" {
+	// explain sends one first page of each dense window of the whole list in each sort named with
+	// auto_explain logging every statement's plan, its run and its buffers, then puts the settings
+	// back.
+	explain := func(label string, sorts []string) error {
+		for _, s := range filterAutoExplainOn {
+			if _, err := conn.Exec(ctx, s); err != nil {
+				return fmt.Errorf("auto_explain on: %s: %w", s, err)
+			}
+		}
+		defer func() {
+			for _, s := range filterAutoExplainOff {
+				_, _ = conn.Exec(context.WithoutCancel(ctx), s)
+			}
+		}()
+		for _, sort := range sorts {
+			for _, name := range []string{"updated", "updated50", "closed", "closed50"} {
+				form := "explain-" + label + "-issues-" + sort + "-" + name
+				if _, err := gate.wait(ctx, form); err != nil {
+					return err
+				}
+				page, err := client.get(ctx, filterTarget(continuationIssues.Path, sort, byName[name], true), form)
+				if err != nil {
+					return err
+				}
+				summary.Notes = append(summary.Notes, fmt.Sprintf("%s at %s answered %s", form, time.Now().UTC().Format(time.RFC3339Nano), page.answer()))
+			}
+		}
+		return write()
+	}
+	if *set == "times" {
+		if err := explain("asfound", []string{"status", "rank"}); err != nil {
+			return err
+		}
+	}
+	if *set == "closed-dirty" || *set == "times" {
 		// The dense windows on a dirtied heap: autovacuum off on issues, a tenth of its heap's pages
 		// dirtied by the event append's columns (continuationDirtyStatement) and no vacuum, then
 		// the whole list in sort=status, as the cost run's dirty groups do; autovacuum goes back as
@@ -451,6 +516,11 @@ func runContinuationFilters(args []string) error {
 		}
 		if err := runPlans(dirtyPlans); err != nil {
 			return err
+		}
+		if *set == "times" {
+			if err := explain("dirty", []string{"status"}); err != nil {
+				return err
+			}
 		}
 	}
 	lines, err := readContinuationLog(*logPath)

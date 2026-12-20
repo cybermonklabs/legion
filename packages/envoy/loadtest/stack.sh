@@ -688,7 +688,7 @@ start_postgres() {
   # read a compressed posting block near a segment's end (timescale/pg_textsearch#584, fixed in
   # 1.6.0), and an index holding one refuses every read until REINDEX.
   spawn postgres "$log" pg_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" \
-    -c shared_preload_libraries=pg_textsearch,pg_stat_statements -c pg_textsearch.compress_segments=off
+    -c shared_preload_libraries=pg_textsearch,pg_stat_statements,auto_explain -c pg_textsearch.compress_segments=off
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   check_cluster_locale
   set_pid postgres "$(pid_of postgres)"
