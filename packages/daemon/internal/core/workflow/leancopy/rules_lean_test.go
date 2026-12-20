@@ -1977,7 +1977,8 @@ var witnessesMain9982 = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witne
 	"Workflow.Witnesses.Main9982.inputs_unchanged_read_stands",
 	"Workflow.Witnesses.Main9982.read_digest_is_no_input",
 	"Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins",
-	"Workflow.Witnesses.Main9982.gate_attester_run_waits",
+	"Workflow.Witnesses.Main9982.gate_attester_run_unstood_rejoins",
+	"Workflow.Witnesses.Main9982.gate_attester_tested_waits",
 	"Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits",
 	"Workflow.Witnesses.Main9982.no_run_transitive_input_done_returns",
 	"Workflow.Witnesses.Main9982.lacking_start_names_inputs",
@@ -2007,8 +2008,12 @@ func TestLean_Witnesses_Main9982_gate_attester_no_run_rejoins(t *testing.T) {
 	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins")
 }
 
-func TestLean_Witnesses_Main9982_gate_attester_run_waits(t *testing.T) {
-	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_run_waits")
+func TestLean_Witnesses_Main9982_gate_attester_run_unstood_rejoins(t *testing.T) {
+	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_run_unstood_rejoins")
+}
+
+func TestLean_Witnesses_Main9982_gate_attester_tested_waits(t *testing.T) {
+	witnessesMain9982.Check(t, "Workflow.Witnesses.Main9982.gate_attester_tested_waits")
 }
 
 func TestLean_Witnesses_Main9982_no_run_transitive_input_running_waits(t *testing.T) {
