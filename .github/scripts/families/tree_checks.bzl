@@ -510,7 +510,8 @@ def tree_checks_targets():
     # modules by its syntax and compiles none, and follows the moves of tools/moves/registry. Its data
     # are the whole tree, so that a move of files or a new module needs no change here. It
     # passed in 4.2 s on 4 cores of a c4a-standard-8 (builds Job legion-rt-fkdfj, run
-    # 20261218T212659Z-4f9b3813709c-1792): the short timeout holds it.
+    # 20261218T212659Z-4f9b3813709c-1792): the short timeout holds it. REGISTRY_MODE=merged-range
+    # (ci-leg.sh) bounds the first seed by the census of the commit its entry was merged onto.
     harness_test(
         name = "check_test_sleeps",
         timeout = "short",
@@ -529,11 +530,27 @@ def tree_checks_targets():
         env_inherit = [
             "CI_COMPARISON_KIND",
             "LEGION_BASE_SHA",
+            "REGISTRY_MODE",
         ],
         tags = [
             "no-sandbox",
             "requires-network",
         ],
+    )
+
+    # Job test-arm64: check-test-sleeps.sh's first seed in a merged range (fixture git
+    # repositories; the sleeplist Bazel built). The script reads trees out of git with the declared
+    # tar.
+    tool_harness_test(
+        name = "check_test_sleeps_test",
+        src = "check-test-sleeps.test.sh",
+        data = [
+            "check-test-sleeps.sh",
+            "test-lib.sh",
+            "//packages/envoy/internal/lint/testsleep/sleeplist",
+        ],
+        env = {"SLEEPLIST": "$(rootpath //packages/envoy/internal/lint/testsleep/sleeplist)"},
+        tools = ["tar"],
     )
 
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
