@@ -1009,6 +1009,36 @@ func TestAReplacementProcessHoldsNoCopyForThePromptTheProcessBeforeItTook(t *tes
 	}
 }
 
+// A daemon start reads where the claim's agent works off the read mark of the task the row holds
+// (Machine.agentCopy, build), but only a mark that the process the row records set says so. A
+// relaunch keeps the task's mark and forgets the copy (letGo): the process it starts took no prompt
+// of the task, so its machine knows no copy it works in, and a turn of its holds every copy of the
+// issue (MayWorkIn). A daemon start over that row must know no more than the machine that wrote it.
+// Here the replacement's resend fails at its adoption of the working copy and writes no prompt.
+func TestADaemonStartPlacesAReplacementInNoCopyForTheMarkTheProcessBeforeItSet(t *testing.T) {
+	t.Parallel()
+	h, _ := refusingHarness(t, queuedClaim(), implementerIdentity)
+	at := h.takePrompt()
+	if view := h.m.View(); view.AgentCopy != at {
+		t.Fatalf("after the acknowledgement the agent works in %q, want %s", view.AgentCopy, at)
+	}
+	h.rt.FailAdoptWorkingCopy(fmt.Errorf("worker-stream: adopt_working_copy: %w", runtime.ErrNoAnswer))
+
+	h.dies()
+	h.relaunched()
+	h.settle(h.m)
+	h.m.Wait()
+	if view := h.m.View(); view.AgentCopy != "" || view.Pending == nil || view.Pending.DeliveredAt.IsZero() {
+		t.Fatalf("after the relaunch the agent works in %q with %+v pending, want no copy known and the task's read mark kept",
+			view.AgentCopy, view.Pending)
+	}
+
+	h.restart()
+	if view := h.m.View(); view.AgentCopy != "" || !view.MayWorkIn("legion/LEGION-209.other") {
+		t.Fatalf("the restored claim places its agent in %q, want no copy known: the row's read mark is the process before's", view.AgentCopy)
+	}
+}
+
 // A launch that replaces a process that still runs lets that process go in the launch's first write
 // and stops it only after (launchTries, stopFirst). Until the stop, the process can still start the
 // turn of the prompt it took, so the claim holds the copy through it. Once the process is stopped and
