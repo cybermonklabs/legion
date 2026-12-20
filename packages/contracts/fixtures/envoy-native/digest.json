@@ -745,7 +745,7 @@
     {
       "name": "a cap past the most context ids a copy header holds",
       "contexts": ["14e606a88223245f1169a43fcdd32cdae9ae0d67ec9c3a38fa062166737cee05"],
-      "context_cap": 871,
+      "context_cap": 870,
       "refused": true
     }
   ],
