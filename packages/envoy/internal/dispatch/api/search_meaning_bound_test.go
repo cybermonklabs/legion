@@ -1327,9 +1327,9 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 //
 // A meaning search naming the issue's project also reads the embeddings project_key fill's
 // progress first, inside a savepoint of the statement's own transaction and under the same bound
-// (embeddingProjectKeysFilled). The bound can end that read's SAVEPOINT or its ROLLBACK TO as well
-// as the statement, which leaves the transaction aborted; the search still answers the 503 that
-// names the bound, not the aborted transaction's error.
+// (embeddingProjectKeysFilled). The bound can end that read's SAVEPOINT, its ROLLBACK TO or its
+// RELEASE as well as the statement, which leaves the transaction aborted; the search still answers
+// the 503 that names the bound, not the aborted transaction's error.
 func TestSearchReportsAStatementAtACutTheServerEnded(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Quillmotor gearbox maintenance", "Routine upkeep notes."

@@ -36,15 +36,17 @@ def ci_run_targets():
     )
 
     # Job test-arm64: the evidence a leg keeps beside a run's BEP (leg-evidence.sh), over the
-    # captured cold and flaky shapes.
+    # captured cold and flaky shapes, its Go results converted with the Go SDK's test2json.
     harness_test(
         name = "leg_evidence_test",
         src = "leg-evidence.test.sh",
         data = [
             "leg-evidence.sh",
             "test-lib.sh",
+            "//bazel/go:test2json",
             "//tools:bazelci_testdata_leg",
         ],
+        env = {"LEG_EVIDENCE_TEST_TEST2JSON": "$(rootpath //bazel/go:test2json)"},
     )
 
     harness_test(
@@ -98,6 +100,17 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: the check that a leg's Postgres service allows the connections a Dispatch
+    # test lane needs, the number Bazel's build of the connections program prints.
+    harness_test(
+        name = "pg_connection_ceiling_test",
+        src = "pg-connection-ceiling.test.sh",
+        data = [
+            "pg-connection-ceiling.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # Job test-arm64: the e2e proof selector. Cases read this repository's proof list and the proofs
     # under scripts/e2e.
     harness_test(
@@ -111,8 +124,8 @@ def ci_run_targets():
         ],
     )
 
-    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the Darwin vet command that
-    # //bazel/go:defs.bzl's go_vet_darwin runs for each set.
+    # Job test-arm64: go_build_tags.py's cross-platform tag sets, and the vet commands that
+    # //bazel/go:defs.bzl's go_vet_darwin and go_code_rules_vet run for each set.
     harness_test(
         name = "go_build_tags_test",
         src = "go-build-tags.test.sh",
@@ -238,7 +251,6 @@ def ci_run_targets():
         data = [
             "edited-migrations-base.sh",
             "fetch-main-history.sh",
-            "workflow_expression_unit_cases.py",
             "workflow_expressions.py",
             "//:.github/workflows/ci.yaml",
             "//packages/envoy/cmd/dispatch:testdata/merge-bot-runtime/jobs.json",
@@ -280,7 +292,8 @@ def ci_run_targets():
     # release population, the bootstrap's dealt partition and the times table's packed one, each
     # leg's flags and time limit, the manifest and the browser rows it writes, and bazel-diff's
     # invocation, over a fixture graph a fake `bazel query` answers and a fake bazel-diff over a
-    # scratch git repository.
+    # scratch git repository; and that --config=ci keeps going after a failure, over .bazelrc and
+    # setup-bazel's home rc.
     harness_test(
         name = "ci_targets_test",
         src = "ci-targets/targets.test.sh",
