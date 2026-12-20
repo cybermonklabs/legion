@@ -208,7 +208,7 @@ func TestASessionRelayRestartWaitsForTheMainConnectionRatherThanFailingOnIt(t *t
 
 	// Stored while the main connection is down, by a connection of the test's own: only the
 	// restart's pull can deliver it.
-	js, err := direct.JetStream()
+	js, err := direct.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream on the test's connection: %v", err)
 	}
