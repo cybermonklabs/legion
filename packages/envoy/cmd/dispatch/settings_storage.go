@@ -19,6 +19,17 @@ var _ = declareSettingGroup(settingGroup{
 				"SHA-256 at `files/sha256/<hash>`. Document Markdown stays in PostgreSQL. Outside GKE, use " +
 				"Application Default Credentials, for example through `GOOGLE_APPLICATION_CREDENTIALS` or gcloud. " +
 				"`roles/storage.objectCreator` and `roles/storage.objectViewer` supply the Cloud Storage permissions. " +
+				"Cloud Storage uses `cloud.google.com/go/storage` over the JSON API with the `devstorage.read_write` " +
+				"scope. Dispatch builds the authenticated HTTP client and gives it to the library. It finds the " +
+				"credential at boot and fetches its first token at the first request. A well-formed " +
+				"`STORAGE_EMULATOR_HOST` does not redirect the store. A malformed value containing `://`, such as " +
+				"`http://%`, refuses boot with the library's parse error. Reads retry after a 408, 429, 5xx or " +
+				"broken connection: the metadata read before upload, health probe and read open each keep their " +
+				"corresponding bounds below. A file body that breaks after its first byte resumes from the byte " +
+				"it reached, with the same retries, for as long as the client's request lasts. An upload's write " +
+				"runs once because the single-request write keeps no body copy to resend. A 403, 404 or 412 is " +
+				"not retried. Leave `GO_STORAGE_DEV_OTEL_TRACING` unset: `true` makes the library read bucket " +
+				"metadata for its traces, which the object-only grant does not allow. " +
 				"For Cloud Storage, Dispatch reads object metadata before upload. It skips an existing object. It " +
 				"otherwise sends CRC32C and MD5 and uses `ifGenerationMatch=0`. If another writer creates the object " +
 				"first, Dispatch treats it as already stored. Dispatch never overwrites or deletes the object. A " +

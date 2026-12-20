@@ -176,6 +176,17 @@ func Kubernetes(op Op, err error) Error {
 	return classifyErrorValue(KubernetesBoundary, op, err, kubeOperations[:], err)
 }
 
+// KubernetesCode returns the HTTP code of the Kubernetes Status in err's chain, or 0 where err
+// holds none, as an answer that never came holds none. Use it for text and records only.
+// Decisions read the operation's class.
+func KubernetesCode(err error) int32 {
+	var status apierrors.APIStatus
+	if errors.As(err, &status) {
+		return status.Status().Code
+	}
+	return 0
+}
+
 func kubernetesOperations() []Operation {
 	return append(ruleOperations(KubernetesBoundary, kubeOperations[:]), ruleOperations(KubernetesBoundary, kubeResendOperations[:])...)
 }

@@ -764,6 +764,15 @@ What each part is for:
   accepted and read for nothing: the loader warns once per project that sets it, `legion start`
   logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
+- **`projects.<KEY>.review_on_github`** (optional) is the review the project's reviewer submits on
+  GitHub: `approve`, the default, or `comment`. With `approve`, the reviewer's own `APPROVE` or
+  `REQUEST_CHANGES` decides its review round, and the merger asks the reviewer to approve a base
+  merge where a repository rule requires a fresh approval. With `comment`, the reviewer submits a
+  `COMMENT` review, which decides nothing, and sends its verdict, `approve` or `changes`, when it
+  completes; the merger asks it for no approval, and no review of the review App decides a round.
+  A review from an account with write access to the repository decides as it does under
+  `approve`. This release refuses `comment`, naming the key, because its reviewer cannot yet send
+  its verdict when it completes, so no review would decide a round.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
 
@@ -1238,6 +1247,17 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+- **`consumer_names`** (optional) is how the daemon names its four durable consumers,
+  `legion-go-<project>-dispatch`, `-github`, `-wake` and the hand-off consumer
+  `legion-go-<token>-answers`, `<token>` the project's letters and digits in lower case: `fixed` (the default) keeps those names,
+  and `fresh` makes a new name at each creation, `<logical>~<id>`, which the daemon's
+  `intake_consumers` table selects. An absent key, or one with no value (null), is the default; an
+  empty string or any other value is refused. Set `fresh` once the operator's
+  consumer-names cutover is done: a daemon on `fixed` stops at its start, and at its next NATS
+  reconnect, once the cutover has marked its project's store done, and one on `fresh` refuses to
+  open its consumers until then. On `fresh`, each consumer's calls go on a NATS connection of its
+  own, `<logical>/<id>`, which presents the daemon's own credential. The boot logs the mode before
+  any NATS connect, and `legion state` reports it as `settings.consumer_names`.
 - **`nats_daemon_service_token_file`** (optional) names the file of the daemon's own projected
   ServiceAccount token, which its NATS connection presents in place of a seed, as user `service`,
   to a hub whose connections the [Secrets Broker](/legion/broker/)'s NATS auth service admits.

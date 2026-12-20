@@ -9,6 +9,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { ReplacingUploadNote } from "../artifacts/ArtifactUpload";
 import { ApprovalChip } from "../doc/ApprovalChip";
+import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { withBlock } from "../refs/block-reference";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
@@ -79,7 +80,7 @@ interface PlanTask {
   readonly needs: readonly string[];
 }
 
-function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
+function Tasks({ artifact, markEmpty }: { artifact: Artifact; markEmpty: boolean }): ReactNode {
   // The same key the document's own block read uses, so a tab opened after the document is
   // already answered.
   const blocks = useQuery(artifactBlocksQuery(artifact.id));
@@ -123,7 +124,15 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
   if (tasks.length === 0) {
     return (
       <div data-testid="plan-no-tasks">
-        <EmptyState label="Plan tasks empty state" message="This plan marks no tasks." />
+        <EmptyState
+          // The tab's first screen is the plan document's first words; a plan with none paints
+          // this line in their place (`lib/first-load.ts`).
+          elementTiming={markEmpty ? "issue-panel-empty" : undefined}
+          // Drawn anew once marked: Element Timing reports only a mark present at the paint.
+          key={markEmpty ? "marked" : "unmarked"}
+          label="Plan tasks empty state"
+          message="This plan marks no tasks."
+        />
       </div>
     );
   }
@@ -145,16 +154,14 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
 export function PlanTab({
   artifact,
   children,
+  documentHasWords,
   issueKey,
-}: {
-  artifact: Artifact | undefined;
-  children?: ReactNode;
-  issueKey: string;
-}): ReactNode {
+}: RoleDocumentTabProps): ReactNode {
   if (artifact === undefined) {
     return (
       <div data-testid="plan-empty">
         <EmptyState
+          elementTiming="issue-panel-empty"
           action={
             <>
               <code>{`dispatch artifact --issue ${issueKey} --name plan.md`}</code>
@@ -174,7 +181,7 @@ export function PlanTab({
         <ApprovalChip artifact={artifact} />
       </div>
       {children}
-      <Tasks artifact={artifact} />
+      <Tasks artifact={artifact} markEmpty={documentHasWords === false} />
     </section>
   );
 }

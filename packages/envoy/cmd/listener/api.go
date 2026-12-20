@@ -1076,6 +1076,11 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		record.lane = targetSession
 		record.role = request.Role
 		record.source, record.sourceSession = body.Source, body.SourceSession
+		if caller, ok := brokerCaller(r); ok && caller.Delegated &&
+			(body.SourceSession == "" || body.SourceSession != caller.Session || targetSession == "" || request.Role != "") {
+			record.refuseWith(w, http.StatusForbidden, outcomeCapabilityRefused, delegationOnlyRefusal())
+			return
+		}
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return

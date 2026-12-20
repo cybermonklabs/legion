@@ -124,7 +124,7 @@ instance : Wire PullRequest where
     Wire.put x.headChecks <| Wire.put x.checks <| Wire.put x.reviewRequests <|
     Wire.put x.reviewRequestsRead <| Wire.put x.nullMergeableReads <| Wire.put x.nullMergeableSince <|
     Wire.put x.stateReadAt <| Wire.put x.evidenceReadAt <| Wire.put x.conflictRead <|
-    Wire.put x.conflictingHead <| Wire.put x.decision rest
+    Wire.put x.conflictingHead <| Wire.put x.decision <| Wire.put x.commentReviews rest
   get bs := do
     let (state, bs) ← Wire.get (α := String) bs
     let (head, bs) ← Wire.get (α := String) bs
@@ -150,10 +150,11 @@ instance : Wire PullRequest where
     let (conflictRead, bs) ← Wire.get (α := String) bs
     let (conflictingHead, bs) ← Wire.get (α := String) bs
     let (decision, bs) ← Wire.get (α := ReviewDecision) bs
+    let (commentReviews, bs) ← Wire.get (α := Bool) bs
     pure (⟨state, head, draft, repo, number, task, branch, mergedIntoIssueBase, workingCopy, mergeForward,
       pushes, mergeState, mergeability, headChecks, checks, reviewRequests, reviewRequestsRead,
       nullMergeableReads, nullMergeableSince, stateReadAt, evidenceReadAt, conflictRead,
-      conflictingHead, decision⟩, bs)
+      conflictingHead, decision, commentReviews⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ChildrenWait where
@@ -889,7 +890,7 @@ instance : Mark PullRequest where
     Mark.mark (p + 18) x.nullMergeableReads, Mark.mark (p + 19) x.nullMergeableSince,
     Mark.mark (p + 20) x.stateReadAt, Mark.mark (p + 21) x.evidenceReadAt,
     Mark.mark (p + 22) x.conflictRead, Mark.mark (p + 23) x.conflictingHead,
-    Mark.mark (p + 24) x.decision⟩
+    Mark.mark (p + 24) x.decision, Mark.mark (p + 25) x.commentReviews⟩
 
 instance : Mark ChildrenWait where
   mark p x := ⟨Mark.mark (p + 1) x.owner, Mark.mark (p + 2) x.start, Mark.mark (p + 3) x.reason,

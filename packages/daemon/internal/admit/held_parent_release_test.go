@@ -99,7 +99,8 @@ func TestAParentHeldForItsChildrenIsReleasedWheneverNothingBeneathItIsOpen(t *te
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
-		until := fixedNow.Add(time.Hour)
+		// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+		until := fixedNow.Add(-time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}
@@ -195,7 +196,8 @@ func TestARetryOfAParentHeldForItsChildrenSaysWhyItsRetroWaits(t *testing.T) {
 		admission := newAdmission(t, 1, quiet)
 		engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 			Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, quiet, workflowtest.Core)
-		until := fixedNow.Add(time.Hour)
+		// The linger has ended: the hand-over row stands only once it has (workflow's lingerExpired).
+		until := fixedNow.Add(-time.Hour)
 		rootKey, parentKey := root, parent
 		version := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "artifact-plan-209", Source: record.PlanSourceOwner,
 			GivenBy: "legion-legion-legion-208-architect", GivenAt: fixedNow.Add(-time.Hour)}

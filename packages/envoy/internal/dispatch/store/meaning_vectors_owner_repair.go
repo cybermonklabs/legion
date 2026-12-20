@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -123,7 +124,7 @@ func repairOneMeaningVectorOwner(ctx context.Context, pool *Pool, skipped []int6
 		return false, 0, fmt.Errorf("claim meaning vector owner repair: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner); err != nil {
-		if isLockNotAvailable(err) {
+		if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 			return false, id, nil
 		}
 		return false, 0, fmt.Errorf("repair meaning vector owner %s/%s: %w", kind, owner, err)

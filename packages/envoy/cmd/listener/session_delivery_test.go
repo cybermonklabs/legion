@@ -1358,10 +1358,10 @@ func listenerGrantBeforeSessionConsumers() []string {
 		"$JS.ACK." + bus.Stream + "." + durable + ".>",
 		"$JS.API.INFO",
 	}
-	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket} {
+	for _, bucket := range []string{bus.InterestBucket, bus.RoleClaimBucket, bus.SessionBucket, bus.CIStateBucket, bus.MergeStateBucket} {
 		allow = append(allow, bucketGrant(bucket)...)
 	}
-	return append(allow, "$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket)
+	return append(allow, "$JS.API.STREAM.PURGE.KV_"+bus.InterestBucket, "$JS.API.STREAM.PURGE.KV_"+bus.MergeStateBucket)
 }
 
 // On a hub whose grant predates session consumers, a registration that asks for one is refused

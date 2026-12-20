@@ -154,7 +154,7 @@ var settingRoles = map[string]settingRole{
 	"BROKER_VM_EXCHANGE_JOB_ACCOUNTS": givesNone("a Google account's projects"),
 
 	"BROKER_API_ACCOUNTS":                   givesARole("a BROKER_API_ACCOUNTS entry names it"),
-	"BROKER_EXCHANGE_INTROSPECTORS":         givesNone("narrows which BROKER_API_ACCOUNTS callers read an exchange entry's tokens back, naming accounts other settings list already, and gives none a role"),
+	"BROKER_EXCHANGE_INTROSPECTORS":         givesNone("narrows which BROKER_API_ACCOUNTS callers read an exchange entry's tokens back, and whether the NATS auth service admits them at the hub, naming accounts other settings list already, and gives none a role"),
 	"BROKER_EXCHANGE_GITHUB_ISSUER":         givesNone("an issuer"),
 	"BROKER_EXCHANGE_GITHUB_AUDIENCE":       givesNone("an audience"),
 	"BROKER_EXCHANGE_K8S_AUDIENCE":          givesNone("an audience"),

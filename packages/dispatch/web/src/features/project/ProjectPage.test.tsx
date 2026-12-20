@@ -371,7 +371,7 @@ test("keeps the issue view preference separate for each signed-in user", async (
   }
 });
 
-test("the Icebox & Done toggle lives in Board view only and persists per signed-in user", async () => {
+test("the Icebox and Done toggle lives in Board view only and persists per signed-in user", async () => {
   const user = userEvent.setup();
   const viewKey = "dispatch.project.issue-view:alice";
   const edgesKey = "dispatch.project.board-edges:alice";
@@ -380,18 +380,18 @@ test("the Icebox & Done toggle lives in Board view only and persists per signed-
   const first = renderPage("/projects/CORE", undefined, "alice");
   try {
     await screen.findByRole("heading", { name: "Core" });
-    const toggle = await screen.findByRole("button", { name: "Show Icebox & Done" });
+    const toggle = await screen.findByRole("button", { name: "Show Icebox and Done" });
     expect(toggle).toHaveAttribute("aria-pressed", "false");
     expect(toggle).toHaveClass("min-h-11");
     await user.click(toggle);
-    expect(screen.getByRole("button", { name: "Hide Icebox & Done" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Hide Icebox and Done" })).toHaveAttribute(
       "aria-pressed",
       "true"
     );
     expect(window.localStorage.getItem(edgesKey)).toBe("shown");
 
     await user.click(screen.getByRole("button", { name: "List" }));
-    expect(screen.queryByRole("button", { name: /Icebox & Done/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Icebox and Done/ })).not.toBeInTheDocument();
   } finally {
     first.restore();
   }
@@ -400,7 +400,7 @@ test("the Icebox & Done toggle lives in Board view only and persists per signed-
   const second = renderPage("/projects/CORE", undefined, "alice");
   try {
     await screen.findByRole("heading", { name: "Core" });
-    expect(await screen.findByRole("button", { name: "Hide Icebox & Done" })).toHaveAttribute(
+    expect(await screen.findByRole("button", { name: "Hide Icebox and Done" })).toHaveAttribute(
       "aria-pressed",
       "true"
     );
@@ -413,7 +413,7 @@ test("the Icebox & Done toggle lives in Board view only and persists per signed-
     window.localStorage.setItem("dispatch.project.issue-view:bob", "board");
     await screen.findByRole("heading", { name: "Core" });
     await user.click(screen.getByRole("button", { name: "Board" }));
-    expect(await screen.findByRole("button", { name: "Show Icebox & Done" })).toHaveAttribute(
+    expect(await screen.findByRole("button", { name: "Show Icebox and Done" })).toHaveAttribute(
       "aria-pressed",
       "false"
     );
@@ -484,8 +484,8 @@ test("List table and Board control row share the URL's status, labels and search
     expect(screen.getByRole("button", { name: "Filter Labels: 1 picked" })).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Board" }));
-    expect(await screen.findByRole("button", { name: "Filters · 2" })).toBeTruthy();
-    // Read in the Board's bar: its Filters panel, open while a narrowing is on, lists the same
+    expect(await screen.findByRole("button", { name: "Filter · 2" })).toBeTruthy();
+    // Read in the Board's bar: its Filter panel, open while a narrowing is on, lists the same
     // chips again at its top.
     const bar = within(controlBar("the Board", page.view.container));
     expect(bar.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();

@@ -111,6 +111,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_gorilla_websocket//:websocket",
+        "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@org_golang_x_oauth2//:oauth2",

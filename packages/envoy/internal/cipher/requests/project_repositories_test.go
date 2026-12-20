@@ -84,7 +84,7 @@ func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *ta
 	}, nil)
 	m := &Machine{
 		Store:               st,
-		Policy:              policytest.ProfiledCurrent(t, local, file, fixtureService),
+		Policy:              policytest.BoundProfiled(t, local, st, file, fixtureService),
 		Secrets:             local,
 		PendingTTL:          12 * time.Hour,
 		Audience:            testAudience,

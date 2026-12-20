@@ -37,7 +37,7 @@ func projectSecret(name, owner, tier, project string) memory.Secret {
 // projectLoader is the Loader of a broker that holds a K3 client, so it serves a tagged secret.
 func projectLoader(store secretstore.Store) policy.Loader {
 	loader := policytest.Loader(store, projectSvc)
-	loader.ProjectChecks = true
+	loader.Configuration.ProjectChecks = true
 	return loader
 }
 
@@ -388,7 +388,7 @@ func TestAMisspelledProjectTagKeyRefusesTheSecret(t *testing.T) {
 	store := memory.New(stored...)
 	for _, checks := range []bool{true, false} {
 		loader := policytest.Loader(store, projectSvc)
-		loader.ProjectChecks = checks
+		loader.Configuration.ProjectChecks = checks
 		set, err := loader.Load(context.Background())
 		if err != nil {
 			t.Fatalf("Load (project checks %v): %v", checks, err)

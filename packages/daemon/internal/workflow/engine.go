@@ -99,6 +99,11 @@ type Config struct {
 	// no one. A workflow boot never leaves it empty: it refuses a review App that names no login
 	// (daemon.appLoginsAtBoot).
 	ReviewAppLogin string
+	// CommentReviews is the project's `review_on_github: comment` (config.Project.CommentReviews):
+	// its reviewer submits a COMMENT on GitHub and sends its verdict at its completion, so no
+	// review of the review App decides a round or answers one (DecidesRound, reviewersAnswer), the
+	// reviewer's own included. False lets the reviewer's own review decide its round.
+	CommentReviews bool
 	// Repositories is the daemon's in-memory view of the project's repositories, which the workflow
 	// records an issue's repository and default branch from when it first records the issue.
 	Repositories Repositories

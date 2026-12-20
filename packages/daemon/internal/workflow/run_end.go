@@ -61,7 +61,8 @@ type runAt struct {
 // after the parts of moves that read the start a move made, which wait for the issue's handed starts
 // (afterStarts). settled says the fact's runs are settled already: an engine and the admission that
 // holds it share one fact. endedRuns is each issue a run of which the workflow core's settle ended
-// (EndRun), whose next change the settle judges again (changeAfterRunEnds).
+// (EndRun), whose next change the settle judges again (changeAfterRunEnds). slotStarts is each issue
+// the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -72,6 +73,7 @@ type factRuns struct {
 	owesSlot      bool
 	parentChanged bool
 	endedRuns     map[string]bool
+	slotStarts    []string
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -401,6 +403,27 @@ func SlotOwedAccounted(ctx context.Context) {
 func noteSlotOwed(ctx context.Context) {
 	if runs, err := factRunsOf(ctx); err == nil {
 		runs.owesSlot = true
+	}
+}
+
+// SlotStartsAtSettle is each issue, once, whose start that waits for a slot the fact's settle wrote
+// (startOrOwe): a start the workflow core owed at once for a start handed to it (giveStarts), the
+// return out of awaiting_children's among them, or one the settle made itself. Admission's pass ran
+// before the settle, so its line held no such start, and admission owes the pass that holds it
+// (admit's Admission.SettleFact).
+func SlotStartsAtSettle(ctx context.Context) []string {
+	runs, _ := factRunsOf(ctx)
+	if runs == nil {
+		return nil
+	}
+	return runs.slotStarts
+}
+
+// noteSlotStart records issue in SlotStartsAtSettle where ctx's fact is settling: a start a handler
+// wrote before the settle stands in the line of the pass that fact runs.
+func noteSlotStart(ctx context.Context, issue string) {
+	if runs, err := factRunsOf(ctx); err == nil && runs.settled && !slices.Contains(runs.slotStarts, issue) {
+		runs.slotStarts = append(runs.slotStarts, issue)
 	}
 }
 

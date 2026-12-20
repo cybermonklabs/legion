@@ -1,6 +1,7 @@
 package metrics
 
 import (
+	"math"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -92,6 +93,37 @@ func TestADeclaredCounterReadsZeroBeforeItsFirstIncrement(t *testing.T) {
 	if body, want := scrape(t, r), help+"envoy_test_declared_total 1\n"+
 		labelledHelp+`envoy_test_labelled_total{kind="repair"} 1`+"\n"+undeclared; body != want {
 		t.Fatalf("after one increment of each declared series the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+// A float gauge writes each value its function computes at the scrape as the text format writes a
+// float: a fraction as it is, a value that is not a number as NaN, never as a zero, and the
+// infinities as +Inf and -Inf. An int64 gauge beside it keeps its integer sample.
+func TestAFloatGaugeWritesNaNAsNaN(t *testing.T) {
+	var value atomic.Uint64
+	r := New()
+	r.NewFloatGaugeFunc("envoy_test_age_seconds", "Seconds the test's observation is old", func() float64 {
+		return math.Float64frombits(value.Load())
+	})
+	r.NewGaugeFunc("envoy_test_revision", "The revision the test holds", func() int64 { return 7 })
+	for _, row := range []struct {
+		value  float64
+		sample string
+	}{
+		{math.NaN(), "NaN"},
+		{0, "0"},
+		{599.5, "599.5"},
+		{600, "600"},
+		{math.Inf(1), "+Inf"},
+		{math.Inf(-1), "-Inf"},
+	} {
+		value.Store(math.Float64bits(row.value))
+		body := scrape(t, r)
+		for _, line := range []string{"# TYPE envoy_test_age_seconds gauge\n", "\nenvoy_test_age_seconds " + row.sample + "\n", "\nenvoy_test_revision 7\n"} {
+			if !strings.Contains(body, line) {
+				t.Fatalf("scrape of %v lacks %q:\n%s", row.value, line, body)
+			}
+		}
 	}
 }
 

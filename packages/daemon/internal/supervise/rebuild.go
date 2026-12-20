@@ -384,6 +384,9 @@ func (m *Machine) giveBackHeld() {
 //     hello; otherwise the registration is stopped and each is zeroed (keepRowsProcess).
 //   - podLoad: kept where the row records the process whose load it holds, since a load has a
 //     bound once started; otherwise ended (keepRowsProcess).
+//   - workedCopies: kept where the row records the process memory holds, since that process's
+//     jobs go on in each copy its agent took a phase task in, and the build adds the copy of the
+//     acknowledged task the row holds; otherwise begun again, as a daemon start begins it.
 //
 // The claim's enrollment is the row's: one memory holds and the row does not is revoked at the
 // broker, as the boot revokes one its repair detaches (internal/daemon's supervisor.restore). What
@@ -410,6 +413,11 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	}
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
+	}
+	if process == nil || row.Locator == nil || row.Locator.Incarnation != process.Incarnation {
+		// The jobs of a process the row does not record end with it (stopPrevious, below), and a
+		// process memory no longer holds has ended (letGo).
+		m.workedCopies = nil
 	}
 	m.build(row, doubtEventRefusedWrite)
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {

@@ -641,7 +641,7 @@ test("a keyboard move into a collapsed rail that the server refuses gives the fo
   }
 });
 
-// Another tab's Hide Icebox & Done draws Icebox as a rail while the focus stays here, on a card
+// Another tab's Hide Icebox and Done draws Icebox as a rail while the focus stays here, on a card
 // a keyboard move put in Icebox and whose answer is still out. The card's node goes away and
 // the focus goes to the rail, as it does for a card moved into a collapsed rail.
 test("Icebox hidden while a keyboard move's card stands in it gives the focus to its rail", async () => {
@@ -2091,7 +2091,7 @@ function LocationSearch(): ReactNode {
  *  only while a narrowing is on. */
 async function openFilters(): Promise<void> {
   const user = userEvent.setup();
-  const disclosure = await screen.findByRole("button", { name: /^Filters( · \d+)?$/ });
+  const disclosure = await screen.findByRole("button", { name: /^Filter( · \d+)?$/ });
   if (disclosure.getAttribute("aria-expanded") === "false") {
     await user.click(disclosure);
   }
@@ -2208,7 +2208,7 @@ test("Roots only keeps only issues with no parent, counts on the trigger, and li
     expect(screen.getByText("Root")).toBeTruthy();
     expect(screen.queryByText("Child")).not.toBeInTheDocument();
     expect(screen.getByTestId("location-search").textContent).toBe("?roots=1");
-    expect(screen.getByRole("button", { name: "Filters · 1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toBeTruthy();
 
     await user.click(roots());
     expect(screen.getByTestId("location-search").textContent).toBe("");
@@ -2367,6 +2367,24 @@ test("a ?q= over the cap from a link is cut on a code point, never leaving half 
   }
 });
 
+// The Board's search matches an issue's key and title alone (`issue-filters.ts`), where the
+// List's matches more fields, so its placeholder says what it matches.
+test("the Board's search box says it matches a key or a title", async () => {
+  const { getMyState, listIssues, view } = renderControlRow([issue({ title: "Core work" })]);
+  try {
+    await screen.findByText("Core work");
+    expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveAttribute(
+      "placeholder",
+      "Search by key or title"
+    );
+  } finally {
+    view.unmount();
+    getMyState.mockRestore();
+    listIssues.mockRestore();
+    window.localStorage.clear();
+  }
+});
+
 test("collapses filter controls by default and retains the disclosure preference per login", async () => {
   const user = userEvent.setup();
   window.localStorage.clear();
@@ -2374,20 +2392,20 @@ test("collapses filter controls by default and retains the disclosure preference
 
   try {
     await screen.findByText("Core work");
-    const disclosure = screen.getByRole("button", { name: "Filters" });
+    const disclosure = screen.getByRole("button", { name: "Filter" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("button", { name: "Labels" })).not.toBeInTheDocument();
 
     await user.click(disclosure);
     await user.click(screen.getByRole("button", { name: "Needs you" }));
-    expect(screen.getByRole("button", { name: "Filters · 1" })).toHaveAttribute(
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toHaveAttribute(
       "aria-expanded",
       "true"
     );
 
-    await user.click(screen.getByRole("button", { name: "Filters · 1" }));
+    await user.click(screen.getByRole("button", { name: "Filter · 1" }));
     await user.click(within(bar()).getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filters" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
     expect(
       window.localStorage.getItem(userPreferenceStorageKey("alice", "project.issue-filters"))
     ).toBe("collapsed");
@@ -2409,7 +2427,7 @@ test("collapses a saved filter disclosure when no filters are active", async () 
   try {
     await screen.findByText("Core work");
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: "Filters" })).toHaveAttribute(
+      expect(screen.getByRole("button", { name: "Filter" })).toHaveAttribute(
         "aria-expanded",
         "false"
       )
@@ -2444,7 +2462,7 @@ test("a pending viewer keeps a URL-only filter disclosure collapsed without pers
   );
 
   try {
-    const disclosure = await screen.findByRole("button", { name: "Filters · 1" });
+    const disclosure = await screen.findByRole("button", { name: "Filter · 1" });
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
     expect(window.localStorage.getItem(pendingKey)).toBeNull();
   } finally {
@@ -2464,7 +2482,7 @@ test("a ?status= in the URL is neither counted nor chipped by the control row", 
   );
 
   try {
-    await screen.findByRole("button", { name: "Filters · 1" });
+    await screen.findByRole("button", { name: "Filter · 1" });
     expect(screen.queryByRole("button", { name: "Status" })).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: "Remove Status: Done filter" })
@@ -2494,10 +2512,10 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
 
   try {
     await screen.findByText("Core work");
-    const trigger = screen.getByRole("button", { name: "Filters · 1" });
+    const trigger = screen.getByRole("button", { name: "Filter · 1" });
     // Nothing is stored and a filter is on: the panel stands open, as the stored choice says.
     expect(trigger).toHaveAttribute("aria-expanded", "true");
-    const panel = screen.getByRole("dialog", { name: "Filters" });
+    const panel = screen.getByRole("dialog", { name: "Filter" });
     // The focus starts where the page starts, not on the panel's first control.
     expect(within(panel).getByRole("button", { name: "Labels · 1" })).not.toHaveFocus();
     expect(document.activeElement).toBe(document.body);
@@ -2510,7 +2528,7 @@ test("a panel the stored choice opens as the Board loads takes no focus, and a p
     await user.click(trigger);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     expect(
-      within(screen.getByRole("dialog", { name: "Filters" })).getByRole("button", {
+      within(screen.getByRole("dialog", { name: "Filter" })).getByRole("button", {
         name: "Remove Label: bug filter",
       })
     ).toHaveFocus();
@@ -2529,7 +2547,7 @@ test("the trigger's press either way, Escape and a press outside that closes the
 
   try {
     await screen.findByText("Core work");
-    const trigger = screen.getByRole("button", { name: "Filters" });
+    const trigger = screen.getByRole("button", { name: "Filter" });
     await user.click(trigger);
     expect(window.localStorage.getItem(PANEL_CHOICE)).toBe("expanded");
     await user.click(trigger);
@@ -2565,14 +2583,14 @@ test("nothing but the reader's open and close writes the stored choice: not a pr
   );
 
   try {
-    await screen.findByRole("button", { name: "Filters · 2" });
-    const trigger = screen.getByRole("button", { name: "Filters · 2" });
+    await screen.findByRole("button", { name: "Filter · 2" });
+    const trigger = screen.getByRole("button", { name: "Filter · 2" });
     expect(trigger).toHaveAttribute("aria-expanded", "false");
     // A press while the panel is shut.
     await user.click(screen.getByRole("searchbox", { name: "Search issues" }));
     // A chip's removal.
     await user.click(screen.getByRole("button", { name: "Remove Needs you filter" }));
-    expect(screen.getByRole("button", { name: "Filters · 1" })).toBe(trigger);
+    expect(screen.getByRole("button", { name: "Filter · 1" })).toBe(trigger);
     expect(storage.writes.filter(([key]) => key === PANEL_CHOICE)).toEqual([]);
 
     // One open, one close, and between them a pick in the Labels list and the Escape that
