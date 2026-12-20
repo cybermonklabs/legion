@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -297,14 +299,19 @@ const twoRelaysDeleted = "consumer deletes during their overlap, want none"
 //
 // Each listener's session-consumer connection goes through a proxy of its own; the first one's
 // keeps the server's end of a connection whose client goes (testnats.Proxy.KeepServerEnds), so the
-// server still holds the lost pull's request through the old connection's subscription. The second
-// listener, of the same machine id, takes the durable binding while the first holds it, and its
-// relay's first pull request marks its request live. The deletes are counted from the JetStream
-// API requests on the server: a subscription of the test's own on the consumer's delete subject,
-// from before the second listener's relay starts until the message reaches the session. The store
-// point is the first relay's first pull request on a new connection after the reconnect, the last
-// act of its restart. The rig's ack wait is the consumers' bus.SessionConsumerAckWait, 60 s, above
-// L + D + 1 s and the slowest confirmation of a fence (30 + 5 + 1 + 1.9 s).
+// server still holds the lost pull's request through the old connection's subscription. Both
+// listeners, of the same machine id, take the durable binding while no pull request waits on the
+// session's consumer, and each relay's first restart waits on its listener's session lock until
+// both listings are made. Each first restart then keeps the consumer its listing read with no
+// consumer call (bus.SessionConsumers.KeepListed), so the one restart that runs under the other
+// relay's live pull request is the one after the reconnect. The reconnect comes once the server
+// reports both relays' pull requests waiting: the proxy records a pull request as it reads it,
+// before the server holds it. The deletes are counted from the JetStream API requests on the
+// server: a subscription of the test's own on the consumer's delete subject, from before the relays
+// take the binding until the message reaches the session. The store point is the first relay's
+// first pull request on a new connection after the reconnect, the last act of its restart. The
+// rig's ack wait is the consumers' bus.SessionConsumerAckWait, 60 s, above L + D + 1 s and the
+// slowest confirmation of a fence (30 + 5 + 1 + 1.9 s).
 func TestTwoRelaysOfOneSessionDeleteNoConsumerUnderEachOtherAcrossAnInPlaceReconnect(t *testing.T) {
 	// Not parallel: a fence of a waiting request holds the session's messages about 35 s.
 	url := testnats.URL(t)
@@ -320,33 +327,56 @@ func TestTwoRelaysOfOneSessionDeleteNoConsumerUnderEachOtherAcrossAnInPlaceRecon
 	settled, settledSeq := first.storeEvent(t, agent)
 	requireFrames(t, standIn.receive(t, 1), settled)
 	awaitAcked(t, first.consumers, sessionID, settledSeq)
-	firstPull := first.awaitPull(t, "the first relay's pull request", consumer, 0, func(testnats.PullRequest) bool { return true })
+	// A relay's first restart keeps the consumer with no call only where its listing reads no
+	// waiting pull request, so the first relay's pull ends before either listener lists it.
+	first.relays.setOwned(false)
+	awaitWaitingRequests(t, first.consumers, sessionID, 0)
 
-	deletes := make(chan *natsgo.Msg, 64)
+	var deletesMu sync.Mutex
+	var deletes []time.Time
 	deleteSubject := "$JS.API.CONSUMER.DELETE." + bus.Stream + "." + consumer
-	if _, err := direct.ChanSubscribe(deleteSubject, deletes); err != nil {
+	if _, err := direct.Subscribe(deleteSubject, func(*natsgo.Msg) {
+		deletesMu.Lock()
+		defer deletesMu.Unlock()
+		deletes = append(deletes, time.Now())
+	}); err != nil {
 		t.Fatalf("subscribe to the consumer's delete requests: %v", err)
 	}
 	if err := direct.FlushWithContext(testwait.Context(t)); err != nil {
 		t.Fatalf("flush the subscription to the consumer's delete requests: %v", err)
 	}
-	second.awaitSessionOn(t, sessionID)
-	second.relays.setOwned(true)
-	second.awaitPull(t, "the second relay's first pull request", consumer, 0, func(testnats.PullRequest) bool { return true })
-	info, err := first.consumers.Info(testwait.Context(t), sessionID)
-	if err != nil {
-		t.Fatalf("read the consumer of %s: %v", sessionID, err)
+	sentDeletes := func() []time.Time {
+		deletesMu.Lock()
+		defer deletesMu.Unlock()
+		return slices.Clone(deletes)
 	}
-	t.Logf("both relays pull: the consumer reports %d waiting pull requests and %d awaiting an ack", info.NumWaiting, info.NumAckPending)
+	second.awaitSessionOn(t, sessionID)
+	firstFrom, secondFrom := len(first.link.Traffic().PullRequests), len(second.link.Traffic().PullRequests)
+	unlockFirst := first.deps.consumers.locks.lock(sessionID)
+	unlockSecond := second.deps.consumers.locks.lock(sessionID)
+	first.relays.setOwned(true)
+	second.relays.setOwned(true)
+	awaitLockUsers(t, &first.deps.consumers.locks, sessionID, 2)
+	awaitLockUsers(t, &second.deps.consumers.locks, sessionID, 2)
+	unlockFirst()
+	unlockSecond()
+	info := awaitWaitingRequests(t, first.consumers, sessionID, 2)
+	firstLive := latestPullOf(t, first, "the first relay", consumer, firstFrom)
+	secondLive := latestPullOf(t, second, "the second relay", consumer, secondFrom)
+	t.Logf("both relays pull: the consumer reports %d waiting pull requests and %d awaiting an ack; the first relay's pull request %s, which the server lists as %v; the second relay's %s, which the server lists as %v",
+		info.NumWaiting, info.NumAckPending, describePull(firstLive), testnats.Subscriptions(t, direct, firstLive.Inbox), describePull(secondLive), testnats.Subscriptions(t, direct, secondLive.Inbox))
 
+	beforeReconnect := len(sentDeletes())
 	first.link.KeepServerEnds()
 	read := len(first.link.Traffic().PullRequests)
+	reconnectAt := time.Now()
 	if err := first.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the first relay's session-consumer connection in place: %v", err)
 	}
 	restarted := first.awaitPull(t, "the first relay's pull request on a new connection after the in-place reconnect, the last act of its restart after the lost pull", consumer, read,
-		func(pull testnats.PullRequest) bool { return pull.Conn != firstPull.Conn })
-	t.Logf("the first relay's restart after its lost pull ended %s after its old pull request", restarted.At.Sub(firstPull.At).Round(time.Millisecond))
+		func(pull testnats.PullRequest) bool { return pull.Conn != firstLive.Conn })
+	t.Logf("the first relay's restart after its lost pull ended %s after its old pull request, with its pull request %s; its connection reconnected at %s",
+		restarted.At.Sub(firstLive.At).Round(time.Millisecond), describePull(restarted), reconnectAt.Format(time.RFC3339Nano))
 	stored, storedSeq := first.storeEvent(t, agent)
 	deadline := time.Now().Add(info.Config.AckWait)
 	timer := time.NewTimer(time.Until(deadline))
@@ -365,12 +395,18 @@ func TestTwoRelaysOfOneSessionDeleteNoConsumerUnderEachOtherAcrossAnInPlaceRecon
 			t.Fatalf("the shared give-up came while session %s waited for the message stored after the restart", sessionID)
 		}
 	}
-	var sent []string
-	for len(deletes) > 0 {
-		request := <-deletes
-		sent = append(sent, request.Subject)
+	sent := sentDeletes()
+	fromReconnect := make([]string, len(sent))
+	for i, at := range sent {
+		fromReconnect[i] = at.Sub(reconnectAt).Round(time.Millisecond).String()
 	}
-	t.Logf("the relays sent %d consumer deletes during their overlap: %v", len(sent), sent)
+	secondPulls, _ := second.pullsOf(consumer, secondFrom)
+	secondRequests := make([]string, len(secondPulls))
+	for i, pull := range secondPulls {
+		secondRequests[i] = describePull(pull)
+	}
+	t.Logf("the relays sent %d consumer deletes during their overlap, %d of them before the reconnect, at %v from the reconnect; the second relay sent the pull requests %v",
+		len(sent), beforeReconnect, fromReconnect, secondRequests)
 	if len(sent) != 0 {
 		t.Fatalf("the two relays of session %s sent %d %s", sessionID, len(sent), twoRelaysDeleted)
 	}
@@ -378,4 +414,30 @@ func TestTwoRelaysOfOneSessionDeleteNoConsumerUnderEachOtherAcrossAnInPlaceRecon
 		t.Fatalf("session %s was not sent the message stored after the restart (%d) before the rig's ack wait (%s) passed", sessionID, storedSeq, info.Config.AckWait)
 	}
 	requireFrames(t, []relayedFrame{*frame}, stored)
+}
+
+// awaitWaitingRequests waits for the server to report n pull requests waiting on sessionID's
+// consumer, and returns the info that reported them.
+func awaitWaitingRequests(t *testing.T, consumers *bus.SessionConsumers, sessionID string, n int) *jetstream.ConsumerInfo {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the server to report %d pull requests waiting on the consumer of %s", n, sessionID), func() (*jetstream.ConsumerInfo, bool) {
+		info, err := consumers.Info(testwait.Context(t), sessionID)
+		return info, err == nil && info.NumWaiting == n
+	})
+}
+
+// latestPullOf is the last pull request for consumer that the proxy of l read at index from or
+// later.
+func latestPullOf(t *testing.T, l *handOverListener, who, consumer string, from int) testnats.PullRequest {
+	t.Helper()
+	pulls, _ := l.pullsOf(consumer, from)
+	if len(pulls) == 0 {
+		t.Fatalf("the proxy of %s read no pull request for consumer %s", who, consumer)
+	}
+	return pulls[len(pulls)-1]
+}
+
+// describePull names pull by its proxy connection, its inbox and when the proxy read it.
+func describePull(pull testnats.PullRequest) string {
+	return fmt.Sprintf("on proxy connection %d to inbox %s at %s", pull.Conn, pull.Inbox, pull.At.Format(time.RFC3339Nano))
 }
