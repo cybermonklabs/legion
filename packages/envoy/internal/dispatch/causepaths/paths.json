@@ -1159,6 +1159,7 @@
       "store.Store.drainSearchItemsQueue",
       "store.Store.fillSearchItemsBatch",
       "store.Store.WriteOwedIssueSearch",
+      "store.Store.NarrowWideIssueSearch",
       "projectowners.giveOnce",
       "store.GitHubSnippets.Publish",
       "store.GitHubSnippets.Claim",

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -60,9 +61,10 @@ var mainIssueRows = []string{
 // main's statement answers over main's rows (mainIssueRows), row for row, rank and score for rank
 // and score: the related-item check's keyword stage (R1), the duplicate check's scores (R2), the
 // related-terms probe (R4) and the term statistics' items (R6). The rows hold a spec-only hit, a
-// title hit, a done issue, an issue of another project, a stale stored vector and a spec row near
-// the tsvector limit (crafted: a null spec row beside a whole row), and are compared in four
-// states: before the cutover, after it with one row narrowed and the rest whole, after the
+// title hit, a done issue, an issue of another project, a stale stored vector, a spec row near the
+// tsvector limit (crafted: a null spec row beside a whole row) and an issue whose whole vector
+// passes the single-row bound, narrowed before the cutover, and are compared in four states: before
+// the cutover (that one narrowed, the rest whole), after it with one row more narrowed, after the
 // narrowing, and after issue-search-widen with a spec version its swap catches up, where main's
 // statements, a build before this one's, read the rows as they stand: each holds its whole vector,
 // the stale one as it was stored.
@@ -84,6 +86,7 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsThroughTheNarrowingAndTheWiden(t
 		{"EQL-4", "Stale plan", "The zebrafish sleeps."},
 		{"EQL-5", "Limit plan", "The zebrafish swims north at the limit."},
 		{"EQLP-1", "Elsewhere", "The zebrafish of another project."},
+		{"EQL-6", "Wide plan", "The zebrafish dives deep. " + searchtest.DistinctWords(store.IssueSearchWholeRewriteBound, " ")},
 	} {
 		project := strings.Split(issue.key, "-")[0]
 		exec("seed "+issue.key, `with i as (
@@ -151,7 +154,12 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsThroughTheNarrowingAndTheWiden(t
 		}
 	}
 
-	compare("before the cutover", mainIssueRows)
+	var wideNarrowed bool
+	if err := database.Pool.QueryRow(ctx, `select not issue_search_whole(i.search) and s.narrowed_before_cut
+		from issues i join issue_spec_search s on s.issue_key = i.key where i.key = 'EQL-6'`).Scan(&wideNarrowed); err != nil || !wideNarrowed {
+		t.Fatalf("before the cutover EQL-6, over the single-row bound, is narrowed %t (%v); want it narrowed", wideNarrowed, err)
+	}
+	compare("before the cutover, EQL-6 narrowed and the rest whole", mainIssueRows)
 	noEarlier := func(context.Context, store.Queryer) (bool, error) { return false, nil }
 	for step := 0; ; step++ {
 		got, err := database.StepIssueSpecSearch(ctx, noEarlier)
@@ -205,7 +213,7 @@ func TestEveryIssueKeywordReaderAnswersMainsRowsThroughTheNarrowingAndTheWiden(t
 	stepWiden := func(what string, until func(store.IssueSearchWidenStep) bool) {
 		t.Helper()
 		for step := 0; ; step++ {
-			got, err := database.StepIssueSearchWiden(ctx)
+			got, err := database.StepIssueSearchWiden(ctx, func(context.Context, store.Queryer) (bool, error) { return false, nil })
 			if err != nil && !errors.Is(err, store.ErrIssueSpecSearchBusy) {
 				t.Fatalf("step the widen to %s: %v", what, err)
 			}

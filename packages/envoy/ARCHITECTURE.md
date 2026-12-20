@@ -41,7 +41,7 @@ The three share one module, which pins their dependency versions, and one image;
 - Dispatch's hourly leased pass (`internal/dispatch/hnswfreeze`) freezes each HNSW heap before wraparound autovacuum is due, on one counted direct PostgreSQL connection, with `INDEX_CLEANUP OFF`, so ordinary autovacuum keeps index cleanup.
   Its live proofs (`internal/dispatch/hnswfreeze/freezetest`, `cmd/dispatch-freeze-test`) are app-owned proof support, not server maintenance.
 
-- Only the triggers that fill them write `artifacts.ref_key` and the `search` columns, and the issue spec table's passes (`store.WriteOwedIssueSearch`, `store.StepIssueSpecSearch`, and `store.StepIssueSearchWiden`, which rebuilds `issues.search_whole` and swaps it in as `issues.search`) the `search` of `issues` and `issue_spec_search`, each from the issue's current key, title and newest spec.
+- Only the triggers that fill them write `artifacts.ref_key` and the `search` columns, and the issue spec table's passes (`store.WriteOwedIssueSearch`, `store.NarrowWideIssueSearch`, which the boot runs before the server serves, `store.StepIssueSpecSearch`, and `store.StepIssueSearchWiden`, which rebuilds `issues.search_whole` and swaps it in as `issues.search`) the `search` of `issues` and `issue_spec_search`, each from the issue's current key, title and newest spec.
   An issue's keyword vector is `issue_search_effective(issues.search, issue_spec_search.search)`: the row alone while it holds weight C, else the row joined with its spec row.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).

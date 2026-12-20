@@ -11,9 +11,13 @@
 -- (issue_spec_search_state.cut_at) the issues trigger writes the key and title alone
 -- (issue_head_vector), and a reader of an issue's keyword vector reads issue_search_effective: the
 -- stored vector where it still holds weight C (a row written whole), else the head joined with the
--- spec row, byte for byte the vector issue_search_vector gives. Before the cutover every row is
--- written whole, so a process of the release before, which reads issues.search alone, finds every
--- issue by its spec.
+-- spec row, byte for byte the vector issue_search_vector gives. Before the cutover a row is written
+-- whole, so a process of the release before, which reads issues.search alone, finds the issue by its
+-- spec, unless its whole vector would hold more lexemes than issue_search_whole_rewrite_bound(): a
+-- write of such a row enters more GIN entries than one transaction writes within 5 s cold, so it is
+-- narrowed then too (narrowed_before_cut), and the release before misses its spec's words while it
+-- serves. The issues trigger keeps a narrowed row's head; the release's boot narrows each row stored
+-- over the bound before it serves, and the owed writes narrow one whose new spec passes it.
 --
 -- A spec whose vector lies within 16 KiB of the tsvector limit (1,048,575 bytes) has a spec row
 -- whose search is null: the 16 KiB leaves room for the head of any title (contracts.IssueTitleMax),
@@ -23,7 +27,8 @@
 -- A version of a primary document writes no issues row (artifact_versions_issues_search): it
 -- records what it owes its issue in issue_search_owed, part 'issue' (before the cutover: issues.search
 -- rewritten whole from the newest spec, so the release before still finds the new spec once the pass
--- has run) and part 'spec' (the spec row written from the newest spec; after the cutover also the
+-- has run, or, for a narrowed row or one whose whole vector would pass the bound, the spec row and the
+-- head) and part 'spec' (the spec row written from the newest spec; after the cutover also the
 -- issue row's head where that row is still whole). A background pass writes each in a bounded
 -- transaction of its own, so the version write enters no spec lexeme in either GIN. lexemes is the
 -- spec's lexeme count, which sizes the pass's batches.
@@ -50,15 +55,18 @@
 -- its new column; issue writes take both tables' row locks, so the migration takes them in the
 -- writers' order, issues first, and waits for either at most 500 ms as 20261101182522 gives. The
 -- rest are new tables, functions and function bodies, so no other table is locked. Rolling back
--- before the cutover is an image rollback; after it, issue-search-widen first (the down file says
--- why).
+-- needs issue-search-widen first once any row is narrowed, before the cutover too (the down file
+-- says why).
 set local lock_timeout = '500ms';
 
 create table issue_spec_search (
   issue_key text primary key references issues (key) on delete cascade,
-  search tsvector
+  search tsvector,
+  narrowed_before_cut boolean not null default false
 );
 create index issue_spec_search_search on issue_spec_search using gin (search) with (fastupdate = off);
+-- The cutover queues each issue narrowed before it for its search table row again, from these few.
+create index issue_spec_search_narrowed_before_cut on issue_spec_search (issue_key) where narrowed_before_cut;
 
 create table issue_spec_search_state (
   id boolean primary key default true check (id),
@@ -136,19 +144,45 @@ language sql stable as $$
   select widen_started_at is not null from issue_spec_search_state
 $$;
 
+-- store.IssueSearchWholeRewriteBound: the most lexemes a row holds whole before the cutover, the
+-- largest count at which each issue write of a whole row measured under 5 s cold.
+create function issue_search_whole_rewrite_bound() returns integer
+language sql immutable parallel safe as $$
+  select 5493
+$$;
+
+-- Before the cutover, and while issue-search-widen has not refused it, the trigger keeps the head of
+-- a row narrowed before it, whichever build writes the row, and writes the head in place of a whole
+-- vector over issue_search_whole_rewrite_bound(), whose spec the owed writes then put in its spec
+-- row. A whole vector within 16 KiB of the tsvector limit stays whole, as its spec row would be null.
 -- search_whole exists only while issue_search_widening(): the widen adds it with widen_started_at
 -- and swaps it in as search when it clears it, each in one transaction.
 create or replace function issues_search() returns trigger language plpgsql as $$
+declare
+  v_cut boolean;
+  v_refused boolean;
+  v_whole tsvector;
 begin
-  if issue_spec_search_cut() and not exists (
+  select cut_at is not null, cut_refused_at is not null into v_cut, v_refused from issue_spec_search_state;
+  if v_cut and not exists (
     select 1 from issue_spec_search s where s.issue_key = new.key and s.search is null
   ) then
     new.search := issue_head_vector(new.key, new.title);
+  elsif not v_cut and not v_refused and exists (
+    select 1 from issue_spec_search s where s.issue_key = new.key and s.narrowed_before_cut and s.search is not null
+  ) then
+    new.search := issue_head_vector(new.key, new.title);
   else
-    new.search := issue_search_vector(new.key, new.title, issue_embedding_spec(new.key));
+    v_whole := issue_search_vector(new.key, new.title, issue_embedding_spec(new.key));
+    if not v_cut and not v_refused and length(v_whole) > issue_search_whole_rewrite_bound()
+        and pg_column_size(v_whole) <= 1048575 - 16384 then
+      new.search := issue_head_vector(new.key, new.title);
+    else
+      new.search := v_whole;
+    end if;
   end if;
   if issue_search_widening() then
-    new.search_whole := issue_search_vector(new.key, new.title, issue_embedding_spec(new.key));
+    new.search_whole := coalesce(v_whole, issue_search_vector(new.key, new.title, issue_embedding_spec(new.key)));
   end if;
   new.title_lexemes := title_lexemes(new.title);
   return new;
@@ -176,8 +210,9 @@ begin
   return null;
 end $$;
 
--- Before the cutover every issue row holds its spec whole, so a spec row changes no reader's
--- vector and queues nothing; the issue row's own rewrite queues the issue.
+-- Before the cutover a spec row changes the vector of this release's readers alone, and only of an
+-- issue narrowed before it, so only such a row queues its issue's search table row then; the term
+-- counts are rebuilt at the cutover (issueSearchTermsReset).
 create function issue_spec_search_queue() returns trigger language plpgsql as $$
 begin
   if issue_spec_search_cut() then
@@ -185,6 +220,8 @@ begin
     insert into search_term_queue (kind, issue_key, part, old_search)
     values ('issue', new.issue_key, 'spec',
             case when tg_op = 'UPDATE' then coalesce(old.search, ''::tsvector) else ''::tsvector end);
+  elsif new.narrowed_before_cut then
+    insert into search_items_queue (kind, item_id) values ('issue', new.issue_key);
   end if;
   return null;
 end $$;

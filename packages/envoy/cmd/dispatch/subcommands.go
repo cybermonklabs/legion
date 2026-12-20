@@ -862,7 +862,9 @@ func keywordVersionsRestore(ctx context.Context, args []string, databaseURL stri
 
 // issueSearchWidenUsage is what `envoy-dispatch issue-search-widen -h` prints.
 const issueSearchWidenUsage = `usage: envoy-dispatch issue-search-widen
-The rollback of the issue spec table's cutover (migration 20261220105300). It rebuilds each issue's whole
+The rollback of the issue spec table (migration 20261220105300), past its cutover or past the narrowing
+of an issue whose whole vector passed the single-row bound before it. Run it with every process of a build
+that reads the issue spec table stopped: it refuses to step while one serves. It rebuilds each issue's whole
 keyword vector online: it adds the column issues.search_whole, which every key and title write and every
 owed write of a spec version keeps from then on; fills it in batches bounded as the fill's are, each
 trying its issues' owner locks; builds its GIN concurrently; then in one transaction that locks issues for
@@ -915,7 +917,7 @@ func issueSearchWiden(ctx context.Context, args []string, databaseURL string, ou
 	var swapped bool
 	var stopped error
 	for {
-		step, err := database.StepIssueSearchWiden(ctx)
+		step, err := database.StepIssueSearchWiden(ctx, processes.IssueSpecSearchInFleet)
 		if err != nil && !errors.Is(err, store.ErrIssueSpecSearchBusy) {
 			stopped = err
 			break

@@ -8,17 +8,19 @@ body: |-
   `issue_spec_search` under an index of its own. A version of an issue's spec now writes no issues
   row: it records what it owes the issue in `issue_search_owed`, and a background worker writes it in
   bounded transactions of its own, from the issue's current title and newest spec, so keyword
-  readers see a new spec about a second later. Until the cutover the worker rewrites an issue's row
-  whole only where its spec holds no more words than a bound measured cold
-  (`store.IssueSearchWholeRewriteBound`); a wider issue keeps its earlier spec's words until the
-  cutover. Once the fill of the spec rows is done and no process of an earlier release serves, a
+  readers see a new spec about a second later. Until the cutover an issue's row stays whole where its
+  whole vector holds no more words than a bound measured cold (`store.IssueSearchWholeRewriteBound`);
+  a wider row is narrowed at once (the server's boot narrows each one stored before it serves), so
+  an earlier release misses such an issue by its spec's words while it serves, and the cutover
+  queues it for search again. Once the fill of the spec rows is done and no process of an earlier
+  release serves, a
   pass sets the cutover; from then on an issue's row holds its key
   and title alone, a pass narrows each stored row, and every keyword reader reads the row joined
   with its spec row, which answers byte for byte what it answered before. A title write no longer
   rewrites an embeddings row that holds a vector: it records the issue in `embeddings_issue_owed`,
   as a spec version does, and meaning search keeps the old vector until the queue writes the new one.
-  Before a rollback past the cutover to an earlier release, run `envoy-dispatch issue-search-widen`,
-  and start the earlier release only once it exits 0: it rebuilds every issue's whole vector online
+  Before a rollback to an earlier release, stop every server of this release and run
+  `envoy-dispatch issue-search-widen`, and start the earlier release only once it exits 0: it rebuilds every issue's whole vector online
   in a new column that writes keep meanwhile, builds its index concurrently, swaps it in as
   `issues.search` in one transaction that waits 1 ms for its lock and ends within 5 s, refuses the
   cutover, and drops the old column. An issue's spec row is deleted with the issue.

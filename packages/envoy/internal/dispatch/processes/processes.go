@@ -325,6 +325,22 @@ func EarlierIssueSpecSearch(ctx context.Context, db store.Queryer) (bool, error)
 		"read whether a Dispatch process of a build that reads issues.search alone is in the fleet")
 }
 
+// selectIssueSpecSearchInFleet finds a server_processes row whose heartbeat is within $1 seconds of
+// now() and whose issue spec registration is above 0, a process of a build that reads
+// issue_search_effective.
+const selectIssueSpecSearchInFleet = `
+	select exists (
+		select from server_processes p join server_process_issue_spec_search s on s.instance = p.instance
+		where p.heartbeat_at > now() - make_interval(secs => $1) and s.issue_spec_search > 0)`
+
+// IssueSpecSearchInFleet reports whether a process of a build that reads issue_search_effective
+// has heartbeated within store.OwnerLockLegacyWindow of the database's now(): issue-search-widen
+// runs only once none has (store.StepIssueSearchWiden).
+func IssueSpecSearchInFleet(ctx context.Context, db store.Queryer) (bool, error) {
+	return earlierInFleet(ctx, db, selectIssueSpecSearchInFleet,
+		"read whether a Dispatch process of a build that reads the issue spec table is in the fleet")
+}
+
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
 // database's now(), the oldest first.
 func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
