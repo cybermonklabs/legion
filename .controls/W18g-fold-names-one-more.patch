@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/threads/EarlierReplies.tsx b/packages/dispatch/web/src/features/threads/EarlierReplies.tsx
+index 333baeb555..37fbe12b51 100644
+--- a/packages/dispatch/web/src/features/threads/EarlierReplies.tsx
++++ b/packages/dispatch/web/src/features/threads/EarlierReplies.tsx
+@@ -40,7 +40,7 @@ export function EarlierReplies({
+         onClick={onToggle}
+         type="button"
+       >
+-        {open ? "Show fewer replies" : earlierRepliesLabel(count)}
++        {open ? "Show fewer replies" : earlierRepliesLabel(count + 1)}
+       </button>
+       {open ? replies(foldId) : null}
+     </>
