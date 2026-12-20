@@ -218,11 +218,13 @@ func holdsInstallationSlot(slots map[string]string) bool {
 func routedOf(name string, serves []string, app bool, secret requests.AirlockSecret) routedSecret {
 	routed := routedSecret{Name: name, Serves: serves, App: app}
 	for _, slot := range slices.Sorted(maps.Keys(secret.Slots)) {
-		if app == strings.HasPrefix(slot, requests.SlotGitHubPrefix) && (app || slot == requests.SlotValue) {
+		account, installation := strings.CutPrefix(slot, requests.SlotGitHubPrefix)
+		switch {
+		case app && installation:
 			routed.Tokens = append(routed.Tokens, secret.Slots[slot])
-			if app {
-				routed.Accounts = append(routed.Accounts, strings.TrimPrefix(slot, requests.SlotGitHubPrefix))
-			}
+			routed.Accounts = append(routed.Accounts, account)
+		case !app && slot == requests.SlotValue:
+			routed.Tokens = append(routed.Tokens, secret.Slots[slot])
 		}
 	}
 	return routed
