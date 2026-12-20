@@ -699,6 +699,33 @@ GitHub release notes.
 Packing with the committed source manifest is refused by the prepack, because such a tarball would
 point OMP at an extension file it does not contain.
 
+The bundle loads on two hosts: the Oh My Pi fork the repository pins (`.omp-pin`) and upstream Oh
+My Pi, which a person's own install may run. Each host serves an extension its own modules for
+`@oh-my-pi/*`, and refuses to load the whole extension when the bundle statically imports a name its
+module lacks. Upstream also resolves a dynamic `import()` of an `@oh-my-pi/pi-tui/` subpath while it
+loads the extension, and refuses the extension when it does not serve that subpath; any other
+dynamic import rejects only when it runs. So neither a namespace import nor a dynamic import makes it
+safe to use something only one host has: the code checks at run time that what it got is there,
+and a pi-tui subpath it imports must be one upstream serves.
+
+`scripts/host-exports.json` records what upstream Oh My Pi serves, with the source tag and binary it
+was read from: it is the one host no CI binary loads. The fork is held by the `*-omp` suites, which
+load the extension in the binary `.omp-pin` names. The pack check (`scripts/pack-check.sh`, the
+`//packages/pi-envoy:pack` target) runs `scripts/host-imports.ts` on the packed bundle, which fails
+on a static import of a name or module the record does not serve and on a dynamic import of a
+pi-tui subpath it lacks. To record upstream, run the probe extension under its binary, from this
+directory:
+
+```sh
+HOST_EXPORTS_OUT=<file> HOME=<empty dir> <omp> --no-extensions -e scripts/host-exports-probe.ts -p probe
+```
+
+The probe writes the file while the host loads it; with an empty `HOME` the run then exits 1 with
+"No default model selected". It imports only the pi-tui subpaths the bundle imports, since upstream
+would refuse the probe too for one it does not serve; a subpath the bundle comes to import joins
+the probe first. Replace the host's `modules` with the file's lists and its `recorded` with the
+binary they came from.
+
 ## The `dispatch` command
 
 The extension registers no Dispatch tool. Agents reach Dispatch through the `dispatch` command in
