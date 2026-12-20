@@ -22,6 +22,7 @@ var requiredTheorems = []string{
 	"AgentSession.noSecondRun", "AgentSession.noEffectAfterLeaseLost", "AgentSession.checkpointKeepsPairs",
 	"AgentSession.cancelKillsRunning", "AgentSession.ackAfterCommit", "AgentSession.noStaleWrite",
 	"AgentSession.endsTurnAfterAllResults", "AgentSession.limitKillsRunning",
+	"AgentSession.noLostInput",
 }
 
 var (

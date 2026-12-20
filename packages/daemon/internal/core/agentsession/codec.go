@@ -23,7 +23,9 @@ func EncodeState(s State) []byte {
 	w.int64(s.Step)
 	w.bool(s.Calling)
 	w.int64(int64(s.Cancel))
+	w.ints(s.Started)
 	w.ints(s.Taken)
+	w.ints(s.Joined)
 	w.ints(s.Waiting)
 	w.count(len(s.Calls))
 	for _, c := range s.Calls {
@@ -61,7 +63,9 @@ func Init(state []byte) (State, error) {
 		Step:    r.int64(),
 		Calling: r.bool(),
 		Cancel:  CancelState(r.enum(uint64(Cancelled))),
+		Started: r.ints(),
 		Taken:   r.ints(),
+		Joined:  r.ints(),
 		Waiting: r.ints(),
 	}
 	if n := r.count(); n > 0 {

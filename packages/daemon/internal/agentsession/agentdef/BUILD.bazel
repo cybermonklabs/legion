@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "agentdef",
-    srcs = ["agentdef.go"],
+    srcs = [
+        "agentdef.go",
+        "modeltable.go",
+    ],
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/agentdef",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -14,7 +17,11 @@ go_library(
 
 go_test(
     name = "agentdef_test",
-    srcs = ["agentdef_test.go"],
+    srcs = [
+        "agentdef_test.go",
+        "modeltable_test.go",
+    ],
+    data = glob(["testdata/**"]),
     embed = [":agentdef"],
     deps = [
         "//packages/daemon/internal/agentsession/event",

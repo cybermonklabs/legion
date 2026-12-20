@@ -24,6 +24,7 @@ go_test(
     srcs = [
         "compact_pairs_test.go",
         "copy_test.go",
+        "inputs_test.go",
         "gen_test.go",
         "lean_test.go",
         "schedule_test.go",

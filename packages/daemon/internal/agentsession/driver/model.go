@@ -41,11 +41,18 @@ type modelResult struct {
 // callModel starts the model call of a turn's step. Each attempt is written as a model_reply,
 // fenced, before the next route is tried; an attempt a cancel request stopped is not written.
 func (s *session) callModel(e core.CallModel) error {
+	if !s.stillCalling(e) {
+		return nil
+	}
 	if s.setupErr != nil {
 		return s.failReply(e, s.setupErr)
 	}
 	if err := s.compactIfFull(); err != nil {
 		return err
+	}
+	if !s.stillCalling(e) {
+		// The compaction failed and stopped the turn.
+		return nil
 	}
 	// Every route's request is built from the window as it stands now, so the one request_seq
 	// recorded on each attempt names what each was sent.
@@ -103,21 +110,38 @@ func (s *session) callModel(e core.CallModel) error {
 	return nil
 }
 
+// stillCalling says whether the core still wants e: an event fed after it was queued, such as a
+// cancel read in the same catch-up, or a failed compaction, may have stopped its turn.
+func (s *session) stillCalling(e core.CallModel) bool {
+	st := s.state
+	return !st.Lost && st.Phase == core.Running && st.Cancel == core.CancelNone && st.Calling && st.Turn == e.Turn && st.Step == e.Step
+}
+
 // modelFinished takes a model call's end: a call no route answered ends its turn at its last
 // recorded attempt, unless a cancel request stopped it. Then the log is fed again, from where it
-// stopped when the call began.
+// stopped when the call began. A call the context window cut also tells Step the context is full,
+// as the backstop of the size trigger, so the session compacts before its next turn rather than
+// fail each one the same way.
 func (s *session) modelFinished(r modelResult) error {
 	s.model = nil
 	if r.err != nil {
 		return r.err
 	}
+	overflow := false
 	if r.out.Answer == nil && !r.run.cancelled.Load() && s.ctx().Err() == nil {
 		if len(r.seqs) == 0 {
 			return s.failReply(core.CallModel{Turn: r.run.turn, Step: r.run.step}, errors.New("the model call recorded no attempt"))
 		}
 		s.terminal[r.seqs[len(r.seqs)-1]] = faultOf(r.out.Code)
+		overflow = r.out.Code == event.CodeContextOverflow
 	}
-	return s.catchUp()
+	if err := s.catchUp(); err != nil {
+		return err
+	}
+	if overflow && !s.state.Compacting {
+		s.step(core.ContextFull{})
+	}
+	return nil
 }
 
 // failReply records a model call that could not be made, as a failed attempt that ends its turn
@@ -144,10 +168,11 @@ func (s *session) client() modelcall.Client {
 		Session: modelcall.Session{ID: s.id, Root: s.head.Spec.Root, Agent: s.head.Spec.Agent}}
 }
 
-// compactIfFull tells Step the context is full when the next request would pass CompactAt, and
-// carries out the compaction it asks for before the request is built.
+// compactIfFull tells Step the context is full when the next request would pass the compaction
+// size, and carries out the compaction it asks for before the request is built.
 func (s *session) compactIfFull() error {
-	if s.d.cfg.CompactAt <= 0 || s.state.Compacting || s.estimate() <= s.d.cfg.CompactAt {
+	at := s.compactAt()
+	if at <= 0 || s.state.Compacting || s.estimate() <= at {
 		return nil
 	}
 	effects := s.apply(core.ContextFull{})
@@ -157,6 +182,19 @@ func (s *session) compactIfFull() error {
 		}
 	}
 	return nil
+}
+
+// compactAt is the request size, in estimated tokens, above which the session compacts: the
+// configured one, or by default windowShare of the context window of the model the first route
+// calls; 0 when neither is known.
+func (s *session) compactAt() int {
+	if s.d.cfg.CompactAt != CompactAtWindow {
+		return s.d.cfg.CompactAt
+	}
+	if len(s.routes) == 0 {
+		return 0
+	}
+	return int(float64(s.routes[0].Entry.ContextWindow) * windowShare)
 }
 
 // estimate is the next request's size in tokens, at four bytes a token: its head, the window's
@@ -177,13 +215,14 @@ func (s *session) estimate() int {
 }
 
 // compact writes the checkpoint Step asked for: the items that open the next window, by the
-// methods of the definition's compaction order for the request in turn until one produces them,
-// the core's state after the event at CoversTo, the head of the next window, and each method that
-// fell through, with why and what it spent. When none does, it writes one compaction_failed, which
-// tells Step, and so ends a running turn with context_overflow.
+// methods of the definition's compaction order for the request in turn until one produces them;
+// the core's state and the facts as of CoversTo, so a resume from it reports the same sums; the
+// head of the next window; what the method spent; and each method that fell through, with why and
+// what it spent. When none does, it writes one compaction_failed, which tells Step, and so ends a
+// running turn with context_overflow.
 func (s *session) compact(e core.Compact) error {
 	order := s.def.CompactionOrder(event.Method(e.Method))
-	var attempts []event.Attempt
+	attempts := []event.Attempt{}
 	var spent event.Usage
 	for _, method := range order {
 		items, usage, err := s.windowItems(method, e.CoversTo)
@@ -196,27 +235,29 @@ func (s *session) compact(e core.Compact) error {
 			attempts = append(attempts, event.Attempt{Method: method, Reason: err.Error(), Usage: usage})
 			continue
 		}
-		ev, err := reqctx.Checkpoint(method, e.CoversTo, items, core.EncodeState(s.stateAt(e.CoversTo)), s.newWindowHead())
+		state, f := s.at(e.CoversTo)
+		ev, err := reqctx.Checkpoint(method, e.CoversTo, items, core.EncodeState(state), s.newWindowHead())
 		if err != nil {
 			return err
 		}
-		if attempts != nil {
-			cp, err := event.Decode[event.Checkpoint](ev.Body)
-			if err != nil {
-				return err
-			}
-			cp.Attempts = attempts
-			if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
-				return err
-			}
+		cp, err := event.Decode[event.Checkpoint](ev.Body)
+		if err != nil {
+			return err
+		}
+		cp.Attempts, cp.Usage, cp.Totals = attempts, usage, f.totals
+		if cp.Totals.ChangedFiles == nil {
+			cp.Totals.ChangedFiles = []string{}
+		}
+		if f.turn.Turn > 0 {
+			cp.Turn = &f.turn
+		}
+		if ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, cp); err != nil {
+			return err
 		}
 		return s.writeEvent(ev)
 	}
 	if order == nil {
 		order = []event.Method{}
-	}
-	if attempts == nil {
-		attempts = []event.Attempt{}
 	}
 	return s.write(event.KindCompactionFailed, event.CompactionFailed{Order: order, Attempts: attempts, Usage: spent,
 		Reason: "no method of the order produced a checkpoint"})

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -80,54 +79,33 @@ func (s *session) Chunks(ctx context.Context, callID string, from, to int) ([]by
 	return s.log().Chunks(ctx, s.id, callID, from, to)
 }
 
-// sessionEnded is the session_ended body of a child that ends with code: its last reply's
-// messages and a summary of recorded facts.
+// sessionEnded is the session_ended body of a session that ends with code: its last answered
+// reply's messages, and a summary of recorded facts, the session's sums since it opened, which
+// each checkpoint carries over.
 func (s *session) sessionEnded(code core.TurnCode) event.SessionEnded {
-	body := event.SessionEnded{Code: logCode(code), FinalMessage: []event.Item{},
-		Summary: event.Summary{ChangedFiles: []string{}}}
-	results := map[string]event.ResultStatus{}
-	var plans []event.ToolPlanned
+	body := event.SessionEnded{Code: logCode(code), FinalMessage: []event.Item{}, Summary: event.Summary{
+		Model: s.facts.turn.Model, Tokens: s.facts.totals.Tokens,
+		ChangedFiles: append([]string{}, s.facts.totals.ChangedFiles...),
+		DurationMS:   s.d.cfg.Clock.Now().Sub(s.head.CreatedAt).Milliseconds(),
+	}}
 	for _, ev := range s.window.Events {
-		switch ev.Kind {
-		case event.KindModelReply:
-			r, err := event.Decode[event.ModelReply](ev.Body)
-			if err != nil {
-				continue
-			}
-			body.Summary.Model = r.Model
-			body.Summary.Tokens += int64(r.Usage.Input + r.Usage.Output)
-			if r.Fault == nil {
-				var msgs []event.Item
-				for _, item := range r.Items {
-					if item.Type == event.ItemMessage && item.Role == event.RoleAssistant {
-						msgs = append(msgs, item)
-					}
-				}
-				if msgs != nil {
-					body.FinalMessage = msgs
-				}
-			}
-		case event.KindToolPlanned:
-			if p, err := event.Decode[event.ToolPlanned](ev.Body); err == nil {
-				plans = append(plans, p)
-			}
-		case event.KindToolResult:
-			if r, err := event.Decode[event.ToolResult](ev.Body); err == nil {
-				results[r.CallID] = r.Status
-			}
-		}
-	}
-	for _, p := range plans {
-		if results[p.CallID] != event.StatusOK {
+		if ev.Kind != event.KindModelReply {
 			continue
 		}
-		for _, path := range changedPaths(p) {
-			if !slices.Contains(body.Summary.ChangedFiles, path) {
-				body.Summary.ChangedFiles = append(body.Summary.ChangedFiles, path)
+		r, err := event.Decode[event.ModelReply](ev.Body)
+		if err != nil || r.Fault != nil {
+			continue
+		}
+		var msgs []event.Item
+		for _, item := range r.Items {
+			if item.Type == event.ItemMessage && item.Role == event.RoleAssistant {
+				msgs = append(msgs, item)
 			}
 		}
+		if msgs != nil {
+			body.FinalMessage = msgs
+		}
 	}
-	body.Summary.DurationMS = s.d.cfg.Clock.Now().Sub(s.head.CreatedAt).Milliseconds()
 	return body
 }
 

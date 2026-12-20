@@ -141,7 +141,9 @@ func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(s.Step)
 	w.Bool(s.Calling)
 	w.Int64(int64(s.Cancel))
+	leancodec.List(w, s.Started, putInt)
 	leancodec.List(w, s.Taken, putInt)
+	leancodec.List(w, s.Joined, putInt)
 	leancodec.List(w, s.Waiting, putInt)
 	leancodec.List(w, s.Calls, PutCall)
 	w.Int64(s.Floor)
@@ -164,7 +166,9 @@ func GetState(r *leancodec.Reader) agentsession.State {
 		Step:       r.Int64(),
 		Calling:    r.Bool(),
 		Cancel:     agentsession.CancelState(r.Int64()),
+		Started:    leancodec.ReadList(r, getInt),
 		Taken:      leancodec.ReadList(r, getInt),
+		Joined:     leancodec.ReadList(r, getInt),
 		Waiting:    leancodec.ReadList(r, getInt),
 		Calls:      leancodec.ReadList(r, GetCall),
 		Floor:      r.Int64(),
@@ -188,16 +192,18 @@ func MarkState(p int64, s agentsession.State) agentsession.State {
 		Step:       leancodec.MarkInt64(p+7, s.Step),
 		Calling:    leancodec.MarkBool(p+8, s.Calling),
 		Cancel:     s.Cancel,
-		Taken:      leancodec.MarkList(p+10, s.Taken, markInt),
-		Waiting:    leancodec.MarkList(p+11, s.Waiting, markInt),
-		Calls:      leancodec.MarkList(p+12, s.Calls, MarkCall),
-		Floor:      leancodec.MarkInt64(p+13, s.Floor),
-		Compacting: leancodec.MarkBool(p+14, s.Compacting),
-		Method:     leancodec.MarkString(p+15, s.Method),
-		CoversTo:   leancodec.MarkInt64(p+16, s.CoversTo),
+		Started:    leancodec.MarkList(p+10, s.Started, markInt),
+		Taken:      leancodec.MarkList(p+11, s.Taken, markInt),
+		Joined:     leancodec.MarkList(p+12, s.Joined, markInt),
+		Waiting:    leancodec.MarkList(p+13, s.Waiting, markInt),
+		Calls:      leancodec.MarkList(p+14, s.Calls, MarkCall),
+		Floor:      leancodec.MarkInt64(p+15, s.Floor),
+		Compacting: leancodec.MarkBool(p+16, s.Compacting),
+		Method:     leancodec.MarkString(p+17, s.Method),
+		CoversTo:   leancodec.MarkInt64(p+18, s.CoversTo),
 		Session:    s.Session,
 		EndCode:    s.EndCode,
-		Lost:       leancodec.MarkBool(p+19, s.Lost),
+		Lost:       leancodec.MarkBool(p+21, s.Lost),
 	}
 }
 

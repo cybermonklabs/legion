@@ -93,6 +93,7 @@ func newHarnessGatewayCommand(stdout, stderr io.Writer) *cobra.Command {
 	}
 	var flags harnessFlags
 	flags.register(cmd)
+	registerHarnessConfig(cmd, nil)
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessGateway(ctx, flags, cmd.InOrStdin(), stdout, logger); err != nil {
@@ -108,6 +109,11 @@ func runHarnessGateway(ctx context.Context, flags harnessFlags, stdin io.Reader,
 	if err := flags.check(); err != nil {
 		return err
 	}
+	stopTracing, err := startTracing(ctx, "gateway")
+	if err != nil {
+		return err
+	}
+	defer stopTracing()
 	log, err := openHarnessLog(ctx, flags, sessionlog.Config{})
 	if err != nil {
 		return err
