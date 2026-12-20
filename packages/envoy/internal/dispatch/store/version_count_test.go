@@ -632,8 +632,9 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	// waits on the fill's row; the third write commits, and the fill's insert, which does nothing
 	// for the middle file, waits on the later file's row the write holds. Each waits on the other,
 	// and Postgres ends the fill's statement: the write's insert then goes on. The fill runs the
-	// batch again, waits on the write's rows, and does nothing for them once the write commits,
-	// and every row equals its count(*).
+	// batch again once the write has committed, does nothing for the rows the writes stored, and
+	// every row equals its count(*). A file of the batch that no write holds gets its row only from
+	// the batch run again, since Postgres rolls back the ended statement whole.
 	//
 	// Postgres checks a waiter for a deadlock once, deadlock_timeout after its wait began, and
 	// ends the statement of the first waiter whose check finds the cycle. So the fill's wait is
@@ -646,14 +647,15 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 	// lasted twice its deadlock_timeout on the server's clock, the second as a margin for the
 	// write's backend to run its check: that path rests on the margin, the other on nothing.
 	// Before the third write commits, a fourth transaction queues for a share lock on
-	// artifact_version_counts, and the insert of the fill's next batch queues behind it, so that
+	// artifact_version_counts, and the insert of the batch the fill runs again queues behind it, so that
 	// batch goes on only once the write has committed: one that went on while the write's insert
 	// had not yet stored the earlier file's row would store it first and close the cycle again,
 	// with the fill waiting first.
 	//
-	// Negative control: FillVersionCounts with no retry of a batch ended by a deadlock fails with
+	// Negative controls: FillVersionCounts with no retry of a batch ended by a deadlock fails with
 	// "FillVersionCounts: fill a batch of artifact_version_counts: ERROR: deadlock detected
-	// (SQLSTATE 40P01)".
+	// (SQLSTATE 40P01)"; one that returns nil on that deadlock leaves the other file of the batch
+	// with no row.
 	t.Run("the fill deadlocked by a write of two files, the later id first, runs its batch again", func(t *testing.T) {
 		ids := []string{
 			fileWithNoRow(t, "fill-cycle-one", 1),
@@ -662,6 +664,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		}
 		slices.Sort(ids)
 		earlier, middle, later := ids[0], ids[1], ids[2]
+		other := fileWithNoRow(t, "fill-cycle-other", 1)
 		writer, writerPID := beginTitlesWrite(t, s, "the write of two files")
 		var maySetDeadlockTimeout bool
 		var writerDeadlockTimeout string
@@ -698,7 +701,7 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 				return lasted, lasted
 			})
 		}
-		holder, holderPID := beginTitlesWrite(t, s, "the hold of the fill's next batch")
+		holder, holderPID := beginTitlesWrite(t, s, "the hold of the batch the fill runs again")
 		held := startBehind(t, holder, holderPID, "the share lock on artifact_version_counts", `lock table artifact_version_counts in share mode`)
 		endWrite(t, third, "the write of the middle file", true)
 		if err := testwait.Receive(t, "the write's version 2 of the earlier file", inserted); err != nil {
@@ -708,13 +711,14 @@ func TestTheVersionCountEqualsTheLiveCountAfterEveryWriter(t *testing.T) {
 		if err := testwait.Receive(t, "the share lock on artifact_version_counts", held); err != nil {
 			t.Fatalf("the share lock on artifact_version_counts: %v", err)
 		}
-		endWrite(t, holder, "the hold of the fill's next batch", false)
+		endWrite(t, holder, "the hold of the batch the fill runs again", false)
 		if err := testwait.Receive(t, "FillVersionCounts", filled); err != nil {
 			t.Fatalf("FillVersionCounts: %v", err)
 		}
 		requireVersionCountEqualsLive(t, ctx, s.Pool, earlier, "the earlier file of the cycle", 2)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, middle, "the middle file the third write held", 2)
 		requireVersionCountEqualsLive(t, ctx, s.Pool, later, "the later file of the cycle", 2)
+		requireVersionCountEqualsLive(t, ctx, s.Pool, other, "the other file of the batch, which only the batch run again stores", 1)
 		assertNoWrongVersionCount(t, ctx, s, "after the fill's batch ran again")
 	})
 
