@@ -24,6 +24,23 @@ func StartOnMemoryFilesystem(t testing.TB) (*Server, string) {
 	return server, server.URL()
 }
 
+// StartClusterOnMemoryFilesystem is StartCluster with every member's directory, and with it its
+// JetStream store, made under /dev/shm and removed when the test ends. A Raft member syncs each
+// term and vote to its store before it sends a vote request or grants a vote (nats-server's
+// writeTermVote), so every election waits on the store's disk. nats-server v2.15.4 starts a new
+// cluster's meta group as a recovering one, so no member's empty log counts toward a quorum and the
+// first leader needs every member's vote in one term (raft.go runAsCandidate, processVoteRequest):
+// a disk whose sync takes seconds can split that vote term after term. On a memory filesystem the
+// sync waits on no disk. Before it starts a member it fails the test when /dev/shm is no memory
+// filesystem (requireMemoryFilesystem): it never falls back to a store on disk.
+func StartClusterOnMemoryFilesystem(t testing.TB, n int) *Cluster {
+	t.Helper()
+	requireMemoryFilesystem(t, memoryRoot)
+	cluster := noFileStoreLimit.startCluster(t, memoryRoot, n, "")
+	cluster.awaitInitial(t)
+	return cluster
+}
+
 // requireMemoryFilesystem fails t, naming path and what it found there, unless path is on a
 // memory filesystem, tmpfs or ramfs (memoryFilesystem).
 func requireMemoryFilesystem(t testing.TB, path string) {

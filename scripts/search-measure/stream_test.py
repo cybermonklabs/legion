@@ -11,7 +11,8 @@ What the load hands psql is read back here as PostgreSQL reads COPY's text forma
 a line that is only `\.`, which psql reads as the end of a COPY's data, is held to loading whole
 without a server. One test does need a server: it runs `load_fixture.copy()` through the real psql
 into a database of its own, which it drops after, and reads each value back. Its server is
-SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN; with neither set, as in CI, it skips.
+SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set it skips, and under GITHUB_ACTIONS it
+fails: the CI target starts its own Postgres (//scripts/search-measure:unittest_test's postgres service).
 """
 
 import sys
@@ -490,13 +491,18 @@ class CopyTextFormatTest(unittest.TestCase):
 class CopyIntoPostgresTest(unittest.TestCase):
     """load_fixture.copy run by the real psql against a real server, and every value read back.
 
-    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN, and the test skips when neither
-    is set. It copies into a database of its own, named afresh for each run, and drops it after."""
+    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set the test skips, and
+    under GITHUB_ACTIONS it fails, since the CI target starts a Postgres and sets LEGION_TEST_PG_DSN: a skip
+    there would be a pass that tested nothing. It copies into a database of its own, named afresh for each
+    run, and drops it after."""
 
     def setUp(self):
         server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
         if not server:
-            self.skipTest("no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN")
+            missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                self.fail(missing + "; under GITHUB_ACTIONS a test this run cannot serve fails, never skips")
+            self.skipTest(missing)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})
