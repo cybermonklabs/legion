@@ -773,17 +773,6 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			}
 		}
 		n := len(tokens)
-		if p.restartAt > 0 && n >= p.restartAt && !fired("restartAt") {
-			w.fire("restartAt")
-			w.m.restart()
-		}
-		if p.loseAt > 0 && n >= p.loseAt && !fired("loseAt") {
-			w.fire("loseAt")
-			w.m.lose()
-			if s := w.holder(alive); s != nil {
-				s.kill()
-			}
-		}
 		if p.killOnStart > 0 && n >= p.killOnStart && !fired("killOnStart") {
 			if s := w.holder(alive); s != nil {
 				w.fire("killOnStart")
@@ -794,6 +783,19 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			if s := w.holder(alive); s != nil {
 				w.fire("pauseOnStart")
 				w.pause(s)
+			}
+		}
+		// The executor faults come after the holder's: a machine loss kills the holder, which would
+		// leave a kill or pause of the holder at the same start nothing to act on.
+		if p.restartAt > 0 && n >= p.restartAt && !fired("restartAt") {
+			w.fire("restartAt")
+			w.m.restart()
+		}
+		if p.loseAt > 0 && n >= p.loseAt && !fired("loseAt") {
+			w.fire("loseAt")
+			w.m.lose()
+			if s := w.holder(alive); s != nil {
+				s.kill()
 			}
 		}
 		if p.cancelAt > 0 && n >= p.cancelAt && !fired("cancelAt") {
@@ -939,7 +941,18 @@ func (w *simWorld) submitAll(gl *gatewayLog) *ackSet {
 	}
 	go func() {
 		defer close(acks.done)
+		sent := map[string]bool{}
 		for _, u := range w.plan.inputs {
+			if u == w.plan.dupInTurn && sent[u] {
+				// The repeat the plan names goes once a turn is open, so it meets a running turn.
+				if err := within("a turn to open before the repeat of "+u, func() bool {
+					snap, err := w.db.log.Load(w.ctx, w.sid)
+					return err == nil && snap.Head.OpenTurn != 0
+				}); err != nil {
+					w.t.Error(err)
+				}
+			}
+			sent[u] = true
 			answered := false
 			for range 5 {
 				got := <-w.front.submit(w.sid, u, "input "+u)
