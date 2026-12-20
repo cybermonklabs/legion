@@ -3,7 +3,7 @@
 //
 // Usage, from anywhere, with the repository's root, a git checkout:
 //
-//	sleeplist check -root <dir> [-data <dir>] -base <commit> -base-list <file> -base-tree <dir> -base-files <file> [-base-seed <file>] [-renames <file>]
+//	sleeplist check -root <dir> [-data <dir>] -base <commit> -base-list <file> -base-tree <dir> -base-files <file> [-base-seed <file>] [-renames <file>] [-entry <commit> -entry-list <file> -entry-seed <file> -entry-tree <dir> -entry-files <file> -entry-renames <file> -after-entry-renames <file> [-census <commit> -census-tree <dir> -census-files <file>]]
 //	sleeplist check -root <dir> [-data <dir>] -no-base
 //	sleeplist census -root <dir>
 //
@@ -22,8 +22,16 @@
 // (Scope.Unread), and judges the list against the list and the seed at that commit, which
 // -base-list and -base-seed give as files (an absent -base-seed: the base holds no seed), and,
 // where the base holds #6934's list, the seed against the census of the base's tree
-// (testsleep.Compare). It reads the moved files' sleeps at the base with git, and refuses a change
-// whose move group lost a sleep while a new file the rule does not read holds one
+// (testsleep.Compare). With -entry, in a merged range whose base holds #6934's list, that first
+// expansion is the entry's own: the list and the seed at the entry, which -entry-list and
+// -entry-seed give as files, are judged against the base along the relation from the base to the
+// entry (its tree, which -entry-files and -entry-tree give as -base-files and -base-tree give the
+// base's, and git's renames, -entry-renames), the entry's seed against the census of the tree it was
+// merged onto (-census, -census-files and -census-tree, in the same form; the base's tree where
+// -census is absent), and the head's list and seed against the entry's, which only get shorter,
+// along the relation from the entry to the head (-after-entry-renames). It reads the moved files'
+// sleeps at the base with git, and refuses a
+// change whose move group lost a sleep while a new file the rule does not read holds one
 // (Scope.Unrecorded). With -no-base, for a run that has no base, it judges the list against the
 // seed alone and says that this proves no shrink-only result. Each finding is one line,
 // "<file>:<line>[:<column>]: testsleep: <detail>", on standard error. It exits 0 with no finding,
@@ -55,7 +63,7 @@ func main() {
 
 func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 || args[0] != "check" && args[0] != "census" {
-		fmt.Fprintln(stderr, "usage: sleeplist check -root <dir> [-data <dir>] (-base <commit> -base-list <file> -base-tree <dir> -base-files <file> [-base-seed <file>] [-renames <file>] | -no-base) | sleeplist census -root <dir>")
+		fmt.Fprintln(stderr, "usage: sleeplist check -root <dir> [-data <dir>] (-base <commit> -base-list <file> -base-tree <dir> -base-files <file> [-base-seed <file>] [-renames <file>] [-entry <commit> -entry-list <file> -entry-seed <file> -entry-tree <dir> -entry-files <file> -entry-renames <file> -after-entry-renames <file> [-census <commit> -census-tree <dir> -census-files <file>]] | -no-base) | sleeplist census -root <dir>")
 		return 2
 	}
 	flags := flag.NewFlagSet("sleeplist "+args[0], flag.ContinueOnError)
@@ -67,6 +75,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	baseTree := flags.String("base-tree", "", "the base's go.work, go.mod files and maps, as a directory")
 	baseFiles := flags.String("base-files", "", "the base's paths, as git ls-tree -r --name-only prints them, as a file")
 	renames := flags.String("renames", "", "the renames between the base and the head, as git diff -M --name-status prints them, as a file")
+	entry := flags.String("entry", "", "in a merged range whose base holds #6934's list, the first first-parent entry that adds the seed")
+	entryList := flags.String("entry-list", "", "the list at that entry, as a file")
+	entrySeed := flags.String("entry-seed", "", "the seed at that entry, as a file")
+	entryTree := flags.String("entry-tree", "", "that entry's go.work, go.mod files and maps, as a directory")
+	entryFiles := flags.String("entry-files", "", "that entry's paths, as git ls-tree -r --name-only prints them, as a file")
+	entryRenames := flags.String("entry-renames", "", "the renames between the base and that entry, as git diff -M --name-status prints them, as a file")
+	afterEntryRenames := flags.String("after-entry-renames", "", "the renames between that entry and the head, as git diff -M --name-status prints them, as a file")
+	censusAt := flags.String("census", "", "the commit that entry was merged onto, where it is not the base")
+	censusTree := flags.String("census-tree", "", "that commit's go.work, go.mod files, maps and seed's files, as a directory")
+	censusFiles := flags.String("census-files", "", "that commit's paths, as git ls-tree -r --name-only prints them, as a file")
 	data := flags.String("data", "", "the directory of the Bazel test's data, which holds each module root")
 	noBase := flags.Bool("no-base", false, "the run has no base")
 	if err := flags.Parse(args[1:]); err != nil || *root == "" || flags.NArg() > 0 {
@@ -89,9 +107,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 0
 	}
-	withBase := *baseList != "" || *baseSeed != "" || *baseTree != "" || *baseFiles != "" || *renames != ""
-	if *noBase == (*base != "") || *noBase && withBase || *base != "" && (*baseList == "" || *baseTree == "" || *baseFiles == "") {
-		fmt.Fprintln(stderr, "sleeplist check: give -base <commit> with -base-list, -base-tree and -base-files, and -base-seed and -renames where the run has them, or -no-base")
+	entryFlags := []string{*entry, *entryList, *entrySeed, *entryTree, *entryFiles, *entryRenames, *afterEntryRenames}
+	entryGiven := slices.ContainsFunc(entryFlags, func(value string) bool { return value != "" })
+	censusGiven := *censusAt != "" || *censusTree != "" || *censusFiles != ""
+	withBase := *baseList != "" || *baseSeed != "" || *baseTree != "" || *baseFiles != "" || *renames != "" || entryGiven || censusGiven
+	if *noBase == (*base != "") || *noBase && withBase || *base != "" && (*baseList == "" || *baseTree == "" || *baseFiles == "") ||
+		entryGiven && slices.Contains(entryFlags, "") ||
+		censusGiven && (!entryGiven || *censusAt == "" || *censusTree == "" || *censusFiles == "") {
+		fmt.Fprintln(stderr, "sleeplist check: give -base <commit> with -base-list, -base-tree and -base-files, -base-seed and -renames where the run has them, every -entry flag where a merged range adds the seed, and -census with -census-tree and -census-files where that entry was merged onto another commit than the base; or -no-base")
 		return 2
 	}
 
@@ -100,28 +123,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	var carry testsleep.Carry
 	var baseScope testsleep.Scope
 	if *base != "" {
-		paths, err := os.ReadFile(*baseFiles)
-		if err != nil {
-			fmt.Fprintf(stderr, "sleeplist: cannot read -base-files %s: %v\n", *baseFiles, err)
-			return 2
-		}
-		baseScope, err = readTree(*root, *base, *baseTree, func(order []string) (testsleep.Scope, error) {
-			return testsleep.ReadBaseScope(*baseTree, string(paths), order)
-		})
+		baseScope, err = readBase(*root, *base, *baseTree, *baseFiles)
 		if err != nil {
 			fmt.Fprintf(stderr, "sleeplist: cannot read the base's tree %s: %v\n", *baseTree, err)
 			return 2
 		}
-		renamed := map[string]string{}
-		if *renames != "" {
-			content, err := os.ReadFile(*renames)
-			if err == nil {
-				renamed, err = testsleep.ParseRenames(string(content))
-			}
-			if err != nil {
-				fmt.Fprintf(stderr, "sleeplist: cannot read -renames %s: %v\n", *renames, err)
-				return 2
-			}
+		renamed, err := readRenames(*renames)
+		if err != nil {
+			fmt.Fprintf(stderr, "sleeplist: cannot read -renames %s: %v\n", *renames, err)
+			return 2
 		}
 		relation := testsleep.SinceBase(head, baseScope, renamed)
 		since = &relation
@@ -173,9 +183,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 			}
 			*each.text, *each.has = string(content), true
 		}
-		found, _, err := baseScope.Census(baseScope.ReadFiles())
+		at.CensusAt = *base
+		censusScope, censusDir := baseScope, "-base-tree "+*baseTree
+		if *censusAt != "" {
+			at.CensusAt, censusDir = *censusAt, "-census-tree "+*censusTree
+			if censusScope, err = readBase(*root, *censusAt, *censusTree, *censusFiles); err != nil {
+				fmt.Fprintf(stderr, "sleeplist: cannot read %s: %v\n", censusDir, err)
+				return 2
+			}
+		}
+		found, _, err := censusScope.Census(censusScope.ReadFiles())
 		if err != nil {
-			fmt.Fprintf(stderr, "sleeplist: cannot read -base-tree %s: %v\n", *baseTree, err)
+			fmt.Fprintf(stderr, "sleeplist: cannot read %s: %v\n", censusDir, err)
 			return 2
 		}
 		at.Census = map[string]int{}
@@ -183,12 +202,42 @@ func run(args []string, stdout, stderr io.Writer) int {
 			at.Census[file] = len(sleeps)
 		}
 		findings = append(findings, head.Unread(carry)...)
-		compared, err := testsleep.Compare(list, seed, at, groups)
-		if err != nil {
-			fmt.Fprintln(stderr, "sleeplist:", err)
-			return 2
+		judged := []judgment{{list, seed, at, groups}}
+		if *entry != "" {
+			entryScope, err := readBase(*root, *entry, *entryTree, *entryFiles)
+			if err != nil {
+				fmt.Fprintf(stderr, "sleeplist: cannot read the entry's tree %s: %v\n", *entryTree, err)
+				return 2
+			}
+			toEntry, err := readRenames(*entryRenames)
+			if err != nil {
+				fmt.Fprintf(stderr, "sleeplist: cannot read -entry-renames %s: %v\n", *entryRenames, err)
+				return 2
+			}
+			afterEntry, err := readRenames(*afterEntryRenames)
+			if err != nil {
+				fmt.Fprintf(stderr, "sleeplist: cannot read -after-entry-renames %s: %v\n", *afterEntryRenames, err)
+				return 2
+			}
+			entryLines, entrySeeded, was, err := readEntry(entryScope, *entry, *entryList, *entrySeed)
+			if err != nil {
+				fmt.Fprintf(stderr, "sleeplist: cannot read the list and the seed at the entry %s: %v\n", *entry, err)
+				return 2
+			}
+			sinceBase, sinceEntry := testsleep.SinceBase(entryScope, baseScope, toEntry), testsleep.SinceBase(head, entryScope, afterEntry)
+			judged = []judgment{
+				{entryLines, entrySeeded, at, entryScope.Groups(&sinceBase)},
+				{list, seed, was, head.Groups(&sinceEntry)},
+			}
 		}
-		findings = append(findings, compared...)
+		for _, each := range judged {
+			compared, err := testsleep.Compare(each.list, each.seed, each.base, each.groups)
+			if err != nil {
+				fmt.Fprintln(stderr, "sleeplist:", err)
+				return 2
+			}
+			findings = append(findings, compared...)
+		}
 		moved, err := baseSleeps(*root, *base, carry.MovedFiles())
 		if err != nil {
 			fmt.Fprintln(stderr, "sleeplist: cannot read the base's moved files:", err)
@@ -228,6 +277,62 @@ func readTree(root, commit, dir string, read func([]string) (testsleep.Scope, er
 		return testsleep.Scope{}, err
 	}
 	return read(order)
+}
+
+// readBase reads the tree of commit as ReadBaseScope does: files names a file of its paths, and
+// dir holds its go.work, go.mod files and maps.
+func readBase(root, commit, dir, files string) (testsleep.Scope, error) {
+	paths, err := os.ReadFile(files)
+	if err != nil {
+		return testsleep.Scope{}, err
+	}
+	return readTree(root, commit, dir, func(order []string) (testsleep.Scope, error) {
+		return testsleep.ReadBaseScope(dir, string(paths), order)
+	})
+}
+
+// judgment is a list and a seed, the base testsleep.Compare judges them against, and the groups of
+// the relation from that base to the list's own commit.
+type judgment struct {
+	list   []testsleep.Line
+	seed   testsleep.Seed
+	base   testsleep.Base
+	groups *testsleep.Groups
+}
+
+// readRenames reads the renames in file, as git diff -M --name-status prints them; "" names none.
+func readRenames(file string) (map[string]string, error) {
+	if file == "" {
+		return map[string]string{}, nil
+	}
+	content, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	return testsleep.ParseRenames(string(content))
+}
+
+// readEntry reads the list and the seed at the entry commit, whose tree is scope, from the files
+// list and seed: parsed, to be judged themselves, and as a base, for the head's list and seed to be
+// judged against.
+func readEntry(scope testsleep.Scope, commit, list, seed string) ([]testsleep.Line, testsleep.Seed, testsleep.Base, error) {
+	listText, err := os.ReadFile(list)
+	if err != nil {
+		return nil, nil, testsleep.Base{}, err
+	}
+	seedText, err := os.ReadFile(seed)
+	if err != nil {
+		return nil, nil, testsleep.Base{}, err
+	}
+	lines, err := scope.ParseList(string(listText))
+	if err != nil {
+		return nil, nil, testsleep.Base{}, fmt.Errorf("%s: %w", testsleep.ListPath, err)
+	}
+	seeded, err := scope.ParseSeed(string(seedText))
+	if err != nil {
+		return nil, nil, testsleep.Base{}, fmt.Errorf("%s: %w", testsleep.SeedPath, err)
+	}
+	return lines, seeded, testsleep.Base{Commit: commit, List: string(listText), Seed: string(seedText), HasList: true, HasSeed: true}, nil
 }
 
 // readHead reads and parses the file at file, relative to root; a missing file is (zero, nil).
