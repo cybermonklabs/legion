@@ -563,14 +563,20 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// call (readGitHubGraphQL): every reader of the call reads this one parse, the call line's
 	// route among them. A request allow rows of an operation alone admit is read below
 	// (operationRefused) where the chooser did not read it, and every other call's body streams to
-	// its service unread, its route on GitHub's API host naming graphql alone.
+	// its service unread, kept as it goes (graphQLCapture) for the route its line names once the
+	// call is made (logCarried).
 	var graphql githubGraphQL
 	routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost)
 	if holdsPlaceholder && routed != nil {
 		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
 	}
+	var streamed *graphQLCapture
 	if info.host == s.gitHubAPIHost {
 		info.route = githubRoute(r.Method, r.URL.Path, graphql)
+		if !graphql.read && r.Method == http.MethodPost && r.URL.Path == githubGraphQLPath && r.Body != nil && r.Body != http.NoBody {
+			streamed = &graphQLCapture{ReadCloser: r.Body}
+			r.Body = streamed
+		}
 	}
 	if holdsPlaceholder && routed != nil {
 		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
@@ -967,6 +973,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
 	// that panicked.
 	logCarried := func(aborted bool) {
+		// A GraphQL call that streamed unread is named by its document once it has been sent: the
+		// parse operationRefused made where it read the body, or one of the bytes the call sent.
+		if streamed != nil {
+			parsed := graphql
+			if body, whole := streamed.whole(); !parsed.read && whole {
+				parsed = parseGitHubGraphQL(body)
+			}
+			info.route = githubRoute(r.Method, r.URL.Path, parsed)
+		}
 		// The account the chooser sent the call under, beside the secret and slot callFields names:
 		// a name the request matched to a routed secret's serves, so it is never longer than one.
 		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), result.account.callFields()...)
