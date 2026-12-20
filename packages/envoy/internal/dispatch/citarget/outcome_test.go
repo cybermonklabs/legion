@@ -1,7 +1,9 @@
 package citarget
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -20,8 +22,8 @@ func failing(commit string) Report {
 	return report
 }
 
-func nonselection(head, base string) Selection {
-	return Selection{Repository: "example/repository", Commit: head, Base: base, Targets: []SelectedTarget{{Label: target, Selected: false}}}
+func nonselection(commit string) Selection {
+	return Selection{Repository: "example/repository", Commit: commit, Targets: []SelectedTarget{{Label: target, Selected: false}}}
 }
 
 // evidenceAt is what the store answers for each commit: that commit's own reports and selection
@@ -41,59 +43,49 @@ func evidenceAt(reports []Report, selections []Selection) map[string]Evidence {
 	return evidence
 }
 
-// from is the Source over evidence; reads, where given, collects each commit asked for.
-func from(evidence map[string]Evidence, reads *[]string) Source {
-	return func(commit string) (Evidence, error) {
-		if reads != nil {
-			*reads = append(*reads, commit)
-		}
-		return evidence[commit], nil
-	}
-}
-
-func deriveFrom(t *testing.T, evidence map[string]Evidence, commit, test, configuration string) Answer {
-	t.Helper()
-	answer, err := Derive(from(evidence, nil), commit, target, test, configuration)
-	if err != nil {
-		t.Fatalf("derive: %v", err)
-	}
-	return answer
-}
-
 func derive(t *testing.T, reports []Report, selections []Selection, commit, test, configuration string) Answer {
 	t.Helper()
-	return deriveFrom(t, evidenceAt(reports, selections), commit, test, configuration)
+	return DeriveAt(evidenceAt(reports, selections)[commit], commit, Selector{Target: target, Test: test, Config: configuration})
 }
 
 func TestTargetOutcomes(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, state, reason, test string
-		reports                   []Report
-		selections                []Selection
+		name, state, test string
+		reasons           []string
+		reports           []Report
+		selections        []Selection
 	}{
 		{name: "D1 executed", reports: []Report{passing("head", "executed")}, state: "pass"},
 		{name: "D2 local reuse", reports: []Report{passing("head", "reused-local")}, state: "pass"},
 		{name: "D3 remote reuse", reports: []Report{passing("head", "reused-remote")}, state: "pass"},
-		{name: "D4 explicit base", reports: []Report{passing("base", "executed")}, selections: []Selection{nonselection("head", "base")}, state: "pass"},
-		{name: "D5 absent base", selections: []Selection{nonselection("head", "base")}, state: "no_result", reason: "no report"},
-		{name: "D6 selected without report", reports: []Report{passing("base", "executed")}, selections: []Selection{{Repository: "example/repository", Commit: "head", Base: "base", Targets: []SelectedTarget{{Label: target, Selected: true}}}}, state: "no_result", reason: "selected target has no report"},
-		{name: "D9 absent exact case", reports: []Report{passing("head", "executed")}, test: "TestAbsent", state: "no_result", reason: "TestAbsent"},
+		{name: "D5 no report and no selection", reports: []Report{passing("base", "executed")}, state: "no_result", reasons: []string{"sent no selection report"}},
+		{name: "D6 selected without report", reports: []Report{passing("base", "executed")}, selections: []Selection{{Repository: "example/repository", Commit: "head", Targets: []SelectedTarget{{Label: target, Selected: true}}}}, state: "no_result", reasons: []string{"selected target has no report"}},
+		{name: "D9 absent exact case", reports: []Report{passing("head", "executed")}, test: "TestAbsent", state: "no_result", reasons: []string{"TestAbsent"}},
 		{name: "D12 nested case", reports: []Report{passing("head", "executed")}, test: "TestA/sub", state: "pass"},
-		{name: "D14 recursive base", reports: []Report{passing("ancestor", "executed")}, selections: []Selection{nonselection("head", "base"), nonselection("base", "ancestor")}, state: "pass"},
-		{name: "D14 cycle", selections: []Selection{nonselection("head", "base"), nonselection("base", "head")}, state: "no_result", reason: "cycle"},
-		{name: "D14 equally new conflicting bases", selections: []Selection{nonselection("head", "base"), nonselection("head", "other")}, state: "no_result", reason: "conflicting"},
+		{name: "not selected", selections: []Selection{nonselection("head")}, state: "not_selected", reasons: []string{"did not select", "merge group"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			answer := derive(t, row.reports, row.selections, "head", row.test, "")
-			if answer.State != row.state || !strings.Contains(answer.Detail, row.reason) {
-				t.Fatalf("answer=%+v, want %s containing %q", answer, row.state, row.reason)
+			if answer.State != row.state {
+				t.Fatalf("answer=%+v, want %s", answer, row.state)
 			}
-			if row.state == "pass" && len(row.selections) > 0 && (answer.Base != "base" || answer.SourceCommit == "head") {
-				t.Fatalf("borrowed pass lost its immediate and terminal commits: %+v", answer)
+			for _, reason := range row.reasons {
+				if !strings.Contains(answer.Detail, reason) {
+					t.Fatalf("answer=%+v, want a detail containing %q", answer, reason)
+				}
 			}
 		})
 	}
+	t.Run("a base commit's pass is never borrowed", func(t *testing.T) {
+		reports, selections := []Report{passing("base", "executed")}, []Selection{nonselection("head")}
+		if answer := derive(t, reports, selections, "head", "", ""); answer.State != "not_selected" {
+			t.Fatalf("at the head: %+v, want not_selected", answer)
+		}
+		if answer := derive(t, reports, selections, "base", "", ""); answer.State != "pass" {
+			t.Fatalf("at the base: %+v, want pass", answer)
+		}
+	})
 }
 
 func TestFailuresAttemptsExternalAndFinalShards(t *testing.T) {
@@ -113,17 +105,13 @@ func TestFailuresAttemptsExternalAndFinalShards(t *testing.T) {
 	}
 	for _, row := range []struct {
 		name, want   string
-		base         bool
 		observations []observation
 		deciding     int
 	}{
-		{"newer run's first attempt fails after an older run's second attempt passed", "fail", false, []observation{{"PASSED", 100, 2, 302}, {"FAILED", 200, 1, 399}}, 1},
-		{"newer run's first attempt passes after an older run's second attempt failed", "pass", false, []observation{{"FAILED", 100, 2, 302}, {"PASSED", 200, 1, 399}}, 1},
-		{"rerun of one run passes after its first attempt failed", "pass", false, []observation{{"FAILED", 100, 1, 301}, {"PASSED", 100, 2, 302}}, 1},
-		{"rerun of one run fails after its first attempt passed", "fail", false, []observation{{"PASSED", 100, 1, 301}, {"FAILED", 100, 2, 302}}, 1},
-		{"base newer run's failure denies an older run's later pass", "no_result", true, []observation{{"PASSED", 100, 2, 302}, {"FAILED", 200, 1, 399}}, 1},
-		{"base newer run's pass supersedes an older run's later failure", "pass", true, []observation{{"FAILED", 100, 2, 302}, {"PASSED", 200, 1, 399}}, 1},
-		{"base rerun passes after its first attempt failed", "pass", true, []observation{{"FAILED", 100, 1, 301}, {"PASSED", 100, 2, 302}}, 1},
+		{"newer run's first attempt fails after an older run's second attempt passed", "fail", []observation{{"PASSED", 100, 2, 302}, {"FAILED", 200, 1, 399}}, 1},
+		{"newer run's first attempt passes after an older run's second attempt failed", "pass", []observation{{"FAILED", 100, 2, 302}, {"PASSED", 200, 1, 399}}, 1},
+		{"rerun of one run passes after its first attempt failed", "pass", []observation{{"FAILED", 100, 1, 301}, {"PASSED", 100, 2, 302}}, 1},
+		{"rerun of one run fails after its first attempt passed", "fail", []observation{{"PASSED", 100, 1, 301}, {"FAILED", 100, 2, 302}}, 1},
 	} {
 		for _, reversed := range []bool{false, true} {
 			name := "D13 " + row.name
@@ -131,14 +119,9 @@ func TestFailuresAttemptsExternalAndFinalShards(t *testing.T) {
 				name += " in reversed arrival order"
 			}
 			t.Run(name, func(t *testing.T) {
-				commit := "head"
-				var selections []Selection
-				if row.base {
-					commit, selections = "base", []Selection{nonselection("head", "base")}
-				}
 				reports := make([]Report, len(row.observations))
 				for index, observation := range row.observations {
-					report := passing(commit, "executed")
+					report := passing("head", "executed")
 					report.ID = fmt.Sprintf("report-%d", index)
 					report.RunID, report.RunAttempt, report.CheckRunID = observation.runID, observation.attempt, observation.checkRun
 					report.Records[0].Status, report.Summaries[0].Status = observation.status, observation.status
@@ -147,17 +130,11 @@ func TestFailuresAttemptsExternalAndFinalShards(t *testing.T) {
 				if reversed {
 					slices.Reverse(reports)
 				}
-				answer := derive(t, reports, selections, "head", "", "")
+				answer := derive(t, reports, nil, "head", "", "")
 				want := row.observations[row.deciding]
 				if answer.State != row.want || answer.CheckRunID != want.checkRun || answer.RunID != want.runID ||
 					answer.RunAttempt != want.attempt || answer.ReportID != fmt.Sprintf("report-%d", row.deciding) {
 					t.Fatalf("answer=%+v, want %s decided by %+v", answer, row.want, want)
-				}
-				if row.base && (answer.Base != "base" || answer.SourceCommit != "base") {
-					t.Fatalf("base provenance lost: %+v", answer)
-				}
-				if row.base && row.want == "no_result" && !strings.Contains(answer.Detail, "base target failed at base") {
-					t.Fatalf("a newest base failure must deny the borrowed pass: %+v", answer)
 				}
 			})
 		}
@@ -184,14 +161,6 @@ func TestFailuresAttemptsExternalAndFinalShards(t *testing.T) {
 			}
 		})
 	}
-	t.Run("D10 retagging does not admit base reuse", func(t *testing.T) {
-		report := passing("base", "reused-remote")
-		selection := nonselection("head", "base")
-		selection.Targets[0].Tags = []string{"external"}
-		if answer := derive(t, []Report{report}, []Selection{selection}, "head", "", ""); answer.State != "no_result" {
-			t.Fatalf("retagged base: %+v", answer)
-		}
-	})
 	t.Run("D15 final Bazel attempt", func(t *testing.T) {
 		report := passing("head", "executed")
 		failed := report.Records[0]
@@ -222,66 +191,30 @@ func TestFailuresAttemptsExternalAndFinalShards(t *testing.T) {
 	}
 }
 
-func TestBaseWalkBound(t *testing.T) {
-	t.Parallel()
-	for _, links := range []int{MaxBaseLinks, MaxBaseLinks + 1} {
-		t.Run(fmt.Sprint(links), func(t *testing.T) {
-			selections := make([]Selection, 0, links)
-			for i := range links {
-				selections = append(selections, nonselection(fmt.Sprint(i), fmt.Sprint(i+1)))
-			}
-			report := passing(fmt.Sprint(links), "executed")
-			var reads []string
-			answer, err := Derive(from(evidenceAt([]Report{report}, selections), &reads), "0", target, "", "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if links == MaxBaseLinks && answer.State != "pass" {
-				t.Fatalf("at bound: %+v", answer)
-			}
-			if links > MaxBaseLinks && (answer.State != "no_result" || !strings.Contains(answer.Detail, fmt.Sprint(MaxBaseLinks))) {
-				t.Fatalf("beyond bound: %+v", answer)
-			}
-			// One commit at a time, each once, and never more than the bound's commits.
-			for index, commit := range reads {
-				if commit != fmt.Sprint(index) {
-					t.Fatalf("read %d asked for %q, want one commit at a time from the head", index, commit)
-				}
-			}
-			if len(reads) != MaxBaseLinks+1 {
-				t.Fatalf("the walk read %d commits, want %d", len(reads), MaxBaseLinks+1)
-			}
-		})
-	}
-}
-
 func TestNewestSelectionDecidesAtAHead(t *testing.T) {
 	t.Parallel()
-	link := func(base string, checkRun int64, selected bool, configuration string, tags ...string) Selection {
-		selection := nonselection("head", base)
+	link := func(checkRun int64, selected bool, configuration string, tags ...string) Selection {
+		selection := nonselection("head")
 		selection.CheckRunID, selection.Configuration = checkRun, configuration
 		selection.Targets[0].Selected, selection.Targets[0].Tags = selected, tags
 		return selection
 	}
-	race := passing("base", "executed")
-	race.Configuration = "race"
 	for _, row := range []struct {
-		name, want, reason, base, selector string
-		reports                            []Report
-		selections                         []Selection
+		name, want, reason, selector string
+		reports                      []Report
+		selections                   []Selection
 	}{
-		{name: "a newer selection's base decides over an older one", want: "no_result", reason: "at other", base: "other", reports: []Report{passing("base", "executed")}, selections: []Selection{link("base", 1, false, ""), link("other", 2, false, "")}},
-		{name: "the newest selection's base gives the pass", want: "pass", base: "base", reports: []Report{passing("base", "executed")}, selections: []Selection{link("other", 1, false, ""), link("base", 2, false, "")}},
-		{name: "a newest selection that selects the target needs a head report", want: "no_result", reason: "selected target has no report", reports: []Report{passing("base", "executed")}, selections: []Selection{link("base", 1, false, ""), link("base", 2, true, "")}},
-		{name: "an older selection that selected the target decides nothing", want: "pass", base: "base", reports: []Report{passing("base", "executed")}, selections: []Selection{link("base", 1, true, ""), link("base", 2, false, "")}},
-		{name: "a head pass decides whatever the newest selection says", want: "pass", reports: []Report{passing("head", "executed")}, selections: []Selection{link("base", 2, true, "")}},
-		{name: "a head failure decides whatever the newest selection says", want: "fail", reports: []Report{failing("head"), passing("base", "executed")}, selections: []Selection{link("base", 2, false, "")}},
-		{name: "equally new selections naming two bases give none", want: "no_result", reason: "conflicting", reports: []Report{passing("base", "executed")}, selections: []Selection{link("base", 2, false, ""), link("other", 2, false, "")}},
-		{name: "equally new selections that disagree on selection give no base", want: "no_result", reports: []Report{passing("base", "executed")}, selections: []Selection{link("base", 2, false, ""), link("base", 2, true, "")}},
-		{name: "without a selector each configuration's newest base must agree", want: "no_result", reason: "conflicting", reports: []Report{race}, selections: []Selection{link("base", 1, false, "race"), link("other", 2, false, "")}},
-		{name: "a selector reads only its configuration's newest selection", want: "pass", base: "base", selector: "race", reports: []Report{race}, selections: []Selection{link("base", 1, false, "race"), link("other", 2, false, "")}},
-		{name: "an older selection's external tag decides nothing", want: "pass", base: "base", reports: []Report{passing("base", "reused-remote")}, selections: []Selection{link("base", 1, false, "", "external"), link("base", 2, false, "")}},
-		{name: "the newest selection's external tag refuses a reused base pass", want: "no_result", reason: "external", base: "base", reports: []Report{passing("base", "reused-remote")}, selections: []Selection{link("base", 1, false, ""), link("base", 2, false, "", "external")}},
+		{name: "a newer non-selection decides over an older selection", want: "not_selected", reason: "did not select", selections: []Selection{link(1, true, ""), link(2, false, "")}},
+		{name: "a newer selection decides over an older non-selection", want: "no_result", reason: "selected target has no report", selections: []Selection{link(1, false, ""), link(2, true, "")}},
+		{name: "equally new selections that disagree count as selected", want: "no_result", reason: "selected target has no report", selections: []Selection{link(2, false, ""), link(2, true, "")}},
+		{name: "a head pass decides whatever the newest selection says", want: "pass", reports: []Report{passing("head", "executed")}, selections: []Selection{link(2, true, "")}},
+		{name: "a head failure decides whatever the newest selection says", want: "fail", reports: []Report{failing("head")}, selections: []Selection{link(2, false, "")}},
+		{name: "a selector reads only its configuration's newest selection", want: "not_selected", reason: "did not select", selector: "race", selections: []Selection{link(1, false, "race"), link(2, true, "")}},
+		{name: "a selector's configuration that selected the target needs a report", want: "no_result", reason: "selected target has no report", selector: "race", selections: []Selection{link(1, true, "race"), link(2, false, "")}},
+		{name: "a selector reads no other configuration's non-selection", want: "no_result", reason: "sent no selection report", selector: "race", selections: []Selection{link(2, false, "")}},
+		{name: "without a selector a selection in any configuration needs a report", want: "no_result", reason: "selected target has no report", selections: []Selection{link(1, false, "race"), link(2, true, "")}},
+		{name: "the newest selection's external tag refuses a reused head pass", want: "no_result", reason: "external", reports: []Report{passing("head", "reused-remote")}, selections: []Selection{link(1, false, ""), link(2, false, "", "external")}},
+		{name: "an older selection's external tag decides nothing", want: "pass", reports: []Report{passing("head", "reused-remote")}, selections: []Selection{link(1, false, "", "external"), link(2, false, "")}},
 	} {
 		for _, reversed := range []bool{false, true} {
 			name := row.name
@@ -294,8 +227,8 @@ func TestNewestSelectionDecidesAtAHead(t *testing.T) {
 					slices.Reverse(selections)
 				}
 				answer := derive(t, row.reports, selections, "head", "", row.selector)
-				if answer.State != row.want || !strings.Contains(answer.Detail, row.reason) || answer.Base != row.base {
-					t.Fatalf("answer=%+v, want %s containing %q with base %q", answer, row.want, row.reason, row.base)
+				if answer.State != row.want || !strings.Contains(answer.Detail, row.reason) {
+					t.Fatalf("answer=%+v, want %s containing %q", answer, row.want, row.reason)
 				}
 			})
 		}
@@ -310,37 +243,28 @@ func TestOverflowMarksGiveNoPassButKeepFailures(t *testing.T) {
 	newer.ID, newer.CheckRunID = "newer", 2
 	targetBound, selectionBound := fmt.Sprint(MaxTargetRows), fmt.Sprint(MaxSelectionReports)
 	for _, row := range []struct {
-		name, want, bound, at       string
-		reports                     []Report
-		selections                  []Selection
-		targetMarks, selectionMarks []string
+		name, want, bound         string
+		reports                   []Report
+		selections                []Selection
+		targetMark, selectionMark bool
 	}{
-		{name: "a marked head's stored pass gives no pass", want: "no_result", bound: targetBound, at: "head", reports: []Report{passing("head", "executed")}, targetMarks: []string{"head"}},
-		{name: "a marked head's stored newest failure still fails", want: "fail", reports: []Report{failing("head"), passing("head", "executed")}, targetMarks: []string{"head"}},
-		{name: "a marked head's superseded failure decides nothing", want: "no_result", bound: targetBound, at: "head", reports: []Report{superseded, newer}, targetMarks: []string{"head"}},
-		{name: "a marked head with nothing stored gives no pass", want: "no_result", bound: targetBound, at: "head", targetMarks: []string{"head"}},
-		{name: "a marked base's stored pass is not borrowed", want: "no_result", bound: targetBound, at: "base", reports: []Report{passing("base", "executed")}, selections: []Selection{nonselection("head", "base")}, targetMarks: []string{"base"}},
-		{name: "a marked base's stored failure still denies the borrowed pass", want: "no_result", at: "base target failed at base", reports: []Report{failing("base")}, selections: []Selection{nonselection("head", "base")}, targetMarks: []string{"base"}},
-		{name: "a selection mark at the head permits no base", want: "no_result", bound: selectionBound, at: "head", reports: []Report{passing("base", "executed")}, selections: []Selection{nonselection("head", "base")}, selectionMarks: []string{"head"}},
-		{name: "a selection mark at the head keeps a head pass", want: "pass", reports: []Report{passing("head", "executed")}, selections: []Selection{nonselection("head", "base")}, selectionMarks: []string{"head"}},
-		{name: "a selection mark at the head keeps a head failure", want: "fail", reports: []Report{failing("head"), passing("base", "executed")}, selections: []Selection{nonselection("head", "base")}, selectionMarks: []string{"head"}},
-		{name: "a selection mark at a base link permits no further base", want: "no_result", bound: selectionBound, at: "base", reports: []Report{passing("ancestor", "executed")}, selections: []Selection{nonselection("head", "base"), nonselection("base", "ancestor")}, selectionMarks: []string{"base"}},
+		{name: "a marked head's stored pass gives no pass", want: "no_result", bound: targetBound, reports: []Report{passing("head", "executed")}, targetMark: true},
+		{name: "a marked head's stored newest failure still fails", want: "fail", reports: []Report{failing("head"), passing("head", "executed")}, targetMark: true},
+		{name: "a marked head's superseded failure decides nothing", want: "no_result", bound: targetBound, reports: []Report{superseded, newer}, targetMark: true},
+		{name: "a marked head with nothing stored gives no pass", want: "no_result", bound: targetBound, targetMark: true},
+		{name: "a selection mark with no report", want: "no_result", bound: selectionBound, selections: []Selection{nonselection("head")}, selectionMark: true},
+		{name: "a selection mark keeps a head pass", want: "pass", reports: []Report{passing("head", "executed")}, selections: []Selection{nonselection("head")}, selectionMark: true},
+		{name: "a selection mark keeps a head failure", want: "fail", reports: []Report{failing("head")}, selections: []Selection{nonselection("head")}, selectionMark: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			evidence := evidenceAt(row.reports, row.selections)
-			for _, commit := range row.targetMarks {
-				held := evidence[commit]
-				held.TargetOverflow = true
-				evidence[commit] = held
+			evidence := evidenceAt(row.reports, row.selections)["head"]
+			evidence.TargetOverflow, evidence.SelectionOverflow = row.targetMark, row.selectionMark
+			answer := DeriveAt(evidence, "head", Selector{Target: target})
+			if answer.State != row.want {
+				t.Fatalf("answer=%+v, want %s", answer, row.want)
 			}
-			for _, commit := range row.selectionMarks {
-				held := evidence[commit]
-				held.SelectionOverflow = true
-				evidence[commit] = held
-			}
-			answer := deriveFrom(t, evidence, "head", "", "")
-			if answer.State != row.want || !strings.Contains(answer.Detail, row.bound) || !strings.Contains(answer.Detail, row.at) {
-				t.Fatalf("answer=%+v, want %s naming bound %q and %q", answer, row.want, row.bound, row.at)
+			if row.bound != "" && (!strings.Contains(answer.Detail, row.bound) || !strings.Contains(answer.Detail, "head")) {
+				t.Fatalf("answer=%+v, want a detail naming bound %s and the commit", answer, row.bound)
 			}
 		})
 	}
@@ -370,5 +294,51 @@ func TestIdenticalRetriesKeepTheDecidingCheckRun(t *testing.T) {
 	answer := derive(t, []Report{first, late, newer}, nil, "head", "", "")
 	if answer.State != "pass" || answer.CheckRunID != 2 || answer.ReportID != newer.ID {
 		t.Fatalf("a newer check run did not decide: %+v", answer)
+	}
+}
+
+func TestCheckStateMapsEachAnswer(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ answer, state, reason, ciCase string }{
+		{"pass", "yes", "", "target_pass"},
+		{"fail", "no", "fail", "target_fail"},
+		{"no_result", "no", "no_result", "target_no_result"},
+		{"not_selected", "yes", "", "target_not_selected"},
+	} {
+		state, reason, ciCase := Answer{State: row.answer}.CheckState()
+		if state != row.state || reason != row.reason || ciCase != row.ciCase {
+			t.Errorf("%s maps to (%q, %q, %q), want (%q, %q, %q)", row.answer, state, reason, ciCase, row.state, row.reason, row.ciCase)
+		}
+	}
+}
+
+func TestTheWritersReportShapeDecodes(t *testing.T) {
+	t.Parallel()
+	decode := func(name string, into any) {
+		t.Helper()
+		file, err := os.Open("testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer file.Close()
+		decoder := json.NewDecoder(file)
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(into); err != nil {
+			t.Fatalf("decode %s: %v", name, err)
+		}
+	}
+	var report TargetReportInput
+	decode("target-report.json", &report)
+	var selections []SelectionReportInput
+	decode("selection-report.json", &selections)
+	var configurations []string
+	for _, selection := range selections {
+		if selection.Producer == nil || selection.Producer.CheckRunID != 146500009991 {
+			t.Fatalf("selection %q names producer %+v, want check run 146500009991", selection.Configuration, selection.Producer)
+		}
+		configurations = append(configurations, selection.Configuration)
+	}
+	if want := []string{"", "race", "natslive race"}; !slices.Equal(configurations, want) {
+		t.Fatalf("selection configurations %q, want %q", configurations, want)
 	}
 }

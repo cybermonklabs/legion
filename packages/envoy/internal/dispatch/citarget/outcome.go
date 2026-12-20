@@ -7,21 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
-
-// MaxBaseLinks bounds the explicit nonselection links one derivation follows. It comes from a
-// substitute measurement of main's history, because fourteen days of daily full runs did not yet
-// exist: the enclosing range of main from 83927ddfc65210bfceaf3358865d31da95510e2a to
-// f6e969538d9747d457ad3cf40e39593b7e7e07c6, which spans the daily runs rather than one interval
-// between two consecutive runs, held 1,997 commits; twice that is 3,994, and the next power of
-// two is 4,096. Repeating the read found seven daily full runs, whose consecutive intervals were
-// 51, 57, 134, 117, 96 and 217 commits, and 2,214 commits from
-// 83927ddfc65210bfceaf3358865d31da95510e2a to ecd205863fe5f5778b4f87bb82027163b295f310; that is
-// still fewer than fourteen days, so the bound stays 4,096. It rises, to the next power of two
-// above twice the largest interval, only once fourteen days of intervals exist and twice the
-// largest exceeds 4,096; it is never lowered. A missing terminal pass at this bound proves
-// nothing.
-const MaxBaseLinks = 4096
 
 // MaxTargetRows (N_t) bounds the target rows the store holds for one (repository, commit,
 // target), across every job, unit, configuration, invocation and attempt. The recorded producer
@@ -29,22 +16,29 @@ const MaxBaseLinks = 4096
 // (job, unit, bazel_configuration) groups report one target at one commit:
 // //packages/contracts:build is reported by contracts, envoy-client, envoy-session-stall,
 // pi-envoy, pi-legion and pi-legion-build, each in its plain configuration. Eight times 6 is 48,
-// and the next power of two is 64. To recount, read .github/workflows/ci.yaml,
-// ci-job-*.yaml and large-pr-lanes.yaml through `bazel/bazel-select.sh units`, including direct
-// bazel-test-direct.sh invocations as TestEveryBazelTestInvocationReportsTargets inventories.
-// Group by job, unit and sorted declared configuration set (excluding ci), expand each group's
-// test patterns with the existing captured_universe `tests(...)` query, and count distinct
-// groups per normalized target in that Bazel test universe.
+// and the next power of two is 64.
 const MaxTargetRows = 64
 
 // MaxSelectionReports (N_s) bounds the selection reports the store holds for one (repository,
-// commit), across configuration profiles. The same recorded census counted 10 profiles emitted
-// by changes in .github/workflows/ci.yaml and relayed by selection-report: plain (the empty
-// configuration), e2e, memory, multiprocess, natslive, pulumilive, race, serverchange, smoke and
-// twobuild. Eight times 10 is 80, and the next power of two is 128. Recount the distinct sorted
-// declared configuration sets (excluding ci) from the same workflow/unit inventory using
-// bazel/bazel-select.sh's configuration_groups; each set gives one selection header.
+// commit), across configuration profiles. The same recorded census counted 10 profiles, each a
+// distinct sorted set of declared configurations other than ci: plain (the empty configuration),
+// e2e, memory, multiprocess, natslive, pulumilive, race, serverchange, smoke and twobuild. Eight
+// times 10 is 80, and the next power of two is 128.
 const MaxSelectionReports = 128
+
+// The four answers DeriveAt gives a target check at one commit.
+const (
+	StatePass        = "pass"
+	StateFail        = "fail"
+	StateNoResult    = "no_result"
+	StateNotSelected = "not_selected"
+)
+
+// Selector is what a check names of its proof, as its ci_target, ci_test and ci_config hold it:
+// a test target, a test case of it, and a set of declared configurations other than ci.
+type Selector struct {
+	Target, Test, Config string
+}
 
 type ConfigurationID struct {
 	ID string `json:"id"`
@@ -138,7 +132,6 @@ type SelectedTarget struct {
 type Selection struct {
 	Repository    string           `json:"repository"`
 	Commit        string           `json:"commit"`
-	Base          string           `json:"base"`
 	Configuration string           `json:"configuration"`
 	CheckRunID    int64            `json:"check_run_id"`
 	Targets       []SelectedTarget `json:"targets"`
@@ -156,28 +149,39 @@ type Evidence struct {
 	SelectionOverflow bool
 }
 
-// Source reads the Evidence of the target at one commit, already scoped to the canonical
-// repository. Derive asks it for one commit at a time, the head first, and at most
-// MaxBaseLinks+1 commits in all.
-type Source func(commit string) (Evidence, error)
-
 // Answer retains the deciding failure's real job metadata, never the target in
 // its place. Evidence includes every effective source, not just the explanation.
+// RecordedAt is when the store took the deciding report; the store's read sets it, DeriveAt
+// does not.
 type Answer struct {
-	State        string   `json:"state"`
-	Detail       string   `json:"detail"`
-	Target       string   `json:"target"`
-	Test         string   `json:"test,omitempty"`
-	Execution    []string `json:"execution,omitempty"`
-	Base         string   `json:"base,omitempty"`
-	SourceCommit string   `json:"source_commit,omitempty"`
-	ReportID     string   `json:"report_id,omitempty"`
-	JobName      string   `json:"job_name,omitempty"`
-	JobURL       string   `json:"job_url,omitempty"`
-	RunID        int64    `json:"run_id,omitempty"`
-	RunAttempt   int64    `json:"run_attempt,omitempty"`
-	CheckRunID   int64    `json:"check_run_id,omitempty"`
-	Evidence     []string `json:"evidence,omitempty"`
+	State      string    `json:"state"`
+	Detail     string    `json:"detail"`
+	Target     string    `json:"target"`
+	Test       string    `json:"test,omitempty"`
+	Execution  []string  `json:"execution,omitempty"`
+	ReportID   string    `json:"report_id,omitempty"`
+	JobName    string    `json:"job_name,omitempty"`
+	JobURL     string    `json:"job_url,omitempty"`
+	RunID      int64     `json:"run_id,omitempty"`
+	RunAttempt int64     `json:"run_attempt,omitempty"`
+	CheckRunID int64     `json:"check_run_id,omitempty"`
+	Evidence   []string  `json:"evidence,omitempty"`
+	RecordedAt time.Time `json:"-"`
+}
+
+// CheckState is the check state, its reason and its CI case that the answer gives at a pull
+// request's head, where a target the run did not select is not due and so reads yes. It is not
+// the answer at a merge group's commit: there only a pass counts, so a group gate reads a.State.
+func (a Answer) CheckState() (state, reason, ciCase string) {
+	switch a.State {
+	case StatePass:
+		return "yes", "", "target_pass"
+	case StateFail:
+		return "no", "fail", "target_fail"
+	case StateNotSelected:
+		return "yes", "", "target_not_selected"
+	}
+	return "no", "no_result", "target_no_result"
 }
 
 // NormalizeLabel normalizes only Bazel's main-repository canonical spelling.
@@ -228,113 +232,79 @@ func failed(status string) bool {
 
 type groupKey struct{ job, unit, configuration string }
 
-// Derive walks the target's stored evidence one commit at a time, from commit back through
-// explicit nonselection links, and holds only the current commit's evidence. Within one
-// (job, unit, configuration) at a commit the highest verified check-run ID is newest, across
-// workflow runs and reruns; run attempts and report arrival order decide nothing. Bazel's own
-// retry number is folded separately for each configured run/shard.
-func Derive(read Source, commit, label, test, configuration string) (Answer, error) {
-	label = NormalizeLabel(label)
-	configuration = ConfigurationKey(configuration)
-	answer := Answer{State: "no_result", Target: label, Test: test}
-	seen := map[string]bool{}
-	current, external := commit, false
-	for links := 0; ; links++ {
-		if seen[current] {
-			answer.Detail = "selection base cycle at " + current
-			return answer, nil
-		}
-		seen[current] = true
-		evidence, err := read(current)
-		if err != nil {
-			return Answer{}, err
-		}
-		groups := newestGroups(evidence.Reports, label)
-		for _, group := range groups {
-			for _, report := range group {
-				for _, record := range report.Records {
-					if NormalizeLabel(record.ID.Label) == label && slices.Contains(record.Tags, "external") {
-						external = true
-					}
+// DeriveAt derives the check sel names at commit from that commit's evidence alone: no other
+// commit's report decides it. Within one (job, unit, configuration) the highest verified check-run
+// ID is newest, across workflow runs and reruns; run attempts and report arrival order decide
+// nothing. Bazel's own retry number is folded separately for each configured run/shard.
+//
+// A failure in any configuration fails the check. Then an overflow mark of the target gives no
+// pass, a pass counts only in the configuration sel names (in any, where it names none), and an
+// incomplete report of that configuration gives no result. Only where no report decides do the
+// commit's newest selection reports answer: a target the run there did not select is
+// not_selected, which is no pass; a target it selected, and a target no selection report names,
+// give no result.
+func DeriveAt(evidence Evidence, commit string, sel Selector) Answer {
+	label, configuration := NormalizeLabel(sel.Target), ConfigurationKey(sel.Config)
+	answer := Answer{State: StateNoResult, Target: label, Test: sel.Test}
+	groups := newestGroups(evidence.Reports, label)
+	external := false
+	for _, group := range groups {
+		for _, report := range group {
+			for _, record := range report.Records {
+				if NormalizeLabel(record.ID.Label) == label && slices.Contains(record.Tags, "external") {
+					external = true
 				}
 			}
 		}
-		selected, bases := newestSelection(evidence.Selections, label, configuration, &external)
-		if len(groups) == 0 && len(evidence.Selections) == 0 && !evidence.TargetOverflow && !evidence.SelectionOverflow {
-			answer.Detail = "no report or explicit nonselection at " + current
-			return answer, nil
-		}
-		var passes, failures []Answer
-		var absent []string
-		for key, group := range groups {
-			outcome := groupOutcome(group, label, test, external)
-			switch outcome.State {
-			case "fail":
-				failures = append(failures, outcome)
-			case "pass":
-				if configuration == "" || key.configuration == configuration {
-					passes = append(passes, outcome)
-				}
-			default:
-				if configuration == "" || key.configuration == configuration {
-					absent = append(absent, outcome.Detail)
-				}
-			}
-		}
-		// A refused target batch left this commit's evidence incomplete: a stored newest failure
-		// still decides, and nothing else here gives a pass or permits a base.
-		if len(failures) == 0 && evidence.TargetOverflow {
-			answer.Detail = fmt.Sprintf("target reports at %s passed the per-target bound of %d rows, so %s gives no pass", current, MaxTargetRows, current)
-			return answer, nil
-		}
-		if len(failures) > 0 || len(passes) > 0 {
-			deciding := passes
-			if len(failures) > 0 {
-				deciding = failures
-			}
-			slices.SortFunc(deciding, func(a, b Answer) int { return -answerOrder(a, b) })
-			result := deciding[0]
-			result.Base, result.SourceCommit = answer.Base, current
-			for _, outcome := range append(failures, passes...) {
-				result.Evidence = append(result.Evidence, outcome.Evidence...)
-			}
-			slices.Sort(result.Evidence)
-			result.Evidence = slices.Compact(result.Evidence)
-			if current != commit && result.State == "fail" {
-				result.State = "no_result"
-				result.Detail = "base target failed at " + current + ": " + result.Detail
-			}
-			return result, nil
-		}
-		if len(absent) > 0 {
-			slices.Sort(absent)
-			answer.Detail = absent[0]
-			return answer, nil
-		}
-		if evidence.SelectionOverflow {
-			answer.Detail = fmt.Sprintf("selection reports at %s passed the per-commit bound of %d reports, so no nonselection there permits a base", current, MaxSelectionReports)
-			return answer, nil
-		}
-		if selected {
-			answer.Detail = "selected target has no report at " + current
-			return answer, nil
-		}
-		if len(bases) != 1 {
-			answer.Detail = "no explicit nonselection at " + current
-			if len(bases) > 1 {
-				answer.Detail = "conflicting selection bases at " + current
-			}
-			return answer, nil
-		}
-		if links == MaxBaseLinks {
-			answer.Detail = fmt.Sprintf("no terminal pass within the %d-link selection base bound", MaxBaseLinks)
-			return answer, nil
-		}
-		if answer.Base == "" {
-			answer.Base = bases[0]
-		}
-		current = bases[0]
 	}
+	selected, named := newestSelection(evidence.Selections, label, configuration, &external)
+	var passes, failures []Answer
+	var absent []string
+	for key, group := range groups {
+		outcome := groupOutcome(group, label, sel.Test, external)
+		switch {
+		case outcome.State == StateFail:
+			failures = append(failures, outcome)
+		case configuration != "" && key.configuration != configuration:
+		case outcome.State == StatePass:
+			passes = append(passes, outcome)
+		default:
+			absent = append(absent, outcome.Detail)
+		}
+	}
+	switch {
+	case len(failures) > 0:
+		return decided(failures, passes)
+	case evidence.TargetOverflow:
+		answer.Detail = fmt.Sprintf("target reports at %s passed the per-target bound of %d rows, so %s gives no pass", commit, MaxTargetRows, commit)
+	case len(passes) > 0:
+		return decided(passes, nil)
+	case len(absent) > 0:
+		answer.Detail = slices.Min(absent)
+	case evidence.SelectionOverflow:
+		answer.Detail = fmt.Sprintf("selection reports at %s passed the per-commit bound of %d reports, so the selection at %s is unknown", commit, MaxSelectionReports, commit)
+	case !named:
+		answer.Detail = fmt.Sprintf("no report and no selection of %s at %s: the run at %s sent no selection report that names it", label, commit, commit)
+	case selected:
+		answer.Detail = "selected target has no report at " + commit
+	default:
+		answer.State = StateNotSelected
+		answer.Detail = fmt.Sprintf("the run at %s did not select %s; the merge group's run decides it", commit, label)
+	}
+	return answer
+}
+
+// decided is the answer of the deciding outcomes: the one of the greatest (check_run_id,
+// report_id) explains it, and its evidence is every report of the deciding and the other outcomes.
+func decided(deciding, others []Answer) Answer {
+	result := slices.MaxFunc(deciding, answerOrder)
+	result.Evidence = nil
+	for _, outcome := range slices.Concat(deciding, others) {
+		result.Evidence = append(result.Evidence, outcome.Evidence...)
+	}
+	slices.Sort(result.Evidence)
+	result.Evidence = slices.Compact(result.Evidence)
+	return result
 }
 
 // newestGroups keeps, for each (job, unit, configuration) that reports the target, only the
@@ -358,17 +328,17 @@ func newestGroups(reports []Report, label string) map[groupKey][]Report {
 	return groups
 }
 
-// newestSelection decides selection at one commit. Within each configuration only the selection
-// rows of its highest check-run ID count, and older rows decide nothing, their graph tags
-// included. For each configuration the check accepts, the newest rows decide whether the target
-// was selected and which base it names; equally new rows that disagree name every base they
-// hold, so a conflict gives no base. The newest rows of every configuration mark the target
-// external where their graph tags say so, which only ever removes a reused pass.
-func newestSelection(selections []Selection, label, configuration string, external *bool) (selected bool, bases []string) {
+// newestSelection reads one commit's selection rows of the target. Within each configuration only
+// the rows of its highest check-run ID count, and older rows decide nothing, their graph tags
+// included. The newest rows of every configuration mark the target external where their graph
+// tags say so, which only ever removes a reused pass. Of the configurations the check accepts
+// (the one it names, or every one where it names none), named says whether any has a row naming
+// the target, and selected whether any newest row selects it, so equally new rows that disagree
+// count as selected.
+func newestSelection(selections []Selection, label, configuration string, external *bool) (selected, named bool) {
 	type newest struct {
 		checkRun           int64
 		external, selected bool
-		bases              []string
 	}
 	picks := map[string]*newest{}
 	for _, selection := range selections {
@@ -385,26 +355,17 @@ func newestSelection(selections []Selection, label, configuration string, extern
 				continue
 			}
 			pick.external = pick.external || slices.Contains(target.Tags, "external")
-			if configuration != "" && selection.Configuration != configuration {
-				continue
-			}
-			if target.Selected {
-				pick.selected = true
-			} else if !slices.Contains(pick.bases, selection.Base) {
-				pick.bases = append(pick.bases, selection.Base)
-			}
+			pick.selected = pick.selected || target.Selected
 		}
 	}
-	for _, pick := range picks {
+	for key, pick := range picks {
 		*external = *external || pick.external
-		selected = selected || pick.selected
-		for _, base := range pick.bases {
-			if !slices.Contains(bases, base) {
-				bases = append(bases, base)
-			}
+		if configuration == "" || key == configuration {
+			named = true
+			selected = selected || pick.selected
 		}
 	}
-	return selected, bases
+	return selected, named
 }
 
 func hasTarget(report Report, label string) bool {
@@ -440,9 +401,9 @@ func groupOutcome(reports []Report, label, test string, external bool) Answer {
 	var evidence, kinds []string
 	rank := func(state string) int {
 		switch state {
-		case "fail":
+		case StateFail:
 			return 2
-		case "no_result":
+		case StateNoResult:
 			return 1
 		default:
 			return 0
@@ -463,7 +424,7 @@ func groupOutcome(reports []Report, label, test string, external bool) Answer {
 		}
 	}
 	chosen.Evidence = evidence
-	if chosen.State == "pass" {
+	if chosen.State == StatePass {
 		slices.Sort(kinds)
 		chosen.Execution = kinds
 	}
@@ -494,7 +455,7 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 	var failure *Answer
 	keepFailure := func(header Header, detail string) {
 		candidate := answerFrom(header, label, test)
-		candidate.State, candidate.Detail = "fail", detail
+		candidate.State, candidate.Detail = StateFail, detail
 		if failure == nil || answerOrder(candidate, *failure) > 0 {
 			failure = &candidate
 		}
@@ -624,13 +585,13 @@ func invocationOutcome(reports []Report, label, test string, external bool) Answ
 		}
 	}
 	slices.Sort(answer.Execution)
-	answer.State = "pass"
+	answer.State = StatePass
 	answer.Detail = "target " + label + " passed from " + strings.Join(answer.Execution, ", ")
 	return answer
 }
 
 func answerFrom(header Header, label, test string) Answer {
-	return Answer{State: "no_result", Target: label, Test: test, ReportID: header.ID,
+	return Answer{State: StateNoResult, Target: label, Test: test, ReportID: header.ID,
 		JobName: header.JobName, JobURL: header.JobURL, RunID: header.RunID,
 		RunAttempt: header.RunAttempt, CheckRunID: header.CheckRunID}
 }

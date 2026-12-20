@@ -20,5 +20,6 @@ go_test(
         "invocations_test.go",
         "outcome_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":citarget"],
 )

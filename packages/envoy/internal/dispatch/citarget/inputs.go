@@ -34,7 +34,7 @@ type SelectionReportInput struct {
 }
 
 // SelectionProducer is the job that wrote a selection snapshot, in that job's own words: its job
-// id, its own check run, and the run and the attempt it ran in. ci.yaml's changes job writes it,
+// id, its own check run, and the run and the attempt it ran in. ci.yaml's targets job writes it,
 // and its selection-report job sends the snapshot unchanged. Dispatch reads CheckRunID alone, to
 // ask GitHub for that check run's job, and takes the job, the run and the attempt from GitHub's
 // record, never from these words; the other three let a reader of the artifact see which run
