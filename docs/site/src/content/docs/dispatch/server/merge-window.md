@@ -9,6 +9,7 @@ The worker refuses repository names that start with `.` or `-`.
 Dispatch refuses to start if the list has an invalid entry or `DISPATCH_NATS_DISABLED=1` is set with a nonempty list.
 `DISPATCH_MERGE_WINDOW_WORKER_URL` is the [conflict worker's address](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/README.md#merge-window-conflict-worker), required beside a repository: an absolute http(s) URL with no credential, which the deployment's Dispatch component renders where it runs the worker (`mergeWindowImage`).
 No project setting adds a repository.
+The window's reconcile and its evaluator run only in a process whose roles include `worker`.
 
 `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` gives repositories of that list a queue cap: comma-separated `owner/name=<cap>` entries, each repository one `DISPATCH_MERGE_WINDOW_REPOS` names and named once, and each cap a whole number of at least 1, such as `example/repo=10`.
 The cap applies only while the recorded base-branch required checks include the exact name `merge-window`.
@@ -611,7 +612,7 @@ A dismissal, a push to the default branch whose listener forwarded no `pushed_at
 A change of an issue's rank, issue link or results, of its plan or of a run of one of its acceptance steps (a change of results), and of its design gates (`design_gate_changes`), is recorded by its own write's trigger in `merge_window_dispatch_changes`, which reads only whether the window has read a repository (`merge_window_repositories`), so that write does not depend on the window's other tables and a Dispatch whose window never ran records none; each pass of the evaluator turns those records into a row for each open pull request they touch, with Dispatch's time, before it reads the journal.
 The start and end of a merge-bot staging write their rows directly, with the staging's time.
 Each pass that judges a repository fills the rows written before its snapshot with its verdict of the row's pull request (`held`, `free` or `unread`), whether it changed, its holders and its time, in one transaction with `merge_window_decisions`, the verdicts it decided, of which it writes only those that changed, and `merge_window_decision_inputs`, the completed input they are of; a pass whose input did not change fills new rows from those.
-Every process, whether or not its window runs, deletes every five minutes the journal's rows whose event is older than 30 days, of any repository, decided or not, and the Dispatch changes no pass journalled within a day (`mergewindow.RunJournalPrune`).
+Each process whose roles include `worker`, whether or not its window runs, deletes every five minutes the journal's rows whose event is older than 30 days, of any repository, decided or not, and the Dispatch changes no pass journalled within a day (`mergewindow.RunJournalPrune`).
 `GET /api/v2/merge-window/decisions?repo=<owner/name>&day=<YYYY-MM-DD>` answers a UTC day's rows of a repository, oldest first, to any authenticated caller, and writes nothing.
 
 An issue's design gates change with no Dispatch event, on purpose: an event would feed the daemon's intake with facts it caused.

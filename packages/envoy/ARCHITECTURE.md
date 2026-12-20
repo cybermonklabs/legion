@@ -25,16 +25,22 @@ The three share one module, which pins their dependency versions, and one image;
 
 - `cmd/dispatch` builds `envoy-dispatch`: the API, document rooms, sign-in, the GitHub read proxy and the web app's build (`packages/dispatch/ARCHITECTURE.md`).
 
+- One binary runs as roles: `DISPATCH_ROLES` names `api`, `rooms` and `worker`, or `all`, the default, which runs all three.
+  `api` serves every route but the document socket, `rooms` serves the document socket, and `worker` runs the background loops that work for the whole fleet; every role is a member of room sync and serves its health and metrics routes.
+  The job table (`cmd/dispatch/roles.go`) is where each loop's and boot pass's roles are decided, and the pool table (`internal/dispatch/store/role_pools.go`) is where each pool's are.
+  A process reserves only its roles' lease callers and opens only their pools, and it refuses to start when its reservations differ from what its roles declare or a pool size is below its floor.
+  The keyword fill runs in `api`, where the latency it pauses on is measured.
+
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres.
   A kept comment list is built on only while the history of marked writes since it was read is unbroken: a restore, a truncation, a rewrite or a restarted database server gets every list built again, and no list is kept while a marking or guard trigger is not enabled for every session.
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
-  Its marking triggers and the guards of its own tables fire in every session, and every process runs the worker that counts the marked asks again.
+  Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
-  Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
+  Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
@@ -65,7 +71,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
-- Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
+- Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
   Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
@@ -77,6 +83,9 @@ The three share one module, which pins their dependency versions, and one image;
 - Its import path lies under this module's, so it may import `internal/` packages such as `internal/bus`, but it builds apart.
 
 - Each package `infra/core` imports becomes a release input of the plugin, so `core` copies small listener rules rather than import them.
+
+- `gcp:Dispatch` renders one Deployment for each entry of its `roles` input from a copy of the server's role and pool table, which a test holds equal to the server's; the entry that runs `api` is the one the app Service selects, and its Deployment waits for every other entry's.
+  It refuses an entry that runs `api` without `rooms` or `rooms` without `api`, because no Service routes the document socket apart from the API, and a document room's state does not yet survive the loss of its process.
 
 ## Invariants
 

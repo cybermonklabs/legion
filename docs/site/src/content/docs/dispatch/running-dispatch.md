@@ -936,8 +936,9 @@ one. Three things have to be true first; Dispatch checks the first for you.
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
 - **Give every server the same embedder settings.** Each stored vector records the embedder that
-  made it, and each server drops the vectors another embedder made and embeds that text again, so
-  two servers set up differently keep replacing each other's work. A rollout that changes the
+  made it, and each server whose roles include `worker`, which runs the embedding queue, drops the
+  vectors another embedder made and embeds that text again, so two servers set up differently keep
+  replacing each other's work. A rollout that changes the
   settings settles once the last old server stops. For the same reason, a new model on Azure goes
   under a new deployment name: the name, not the model, tells the vectors apart.
 - **Every migration leaves the version before it able to read and write the database**

@@ -99,7 +99,7 @@ With `keywords_only` it sends `searchAsOfQuery`, whose `q` is materialized, as e
 It makes no embedding call, takes no meaning slot and answers with no degraded marker, even where no embedder is configured.
 Issues, asks and messages still match by words and meaning.
 
-No statement of this build reads `embeddings_cosine`, the graph over every kind's vectors, and a process of this build drops it once it serves ([Retired indexes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#retired-indexes)).
+No statement of this build reads `embeddings_cosine`, the graph over every kind's vectors, and a process of this build whose roles include `worker` drops it once it serves ([Retired indexes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#retired-indexes)).
 The build before it, the reader release, already ran no past-time comment or document meaning arm, so no process that serves beside this one during a roll reads the graph.
 
 **A search that finds every meaning slot held waits up to 2 s for one, and searches by keywords alone where none comes free.**
@@ -121,7 +121,7 @@ A search of the present reads the table for its BM25 keyword half, for its count
 The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) describes the rows and their writers.
 
 **A search of the present waits for the table's fill, and reads around a search index that is not built yet.**
-The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the eleven indexes of `search_items` that a search of the present reads, and says when a boot builds them before it serves, when a background task builds them instead, and how `store.BuildSearchIndexes` builds them.
+The [store's contract](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md) names the eleven indexes of `search_items` that a search of the present reads, and says when a boot builds them before it serves, when a background task of a process whose roles include `worker` builds them instead, and how `store.BuildSearchIndexes` builds them.
 Until the fill of `search_items` is recorded done (`searchItemsReady`), and while the fill's row in `search_items_fill` is missing, which it logs at ERROR, a search of the present answers `503 SEARCH_ITEMS_NOT_FILLED`, with `keywords_only` too, and the refusal's message says which of the two it is; missing indexes alone do not refuse it (`prepareSearchOfThePresent`).
 Inserting the fill's row again with `done` false makes the next boot's fill write every item's row.
 While any of the indexes is missing or not valid, a search of the present answers from the ones that are built (`MissingSearchIndexes`, `searchIndexesMissing`, `searchBM25ReadSQL`), with `keywords_only` too:
@@ -248,7 +248,7 @@ A window holds at most 1,200 characters of block text, a heading starts a new on
 The [block-index tick](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/docs/block_index.go) writes the windows of every owner whose blocks a write recorded since it last windowed it, gives windows to every owner that holds blocks and no window of them, and, once an owner's window carries a vector of its current text, deletes that owner's whole-text embeddings row.
 A new spec version schedules embedding work again.
 This lets meaning search and the related-item check below find an issue with a terse title by what its spec says.
-With an embedder configured, Dispatch repairs embedding coverage automatically, so a deployment needs no manual backfill.
+With an embedder configured, a process whose roles include `worker` repairs embedding coverage automatically, so a deployment needs no manual backfill.
 The [embedding queue package](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/embedqueue) defines repair timing, identity checks and coordination.
 Only the block index decides which windows exist.
 A repair that invented a window could embed text no reader can reach.

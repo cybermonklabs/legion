@@ -6,7 +6,7 @@ title: Merge-state reads
 GitHub sends no event when a push to a pull request's base makes its head conflict, so the Envoy listener records which pull requests owe a read of their merge state, and Dispatch's merge-state reader (`mergestate.Reader.Pass`, `cmd/dispatch/merge_state.go`) reads GitHub's `mergeable` for them.
 The listener's half is `internal/mergestate`, and `tests/models/stall-notice-envoy/README.md` holds the model, its claims and its assumptions.
 
-- It is on when NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present.
+- It runs only in a process whose roles include `worker`, as the job `merge-state reads`, and is on there when NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present.
   When it is off it logs one line at start: `dispatch: merge-state reads off: they need NATS and the GitHub App private key`.
   A pass while NATS is not connected reads nothing and logs `merge state pass skipped: the bucket is not bound` at INFO; a pass that finds no bucket logs `merge state pass could not list the records` at WARN with the open's error.
 
@@ -18,7 +18,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
-- Every 5 seconds (`mergestate.PassInterval`) each Dispatch process, with no lease, lists the records and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock for each record, so two processes never read one pull request at once.
+- Every 5 seconds (`mergestate.PassInterval`) each Dispatch process whose roles include `worker`, with no lease, lists the records and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock for each record, so two processes never read one pull request at once.
   It reads up to five pull requests of one repository in one GraphQL query (`mergestate.QueryChunk`), as that repository's installation, each query within a 25-second deadline inside its 30-second claims.
   Only canonical positive GraphQL `Int` numbers, 1 through 2,147,483,647, join a query (`mergestate.CheckNumbers`), so a record with another number cannot fail a valid pull request's query.
 

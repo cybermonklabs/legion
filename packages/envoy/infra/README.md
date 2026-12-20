@@ -2849,17 +2849,17 @@ Azure form, the projected token at `/var/run/secrets/azure-federation/token`.
 
 With `replaceUnderHold` unset or false, each Deployment takes its update strategy from its own
 replica count. At one pod it is recreated, stopping the old pod before the new one starts: a roll
-would run the outgoing and the incoming builds together, which is safe only once the outgoing
-build follows the rules for two builds running side by side and keeps its assets in the shared
-store, and a one-pod release cannot know that of the build it replaces. Above one pod it rolls,
-with `maxUnavailable: 0` and `maxSurge: 1`, so a new pod is ready before any old one goes down: an
-operator who runs a workload above one pod runs such builds and wants no gap in service. So at one
-replica an input or image update recreates that workload's one pod, which is a brief outage, and
-the front door, at its default of two, rolls. The one input that sets a strategy is
-`replaceUnderHold`: with `true`, the app and the listener are recreated at any count and carry
-`pulumi.com/skipAwait: "true"`, for a replacement under the writer hold, and the front door keeps
-the strategy its count gives it
-([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
+would run the outgoing and the incoming builds together, which is safe only once the outgoing build
+follows the rules for two builds running side by side and keeps its assets in the shared store, and
+a one-pod release cannot know that of the build it replaces. Above one pod it rolls, with
+`maxUnavailable: 0` and `maxSurge: 1` (or a `roles` entry's own `maxSurge` where it sets one), so a
+new pod is ready before any old one goes down: an operator who runs a workload above one pod runs
+such builds and wants no gap in service. So at one replica an input or image update recreates that
+workload's one pod, which is a brief outage, and the front door, at its default of two, rolls. The
+one input that sets a strategy is `replaceUnderHold`: with `true`, the app and the listener are
+recreated at any count and carry `pulumi.com/skipAwait: "true"`, for a replacement under the writer
+hold, and the front door keeps the strategy its count gives it ([The consumer-name mode and the
+writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 
 Every pod carries two rules over its own Deployment's pods, at any replica count. Required pod
 anti-affinity on `kubernetes.io/hostname` puts at most one of them on a node, so a node's loss
@@ -5817,15 +5817,15 @@ beside a new pod that never becomes ready. With `true`:
   apply, shows the replacement.
 
 The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>` (with
-`roles`, each role entry's Deployment), and listener, `<hostname>-listener`. The pod template
-does not change, so the rule by itself rolls no pod. Dispatch's front door keeps the strategy its
-replica count gives it. With `false`, each
-Deployment uses its default strategy, and the provider waits for it: the hub's listener rolls
-with `maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one
-replica and rolls with those bounds above one. Each of those rolling strategies writes its bounds
-itself, so the component's field manager owns `rollingUpdate`, and server-side apply removes it
-when `true` stops rendering it. Set `replaceUnderHold` back to `false` once the hold is released:
-under Recreate every later release stops every pod before its replacement serves.
+`roles`, each role entry's Deployment), and listener, `<hostname>-listener`. The pod template does
+not change, so the rule by itself rolls no pod. Dispatch's front door keeps the strategy its
+replica count gives it. With `false`, each Deployment uses its default strategy, and the provider
+waits for it: the hub's listener rolls with `maxSurge: 1` and `maxUnavailable: 0`, and each
+Dispatch Deployment is recreated at one replica and rolls with those bounds above one, or with a
+`roles` entry's own `maxSurge` where it sets one. Each of those rolling strategies writes its
+bounds itself, so the component's field manager owns `rollingUpdate`, and server-side apply removes
+it when `true` stops rendering it. Set `replaceUnderHold` back to `false` once the hold is
+released: under Recreate every later release stops every pod before its replacement serves.
 
 ## NATS seeds
 
