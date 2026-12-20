@@ -542,6 +542,7 @@ func TestAManifestEntryChangedByOneByteFailsTheComparisonNamingItsVersionAndRout
 		{"the download's ETag, which this build drops", reads[0], dropped("ETag")},
 		{"the /api/v2 version's ETag, which this build drops", reads[4], dropped("ETag")},
 		{"the /api/v2 version's Cache-Control, which this build drops", reads[4], dropped("Cache-Control")},
+		{"the Content-Length this build drops", reads[1], dropped("Content-Length")},
 		{"a Content-Type that differs", reads[1],
 			func(answer *versionAnswer) { answer.header.Set("Content-Type", "application/json; charset=utf-8") }},
 		{"a Cache-Control that differs", reads[4],
