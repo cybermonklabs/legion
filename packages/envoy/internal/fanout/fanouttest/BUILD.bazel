@@ -14,6 +14,7 @@ go_library(
         "notice.go",
         "predecessor.go",
         "readers.go",
+        "requests.go",
         "restore.go",
         "skew.go",
         "sockettrace.go",

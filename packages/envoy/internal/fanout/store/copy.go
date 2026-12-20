@@ -698,9 +698,9 @@ func (w *CopyWriter) readAfterHold(ctx context.Context) error {
 
 // acceptRestore takes the chains of recovery records and ENVOY_MAILBOXES' identity, read now, as
 // the writer's, the restore Restored reported among them, so its next write names the identity
-// they give. A restore that gave ENVOY_MAILBOXES another identity took the messages above its
-// restored_through, so the writer forgets every mailbox's tip, and its next write to each comes
-// after a term marker again.
+// they give, and as the identity its owner's fence deletes there are sent under. A restore that
+// gave ENVOY_MAILBOXES another identity took the messages above its restored_through, so the
+// writer forgets every mailbox's tip, and its next write to each comes after a term marker again.
 func (w *CopyWriter) acceptRestore(ctx context.Context) error {
 	reconnects, violation := w.holdMarks()
 	w.identity = ""
@@ -716,6 +716,7 @@ func (w *CopyWriter) acceptRestore(ctx context.Context) error {
 	if streams.mailboxes.Identity != w.streams.mailboxes.Identity {
 		clear(w.tips)
 	}
+	w.owner.takeMailboxes(identity)
 	w.identity, w.streams, w.reconnects, w.violation, w.restored = identity, streams, reconnects, violation, false
 	return nil
 }

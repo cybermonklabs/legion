@@ -94,6 +94,8 @@ func (c *tracedConn) Read(b []byte) (int, error) {
 // directions of every connection; two events that one write or one read carried share a position.
 type Exchange struct {
 	Subject string
+	// Header is the request's header block, empty for a PUB, and Data its payload.
+	Header, Data []byte
 	// Wrote is the request's position, and WroteAt the time of its write.
 	Wrote   int
 	WroteAt time.Time
@@ -102,12 +104,13 @@ type Exchange struct {
 }
 
 // Reply is one message the server sent to an Exchange's reply subject: Status is the first line of
-// its header block, such as "NATS/1.0 204 EOB", and empty for a message with no headers; Read is its
-// position, and ReadAt the time of that read.
+// its header block, such as "NATS/1.0 204 EOB", and empty for a message with no headers; Header is
+// that block and Data its payload; Read is its position, and ReadAt the time of that read.
 type Reply struct {
-	Status string
-	Read   int
-	ReadAt time.Time
+	Status       string
+	Header, Data []byte
+	Read         int
+	ReadAt       time.Time
 }
 
 // Last is e's last reply read so far, and false before any.
@@ -140,23 +143,19 @@ func (s *SocketTrace) Exchanges() []Exchange {
 			}
 			at := sent.position(m.end)
 			requests[m.fields[2]] = len(out)
-			out = append(out, Exchange{Subject: m.fields[1], Wrote: at, WroteAt: ops[at].at})
+			header, data := m.split(named == 5)
+			out = append(out, Exchange{Subject: m.fields[1], Header: header, Data: data, Wrote: at, WroteAt: ops[at].at})
 		}
 		for _, m := range received.messages("MSG", "HMSG") {
 			i, ok := requests[m.fields[1]]
 			if !ok {
 				continue
 			}
-			var status string
-			if strings.EqualFold(m.fields[0], "HMSG") {
-				// HMSG <subject> <sid> [reply-to] <#header bytes> <#total bytes>.
-				if size, err := strconv.Atoi(m.fields[len(m.fields)-2]); err == nil && size <= len(m.payload) {
-					line, _, _ := bytes.Cut(m.payload[:size], []byte("\r\n"))
-					status = string(line)
-				}
-			}
+			// HMSG <subject> <sid> [reply-to] <#header bytes> <#total bytes>.
+			header, data := m.split(strings.EqualFold(m.fields[0], "HMSG"))
+			status, _, _ := bytes.Cut(header, []byte("\r\n"))
 			at := received.position(m.end)
-			out[i].Replies = append(out[i].Replies, Reply{Status: status, Read: at, ReadAt: ops[at].at})
+			out[i].Replies = append(out[i].Replies, Reply{Status: string(status), Header: header, Data: data, Read: at, ReadAt: ops[at].at})
 		}
 	}
 	slices.SortStableFunc(out, func(a, b Exchange) int { return cmp.Compare(a.Wrote, b.Wrote) })
@@ -195,6 +194,19 @@ type wireMessage struct {
 	fields  []string
 	payload []byte
 	end     int
+}
+
+// split is m's header block and the payload after it, where headed says m's verb carries one
+// (HPUB, HMSG), sized by the control line's field before its last; otherwise its whole message.
+func (m wireMessage) split(headed bool) (header, data []byte) {
+	if !headed {
+		return nil, m.payload
+	}
+	size, err := strconv.Atoi(m.fields[len(m.fields)-2])
+	if err != nil || size > len(m.payload) {
+		return nil, m.payload
+	}
+	return m.payload[:size], m.payload[size:]
 }
 
 // messages reads d as the NATS protocol, one control line after another, each followed by its

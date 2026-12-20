@@ -42,6 +42,7 @@ go_test(
         "sender_notice_live_test.go",
         "skew_live_test.go",
         "state_live_test.go",
+        "takeover_requests_live_test.go",
     ],
     deadline = 600,  # keep
     tagged = "natslive",  # keep
