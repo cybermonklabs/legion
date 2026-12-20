@@ -31,15 +31,17 @@ state does not work for this.
   queued pick after the remounted instance's newer one.
 - **Read what the reader must see on return from the cache too.** That means the value being
   saved and the refusal. `useMutation().error` and `isPending` belong to the mounted observer and
-  are gone after an unmount. Read the newest mutation for the key with `useMutationState`. Set
+  are gone after an unmount. Read the newest mutation for the key with `useKeyedMutationState`
+  (`api/pending-writes.ts`), which reads the cache through its index by key; TanStack's
+  `useMutationState` searches every mutation for every reader on each change. Set
   `gcTime: Number.POSITIVE_INFINITY`, because the default 5 minutes drops a refusal nobody has
   seen. Prune the entity's older settled mutations in `onSettled` so the cache stays bounded.
 - **Before copying a hook, pick the precedent whose lifetime matches yours, not the one whose UI
-  looks like yours.** Grep `scope:`, `useMutationState` and `gcTime: Number.POSITIVE_INFINITY`
+  looks like yours.** Grep `scope:`, `useKeyedMutationState` and `gcTime: Number.POSITIVE_INFINITY`
   under `packages/dispatch/web/src`. `features/project/board-moves.ts` (a per-project `scope`) and
-  `features/agents/BroadcastSends.tsx` (infinite `gcTime`, rows from `useMutationState`, a manual
-  `cache.remove`) already had the shape this change needed. `features/issue/useIssueFieldWrite.ts`
-  keeps its queue in a ref.
+  this hook, `features/settings/ProjectsSection.tsx` (infinite `gcTime`, rows from
+  `useKeyedMutationState`, a manual `cache.remove`), have the shape.
+  `features/issue/useIssueFieldWrite.ts` keeps its queue in a ref.
 - **When you move state from one scope to another, list every property the old scope enforced and
   keep a test for each.** The properties nobody names are the ones that get dropped. Changing the
   expected wire order in an existing test is a behaviour change, not test maintenance. It needs
@@ -54,8 +56,9 @@ state does not work for this.
 The final hook relies on three behaviours of `@tanstack/query-core` 5.102.8 that are not public
 API. Re-check them on an upgrade. The browser rows below catch a break in each.
 
-- `MutationCache.findAll` lists mutations in creation order, so its last element is the newest
-  pick.
+- `MutationCache.getAll` lists mutations in creation order, and the cache tells of each new one
+  as it makes it, so the index by key (`findMutations` in `api/pending-writes.ts`) lists them in
+  creation order too: its last element is the newest pick.
 - A scoped mutation that is waiting already has status `pending`, with its `variables`, and its
   `onMutate` has already run. `mutate` dispatches both before the scope lets it run.
 - The hook-level `onSuccess`/`onSettled` run before the mutation's final status dispatch, so a
