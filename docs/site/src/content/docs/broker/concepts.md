@@ -1438,6 +1438,23 @@ nothing is enrolled, and a pod naming none enrolls
 as the person's session does. Only a person's pod names projects: any other pod naming one is
 refused `400 PROJECTS_NEED_A_PERSON`.
 
+Such a pod also trades its projected token at the token exchange for a Dispatch token that acts as
+its person, the token the person's own machine login gets on a dev box: the project scope `person`,
+the projects its trade names, each one Dispatch says the person sees, and the session its trade
+names, such as the agent's own session id. The exchange asks the cluster and the roster as the
+login does, through the one decision of whom the pod acts for, so a deleted pod's token and a
+person the roster drops trade for nothing. The broker holds that session name for the person, as it
+holds the names of the person's machine logins, so the trade needs no pod-session registration.
+Envoy reads the token as the person's own (`person:<email>`), as it reads the person's dev box
+token, so a session moved from the person's box into a pod, or between the person's pods, keeps its
+Dispatch name, the listener's message handover and its replies. A restricted member's pod gets no
+such token, and while Dispatch cannot say what kind of member the person is, or the cluster cannot
+be asked, the trade is refused `temporarily_unavailable`. The token records no credential creation
+time. Dispatch takes it as the person's agent and not as the person: it refuses the token the
+answer, the approval, the decline and the hand-on to another person of that person's ask, and the
+close of another session's approval request, `403 PERSON_POD_TOKEN`, since each is the person's
+own decision, and the person makes it from their own box.
+
 The pod's login enrolls that pod alone, and the pod states no session name, so it never takes over
 a session of the person's box. The routes that list and revoke the person's machine logins and
 grants refuse the login `PERSON_POD_LOGIN`, so the pod lists and revokes none of them. The routes a
@@ -1925,7 +1942,9 @@ name takes none of that session's grants. A pod enrolled under a login that prov
 carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
-under its service account alone, the principal its own token exchange claims it under.
+under its service account alone. A listed pod's own token exchange claims the name under that same
+account; a person's pod's claims it under its person, and the two never meet, because its
+enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment

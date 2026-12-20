@@ -74,9 +74,9 @@
 #      its conditions fail (the `ci-ok (dispatch)` and `pr-title (schedule)` names of the main CI
 #      workflow) is evaluated wherever its job runs, and
 #      a skipped one posts the expression's text, so it is held to nothing here. A job named for a
-#      check only on a merge group's first attempt (workflow_paths.MERGE_GROUP_CHECK_IF, its first
-#      condition) is held to its `if:` as any other is but sets no condition for the other jobs of its
-#      file, since such a check holds no pull request out of the queue. A job that can carry such a
+#      check only on a merge group (workflow_paths.MERGE_GROUP_CHECK_IF, its first condition) is
+#      held to its `if:` as any other is but sets no condition for the other jobs of its file,
+#      since such a check holds no pull request out of the queue. A job that can carry such a
 #      check's name, plainly or as a literal of its name expression, is refused unless it is that
 #      check's job in the workflow workflow_paths.MERGE_GROUP_CHECKS maps it to (private-names.yaml
 #      for private-names) or ci.yaml's job of that id, or its workflow runs only when another calls

@@ -1326,6 +1326,37 @@ revoke. Once `BROKER_POD_OPERATORS` maps the account, the login is that entry's 
 and revoke, as every login of a mapped account is. To keep a person's pods out, take the person out
 of the roster group, which the broker reads within the hour, or the namespace out of the setting.
 
+A person's pod also trades its projected token, of an audience `BROKER_EXCHANGE_K8S_AUDIENCE`
+names, at the token exchange (`POST /v1/oauth/token`) for a Dispatch token that acts as its
+person, when no `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_READ_ACCOUNTS` or
+`BROKER_EXCHANGE_JOB_ACCOUNTS` entry lists its account. The exchange asks the decision the login
+asks: no setting names the account, the cluster accepts the token for a live pod of that UID, the
+owner label names a person and the namespace's roster group lists them now. The token carries the
+project scope `person`, the projects the trade names (`projects`), each of which Dispatch must say
+the person sees (with `BROKER_PROJECT_ACCESS_URL` unset, a trade naming a project is refused naming
+the setting), and the session the trade names, held for the person as the names of the person's
+machine logins are, so the trade needs no `BROKER_POD_REGISTRARS` registration. Envoy reads it as
+the person's own, `person:<email>`, as it reads the person's dev box token. A trade naming no
+session or a `legion-daemon:` session is refused, as a machine login's is. With
+`BROKER_PROJECT_ACCESS_URL` set, the trade of a person Dispatch calls a restricted member is
+refused, whatever it names, and while Dispatch cannot say what kind of member the person is, the
+trade is refused `temporarily_unavailable` and mints nothing, as a machine login's trade is. A
+cluster that cannot be asked is refused `temporarily_unavailable` too. The token records no
+credential creation time (`credential_created_at`).
+
+Dispatch marks such a token as a person's pod's and refuses it the person's decisions on their
+asks, `403 PERSON_POD_TOKEN`: an answer or an approval (`POST /api/v1/asks/{id}/answer`, `PUT
+/api/v2/asks/{id}/state` with state `answered`), a decline (`POST /api/v1/asks/{id}/decline`,
+state `declined`), a hand-on to another person (`PUT /api/v1/asks/{id}/asked-of`, `PATCH
+/api/v2/asks/{id}` with `asked_of`), and the close without an answer of an approval request
+another session asked for (`POST /api/v1/asks/{id}/resolve`, state `resolved` or `retracted`),
+which only the asking session or the person may make. An agent in the pod acts for its person, and
+each of these is the person's own decision. Nothing is recorded, and the person makes the same
+decision from their own box. Every other write the pod's token makes stands: its session's resolve
+or retract of an ask it asked itself, and an agreement mark on an answer, which records the agent
+that made it as any of the person's agents' marks do. The routes that settle a review, a
+decision's Keep or a credential need the scope `approve`, which no person's pod's token holds.
+
 Whoever may create a pod in a role namespace chooses its owner label, so within a role each member
 can run a pod that acts for another member: the role's members trust each other as they do on the
 role's shared boxes, and the roster keeps out the people of other roles. Kubernetes access control

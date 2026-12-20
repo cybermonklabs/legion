@@ -196,6 +196,10 @@ type Caller struct {
 	// Person is the person that session acts for. A Caller names a person or a service, never
 	// both and never neither: an answer that names no person names the service it is.
 	Person string
+	// PersonPod is whether the broker minted this token for a person's pod, which acts for its
+	// person but is never the person themselves: a reader that takes an act as the person's own
+	// decision refuses it (Dispatch's answers, approvals, declines and hand-ons of the person's asks).
+	PersonPod bool
 	// Service is the service a caller that names no person is, as the broker's own
 	// configuration names it: the fleet the machine presenting the token belongs to, the
 	// service a read entry names, the account of an account entry naming no person, which the
