@@ -1,0 +1,137 @@
+package main
+
+import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
+)
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+
+func arch(other bool) string {
+	host := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		host = "arm64"
+	}
+	if other {
+		if host == "arm64" {
+			return "x86_64"
+		}
+		return "arm64"
+	}
+	return host
+}
+
+// environment is a runner's environment over a workdir and an operator's file of the test's, with
+// a bazel on PATH.
+func environment(t *testing.T) (env map[string]string, workdir string) {
+	t.Helper()
+	bin := t.TempDir()
+	if err := testexec.WriteFile(filepath.Join(bin, "bazel"), []byte("#!/bin/sh\nexit 2\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rc := filepath.Join(t.TempDir(), "operator.bazelrc")
+	if err := os.WriteFile(rc, []byte("build:remote --remote_executor=grpcs://executor.internal.example:443\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	workdir = t.TempDir()
+	return map[string]string{
+		"PATH":                     bin + ":" + os.Getenv("PATH"),
+		"MERGE_BOT_RUNNER_REPO":    "owner/name",
+		"MERGE_BOT_RUNNER_WORKDIR": workdir,
+		"MERGE_BOT_RUNNER_BAZELRC": rc,
+		"MERGE_BOT_RUNNER_ARCH":    arch(false),
+		"MERGE_BOT_RUNNER_LISTEN":  "127.0.0.1:0",
+	}, workdir
+}
+
+func command(binary string, env map[string]string) *exec.Cmd {
+	cmd := exec.Command(binary)
+	for name, value := range env {
+		cmd.Env = append(cmd.Env, name+"="+value)
+	}
+	return cmd
+}
+
+// The runner refuses to start without a readable operator's file, with an architecture that is
+// not the host's, and with a checkout whose .bazelrc names a remote executor.
+func TestTheRunnerRefusesToStart(t *testing.T) {
+	binary := cmdtest.Build(t, "merge-bot-runner")
+	for name, tc := range map[string]struct {
+		change func(env map[string]string, workdir string)
+		says   string
+	}{
+		"without an operator's file": {func(env map[string]string, _ string) { delete(env, "MERGE_BOT_RUNNER_BAZELRC") }, "MERGE_BOT_RUNNER_BAZELRC is required"},
+		"with an operator's file it cannot read": {func(env map[string]string, workdir string) {
+			env["MERGE_BOT_RUNNER_BAZELRC"] = filepath.Join(workdir, "missing.bazelrc")
+		}, "the operator's file cannot be read"},
+		"with another architecture than the host's": {func(env map[string]string, _ string) { env["MERGE_BOT_RUNNER_ARCH"] = arch(true) }, "uname -m"},
+		"with a checkout that names a remote executor": {func(_ map[string]string, workdir string) {
+			checkout := filepath.Join(workdir, arch(false), "checkout")
+			if err := os.MkdirAll(checkout, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(checkout, ".bazelrc"), []byte("build:remote --config=ci\nbuild:remote --remote_executor=grpcs://executor.internal.example:443\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "names a remote executor (.bazelrc line 2)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env, workdir := environment(t)
+			tc.change(env, workdir)
+			out, err := command(binary, env).CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+				t.Fatalf("the runner exited %v, want 1:\n%s", err, out)
+			}
+			if !strings.Contains(string(out), tc.says) {
+				t.Fatalf("the refusal does not say %q:\n%s", tc.says, out)
+			}
+		})
+	}
+}
+
+// A runner with its settings serves its API on the address it reports.
+func TestTheRunnerServesItsAPI(t *testing.T) {
+	binary := cmdtest.Build(t, "merge-bot-runner")
+	env, _ := environment(t)
+	env["MERGE_BOT_RUNNER_EXCLUDE_TAGS"] = "external, browser"
+	process := cmdtest.Start(t, "merge bot runner", command(binary, env))
+	var address string
+	testwait.Until(t, "the runner's listening address", func() (string, bool) {
+		for line := range strings.SplitSeq(process.Output.String(), "\n") {
+			var entry struct{ Message, Address string }
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Message == "merge bot runner: the runner serves" {
+				address = entry.Address
+				return line, true
+			}
+		}
+		return process.Output.String(), false
+	})
+	if _, port, err := net.SplitHostPort(address); err != nil || port == "0" {
+		t.Fatalf("the runner reported %q, want its bound port: %v", address, err)
+	}
+	resp, err := http.Get("http://" + address + "/v1/health")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var health struct {
+		Arch        string   `json:"arch"`
+		ExcludeTags []string `json:"exclude_tags"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&health); err != nil || health.Arch != arch(false) || strings.Join(health.ExcludeTags, ",") != "external,browser" {
+		t.Fatalf("health is %+v (%v), want %s with external,browser", health, err, arch(false))
+	}
+	process.Terminate(t)
+	process.WaitExit(t, "SIGTERM")
+}

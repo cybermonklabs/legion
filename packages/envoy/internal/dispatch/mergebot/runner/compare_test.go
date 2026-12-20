@@ -58,7 +58,9 @@ func runnerFromNative(n NativeEvidence) RunnerEvidence {
 		}
 	}
 	if s, ok := status[checks["service-settings"]]; ok {
-		r.Targets = append(r.Targets, TargetResult{Label: PostgresContract, Arch: "x86_64", Status: s})
+		for _, arch := range n.Selection.hostArches() {
+			r.Targets = append(r.Targets, TargetResult{Label: PostgresContract, Arch: arch, Status: s})
+		}
 	}
 	return r
 }

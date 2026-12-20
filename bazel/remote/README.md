@@ -40,6 +40,7 @@ An action whose properties no pool serves fails, and `--noremote_local_fallback`
 ## The capability contracts
 
 Each capability's executor keeps the contract that CI's legs keep today for the tests with that tag.
+The table describes the properties that tests will send once they declare them: today no test sets `exec_properties`.
 
 | Property | The tests it is for | What the executor keeps |
 | --- | --- | --- |

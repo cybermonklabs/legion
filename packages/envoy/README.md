@@ -297,6 +297,45 @@ app's `DISPATCH_MERGE_WINDOW_WORKER_URL` (`infra/README.md`). The release's firs
 the GHCR package `envoy-merge-window` private, and the component's pods pull with no credential,
 so an organization owner sets that package public after that first push.
 
+## Merge bot runner
+
+`cmd/merge-bot-runner` (`internal/dispatch/mergebot/runner`) tests a staging push of the merge bot with Bazel on the executor service an operator's file names, in place of a GitHub group run of `.github/workflows/ci.yaml`.
+One runner runs on a host of each architecture, `x86_64` and `arm64`, and tests the classes of that architecture (`targets.py`: the arm64 class on arm64, the x86_64 and browser classes on x86_64); the bot starts one run on each and reads the push as green only when both are.
+The repository names no executor service, host or credential: the operator's file does, and the runner passes it to Bazel as a startup option (`bazel/remote/README.md`).
+
+Its API, which the deployment admits Dispatch's pods alone to:
+
+- `POST /v1/runs` starts the run the request names (`run`, `repo`, `staging`, `push`, `sha`, `base`, `ref` and `access`, the token and proxy of the conflict worker's staging request), `202` with the run.
+  A repeat with the same `run` answers `200` with the same run, so a start whose answer was lost finds it again.
+  It answers `400` without access, without a run, or with a ref of neither `automation/merge-bot-run/<UUIDv7>/<n>` nor `automation/merge-bot/<UUIDv7>/<n>`, `409` while another run is in flight or for another push under a run's name, and `503 runner_stopping` once the runner is stopping.
+- `GET /v1/runs/{run}` answers the run, or `404 unknown_run` for a run this runner does not hold: a runner on a new volume holds none, and the bot then reads the run's results from its GitHub artifact.
+- `POST /v1/runs/{run}/cancel` stops a run in flight, which ends `unavailable: cancelled`.
+- `GET /v1/health` answers the runner's architecture and the tags it leaves out.
+
+A run's verdict is `green` only when every check the runner owes for the push (`RequiredChecks`, held to `ci.yaml`'s group route by `checks_inventory_test`) passed and the verdict reader judged every requested label PASS and complete; a missing result is never green.
+It is `red` naming the first owed check, in the table's order, that failed (`<id>`) or left no result (`missing_check:<id>`), or `tests` for a test command that did not exit 0.
+It is `unavailable` where the runner could not judge the push: `runner_lost` (a run in flight when the process stopped: the runner interrupts its Bazel and records it as it stops, or records it at its next start where it could not), `cancelled`, `run_bound`, `bazel_exit_34`, `bazel_exit_36` or `bazel_exit_37`, or `runner_setup` (its own checkout or working directory failed).
+
+Each architecture keeps one checkout and one Bazel output base on the runner's volume, so a run finds the repository, its history and the Bazel server of the run before it.
+The checkout is a partial clone of the whole history, never a shallow one: each run fetches the staging's ref and `main` without their blobs and checks out the commit, whose blobs alone it fetches.
+The request's token reaches git only through its environment, so no file of the volume holds it.
+A run then runs the steps of the inventory's table in its order, the repository's own scripts in its checkout, as a group run's jobs run them: `edited-migrations-base.sh` for the base (held to the request's base: the request's base an ancestor of the commit, and the script's base that base or an ancestor of it), `ci-executed` and `targets.py select --route group` for the selection, the test Docker's canary and the Postgres contract where the selection owes them, one `bazel test --config=ci --config=remote` of the architecture's part with `--test_env=LEGION_BASE_SHA` and the exclude tags as `--test_tag_filters`, `leg-evidence.sh`, `bazel-cache verdict`, `leg-failed-targets.sh` and `merge-bot-check untouched` after a failed verdict, `graph-checks.sh` on arm64, and the browser row reader on x86_64.
+Every Bazel command of a run, and each one its scripts run through the runner's `bazel` wrapper, takes the same startup options, so the server stays warm from one run to the next.
+The runner keeps each run's record on its volume for 30 days.
+
+| Setting | Default |
+| --- | --- |
+| `MERGE_BOT_RUNNER_REPO`, the repository it tests, `owner/name` | required |
+| `MERGE_BOT_RUNNER_ORIGIN`, the server it fetches from | `https://github.com` |
+| `MERGE_BOT_RUNNER_WORKDIR`, its volume | required |
+| `MERGE_BOT_RUNNER_BAZELRC`, the operator's file; startup refuses a file it cannot read | required |
+| `MERGE_BOT_RUNNER_ARCH`, `x86_64` or `arm64`; startup refuses one that is not the host's `uname -m` | required |
+| `MERGE_BOT_RUNNER_EXCLUDE_TAGS`, the tags of tests whose preparation the runner has not taken over, comma-separated; a run that leaves tests out is `red: missing_check:prepare` | none |
+| `MERGE_BOT_RUNNER_RUN_BOUND` | `60m` |
+| `MERGE_BOT_RUNNER_LISTEN`, the API's address | `:8790` |
+
+Startup also refuses a checkout whose `.bazelrc`, or a file of the checkout it imports, names a remote executor, and so does each run's `validate` check for the tree it tests.
+
 ## The edge listener
 
 `ENVOY_EDGE_PROJECTS` makes a listener the edge listener, the one an outside person's agents reach Envoy through.
