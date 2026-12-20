@@ -111,8 +111,8 @@ func TestTheStepRecordsWayBackRunsOnceTheStepKeysWayBackFoldedARolesRows(t *test
 	s := newRollBackStore(t)
 	s.issue("LEGION-208", "LEGION-208", "retro", "", 1)
 	s.exec(`update phases set entry = 1, step_task = 't', step_place = 1 where issue = 'LEGION-208' and role = 'implementer'`)
-	s.exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, pass, entry, step_task, step_place)
-		values ('LEGION-208', 'implementer', '', '', 0, '', 1, 3, 't', 0)`)
+	s.exec(`insert into phases (issue, role, claim, handoff_commit, verdict, pass, entry, step_task, step_place)
+		values ('LEGION-208', 'implementer', '', '', '', 1, 3, 't', 0)`)
 	s.row("LEGION-208", "retro", 0, "open")
 
 	stepRecords := wayBackOf(t, migrations.StepRecordsRollForward, stepRecordsRelease)

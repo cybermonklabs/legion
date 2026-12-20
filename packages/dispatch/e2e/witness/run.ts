@@ -14,10 +14,10 @@
  *  precondition is an unexercised schedule, never no loss.
  *
  *  Once every hold is released and the room has settled it reads the room's verdict on each
- *  process, has each process run one schema-admission re-check and reads it again, then reads the
- *  stored state, the live Markdown and newest version on each process, each writer page's pending
- *  edits before and after a reload, the reloaded page, and a fresh reader in a fresh context on
- *  each process.
+ *  process, waits until one schema-admission re-check has run on each process (`recheck.ts`) and
+ *  reads it again, then reads the stored state, the live Markdown and newest version on each
+ *  process, each writer page's pending edits before and after a reload, the reloaded page, and a
+ *  fresh reader in a fresh context on each process.
  *  Every read is made here, inside the row, before any quiesce or reset: `resetDatabase`'s
  *  quiesce closes rooms and cancels settlement (`docs/service.go`), so it is cleanup, never an
  *  observation barrier. It judges every surface (`judge.ts`), writes and attaches the record
@@ -29,11 +29,10 @@
  *  what this release stored through b's API, a room observer on b and b's log, with no page or
  *  reader on b. The run's end starts the stack's processes again as it was given them.
  *
- *  It runs on `main`'s server and web unchanged: it reads only routes, test hooks and tables `main`
- *  has, and asks a process for nothing its own ticker does not do. The one hook it calls that
- *  earlier builds lack, the schema-admission re-check, runs the pass that build's ticker runs, and
- *  a process of such a build gets a whole live window to run it instead (`recheckEachProcess`,
- *  `settle.ts`). */
+ *  It runs on the server and web of the build under test, reading routes, test hooks and tables
+ *  of that build; the re-check's count is the one hook it reads that the server serves for it. A
+ *  process of another build, which may serve no count, gets a whole live window for its re-check
+ *  instead (`recheckEachProcess`, `settle.ts`). */
 
 import { execFile } from "node:child_process";
 import { open, stat } from "node:fs/promises";
@@ -1029,8 +1028,11 @@ async function observe(driving: Driving): Promise<void> {
   const { record, run } = driving;
   record.verdict.settled = await verdictNow(driving);
   // The claim is a span: the room's verdict once one schema-admission re-check has run on each
-  // process.
-  await recheckEachProcess(driving);
+  // process, which the server makes on its own ticker, every live window of the registry.
+  await recheckEachProcess(driving, [
+    ...driving.readers.map((reader) => reader.wire.closes),
+    ...[...driving.probes.values()].map((probe) => probe.closes),
+  ]);
   record.verdict.rechecked = await verdictNow(driving);
 
   const final = await readStored(driving.artifactId);
@@ -1249,7 +1251,7 @@ async function rollBack(driving: Driving, log: string): Promise<void> {
   const unsynced = room.failure() ?? (room.synced() ? undefined : "its socket closed unsynced");
   if (unsynced !== undefined) throw new Error(`the observer on b failed: ${unsynced}`);
   // The stored document must also survive the previous server's periodic schema-admission
-  // re-check, and a previous release may lack the hook that runs one, so its ticker gets a window.
+  // re-check, and a previous release may count no pass of it, so its ticker gets a window.
   await sleep(RECHECK_WINDOW_MS);
   await settle(driving, "the rollback", { targets: ["b"] });
   const markdown = {
