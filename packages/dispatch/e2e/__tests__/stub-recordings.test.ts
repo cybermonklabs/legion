@@ -40,7 +40,10 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { issueClaimEventPayloadFields } from "@legion/contracts";
+import {
+  CheckStateChangedEventPayloadSchema,
+  issueClaimEventPayloadFields,
+} from "@legion/contracts";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
@@ -420,20 +423,32 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  tab's `was:` line draws, and not those of the current answer, whose options the payload's
  *  own option trees draw; the Go rows hold which (`api/chosen_label_trees_test.go`).
  *
- *  Two fields are read as words and not a text: an issue claim event's `reason`, while it holds
- *  one of the words `claimReasons` lists, and an attribution move's `reason`, a fixed description
- *  of the deciding input that the server answers no tree for and the event's line draws as
- *  characters (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
+ *  Three fields are read as words and not a text: an issue claim event's `reason`, while it holds
+ *  one of the words `claimReasons` lists; a check state event's `reason`, one of the words its
+ *  schema closes it to (`CheckStateChangedEventPayloadSchema`), which the server reads no tree for
+ *  either; and an attribution move's `reason`, a fixed description of the deciding input that the
+ *  server answers no tree for and the event's line draws as characters
+ *  (`attribution-move-reason`, `rendered: false`, in `DISPATCH_READING_SURFACES`). */
 const storedTextFields = new Set(TREE_PAIRS.map(pairField));
 
 const claimReasons = new Set<string>(issueClaimEventPayloadFields.reason.options);
 
-function isClaimReason(event: RecordedEvent, at: string): boolean {
+/** The words a `reason` of each event type may hold as a word of its schema's, not a text. */
+const reasonWords: Partial<Record<string, ReadonlySet<string>>> = {
+  "check.state_changed": new Set<string>(
+    CheckStateChangedEventPayloadSchema.unwrap().shape.reason.options
+  ),
+  "issue.claimed": claimReasons,
+  "issue.released": claimReasons,
+};
+
+function isWordReason(event: RecordedEvent, at: string): boolean {
   if (at !== "payload.reason") return false;
-  if (event.type !== "issue.claimed" && event.type !== "issue.released") return false;
+  const words = reasonWords[event.type];
+  if (words === undefined) return false;
   const payload = event.payload;
   if (payload === null || typeof payload !== "object" || !("reason" in payload)) return false;
-  return typeof payload.reason === "string" && claimReasons.has(payload.reason);
+  return typeof payload.reason === "string" && words.has(payload.reason);
 }
 
 /** Whether this schema is an event's: one that declares a `payload` beside the `trees` map
@@ -545,7 +560,7 @@ function checkTrees(file: string): number {
     for (const event of answered as RecordedEvent[]) {
       events += 1;
       for (const at of eventTextPaths(event.payload, "payload", "payload", [])) {
-        if (isClaimReason(event, at)) continue;
+        if (isWordReason(event, at)) continue;
         if (at === "payload.reason" && event.type === "issue.pull_request_attribution_changed") {
           continue;
         }
@@ -630,14 +645,28 @@ describe("every committed recording answers what the generated contract declares
 
   test("an issue claim event's reason word carries no tree, and a written reason still does", () => {
     const claimed = { id: 1, payload: { reason: "takeover" }, type: "issue.claimed" };
-    expect(isClaimReason(claimed, "payload.reason")).toBe(true);
+    expect(isWordReason(claimed, "payload.reason")).toBe(true);
     expect(
-      isClaimReason(
+      isWordReason(
         { ...claimed, payload: { reason: "the lane stalled overnight" } },
         "payload.reason"
       )
     ).toBe(false);
-    expect(isClaimReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+    expect(isWordReason({ ...claimed, type: "comment.created" }, "payload.reason")).toBe(false);
+  });
+
+  // A check state's `reason` is one of the words its schema closes it to (why the state is no,
+  // unknown or yes), which the server reads no tree for: the recordings made since the server
+  // appends `check.state_changed` on an issue's feed answer it bare.
+  test("a check state event's reason word carries no tree, and any other reason still does", () => {
+    const changed = { id: 1, payload: { reason: "no_result" }, type: "check.state_changed" };
+    expect(isWordReason(changed, "payload.reason")).toBe(true);
+    expect(isWordReason({ ...changed, payload: { reason: "" } }, "payload.reason")).toBe(true);
+    expect(
+      isWordReason({ ...changed, payload: { reason: "the run was lost" } }, "payload.reason")
+    ).toBe(false);
+    expect(isWordReason({ ...changed, type: "comment.created" }, "payload.reason")).toBe(false);
+    expect(isWordReason(changed, "payload.body")).toBe(false);
   });
 
   // A layout row reads what the page draws, and an answer whose body the recording never read

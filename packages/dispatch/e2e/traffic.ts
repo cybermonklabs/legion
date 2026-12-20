@@ -246,7 +246,7 @@ export const LOAD_QUIET_MS = 1_500;
  *  at Playwright's `networkidle` instead: that window closes after 500 ms of quiet, which is
  *  less than a read waiting on another read's answer takes under load, so what it yields is
  *  whatever had arrived by then rather than what the load costs. */
-export async function expectLoadSettled(traffic: ApiRequests): Promise<void> {
+export async function expectLoadSettled(traffic: Pick<ApiRequests, "quietFor">): Promise<void> {
   await expect
     .poll(() => traffic.quietFor(LOAD_QUIET_MS), {
       message: "the page never went quiet, so its first load has no settled cost",

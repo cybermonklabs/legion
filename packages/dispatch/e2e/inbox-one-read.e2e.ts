@@ -35,6 +35,7 @@ import {
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
 import { expect, type Page, test } from "./test";
+import { expectLoadSettled, watchTraffic } from "./traffic";
 import { asUser } from "./users";
 
 /** The reads the one read replaces, none of which the page may send: the asks read, the Inbox's
@@ -149,18 +150,6 @@ async function seed(): Promise<Seeded> {
   };
 }
 
-/** Every request under `/api/` the page sends from now on, as path and query. */
-function watchReads(page: Page): string[] {
-  const sent: string[] = [];
-  page.on("request", (request) => {
-    const url = new URL(request.url());
-    if (url.pathname.startsWith("/api/") && request.method() === "GET") {
-      sent.push(`${url.pathname}${url.search}`);
-    }
-  });
-  return sent;
-}
-
 /** The number on the rail's Inbox link, or undefined while it draws none. */
 async function railNumber(page: Page): Promise<number | undefined> {
   const name = (await sidebarInbox(page).textContent()) ?? "";
@@ -184,27 +173,30 @@ test("a cold load of the Inbox sends the one read alone, and the rail draws its 
     // No read mark is written while the row loads, so no event of the reader's own moves the
     // number while the row measures the reads leaving the Inbox sends.
     await holdReadMarks(page);
-    const sent = watchReads(page);
+    const traffic = watchTraffic(page);
+    const sent = traffic.gets;
     const answered = page.waitForResponse((response) => ONE_READ.test(response.url()));
     await page.goto("/");
     const answer = (await (await answered).json()) as { counts: { needs_you: number } };
     await expect(rowOf(page, seeded.question)).toBeVisible();
     await expect.poll(() => railNumber(page)).toBe(answer.counts.needs_you);
-    // Every read the page made while it settled: the one read once, and nothing it replaces.
-    await page.waitForTimeout(1_000);
+    // Every read the page made until nothing was in flight for the suite's settled window
+    // (`expectLoadSettled`): the one read once, and nothing it replaces.
+    await expectLoadSettled(traffic);
     expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
       expect.not.stringMatching(/shape=counts/),
     ]);
     expect(sent.filter((path) => REPLACED.some((replaced) => replaced.test(path)))).toEqual([]);
 
     // Leaving the Inbox: the number stays, and no count read goes out until an event moves it.
-    sent.length = 0;
+    traffic.reset();
     await page
       .getByRole("navigation", { name: "Navigation" })
       .getByRole("link", { name: /^Agents/ })
       .click();
     await expect(page).toHaveURL(/\/agents$/);
-    await page.waitForTimeout(1_500);
+    // The Agents page's load has settled, so every read the way off the Inbox set off has gone.
+    await expectLoadSettled(traffic);
     expect(sent.filter((path) => ONE_READ.test(path))).toEqual([]);
     expect(await railNumber(page)).toBe(answer.counts.needs_you);
   } finally {
@@ -223,14 +215,15 @@ test("the drawer opened on an issue page reads the list once and draws its numbe
     await page.setViewportSize({ height: 950, width: 1440 });
     await page.goto(`/issues/${seeded.otherIssue}`);
     await expect.poll(() => railNumber(page)).not.toBeUndefined();
-    const sent = watchReads(page);
+    const traffic = watchTraffic(page);
+    const sent = traffic.gets;
     const answered = page.waitForResponse((response) => ONE_READ.test(response.url()));
     await openInboxDrawer(page);
     const answer = (await (await answered).json()) as { counts: { needs_you: number } };
     await expect(
       page.getByTestId(`ask-${seeded.question}`).or(rowOf(page, seeded.question)).first()
     ).toBeVisible();
-    await page.waitForTimeout(1_000);
+    await expectLoadSettled(traffic);
     expect(sent.filter((path) => ONE_READ.test(path))).toEqual([
       expect.not.stringMatching(/shape=counts/),
     ]);
@@ -288,14 +281,15 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
   try {
     const page = await context.newPage();
     await page.setViewportSize({ height: 950, width: 1440 });
-    const sent = watchReads(page);
+    const traffic = watchTraffic(page);
+    const sent = traffic.gets;
     await page.goto("/");
     await expect(rowOf(page, seeded.question)).toHaveCount(1);
     await expect.poll(() => railNumber(page)).not.toBeUndefined();
     const number = await railNumber(page);
     const ownThreads = [replyRowId(seeded.closedThread), agentRowId(seeded.agent)];
 
-    sent.length = 0;
+    traffic.reset();
     await page.goto("/?assignee=bob");
     await expect(rowOf(page, seeded.bobs)).toHaveCount(1);
     for (const id of [seeded.question, seeded.carols, ...ownThreads]) {
@@ -306,7 +300,7 @@ test("Assignee maps onto waiting_on: one person, two people and Everyone, and th
     ]);
     expect(await railNumber(page)).toBe(number);
 
-    sent.length = 0;
+    traffic.reset();
     await page.goto("/?assignee=bob&assignee=carol");
     await expect(rowOf(page, seeded.bobs)).toHaveCount(1);
     await expect(rowOf(page, seeded.carols)).toHaveCount(1);
@@ -351,20 +345,21 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
   try {
     const page = await context.newPage();
     await holdReadMarks(page);
+    const traffic = watchTraffic(page);
     await page.goto("/");
     const row = rowOf(page, seeded.question);
     await expect(row).toHaveCount(1);
-    await page.waitForLoadState("networkidle");
-    const sent = watchReads(page);
+    await expectLoadSettled(traffic);
     if (phone) {
       // A tap, with no hover before it.
-      sent.length = 0;
+      traffic.reset();
       await row.tap();
     } else {
       await page.locator("body").click({ position: { x: 1, y: 1 } });
       for (let step = 0; step < 20 && !page.url().includes(`item=${seeded.question}`); step++) {
-        await page.waitForLoadState("networkidle");
-        sent.length = 0;
+        // What opening the row before set off has gone out before the count starts again.
+        await expectLoadSettled(traffic);
+        traffic.reset();
         await page.keyboard.press("j");
       }
       expect(page.url()).toContain(`item=${seeded.question}`);
@@ -372,8 +367,9 @@ test("opening an ask draws its whole thread from the list's answer and sends no 
     const card = page.getByTestId(`ask-${seeded.question}`);
     await expect(card.getByText("Which rollout flag?")).toBeVisible();
     await expect(card.getByText(seeded.questionReply)).toBeVisible();
-    await page.waitForTimeout(1_000);
-    expect(sent).toEqual([]);
+    // Opening the ask has settled: every read it set off has gone out, and none did.
+    await expectLoadSettled(traffic);
+    expect(traffic.gets).toEqual([]);
   } finally {
     await context.close();
   }
