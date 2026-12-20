@@ -327,6 +327,17 @@ func workerSilentRecord(issue record.Issue, role claim.Role, current phase.Phase
 // inside the fact's own transaction as workerSilent does, and returning store errors as it does.
 // It writes one notice and no start row: nothing in the daemon tells a long job from a hung one,
 // so the architect decides.
+//
+// The fact's identity is the stretch's start (internal/daemon's workerBackgroundEventID), which no
+// later report of the same work moves, so a fact spent on a refusal is the stretch's last word.
+// It is spent where the stretch it names has ended or begun again, which is a later fact's to
+// tell, and where phaseWorkerRecord reads no such worker (the issue's generation moved, its role
+// has no open step, or the swept claim is not that step's worker). While the same stretch stands,
+// a refusal leaves it unspent (the rule of intake.Result's Unspent), and the next sweep applies
+// the same fact again: a worker that takes turns while its job runs is often in one, or holds a
+// task on its way, or has a start the outbox has not run, and its one notice would otherwise be
+// spent on that moment. A claim refused for good while its stretch stands costs one fact
+// transaction a sweep, each minute, for as long as the stretch does.
 func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact intake.WorkerBackgroundStalled) (intake.Result, error) {
 	read, err := e.phaseWorkerRecord(ctx, tx, fact.Issue, fact.Generation, fact.Role, fact.Claim)
 	if err != nil || read == nil {
@@ -335,19 +346,20 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	if read.waits {
 		return intake.Result{Unspent: true}, nil
 	}
+	// A stretch of another start than the fact's is another stretch than the one the sweep
+	// judged: the session said nothing runs and then reported work running again — it sends a
+	// reading at its turns' ends, and an Oh My Pi session on each change of what it reads too
+	// (packages/pi-legion/extensions/legion.ts, packages/claude-envoy/src/legion-phase-hook.ts) —
+	// and its standing is a later fact's.
+	if c := read.run.Claim; c == nil || !c.ActivityBackground || !c.ActivityBackgroundSince.Equal(fact.Since) {
+		return intake.Result{}, nil
+	}
 	issue, now := read.scope.issue, e.now()
 	current := read.scope.workPhase()
 	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
-		return intake.Result{}, nil
+		return intake.Result{Unspent: true}, nil
 	}
-	// A report of another moment than the fact's is another reading than the one the sweep
-	// judged — a session sends one at its turns' ends, and an Oh My Pi session on each change of
-	// what it reads too (packages/pi-legion/extensions/legion.ts,
-	// packages/claude-envoy/src/legion-phase-hook.ts) — and its standing is a later fact's.
-	if !read.run.Claim.ActivityAt.Equal(fact.ReportedAt) {
-		return intake.Result{}, nil
-	}
-	found := workerBackgroundRecord(issue, fact.Role, current, fact.Kinds, fact.ReportedAt, now.Sub(fact.ReportedAt))
+	found := workerBackgroundRecord(issue, fact.Role, current, fact.Kinds, fact.Since, now.Sub(fact.Since))
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: current, Reason: found}); err != nil {
 		return intake.Result{}, err
 	}
@@ -357,9 +369,12 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 }
 
 // BackgroundStalledWorker is whether the record shows a claim unpromptedPhaseWorker holds whose
-// session reports background work of its own running, with that report past bound. current is the
-// phase of the selected task's step. This is the claim SilentPhaseWorker refuses for that report.
-// The `worker-background-stalled` handler and admission's tick list (admit's silentWorkers) read it.
+// session reports background work of its own running, with the stretch of reports that have each
+// said so begun more than bound ago (record.RoleClaim.ActivityBackgroundSince): a session that
+// reports at every turn's end and on each change of what it reads moves its newest report every
+// few minutes, and the work has run since the stretch began. current is the phase of the selected
+// task's step. This is the claim SilentPhaseWorker refuses for that report. The
+// `worker-background-stalled` handler and admission's tick list (admit's silentWorkers) read it.
 func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
 	bound time.Duration, now time.Time,
 ) bool {
@@ -367,24 +382,26 @@ func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, rol
 		return false
 	}
 	c := run.Claim
-	return c.ActivityBackground && PastBound(c.ActivityAt, bound, now)
+	return c.ActivityBackground && PastBound(c.ActivityBackgroundSince, bound, now)
 }
 
 // workerBackgroundDid is what the notice says the daemon did: nothing, and why.
 const workerBackgroundDid = "The daemon sent that worker nothing and will send it nothing for this: nothing can tell a background job that hung from a long one, so read what its session says it is waiting on and decide whether that work needs a decision of its own"
 
 // workerBackgroundRecord is the notice's and the log line's text: what the daemon read, then
-// workerBackgroundDid.
-func workerBackgroundRecord(issue record.Issue, role claim.Role, current phase.Phase, kinds []string, reported time.Time, stood time.Duration) string {
-	return fmt.Sprintf("%s's %s, the worker of %s, is waiting on background work of its own: its session reported %s at %s, %s ago, and has reported nothing since, which is past the bound this deployment sets for it (worker_background_hours). %s.",
-		issue.Key, role, current, workerBackgroundWork(kinds), reported.UTC().Format(time.RFC3339), stood.Round(time.Minute), workerBackgroundDid)
+// workerBackgroundDid. since is when the stretch of reports that each said the work runs began,
+// stood how long ago that was, and kinds what the newest of those reports named, which need not
+// be what ran at since.
+func workerBackgroundRecord(issue record.Issue, role claim.Role, current phase.Phase, kinds []string, since time.Time, stood time.Duration) string {
+	return fmt.Sprintf("%s's %s, the worker of %s, is waiting on background work of its own: its session has reported background work running since %s, %s ago, and no report since has said that nothing runs, which is past the bound this deployment sets for it (worker_background_hours). %s %s.",
+		issue.Key, role, current, since.UTC().Format(time.RFC3339), stood.Round(time.Minute), workerBackgroundKinds(kinds), workerBackgroundDid)
 }
 
-// workerBackgroundWork names the work: the kinds the session reported, in its order, or a clause
-// of its own for a report that named none.
-func workerBackgroundWork(kinds []string) string {
+// workerBackgroundKinds is the sentence that names what the session's newest report named: its
+// kinds, in its order, or a sentence of its own for a report that named none.
+func workerBackgroundKinds(kinds []string) string {
 	if len(kinds) == 0 {
-		return "background work running, naming no kind of it"
+		return "Its newest report names no kind of work."
 	}
-	return "background work running of kind " + strings.Join(kinds, ", ")
+	return "Its newest report names " + strings.Join(kinds, ", ") + "."
 }

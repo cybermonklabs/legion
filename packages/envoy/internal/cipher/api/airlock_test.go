@@ -218,7 +218,7 @@ func TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease(t *testing.T) {
 	}
 
 	// The pod a profiles change rolls in, whose file holds a dpop block of WORKER_TOKEN's name.
-	ts.machine.Policy = policytest.ProfiledCurrent(t, ts.Secrets, policytest.KindsFile(
+	ts.machine.Policy = policytest.Roll(t, ts.machine.Policy, ts.Secrets, ts.Store, policytest.KindsFile(
 		`{"name": "WORKER_TOKEN", "proxy": {"hosts": ["dispatch.example.com"], "headers": ["Authorization"], "kind": "dpop", "allow": [{"method": "POST", "pathPrefix": "/api/v1/"}]}}`))
 	if binding := ts.machine.AirlockRules().Lookup("WORKER_TOKEN"); binding == nil || binding.Inline == nil || binding.Way != proxyrules.WayDPoP {
 		t.Fatalf("WORKER_TOKEN's binding = %+v; want the dpop block's inline rule", binding)

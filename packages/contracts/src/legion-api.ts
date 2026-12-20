@@ -1336,10 +1336,10 @@ const legionIssue = z.object({
   holdReason: z.enum(["escalated", "task-stopped", "children"]).optional(),
   heldFrom: z.enum(LEGION_WORKFLOW_PHASES).optional(),
   /** When this root's linger runs out, absent for every issue that is not a lingering root:
-   * only a root carries a linger, and re-admission clears it. It is what keeps `holdReason`'s
-   * own suppression readable — a held issue of a lingering tree is served no reason, so without
-   * this an absent reason means either no reason or a tree that lingers, and a reader cannot
-   * tell which. */
+   * only a root carries a linger, and a re-admission or a request on the root clears it. It is
+   * what keeps `holdReason`'s own suppression readable — a held issue of a lingering tree is
+   * served no reason, so without this an absent reason means either no reason or a tree that
+   * lingers, and a reader cannot tell which. */
   lingerUntil: timestamp.optional(),
   /** The keys of a labelled root's Dispatch parent chain, from its parent upward, absent for
    * every issue the record holds none for: a root that ran as a tree of its own, and every
@@ -3959,7 +3959,10 @@ export const LegionReviewAssignRequest = z.strictObject({
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
  * one the daemon has not recorded yet while Dispatch shows it triage, backlog, icebox or todo
- * (`ISSUE_ALREADY_RELEASED` otherwise). */
+ * (`ISSUE_ALREADY_RELEASED` otherwise). Since contract entry 20261219151642 (plan-before-adoption)
+ * it may also be one the daemon records in another tree that the architect's `release_children`
+ * would adopt into a run starting at a first step, as Dispatch's parent chain shows: the plan
+ * waits for that step, as for an issue not recorded (`ISSUE_OUTSIDE_TREE` otherwise). */
 export const LegionPlanRegisterRequest = z.strictObject({
   grantId: nonEmptyString,
   issue: nonEmptyString,

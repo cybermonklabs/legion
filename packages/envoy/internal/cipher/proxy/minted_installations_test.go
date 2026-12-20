@@ -91,7 +91,7 @@ func TestTheProxySwapsInTheStoredTokenOfAMintedInstallationsProfile(t *testing.T
 	st := storetest.Open(t)
 	local := memory.New(profiledSource(mintedSource, policy.TypeGitHubInstallations, value))
 	m := &requests.Machine{
-		Store: st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: local,
+		Store: st, Policy: policytest.BoundProfiled(t, local, st, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay:          (&enroll.Service{Store: st}).Replay,
 		Minters:         map[string]requests.Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint},
