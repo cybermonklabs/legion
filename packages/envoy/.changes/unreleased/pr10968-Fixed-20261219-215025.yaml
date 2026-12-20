@@ -1,15 +1,15 @@
 kind: Fixed
 body: |-
-  A Dispatch delivery intake whose run ends while its take of a durable's hold is in flight no
-  longer leaves an abandoned take live for 15 s when the database answers its cleanup. A take
-  whose commit answer was lost is lapsed after any in-flight commit settles; a failed lapse is
-  retried before the intake's next try and when it stops.
+  A Dispatch delivery intake whose run ends while it is taking a durable's hold no longer leaves
+  that hold taken for 15 s. If the take's commit answer is lost, the take lapses the row once any
+  commit still in progress finishes; if that lapse fails, the intake retries it before its next
+  take and when it stops.
 
-  The outbox, keyword fill and CI record watch also lapse a take whose commit answer was lost, and
-  retry that lapse when they stop. A take now sends its statement in a transaction; so that a take
-  whose caller froze cannot hold the row's lock until its TTL, the transaction carries a
-  server-side idle bound and PostgreSQL ends it at that bound, after which the next try proceeds and
-  the ended take is logged as a warning, not an error.
+  The outbox, keyword fill and CI record watch settle a take whose commit answer was lost the same
+  way, retrying the lapse when they stop. A take now sends its statement in a transaction; so a take
+  whose caller froze cannot hold the row's lock until its TTL, the transaction carries a server-side
+  idle bound and PostgreSQL ends it there, after which the next try proceeds and the ended take is
+  logged as a warning, not an error.
 time: 2026-12-19T21:50:25Z
 custom:
     Issue: pr10968

@@ -15,8 +15,8 @@ import (
 // stop must retry that lapse, so the committed row is free rather than kept for the hold's whole TTL.
 //
 // This is the per-caller control for the CI record watch arm of the shared duty.UnsettledTake fix.
-// On the pre-fix caller (watchOnlyRecords at 950e7299^, which neither records nor settles an
-// unsettled take), the run stops without retrying and the committed row stays live: this fails.
+// Without the watch's Record on the take and Settle on stop (its pre-fix form), the run stops
+// without retrying and the committed row stays live: this fails.
 func TestACIRecordWatchStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 	t.Parallel()
 	pool, parent := deliveryTestPool(t)

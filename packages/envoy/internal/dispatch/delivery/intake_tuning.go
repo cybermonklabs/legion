@@ -124,9 +124,8 @@ type intakeTuning struct {
 	recordWatchAttached atomic.Pointer[func()]
 	// takeIdle, when set, overrides how long a take's transaction may sit idle before PostgreSQL
 	// ends it (duty.HoldOptions.TakeIdle), for every hold this tuning's intakes and CI record watch
-	// take. Nil in production, which keeps duty's 500 ms. tuningFor sets it to zero, which turns
 	// the bound off, so no test fails on a loaded machine for a bound it does not target; a row
-	// that targets the bound sets it back to nil.
+	// that targets the bound sets a short one of its own.
 	takeIdle *time.Duration
 	// log is where the intake side writes its lines: both intakes, their deliveries, callNATS,
 	// and the SettingsCache startIntakes builds for them. newIntakeTuning sets the default logger

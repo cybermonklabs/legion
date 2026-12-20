@@ -202,7 +202,7 @@ type runner struct {
 	// it when the process stops, so a committed row that names this stopped fill does not stay live
 	// for its whole TTL. Only run's goroutine touches it.
 	unsettled duty.UnsettledTake
-	// takePool is the pool the keyword fill's hold is taken, checked and settled on. newRunner sets
+	// takePool is the pool the keyword fill's hold is taken, renewed and settled on. newRunner sets
 	// it to cfg.Leases, which is what production uses; a test may set it before run to inject a take
 	// whose commit answer is lost and whose cleanup lapse fails, for the per-caller control of the
 	// unsettled-take retry. It holds the real pool unless a test sets it, so no production path

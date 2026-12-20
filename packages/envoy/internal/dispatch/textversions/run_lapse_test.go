@@ -81,8 +81,8 @@ func (t *losingCommitTx) Commit(ctx context.Context) error {
 //
 // The per-caller control for the keyword fill arm of the shared duty.UnsettledTake fix, through the
 // inert takePool seam. The clock is a fake nothing advances, so the standby's ticker never fires and
-// the stop alone frees the row. On the pre-fix caller (950e7299^, which neither records nor settles
-// an unsettled take), the run stops without retrying and the committed row stays live: this fails.
+// the stop alone frees the row. Without the runner's Record on the take and Settle on stop (its
+// pre-fix form), the run stops without retrying and the committed row stays live: this fails.
 func TestAKeywordFillStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

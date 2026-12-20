@@ -54,7 +54,7 @@ var tunings = struct {
 // (dispatch://INFRA-3149/comment/f4f5a56b-7336-4b86-8475-fee649287192). takeIdle is zero, which
 // turns off the take's idle-transaction bound (duty.HoldOptions.TakeIdle): a take a loaded machine
 // pauses between its statements must not fail a row that does not target that bound. A row that
-// targets it sets takeIdle back to nil.
+// targets it sets a short bound of its own.
 func tuningFor(t testing.TB) *intakeTuning {
 	tunings.Lock()
 	defer tunings.Unlock()

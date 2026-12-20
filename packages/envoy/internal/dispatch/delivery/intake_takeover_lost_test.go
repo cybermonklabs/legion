@@ -299,7 +299,8 @@ func readsFrom(reads []holdRead, at time.Time) string {
 // fail reports true fails as a cut-off process's read does (cutOffRow). The next read after
 // answerNext answers the token Postgres read with the time left that answerNext names. It opens the
 // take's transaction through BeginTx and notes the take's insert through that transaction's Exec
-// (notedTakeTx), which while it holds no hold is its take (duty.TryHold).
+// (notedTakeTx), which while it holds no hold is its take (duty.TryHold), and notes every other
+// statement it sends through its own Exec (holdReads.Exec), such as the cleanup lapse and release.
 type holdReads struct {
 	DurableLeases
 
