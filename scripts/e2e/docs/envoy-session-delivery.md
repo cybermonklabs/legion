@@ -247,12 +247,14 @@ It says so only on the evidence of its own `events.jsonl`, read back and holding
 | `SESSION_DELIVERY_LISTENER_BIN` | built here | a prebuilt envoy-listener, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/envoy`, `./cmd/listener`) |
 | `SESSION_DELIVERY_LEGION_BIN` | built here | a prebuilt `legion`, the bridge, which its caller builds from the listener tree, the commit `--build-from` names, else this checkout (`packages/daemon`, `./cmd/legion`) |
 | `SESSION_DELIVERY_WEB_DIST` | built here | `--serve` only: Dispatch's web app already built, which its caller builds from this checkout, the directory `bun run build:web` in `packages/dispatch` writes (`packages/dispatch/web/dist`) |
+| `SESSION_DELIVERY_MAIN_DISPATCH_BIN`, `SESSION_DELIVERY_MAIN_WEB_DIST` | none | `--serve --conversation-fixtures` only, together: `main`'s envoy-dispatch and web app, which serve a second view of the same sessions beside this build's (c-old-clients step 1), `main`'s Dispatch starting first on the run's one database, NATS and listener and this build's then migrating the database forward; `conversation.json` names its origin (`mainUrl`) and its log (`mainDispatchLog`) |
 
 Each prebuilt input is optional.
 A part an input names is used where it is, never copied, and the script does not build it; a part with no input is built by the script from its tree.
 The script makes a relative path absolute against the caller's working directory, so a later `cd` cannot change what it names.
 Before it builds, writes or starts anything, it refuses (exit 2) a program that does not exist (a symlink to a missing path counts as missing), is a directory or another file that is not a regular file, has no execute permission or cannot be read.
 It refuses `SESSION_DELIVERY_WEB_DIST` without `--serve`, since no other mode serves a page, and one that does not exist, is not a directory, holds no regular file `index.html` or holds a file or directory the script cannot read.
+It refuses `SESSION_DELIVERY_MAIN_DISPATCH_BIN` or `SESSION_DELIVERY_MAIN_WEB_DIST` alone, or without `--serve --conversation-fixtures`.
 The script cannot tell which revision built an input, so it computes each one's SHA-256 in that check, and at the start of `build` it logs one `note` line per input, with its absolute path and SHA-256, for the caller to compare with the hash its own build recorded.
 With any input given, the build note, the first line of `table.txt` and the `--expect-lost` verdict name each part's source: an input by its path and SHA-256, every other part by the tree it is built from.
 The plugins they name are the ones built from the tree the plugins come from, the commit `--build-from` or `--plugins-from` names, else this checkout.

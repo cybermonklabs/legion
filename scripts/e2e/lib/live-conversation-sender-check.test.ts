@@ -6,7 +6,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -1953,9 +1952,8 @@ test("Against main's drawing, a row not the person's may be an event row", () =>
   );
 });
 
-test("A reference of another run, one lacking a case, or one without each row main drew, is refused", () => {
-  const revision = "f6e969538d9747d457ad3cf40e39593b7e7e07c6";
-  const path = "/evidence/live-conv.reference/report.json";
+test("main's drawing, read from the reports main's view recorded, takes each case once in order, and refuses reports lacking a case, a row main drew or a page", () => {
+  const path = "main's view";
   const phase = "Claude Code native inputs";
   const drawn = {
     count: 1,
@@ -2006,89 +2004,68 @@ test("A reference of another run, one lacking a case, or one without each row ma
     phase,
     witness: { kind: "journal", line: 4, type: "user" },
   });
-  const report = {
-    cases: [
-      recordedCase(bridge.kind, drawn),
-      recordedCase(bridge.kind, drawn),
-      // A case that failed before its reload records no drawing of it then.
-      { ...recordedCase(tool.kind, drawn), afterReload: undefined },
-      {
-        ...recordedCase(postMode.kind, drawn, postMode.operation),
-        hook: {
-          kind: "post-mode context hook",
-          displayRecordIds: ["vibe-1", "vibe-2", "prewalk-1"],
-          modelJournalEntries: 0,
-        },
+  const cases = [
+    recordedCase(bridge.kind, drawn),
+    recordedCase(bridge.kind, drawn),
+    // A case that failed before its reload records no drawing of it then.
+    { ...recordedCase(tool.kind, drawn), afterReload: undefined },
+    {
+      ...recordedCase(postMode.kind, drawn, postMode.operation),
+      hook: {
+        kind: "post-mode context hook",
+        displayRecordIds: ["vibe-1", "vibe-2", "prewalk-1"],
+        modelJournalEntries: 0,
       },
-      // A report the phase adds after its cases is no case.
-      {
-        baseline: "shown",
-        failures: ["the live observation did not settle"],
-        kind: "settled conversation",
-        operation: "inspect rendered thread",
-        phase,
-      },
-      // Every row the phase's page drew live, where its reload recorded no observation.
-      { baseline: "shown", failures: [], kind: PAGE_ROWS, phase, page: { beforeReload: page } },
-    ],
-    label: "baseline",
-    olderDispatch: true,
-    plugins: `${revision} (git archive into /tmp/plugins-tree-f6e969538d97)`,
-  };
-  const noCase = "the reference run recorded no such case";
-  const reference = new MainReference(path, report);
-  expect(reference.revision).toBe(revision);
+    },
+    // A report the phase adds after its cases is no case.
+    {
+      baseline: "shown",
+      failures: ["the live observation did not settle"],
+      kind: "settled conversation",
+      operation: "inspect rendered thread",
+      phase,
+    },
+    // Every row the phase's page drew live, where its reload recorded no observation.
+    { baseline: "shown", failures: [], kind: PAGE_ROWS, phase, page: { beforeReload: page } },
+  ];
+  const noCase = "main's view recorded no such case";
+  const reference = new MainReference(path, cases);
   // Each case of a phase is taken by its kind and operation, in the order the cases come.
   expect(reference.take(phase, bridge)).toEqual({ beforeReload: drawn, afterReload: drawn });
-  expect(reference.untaken()).toBe(3);
   expect(reference.take(phase, bridge)).toEqual({ beforeReload: drawn, afterReload: drawn });
   expect(reference.take(phase, bridge)).toBe(noCase);
   expect(reference.take("Oh My Pi native inputs", bridge)).toBe(noCase);
-  expect(reference.take(phase, tool)).toBe(
-    "the reference run did not record main's drawing of this case"
-  );
+  expect(reference.take(phase, tool)).toBe("main's view recorded no drawing of this case");
   // A post-mode case keeps how many display-only mode records main's run kept.
   expect(reference.take(phase, postMode)).toEqual({
     beforeReload: drawn,
     afterReload: drawn,
     displayRecords: 3,
   });
-  expect(reference.untaken()).toBe(0);
   expect(reference.takePage(phase)).toEqual({ beforeReload: page });
   expect(reference.takePage(phase)).toBeUndefined();
 
-  const refused = (changed: Fields) => () => new MainReference(path, changed);
-  const notBaseline = `${path} is no report of a --baseline --older-dispatch run`;
-  expect(refused({ ...report, olderDispatch: undefined })).toThrow(notBaseline);
-  expect(refused({ ...report, label: "head" })).toThrow(notBaseline);
-  const unbuilt = { ...report, plugins: "this checkout (12e3d298 plus the working copy)" };
-  expect(refused(unbuilt)).toThrow(`${path} names no revision its plugins were built from`);
-  expect(refused({ ...report, cases: [] })).toThrow(`${path} records no case`);
+  const refused = (changed: readonly unknown[]) => () => new MainReference(path, changed);
+  expect(refused([])).toThrow(`${path} records no case`);
   // An observation without each row main drew stops the run before it judges any case, whatever
   // other case the report holds.
   const rowless = `${path} records ${phase} / ${bridge.kind} without each row main drew of it`;
   const { rows: _, ...older } = drawn;
-  expect(
-    refused({ ...report, cases: [...report.cases, recordedCase(bridge.kind, older)] })
-  ).toThrow(rowless);
+  expect(refused([...cases, recordedCase(bridge.kind, older)])).toThrow(rowless);
   const unstyled = { ...drawn, rows: [{ ...drawn.rows[0], style: undefined }] };
-  expect(refused({ ...report, cases: [recordedCase(bridge.kind, unstyled)] })).toThrow(rowless);
+  expect(refused([recordedCase(bridge.kind, unstyled)])).toThrow(rowless);
   const unworded = { ...drawn, rows: [{ ...drawn.rows[0], drawnWords: undefined }] };
-  expect(refused({ ...report, cases: [recordedCase(bridge.kind, unworded)] })).toThrow(rowless);
-  expect(
-    refused({ ...report, cases: [recordedCase(bridge.kind, { ...drawn, rows: [] })] })
-  ).toThrow(rowless);
+  expect(refused([recordedCase(bridge.kind, unworded)])).toThrow(rowless);
+  expect(refused([recordedCase(bridge.kind, { ...drawn, rows: [] })])).toThrow(rowless);
   // So does a report without the rows of any page main drew, or a page without each of its rows.
-  const pageless = report.cases.filter(({ kind }) => kind !== PAGE_ROWS);
-  expect(refused({ ...report, cases: pageless })).toThrow(
-    `${path} records no rows of any page main drew`
-  );
+  const pageless = cases.filter(({ kind }) => kind !== PAGE_ROWS);
+  expect(refused(pageless)).toThrow(`${path} records no rows of any page main drew`);
   const unpaged = {
     kind: PAGE_ROWS,
     phase,
     page: { beforeReload: { rows: [{ style: 1 }], sends: 0 } },
   };
-  expect(refused({ ...report, cases: [...pageless, unpaged] })).toThrow(
+  expect(refused([...pageless, unpaged])).toThrow(
     `${path} records ${phase}'s page without each row main drew of it`
   );
 });
@@ -2102,80 +2079,43 @@ test("A post-mode case's journal keeps as many display-only mode records as main
   expect(displayRecordsWanted(true, { ...recorded, displayRecords: 0 })).toBe(0);
   // A reference without such a record leaves the baseline's own expectation.
   expect(displayRecordsWanted(true, { beforeReload: drawn, afterReload: drawn })).toBe(0);
-  expect(displayRecordsWanted(true, "the reference run recorded no such case")).toBe(0);
+  expect(displayRecordsWanted(true, "main's view recorded no such case")).toBe(0);
 });
 
-test("live-conversation.ts refuses a reference without each row main drew before its stack starts, judging no case", () => {
+test("live-conversation.ts refuses --main-web without --baseline --plugins-from --web-dist and main's envoy-dispatch, or beside --older-dispatch, before its stack starts", () => {
   const directory = temporary();
-  const reference = join(directory, "report.json");
   const revision = "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798";
-  const observed = { count: 1, index: 3, source: false, transport: true, wireKeys: ["e:omp:a"] };
-  writeFileSync(
-    reference,
-    JSON.stringify({
-      cases: [
-        {
-          afterReload: { ...observed, style: "agent-message-event" },
-          baseline: "missing",
-          beforeReload: { ...observed, style: "agent-message-event" },
-          failures: [],
-          kind: "hidden Envoy card",
-          operation: "Pi /conversation-context and @file input",
-          phase: "Oh My Pi native inputs",
-          witness: { kind: "journal", line: 21, type: "custom_message" },
+  const mainWeb = join(directory, "web-main");
+  const headWeb = join(directory, "web-head");
+  const run = (flags: string[], mainDispatch?: string) =>
+    Bun.spawnSync(
+      [process.execPath, join(import.meta.dir, "..", "live-conversation.ts"), ...flags],
+      {
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          TMPDIR: directory,
+          ...(mainDispatch !== undefined && { SESSION_DELIVERY_MAIN_DISPATCH_BIN: mainDispatch }),
         },
-      ],
-      label: "baseline",
-      olderDispatch: true,
-      plugins: `${revision} (git archive into /tmp/plugins-tree-62547fb3c5fe)`,
-    })
-  );
-  const run = Bun.spawnSync(
-    [
-      process.execPath,
-      join(import.meta.dir, "..", "live-conversation.ts"),
-      "--baseline",
-      "--plugins-from",
-      revision,
-      "--main-reference",
-      reference,
-    ],
-    {
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", TMPDIR: directory },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
-  );
-  expect(run.exitCode).toBe(2);
-  expect(run.stderr.toString()).toContain(
-    `${realpathSync(reference)} records Oh My Pi native inputs / hidden Envoy card without each row main drew of it`
-  );
-  expect(run.stdout.toString()).not.toContain("Conversation proof:");
-  expect(readdirSync(directory)).toEqual(["report.json"]);
-});
-
-test("live-conversation.ts refuses --records-reference without --baseline --older-dispatch --plugins-from before its stack starts", () => {
-  const directory = temporary();
-  const run = Bun.spawnSync(
-    [
-      process.execPath,
-      join(import.meta.dir, "..", "live-conversation.ts"),
-      "--baseline",
-      "--plugins-from",
-      "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798",
-      "--records-reference",
-    ],
-    {
-      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", TMPDIR: directory },
-      stdout: "pipe",
-      stderr: "pipe",
-    }
-  );
-  expect(run.exitCode).toBe(2);
-  expect(run.stderr.toString()).toContain(
-    "--records-reference goes with --baseline --older-dispatch --plugins-from alone, the regular cases on main's web"
-  );
-  expect(run.stdout.toString()).not.toContain("Conversation proof:");
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+  const refusal =
+    "--main-web goes with --baseline --plugins-from --web-dist and SESSION_DELIVERY_MAIN_DISPATCH_BIN alone, the regular cases on the head's web beside main's";
+  const regular = ["--baseline", "--plugins-from", revision, "--main-web", mainWeb];
+  const dispatch = join(directory, "envoy-dispatch-main");
+  for (const [flags, mainDispatch] of [
+    [regular, dispatch],
+    [[...regular, "--web-dist", headWeb], undefined],
+    [[...regular, "--web-dist", headWeb, "--older-dispatch"], dispatch],
+    [["--plugins-from", revision, "--main-web", mainWeb, "--web-dist", headWeb], dispatch],
+  ] as const) {
+    const refused = run([...flags], mainDispatch);
+    expect(refused.exitCode).toBe(2);
+    expect(refused.stderr.toString()).toContain(refusal);
+    expect(refused.stdout.toString()).not.toContain("Conversation proof:");
+  }
   expect(readdirSync(directory)).toEqual([]);
 });
 
@@ -2475,36 +2415,31 @@ function referenceOf(
       )
     );
   const [before, after] = [observed(live), observed(replayed)];
-  const report = {
-    cases: [
-      ...cases.map((check, index) => ({
-        afterReload: after[index],
-        baseline: check.baseline,
-        beforeReload: before[index],
-        failures: [],
-        kind: check.kind,
-        operation: check.operation,
-        phase,
-        witness: { kind: "journal", line: index + 1, type: "attachment" },
-        ...recorded,
-      })),
-      {
-        baseline: "shown",
-        failures: [],
-        kind: PAGE_ROWS,
-        operation: "inspect rendered thread",
-        page: {
-          beforeReload: pageRecord(drawn, capturedOf(live).messages),
-          afterReload: pageRecord(drawn, capturedOf(replayed).messages),
-        },
-        phase,
+  const reports = [
+    ...cases.map((check, index) => ({
+      afterReload: after[index],
+      baseline: check.baseline,
+      beforeReload: before[index],
+      failures: [],
+      kind: check.kind,
+      operation: check.operation,
+      phase,
+      witness: { kind: "journal", line: index + 1, type: "attachment" },
+      ...recorded,
+    })),
+    {
+      baseline: "shown",
+      failures: [],
+      kind: PAGE_ROWS,
+      operation: "inspect rendered thread",
+      page: {
+        beforeReload: pageRecord(drawn, capturedOf(live).messages),
+        afterReload: pageRecord(drawn, capturedOf(replayed).messages),
       },
-    ],
-    label: "baseline",
-    olderDispatch: true,
-    plugins: "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798 (git archive into /tmp/plugins-tree)",
-  };
-  return new MainReference("/evidence/reference/report.json", JSON.parse(JSON.stringify(report)));
+      phase,
+    },
+  ];
+  return new MainReference("main's view", JSON.parse(JSON.stringify(reports)));
 }
 
 /** A page that draws `drawn` from `live`'s frames and, after its reload, from `replayed`'s. */
@@ -3172,6 +3107,104 @@ test("Against main's drawing, a pair of page rows whose words no rule compares, 
   ]);
 }, 30_000);
 
+test("Beside main's view, each phase records main's drawing of the same sessions first and judges the head's view against it, so every row pairs by order and an unpaired row fails", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const dated = claudeEvent("model-facing attachment (date)", date, 1);
+  const sent = [eventFrame("e:a1", date, "Today's date is 2026-12-20.")];
+  const drawn = [eventDrawn("e:a1", date, "Today's date is 2026-12-20.")];
+  const phase = "Claude Code native inputs";
+  const judged = async (head: Row[]) => {
+    const view = drawnTwice(head, sent, sent);
+    const main = drawnTwice(drawn, sent, sent);
+    main.olderDispatch = true;
+    main.recordsReference = true;
+    view.beside = main;
+    const reports = await checkPhase({
+      baseline: true,
+      cases: [dated],
+      journal: new Journal(file),
+      mode: "frame",
+      phase,
+      scope: (taken) => taken,
+      view,
+    });
+    return { reports: reports.map(({ kind, failures }) => [kind, failures]), main };
+  };
+  const [same, extra] = await Promise.all([
+    judged(drawn),
+    judged([...drawn, eventDrawn("e:x1", "Legion", "a row main's view never drew")]),
+  ]);
+  expect(same.reports).toEqual([
+    [dated.kind, []],
+    [PAGE_ROWS, []],
+  ]);
+  // main's view keeps what it recorded, the drawing the head's view was judged against, with
+  // the settle report of its own pass, which the baseline's expectation of the date row fails.
+  expect(same.main.recorded.map(({ kind }) => kind)).toEqual([
+    dated.kind,
+    "settled conversation",
+    PAGE_ROWS,
+  ]);
+  const extraRow =
+    "row 2 of the page, e:x1 \"Legion: a row main's view never drew\", is drawn where main's web draws none";
+  expect(extra.reports).toContainEqual([
+    PAGE_ROWS,
+    [`live: ${extraRow}`, `reload replay: ${extraRow}`],
+  ]);
+}, 90_000);
+
+test("Against main's drawing, a case's own check that main's view fails too, on the same records, is judged by main's drawing and printed beside the head's failure, and a head that fails it otherwise still fails", async () => {
+  const file = join(temporary(), "pi.jsonl");
+  writeFileSync(
+    file,
+    `${JSON.stringify({ type: "message", id: "p1", message: { role: "user", content: "x" } })}\n`
+  );
+  const said = "CONVERSATION-OWN-CHECK with words its own check does not expect";
+  const typed: Check = {
+    baseline: "shown",
+    id: "u:p1",
+    kind: "typed prompt",
+    marker: "CONVERSATION-OWN-CHECK",
+    operation: "Pi prompt",
+    personText: "CONVERSATION-OWN-CHECK alone",
+    role: "user",
+    select: (rows) => rows[0],
+    testId: "agent-message-user",
+  };
+  const sent = [frame("u:p1", said)];
+  const phase = "Oh My Pi native inputs";
+  const judged = async (headSaid: string) => {
+    const journal = new Journal(file);
+    const reports = await checkPhase({
+      baseline: true,
+      cases: [typed],
+      journal,
+      mode: "frame",
+      phase,
+      reference: referenceOf(phase, [typed], await journal.read(), [row("u:p1", said)], sent, sent),
+      scope: (taken) => taken,
+      view: drawnTwice([row("u:p1", headSaid)], sent, sent),
+    });
+    return reports[0];
+  };
+  const [same, otherwise] = await Promise.all([
+    judged(said),
+    judged("CONVERSATION-OWN-CHECK in words of the head's own"),
+  ]);
+  const own = "wrong frame shape, source or rendered content";
+  const both = (when: string) => `${when}: main "${own}" | head "${own}"`;
+  expect(same?.failures).toEqual([]);
+  expect(same?.mainFailsToo).toEqual([both("live"), both("reload replay")]);
+  expect(same && reportLines(same, "")).toContain(`  main fails this check too: ${both("live")}`);
+  expect(otherwise?.failures).toEqual([
+    "live: drawn in other words than main's web draws",
+    "reload replay: drawn in other words than main's web draws",
+  ]);
+  expect(otherwise?.mainFailsToo).toEqual([both("live"), both("reload replay")]);
+}, 90_000);
+
 test("Against main's drawing, a compaction's row is its own case's alone in the run that records main's drawing too, so a summary of main's that quotes a case's words counts there as the head's does not", async () => {
   const prompt = "Use Bash once with `printf CONVERSATION-CC-FG`, then reply.";
   const file = join(temporary(), "claude.jsonl");
@@ -3220,17 +3253,7 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
   };
   // main's own run, which records its drawing: its summary quotes the prompt whole.
   const recorded = await judged(`The person asked: "${prompt}"`);
-  const reference = new MainReference(
-    "/evidence/reference/report.json",
-    JSON.parse(
-      JSON.stringify({
-        cases: recorded,
-        label: "baseline",
-        olderDispatch: true,
-        plugins: "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798 (git archive into /tmp/plugins-tree)",
-      })
-    )
-  );
+  const reference = new MainReference("main's view", recorded);
   const reports = await judged("The person asked for one Bash call.", reference);
   expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual([
     ...cases.map(({ kind }) => [kind, []]),
@@ -3283,7 +3306,7 @@ test("Against a hand-built fixture of main's recorded reference, the head's draw
       journal,
       mode: "frame",
       phase,
-      reference: new MainReference("/evidence/reference/report.json", structuredClone(reference)),
+      reference: new MainReference("main's view", blocks(structuredClone(reference).cases)),
       scope: (taken) => taken,
       view: drawnTwice(rows, head.frames.live, head.frames.replay),
     });
@@ -3465,14 +3488,21 @@ test("Against main's drawing, a compaction's pair is kept in its case's report a
   });
   expect(report?.wordsNotCompared).toEqual([pair("live"), pair("reload replay")]);
   // The run's log prints each pair whose words it did not compare, and none for the date's pair,
-  // whose frames hold the same words in both runs.
+  // whose frames hold the same words in both runs, and each case's own check both views fail.
   const line = (when: string) =>
     `Words not compared: ${phase} / compaction, ${when}, row 1 of 1: main e:b1 "${heading}: ${mainWords}" | head e:b1 "${heading}: ${headWords}"`;
+  const own = "wrong frame shape, source or rendered content";
+  const both = (when: string) =>
+    `  main fails this check too: ${when}: main "${own}" | head "${own}"`;
   expect(reports.flatMap((item) => reportLines(item, ""))).toEqual([
     `shown ${phase} / compaction`,
+    both("live"),
+    both("reload replay"),
     line("live"),
     line("reload replay"),
     `shown ${phase} / ${dated.kind}`,
+    both("live"),
+    both("reload replay"),
     `shown ${phase} / ${PAGE_ROWS}`,
   ]);
 }, 30_000);
@@ -5687,6 +5717,7 @@ function snapshotView(
   const view = {
     frames,
     olderDispatch: false,
+    recorded: [] as Report[],
     signal: new AbortController().signal,
     clearCapture: () => {
       frames.length = 0;

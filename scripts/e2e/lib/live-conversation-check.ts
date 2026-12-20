@@ -32,7 +32,7 @@ import {
   type DrawnRow,
   displayRecordsWanted,
   frameCompactions,
-  type MainReference,
+  MainReference,
   mainCompactions,
   PAGE_ROWS,
   type PageRecord,
@@ -1136,11 +1136,18 @@ export type Report = {
   /** Against `main`'s drawing, each pair of rows whose words the run does not compare, for a
    *  person to judge (`unjudgedWords`). */
   wordsNotCompared?: UnjudgedWords[];
+  /** Against `main`'s drawing, each observation where the case's own check fails on `main`'s view
+   *  as on the head's, the same records read both ways: `main`'s failure beside the head's. */
+  mainFailsToo?: string[];
   /** For the report each phase adds of its page (`PAGE_ROWS`), every row it drew, live and after
    *  the reload. */
   page?: RecordedPage;
   failures: string[];
 };
+
+/** The failure of a case's own check of its drawn row: its frame's shape, its source and its
+ *  rendered content. */
+const ownCheck = "wrong frame shape, source or rendered content";
 
 export function problems(observed: Result, expected: Baseline): string[] {
   if (expected === "missing" || expected === "withheld") {
@@ -1166,7 +1173,7 @@ export function problems(observed: Result, expected: Baseline): string[] {
     failures.push(
       expected === "wrong source"
         ? "expected the exact native text under the old user attribution"
-        : "wrong frame shape, source or rendered content"
+        : ownCheck
     );
   }
   if (observed.carried === undefined && observed.wireKeys.length > 1) {
@@ -1823,7 +1830,24 @@ export function earlierTurnsCases(
   );
 }
 
-export async function checkPhase({
+/** What `checkPhase` takes of a phase. */
+type PhaseOptions = Parameters<typeof judgePhase>[0];
+
+/**
+ * Judges a phase (`judgePhase`). Beside `main`'s view of the same sessions (`view.beside`), it
+ * records that view's drawing of the phase first, keeps those reports on that view (`recorded`),
+ * and judges the head's view against them, so both views read one set of sessions and every row
+ * pairs by order.
+ */
+export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
+  const main = options.view.beside;
+  if (main === undefined) return judgePhase(options);
+  const drawn = await judgePhase({ ...options, view: main, reference: undefined });
+  main.recorded.push(...drawn);
+  return judgePhase({ ...options, reference: new MainReference("main's view", drawn) });
+}
+
+async function judgePhase({
   view,
   journal,
   scope,
@@ -1866,8 +1890,8 @@ export async function checkPhase({
    */
   journalLine?: (rows: TranscriptRow[]) => (frameId: string) => number | undefined;
   /**
-   * `main`'s own drawing of the same plugins (`--main-reference`): each case is judged against
-   * what that run drew of it (`referenceProblems`), not against its baseline expectation.
+   * `main`'s own drawing of the same sessions (`MainReference`): each case is judged against what
+   * `main`'s view drew of it (`referenceProblems`), not against its baseline expectation.
    */
   reference?: MainReference;
   /**
@@ -2316,6 +2340,7 @@ export async function checkPhase({
     const wants = expected[index] ?? "shown";
     const failures: string[] = [];
     const unjudged: UnjudgedWords[] = [];
+    const mainFailsToo: string[] = [];
     const record = recorded[index];
     if (typeof record === "string") failures.push(record);
     if (!row && !(baseline && check.hook)) failures.push("no native journal witness");
@@ -2392,6 +2417,12 @@ export async function checkPhase({
             const restyled = drawnAsEvent(check, baseline, olderWeb);
             const modelWords = modelWordsOf(check);
             unjudged.push(...unjudgedWords(when, observed, record[key], { restyled, modelWords }));
+            // A case's own check that `main`'s view fails too is judged by `main`'s drawing alone.
+            const mine = problems(observed, "shown").filter((problem) => problem === ownCheck);
+            const theirs = problems(record[key], "shown").filter((problem) => problem === ownCheck);
+            if (!restyled && mine.length > 0 && theirs.length > 0) {
+              mainFailsToo.push(`${when}: main "${theirs.join("; ")}" | head "${mine.join("; ")}"`);
+            }
           }
         }
       }
@@ -2464,6 +2495,7 @@ export async function checkPhase({
       witness: row ? nativeWitness(row) : hook,
       bodyWitness: bodyRow && nativeWitness(bodyRow),
       ...(unjudged.length > 0 && { wordsNotCompared: unjudged }),
+      ...(mainFailsToo.length > 0 && { mainFailsToo }),
     };
   });
   const withIds = selected.map((chosen, index) => {
@@ -2615,7 +2647,7 @@ export async function checkPhase({
       reference === undefined
         ? []
         : recordedPage === undefined
-          ? ["the reference run recorded no rows of this phase's page"]
+          ? ["main's view recorded no rows of this phase's page"]
           : [
               ...pageProblems(live.page, recordedPage.beforeReload).map(
                 (problem) => `${liveName}: ${problem}`

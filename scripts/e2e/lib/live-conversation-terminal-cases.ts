@@ -17,7 +17,6 @@ import {
   startNativeTerminal,
 } from "./live-conversation-native-terminal";
 import { type PiTerminal, startPiTerminal } from "./live-conversation-pi-terminal";
-import type { MainReference } from "./live-conversation-reference";
 import {
   blocks,
   fields,
@@ -746,15 +745,14 @@ export async function answerQuestionForm(
  * (`answerQuestionForm`), and the turn must end (`turnOver`) before the earlier turns' `!`
  * commands. Each must show in place, the call headed by its first question with every question
  * the prompt asked and its choices in its frame's form and in its opened card, live, after a
- * reload and in the earlier turns (`questionCases`); with `reference`, as `main` drew them. The
- * screen at each step and the transcript are kept under `evidence`.
+ * reload and in the earlier turns (`questionCases`); beside `main`'s view, as `main` drew them.
+ * The screen at each step and the transcript are kept under `evidence`.
  */
 export async function claudeQuestionScenario(
   view: ConversationPage,
   baseline: boolean,
   inputs: ClaudeTerminalInputs,
-  evidence: string,
-  reference?: MainReference
+  evidence: string
 ): Promise<Report[]> {
   const { signal } = view;
   const phase = "Claude Code terminal question";
@@ -810,7 +808,6 @@ export async function claudeQuestionScenario(
         journal: session.journal,
         mode: "frame",
         phase,
-        reference,
         scope,
         view,
       }),
@@ -830,7 +827,6 @@ export async function claudeQuestionScenario(
           },
         ],
         baseline,
-        reference,
       })),
       windowReport(phase, `Claude Code terminal ${session.id}`, await session.journal.read())
     );

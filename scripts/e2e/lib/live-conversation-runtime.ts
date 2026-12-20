@@ -49,6 +49,10 @@ export type Rig = {
   /** The stack script's pid, which restarts Claude Code on SIGUSR1 and Oh My Pi on SIGUSR2. */
   stackPid: number;
   dispatchLog: string;
+  /** `main`'s Dispatch beside this build's (`SESSION_DELIVERY_MAIN_DISPATCH_BIN`): its origin
+   *  and its log. */
+  mainUrl?: string;
+  mainDispatchLog?: string;
   /** This file, which the stack writes again after each restart. */
   manifest: string;
   /** How many times each session has started; each restart writes the manifest again. */

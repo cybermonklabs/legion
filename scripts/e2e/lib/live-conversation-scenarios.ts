@@ -21,7 +21,6 @@ import {
   type Report,
 } from "./live-conversation-check";
 import { startNativeTerminal, startStandInModel } from "./live-conversation-native-terminal";
-import type { MainReference } from "./live-conversation-reference";
 import {
   blocks,
   claudeInput,
@@ -797,7 +796,6 @@ export async function earlierTurnsPhase({
   pad,
   baseline,
   historyOffered = true,
-  reference,
   globalPrivateValues,
   scriptedTurns = false,
 }: {
@@ -811,7 +809,6 @@ export async function earlierTurnsPhase({
   pad: () => Promise<Padding>;
   baseline: boolean;
   historyOffered?: boolean;
-  reference?: MainReference;
   /** The guards of the phases' own checks, kept over every frame and the whole page. */
   globalPrivateValues?: readonly string[];
   scriptedTurns?: boolean;
@@ -834,7 +831,6 @@ export async function earlierTurnsPhase({
     mode: "replay",
     pages: earlierPresses,
     phase,
-    reference,
     scope,
     view,
     cases: taken.map(({ check }) => check),
@@ -1147,14 +1143,13 @@ export function recordFailure(
 
 /**
  * c-shown-local's regular cases, on the stack's Oh My Pi session and Claude Code pane. With
- * `reference`, `main`'s own drawing of the same plugins, each case is judged against that drawing
- * rather than its baseline expectation.
+ * `main`'s view beside the page (`ConversationPage.beside`), each case is judged against `main`'s
+ * drawing of the same sessions rather than its baseline expectation (`checkPhase`).
  */
 export async function scenarios(
   view: ConversationPage,
   rig: Rig,
-  baseline: boolean,
-  reference?: MainReference
+  baseline: boolean
 ): Promise<Report[]> {
   const reports: Report[] = [];
   const { signal } = view;
@@ -1188,7 +1183,6 @@ export async function scenarios(
       journal,
       mode,
       phase,
-      reference,
       scope,
       view,
       cases,
@@ -1228,7 +1222,6 @@ export async function scenarios(
         padOperation,
         pad,
         baseline,
-        reference,
       }))
     );
   };
@@ -2963,8 +2956,7 @@ export function paneEarlierTurns({
 /**
  * A Claude Code terminal's `phases`, those of `phase` on `terminal`, whose rows `scope` keeps,
  * judged once their rows are older than its replay (`earlierTurnsPhase`), behind `!` commands
- * (`padWithBashCommands`), of which an assistant row written meanwhile is a model call; with
- * `reference`, against `main`'s own drawing of them.
+ * (`padWithBashCommands`), of which an assistant row written meanwhile is a model call.
  */
 export function terminalEarlierTurns({
   view,
@@ -2974,7 +2966,6 @@ export function terminalEarlierTurns({
   phases,
   baseline,
   globalPrivateValues,
-  reference,
 }: {
   view: ConversationPage;
   terminal: { id: string; journal: Journal; submit(prompt: string): Promise<void> };
@@ -2983,7 +2974,6 @@ export function terminalEarlierTurns({
   phases: readonly JudgedPhase[];
   baseline: boolean;
   globalPrivateValues?: readonly string[];
-  reference?: MainReference;
 }): Promise<Report[]> {
   const replies = async () =>
     scope(await terminal.journal.read()).filter((row) => roleOf(row) === "assistant").length;
@@ -2999,7 +2989,6 @@ export function terminalEarlierTurns({
       padWithBashCommands(terminal, scope, "CONVERSATION-CLAUDE-EARLIER-PAD", replies, view.signal),
     baseline,
     globalPrivateValues,
-    reference,
   });
 }
 

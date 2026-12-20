@@ -350,6 +350,14 @@
 #   SESSION_DELIVERY_WEB_DIST     --serve only: Dispatch's web app already built, which its caller
 #                                 builds from this checkout (`bun run build:web` in
 #                                 packages/dispatch writes packages/dispatch/web/dist)
+#   SESSION_DELIVERY_MAIN_DISPATCH_BIN, SESSION_DELIVERY_MAIN_WEB_DIST
+#                                 --serve --conversation-fixtures only, together: `main`'s
+#                                 envoy-dispatch and its web app, which serve a second view of the
+#                                 same sessions beside this build's (c-old-clients step 1). It
+#                                 starts first, on the run's one database, NATS and listener, so
+#                                 this build's Dispatch then migrates that database forward, as a
+#                                 rolling release does; conversation.json names its origin
+#                                 (`mainUrl`) and its log (`mainDispatchLog`)
 #
 # Each prebuilt input is optional. A part an input names is used where it is, never copied, and
 # the run does not build it; a part with no input is built here from its tree, and go is
@@ -575,8 +583,13 @@ prebuilt_input prebuilt_legion SESSION_DELIVERY_LEGION_BIN program
 [[ -z "${SESSION_DELIVERY_WEB_DIST:-}" || -n "$serve" ]] ||
   refuse "SESSION_DELIVERY_WEB_DIST=$SESSION_DELIVERY_WEB_DIST is Dispatch's web app, and only --serve serves a page; give it with --serve"
 prebuilt_input prebuilt_web SESSION_DELIVERY_WEB_DIST web
-readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web
-readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256
+prebuilt_input prebuilt_main_dispatch SESSION_DELIVERY_MAIN_DISPATCH_BIN program
+prebuilt_input prebuilt_main_web SESSION_DELIVERY_MAIN_WEB_DIST web
+[[ -z "$prebuilt_main_dispatch$prebuilt_main_web" ]] ||
+  [[ -n "$prebuilt_main_dispatch" && -n "$prebuilt_main_web" && -n "$serve" && -n "$conversation_fixtures" ]] ||
+  refuse "SESSION_DELIVERY_MAIN_DISPATCH_BIN and SESSION_DELIVERY_MAIN_WEB_DIST go together, and only --serve --conversation-fixtures serves main's view beside this build's"
+readonly prebuilt_natsd prebuilt_fixturebuckets prebuilt_dispatch prebuilt_oidc_issuer prebuilt_listener prebuilt_legion prebuilt_web prebuilt_main_dispatch prebuilt_main_web
+readonly prebuilt_natsd_sha256 prebuilt_fixturebuckets_sha256 prebuilt_dispatch_sha256 prebuilt_oidc_issuer_sha256 prebuilt_listener_sha256 prebuilt_legion_sha256 prebuilt_web_sha256 prebuilt_main_dispatch_sha256 prebuilt_main_web_sha256
 
 [ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: a loopback Postgres with pgvector (postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable). The run starts no database; docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md starts one without root."
@@ -734,9 +747,9 @@ cleanup() {
   # still up.
   [[ -z "${real_codex_base:-}" ]] || real_codex_stop
   stop_label native-model
-  for label in proxy-pi proxy-cc dispatch proxy-dispatch listener-shared listener-dispatch \
+  for label in proxy-pi proxy-cc dispatch main-dispatch proxy-dispatch listener-shared listener-dispatch \
     dev-oidc-issuer natsd model-proxy keep-proxy-pi keep-proxy-cc keep-proxy-dispatch keep-dispatch \
-    keep-listener-shared keep-listener-dispatch; do
+    keep-main-dispatch keep-listener-shared keep-listener-dispatch; do
     stop_label "$label"
   done
   # Dispatch's identity token goes with its issuer: the evidence directory is kept.
@@ -889,6 +902,10 @@ begin build
 [[ -z "$prebuilt_listener" ]] || note_prebuilt envoy-listener SESSION_DELIVERY_LISTENER_BIN "$prebuilt_listener" "$prebuilt_listener_sha256"
 [[ -z "$prebuilt_legion" ]] || note_prebuilt "legion, the bridge," SESSION_DELIVERY_LEGION_BIN "$prebuilt_legion" "$prebuilt_legion_sha256"
 [[ -z "$prebuilt_web" ]] || note_prebuilt "Dispatch's web app" SESSION_DELIVERY_WEB_DIST "$prebuilt_web" "$prebuilt_web_sha256"
+[[ -z "$prebuilt_main_dispatch" ]] ||
+  note_prebuilt "main's envoy-dispatch" SESSION_DELIVERY_MAIN_DISPATCH_BIN "$prebuilt_main_dispatch" "$prebuilt_main_dispatch_sha256"
+[[ -z "$prebuilt_main_web" ]] ||
+  note_prebuilt "main's web app" SESSION_DELIVERY_MAIN_WEB_DIST "$prebuilt_main_web" "$prebuilt_main_web_sha256"
 tree=$repo_root
 tree_label="this checkout ($(cd "$repo_root" && git rev-parse --short HEAD 2>/dev/null || echo unknown) plus the working copy)"
 if [[ -n "$build_from" ]]; then
@@ -1221,6 +1238,12 @@ dispatch_port=""
 keep_port keep-dispatch dispatch_port
 listener_url() { printf 'http://127.0.0.1:%s' "${listener_port[$1]}"; }
 dispatch_url="http://127.0.0.1:${dispatch_port}"
+main_dispatch_port=""
+main_dispatch_url=""
+if [[ -n "$prebuilt_main_dispatch" ]]; then
+  keep_port keep-main-dispatch main_dispatch_port
+  main_dispatch_url="http://127.0.0.1:${main_dispatch_port}"
+fi
 
 listener_ready() { curl -fsS --max-time 2 "$(listener_url "$1")/healthz" | jq -e '.status == "healthy"'; }
 notifications_stream_made() {
@@ -1310,10 +1333,14 @@ database_created=1
 agent_token=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
 signing_key=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
 mkdir -p "$web_dist"
-dispatch_ready() { curl -fsS --max-time 2 "${dispatch_url}/healthz" | jq -e '.ok and .nats'; }
-# The subshell turns xtrace off before it expands the database, signing and RUM settings, so a
-# run under `bash -x` does not trace their values into Dispatch's log.
+dispatch_ready() { curl -fsS --max-time 2 "${1:-$dispatch_url}/healthz" | jq -e '.ok and .nats'; }
+# start_dispatch [NAME PORT URL BIN WEB]: a Dispatch serving WEB at URL, on the port PORT's keeper
+# holds, logging to logs/NAME.log; with no argument, this build's (`dispatch`). The subshell turns
+# xtrace off before it expands the database, signing and RUM settings, so a run under `bash -x`
+# does not trace their values into Dispatch's log.
 start_dispatch() {
+  local name=${1:-dispatch} port=${2:-$dispatch_port} url=${3:-$dispatch_url} bin=${4:-$dispatch_bin}
+  local web=${5:-$web_dist}
   (
     set +x
     rum_env=()
@@ -1324,18 +1351,23 @@ start_dispatch() {
     fi
     isolated_exec "" HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
       DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$agent_token" DISPATCH_IDENTITY=header:X-Dispatch-User \
-      DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$dispatch_port" \
-      DISPATCH_SERVER_URL="$dispatch_url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web_dist" \
+      DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT="$port" \
+      DISPATCH_SERVER_URL="$url" DISPATCH_SIGNING_KEY="$signing_key" DISPATCH_WEB_DIST="$web" \
       ENVOY_URL="$(listener_url dispatch)" NATS_URLS="nats://127.0.0.1:${proxy_port[proxy-dispatch]}" "${rum_env[@]}" \
       ENVOY_ACCOUNT_TOKEN_FILE="$identity_token_file" -- \
-      python3 "$held_port" exec --from "$keeper_socket_dir/keep-dispatch.sock" --fd-env DISPATCH_LISTEN_FD -- "$dispatch_bin"
+      python3 "$held_port" exec --from "$keeper_socket_dir/keep-$name.sock" --fd-env DISPATCH_LISTEN_FD -- "$bin"
   ) \
-    >>"$work/logs/dispatch.log" 2>&1 &
-  pid[dispatch]=$!
-  await dispatch "$work/logs/dispatch.log" 120 dispatch_ready
-  note "Dispatch (pid ${pid[dispatch]}) serving ${dispatch_url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
+    >>"$work/logs/$name.log" 2>&1 &
+  pid[$name]=$!
+  await "$name" "$work/logs/$name.log" 120 dispatch_ready "$url"
+  local label="Dispatch"
+  [[ "$name" == dispatch ]] || label="Dispatch $name"
+  note "$label (pid ${pid[$name]}) serving ${url}, with NATS; it presents its identity to listener dispatch: ENVOY_ACCOUNT_TOKEN_FILE ${identity_token_file}, a token of $(wc -c <"$identity_token_file") bytes for ${dispatch_identity_principal}"
 }
 start_proxy proxy-dispatch
+# `main`'s Dispatch migrates the empty database first; this build's then migrates it forward.
+[[ -z "$prebuilt_main_dispatch" ]] ||
+  start_dispatch main-dispatch "$main_dispatch_port" "$main_dispatch_url" "$prebuilt_main_dispatch" "$prebuilt_main_web"
 start_dispatch
 
 # --log-model-requests: a logging reverse proxy in front of the model gateway, so what a turn asks
@@ -1989,6 +2021,7 @@ write_manifest() {
     --arg piErr "$(err_log pi)" --arg ccErr "$(err_log cc)" \
     --arg claudeReported "$claude_reported" --arg nativeModelUrl "$native_model_url" \
     --argjson stackPid "$$" --arg dispatchLog "$work/logs/dispatch.log" --arg manifest "$work/conversation.json" \
+    --arg mainUrl "$main_dispatch_url" --arg mainDispatchLog "$work/logs/main-dispatch.log" \
     --argjson piLaunches "${launches[pi]}" --argjson ccLaunches "${launches[cc]}" --argjson codex "$codex_section" \
     '{url: $url, person: $person, listener: $listener, plugins: $plugins, web: $web, issue: $issue, ccInbox: $ccInbox,
       ccRuntime: $ccRuntime,
@@ -1996,7 +2029,8 @@ write_manifest() {
       stackPid: $stackPid, dispatchLog: $dispatchLog, manifest: $manifest, launches: {pi: $piLaunches, cc: $ccLaunches},
       pi: {id: $pi, transcript: $piFile, home: $piHome, fifo: $piFifo, rpcLog: $piRpc, stderr: $piErr},
       cc: {id: $cc, transcript: $ccFile, home: $ccHome, fifo: $ccFifo, rpcLog: $ccRpc, stderr: $ccErr}}
-      + (if $codex == null then {} else {codex: $codex} end)' \
+      + (if $codex == null then {} else {codex: $codex} end)
+      + (if $mainUrl == "" then {} else {mainUrl: $mainUrl, mainDispatchLog: $mainDispatchLog} end)' \
     >"$work/conversation.json.tmp"
   mv -- "$work/conversation.json.tmp" "$work/conversation.json"
 }

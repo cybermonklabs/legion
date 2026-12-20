@@ -1,4 +1,4 @@
-// `main`'s own drawing of one revision's plugins as a reference run records it (`MainReference`),
+// `main`'s own drawing of the same sessions as `main`'s view records it (`MainReference`),
 // and how a run of the same plugins on the head's web is judged against it: each case row by row
 // (`referenceProblems`, `reloadChanges`), every row of the page (`pageProblems`), and the pairs
 // whose words no rule compares, which the run's log prints (`unjudgedWords`, `reportLines`).
@@ -223,12 +223,14 @@ export function unjudgedLine(
 
 /**
  * The lines of the run's log for a case's report: its verdict, with `expectation` beside it, each
- * failure, and each pair whose words the run did not compare (`unjudgedLine`).
+ * failure, each check of its own that `main`'s view fails the same way (`mainFailsToo`), and each
+ * pair whose words the run did not compare (`unjudgedLine`).
  */
 export function reportLines(item: Report, expectation: string): string[] {
   return [
     `${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`,
     ...item.failures.map((failure) => `  ${failure}`),
+    ...(item.mainFailsToo ?? []).map((both) => `  main fails this check too: ${both}`),
     ...(item.wordsNotCompared ?? []).map((pair) => unjudgedLine(item, pair)),
   ];
 }
@@ -341,50 +343,36 @@ function recordedRow(value: unknown): DrawnRow[] {
 export type ReferenceCase = { beforeReload: Result; afterReload: Result; displayRecords?: number };
 
 /**
- * `main`'s own drawing of one revision's plugins (`revision`), read from the report of a
- * `--baseline --older-dispatch` run of them at `path`. A run of the same plugins on the head's web
- * takes each recorded case in the order its own cases come, by phase, kind and operation, never by
- * a row's id, which differs from run to run.
+ * `main`'s own drawing of the same sessions, read from the reports `main`'s view recorded of a
+ * phase (`cases`), which it names `source` in what it refuses. The head's view takes each recorded
+ * case in the order its own cases come, by phase, kind and operation, never by a row's id.
  */
 export class MainReference {
-  readonly path: string;
-  readonly revision: string;
+  readonly source: string;
   private readonly cases = new Map<string, Fields[]>();
   private readonly taken = new Map<string, number>();
   private readonly pages = new Map<string, RecordedPage[]>();
   private readonly pagesTaken = new Map<string, number>();
 
-  constructor(path: string, report: unknown) {
-    this.path = path;
-    const recorded = fields(report);
-    if (recorded.label !== "baseline" || recorded.olderDispatch !== true) {
-      throw new Error(`${path} is no report of a --baseline --older-dispatch run`);
-    }
-    const revision = /^[0-9a-f]{40}(?= |$)/.exec(text(recorded.plugins))?.[0];
-    if (revision === undefined) {
-      throw new Error(`${path} names no revision its plugins were built from`);
-    }
-    this.revision = revision;
-    for (const item of blocks(recorded.cases)) {
+  constructor(source: string, cases: readonly unknown[]) {
+    this.source = source;
+    for (const item of blocks([...cases])) {
       if (item.kind === PAGE_ROWS) {
         const phase = text(item.phase);
         const page = recordedPages(item.page);
         if (page === undefined) {
-          throw new Error(
-            `${path} records ${phase}'s page without each row main drew of it: record the reference with this checkout`
-          );
+          throw new Error(`${source} records ${phase}'s page without each row main drew of it`);
         }
         this.pages.set(phase, [...(this.pages.get(phase) ?? []), page]);
         continue;
       }
       // A report a phase adds after its cases observes no case.
       if (item.witness === undefined && item.beforeReload === undefined) continue;
-      // An observation recorded without each row `main` drew of it cannot judge a run row by row,
-      // so the run refuses the report before its stack starts.
+      // An observation recorded without each row `main` drew of it cannot judge a run row by row.
       for (const observed of [item.beforeReload, item.afterReload]) {
         if (observed !== undefined && recordedResult(observed) === undefined) {
           throw new Error(
-            `${path} records ${text(item.phase)} / ${text(item.kind)} without each row main drew of it: record the reference with this checkout`
+            `${source} records ${text(item.phase)} / ${text(item.kind)} without each row main drew of it`
           );
         }
       }
@@ -393,12 +381,8 @@ export class MainReference {
       if (items) items.push(item);
       else this.cases.set(key, [item]);
     }
-    if (this.cases.size === 0) throw new Error(`${path} records no case`);
-    if (this.pages.size === 0) {
-      throw new Error(
-        `${path} records no rows of any page main drew: record the reference with this checkout`
-      );
-    }
+    if (this.cases.size === 0) throw new Error(`${source} records no case`);
+    if (this.pages.size === 0) throw new Error(`${source} records no rows of any page main drew`);
   }
 
   /** `main`'s drawing of the next case of `phase` with `check`'s kind and operation, or why the
@@ -408,11 +392,11 @@ export class MainReference {
     const at = this.taken.get(key) ?? 0;
     this.taken.set(key, at + 1);
     const item = this.cases.get(key)?.[at];
-    if (item === undefined) return "the reference run recorded no such case";
+    if (item === undefined) return "main's view recorded no such case";
     const beforeReload = recordedResult(item.beforeReload);
     const afterReload = recordedResult(item.afterReload);
     if (item.witness === undefined || !beforeReload || !afterReload) {
-      return "the reference run did not record main's drawing of this case";
+      return "main's view recorded no drawing of this case";
     }
     const hook = fields(item.hook);
     return {
@@ -429,15 +413,6 @@ export class MainReference {
     const at = this.pagesTaken.get(phase) ?? 0;
     this.pagesTaken.set(phase, at + 1);
     return this.pages.get(phase)?.[at];
-  }
-
-  /** How many of the report's cases no case of this run took. */
-  untaken(): number {
-    let left = 0;
-    for (const [key, items] of this.cases) {
-      left += Math.max(0, items.length - (this.taken.get(key) ?? 0));
-    }
-    return left;
   }
 }
 
@@ -649,8 +624,8 @@ export function mainCompactions(
 }
 
 /**
- * The rows no case but its own takes in the run that records `main`'s drawing
- * (`--records-reference`): the own row of each case (`ids`, by case) whose own frame, among the
+ * The rows no case but its own takes on `main`'s view, which records its drawing
+ * (`recordsReference`): the own row of each case (`ids`, by case) whose own frame, among the
  * page's frames (`wires`), names a compaction's heading first, as an older plugin's compaction
  * frame does in place of a kind.
  */

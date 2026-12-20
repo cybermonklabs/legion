@@ -10,8 +10,8 @@ import {
   readAgentStreamHistoryPage,
   readAgentStreamImagePiece,
 } from "@legion/contracts";
-import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
-import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
+import type { Browser, BrowserType, Locator, Page, Request, Route } from "@playwright/test";
+import { noteWatchedRows, type Report, type RowWatch } from "./live-conversation-check";
 import {
   type Budget,
   blocks,
@@ -280,10 +280,16 @@ export class ConversationPage {
   session = "";
   /** The Dispatch and web under test predate event rows (`--older-dispatch`). */
   olderDispatch = false;
-  /** The run's report is `main`'s drawing for a later run to judge against
-   *  (`--records-reference`): each phase's report keeps every row its page drew, and each
+  /** The run's report is `main`'s drawing for the head's view to be judged against
+   *  (`--main-web`, main's view): each phase's report keeps every row its page drew, and each
    *  compaction case's own row is found by its frame (`frameCompactions`). */
   recordsReference = false;
+  /** `main`'s view of the same sessions, beside this one (`--main-web`): it opens each session
+   *  this page opens, at the same moment, and clears its capture whenever this page does. */
+  beside: ConversationPage | undefined;
+  /** On `main`'s view, each report its phases recorded: the drawing the head's view is judged
+   *  against, which the run writes for a person to read. */
+  readonly recorded: Report[] = [];
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();
   private rowWatch: RowWatch | undefined;
@@ -472,6 +478,7 @@ export class ConversationPage {
     });
     await this.page.getByTestId("agent-thread").waitFor({ timeout: 60000 });
     await this.waitResponder(0, responding);
+    await this.beside?.open(session, responding);
   }
 
   async waitResponder(from: number, responding = true): Promise<void> {
@@ -506,6 +513,7 @@ export class ConversationPage {
     this.frames.length = 0;
     this.replies.length = 0;
     this.pages.length = 0;
+    this.beside?.clearCapture();
   }
 
   /**
@@ -1641,40 +1649,73 @@ async function openEach(folded: Locator, budget: Budget): Promise<void> {
   }
 }
 
+/**
+ * A page of a context of its own in `browser`, signed in as `person`, which reaches only `url`'s
+ * origin (the test sessions talk to their model separately), its DOM traced until `finish` writes
+ * the trace. Closing the page when `signal` aborts also cancels an in-flight Playwright wait.
+ */
+async function conversationPage(
+  browser: Browser,
+  url: string,
+  person: string,
+  signal: AbortSignal
+): Promise<{ view: ConversationPage; finish: (trace: string) => Promise<void> }> {
+  const context = await browser.newContext({ extraHTTPHeaders: { "X-Dispatch-User": person } });
+  context.setDefaultTimeout(15000);
+  await context.route("**/*", async (route) => {
+    if (new URL(route.request().url()).origin === url) await route.continue();
+    else await route.abort();
+  });
+  // DOM snapshots preserve what Chromium drew without the screencast's large JPEGs.
+  await context.tracing.start({ snapshots: true, sources: false });
+  const page = await context.newPage();
+  const stop = () => {
+    void page.close().catch(() => {});
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  return {
+    view: new ConversationPage(page, url, signal),
+    finish: async (trace) => {
+      signal.removeEventListener("abort", stop);
+      await context.tracing.stop({ path: trace });
+    },
+  };
+}
+
+/**
+ * Runs `run` on a page of this proof's Dispatch at `url`, tracing it to `trace`, and, with
+ * `beside`, on `main`'s view of the same sessions at `beside.url` beside it, traced to
+ * `beside.trace` (`ConversationPage.beside`).
+ */
 export async function withBrowser<T>(
   url: string,
   person: string,
   executablePath: string | undefined,
   trace: string,
   signal: AbortSignal,
-  run: (view: ConversationPage) => Promise<T>
+  run: (view: ConversationPage) => Promise<T>,
+  beside?: { url: string; trace: string }
 ): Promise<T> {
   signal.throwIfAborted();
   const browser = await chromium.launch({ executablePath });
   try {
-    const context = await browser.newContext({ extraHTTPHeaders: { "X-Dispatch-User": person } });
-    context.setDefaultTimeout(15000);
-    // Allow only this proof's Dispatch origin. The test sessions talk to their model separately.
-    await context.route("**/*", async (route) => {
-      if (new URL(route.request().url()).origin === url) await route.continue();
-      else await route.abort();
-    });
-    // DOM snapshots preserve what Chromium drew without the screencast's large JPEGs.
-    await context.tracing.start({ snapshots: true, sources: false });
-    const page = await context.newPage();
-    // Closing the page also cancels an in-flight Playwright wait.
-    const stop = () => {
-      void page.close().catch(() => {});
-    };
-    signal.addEventListener("abort", stop, { once: true });
+    const head = await conversationPage(browser, url, person, signal);
     try {
-      signal.throwIfAborted();
-      const view = new ConversationPage(page, url, signal);
-      await view.routeHistoryPages();
-      return await run(view);
+      const main = beside && {
+        ...(await conversationPage(browser, beside.url, person, signal)),
+        trace: beside.trace,
+      };
+      try {
+        signal.throwIfAborted();
+        await head.view.routeHistoryPages();
+        await main?.view.routeHistoryPages();
+        head.view.beside = main?.view;
+        return await run(head.view);
+      } finally {
+        await main?.finish(main.trace);
+      }
     } finally {
-      signal.removeEventListener("abort", stop);
-      await context.tracing.stop({ path: trace });
+      await head.finish(trace);
     }
   } finally {
     await browser.close();
