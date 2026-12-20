@@ -15,7 +15,8 @@ import (
 )
 
 // seedPlanOfTheReleaseBefore writes the plan of key at generation as a release before this one
-// wrote it and as the upgrade leaves it, which drops the columns of its task tree (20261207052831):
+// wrote it and as the upgrade leaves it, which drops the columns of its task tree (20261207052831)
+// and the round counts (20261217084908):
 // one version, given by source (an owner's version 1 of planArtifact by the architect of
 // LEGION-208, or the default version 0 with no document and no giver), and one task, waiting at
 // no act, with steps, each with the type of its role. The block of the task names its steps where
@@ -35,8 +36,8 @@ func seedPlanOfTheReleaseBefore(t *testing.T, pool *pgxpool.Pool, key string, ge
 			return err
 		}
 		if _, err := tx.Exec(t.Context(), `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs,
-			merges, steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', 0, 0, 0, 0, '{}', 0)`,
+			merges, steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
+			values ($1, $2, $3, $4, $5, '{}', false, $6, 'waiting', '', '', 0, 0, '{}')`,
 			key, int64(generation), task, version, text, stepsByDefault); err != nil {
 			return err
 		}
