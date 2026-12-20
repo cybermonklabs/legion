@@ -622,8 +622,8 @@
 // To record a pass, where Attests and T is at a step place that does not wait for attestation and
 // is T's last implementing place or its last step: the head is the row's Commit, or, where the step
 // reviews, passedReviewHead's head (the approved head where GitHub decides and the row approved; the
-// row's Commit where T's own work is on main; T's own pull request's head where every input the step
-// attests is on main), or else, where that leaves none, the head of T's own pull request; it becomes
+// row's Commit where T's own work is on main; T's joined head, the head its review read, where every
+// input the step attests is on main), or else, where that leaves none, the head of T's own pull request; it becomes
 // T's JoinedHead, and its PassedHead where that place implements
 // or T implements nothing. Where T's line merges and the place is its last step, the merge's gate
 // is read: where it is shut T waits for attestation and the move stops there. The wait withdraws the
@@ -795,7 +795,9 @@
 // holds a report (a Commit or a Record), unless GitHub does not decide the step (githubDecides) or
 // its row's failure names only work on main: the wait of such a task is not held for its review. A
 // review passes and ends at passedReviewHead's head: where the report alone decides, an attester's at
-// its own pull request's head.
+// its joined head, the head its review read. Such a report decides only for that head: where the
+// attester's own pull request has left it (a push outside Legion), the attester is joined again, so
+// its reviewer's next start reads the new head and its merge takes no head a report did not read.
 //
 // A PullRequest event p at time t changes nothing where p is not Own. Otherwise PullRequest becomes
 // p's, the write its handler made, and T, the task p.Task names, is judged where it stands in
