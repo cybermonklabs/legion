@@ -10,13 +10,10 @@ go_library(
 
 go_test(
     name = "testbaseline_test",
-    srcs = ["testbaseline_test.go"],
+    srcs = [
+        "git_test.go",
+        "testbaseline_test.go",
+    ],
     embed = [":testbaseline"],
     deps = ["//packages/envoy/internal/fixtureenv"],
-)
-
-go_test(
-    name = "testbaseline_test",
-    srcs = ["git_test.go"],
-    embed = [":testbaseline"],
 )
