@@ -65,7 +65,7 @@ const PACKAGES = join(import.meta.dir, "..", "..");
 
 /**
  * The inventory's completeness scan of `packageDir`, a directory of `packages/` such as
- * `pi-envoy`: every `.ts` and `.tsx` file under each of its trees in `deployed_sources`, but a
+ * `pi-legion`: every `.ts` and `.tsx` file under each of its trees in `deployed_sources`, but a
  * test file (`*.test.ts`, `*.test.tsx`) and anything under a `__tests__`, `test` or `testdata`
  * directory, that names one of `shape_parsers` as a word. A package that holds none of those
  * trees, and a tree that holds no file the scan reads, are refused, since the scan would pass

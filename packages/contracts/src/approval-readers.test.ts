@@ -28,8 +28,8 @@ import * as contract from "./dispatch-api";
  * - `shape_parsers`: each exported contract schema that reaches the three shapes: the approval,
  *   the artifact that nests it, the version, or a field of the review payload or of the version.
  *   A test below holds it to this package's exports, and the deployed scans look for these names.
- * - `deployed_sources`: the deployed TypeScript trees read by `deployedApprovalReaders`
- *   in `packages/envoy-client/test/approval-readers.ts`.
+ * - `deployed_sources`: the deployed TypeScript trees scanned for each package by
+ *   `deployedApprovalReaders` in `packages/envoy-client/test/approval-readers.ts`.
  * - `other_approvals`: the daemon files that decode a JSON member named approval of a shape that
  *   is no document's approval, each with what it is. The daemon's scan takes each as known.
  *

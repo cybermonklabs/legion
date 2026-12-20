@@ -860,8 +860,6 @@
   "deployed_sources": [
     "envoy-client/src",
     "dispatch/web/src",
-    "pi-envoy/extensions",
-    "pi-envoy/src",
     "pi-legion/extensions",
     "pi-legion/src",
     "pi-shared/src",
