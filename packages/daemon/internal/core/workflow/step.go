@@ -176,6 +176,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	if !endsRetro && r.Rating != 0 {
 		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
 	}
+	// No merged event can move a task at its merge whose pull request the record does not hold, so
+	// taking its merger's report would leave the merge with no next move.
+	if current && stands == Merging && r.Role == Merger && s.PullRequest.State == "" {
+		return st.refuse(409, "MERGE_NO_PULL_REQUEST", mergeNoPullRequestWords(s.Issue, t.ID))
+	}
 
 	before := reviewRound(s, t, row, at)
 	row.Reviews = reviewHistory(s, t, row, r.Role)

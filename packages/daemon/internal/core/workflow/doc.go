@@ -561,6 +561,10 @@
 //     HANDOFF_REPORT_REQUIRED; otherwise r.Body, refuse 400 HANDOFF_REPORT_UNEXPECTED. Unspent.
 //  16. r ends the retro (current at retro) with no Rating while MustRate: refuse 400
 //     PLAN_RATING_REQUIRED; any other with a Rating: refuse 400 PLAN_RATING_UNEXPECTED. Unspent.
+//     Then (16a) r is current, T stands at its merge, r.Role is the merger and PullRequest has no
+//     State (the record holds no pull request of T): refuse 409 MERGE_NO_PULL_REQUEST. Unspent: no
+//     merged event can move T, so T stays owed to its merger, who can open or name the pull request
+//     and complete again.
 //  17. Taken: before row is written, found is the review round of T as r found it, and row's
 //     history credits a head it holds from before the history (Reviews, below). Applied gains
 //     (r.Key, r.Body); row takes r's Claim, Commit, Verdict, Summary, Record, Version, Body, Session
@@ -767,7 +771,15 @@
 // report under the implement word, telling Owner phase-finished and ending row's run, where the tree
 // does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
-// the tree lingers, nothing ends a hold. Anything else changes nothing more.
+// the tree lingers, nothing ends a hold. Where T stands at its merge instead, p, T's own pull request,
+// answers T's merger. Where a run of OpenRuns is of T's merger at T's At in Generation: p merged into
+// another issue's branch ends that run (each task Owed still holds for it, its Task, Role and Entry
+// where Entry is above 0, mooted as run end, then end_step naming the run with Result stopped, and the
+// run leaves OpenRuns), and p open tells that run's merger of it (role_message to the run's Claim):
+// no new start, so one live start per agent holds. Where no such run is open, p is open and T runs at
+// its merge with no Wait, T's place is entered as a move enters it, not moved back, with no report,
+// reason or notice, so its merger starts on p; a task that waits at its merge's gate has no merger
+// yet. The merger's report ends no run. Anything else changes nothing more.
 //
 // A Settle at time t settles the issue's own objects, in this order:
 //

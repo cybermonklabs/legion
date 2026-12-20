@@ -74,3 +74,16 @@ func recordedEarlierWords(issue string, recorded, current int64) string {
 func alreadyRecordedWords(issue string, generation int64) string {
 	return fmt.Sprintf("this completion of %s was already received: the daemon recorded it as the merger's completion of generation %d; this call changed nothing", issue, generation)
 }
+
+func mergeNoPullRequestWords(issue, task string) string {
+	work := issue
+	if task != "" {
+		work = fmt.Sprintf("task %s of %s", task, issue)
+	}
+	return fmt.Sprintf("the record holds no pull request of %s, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded", work)
+}
+
+func mergerNewPullWords(issue, task string, pr PullRequest) string {
+	return fmt.Sprintf("task %s of %s has a new pull request of its own, %s#%d at %s: merge that one, not the pull request your task named",
+		task, issue, pr.Repo, pr.Number, pr.Head)
+}

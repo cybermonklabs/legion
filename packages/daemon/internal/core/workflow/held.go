@@ -11,7 +11,8 @@ import "github.com/sjawhar/legion/daemon/internal/core"
 // pull request can still change: one that closes without merging (a reopen is a new pull request),
 // or merges, into any branch, at another head, ends the hold as the refusal the completion would have
 // had then (endHold); where the task's work is on main, it ends by applying the task's step as work
-// on main instead (applyOnMain). While the tree lingers, nothing ends a hold.
+// on main instead (applyOnMain). While the tree lingers, nothing ends a hold. At a task's merge the
+// task's own pull request answers its merger instead (atMergePull).
 func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effect) {
 	if !p.Own {
 		return s, nil
@@ -19,6 +20,10 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 	st := &stepping{s: s, at: at}
 	st.s.PullRequest = p.PullRequest
 	ti, found := taskIndex(s.Tasks, p.Task)
+	if found && standing(s.Tasks[ti]) == Merging {
+		st.atMergePull(s.Tasks[ti], p.PullRequest)
+		return st.s, st.effects
+	}
 	if !found || standing(s.Tasks[ti]) != Implementing {
 		return st.s, nil
 	}
@@ -66,6 +71,55 @@ func pullRequestEvent(s State, at core.Time, p PullRequestEvent) (State, []Effec
 		st.tellPullRequestAtAnotherHead(t, row.Commit, pr)
 	}
 	return st.s, st.effects
+}
+
+// openMergeRun is the open run of t's merger at t's place, in the generation.
+func openMergeRun(s State, t Task) (OpenRun, bool) {
+	for _, r := range s.OpenRuns {
+		if r.Task == t.ID && r.Place == t.At && r.Role == Merger && r.Generation == s.Generation {
+			return r, true
+		}
+	}
+	return OpenRun{}, false
+}
+
+// endMergeRun ends r, a merger's run whose task's own pull request merged into another issue's
+// branch, as the settle ends a run that is over: the task still owed for it mooted as run end, its
+// end_step stopped, and r dropped from OpenRuns.
+func (st *stepping) endMergeRun(r OpenRun) {
+	if r.Entry > 0 {
+		st.mootOwed(func(o Owed) bool { return o.Task == r.Task && o.Role == r.Role && o.Entry == r.Entry }, core.RunEnd)
+	}
+	st.emit(Effect{Kind: EffectEndStep, Step: StepRecord{Task: r.Task, Place: r.Place, Role: r.Role, Claim: r.Claim,
+		Entry: r.Entry, Result: ResultStopped, Generation: r.Generation}})
+	var open []OpenRun
+	for _, q := range st.s.OpenRuns {
+		if q != r {
+			open = append(open, q)
+		}
+	}
+	st.s.OpenRuns = open
+}
+
+// atMergePull answers pr, the own pull request of t, which stands at its merge. With t's merger run
+// open, pr merged into another issue's branch ends that run, and pr open tells its merger, starting
+// nothing, so one live start per agent holds. With none open, pr open starts the merger on it where t
+// runs at its merge with no wait: a task that waits at its merge's gate has no merger yet, and the
+// gate's release starts one. The merger's report, which comes before each merge, ends no run.
+func (st *stepping) atMergePull(t Task, pr PullRequest) {
+	if r, ok := openMergeRun(st.s, t); ok {
+		switch {
+		case pr.State == PullRequestMerged && pr.MergedIntoIssueBase:
+			st.endMergeRun(r)
+		case pr.State == PullRequestOpen:
+			st.emit(Effect{Kind: EffectRoleMessage, Message: Message{To: r.Claim, Role: Merger,
+				Body: mergerNewPullWords(st.s.Issue, t.ID, pr)}})
+		}
+		return
+	}
+	if pr.State == PullRequestOpen && t.State == TaskRunning && t.Wait == "" {
+		st.enter(t, false, Handoff{}, "", Notice{})
+	}
 }
 
 // endHold ends the hold of the task at ti, not on main, whose held completion's pull request can
