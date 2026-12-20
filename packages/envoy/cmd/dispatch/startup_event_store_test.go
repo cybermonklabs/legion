@@ -226,13 +226,16 @@ type snapshotPlanNode struct {
 }
 
 // The boot snapshot reads each project's newest visibility event from events_project_visibility
-// alone: each read of events in its statement's plan is an index-only scan of that index that
-// fetches no heap page, and the pages those reads touch do not grow with the log's other events.
-// PP has a project.access_changed and QQ a project.created; then each project holds events of
-// another type under its own key, beside events of no owner, 500 and 5,000 at first, then 5,000
-// and 50,000 more. At each size the snapshot's id of each project is the one the read by owner
-// over every event of the two types gives (visibilityEventsByOwner). Control: without the index
-// (migration 20261220003939), the read of events visits the heap, and its pages grow with the log.
+// alone: each read of events in its statement's plan is an index-only scan of that index, which
+// fetches at most one heap page a project, and the index pages those reads touch do not grow with
+// the log's other events. A heap fetch is a page the visibility map does not mark all-visible,
+// such as one whose row a vacuum could not yet mark while another transaction's snapshot needed it,
+// so its count is bounded by the rows the read answers, not by the log. PP has a
+// project.access_changed and QQ a project.created; then each project holds events of another type
+// under its own key, beside events of no owner, 500 and 5,000 at first, then 5,000 and 50,000 more.
+// At each size the snapshot's id of each project is the one the read by owner over every event of
+// the two types gives (visibilityEventsByOwner). Control: without the index (migration
+// 20261220003939), the read of events visits the heap, and its pages grow with the log.
 func TestTheBootSnapshotReadsEachProjectsNewestVisibilityEventFromItsIndexAlone(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -295,16 +298,17 @@ func TestTheBootSnapshotReadsEachProjectsNewestVisibilityEventFromItsIndexAlone(
 		if err := json.Unmarshal([]byte(plan), &roots); err != nil {
 			t.Fatalf("decode the snapshot's plan at %s: %v", size, err)
 		}
-		var pages int64
+		var indexPages, heapFetches int64
 		var reads []string
 		var walk func(snapshotPlanNode)
 		walk = func(node snapshotPlanNode) {
 			if node.Relation == "events" {
-				pages += node.SharedHit + node.SharedRead
+				indexPages += node.SharedHit + node.SharedRead - node.HeapFetches
+				heapFetches += node.HeapFetches
 				reads = append(reads, fmt.Sprintf("%s using %q, %d heap fetches", node.NodeType, node.Index, node.HeapFetches))
-				if node.NodeType != "Index Only Scan" || node.Index != "events_project_visibility" || node.HeapFetches != 0 {
-					t.Errorf("at %s the snapshot reads events by %s using %q with %d heap fetches, want an index-only scan of events_project_visibility that fetches no heap page",
-						size, node.NodeType, node.Index, node.HeapFetches)
+				if node.NodeType != "Index Only Scan" || node.Index != "events_project_visibility" {
+					t.Errorf("at %s the snapshot reads events by %s using %q, want an index-only scan of events_project_visibility",
+						size, node.NodeType, node.Index)
 				}
 			}
 			for _, child := range node.Plans {
@@ -342,8 +346,11 @@ func TestTheBootSnapshotReadsEachProjectsNewestVisibilityEventFromItsIndexAlone(
 		if len(got) != len(want) || got["PP"] != want["PP"] || got["QQ"] != want["QQ"] || want["PP"] == 0 || want["QQ"] == 0 {
 			t.Errorf("at %s the snapshot reads each project's newest visibility event as %v, want %v, the read by owner, each above 0", size, got, want)
 		}
-		t.Logf("at %s the snapshot reads events by %v, %d pages, and answers %v", size, reads, pages, got)
-		return pages
+		if heapFetches > int64(len(want)) {
+			t.Errorf("at %s the snapshot's reads of events fetched %d heap pages, want at most one for each of the %d projects", size, heapFetches, len(want))
+		}
+		t.Logf("at %s the snapshot reads events by %v, %d index pages, and answers %v", size, reads, indexPages, got)
+		return indexPages
 	}
 
 	fill(500, 5_000)
@@ -351,7 +358,7 @@ func TestTheBootSnapshotReadsEachProjectsNewestVisibilityEventFromItsIndexAlone(
 	fill(5_000, 50_000)
 	second := read("5,500 other events a project and 55,000 of no owner")
 	if second > first {
-		t.Errorf("the snapshot's reads of events touched %d pages at the first size and %d at the second: they grow with the log's other events", first, second)
+		t.Errorf("the snapshot's reads of events touched %d index pages at the first size and %d at the second: they grow with the log's other events", first, second)
 	}
 }
 
