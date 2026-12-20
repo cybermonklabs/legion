@@ -3,10 +3,11 @@ package gateway
 import (
 	"context"
 	"crypto/subtle"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/google/uuid"
@@ -41,6 +42,11 @@ type conn struct {
 	// authenticated with the listener's token.
 	legion bool
 	authed bool
+	// arrivals counts the prompt and cancel lines the connection read, in the order it read them;
+	// uncommitted holds, by session id, the prompts read whose input has not committed yet, by
+	// arrival (ordered).
+	arrivals    int64
+	uncommitted map[string]map[int64]chan struct{}
 }
 
 var (
@@ -51,7 +57,10 @@ var (
 
 func newConn(ctx context.Context, g *Gateway, token []byte) *conn {
 	ctx, cancel := context.WithCancel(ctx)
-	return &conn{g: g, id: uuid.New(), token: token, ready: make(chan struct{}), ctx: ctx, cancel: cancel, streams: map[uuid.UUID]*stream{}}
+	return &conn{
+		g: g, id: uuid.New(), token: token, ready: make(chan struct{}), ctx: ctx, cancel: cancel,
+		streams: map[uuid.UUID]*stream{}, uncommitted: map[string]map[int64]chan struct{}{},
+	}
 }
 
 // client is the connection's client side, once ServeStdio has made it.
@@ -87,13 +96,92 @@ func (c *conn) optedIn() bool {
 	return c.legion
 }
 
+// arrivalKey is the _meta key under which deliveryReader hands a prompt or cancel its arrival on
+// the connection. It never leaves the process: the reader sets it on every such line, over any
+// value the client sent.
+const arrivalKey = "dev.theorem.legion.gateway/arrival"
+
+// promptCommitWait bounds how long a cancel waits for the inputs of the prompts that arrived before
+// it to commit: a prompt the SDK refused before its handler ran never commits.
+const promptCommitWait = 10 * time.Second
+
+// arrive records a prompt or cancel line for session sid as the reader reads it, and answers its
+// arrival. A prompt stays uncommitted until its handler calls committed.
+//
+// The SDK runs each request on a goroutine of its own and notifications on another queue, so a
+// session/cancel sent right after a session/prompt can reach the log before the prompt's input,
+// and cancel no turn. A prompt is the one input whose answer does not tell the client that it
+// committed, so a client cannot wait for that; the cancel waits instead (awaitPrompts).
+func (c *conn) arrive(method, sid string) int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.arrivals++
+	if method == acp.AgentMethodSessionPrompt {
+		if c.uncommitted[sid] == nil {
+			c.uncommitted[sid] = map[int64]chan struct{}{}
+		}
+		c.uncommitted[sid][c.arrivals] = make(chan struct{})
+	}
+	return c.arrivals
+}
+
+// committed says the prompt of arrival for sid has committed its input, or never will.
+func (c *conn) committed(sid string, arrival int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if done, ok := c.uncommitted[sid][arrival]; ok {
+		close(done)
+		delete(c.uncommitted[sid], arrival)
+		if len(c.uncommitted[sid]) == 0 {
+			delete(c.uncommitted, sid)
+		}
+	}
+}
+
+// awaitPrompts waits until each prompt for sid that arrived before arrival has committed its input,
+// for at most promptCommitWait.
+func (c *conn) awaitPrompts(ctx context.Context, sid string, arrival int64) {
+	c.mu.Lock()
+	var earlier []chan struct{}
+	for a, done := range c.uncommitted[sid] {
+		if a < arrival {
+			earlier = append(earlier, done)
+		}
+	}
+	c.mu.Unlock()
+	if len(earlier) == 0 {
+		return
+	}
+	timeout := time.NewTimer(promptCommitWait)
+	defer timeout.Stop()
+	for _, done := range earlier {
+		select {
+		case <-done:
+		case <-timeout.C:
+			c.g.opts.Logger.Warn("gateway: a cancel stopped waiting for an earlier prompt's input", "session", sid)
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// arrivalOf reads the arrival deliveryReader gave a line, 0 for none.
+func arrivalOf(meta acp.Meta) int64 {
+	var arrival int64
+	if raw, ok := meta[arrivalKey]; ok {
+		_ = json.Unmarshal(raw, &arrival)
+	}
+	return arrival
+}
+
 // authorize refuses every request of a listener's connection whose client has not authenticated
 // with the listener's token. Any such client may act on every session: Slice B narrows it.
 func (c *conn) authorize() error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.token != nil && !c.authed {
-		return acp.NewAuthRequired(map[string]string{"methodId": legionacp.AuthMethodToken})
+		return authRequired("authenticate with " + legionacp.AuthMethodToken + " first")
 	}
 	return nil
 }
@@ -128,7 +216,8 @@ func (c *conn) stream(sid uuid.UUID, next int64) *stream {
 // _meta. A client whose capabilities' _meta holds legionacp.KeyExtensions gets
 // legionacp.MethodTurnEnded; to others, which may answer an unknown notification with an error,
 // none is sent.
-func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (acp.InitializeResponse, error) {
+func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (_ acp.InitializeResponse, err error) {
+	defer asRefusal(&err)
 	_, optedIn := params.ClientCapabilities.Meta[legionacp.KeyExtensions]
 	c.mu.Lock()
 	c.legion = optedIn
@@ -160,16 +249,17 @@ func (c *conn) Initialize(_ context.Context, params acp.InitializeRequest) (acp.
 }
 
 // Authenticate takes the listener's token, compared in constant time.
-func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (acp.AuthenticateResponse, error) {
+func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (_ acp.AuthenticateResponse, err error) {
+	defer asRefusal(&err)
 	if c.token == nil || params.MethodId != legionacp.AuthMethodToken {
-		return acp.AuthenticateResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("this connection offers no authentication method %q", params.MethodId)})
+		return acp.AuthenticateResponse{}, invalidParams("this connection offers no authentication method %q", params.MethodId)
 	}
 	var token string
 	if err := metaValue(params.Meta, legionacp.KeyToken, &token); err != nil {
 		return acp.AuthenticateResponse{}, err
 	}
 	if subtle.ConstantTimeCompare([]byte(token), c.token) != 1 {
-		return acp.AuthenticateResponse{}, acp.NewAuthRequired(map[string]string{"error": "the token is not the listener's"})
+		return acp.AuthenticateResponse{}, authRequired("the token is not the listener's")
 	}
 	c.mu.Lock()
 	c.authed = true
@@ -179,15 +269,16 @@ func (c *conn) Authenticate(_ context.Context, params acp.AuthenticateRequest) (
 
 // NewSession creates a session from its Legion _meta: an agent definition by name
 // (legionacp.KeyAgent) or by its text (legionacp.KeyAgentDefinition, stored by digest), never
-// both; a workspace (legionacp.KeyWorkspace, else the cwd on the gateway's executor); the tools;
-// and a delivery id, the session's key, under which a repeated session/new answers the first
-// session.
-func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (acp.NewSessionResponse, error) {
+// both; a workspace (legionacp.KeyWorkspace, where null means none, else the cwd on the gateway's
+// executor, else none); the tools; and a delivery id, the session's key, under which a repeated
+// session/new answers the first session.
+func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (_ acp.NewSessionResponse, err error) {
+	defer asRefusal(&err)
 	if err := c.authorize(); err != nil {
 		return acp.NewSessionResponse{}, err
 	}
 	if len(params.McpServers) > 0 {
-		return acp.NewSessionResponse{}, acp.NewInvalidParams(map[string]string{"error": "this harness takes no MCP servers from the client yet"})
+		return acp.NewSessionResponse{}, invalidParams("this harness takes no MCP servers from the client yet")
 	}
 	var (
 		spec       sessionlog.SessionSpec
@@ -201,10 +292,10 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (ac
 	}
 	switch {
 	case spec.Agent != "" && definition != nil:
-		return acp.NewSessionResponse{}, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("session/new names both %s and %s; name an agent definition or carry one, not both", legionacp.KeyAgent, legionacp.KeyAgentDefinition)})
+		return acp.NewSessionResponse{}, invalidParams("session/new names both %s and %s; name an agent definition or carry one, not both", legionacp.KeyAgent, legionacp.KeyAgentDefinition)
 	case definition != nil:
 		if definition.Name == "" || definition.Body == "" {
-			return acp.NewSessionResponse{}, acp.NewInvalidParams(map[string]string{"error": legionacp.KeyAgentDefinition + " needs a name and a body"})
+			return acp.NewSessionResponse{}, invalidParams("%s needs a name and a body", legionacp.KeyAgentDefinition)
 		}
 		digest, err := c.g.log.PutAgentDefinition(ctx, definition.Name, []byte(definition.Body))
 		if err != nil {
@@ -214,10 +305,11 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (ac
 	case spec.Agent == "":
 		spec.Agent = c.g.opts.Agent
 	}
+	_, named := params.Meta[legionacp.KeyWorkspace]
 	switch {
 	case workspace != nil:
 		spec.Workspace = &event.WorkspaceRef{ExecutorID: workspace.ExecutorID, Dir: workspace.Dir}
-	case params.Cwd != "":
+	case !named && params.Cwd != "" && c.g.opts.Executor != "":
 		spec.Workspace = &event.WorkspaceRef{ExecutorID: c.g.opts.Executor, Dir: params.Cwd}
 	}
 	sid, err := c.g.log.Create(ctx, spec)
@@ -236,7 +328,8 @@ func (c *conn) NewSession(ctx context.Context, params acp.NewSessionRequest) (ac
 // log: the checkpoint's window items, which stand for everything it covers, then each event
 // after them. With legionacp.KeyAfterSeq at or past what the checkpoint covers, it replays only
 // the events after that seq, for a client that saw the rest.
-func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (acp.LoadSessionResponse, error) {
+func (c *conn) LoadSession(ctx context.Context, params acp.LoadSessionRequest) (_ acp.LoadSessionResponse, err error) {
+	defer asRefusal(&err)
 	if err := c.authorize(); err != nil {
 		return acp.LoadSessionResponse{}, err
 	}
@@ -303,28 +396,6 @@ func replayPlan(snap sessionlog.Snapshot, afterSeq *int64) replay {
 	return replay{checkpoint: snap.Checkpoint, events: evs}
 }
 
-// promptStream is the stream a prompt of input seq waits on: the connection's stream of sid, or,
-// where it has none, a new one from seq, so the pump sees every event after the input. A repeat
-// of an input that may be old starts the new stream at the head instead, and waitTurn reads the
-// events between the input and the head itself.
-func (c *conn) promptStream(sid uuid.UUID, seq int64, dup bool) (*stream, error) {
-	c.mu.Lock()
-	s, ok := c.streams[sid]
-	c.mu.Unlock()
-	if ok {
-		return s, nil
-	}
-	start := seq
-	if dup {
-		snap, err := c.g.log.Load(c.ctx, sid)
-		if err != nil {
-			return nil, logError(sid, err)
-		}
-		start = snap.Head.HeadSeq + 1
-	}
-	return c.stream(sid, start), nil
-}
-
 // Prompt commits the prompt as an input and answers when the turn that took it ends. The input
 // is committed before anything else happens to it: a repeat of its delivery id appends nothing
 // and waits for the same turn. The SDK ends this request's context on a session/cancel and when a
@@ -333,7 +404,10 @@ func (c *conn) promptStream(sid uuid.UUID, seq int64, dup bool) (*stream, error)
 // A prompt always wakes its session, so no prompt waits on a quiet input: a quiet input goes
 // through legionacp.MethodSubmit, which answers at once. A prompt that names no delivery id has
 // one from deliveryReader, so the client's retry of one JSON-RPC request is one input.
-func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (acp.PromptResponse, error) {
+func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (_ acp.PromptResponse, err error) {
+	defer asRefusal(&err)
+	arrival := arrivalOf(params.Meta)
+	defer c.committed(string(params.SessionId), arrival)
 	if err := c.authorize(); err != nil {
 		return acp.PromptResponse{}, err
 	}
@@ -346,29 +420,27 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (acp.PromptRe
 		return acp.PromptResponse{}, err
 	}
 	if meta.wake != nil && !*meta.wake {
-		return acp.PromptResponse{}, acp.NewInvalidParams(map[string]string{"error": "session/prompt always wakes its session; send a quiet input with " + legionacp.MethodSubmit})
+		return acp.PromptResponse{}, invalidParams("session/prompt always wakes its session; send a quiet input with %s", legionacp.MethodSubmit)
 	}
 	in, err := promptInput(params.Prompt, meta.deliveryID, nil, meta.source)
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
 	c.own(in.DeliveryID)
-	seq, dup, err := c.appendInput(c.ctx, sid, in)
+	seq, dup, err := c.appendRequest(c.ctx, sid, event.KindInput, in, sessionlog.AppendOpts{})
+	c.committed(string(params.SessionId), arrival)
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
-	s, err := c.promptStream(sid, seq, dup)
-	if err != nil {
-		return acp.PromptResponse{}, err
-	}
-	end, err := s.waitTurn(c.ctx, seq)
+	end, err := c.waitTurn(sid, seq, dup)
 	if err != nil {
 		return acp.PromptResponse{}, err
 	}
 	if end.ended {
 		return acp.PromptResponse{}, endedError(sid, fmt.Sprintf("the session ended at seq %d before a turn took input %d", end.seq, seq))
 	}
-	resp := acp.PromptResponse{StopReason: stopReason(end.body.Code), Usage: usage(end.body.Usage)}
+	reason, _ := legionacp.StopReason(string(end.body.Code))
+	resp := acp.PromptResponse{StopReason: reason, Usage: usage(end.body.Usage)}
 	note := turnEndedNote(sid, end.seq, end.body)
 	note.InputSeq = seq
 	if err := resp.Meta.Set(legionacp.KeyTurnEnded, note); err != nil {
@@ -377,42 +449,84 @@ func (c *conn) Prompt(_ context.Context, params acp.PromptRequest) (acp.PromptRe
 	return resp, nil
 }
 
-// appendInput commits in to sid's log as a gateway input, unless the session has ended: an ended
-// session starts no turn, so its prompt would wait for none.
-func (c *conn) appendInput(ctx context.Context, sid uuid.UUID, in event.Input) (int64, bool, error) {
-	snap, err := c.g.log.Load(ctx, sid)
-	if err != nil {
-		return 0, false, logError(sid, err)
+// waitTurn waits for the end that answers input seq of sid: the turn_ended that lists it, or the
+// session's end. A connection that streams sid waits on its stream. One that does not starts a
+// stream from seq, so the pump reads every event after the input; for a repeat of an input that
+// may be old, it first reads the events after the input itself, and starts the stream after them,
+// so the client is not sent the session's history.
+func (c *conn) waitTurn(sid uuid.UUID, seq int64, dup bool) (turnEnd, error) {
+	c.mu.Lock()
+	s, ok := c.streams[sid]
+	c.mu.Unlock()
+	if !ok && dup {
+		end, found, next, err := c.scanEnd(sid, seq)
+		if err != nil || found {
+			return end, err
+		}
+		s = c.stream(sid, next)
+	} else if !ok {
+		s = c.stream(sid, seq)
 	}
-	if snap.Head.State == sessionlog.StateEnded {
-		return 0, false, endedError(sid, "the session has ended and takes no input")
-	}
-	return c.appendRequest(ctx, sid, event.KindInput, in)
+	return s.waitTurn(c.ctx, seq)
 }
 
-// appendRequest commits a gateway input of kind with body to sid's log. Each body names its
-// delivery id: the log keeps one entry per delivery id and answers a repeat with its seq.
-func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, kind event.Kind, body any) (int64, bool, error) {
+// scanEnd reads sid's events after seq to the log's head for the end that answers input seq. It
+// answers that end, or the seq after the last event it read.
+func (c *conn) scanEnd(sid uuid.UUID, seq int64) (turnEnd, bool, int64, error) {
+	next := seq + 1
+	for {
+		evs, err := c.g.log.Range(c.ctx, sid, next, next+pageSize-1)
+		if err != nil {
+			return turnEnd{}, false, 0, logError(sid, err)
+		}
+		for _, ev := range evs {
+			if end, ok := answers(ev, seq); ok {
+				return end, true, 0, nil
+			}
+			next = ev.Seq + 1
+		}
+		if len(evs) < pageSize {
+			return turnEnd{}, false, next, nil
+		}
+	}
+}
+
+// answers says whether ev ends the wait of input seq: a turn_ended that lists it, or a
+// session_ended.
+func answers(ev event.Event, seq int64) (turnEnd, bool) {
+	switch ev.Kind {
+	case event.KindSessionEnded:
+		return turnEnd{seq: ev.Seq, ended: true}, true
+	case event.KindTurnEnded:
+		end, err := event.Decode[event.TurnEnded](ev.Body)
+		if err == nil && slices.Contains(end.InputSeqs, seq) {
+			return turnEnd{seq: ev.Seq, body: end}, true
+		}
+	}
+	return turnEnd{}, false
+}
+
+// appendRequest commits a gateway input of kind with body to sid's log under opts. Each body names
+// its delivery id: the log keeps one entry per delivery id and answers a repeat with its seq. The
+// log refuses every gateway input to an ended session.
+func (c *conn) appendRequest(ctx context.Context, sid uuid.UUID, kind event.Kind, body any, opts sessionlog.AppendOpts) (int64, bool, error) {
 	ev, err := event.New(kind, event.AuthorGateway, body)
 	if err != nil {
 		return 0, false, err
 	}
-	seq, dup, err := c.g.log.AppendInput(ctx, sid, ev, sessionlog.AppendOpts{})
+	seq, dup, err := c.g.log.AppendInput(ctx, sid, ev, opts)
 	if err != nil {
 		return 0, false, logError(sid, err)
 	}
 	return seq, dup, nil
 }
 
-// endedError refuses a request on an ended session, naming the session and its state.
-func endedError(sid uuid.UUID, why string) error {
-	return acp.NewRequestError(-32600, "Invalid request", map[string]string{"sessionId": sid.String(), "state": string(sessionlog.StateEnded), "error": why})
-}
-
 // Cancel appends a cancel request, which the session's driver applies to the turn running when
-// it reads it. session/cancel is a notification, with no JSON-RPC id to derive a delivery id from,
-// so each gets a new one.
-func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) error {
+// it reads it. It commits after the inputs of the prompts this connection read before it, so it
+// cancels the turn they start. session/cancel is a notification, with no JSON-RPC id to derive a
+// delivery id from, so each gets a new one.
+func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) (err error) {
+	defer asRefusal(&err)
 	if err := c.authorize(); err != nil {
 		return err
 	}
@@ -420,61 +534,52 @@ func (c *conn) Cancel(ctx context.Context, params acp.CancelNotification) error 
 	if err != nil {
 		return err
 	}
+	c.awaitPrompts(c.ctx, string(params.SessionId), arrivalOf(params.Meta))
 	body := event.CancelRequested{DeliveryID: "acp:" + c.id.String() + ":cancel:" + uuid.NewString()}
-	_, _, err = c.appendRequest(context.WithoutCancel(ctx), sid, event.KindCancelRequested, body)
+	_, _, err = c.appendRequest(context.WithoutCancel(ctx), sid, event.KindCancelRequested, body, sessionlog.AppendOpts{})
 	return err
 }
 
 // CloseSession asks the session's driver to end it, as legionacp.MethodClose does.
-func (c *conn) CloseSession(ctx context.Context, params acp.CloseSessionRequest) (acp.CloseSessionResponse, error) {
+func (c *conn) CloseSession(ctx context.Context, params acp.CloseSessionRequest) (_ acp.CloseSessionResponse, err error) {
+	defer asRefusal(&err)
 	var deliveryID string
 	if err := metaValue(params.Meta, legionacp.KeyDeliveryID, &deliveryID); err != nil {
 		return acp.CloseSessionResponse{}, err
 	}
-	_, err := c.closeSession(ctx, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
+	_, err = c.closeSession(ctx, legionacp.CloseParams{SessionID: string(params.SessionId), Reason: acp.AgentMethodSessionClose, DeliveryID: deliveryID})
 	return acp.CloseSessionResponse{}, err
 }
 
 func (c *conn) Logout(context.Context, acp.LogoutRequest) (acp.LogoutResponse, error) {
-	return acp.LogoutResponse{}, acp.NewMethodNotFound(acp.AgentMethodLogout)
+	return acp.LogoutResponse{}, methodNotFound(acp.AgentMethodLogout)
 }
 
 func (c *conn) DeleteSession(context.Context, acp.DeleteSessionRequest) (acp.DeleteSessionResponse, error) {
-	return acp.DeleteSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionDelete)
+	return acp.DeleteSessionResponse{}, methodNotFound(acp.AgentMethodSessionDelete)
 }
 
 func (c *conn) ListSessions(context.Context, acp.ListSessionsRequest) (acp.ListSessionsResponse, error) {
-	return acp.ListSessionsResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionList)
+	return acp.ListSessionsResponse{}, methodNotFound(acp.AgentMethodSessionList)
 }
 
 func (c *conn) ResumeSession(context.Context, acp.ResumeSessionRequest) (acp.ResumeSessionResponse, error) {
-	return acp.ResumeSessionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionResume)
+	return acp.ResumeSessionResponse{}, methodNotFound(acp.AgentMethodSessionResume)
 }
 
 func (c *conn) SetSessionConfigOption(context.Context, acp.SetSessionConfigOptionRequest) (acp.SetSessionConfigOptionResponse, error) {
-	return acp.SetSessionConfigOptionResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionSetConfigOption)
+	return acp.SetSessionConfigOptionResponse{}, methodNotFound(acp.AgentMethodSessionSetConfigOption)
 }
 
 func (c *conn) SetSessionMode(context.Context, acp.SetSessionModeRequest) (acp.SetSessionModeResponse, error) {
-	return acp.SetSessionModeResponse{}, acp.NewMethodNotFound(acp.AgentMethodSessionSetMode)
+	return acp.SetSessionModeResponse{}, methodNotFound(acp.AgentMethodSessionSetMode)
 }
 
 // sessionID reads an ACP session id, which this gateway gives out as the log's session UUID.
 func sessionID(id acp.SessionId) (uuid.UUID, error) {
 	sid, err := uuid.Parse(string(id))
 	if err != nil {
-		return uuid.Nil, acp.NewInvalidParams(map[string]string{"error": fmt.Sprintf("session id %q is no session of this harness", id)})
+		return uuid.Nil, invalidParams("session id %q is no session of this harness", id)
 	}
 	return sid, nil
-}
-
-// errResourceNotFound is ACP's code for a session or other resource the agent does not hold.
-const errResourceNotFound = -32002
-
-// logError is err of the log as the client should read it.
-func logError(sid uuid.UUID, err error) error {
-	if errors.Is(err, sessionlog.ErrNoSession) {
-		return acp.NewRequestError(errResourceNotFound, "Resource not found", map[string]string{"sessionId": sid.String()})
-	}
-	return err
 }

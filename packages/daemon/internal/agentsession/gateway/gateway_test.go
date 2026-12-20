@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -14,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 )
 
 // A prompt commits its input, streams the turn's reply, and answers when the turn that took the
@@ -242,16 +246,22 @@ func TestLoadReplaysFromTheNewestCheckpoint(t *testing.T) {
 
 	again := r.dialStdio()
 	again.initialize()
-	after := head - 1
 	req := acp.LoadSessionRequest{SessionId: acp.SessionId(sid.String()), Cwd: "/work", McpServers: []acp.McpServer{}}
-	if err := req.Meta.Set(legionacp.KeyAfterSeq, after); err != nil {
+	if err := req.Meta.Set(legionacp.KeyAfterSeq, covers); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := again.conn.LoadSession(again.ctx, req); err != nil {
+	resp, err = again.conn.LoadSession(again.ctx, req)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := again.notifications(); len(got) != 0 {
-		t.Fatalf("a load after seq %d replayed %d updates, want none (only a turn's end follows)", after, len(got))
+	if err := resp.Meta.Get(legionacp.KeyLoad, &result); err != nil || result.FromCheckpoint || result.HeadSeq != head {
+		t.Fatalf("a load after seq %d answered %+v (%v); want it without the checkpoint, to seq %d", covers, result, err, head)
+	}
+	if got, want := again.texts(sid, "user"), []string{"new question"}; !slices.Equal(got, want) {
+		t.Fatalf("a load after seq %d showed the user %q, want %q", covers, got, want)
+	}
+	if got, want := again.texts(sid, "agent"), []string{"new answer"}; !slices.Equal(got, want) {
+		t.Fatalf("a load after seq %d showed the agent %q, want %q", covers, got, want)
 	}
 }
 
@@ -360,7 +370,7 @@ func TestSubmitAnswersWithTheCommittedSeq(t *testing.T) {
 	}
 }
 
-// A prompt waiting when its session ends answers with an error naming the session's state, and an
+// A prompt waiting when its session ends answers session_ended, naming the session's state, and an
 // ended session takes no further prompt or submit.
 func TestAnEndedSessionTakesNoInput(t *testing.T) {
 	t.Parallel()
@@ -374,10 +384,8 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 	r.write(sid, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
 	ended := func(what string, err error) {
 		t.Helper()
-		var refusal *acp.RequestError
-		var data struct{ State string }
-		if !errors.As(err, &refusal) || json.Unmarshal(refusal.Data, &data) != nil || data.State != "ended" {
-			t.Fatalf("%s answered %v; want an error naming the state ended", what, err)
+		if _, data := errorData(t, err); data.Code != legionacp.ErrSessionEnded || data.State != "ended" || data.SessionID != sid.String() {
+			t.Fatalf("%s answered %v; want %s naming the session and the state ended", what, err, legionacp.ErrSessionEnded)
 		}
 	}
 	select {
@@ -394,6 +402,87 @@ func TestAnEndedSessionTakesNoInput(t *testing.T) {
 	ended("a submit on the ended session", err)
 	if n := r.inputs(sid, "s-1"); n != 0 {
 		t.Fatalf("the ended session's log took %d inputs of the refused submit", n)
+	}
+}
+
+// A prompt whose session ends between the moment the gateway takes it and the moment its input
+// would commit answers session_ended, not waiting for a turn that never comes.
+func TestAPromptRacingTheSessionsEndAnswersSessionEnded(t *testing.T) {
+	t.Parallel()
+	var once sync.Once
+	r := newRigWith(t, Options{Agent: "default", Version: "test"}, func(r *rig, log Log) Log {
+		return hookedLog{Log: log, before: func(sid uuid.UUID) {
+			once.Do(func() {
+				r.write(sid, mustEvent(r.t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+			})
+		}}
+	})
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+	bounded, cancel := context.WithTimeout(c.ctx, 10*time.Second)
+	defer cancel()
+	_, err := c.conn.Prompt(bounded, acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock("racing the end")}})
+	if _, data := errorData(t, err); data.Code != legionacp.ErrSessionEnded {
+		t.Fatalf("the prompt racing the session's end answered %v; want %s", err, legionacp.ErrSessionEnded)
+	}
+}
+
+// A prompt, a submit and a state read of a session the harness does not hold answer
+// session_not_found.
+func TestAnUnknownSessionAnswersSessionNotFound(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	unknown := uuid.New()
+	_, err := c.conn.Prompt(c.ctx, acp.PromptRequest{SessionId: acp.SessionId(unknown.String()), Prompt: []acp.ContentBlock{acp.TextBlock("anyone?")}})
+	if code, data := errorData(t, err); code != codeResourceNotFound || data.Code != legionacp.ErrSessionNotFound || data.SessionID != unknown.String() {
+		t.Fatalf("a prompt to an unknown session answered %v; want %d %s naming it", err, codeResourceNotFound, legionacp.ErrSessionNotFound)
+	}
+	for _, method := range []string{legionacp.MethodSubmit, legionacp.MethodState} {
+		_, err := c.conn.CallExtension(c.ctx, method, legionacp.SubmitParams{SessionID: unknown.String(), Prompt: []acp.ContentBlock{acp.TextBlock("anyone?")}})
+		if _, data := errorData(t, err); data.Code != legionacp.ErrSessionNotFound {
+			t.Fatalf("%s of an unknown session answered %v; want %s", method, err, legionacp.ErrSessionNotFound)
+		}
+	}
+}
+
+// Every turn code the harness ends a turn with has an ACP stop reason in legionacp's table.
+func TestEveryTurnCodeHasAStopReason(t *testing.T) {
+	t.Parallel()
+	codes := []event.TurnCode{event.CodeDone, event.CodeCancelled, event.CodeBusy, event.CodeCostLimit, event.CodeContextOverflow, event.CodeModelRefused, event.CodeProviderError, event.CodeRefusedLoop}
+	for _, code := range codes {
+		if _, ok := legionacp.StopReason(string(code)); !ok {
+			t.Errorf("turn code %q has no stop reason in legionacp's table", code)
+		}
+	}
+}
+
+// A session/cancel sent right after a session/prompt cancels the turn the prompt starts: its
+// cancel request commits after the prompt's input, however long the input takes to commit.
+func TestACancelRightAfterAPromptCommitsAfterItsInput(t *testing.T) {
+	t.Parallel()
+	r := newRigWith(t, Options{Agent: "default", Version: "test"}, func(r *rig, log Log) Log {
+		return hookedLog{Log: log, before: func(uuid.UUID) { time.Sleep(100 * time.Millisecond) }}
+	})
+	sid, err := r.log.Create(r.ctx, sessionlog.SessionSpec{Agent: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentEnd, clientEnd := net.Pipe()
+	go func() { _ = r.g.ServeStdio(r.ctx, agentEnd, agentEnd) }()
+	t.Cleanup(func() { _ = clientEnd.Close(); _ = agentEnd.Close() })
+	go func() { _, _ = io.Copy(io.Discard, clientEnd) }()
+	lines := `{"jsonrpc":"2.0","id":1,"method":"session/prompt","params":{"sessionId":"` + sid.String() + `","prompt":[{"type":"text","text":"start"}]}}` + "\n" +
+		`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"` + sid.String() + `"}}` + "\n"
+	if _, err := clientEnd.Write([]byte(lines)); err != nil {
+		t.Fatal(err)
+	}
+	cancelled := r.waitEvent(sid, event.KindCancelRequested, nil)
+	input := r.waitEvent(sid, event.KindInput, nil)
+	if cancelled.Seq < input.Seq {
+		t.Fatalf("the cancel committed at seq %d, before the prompt's input at seq %d: it cancels no turn", cancelled.Seq, input.Seq)
 	}
 }
 
@@ -511,8 +600,9 @@ func TestAListenerServesOnlyAClientWithItsToken(t *testing.T) {
 	}
 }
 
-// session/new takes an agent by name or by its text, never both; a workspace; and a delivery id
-// under which a repeated session/new answers the first session.
+// session/new takes an agent by name or by its text, never both; a workspace, where null means
+// none and a gateway with no executor gives none; and a delivery id under which a repeated
+// session/new answers the first session.
 func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -546,9 +636,8 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 	}
 	definition := legionacp.AgentDefinition{Name: "reviewer", Body: "---\nmodel: test\n---\nReview the change."}
 	_, err := create(map[string]any{legionacp.KeyAgent: "implementer", legionacp.KeyAgentDefinition: definition})
-	var refusal *acp.RequestError
-	if !errors.As(err, &refusal) || refusal.Code != -32602 || !strings.Contains(string(refusal.Data), legionacp.KeyAgent) || !strings.Contains(string(refusal.Data), legionacp.KeyAgentDefinition) {
-		t.Fatalf("a session/new naming an agent and carrying one answered %v; want it refused naming both keys", err)
+	if code, data := errorData(t, err); code != -32602 || data.Code != legionacp.ErrInvalidParams || !strings.Contains(data.Detail, legionacp.KeyAgent) || !strings.Contains(data.Detail, legionacp.KeyAgentDefinition) {
+		t.Fatalf("a session/new naming an agent and carrying one answered %v; want %s naming both keys", err, legionacp.ErrInvalidParams)
 	}
 
 	byBody, err := create(map[string]any{legionacp.KeyAgentDefinition: definition, legionacp.KeyWorkspace: legionacp.WorkspaceRef{ExecutorID: "pod-7", Dir: "/repo"}})
@@ -573,6 +662,26 @@ func TestNewSessionTakesItsAgentWorkspaceAndKey(t *testing.T) {
 	}
 	if s := state(first); s.Agent != "implementer" || s.Key != "new-1" || s.Workspace == nil || s.Workspace.Dir != "/work" || s.Workspace.ExecutorID != "local" {
 		t.Fatalf("the named agent's session reads %+v; want implementer, key new-1, and the cwd on the gateway's executor", s)
+	}
+
+	none, err := create(map[string]any{legionacp.KeyWorkspace: nil})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := state(none); s.Workspace != nil {
+		t.Fatalf("a session/new with workspace null reads workspace %+v, want none", *s.Workspace)
+	}
+
+	bare := newRigWith(t, Options{Agent: "default", Version: "test"}, nil)
+	bc := bare.dialStdio()
+	bc.initialize()
+	unplaced := bc.newSession()
+	snap, err := bare.log.Load(bare.ctx, unplaced)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := snap.Head.Spec.Workspace; w != nil {
+		t.Fatalf("a gateway with no executor gave a session the workspace %+v, want none", *w)
 	}
 }
 

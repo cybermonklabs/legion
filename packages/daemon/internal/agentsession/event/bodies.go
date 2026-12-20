@@ -241,6 +241,8 @@ const (
 	CodeModelRefused    TurnCode = "model_refused"
 	CodeProviderError   TurnCode = "provider_error"
 	CodeRefusedLoop     TurnCode = "refused_loop"
+	// CodeClosed ends a session that a close request ended: session_ended's code, never a turn's.
+	CodeClosed TurnCode = "closed"
 )
 
 // Checkpoint is the body of KindCheckpoint. CoreState is the core codec's encoding of the core's

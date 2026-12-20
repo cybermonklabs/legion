@@ -455,7 +455,12 @@ func TestRequestsCommittedWithNoWakeListeningAreSwept(t *testing.T) {
 		event.CompactionFailed{Order: []event.Method{event.MethodSoft}, Attempts: []event.Attempt{{Method: event.MethodSoft, Reason: "provider_error"}}}))
 	failed := unfinished(t, l, compact)
 	closeEpoch := acquire(t, l, closing, "driver")
-	mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: "closed"}))
+	ended := mustWrite(t, l, closing, closeEpoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeClosed}))[0]
+	if evs, err := l.Range(ctx, closing, ended, ended); err != nil || len(evs) != 1 {
+		t.Fatalf("range the end: %v, %v", evs, err)
+	} else if back, err := event.Decode[event.SessionEnded](evs[0].Body); err != nil || back.Code != event.CodeClosed {
+		t.Fatalf("the closed session's end read back %+v, %v; want code closed", back, err)
+	}
 	if answered || !asked || failed || unfinished(t, l, closing) {
 		t.Fatalf("unfinished after the checkpoint %v, after a second request %v, after its failure %v, after the end %v; want false, true, false, false",
 			answered, asked, failed, unfinished(t, l, closing))
@@ -530,5 +535,29 @@ func TestACancelAppliedKeepsItsCode(t *testing.T) {
 	if _, err := l.Write(ctx, sid, epoch, mustEvent(t, event.KindCancelApplied, event.AuthorDriver,
 		event.CancelApplied{Turn: 3, Code: event.CodeDone})); !errors.Is(err, ErrWriter) {
 		t.Fatalf("a stop for done: %v, want ErrWriter", err)
+	}
+}
+
+// An ended session takes no gateway input of any kind, under the row's lock, while a repeat of a
+// delivery committed before the end is still answered with its first entry.
+func TestAnEndedSessionTakesNoInput(t *testing.T) {
+	t.Parallel()
+	l := openLog(t, time.Minute)
+	ctx := testwait.Context(t)
+	sid := newSession(t, l)
+	before, _ := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{})
+	epoch := acquire(t, l, sid, "driver")
+	mustWrite(t, l, sid, epoch, mustEvent(t, event.KindSessionEnded, event.AuthorDriver, event.SessionEnded{Code: event.CodeDone}))
+	for _, in := range []event.Event{
+		input(t, "after", true, "x"),
+		mustEvent(t, event.KindCloseRequested, event.AuthorGateway, event.CloseRequested{DeliveryID: "close-after"}),
+		mustEvent(t, event.KindCancelRequested, event.AuthorGateway, event.CancelRequested{DeliveryID: "cancel-after"}),
+	} {
+		if _, _, err := l.AppendInput(ctx, sid, in, AppendOpts{}); !errors.Is(err, ErrEnded) {
+			t.Fatalf("a %s after the end: %v, want ErrEnded", in.Kind, err)
+		}
+	}
+	if seq, dup := mustAppend(t, l, sid, input(t, "before", true, "x"), AppendOpts{IfIdle: true}); !dup || seq != before {
+		t.Fatalf("a repeat of a delivery from before the end answered %d, %v; want %d, true", seq, dup, before)
 	}
 }
