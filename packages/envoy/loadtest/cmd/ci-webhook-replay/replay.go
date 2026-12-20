@@ -57,9 +57,11 @@ type sentLine struct {
 }
 
 // ratesFile is the part of a rates file the replay reads (loadtest/cievents/README.md).
+// JobsOnHeads puts workflow_job bodies on the check runs' heads (heads.vary).
 type ratesFile struct {
 	Concurrency int     `json:"concurrency"`
 	HeadsEvery  int64   `json:"heads_every"`
+	JobsOnHeads bool    `json:"jobs_on_heads"`
 	Phases      []phase `json:"phases"`
 }
 
@@ -181,7 +183,7 @@ func replay(ctx context.Context, args []string) error {
 		url:    *url,
 		secret: string(secret),
 		client: &http.Client{Transport: transport, Timeout: requestTimeout},
-		heads:  &heads{every: rates.HeadsEvery},
+		heads:  &heads{every: rates.HeadsEvery, jobs: rates.JobsOnHeads},
 		badAt:  *badAt,
 		slots:  make(chan struct{}, concurrency),
 		out:    bufio.NewWriterSize(f, 1<<20),
@@ -435,20 +437,33 @@ func newPicker(class string, bodies []delivery, weights map[string]int) (func(in
 	}, nil
 }
 
-// heads gives check_run and check_suite bodies ids and head commits of their own (vary).
+// heads gives check_run and check_suite bodies ids and head commits of their own (vary), and, with
+// jobs set (the rates file's jobs_on_heads), workflow_job bodies the current head and an id per job.
 type heads struct {
-	every     int64
-	checkRuns atomic.Int64
+	every         int64
+	jobs          bool
+	checkRuns     atomic.Int64
+	completedJobs atomic.Int64
 }
 
 // vary gives the n-th check_run body sent the id of its pair of check runs, 90,000,000,000 + n/2,
 // so a created and the completed after it are one run; and every check_run and check_suite body
 // the head commit and suite id of the current head, a new one every `every` check runs, as a busy
 // repository's pushes give, with each pull request the body names on that head too. Without it
-// every check run the replay sends would be one run on one head, which no repository sends. Any
-// other delivery, or every 0, is returned as it is.
+// every check run the replay sends would be one run on one head, which no repository sends. With
+// jobs set, a workflow_job body takes the current head and the id 95,000,000,000 + the jobs
+// completed before it, so a job's queued and in-progress bodies share the id of the completed body
+// that ends it, and the listener holds a record of the head each job names (W2-EL's Step 4b
+// measures the job attempts it writes onto those records). Any other delivery, or every 0, is
+// returned as it is.
 func (h *heads) vary(d delivery) (delivery, error) {
-	if h.every <= 0 || d.Event != "check_run" && d.Event != "check_suite" {
+	if h.every <= 0 {
+		return d, nil
+	}
+	if d.Event == "workflow_job" && h.jobs {
+		return h.varyJob(d)
+	}
+	if d.Event != "check_run" && d.Event != "check_suite" {
 		return d, nil
 	}
 	var n int64
@@ -458,8 +473,7 @@ func (h *heads) vary(d delivery) (delivery, error) {
 		n = h.checkRuns.Load()
 	}
 	head := n / h.every
-	sum := sha1.Sum([]byte("ci-webhook-replay-head-" + strconv.FormatInt(head, 10)))
-	sha := hex.EncodeToString(sum[:])
+	sha := headSHA(head)
 	suiteID := json.Number(strconv.FormatInt(80_000_000_000+head, 10))
 	dec := json.NewDecoder(bytes.NewReader(d.Body))
 	dec.UseNumber()
@@ -495,6 +509,39 @@ func (h *heads) vary(d delivery) (delivery, error) {
 	varied, err := json.Marshal(body)
 	if err != nil {
 		return d, fmt.Errorf("vary a %s body: %w", d.Event, err)
+	}
+	d.Body = varied
+	return d, nil
+}
+
+// headSHA is the head commit of the head-th group of check runs (vary).
+func headSHA(head int64) string {
+	sum := sha1.Sum([]byte("ci-webhook-replay-head-" + strconv.FormatInt(head, 10)))
+	return hex.EncodeToString(sum[:])
+}
+
+// varyJob gives a workflow_job body the head of the check runs sent so far and the id of its job
+// (vary).
+func (h *heads) varyJob(d delivery) (delivery, error) {
+	dec := json.NewDecoder(bytes.NewReader(d.Body))
+	dec.UseNumber()
+	var body map[string]any
+	if err := dec.Decode(&body); err != nil {
+		return d, fmt.Errorf("vary a workflow_job body: %w", err)
+	}
+	object, ok := body["workflow_job"].(map[string]any)
+	if !ok {
+		return d, fmt.Errorf("vary a workflow_job body: it holds no workflow_job object")
+	}
+	job := h.completedJobs.Load()
+	if body["action"] == "completed" {
+		job = h.completedJobs.Add(1) - 1
+	}
+	object["head_sha"] = headSHA(h.checkRuns.Load() / h.every)
+	object["id"] = json.Number(strconv.FormatInt(95_000_000_000+job, 10))
+	varied, err := json.Marshal(body)
+	if err != nil {
+		return d, fmt.Errorf("vary a workflow_job body: %w", err)
 	}
 	d.Body = varied
 	return d, nil

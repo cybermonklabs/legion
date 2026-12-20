@@ -112,6 +112,34 @@ The run passes when the lag reads 0 within 10 minutes of the 10x phase, the rebi
 drained within an hour, and the sampled live age stays under 10 minutes until then. A missing
 sample, metric or snapshot gives UNKNOWN, never a zero.
 
+## The KV-write run
+
+`--kv-writes` with `rates-w2el-kv-writes.json` is W2-EL's Step 4b: how many writes the listener's
+CI state bucket takes once the listener notes each `workflow_job` delivery's attempt on the
+records of its head. After the one-minute run and its control it runs the file's phases, 30
+minutes at 1x and 30 minutes at 10x of the busiest hour (`workflow_job` at 134,395 an hour), and
+stops; there is no rebind. That file sets `jobs_on_heads`: each `workflow_job` body takes the
+check runs' current head and an id of its own job (95,000,000,000 + the jobs completed before
+it), so the listener holds a record of the head each job names. Without it every job names the
+recorded head, of which the listener holds no record, and the run measures no note at all.
+
+Each sample also reads `KV_envoy_ci_state`'s last sequence. `kv-report.json` holds, for each
+phase, the bucket's writes a second, the replay's answer time at p50 and p99 over every delivery,
+and the answers that were not 2xx; and over the whole run, the listener's failure lines
+(`<action> refused|failed|in process: <error>`) and its give-way lines at a record's bound. It
+passes with no answer outside 2xx, no failure or give-way line, and the 10x phase's p99 under
+2 seconds.
+
+```sh
+legion-remote-test.sh --ref <commit> --second-ref <listener-commit> \
+  --class build-nosandbox --cpus 24 --mem 48Gi --postgres-cpus 8 --postgres-mem 16Gi \
+  --work-disk 160Gi --deadline 10800 \
+  --script packages/envoy/loadtest/cievents/load.sh --kv-writes packages/envoy/loadtest/cievents/rates-w2el-kv-writes.json
+```
+
+Run it at the listener under test and at its base (the same `--ref`, another `--second-ref`):
+the difference of the two runs' writes a second is what the listener's notes add.
+
 ## Limits of the measurement
 
 - The bodies are the recorded ones in `scripts/fixtures/github/recorded`, compacted. Check runs

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The CI webhook rig of W2-E1 (README.md beside this file). Run it in a remote build Job:
 #
-#   load.sh [--smoke] [--listener-bin PATH] [rates.json]
+#   load.sh [--smoke | --kv-writes] [--listener-bin PATH] [rates.json]
 #
 # It exits 0 when every check passed, 1 when a check failed, and 2 when it could not see what a
 # check reads (UNKNOWN), or on a usage error.
@@ -11,17 +11,19 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
 SMOKE=0
+KV=0
 LISTENER_BIN=
 RATES=$HERE/rates-e1-intake.json
 while [ "$#" -gt 0 ]; do
   case $1 in
     --smoke) SMOKE=1 ;;
+    --kv-writes) KV=1 ;;
     --listener-bin)
-      [ "$#" -ge 2 ] || { echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "usage: load.sh [--smoke | --kv-writes] [--listener-bin PATH] [rates.json]" >&2; exit 2; }
       LISTENER_BIN=$2
       shift
       ;;
-    -*) echo "usage: load.sh [--smoke] [--listener-bin PATH] [rates.json]" >&2; exit 2 ;;
+    -*) echo "usage: load.sh [--smoke | --kv-writes] [--listener-bin PATH] [rates.json]" >&2; exit 2 ;;
     *) RATES=$1 ;;
   esac
   shift
@@ -242,7 +244,7 @@ done
 # rather than writing a zero.
 : > "$OUT/samples.jsonl"
 sample() {
-  local phase=$1 ts metrics consumer stream live=null
+  local phase=$1 ts metrics consumer stream live=null kv=null
   ts=$(date -u +%FT%T.%NZ)
   metrics=$(curl -fsS --max-time 10 "$DISPATCH_URL/metrics") || return 1
   consumer=$(nats consumer info ENVOY_NOTIFICATIONS dispatch-ci --json) || return 1
@@ -279,8 +281,12 @@ SQL
       live=$(printf '%s\n' "$live" | jq -sc 'map(select(type == "object")) | if length == 1 then .[0] else error("no live snapshot") end') || return 1
     fi
   fi
-  jq -cn --arg time "$ts" --arg phase "$phase" --arg metrics "$metrics" --argjson consumer "$consumer" --argjson stream "$stream" --argjson live "$live" \
-    '{time: $time, phase: $phase, metrics: $metrics, consumer: $consumer, stream: $stream, live: $live}' >> "$OUT/samples.jsonl"
+  # The CI state bucket's stream: its last sequence counts every write of a record (--kv-writes).
+  if [ "$KV" = 1 ]; then
+    kv=$(nats stream info KV_envoy_ci_state --json | jq -c '.state | {messages, last_seq}') || return 1
+  fi
+  jq -cn --arg time "$ts" --arg phase "$phase" --arg metrics "$metrics" --argjson consumer "$consumer" --argjson stream "$stream" --argjson live "$live" --argjson kv "$kv" \
+    '{time: $time, phase: $phase, metrics: $metrics, consumer: $consumer, stream: $stream, live: $live, kv: $kv}' >> "$OUT/samples.jsonl"
 }
 PHASE_FILE=$DATA/phase
 printf '%s' setup > "$PHASE_FILE"
@@ -374,6 +380,85 @@ if [ "$SMOKE" = 1 ]; then
   wait "$OBSERVER" || :
   forget_pid "$OBSERVER"
   printf 'PASS: 60 CI deliveries sent, answered 2xx, one copy each on the stream and each applied or parked once; the control'"'"'s one wrongly signed delivery was answered 401 and verify named it; evidence: %s\n' "$OUT"
+  exit 0
+fi
+
+# W2-EL's Step 4b (--kv-writes): the rates file's 1x and 10x phases at the durations it gives, the CI
+# state bucket's writes sampled every 5 seconds beside the rest, then the report (README.md, "The
+# KV-write run") and no rebind.
+if [ "$KV" = 1 ]; then
+  for name in 1x 10x; do
+    phase "$name" start
+    run_phase "$name" "$RATES" "$OUT/$name-sent.jsonl" > "$OUT/$name-replay.log" 2>&1 || failed "phase $name fell short; see $OUT/$name-replay.log"
+    phase "$name" end
+  done
+  stop_sampler
+  status=0
+  python3 - "$OUT/samples.jsonl" "$OUT/phases.tsv" "$OUT" "$OUT/listener.log" "$OUT/kv-report.json" << 'PY' || status=$?
+import datetime, json, re, sys
+
+def unknown(why):
+    print('UNKNOWN: ' + why, file=sys.stderr)
+    sys.exit(2)
+
+def stamp(s):
+    return datetime.datetime.fromisoformat(s.rstrip('Z')[:26]).replace(tzinfo=datetime.timezone.utc).timestamp()
+
+samples = [json.loads(l) for l in open(sys.argv[1])]
+marks = {}
+for line in open(sys.argv[2]):
+    name, edge, at = line.rstrip('\n').split('\t')
+    marks[(name, edge)] = stamp(at)
+
+def quantile(xs, q):
+    xs = sorted(xs)
+    return xs[min(len(xs) - 1, int(q * len(xs)))]
+
+# The route's failed and refused writes: its failure lines (webhook.failureLine, "<action>
+# <result>: <error>") and the store's give-way lines at a record's bound.
+failure = re.compile(r'github [a-z ]+ (refused|failed|in process): ')
+bound = re.compile(r'ci record refused a (commit status|note) past its bound')
+failures = {'route_failure_lines': 0, 'bound_give_way_lines': 0}
+for line in open(sys.argv[4], errors='replace'):
+    if failure.search(line):
+        failures['route_failure_lines'] += 1
+    if bound.search(line):
+        failures['bound_give_way_lines'] += 1
+
+report = {'phases': {}, 'failures': failures, 'verdicts': {}}
+for name in ('1x', '10x'):
+    start, end = marks[(name, 'start')], marks[(name, 'end')]
+    ss = [s for s in samples if s['phase'] == name and s.get('kv') and start <= stamp(s['time']) <= end]
+    if len(ss) < 2:
+        unknown('fewer than two KV samples in phase %s' % name)
+    first, last = ss[0], ss[-1]
+    seconds = stamp(last['time']) - stamp(first['time'])
+    writes = last['kv']['last_seq'] - first['kv']['last_seq']
+    sent = [json.loads(l) for l in open('%s/%s-sent.jsonl' % (sys.argv[3], name))]
+    if not sent:
+        unknown('phase %s sent nothing' % name)
+    ms = [x['ms'] for x in sent]
+    jobs = [x for x in sent if x['event'] == 'workflow_job']
+    refused = [x for x in sent if not 200 <= x['status'] < 300]
+    report['phases'][name] = {
+        'kv_writes': writes, 'seconds': round(seconds, 1), 'kv_writes_per_second': round(writes / seconds, 2),
+        'deliveries': len(sent), 'workflow_jobs': len(jobs),
+        'answer_ms_p50': round(quantile(ms, 0.50), 1), 'answer_ms_p99': round(quantile(ms, 0.99), 1),
+        'answers_not_2xx': len(refused),
+        'answers_not_2xx_by_status': {str(k): sum(1 for x in refused if x['status'] == k) for k in sorted({x['status'] for x in refused})},
+    }
+p10 = report['phases']['10x']
+report['verdicts']['no_refused_write'] = 'PASS' if failures['route_failure_lines'] == 0 and failures['bound_give_way_lines'] == 0 and all(p['answers_not_2xx'] == 0 for p in report['phases'].values()) else 'FAIL'
+report['verdicts']['p99_under_2s_at_10x'] = 'PASS' if p10['answer_ms_p99'] < 2000 else 'FAIL'
+with open(sys.argv[5], 'w') as f:
+    json.dump(report, f, indent=2)
+    f.write('\n')
+print(json.dumps(report, indent=2))
+sys.exit(0 if all(v == 'PASS' for v in report['verdicts'].values()) else 1)
+PY
+  [ "$status" = 2 ] && unknown "the KV-write report could not read what it needs; see above"
+  [ "$status" = 0 ] || failed "the KV-write run failed a verdict; see $OUT/kv-report.json"
+  printf 'PASS: no refused or failed write, and the route answered within 2 s at p99 at 10x; evidence: %s\n' "$OUT"
   exit 0
 fi
 

@@ -301,6 +301,42 @@ func TestVaryGivesCheckRunsPairsAndHeads(t *testing.T) {
 	}
 }
 
+// With jobs_on_heads, a workflow_job body takes the head of the check runs sent so far and the id
+// of its job, 95,000,000,000 + the jobs completed before it: a queued or in-progress body takes the
+// id of the job its next completed body ends, and a completed body ends that job. Its other numbers
+// keep their digits. Without jobs_on_heads it is sent as it was (TestVaryGivesCheckRunsPairsAndHeads).
+func TestVaryPutsWorkflowJobsOnTheCurrentHead(t *testing.T) {
+	h := &heads{every: 2, jobs: true}
+	run := delivery{Event: "check_run", Body: []byte(`{"action":"created","check_run":{"id":1,"head_sha":"old"}}`)}
+	job := func(action string) delivery {
+		return delivery{Event: "workflow_job", Action: action,
+			Body: []byte(`{"action":"` + action + `","workflow_job":{"id":1,"run_id":12345678901234567,"run_attempt":1,"head_sha":"old"}}`)}
+	}
+	var heads []string
+	for range 3 {
+		d, err := h.vary(run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		heads = append(heads, jsonField(t, d.Body, "check_run", "head_sha"))
+	}
+	for n, want := range []struct{ action, id string }{
+		{"queued", "95000000000"}, {"in_progress", "95000000000"}, {"completed", "95000000000"},
+		{"queued", "95000000001"}, {"completed", "95000000001"}, {"completed", "95000000002"},
+	} {
+		d, err := h.vary(job(want.action))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{jsonField(t, d.Body, "workflow_job", "id"), jsonField(t, d.Body, "workflow_job", "head_sha"),
+			jsonField(t, d.Body, "workflow_job", "run_id"), jsonField(t, d.Body, "workflow_job", "run_attempt")}
+		wanted := []string{want.id, heads[2], "12345678901234567", "1"}
+		if strings.Join(got, " ") != strings.Join(wanted, " ") {
+			t.Errorf("workflow_job %d (%s) varied to %v, want %v", n, want.action, got, wanted)
+		}
+	}
+}
+
 // jsonField is the value at path in the JSON body b, numbers as written, printed; a path step is a
 // member name or an array index.
 func jsonField(t *testing.T, b []byte, path ...any) string {
@@ -327,32 +363,44 @@ func jsonField(t *testing.T, b []byte, path ...any) string {
 	return fmt.Sprint(v)
 }
 
-// Every class of every phase of rates-e1-intake.json reads its recorded bodies, from the
+// Every class of every phase of each rates file beside load.sh reads its recorded bodies, from the
 // directory a run starts in (packages/envoy), and has a body for each action it weights, so a
-// run's phases can start; and the file sets a head every few check runs.
+// run's phases can start; and each file sets a head every few check runs. W2-EL's Step 4b file
+// also puts the jobs on those heads, with a 1x and a 10x phase of 30 minutes each.
 func TestEveryClassOfTheIntakeRatesFileReadsItsBodies(t *testing.T) {
 	envoy := filepath.Join("..", "..", "..")
-	rates, err := os.ReadFile(filepath.Join(envoy, "loadtest", "cievents", "rates-e1-intake.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var file ratesFile
-	if err := json.Unmarshal(rates, &file); err != nil {
-		t.Fatal(err)
-	}
-	if file.HeadsEvery <= 0 || len(file.Phases) == 0 {
-		t.Fatalf("heads_every %d and %d phases: want a head every few check runs and phases", file.HeadsEvery, len(file.Phases))
-	}
-	for _, p := range file.Phases {
-		for _, c := range p.Classes {
-			c.Dir = filepath.Join(envoy, c.Dir)
-			bodies, err := readClass(c)
-			if err != nil {
-				t.Errorf("phase %s: %v", p.Name, err)
-				continue
+	for _, name := range []string{"rates-e1-intake.json", "rates-w2el-kv-writes.json"} {
+		rates, err := os.ReadFile(filepath.Join(envoy, "loadtest", "cievents", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var file ratesFile
+		if err := json.Unmarshal(rates, &file); err != nil {
+			t.Fatal(err)
+		}
+		if file.HeadsEvery <= 0 || len(file.Phases) == 0 {
+			t.Fatalf("%s: heads_every %d and %d phases: want a head every few check runs and phases", name, file.HeadsEvery, len(file.Phases))
+		}
+		if name == "rates-w2el-kv-writes.json" {
+			var phases []string
+			for _, p := range file.Phases {
+				phases = append(phases, p.Name+" "+p.Duration)
 			}
-			if _, err := newPicker(c.Name, bodies, c.Weights); err != nil {
-				t.Errorf("phase %s: %v", p.Name, err)
+			if !file.JobsOnHeads || strings.Join(phases, ", ") != "1x 30m, 10x 30m" {
+				t.Errorf("%s: jobs_on_heads %t and phases %v, want the jobs on the heads and 1x 30m, 10x 30m", name, file.JobsOnHeads, phases)
+			}
+		}
+		for _, p := range file.Phases {
+			for _, c := range p.Classes {
+				c.Dir = filepath.Join(envoy, c.Dir)
+				bodies, err := readClass(c)
+				if err != nil {
+					t.Errorf("%s phase %s: %v", name, p.Name, err)
+					continue
+				}
+				if _, err := newPicker(c.Name, bodies, c.Weights); err != nil {
+					t.Errorf("%s phase %s: %v", name, p.Name, err)
+				}
 			}
 		}
 	}

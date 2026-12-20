@@ -1,9 +1,12 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 
-# The rates file the replay's tests read (TestEveryClassOfTheIntakeRatesFileReadsItsBodies).
+# The rates files the replay's tests read (TestEveryClassOfTheIntakeRatesFileReadsItsBodies).
 filegroup(
     name = "rates",
-    srcs = ["rates-e1-intake.json"],
+    srcs = [
+        "rates-e1-intake.json",
+        "rates-w2el-kv-writes.json",
+    ],
     visibility = ["//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__"],
 )
 
