@@ -34,9 +34,10 @@ import (
 // standby's lapse timer fires at the lapse its read found and takes the durable over, and that the
 // waits the take-over makes on that clock before the first fetch, its tries and the backoff between
 // a step's tries (retryHeld), fit in one durableBindInterval. The time Postgres, NATS and the
-// machine take counts for nothing on it. The bounds of runBeforeTakeOver and of the take of the
-// consumer lease (duty.Exclusive) run on the wall clock, so one that ends leaves the try at the
-// lapse standing by, and fails the row.
+// machine take counts for nothing on it. The bound of the take of the consumer lease
+// (duty.Exclusive) runs on the wall clock, so one that ends leaves the try at the lapse standing
+// by, and fails the row. The bound of runBeforeTakeOver runs on the hold clock, which the row does
+// not move while that step runs.
 //
 // The standby is a lapse standby (startLapseStandby), which polls only every lapseStandbyPoll, so
 // its one try between its first and the bound is its lapse timer's (heldDurable.run). Its first try,
