@@ -272,9 +272,12 @@ func TestAHiddenRowChangesNoReadersMeaningResults(t *testing.T) {
 		}
 		// The read of the comments of no project is exact: it walks no graph of every project's
 		// vectors (embeddings_cosine; the issue, ask and message arms walk their own kinds' graphs,
-		// embeddings_cosine_<kind>). Its control orders the read by the bare distance, which the
+		// embeddings_cosine_<kind>). That graph is retired (store.RetiredIndexes), so no database a test
+		// opens holds it: this one builds it again, as a rollback's rebuild does, so the check reads a
+		// planner that could walk it. Its control orders the read by the bare distance, which the
 		// planner serves with embeddings_cosine under the walk's settings, an approximate walk that
 		// left out planted windows and made this control's outcome turn on the walk.
+		rebuildRetiredIndexes(t, w.database)
 		const shared = "using embeddings_cosine on embeddings"
 		if plan := twinPlan(t, w.database, w, reader, walked, nil); strings.Contains(plan, shared) {
 			t.Errorf("the no-project read walks embeddings_cosine, the graph of every project's vectors:\n%s", plan)

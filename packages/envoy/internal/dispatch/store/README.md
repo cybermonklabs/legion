@@ -509,7 +509,7 @@ Migration `0072` still builds `embeddings_cosine` on a new database, and is not 
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
-No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`); no meaning statement holds a comment or document arm over `embeddings`'s graphs, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)) and a search of the present reads them from `meaning_vectors` ("The search arm and its residency precondition"), the comments of no project exactly from `embeddings`, in an order no index serves.
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 The release that drops it deploys in this order:
@@ -847,8 +847,7 @@ A search runs its document and comment arms on a second connection beside its ke
 Each vector form of the meaning statement is cut in two from the same builders (`searchMeaningSplit`): the arms' statement, which answers the gate (`meaningVectorGraphsGate`) and each arm's projected rows as one jsonb array, and the page statement, which is the vector form with the arms' CTEs replaced by those rows and the gate, bound as three more parameters.
 
 1. The meaning transaction exports its snapshot (`pg_export_snapshot`) as its first statement, right after BEGIN and its settings.
-   The fill flag's read (`embeddingProjectKeysFilled`) ends with pgx's nested `Rollback`, which rolls back to its savepoint and keeps it, so every later statement of a project's search runs in a subtransaction, where the export is refused (SQLSTATE 25001).
-   Exported first, it is at the top level whether or not that savepoint is released.
+   The transaction is `REPEATABLE READ`, so that first statement takes the snapshot every later statement of it reads, and the arms' connection can import it and start before the transaction's first read: the fill flag's (`embeddingProjectKeysFilled`, in a savepoint it rolls back to and releases), the keyword read's and the count's.
 2. A goroutine takes the second connection on a pool mark of its own, minted before the meaning transaction holds the request's (`poolguard.ForConcurrentRead`), waiting at most 5 ms (`meaningArmsAcquireWait`).
    In one round trip it opens a `REPEATABLE READ READ ONLY` transaction that imports the snapshot (`SET TRANSACTION SNAPSHOT`), under the meaning scan's settings and what is left of the search's bound, and takes the partitions' locks.
    It then waits for the query's vector, which the search's embedding answers on a goroutine of its own beside the keyword read (`startQueryEmbedding`, `queryEmbedding.vectorFor`), and runs the arms' statement under the search's deadline.

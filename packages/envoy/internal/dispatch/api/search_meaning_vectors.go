@@ -133,7 +133,8 @@ type meaningVectorArmKind struct {
 // 0, an expression no index serves: ordered by the bare distance, the planner served it with
 // embeddings_cosine, the HNSW graph of every project's vectors, an approximate walk that returned
 // 997 of 1,001 windows on TestAHiddenRowChangesNoReadersMeaningResults's fixture and that rows of
-// other projects could steer.
+// other projects could steer. That graph is retired (store.RetiredIndexes) and a process drops it
+// once it serves; the order keeps the read exact through a rollback, whose rebuild builds it again.
 type meaningVectorNoProjectRead struct {
 	reads string
 	where func(credential string) string

@@ -946,32 +946,35 @@ func TestAnExclusiveRequestBetweenTheSearchsTwoLocksWaitsBriefly(t *testing.T) {
 	}
 }
 
-// A search of one project, whose fill flag's read (embeddingProjectKeysFilled) leaves its
-// transaction inside that read's savepoint, exports its snapshot and runs its arms beside its
-// keyword read: the export runs right after BEGIN and the settings, at the top level. The control
-// is an export made after the flag's read on this code, in a transaction opened as the search's is:
-// Postgres refuses it with SQLSTATE 25001, so an export placed after the flag would never succeed.
+// A search of one project reads the fill flag (embeddingProjectKeysFilled) in a savepoint of its
+// own, and exports its snapshot before that read: the export is the meaning transaction's first
+// statement after BEGIN and its settings, so the arms' connection can start before any read of the
+// transaction. Since the read ends its savepoint with a release (endEmbeddingProjectKeysFilledRead),
+// an export after it would succeed too; the order is what starts the arms earliest. The control is
+// the read itself: the search sends the flag's savepoint on the transaction that exported, so the
+// order this test reads is there to read.
 func TestAProjectSearchExportsItsSnapshotBeforeTheFillFlagsSavepoint(t *testing.T) {
 	t.Parallel()
 	w := newArmsWorld(t, "PSAV", testServerOptions{}, NewMeaningVectorResidency())
 	target := armsTarget("/api/v1/search/results", url.Values{"q": {searchAtCutQuery}, "project": {"PSAV"}})
+	w.served.detached.Wait()
 	w.warmPool(t)
-	if _, run := w.search(t, target); !run.beside() || len(run.exports) != 1 {
+	mark := w.trace.mark()
+	if response := serveSearch(w.handler, searchAs(target, "alice", "")); response.Code != http.StatusOK {
+		t.Fatalf("%s answered %d %s", target, response.Code, response.Body.String())
+	}
+	w.served.detached.Wait()
+	sent := w.trace.since(mark)
+	if run := armsRunOf(sent); !run.beside() || len(run.exports) != 1 {
 		t.Errorf("a search of PSAV ran %s, want one export and its arms on a backend of their own", run)
 	}
-	ctx := context.Background()
-	tx, err := w.database.Pool.BeginTx(ctx, presentSearchTx)
-	if err != nil {
-		t.Fatal(err)
+	exported := slices.IndexFunc(sent, func(statement armsTraced) bool { return statement.sql == meaningArmsExportSQL })
+	savepoint := slices.IndexFunc(sent, func(statement armsTraced) bool { return statement.sql == embeddingProjectKeysFilledSavepoint })
+	if exported < 0 || savepoint < 0 || sent[exported].pid != sent[savepoint].pid {
+		t.Fatalf("control: the search sent its export as statement %d and the fill flag's savepoint as %d, want both, on one backend:\n%v", exported, savepoint, sent)
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if !w.served.embeddingProjectKeysFilled(ctx, tx) {
-		t.Fatal("control: the fill flag reads not done, so the search reads no flag and holds no savepoint")
-	}
-	var snapshot string
-	var pgErr *pgconn.PgError
-	if err := tx.QueryRow(ctx, meaningArmsExportSQL).Scan(&snapshot); !errors.As(err, &pgErr) || pgErr.Code != "25001" {
-		t.Errorf("control: an export after the fill flag's read answered %q and %v, want SQLSTATE 25001", snapshot, err)
+	if exported > savepoint {
+		t.Errorf("the search exported its snapshot as statement %d, after the fill flag's savepoint at %d; want the export first, so its arms start before any read", exported, savepoint)
 	}
 }
 

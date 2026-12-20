@@ -27,10 +27,11 @@ import (
 // (median 2.1 s there, 2.2 s on production) outlasted them.
 //
 // The search's transaction exports its snapshot right after BEGIN and its settings, before any
-// other statement (beginMeaningSearch): the fill flag's read (embeddingProjectKeysFilled) ends with
-// pgx's nested Rollback, which rolls back to its savepoint and keeps it, so every statement after
-// it runs inside a subtransaction, and pg_export_snapshot refuses there (SQLSTATE 25001). Exported
-// first, the export runs at the transaction's top level whether or not the savepoint is released.
+// other statement (beginMeaningSearch), so the arms' connection can import it and start before the
+// transaction's first read: the fill flag's (embeddingProjectKeysFilled, in a savepoint it ends with
+// a release, endEmbeddingProjectKeysFilledRead), the keyword read's and the count's. The transaction
+// is REPEATABLE READ (presentSearchTx), so the export, its first statement, takes the snapshot that
+// every later statement of it reads.
 // The arms' connection imports that snapshot (SET TRANSACTION SNAPSHOT), so a hide committed
 // between the export and the arms' start changes neither half: both read the snapshot the keyword
 // read and the page read.
@@ -232,8 +233,8 @@ func (s *server) meaningArmsMark(ctx context.Context, parameters searchParameter
 }
 
 // beginMeaningSearch opens a search's meaning transaction (beginMeaningRead) and, where its vector
-// arms may run beside its keyword read (beside), exports its snapshot as its first statement, before
-// the fill flag's savepoint makes the rest a subtransaction (the comment at the top of this file).
+// arms may run beside its keyword read (beside), exports its snapshot as its first statement, so
+// the arms can start before the transaction's first read (the comment at the top of this file).
 // A failed export aborts the transaction, so the search begins again and answers no snapshot: it
 // runs its arms inline.
 func (s *server) beginMeaningSearch(ctx context.Context, parameters searchParameters, bound time.Duration, beside bool) (pgx.Tx, string, error) {

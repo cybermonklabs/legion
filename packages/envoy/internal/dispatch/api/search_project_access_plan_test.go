@@ -780,11 +780,14 @@ func TestTheProjectAccessTestsKeepEachStatementsPlan(t *testing.T) {
 	// The shared-graph check where the corpus cannot hide it: with sorts priced off (enable_sort =
 	// off), the planner takes any index that gives a read's order over a sort, so the every-project
 	// vector form's plan reads embeddings_cosine wherever one of its reads is ordered so that index
-	// can serve it, whatever this corpus's sizes make a sort cost. Its control is the same form with
-	// the read of the comments of no project ordered by the bare distance, which must read
-	// embeddings_cosine, as the walk that index gives left out windows on
+	// can serve it, whatever this corpus's sizes make a sort cost. That graph is retired
+	// (store.RetiredIndexes), so no database a test opens holds it: the check builds it again, as a
+	// rollback's rebuild does, last, after every other check of this test has read its plans. Its
+	// control is the same form with the read of the comments of no project ordered by the bare
+	// distance, which must read embeddings_cosine, as the walk that index gives left out windows on
 	// TestAHiddenRowChangesNoReadersMeaningResults's fixture.
 	t.Run("the shared-graph check with sorts priced off, and its control the no-project read's exact order taken away", func(t *testing.T) {
+		rebuildRetiredIndexes(t, f.database)
 		var every planCorpusStatement
 		for _, statement := range checked {
 			if statement.name == "meaningEvery"+planCorpusVectorsSuffix {
