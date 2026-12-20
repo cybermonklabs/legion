@@ -146,10 +146,10 @@ async function setMargin(page: Page, state: "open" | "shut"): Promise<void> {
   ).toBeVisible();
 }
 
-// Row 4: the sidebar stands beside the body only where the page's own column leaves the body at
-// least 640 px (a reply's quoted link and the authors' names collapse below it), folds under the
-// head from 761 px where it does not, and stands after the body at 760 px and below. At 1440 px
-// the review margin is shut for the beside reading. Control: put `HeaderDetails` back.
+// Row 4: from 1280 px, with the review margin collapsed to its rail, the sidebar stands beside the
+// body where the page's column is 60rem or more (1440 px here), folds under the head from 761 to
+// 1279 px, and stands after the body at 760 px and below. With the margin a column it stands in
+// that column (`expectSidebarInMargin`). Control: put `HeaderDetails` back.
 async function expectSidebarPlace(
   page: Page,
   scene: HeaderSidebarScene,
@@ -203,18 +203,32 @@ async function expectSidebarPlace(
   }
 }
 
-// Row 4, the room: at 1280x720 with the review margin open, the page's column would leave the body
-// less than 640 px beside the sidebar, so the sidebar folds under the head and the body keeps at
-// least 640 px. Control: place the sidebar beside the body from 1280 px by the window alone.
-async function expectSidebarRoom(page: Page, scene: HeaderSidebarScene): Promise<void> {
+// Row 4, the margin: at 1280x720 with the review margin a column, the sidebar stands in that column
+// above Comments and Pinned (`[data-margin-sidebar]`; the accepted design at d49eae81, #6383's
+// `IssuePage.tsx:325-350`), and the body keeps the page's column: no fold, and nothing beside the
+// body. Control: `useMarginSidebarBox` returns null, and the sidebar stands beside the body.
+async function expectSidebarInMargin(page: Page, scene: HeaderSidebarScene): Promise<void> {
   await openAt(page, `/issues/${scene.issue}`, 1280, 720);
   await setMargin(page, "open");
-  await expect(issueSidebarFold(page), "the sidebar folds beside the open margin").toHaveAttribute(
-    "aria-expanded",
-    "false"
-  );
-  const box = await page.locator("[role='tabpanel']:not([hidden])").first().boundingBox();
-  expect(box?.width ?? 0, "the body keeps at least 640 px").toBeGreaterThanOrEqual(640);
+  const box = page.locator("[data-margin-sidebar]");
+  await expect(
+    box.locator("[data-issue-sidebar]"),
+    "the sidebar stands in the margin"
+  ).toBeVisible();
+  await expect(issueSidebarFold(page), "no fold while the margin holds the sidebar").toHaveCount(0);
+  const comments = page
+    .getByRole("complementary", { name: "Review margin" })
+    .getByRole("tab", { name: "Comments" });
+  const [side, tab] = await Promise.all([box.boundingBox(), comments.boundingBox()]);
+  expect(
+    side !== null && tab !== null && side.y + side.height <= tab.y + 0.5,
+    "the sidebar stands above Comments and Pinned"
+  ).toBe(true);
+  const body = await page.locator("[role='tabpanel']:not([hidden])").first().boundingBox();
+  expect(
+    body !== null && side !== null && body.x + body.width <= side.x + 0.5,
+    "the body keeps the page's column, left of the margin"
+  ).toBe(true);
 }
 
 /** Where each row of today's Details stands now: the sidebar's row of that label, the head's
@@ -386,8 +400,8 @@ test("today's head and sidebar draw, place, keep and audit every property at 144
   await test.step("row 4: the sidebar stands beside, folded or after by width", async () => {
     for (const width of DESKTOP) await expectSidebarPlace(page, scene, width);
   });
-  await test.step("row 4: at 1280x720 beside the open margin the sidebar folds and the body keeps 640 px", () =>
-    expectSidebarRoom(page, scene));
+  await test.step("row 4: at 1280x720 the sidebar stands in the margin's column above Comments", () =>
+    expectSidebarInMargin(page, scene));
   await test.step("row 5: every property Details showed is reachable", () =>
     expectCensusReached(page, scene));
   await test.step("row 9: the head and sidebar pass the design audits", async () => {
