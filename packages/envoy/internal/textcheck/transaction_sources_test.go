@@ -159,7 +159,9 @@ var transactionWays = map[string]transactionWay{
 			"issue-search-widen's CREATE INDEX CONCURRENTLY of issues.search_whole and its leftover's DROP INDEX CONCURRENTLY " +
 			"(store.indexSearchWhole) run under withoutTransactionWatch too, with lock_timeout at pgmigrate.IndexBuildLockTimeout " +
 			"and no other setting, and the widen refuses while a process of a build that reads the issue spec table serves " +
-			"(store.ErrIssueSearchWidenServing)"},
+			"(store.ErrIssueSearchWidenServing); document-search-rebuild's CREATE INDEX CONCURRENTLY of document_search_rebuild's " +
+			"GIN and created_at index and their leftovers' DROP INDEX CONCURRENTLY (store.indexDocumentSearchRebuild) run under " +
+			"withoutTransactionWatch too, with lock_timeout at pgmigrate.IndexBuildLockTimeout and no other setting"},
 	},
 	"the transaction observer's own read": {
 		opener: "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
@@ -356,6 +358,10 @@ var concurrentIndexSenders = map[string]concurrentIndexSender{
 	"internal/dispatch/store.(*Store).indexSearchWhole": {
 		what:     "issue-search-widen's GIN on issues.search_whole and its INVALID leftover",
 		markedBy: "internal/dispatch/store.(*Store).indexSearchWhole", marked: "withoutTransactionWatch(ctx)",
+	},
+	"internal/dispatch/store.(*Store).indexDocumentSearchRebuild": {
+		what:     "document-search-rebuild's GIN and created_at index on document_search_rebuild and their INVALID leftovers",
+		markedBy: "internal/dispatch/store.(*Store).indexDocumentSearchRebuild", marked: "withoutTransactionWatch(ctx)",
 	},
 	"internal/dispatch/store.(*Store).rebuildSearchIndex": {
 		what:     "the bm25 compaction's concurrent rebuild of a search index (REINDEX INDEX CONCURRENTLY) and the INVALID copies a cut-off rebuild left",

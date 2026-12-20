@@ -925,7 +925,7 @@
     },
     {
       "id": "document-search-step",
-      "title": "a step of the document search passes (store.StepDocumentSearchChunks: the cutover or a fill batch; the cutover row NOWAIT, 1 ms lock_timeout, 5 s transaction_timeout)",
+      "title": "a step of the document search passes or of document-search-rebuild (store.StepDocumentSearchChunks: the cutover or a fill batch; store.StepDocumentSearchRebuild: its start, a rebuild batch, its swap or its drop; the cutover row NOWAIT, 1 ms lock_timeout, 5 s transaction_timeout)",
       "role": "census",
       "kinds": [],
       "statements": ["\\bdocument_search_cutover\\b"],

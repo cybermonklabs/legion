@@ -24,6 +24,7 @@ var databaseURLReaders = []string{
 	"keyword-versions-restore",
 	"history-floor-drain",
 	"issue-search-widen",
+	"document-search-rebuild",
 	"stored-order",
 	"delivery-audit",
 	"project-owner",
