@@ -180,7 +180,7 @@ func (w *Writer) Head(runs ...Run) {
 		}
 		counts[k]++
 	}
-	for _, k := range order {
+	for _, k := range order[:0] {
 		w.Suite(Suite{Repo: k.repo, SHA: k.sha, ID: k.suite, AppID: apps[k].AppID, AppSlug: apps[k].AppSlug, Count: counts[k],
 			StartedAt: apps[k].StartedAt})
 	}
