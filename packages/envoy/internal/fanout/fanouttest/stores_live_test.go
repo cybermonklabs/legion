@@ -28,7 +28,8 @@ const errAtomicPublishDisabled = 10174
 // On the cluster Cluster starts, three HubImage containers in CI's natslive step, Stores makes
 // through the applier every store a fan-out test reads, each in its store account, and each store
 // account then holds exactly its own: ENVOY_NOTIFICATIONS, with the options' age and byte limit,
-// the native control families and the private wake lane, in the Notifications account;
+// the native control families and the private wake lane, refusing deletes, purges and per-message
+// TTLs, in the Notifications account;
 // ENVOY_MAILBOXES, with the options' byte limit, its republish of the session copies to their live
 // subjects and per-message TTLs, in the Mailboxes account; envoy_presence in the Presence account;
 // and envoy_fanout, its liveness bucket, envoy_session_positions and envoy_transfers in the Store
@@ -91,6 +92,9 @@ func TestStoresMakesEveryFanoutStoreThroughTheApplier(t *testing.T) {
 	}{
 		{bus.Stream, "max_age", strconv.FormatInt(int64(time.Hour), 10)},
 		{bus.Stream, "max_bytes", strconv.Itoa(64 << 20)},
+		{bus.Stream, "deny_delete", "true"},
+		{bus.Stream, "deny_purge", "true"},
+		{bus.Stream, "allow_msg_ttl", "false"},
 		{native.MailboxStream, "max_bytes", strconv.Itoa(32 << 20)},
 		{native.MailboxStream, "allow_msg_ttl", "true"},
 		{native.MailboxStream, "republish", `{"src":"notifications.envoy.mailbox.session.\u003e","dest":"envoy.live.session.\u003e"}`},

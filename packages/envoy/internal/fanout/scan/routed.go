@@ -15,11 +15,11 @@ import (
 // it: the same Partition, core, store and steps as this arm's, with no durable of its own on
 // ENVOY_NOTIFICATIONS. The router reads every source once and hands the owner of each partition it
 // concerns that source (Offer); the owner decides and stores in turn (Turn), and commits its
-// checkpoint at the router's commit step (CommitThrough). The router alone acknowledges a source,
-// once every owner it concerns has committed a checkpoint that passes it. The owner reads
-// envoy_presence and envoy_session_positions itself, through its partition's reader durables, as
-// this arm's owner does. The methods below run on the owner's one goroutine, as CopyStep and
-// CommitStep do.
+// checkpoint at the router's commit step (CommitThrough), and at once whenever its window is full
+// (CommitIfFull). The router alone acknowledges a source, once every owner it concerns has
+// committed a checkpoint that passes it. The owner reads envoy_presence and
+// envoy_session_positions itself, through its partition's reader durables, as this arm's owner
+// does. The methods below run on the owner's one goroutine, as CopyStep and CommitStep do.
 
 // ActivateRouted acquires partition of cfg on conn and recovers it as Activate does, for the
 // read-once router arm: it opens no durable on ENVOY_NOTIFICATIONS, and its presence and positions
@@ -121,9 +121,10 @@ func (p *Partition) TakeRetentionGap(ctx context.Context, after uint64) (bool, e
 
 // Turn is the owner's work but a pull: a recovery in place, with every step of its rebuild, where
 // a writer hold came with a restore (RecoverAfterHold); partition 0's pass where it is due; a read
-// again for the source the core holds; each handed source in turn while the core holds none, each
-// decided as CopyStep decides the source it takes; and the stores the queue owes, as drain says.
-// It neither moves the checkpoint nor acknowledges anything.
+// again for the source the core holds; each handed source in turn while the core holds none and
+// fewer than Config.Batch decided sources sit above the committed checkpoint, each decided as
+// CopyStep decides the source it takes; and the stores the queue owes, as drain says. It neither
+// moves the checkpoint nor acknowledges anything.
 func (p *Partition) Turn(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -142,14 +143,30 @@ func (p *Partition) Turn(ctx context.Context) error {
 			return err
 		}
 	}
-	for len(p.incoming) > 0 && p.held == nil {
-		src := p.incoming[0]
-		p.incoming = p.incoming[1:]
-		if err := p.decide(ctx, src); err != nil {
+	for len(p.incoming) > 0 && p.held == nil && p.uncommitted() < p.batch() {
+		if err := p.decideNext(ctx); err != nil {
 			return err
 		}
 	}
-	return p.drain(ctx)
+	if err := p.drain(ctx); err != nil {
+		return err
+	}
+	p.noteSettled()
+	return nil
+}
+
+// Full reports whether the owner may take no further source: the decided sources above its
+// committed checkpoint and those handed to it and not decided yet fill Config.Batch.
+func (p *Partition) Full() bool { return p.room() <= 0 }
+
+// CommitIfFull takes CommitStep at once where the owner's window is full and a commit makes room
+// in it, as Run does between its checkpoint intervals, rather than wait for the router's commit
+// step; otherwise it commits nothing.
+func (p *Partition) CommitIfFull(ctx context.Context) error {
+	if !p.commitDue() {
+		return nil
+	}
+	return p.CommitStep(ctx)
 }
 
 // CommitThrough is CommitStep at the router's commit step, which asks for a checkpoint through
@@ -172,10 +189,10 @@ func (p *Partition) CommitThrough(ctx context.Context, through uint64) error {
 // each context's absence (store.PresenceReader.CheckAbsence), then requests the retirement of
 // each context absent for protocol.AbsenceLimit, naming the revision of the head the core applied
 // for it (store.Owner.RequestRetirement). Fan-out writes no retirement commit: catch-up commits
-// one while the head key still holds that revision. A request the owner could not store, its
-// admission refused among them, is requested again at the next check while the core still holds
-// that context registered at that revision. The core's state holds from then on each presence the
-// reader took, which the next checkpoint names (Partition.presenceAt).
+// one while the head key still holds that revision. A request the owner could not store, a full
+// stream's refusal among the causes, is requested again at the next check while the core still
+// holds that context registered at that revision. The core's state holds from then on each
+// presence the reader took, which the next checkpoint names (Partition.presenceAt).
 func (p *Partition) CheckAbsence(ctx context.Context, now time.Time) error {
 	if !p.started {
 		return errNotStarted

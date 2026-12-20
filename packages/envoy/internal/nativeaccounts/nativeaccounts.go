@@ -263,10 +263,10 @@ func contextSource(placement Placement) []Crossing {
 //     the stored-message reads its leader answers; the liveness bucket's writes, direct gets,
 //     information and leader-answered stored-message reads; and the direct gets and information of
 //     envoy_private_projects;
-//   - and, each an Addition: deletes of single messages of both streams, by sequence, for the fence
-//     versions it replaces; and a project's wake on its public lane, PublicWakeLane, and on its
-//     private one, PrivateWakeLane. No crossing carries its publish to the shared wake lane,
-//     bus.LegionWakeTopic.
+//   - and, each an Addition: deletes of single messages of ENVOY_MAILBOXES, by sequence, for the
+//     mailbox-fence versions it replaces, and none of ENVOY_NOTIFICATIONS, whose copy-fence versions
+//     leave by age; and a project's wake on its public lane, PublicWakeLane, and on its private one,
+//     PrivateWakeLane. No crossing carries its publish to the shared wake lane, bus.LegionWakeTopic.
 func fanoutCrossings(into string, durables []string, partitions uint32, placement Placement) []Crossing {
 	notifications, mailboxes := bus.Stream, native.MailboxStream
 	contextRecords := "KV_" + native.ContextRecordsBucket
@@ -304,7 +304,6 @@ func fanoutCrossings(into string, durables []string, partitions uint32, placemen
 		),
 		added(from(mailboxes, OneAnswer, jetStreamAPI+"STREAM.MSG.DELETE."+mailboxes)),
 		added(from(notifications, OneAnswer,
-			jetStreamAPI+"STREAM.MSG.DELETE."+notifications,
 			PublicWakeLane,
 			PrivateWakeLane,
 		)),

@@ -90,6 +90,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 			}),
 		}
 	}
+	// fence reads the newest version of the fence on subject: the copy fence keeps the versions it
+	// replaced until age takes them.
 	fence := func(stream string, subject func(uint64) string) writeKindRow {
 		return writeKindRow{
 			form: idNone, condition: "its own subject's last sequence",
@@ -97,7 +99,11 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 				if err := a.RefreshFences(testnats.Context(t)); err != nil {
 					t.Fatalf("refresh the fences: %v", err)
 				}
-				v := w.requireVersions(t, stream, subject(p), 1)[0]
+				versions := w.versions(t, stream, subject(p))
+				if len(versions) == 0 {
+					t.Fatalf("%s in %s holds no version after the refresh", subject(p), stream)
+				}
+				v := versions[len(versions)-1]
 				return w.messageAt(t, stream, v.seq), "", "", v.fence.FenceSeq
 			},
 		}
@@ -591,7 +597,8 @@ func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
 // processes the source again from the checkpoint before it: the copies A stored are found under
 // their recorded nonces and stored no second time, the held copy is stored under its recorded
 // nonce, and B stores the other 149 under nonces of its own, counting each duplicate answer. Every
-// mailbox holds its copy once, and once B's checkpoint passes the source, every nonce key is gone.
+// mailbox holds its copy once. Once B's progress passes the source, every one of the 300 nonce keys
+// stays until the checkpoint that covers the source commits, and once it commits every key is gone.
 func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
@@ -657,7 +664,15 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 		t.Fatalf("partition %d holds %d nonce keys before its checkpoint passes the source, want %d", p, got, duplicates)
 	}
 
-	w.advanceTo(t, b, src.Seq)
+	if err := b.Advance(testnats.Context(t), w.checkpointAt(t, src.Seq), nil); err != nil {
+		t.Fatalf("advance B to the checkpoint at the source %d: %v", src.Seq, err)
+	}
+	if got := len(w.nonceKeys(t, p)); got != duplicates {
+		t.Fatalf("partition %d holds %d nonce keys once the source settled and before the checkpoint that covers it commits, want %d", p, got, duplicates)
+	}
+	if err := b.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatalf("commit B's checkpoint at the source %d: %v", src.Seq, err)
+	}
 	if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != src.Seq {
 		t.Fatalf("B's checkpoint is at %d, want the source at %d", checkpoint.SourceSeq, src.Seq)
 	}

@@ -5,6 +5,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -30,37 +31,32 @@ func prototypeEnvironment(t *testing.T) []string {
 		layoutSetting + "=scan", natsURLsSetting + "=nats://127.0.0.1:4222", credentialsFileSetting + "=" + path,
 		holderSetting + "=replica-a", partitionsSetting + "=2", contextCapSetting + "=8", projectsSetting + "=INFRA",
 		cipherURLSetting + "=http://127.0.0.1:8080", cipherTokenFileSetting + "=" + path,
-		mailboxesSoftLimitSetting + "=10000000", notificationsSoftLimitSetting + "=20000000", readingAgeSetting + "=1s",
-		mailboxesWriterBytesSetting + "=123456", notificationsWriterBytesSetting + "=654321",
 	}
 }
 
-func TestEachStreamRequiresItsOwnWriterBytes(t *testing.T) {
-	for _, name := range []string{mailboxesWriterBytesSetting, notificationsWriterBytesSetting} {
-		for _, value := range []string{"missing", "", "0", "-1", "not-bytes", "1.5", "18446744073709551616"} {
-			t.Run(name+"="+value, func(t *testing.T) {
-				env := prototypeEnvironment(t)
-				for i, entry := range env {
-					if strings.HasPrefix(entry, name+"=") {
-						env[i] = name + "=" + value
-						if value == "missing" {
-							env = append(env[:i], env[i+1:]...)
-							break
-						}
-					}
-				}
-				if _, err := readSettings(env); err == nil || !strings.Contains(err.Error(), name) {
-					t.Fatalf("readSettings with invalid %s: %v; want an error naming that setting", name, err)
-				}
-			})
-		}
-	}
+// ENVOY_FANOUT_BATCH is each partition's most decided sources above its committed checkpoint at
+// once: unset, 256; a whole number of at least 1 as written; anything else refused, naming the
+// setting.
+func TestTheBatchSettingBoundsEachPartitionsUnsettledSources(t *testing.T) {
 	v, err := readSettings(prototypeEnvironment(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := armConfig(v, nil, nil)
-	if cfg.Mailboxes.WriterBytes != 123456 || cfg.Notifications.WriterBytes != 654321 {
-		t.Fatalf("writer bytes: mailboxes %d, notifications %d", cfg.Mailboxes.WriterBytes, cfg.Notifications.WriterBytes)
+	if got := armConfig(v, nil, nil).Batch; got != 256 {
+		t.Fatalf("the arm's Batch with %s unset is %d, want 256", batchSetting, got)
+	}
+	for _, value := range []string{"1", "3", "4096"} {
+		v, err := readSettings(append(prototypeEnvironment(t), batchSetting+"="+value))
+		if err != nil {
+			t.Fatalf("readSettings with %s=%s: %v", batchSetting, value, err)
+		}
+		if got := armConfig(v, nil, nil).Batch; strconv.Itoa(got) != value {
+			t.Fatalf("the arm's Batch with %s=%s is %d", batchSetting, value, got)
+		}
+	}
+	for _, value := range []string{"", "0", "-1", "1.5", "many", " 4", "4 "} {
+		if _, err := readSettings(append(prototypeEnvironment(t), batchSetting+"="+value)); err == nil || !strings.Contains(err.Error(), batchSetting) {
+			t.Fatalf("readSettings with %s=%q: %v; want an error naming that setting", batchSetting, value, err)
+		}
 	}
 }

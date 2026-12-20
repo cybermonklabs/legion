@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -29,59 +28,19 @@ type Config struct {
 	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
 	// for the constant of the same name or a duration above 0.
 	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
-	// Clock is the clock Run's intervals run on; nil is clock.Real.
+	// Clock is the clock Run's intervals and the retries of store's own waits run on; nil is
+	// clock.Real.
 	Clock clock.Clock
-	// Logger takes what an owner reports and does not stop for: a liveness renewal that failed, and
-	// a replaced fence version it could not delete, which the fence's next write deletes before it
-	// stores; nil is slog.Default.
+	// Logger takes what a contender or an owner reports and does not stop for: a liveness renewal
+	// that failed, an attempt to delete a replaced mailbox-fence version that failed
+	// (Owner.CleanUpFence, RefreshFences), and a fence store refused for room, with the alert of a
+	// refresh refused for a day; nil is slog.Default.
 	Logger *slog.Logger
-	// Mailboxes and Notifications are the soft-limit admission of ENVOY_MAILBOXES and of
-	// ENVOY_NOTIFICATIONS: each the one declared writer of its stream that this contender, and the
-	// owner it becomes, is (softlimit.Writer), which its caller makes for it and runs; both
-	// required. Every write into either stream is admitted through its stream's writer first, as
-	// its class says: each fence creation and replacement a settling write from the stream's
-	// reserve, and each copy, marker and copy stored again under a nonce an ordinary write, but the
-	// copy of a sender notice, which settles.
-	Mailboxes, Notifications *softlimit.Writer
 	// ClockSkew is the replica's reading of its clock against the NATS servers', which each of its
 	// contenders and owners shares: their STREAM.INFO reads are its readings, and the owner's
 	// writes hold while it is past contracts.ClockSkewBound (ClockSkew.Held); nil for one of the
 	// contender's own.
 	ClockSkew *ClockSkew
-}
-
-// check refuses a configuration whose admission of either stream is missing or is a writer of
-// another stream, so no write of the owner goes unadmitted. The router slot writes nothing into
-// ENVOY_MAILBOXES, so it needs no admission of that stream.
-func (cfg Config) check() error {
-	for _, admission := range []struct {
-		name   string
-		writer *softlimit.Writer
-		stream string
-	}{
-		{"Mailboxes", cfg.Mailboxes, native.MailboxStream},
-		{"Notifications", cfg.Notifications, bus.Stream},
-	} {
-		if admission.writer == nil && cfg.Partition == RouterSlot && admission.stream == native.MailboxStream {
-			continue
-		}
-		if admission.writer == nil {
-			return fmt.Errorf("store: %s's configuration has no %s admission of %s", slotName(cfg.Partition), admission.name, admission.stream)
-		}
-		if admission.writer.Stream() != admission.stream {
-			return fmt.Errorf("store: %s's %s admission is a writer of %s, not %s", slotName(cfg.Partition), admission.name, admission.writer.Stream(), admission.stream)
-		}
-	}
-	return nil
-}
-
-// admission is cfg's admission of stream: Mailboxes for ENVOY_MAILBOXES, Notifications for
-// ENVOY_NOTIFICATIONS.
-func (cfg Config) admission(stream string) *softlimit.Writer {
-	if stream == native.MailboxStream {
-		return cfg.Mailboxes
-	}
-	return cfg.Notifications
 }
 
 // maxAttempts is how often a contender writes a key or a fence version again after the stream
@@ -112,13 +71,17 @@ func open(ctx context.Context, conn *nats.Conn, skew *ClockSkew) (handles, error
 	if err != nil {
 		return handles{}, fmt.Errorf("store: open JetStream: %w", err)
 	}
-	state, err := js.KeyValue(ctx, topology.FanoutStateBucket)
-	if err != nil {
-		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutStateBucket, err)
+	var state, liveness jetstream.KeyValue
+	var stateErr, livenessErr error
+	var opens sync.WaitGroup
+	opens.Go(func() { state, stateErr = js.KeyValue(ctx, topology.FanoutStateBucket) })
+	opens.Go(func() { liveness, livenessErr = js.KeyValue(ctx, topology.FanoutLivenessBucket) })
+	opens.Wait()
+	if stateErr != nil {
+		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutStateBucket, stateErr)
 	}
-	liveness, err := js.KeyValue(ctx, topology.FanoutLivenessBucket)
-	if err != nil {
-		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, err)
+	if livenessErr != nil {
+		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, livenessErr)
 	}
 	return handles{js: js, client: &bus.Client{Conn: conn}, state: state, liveness: liveness, skew: skew}, nil
 }
@@ -168,8 +131,9 @@ type Contender struct {
 	record   listenerwire.FanoutOwner
 	revision uint64
 	// copySeq and mailboxSeq are the sequences of this term's fence versions; 0 before each is
-	// installed.
-	copySeq, mailboxSeq uint64
+	// installed. replaced is the mailbox-fence version the install of mailboxSeq replaced, 0 for
+	// none, which the owner deletes after the partition's first copy (Owner.CleanUpFence).
+	copySeq, mailboxSeq, replaced uint64
 	// deletes is the delete budget both installs share.
 	deletes                                deleteBudget
 	stateRead                              *takeoverRead
@@ -178,12 +142,8 @@ type Contender struct {
 	openingNotifications, openingMailboxes bus.StreamStatus
 }
 
-// NewContender is cfg's contender on conn, a connection as fan-out's storage user. A configuration
-// with no admission of either stream refuses it.
+// NewContender is cfg's contender on conn, a connection as fan-out's storage user.
 func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender, error) {
-	if err := cfg.check(); err != nil {
-		return nil, err
-	}
 	if cfg.ClockSkew == nil {
 		cfg.ClockSkew = NewClockSkew(logger(cfg))
 	}
@@ -372,10 +332,10 @@ func (c *Contender) createKey(ctx context.Context, key string, value []byte) (ui
 
 // InstallCopyFence is the first half of step 2: it installs this term's copy fence,
 // notifications.envoy.fanout.owner.<partition> in ENVOY_NOTIFICATIONS, which guards the owner's
-// control records (install), a settling write from that stream's reserve. A fence that holds a
-// higher term's version refuses it.
+// control records (install), and deletes no older version. A fence that holds a higher term's
+// version refuses it.
 func (c *Contender) InstallCopyFence(ctx context.Context) error {
-	seq, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
+	seq, _, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
 	if err != nil {
 		return err
 	}
@@ -385,31 +345,47 @@ func (c *Contender) InstallCopyFence(ctx context.Context) error {
 
 // InstallMailboxFence is the second half of step 2: it installs this term's mailbox fence,
 // notifications.envoy.mailbox.fence.<partition> in ENVOY_MAILBOXES, which guards the owner's copies
-// and markers (install), a settling write from that stream's reserve. A fence that holds a higher
-// term's version refuses it, and ENVOY_MAILBOXES under another identity than step 1's reads found,
-// which a delete of a version reads first, stops it restored (ErrRestored).
+// and markers (install), deleting a crashed owner's leftover before its store. The version its
+// store replaced stays until the owner's cleanup after the partition's first copy
+// (Owner.CleanUpFence), so its delete never delays that copy. A fence that holds a higher term's
+// version refuses it, and ENVOY_MAILBOXES under another identity than step 1's reads found, which a
+// delete of a version reads first, stops it restored (ErrRestored).
 func (c *Contender) InstallMailboxFence(ctx context.Context) error {
 	if c.cfg.Partition == RouterSlot {
 		return errors.New("store: the router holds no mailbox fence")
 	}
-	seq, err := c.install(ctx, mailboxFenceOf(c.cfg.Partition))
+	seq, replaced, err := c.install(ctx, mailboxFenceOf(c.cfg.Partition))
 	if err != nil {
 		return err
 	}
-	c.mailboxSeq = seq
+	c.mailboxSeq, c.replaced = seq, replaced
 	return nil
 }
 
-func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
+// install installs this term's version of f (install), and where the stream refuses the store for
+// room (refusedForRoom) reports it and installs again each retryEvery on the contender's clock
+// until a store lands, so the contender activates only once both fences hold its versions.
+func (c *Contender) install(ctx context.Context, f Fence) (uint64, uint64, error) {
 	if c.revision == 0 {
-		return 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
+		return 0, 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
-	seq, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, c.cfg.admission(f.Stream), &c.deletes, logger(c.cfg))
-	if err != nil {
-		return 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
+	for refused := false; ; refused = true {
+		seq, replaced, err := install(ctx, c.h, f, c.openingMailboxes.ID, version, &c.deletes)
+		if refusedForRoom(err) {
+			if !refused {
+				logger(c.cfg).Warn("a fence install was refused for room; the contender stores it again each retry interval and activates once both fences are installed",
+					"partition", c.cfg.Partition, "term", c.record.Term, "fence", f.Subject, "stream", f.Stream, "error", err)
+			}
+			if err = c.sleep(ctx); err == nil {
+				continue
+			}
+		}
+		if err != nil {
+			return 0, 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
+		}
+		return seq, replaced, nil
 	}
-	return seq, nil
 }
 
 // Activate is step 3: it joins the raw-state branch started after the owner key's CAS, takes its
@@ -455,6 +431,9 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 	}
 	owner := newOwner(c.cfg, c.h, record, revision, nonces)
 	owner.stateRead, owner.mailboxes = c.stateRead, c.openingMailboxes.ID
+	if c.replaced != 0 {
+		owner.owed = &owedDelete{replaced: c.replaced, stored: c.mailboxSeq}
+	}
 	return owner, nil
 }
 

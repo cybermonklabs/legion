@@ -11,13 +11,12 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// recipient is one context a source is copied to: the copy's origin project, the projects whose
-// wake lanes an absent session is woken on, and whether the copy is a sender notice's.
+// recipient is one context a source is copied to: the copy's origin project, and the projects
+// whose wake lanes an absent session is woken on.
 type recipient struct {
-	key      ContextKey
-	project  string
-	wake     []string
-	settling bool
+	key     ContextKey
+	project string
+	wake    []string
 }
 
 // step decides src, which Step took in order.
@@ -131,7 +130,7 @@ func (p *Partition) sessionRecipients(src Source, cls Classification, notice boo
 		if !registered(st, src.Seq) || (!notice && !p.permits(st, cls.Project, src.Subject)) {
 			continue
 		}
-		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st), settling: notice})
+		out = append(out, recipient{key: key, project: cls.Project, wake: wakeProjects(cls.Project, st)})
 	}
 	return out
 }
@@ -182,7 +181,7 @@ func (p *Partition) copies(src Source, recipients []recipient, markers []Write) 
 		writes = append(writes, Write{
 			Kind: WriteCopy, Session: r.key.Session, Context: r.key.Context, Mailbox: mailbox,
 			Source: src.Position(), OriginSubject: src.Subject, OriginProject: r.project,
-			SessionContexts: stamps[r.key.Session], Settling: r.settling,
+			SessionContexts: stamps[r.key.Session],
 		})
 		if !p.absent(r.key.Session, src) {
 			continue

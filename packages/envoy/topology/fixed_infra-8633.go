@@ -99,8 +99,8 @@ type FanoutCount string
 
 // The counts of fan-out's persisted kinds.
 const (
-	// FanoutPerPartition is one for each partition: one key, or one fence subject that keeps one
-	// version, and two while its owner replaces it.
+	// FanoutPerPartition is one for each partition: one key, or one mailbox-fence subject that keeps
+	// one version, and two while its owner replaces it.
 	FanoutPerPartition FanoutCount = "per partition"
 	// FanoutPerProjectOnEachPartition is one for each project of the authority writer's list, on
 	// each partition.
@@ -109,7 +109,7 @@ const (
 	// absence bound keeps.
 	FanoutPerContext FanoutCount = "per context"
 	// FanoutPerUnsettledCopy is at most one for each copy or marker of a partition's unsettled
-	// sources, which admission's in-flight bound limits.
+	// sources, of which a partition holds at most scan.Config.Batch.
 	FanoutPerUnsettledCopy FanoutCount = "per unsettled copy"
 	// FanoutOne is one in all.
 	FanoutOne FanoutCount = "one"
@@ -135,6 +135,10 @@ const (
 	// partition 0's owner proves or writes in each owner term, and on the pass subject, and again
 	// after each writer hold that gives ENVOY_NOTIFICATIONS a new identity.
 	FanoutPerPartitionZeroTermSubject FanoutCount = "K + 1: authority subjects proved or written per owner term of partition 0 over 72 hours"
+	// FanoutPerCopyFenceWrite is 3 + T for each partition and for the router slot: a copy-fence
+	// version for each daily refresh in 72 hours, three, and one for each owner term the slot began
+	// in 72 hours, T, each kept until ENVOY_NOTIFICATIONS' age, since no write deletes one.
+	FanoutPerCopyFenceWrite FanoutCount = "3 + T: copy-fence versions per partition and for the router slot over 72 hours"
 )
 
 // FanoutPersistedKind is one row of fan-out's persisted-kind inventory, with the counts and byte
@@ -214,12 +218,12 @@ func FanoutPersistedKinds() []FanoutPersistedKind {
 			Source: "listenerwire.FanoutLiveness at FanoutLivenessMaxBytes; the read-once arm's one router slot",
 		},
 		{
-			Store: fanoutNotificationsStream, Form: native.CopyFencePrefix + "<partition>", Count: FanoutPerPartition, MaxBytes: listenerwire.FanoutFenceMaxBytes,
-			Source: "listenerwire.FanoutFence at FanoutFenceMaxBytes, measured by TestTheLargestFanoutFenceEncodesWithinItsStatedBytes; one subject for each partition, which keeps one version with no TTL, and two while its owner replaces it",
+			Store: fanoutNotificationsStream, Form: native.CopyFencePrefix + "<partition>", Count: FanoutPerCopyFenceWrite, MaxBytes: listenerwire.FanoutFenceMaxBytes,
+			Source: "listenerwire.FanoutFence at FanoutFenceMaxBytes, measured by TestTheLargestFanoutFenceEncodesWithinItsStatedBytes; one subject for each partition, which keeps each version with no TTL until ENVOY_NOTIFICATIONS' age deletes it: one from each daily refresh (store.FenceRefreshEvery) and one from each owner term's install; T, the owner terms each partition begins over 72 hours, is unmeasured: the deciding run's takeovers and deployment rollouts",
 		},
 		{
-			Store: fanoutNotificationsStream, Form: native.CopyFencePrefix + "router", Count: FanoutOne, MaxBytes: listenerwire.FanoutFenceMaxBytes,
-			Source: "listenerwire.FanoutFence at FanoutFenceMaxBytes; the read-once arm's one router slot, one version with no TTL, and two while its owner replaces it",
+			Store: fanoutNotificationsStream, Form: native.CopyFencePrefix + "router", Count: FanoutPerCopyFenceWrite, MaxBytes: listenerwire.FanoutFenceMaxBytes,
+			Source: "listenerwire.FanoutFence at FanoutFenceMaxBytes; the read-once arm's one router slot, which keeps each version with no TTL until ENVOY_NOTIFICATIONS' age deletes it: one from each daily refresh and one from each router term's install; T, the router terms over 72 hours, is unmeasured: the deciding run's router takeovers and deployment rollouts",
 		},
 		{
 			Store: native.MailboxStream, Form: native.MailboxFencePrefix + "<partition>", Count: FanoutPerPartition, MaxBytes: listenerwire.FanoutFenceMaxBytes,

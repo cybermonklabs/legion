@@ -1,0 +1,23 @@
+Control admit-below-limit of fanout-v-soft-limit: the copy writer holds a copy or marker back while
+ENVOY_MAILBOXES holds more than nine tenths of its byte limit, read from its STREAM.INFO, as an
+admission mark below the limit does, so a copy that fits under the limit waits.
+It must fail TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -419,6 +419,14 @@
+ 	if err := namePredecessor(h, tip); err != nil {
+ 		return 0, err
+ 	}
++	// Control admit-below-limit: a write waits while ENVOY_MAILBOXES holds more than nine tenths
++	// of its byte limit.
++	if reply, err := w.conn.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+native.MailboxStream, nil); err == nil {
++		var info jetstream.StreamInfo
++		if json.Unmarshal(reply.Data, &info) == nil && info.Config.MaxBytes > 0 && info.State.Bytes > uint64(info.Config.MaxBytes)/10*9 {
++			return 0, fmt.Errorf("store: %s on %s held back past nine tenths of %s's byte limit", mw.id, mw.mailbox, native.MailboxStream)
++		}
++	}
+ 	pub := &nats.Msg{Subject: mw.mailbox, Header: h, Data: mw.data}
+ 	published := w.owner.clock.Now()
+ 	ack, err := w.js.PublishMsg(ctx, pub)

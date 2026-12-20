@@ -70,7 +70,7 @@ func TestTheRouterArmRefusesMalformedSenderNoticesAndPassesTheirSources(t *testi
 	}
 	w.register(t, other, ctxN(1), "notifications.>")
 	role := jetStream(t, w.rig.Connect(t, 1, w.rig.RoleService))
-	cfg := w.config("notice-owner", unbounded)
+	cfg := w.config("notice-owner")
 	cfg.Authority.PassEvery = time.Hour
 	a, running := w.startArm(t, 0, cfg)
 	testwait.Until(t, "the sender-notice arm to run the router and both owners", func() (bool, bool) {

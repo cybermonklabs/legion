@@ -12,7 +12,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -80,7 +79,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 				contexts[n] = w.heads.Context(sid, native.ProjectScopePerson, false, contextProjects(t, n)...)
 			}
 			bConn, bProxy := w.rig.ConnectFanout(t, 1)
-			aCfg := w.config("replica-a", unbounded)
+			aCfg := w.config("replica-a")
 			aCfg.Authority.PassEvery = time.Hour
 			a := w.startArm(t, 0, aCfg)
 			w.awaitOwned(t, a.Arm, "replica A to own the partition")
@@ -139,7 +138,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			if row.failedCheckpoint {
 				replaced = append(replaced, bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), checkpointRead, 1))
 			}
-			cfg := w.config("replica-b", unbounded)
+			cfg := w.config("replica-b")
 			cfg.CheckpointEvery = time.Hour
 			cfg.Authority.PassEvery = time.Hour
 			b := w.startArmOn(t, bConn, bProxy, cfg)
@@ -177,12 +176,27 @@ type gapRig struct {
 	bProxy    *testnats.Proxy
 }
 
-func startGapRig(t *testing.T) *gapRig {
+// gapEnd is how a row takes f out of ENVOY_NOTIFICATIONS, which its gap rig is made for.
+type gapEnd int
+
+const (
+	// fStays: nothing takes f out.
+	fStays gapEnd = iota
+	// fDeleted: the operator deletes f (deleteF) from a stream made without deny_delete
+	// (fanouttest.Options.NotificationsAllowDeletes), as a server's repair of a damaged block
+	// leaves the messages it lost on the stream's deleted list.
+	fDeleted
+	// fAgesOut: age takes the stream's front past f (ageOutF), with m1 stored once the stream has
+	// stored nothing for fanouttest.AgeGap, so age can take f and keep m1.
+	fAgesOut
+)
+
+func startGapRig(t *testing.T, end gapEnd) *gapRig {
 	t.Helper()
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
 	r := &gapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.CheckpointEvery = time.Hour
 	cfg.Authority.PassEvery = time.Hour
 	a := w.startArm(t, 0, cfg)
@@ -192,6 +206,9 @@ func startGapRig(t *testing.T) *gapRig {
 	r.f0, r.f = w.topic(t, gamma), w.topic(t, gamma)
 	if r.f != r.f0+1 {
 		t.Fatalf("the sources f0 and f are at %d and %d, want them one after the other", r.f0, r.f)
+	}
+	if end == fAgesOut {
+		fanouttest.AwaitAgeGap(t, w.ops)
 	}
 	r.m1 = w.directMail(t, r.sid)
 	w.awaitCopies(t, "A's copy of m1", r.sid, ctxN(1), r.m1)
@@ -226,7 +243,7 @@ func (b *bRun) ended() bool {
 // until the test ends.
 func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *bRun {
 	t.Helper()
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(logs)
 	cfg.Clock = clk
@@ -249,7 +266,7 @@ func (r *gapRig) startB(t *testing.T, logs *logtest.Recorder, clk clock.Clock) *
 }
 
 // deleteF deletes f as the operator: an interior delete, between f0 and m1, which the stream's
-// deleted list names.
+// deleted list names. The rig is made for fDeleted.
 func (r *gapRig) deleteF(t *testing.T) {
 	t.Helper()
 	stream, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
@@ -261,17 +278,11 @@ func (r *gapRig) deleteF(t *testing.T) {
 	}
 }
 
-// purgeThroughF takes the stream's front past f as the operator, as age takes it: the stream's
-// first sequence passes f, and nothing below it is on the deleted list.
-func (r *gapRig) purgeThroughF(t *testing.T) {
+// ageOutF lets age take the stream's front past f: the stream's first sequence is m1's, and
+// nothing below it is on the deleted list. The rig is made for fAgesOut.
+func (r *gapRig) ageOutF(t *testing.T) {
 	t.Helper()
-	stream, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("open %s: %v", bus.Stream, err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(r.f+1)); err != nil {
-		t.Fatalf("take the stream's front past f, at %d: %v", r.f, err)
-	}
+	fanouttest.AgeOut(t, r.ops, r.m1)
 }
 
 // requireNoAlert fails the test where logs hold a damage alert (fanouttest.DamageAlert).
@@ -302,7 +313,7 @@ func (r *gapRig) awaitBCopies(t *testing.T, what string, b *bRun, want ...uint64
 // A gap cannot be settled from a prefix that ends below the delivery which exposed it. Keeping
 // all later deliveries behind the gap must not prevent recovery once the reads answer again.
 func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
-	r := startGapRig(t)
+	r := startGapRig(t, fStays)
 	recorded := r.bProxy.RecordAnswers(streamInfo, deletedDetails)
 	request(t, r.bConn, streamInfo, `{"deleted_details":true}`)
 	m2 := r.directMail(t, r.sid)
@@ -312,7 +323,7 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 	b := r.startB(t, &logs, nil)
 
 	fanouttest.RequireReplaced(t, "B's first read of the gap at f", at)
-	reread := fanouttest.AwaitRereads(t, "B's reads of the gap at f", at, r.config("replica-b", unbounded).RetryEvery, func() bool {
+	reread := fanouttest.AwaitRereads(t, "B's reads of the gap at f", at, r.config("replica-b").RetryEvery, func() bool {
 		return b.ended() || len(r.copiedSources(t, r.sid, ctxN(1))) > 1
 	})
 	m3 := r.directMail(t, r.sid)
@@ -348,13 +359,13 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 	t.Run("an aged-out sequence", func(t *testing.T) {
 		// B's reads of f0 answer no message, and the stream's front leaves past f, as age takes it:
 		// B stops at f0 once a read finds it below the first sequence.
-		r := startGapRig(t)
+		r := startGapRig(t, fAgesOut)
 		r.directMail(t, r.sid)
 		at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f0), testnats.UntilReleased)
 		var logs logtest.Recorder
 		b := r.startB(t, &logs, nil)
 		fanouttest.RequireReplaced(t, "B's first read of f0", at)
-		r.purgeThroughF(t)
+		r.ageOutF(t)
 		testwait.Receive(t, "B's owner to stop at f0, below the stream's first sequence", b.done)
 		if !errors.Is(b.err, store.ErrLeftByAge) {
 			t.Fatalf("B's owner ended its run with %v, want its stop for a sequence that left by age (store.ErrLeftByAge)", b.err)
@@ -363,7 +374,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		r.requireCopies(t, "at B's stop", r.sid, ctxN(1), r.m1)
 	})
 	t.Run("a listed deletion", func(t *testing.T) {
-		r := startGapRig(t)
+		r := startGapRig(t, fDeleted)
 		r.deleteF(t)
 		m2 := r.directMail(t, r.sid)
 		var logs logtest.Recorder
@@ -374,7 +385,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 	t.Run("a sequence one read dropped", func(t *testing.T) {
 		// B's first read of f answers no message, and its next returns f: B takes f and m2 on that
 		// read again, with nothing more stored, rather than at a later delivery.
-		r := startGapRig(t)
+		r := startGapRig(t, fStays)
 		m2 := r.directMail(t, r.sid)
 		at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), 1)
 		var logs logtest.Recorder
@@ -389,7 +400,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 	t.Run("a stale deleted list", func(t *testing.T) {
 		// f is deleted, and B's first read of the deleted list is answered from before the delete:
 		// B passes f at its next read, whose list names it.
-		r := startGapRig(t)
+		r := startGapRig(t, fDeleted)
 		m2 := r.directMail(t, r.sid)
 		recorded := r.bProxy.RecordAnswers(streamInfo, deletedDetails)
 		request(t, r.bConn, streamInfo, `{"deleted_details":true}`)
@@ -408,7 +419,7 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 		// Every read of f answers no message, and no deleted list names it (damageB): B's arm does
 		// not take the partition again while the damage holds, and the mailbox holds no copy past
 		// m1.
-		r := startGapRig(t)
+		r := startGapRig(t, fStays)
 		b, _, _ := r.damageB(t)
 		fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
 		r.requireCopies(t, "after B's stop", r.sid, ctxN(1), r.m1)
@@ -417,12 +428,12 @@ func TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt(t *te
 
 func TestARecordNoReadReturnsStopsTheOwnerWithAnAlert(t *testing.T) {
 	for _, deleted := range []bool{false, true} {
-		name := "a record the stream cannot load"
+		name, end := "a record the stream cannot load", fStays
 		if deleted {
-			name = "an interior delete the deleted list names"
+			name, end = "an interior delete the deleted list names", fDeleted
 		}
 		t.Run(name, func(t *testing.T) {
-			r := startGapRig(t)
+			r := startGapRig(t, end)
 			if !deleted {
 				b, _, _ := r.damageB(t)
 				fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
@@ -432,7 +443,7 @@ func TestARecordNoReadReturnsStopsTheOwnerWithAnAlert(t *testing.T) {
 			r.deleteF(t)
 			m2 := r.directMail(t, r.sid)
 			var logs logtest.Recorder
-			cfg := r.config("replica-b", unbounded)
+			cfg := r.config("replica-b")
 			cfg.Authority.PassEvery = time.Hour
 			cfg.Logger = slog.New(&logs)
 			r.startArmOn(t, r.bConn, r.bProxy, cfg)
@@ -453,7 +464,7 @@ func (r *gapRig) damageB(t *testing.T) (b *replica, advance func(time.Duration),
 	at = r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	held := clocktest.Held()
 	var logs logtest.Recorder
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Authority.PassEvery = time.Hour
 	cfg.Logger = slog.New(&logs)
 	cfg.Clock = clocktest.WithNow(clock.Real(), held.Now)
@@ -490,14 +501,15 @@ func (r *gapRig) damageB(t *testing.T) (b *replica, advance func(time.Duration),
 func TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *testing.T) {
 	for _, row := range []struct {
 		name string
+		gap  gapEnd
 		end  func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers)
 	}{
-		{"the record reads whole", func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }},
-		{"the deleted list names the record", func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }},
-		{"the stream's first sequence passes the record", func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.purgeThroughF(t) }},
+		{"the record reads whole", fStays, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { at.Release() }},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.deleteF(t) }},
+		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *gapRig, at *testnats.ReplacedAnswers) { r.ageOutF(t) }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := startGapRig(t)
+			r := startGapRig(t, row.gap)
 			b, advance, at := r.damageB(t)
 			fanouttest.RequireNotTakenAgain(t, r.ops, 0, func() bool { return len(b.Owned()) > 0 })
 			fanouttest.RequireDamageRelease(t, r.ops, 0, advance, at, func() { row.end(t, r, at) })
@@ -528,12 +540,12 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 			w.register(t, sid, ctxN(1), alpha)
 			aConn, aProxy := w.rig.ConnectFanout(t, 0)
 			held := aProxy.Withhold(row.subject, "")
-			a := w.startArmOn(t, aConn, aProxy, w.config("replica-a", unbounded))
+			a := w.startArmOn(t, aConn, aProxy, w.config("replica-a"))
 			testwait.Receive(t, "A's write to be held back", held.Held())
 			a.crash(t)
 			by := time.Now().Add(fanouttest.RetryBound)
 
-			b := w.startArm(t, 1, w.config("replica-b", unbounded))
+			b := w.startArm(t, 1, w.config("replica-b"))
 			awaitBy(t, by, "replica B to take the partition over", func() bool { return slices.Equal(b.Owned(), []uint32{0}) })
 			w.awaitMarker(t, sid, ctxN(1))
 			mail := w.directMail(t, sid)
@@ -587,7 +599,7 @@ func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFe
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", fanouttest.StateStream, err)
 	}
-	a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	a := w.startArm(t, 0, w.config("replica-a"))
 	w.awaitOwned(t, a.Arm, "replica A to own the partition")
 	m1 := w.directMail(t, sid)
 	w.awaitCopies(t, "A's copy", sid, ctxN(1), m1)
@@ -595,7 +607,7 @@ func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFe
 
 	restoreStream(t, w.ops, fanouttest.StateStream, snap)
 	by := time.Now().Add(fanouttest.RetryBound)
-	b := w.startArm(t, 1, w.config("replica-b", unbounded))
+	b := w.startArm(t, 1, w.config("replica-b"))
 	awaitBy(t, by, "replica B to acquire the partition", func() bool { return slices.Equal(b.Owned(), []uint32{0}) })
 	m2 := w.directMail(t, sid)
 	awaitBy(t, by, "B's copy of a direct message", func() bool {
@@ -641,7 +653,7 @@ func startTakeoverRig(t *testing.T) *takeoverRig {
 	w := startWorld(t, 1, fanouttest.Options{})
 	r := &takeoverRig{world: w, sid: w.sessionIn(t, "ses_absent", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
-	r.a = w.startArm(t, 0, w.config("replica-a", unbounded))
+	r.a = w.startArm(t, 0, w.config("replica-a"))
 	w.awaitOwned(t, r.a.Arm, "replica A to own the partition")
 	w.register(t, r.sid, ctxN(1), alpha)
 	w.awaitCheckpoint(t, 0, w.register(t, r.sid, ctxN(2), alpha))
@@ -670,7 +682,7 @@ func (r *takeoverRig) skipContext(t *testing.T, n int) *testnats.ReplacedAnswers
 // startB starts replica B on the rig's connection, logging into the rig's logs.
 func (r *takeoverRig) startB(t *testing.T) *replica {
 	t.Helper()
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Logger = slog.New(&r.logs)
 	return r.startArmOn(t, r.bConn, r.bProxy, cfg)
 }
@@ -813,7 +825,7 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	read := fanouttest.DirectLastGet(fanouttest.LivenessStream, liveness)
 	first := proxy.Withhold(read, "")
 	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(liveness))
-	cfg := w.config("replica-b", unbounded)
+	cfg := w.config("replica-b")
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, clocktest.New(time.Now()))
 	b := w.startArmOn(t, conn, proxy, cfg)
 	testwait.Receive(t, "B's first read of the liveness key", first.Held())
@@ -838,7 +850,7 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 		indexes[p] = proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream),
 			fanouttest.IndexRead(fanouttest.LivenessSubject(store.LivenessKey(p))))
 	}
-	b := w.startArmOn(t, conn, proxy, w.config("replica-b", unbounded))
+	b := w.startArmOn(t, conn, proxy, w.config("replica-b"))
 	for p, index := range indexes {
 		if _, ok := testwait.Within(index.Held(), openingReadsWait); !ok {
 			t.Fatalf("partition %d's acquisition sent no opening index read while the others wait: free partitions must start together", p)
@@ -863,7 +875,7 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 	for _, operation := range []string{"DEL", "PURGE"} {
 		t.Run(operation, func(t *testing.T) {
 			w := startWorld(t, 1, fanouttest.Options{})
-			a := w.startArm(t, 0, w.config("replica-a", unbounded))
+			a := w.startArm(t, 0, w.config("replica-a"))
 			w.awaitOwned(t, a.Arm, "replica A to own the partition")
 			a.drain(t)
 			key := store.LivenessKey(0)
@@ -884,7 +896,7 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 			conn, proxy := w.rig.ConnectFanout(t, 1)
 			again := proxy.RecordAnswers(fanouttest.MessageGet(fanouttest.LivenessStream), fanouttest.LastRead(subject))
 			var logs logtest.Recorder
-			cfg := w.config("replica-b", unbounded)
+			cfg := w.config("replica-b")
 			cfg.Logger = slog.New(&logs)
 			b := w.startArmOn(t, conn, proxy, cfg)
 			testwait.Until(t, "B to take the partition or alert on its liveness marker", func() ([]uint32, bool) {

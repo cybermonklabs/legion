@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -54,21 +55,38 @@ type Owner struct {
 	// those its activation read, and those it recorded since.
 	nonces    map[string]recordedNonce
 	stateRead *takeoverRead
+	// commits are the state batches the owner committed within the last second, liveNonces the
+	// most keys nonces held at once, and markers the nonce keys' purge markers it stored within
+	// the last nonceMarkerTTL, each by its clock (Peaks).
+	commits    recent
+	liveNonces atomic.Int64
+	markers    recent
 	// mailboxes is ENVOY_MAILBOXES' identity the owner's fence deletes there are sent under: its
 	// contender's opening read's, or the one its copy writer took at a recovery in place, after
 	// both fences were found the owner's (CopyWriter.RecoverInPlace).
 	mailboxes string
+	// owed is the mailbox-fence version the owner's takeover or its last refresh replaced while its
+	// delete is owed (deleteOwed), and nil after.
+	owed *owedDelete
+	// cleanupMu is held by a refresh from its start to the end of its delete of the version it
+	// replaced, and by the cleanup (CleanUpFence), so a refresh begins only once every delete of a
+	// replaced version has ended and a mailbox fence never holds a third version.
+	cleanupMu sync.Mutex
 	// missed is the skipped sequence of ENVOY_NOTIFICATIONS that a gap read last found neither
 	// readable nor gone, 0 once a read decides it, and missedFirst when a read first missed it, by
 	// the owner's clock (ReadSkipped).
 	missed      uint64
 	missedFirst time.Time
 
-	// retirementMu serializes retirement requests and resolution of their uncertain publications.
-	// A caller whose context ended can resolve its pending request on its next call.
+	// retirementMu serializes retirement requests and resolution of their uncertain publications;
+	// retirements holds the copy fence each uncertain publication was sent under. A caller whose
+	// context ended can resolve its pending request on its next call.
 	retirementMu sync.Mutex
-	retirements  map[retirementKey]pendingRetirement
+	retirements  map[retirementKey]Fence
 }
+
+// owedDelete is the mailbox-fence version at replaced that a takeover's store at stored replaced.
+type owedDelete struct{ replaced, stored uint64 }
 
 // progress is the checkpoint and state the next batch writes: the checkpoint encoded, its source
 // sequence and the identity it is a sequence of, and the state keys.
@@ -367,6 +385,7 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	}
 	o.accepted, o.acceptedStream = o.pending.sourceSeq, o.pending.sourceStream
 	o.pending = nil
+	o.commits.add(o.clock.Now(), time.Second, 1)
 	covered := 0
 	for covered < len(o.held) && o.coversLocked(o.held[covered].seq) {
 		if err := o.held[covered].delivery.Ack(); err != nil {
@@ -379,19 +398,88 @@ func (o *Owner) commitLocked(ctx context.Context) error {
 	return o.purgeSettledNoncesLocked(ctx)
 }
 
+// Peaks are the most an owner wrote to envoy_fanout at once since its activation.
+type Peaks struct {
+	// CommitsPerSecond is the most state batches, each carrying a checkpoint, that the owner
+	// committed within one second of its clock.
+	CommitsPerSecond int
+	// LiveNonces is the most of the partition's nonce keys that held a value at once: those the
+	// owner's activation read and those it created or found created since, each until it purged
+	// the key.
+	LiveNonces int
+	// NonceMarkers is the most purge markers of the partition's nonce keys, one for each key the
+	// owner purged, that it had stored less than nonceMarkerTTL before, by its clock, as it stored
+	// more: the markers whose TTL had not lapsed, which the bucket holds until its TTL removes
+	// each. A marker a former owner stored, and one the stream removes past its TTL, is not counted.
+	NonceMarkers int
+}
+
+// Peaks are the most the owner wrote to envoy_fanout at once since its activation.
+func (o *Owner) Peaks() Peaks {
+	return Peaks{
+		CommitsPerSecond: int(o.commits.most.Load()),
+		LiveNonces:       int(o.liveNonces.Load()),
+		NonceMarkers:     int(o.markers.most.Load()),
+	}
+}
+
+// recent are an owner's writes of one kind within the last span of its clock, and the most there
+// were at once. Its writer holds the owner's lock; most is read without it.
+type recent struct {
+	writes []recentWrite
+	held   int
+	most   atomic.Int64
+}
+
+// recentWrite is n writes the owner made at at.
+type recentWrite struct {
+	at time.Time
+	n  int
+}
+
+// add takes n writes made at now into r, once those made span or more before now have left it.
+func (r *recent) add(now time.Time, span time.Duration, n int) {
+	gone := 0
+	for gone < len(r.writes) && now.Sub(r.writes[gone].at) >= span {
+		r.held -= r.writes[gone].n
+		gone++
+	}
+	r.writes = append(r.writes[gone:], recentWrite{at: now, n: n})
+	r.held += n
+	if int64(r.held) > r.most.Load() {
+		r.most.Store(int64(r.held))
+	}
+}
+
 // RefreshFences stores a new version of both fences, the copy fence and then the mailbox fence,
-// through the protocol that installed them. It confirms first that the owner key is still at the
-// owner's revision, by writing the owner's record again at that revision, which the key's leader
-// alone judges; installs each fence as a contender does (install), a settling write from its
-// stream's reserve, deleting every older version before it stores and the version it replaced
-// after; and records both new sequences in the owner key. The same call repairs a fence whose
-// versions are gone, or whose current version is a former owner's late install. A write it cannot
-// make stops the owner (ErrFenceWriteFailed); a fence that holds a higher term's version, or an
-// owner key that moved, stops it superseded; and ENVOY_MAILBOXES under another identity than the
-// owner's (Owner.mailboxes), which a delete of a mailbox-fence version reads first, stops it
-// restored (ErrRestored). While the replica's clock skew holds its writes (ClockSkew.Held) it
-// writes nothing and stops nothing, and answers the hold.
+// through the protocol that installed them. It begins only once any delete of a replaced
+// mailbox-fence version under way has ended (cleanupMu). It confirms first that the owner key is
+// still at the owner's revision, by writing the owner's record again at that revision, which the
+// key's leader alone judges; installs each fence as a contender does (install), the copy fence
+// deleting no version and the mailbox fence deleting every older version before it stores, the one
+// the owner's takeover replaced among them where its cleanup has not deleted it (CleanUpFence);
+// records both new sequences in the owner key; and then deletes the mailbox-fence version it
+// replaced, attempt after attempt until it is gone (deleteOwed), so the fence holds one version
+// before the next refresh. The same call repairs a fence whose versions are gone, or whose current
+// version is a former owner's late install. A store its stream refuses for room waits and is made
+// again (installLocked), and the owner goes on writing under the versions it holds meanwhile. Any
+// other write it cannot make stops the owner (ErrFenceWriteFailed); a fence that holds a higher
+// term's version, or an owner key that moved, stops it superseded; and ENVOY_MAILBOXES under another
+// identity than the owner's (Owner.mailboxes), which a delete of a mailbox-fence version reads
+// first, stops it restored (ErrRestored). While the replica's clock skew holds its writes
+// (ClockSkew.Held) it writes nothing and stops nothing, and answers the hold.
 func (o *Owner) RefreshFences(ctx context.Context) error {
+	o.cleanupMu.Lock()
+	defer o.cleanupMu.Unlock()
+	if err := o.refreshStores(ctx); err != nil {
+		return err
+	}
+	return o.deleteOwed(ctx, true)
+}
+
+// refreshStores is RefreshFences' stores and owner-key writes, under o.mu but while a store waits
+// for room.
+func (o *Owner) refreshStores(ctx context.Context) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
@@ -405,6 +493,7 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 	}
 	record := o.record
 	var deletes deleteBudget
+	var owed *owedDelete
 	for _, fence := range []struct {
 		f   Fence
 		seq *uint64
@@ -413,20 +502,167 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h, fence.f, o.mailboxes, version, o.cfg.admission(fence.f.Stream), &deletes, o.log)
-		if errors.Is(err, ErrRestored) {
+		seq, replaced, err := o.installLocked(ctx, fence.f, version, &deletes)
+		switch {
+		case o.stopped != nil:
+			return o.stopped
+		case errors.Is(err, ErrRestored):
 			return o.stopLocked(ErrRestored, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
-		}
-		if err != nil {
+		case err != nil:
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}
 		// Every write under the replaced version is refused from here on: the owner's writes take
 		// the new sequence at once.
 		*fence.seq = seq
 		o.record = record
+		if replaced != 0 {
+			owed = &owedDelete{replaced: replaced, stored: seq}
+		}
 	}
+	o.owed = owed
 	if err := o.writeRecordLocked(ctx, record); err != nil {
 		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("record the refreshed fences in the owner key: %w", err))
+	}
+	return nil
+}
+
+// refreshAlertAfter is how long a fence refresh waits for room before the owner alerts: a third of
+// the 72 hours after which the copy fence's version leaves ENVOY_NOTIFICATIONS by age.
+const refreshAlertAfter = 24 * time.Hour
+
+// installLocked installs f's new version (install) under o.mu, which its caller holds. Where the
+// stream refuses the store for room (refusedForRoom), it reports the refusal, lets o.mu go, so the
+// owner's copies, state batches and other writes go on under the versions it holds, waits
+// retryEvery on the owner's clock, takes o.mu again and installs again, until a store lands; it
+// alerts once it has waited refreshAlertAfter. A copy fence whose version left ENVOY_NOTIFICATIONS
+// by age while it waited stops the owner, since every write that fence guards is refused, and so
+// does the owner's stop by another cause.
+func (o *Owner) installLocked(ctx context.Context, f Fence, version listenerwire.FanoutFence, budget *deleteBudget) (uint64, uint64, error) {
+	var since time.Time
+	alerted := false
+	for {
+		seq, replaced, err := install(ctx, o.h, f, o.mailboxes, version, budget)
+		if !refusedForRoom(err) {
+			return seq, replaced, err
+		}
+		now := o.clock.Now()
+		if since.IsZero() {
+			since = now
+			o.log.Warn("a fence refresh was refused for room; the owner stores it again each retry interval and writes under the version it holds meanwhile",
+				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "error", err)
+		}
+		if !alerted && now.Sub(since) >= refreshAlertAfter {
+			alerted = true
+			o.log.Error("a fence refresh has been refused for room for a day; its stream needs room before the copy fence's version leaves ENVOY_NOTIFICATIONS by age",
+				"partition", o.cfg.Partition, "term", o.term, "fence", f.Subject, "stream", f.Stream, "since", since, "error", err)
+		}
+		o.mu.Unlock()
+		slept := o.clock.Sleep(ctx, retryEvery)
+		o.mu.Lock()
+		if o.stopped != nil {
+			return 0, 0, o.stopped
+		}
+		if slept != nil {
+			return 0, 0, slept
+		}
+		if f.Stream != bus.Stream {
+			continue
+		}
+		current, err := currentVersion(ctx, o.h.client, f)
+		if err != nil {
+			return 0, 0, err
+		}
+		if current == nil {
+			return 0, 0, o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("%s's version at %d left %s by age while its refresh waited for room", f.Subject, o.record.CopyFenceSeq, f.Stream))
+		}
+	}
+}
+
+// jsStreamStoreFailed is JetStream's code for a message a stream did not store
+// (JSStreamStoreFailedF), which a stream at its byte limit answers ("maximum bytes exceeded").
+const jsStreamStoreFailed = 10077
+
+// refusedForRoom reports whether err is a stream's refusal of a fence store for room: a refusal
+// (bus.ErrStreamRefused) under jsStreamStoreFailed.
+func refusedForRoom(err error) bool {
+	var refusal *jetstream.APIError
+	return errors.Is(err, bus.ErrStreamRefused) && errors.As(err, &refusal) && refusal.ErrorCode == jsStreamStoreFailed
+}
+
+// CleanUpFence deletes the mailbox-fence version the owner's takeover replaced
+// (Contender.InstallMailboxFence) until it is gone (deleteOwed). The arm calls it once the
+// partition's first copy of the term is stored, so the delete's wait never comes before that copy;
+// until then the fence holds that version and the owner's. It runs beside the owner's other writes
+// but a refresh (cleanupMu): a refresh under way ends first, deleting the version itself, as one
+// older than the fence's current version, and the one it replaced too, so the cleanup then finds
+// nothing owed; and a refresh begins only once the cleanup has ended. The cleanup never stops the
+// owner. It answers nil once no delete is owed, and ctx's error, or the owner's stop, where either
+// ends first.
+func (o *Owner) CleanUpFence(ctx context.Context) error {
+	o.cleanupMu.Lock()
+	defer o.cleanupMu.Unlock()
+	return o.deleteOwed(ctx, false)
+}
+
+// deleteOwed deletes the mailbox-fence version owed (Owner.owed) until it is gone: each attempt
+// reads it at ENVOY_MAILBOXES' leader, under the identity the owner's deletes there are sent under
+// (Owner.mailboxes), and sends one delete where it is still there (cleanUp); an attempt that fails,
+// at a lost answer or at a read that decides nothing among the causes, is reported and made again
+// retryEvery later on the owner's clock. A restore found by an attempt stops the owner where
+// stopRestored says so (RefreshFences), and is reported and attempted again otherwise. It answers
+// nil once nothing is owed, and ctx's error, or the owner's stop, where either ends first. Its
+// caller holds cleanupMu.
+func (o *Owner) deleteOwed(ctx context.Context, stopRestored bool) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(o.ctx, cancel)()
+	for {
+		if stop := o.Err(); stop != nil {
+			return stop
+		}
+		err := o.cleanUp(ctx)
+		if err == nil {
+			return nil
+		}
+		if stop := o.Err(); stop != nil {
+			return stop
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if stopRestored && errors.Is(err, ErrRestored) {
+			return o.stop(ErrRestored, fmt.Errorf("delete the mailbox-fence version the refresh replaced: %w", err))
+		}
+		o.log.Warn("the owner could not delete the mailbox-fence version it replaced; it reads and deletes again",
+			"partition", o.cfg.Partition, "term", o.term, "error", err)
+		if err := o.clock.Sleep(ctx, retryEvery); err != nil {
+			if stop := o.Err(); stop != nil {
+				return stop
+			}
+			return err
+		}
+	}
+}
+
+// cleanUp is one attempt of deleteOwed: it deletes the version owed (deleteReplaced), sending its
+// delete once, so the attempt waits DeleteTimeout at most for its answer, and owes it no more once
+// it is gone.
+func (o *Owner) cleanUp(ctx context.Context) error {
+	o.mu.Lock()
+	owed, identity := o.owed, o.mailboxes
+	o.mu.Unlock()
+	if owed == nil {
+		return nil
+	}
+	// A budget already spent to its tolerance fails the attempt at its first lost answer.
+	budget := deleteBudget{n: MaxLostDeleteAnswers}
+	if err := deleteReplaced(ctx, o.h, mailboxFenceOf(o.cfg.Partition), identity, owed.replaced, owed.stored, &budget); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.owed == owed {
+		o.owed = nil
 	}
 	return nil
 }
@@ -735,11 +971,13 @@ func subjectMatches(filter, subject string) bool {
 // Run keeps the owner's intervals on its clock until ctx ends or the owner stops, and returns why:
 // ctx's error, or the owner's stop. It renews the partition's liveness as it starts and each
 // LivenessEvery after; commits the pending progress each CheckpointEvery; and refreshes both fences
-// each FenceRefreshEvery. Each next tick is armed once the work of the one before is done
-// (clock.Ticker). A liveness renewal that fails is reported and tried again at the next tick; a
-// state batch or a fence write that fails stops the owner. A batch or a refresh the replica's clock
-// skew holds (ErrClockSkewHold) stops nothing: the batch is committed at a later checkpoint tick,
-// and the refresh is made at the first checkpoint tick the hold no longer keeps it from.
+// each FenceRefreshEvery, beside its other ticks, so a refresh that waits for room, or for the
+// delete of a replaced version, holds back no renewal and no commit. Each next tick is armed once
+// the work of the one before is done (clock.Ticker), a refresh's once it has ended. A liveness
+// renewal that fails is reported and tried again at the next tick; a state batch or a fence write
+// that fails stops the owner. A batch or a refresh the replica's clock skew holds
+// (ErrClockSkewHold) stops nothing: the batch is committed at a later checkpoint tick, and the
+// refresh is made at the first checkpoint tick the hold no longer keeps it from.
 func (o *Owner) Run(ctx context.Context) error {
 	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
 	defer checkpoints.Stop()
@@ -747,7 +985,19 @@ func (o *Owner) Run(ctx context.Context) error {
 	defer liveness.Stop()
 	refreshes := clock.NewTicker(o.clock, cmp.Or(o.cfg.FenceRefreshEvery, FenceRefreshEvery), false)
 	defer refreshes.Stop()
-	refreshOwed := false
+	refreshCtx, cancelRefresh := context.WithCancel(ctx)
+	defer cancelRefresh()
+	defer context.AfterFunc(o.ctx, cancelRefresh)()
+	// refreshed answers the refresh under way, nil while none runs; ticked is whether a refresh tick
+	// began it, whose ticker is armed again once it ends; owed is whether the clock skew held the
+	// last one.
+	var refreshed chan error
+	ticked, owed := false, false
+	refresh := func(tick bool) {
+		done := make(chan error, 1)
+		refreshed, ticked = done, tick
+		go func() { done <- o.RefreshFences(refreshCtx) }()
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -759,11 +1009,8 @@ func (o *Owner) Run(ctx context.Context) error {
 			if err := o.Checkpoint(ctx); err != nil && !errors.Is(err, ErrClockSkewHold) {
 				return err
 			}
-			if refreshOwed {
-				var err error
-				if refreshOwed, err = o.refresh(ctx); err != nil {
-					return err
-				}
+			if owed && refreshed == nil {
+				refresh(false)
 			}
 			checkpoints.Next()
 		case <-liveness.C():
@@ -778,21 +1025,20 @@ func (o *Owner) Run(ctx context.Context) error {
 			liveness.Next()
 		case <-refreshes.C():
 			refreshes.Took()
-			var err error
-			if refreshOwed, err = o.refresh(ctx); err != nil {
+			if refreshed != nil {
+				ticked = true
+				continue
+			}
+			refresh(true)
+		case err := <-refreshed:
+			refreshed = nil
+			owed = errors.Is(err, ErrClockSkewHold)
+			if err != nil && !owed {
 				return err
 			}
-			refreshes.Next()
+			if ticked {
+				refreshes.Next()
+			}
 		}
 	}
-}
-
-// refresh refreshes both fences (RefreshFences), and reports whether the refresh is still owed:
-// the replica's clock skew held it.
-func (o *Owner) refresh(ctx context.Context) (bool, error) {
-	err := o.RefreshFences(ctx)
-	if errors.Is(err, ErrClockSkewHold) {
-		return true, nil
-	}
-	return false, err
 }

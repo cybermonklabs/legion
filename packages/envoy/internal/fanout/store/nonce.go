@@ -121,6 +121,7 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 		})
 		if err == nil {
 			o.nonces[id] = record
+			o.noteLiveNoncesLocked()
 			return record.nonce, nil
 		}
 		if !wrongStateRevision(err) {
@@ -147,6 +148,7 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 		}
 		if ok {
 			o.nonces[id] = held
+			o.noteLiveNoncesLocked()
 			return held.nonce, nil
 		}
 		last = msg.Sequence
@@ -154,12 +156,23 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 	return "", fmt.Errorf("store: create partition %d's nonce key %s: its subject moved under each of %d writes", o.cfg.Partition, key, maxAttempts)
 }
 
+// noteLiveNoncesLocked takes the count of the partition's nonce keys into the most it held at once
+// (Peaks).
+func (o *Owner) noteLiveNoncesLocked() {
+	if n := int64(len(o.nonces)); n > o.liveNonces.Load() {
+		o.liveNonces.Store(n)
+	}
+}
+
 // purgeSettledNoncesLocked purges each nonce key whose settle_seq the accepted checkpoint reaches,
 // by a marker that leaves the stream nonceMarkerTTL after it is stored, in state batches of at most
 // maxBatchMessages markers, each message conditional on the owner key's revision as every state
 // batch's is, and forgets each key it purged. A batch the stream does not commit stops the owner; a
 // settled key it leaves is purged by the first commit of the owner that reads it at its activation.
+// The keys it holds before, the activation's among them at its first commit, and the markers it
+// stores count towards Peaks.
 func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
+	o.noteLiveNoncesLocked()
 	var settled []string
 	for id, n := range o.nonces {
 		if n.settleSeq <= o.accepted {
@@ -178,6 +191,7 @@ func (o *Owner) purgeSettledNoncesLocked(ctx context.Context) error {
 		for _, id := range chunk {
 			delete(o.nonces, id)
 		}
+		o.markers.add(o.clock.Now(), nonceMarkerTTL, len(chunk))
 	}
 	return nil
 }

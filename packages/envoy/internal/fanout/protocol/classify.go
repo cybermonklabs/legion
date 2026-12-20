@@ -46,7 +46,7 @@ const (
 	ClassAgentInputMalformed Class = "agent_input_malformed"
 	// ClassSenderNotice is a role-service sender notice,
 	// notifications.envoy.kept.session.<project>.<sid>: direct mail of the session in each of its
-	// contexts, the one settling write.
+	// contexts, whatever the context's scope.
 	ClassSenderNotice Class = "sender_notice"
 	// ClassGitHub is a repository's event, decided by the repository authority rule.
 	ClassGitHub Class = "github"

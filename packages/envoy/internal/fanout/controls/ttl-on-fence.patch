@@ -5,17 +5,17 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -81,7 +81,12 @@
+@@ -76,7 +76,12 @@
  		if err != nil {
- 			return 0, fmt.Errorf("admit a version of %s: %w", f.Subject, err)
+ 			return 0, 0, err
  		}
 -		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
 +		msg := bus.SubjectWrite{Subject: f.Subject, Data: body}
 +		// Control ttl-on-fence: a mailbox-fence version carries the copies' Nats-TTL.
 +		if f.Stream == native.MailboxStream {
-+			msg.Header = nats.Header{native.HeaderNatsTTL: []string{native.FanoutCopyTTL}}
++			msg.Header = map[string][]string{native.HeaderNatsTTL: {native.FanoutCopyTTL}}
 +		}
 +		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, msg, "", version.FenceSeq)
- 		answer(admitted, err)
  		if errors.Is(err, bus.ErrWrongLastSequence) {
  			moved = err
+ 			continue

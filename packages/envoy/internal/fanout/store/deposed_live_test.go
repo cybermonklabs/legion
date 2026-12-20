@@ -18,38 +18,44 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// (dl6) A fence install's read of the versions older than the fence's current one answers no
-// message, as a deposed leader whose prefix ends below them or a failed load answers it: the read
-// decides nothing (store.ErrUndecided), and the install stores nothing, as after a delete no answer
-// comes back for. A's refresh stopped after its store, leaving its older copy-fence version below
-// its newest; B takes the owner key, and its first copy-fence install's read from the fence's first
-// version answers no message. The fence then holds A's two versions alone, never a third of B's.
-// B's next install reads the older version, deletes it before its store, stores its own and deletes
-// the version it replaced: the fence holds B's version alone.
+// (dl6) A mailbox-fence install's read of the versions older than the fence's current one answers
+// no message, as a deposed leader whose prefix ends below them or a failed load answers it: the
+// read decides nothing (store.ErrUndecided), and the install stores nothing, as after a delete no
+// answer comes back for. A's refresh stopped after its store, leaving its older mailbox-fence
+// version below its newest; B takes the owner key and installs its copy fence, and its first
+// mailbox-fence install's read from the fence's first version answers no message. The fence then
+// holds A's two versions alone, never a third of B's. B's next install reads the older version,
+// deletes it before its store, stores its own and leaves the version it replaced, A's newest, for
+// its owner's cleanup after the partition's first copy: the fence holds A's newest and B's.
 func TestAnOlderFenceVersionReadThatAnswersNoMessageStoresNothing(t *testing.T) {
 	w := startWorld(t)
 	const p = 0
-	subject := native.CopyFenceSubject(p)
+	subject := native.MailboxFenceSubject(p)
 	w.acquire(t, 0, config(p, holderA))
-	leftover, newest := fanouttest.StoreLeftover(t, w.ops.Leader(bus.Stream), w.ops.JetStream(bus.Stream), bus.Stream, subject)
+	leader := w.ops.Leader(native.MailboxStream)
+	leftover, newest := fanouttest.StoreLeftover(t, leader, w.ops.JetStream(native.MailboxStream), native.MailboxStream, subject)
 
 	b, _, proxy := w.contender(t, 1, config(p, holderB))
 	takeKey(t, b)
-	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.NextRead(0, subject), 1)
-	installed := b.InstallCopyFence(testnats.Context(t))
-	fanouttest.RequireReplaced(t, "the read of the copy fence's older version", missing)
-	if got := fanouttest.FenceVersions(t, w.ops.Leader(bus.Stream), bus.Stream, subject); len(got) != 2 || got[0] != leftover || got[1] != newest {
-		t.Fatalf("after B's install whose read of the older version answered no message the copy fence holds versions at %v, want A's two alone, at %d and %d", got, leftover, newest)
+	if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's copy fence: %v", err)
+	}
+	missing := proxy.NoMessageAnswers(t, fanouttest.MessageGet(native.MailboxStream), fanouttest.NextRead(0, subject), 1)
+	installed := b.InstallMailboxFence(testnats.Context(t))
+	fanouttest.RequireReplaced(t, "the read of the mailbox fence's older version", missing)
+	if got := fanouttest.FenceVersions(t, leader, native.MailboxStream, subject); len(got) != 2 || got[0] != leftover || got[1] != newest {
+		t.Fatalf("after B's install whose read of the older version answered no message the mailbox fence holds versions at %v, want A's two alone, at %d and %d", got, leftover, newest)
 	}
 	if !errors.Is(installed, store.ErrUndecided) {
-		t.Fatalf("B's copy-fence install whose read of the older version answered no message: %v, want it undecided", installed)
+		t.Fatalf("B's mailbox-fence install whose read of the older version answered no message: %v, want it undecided", installed)
 	}
 
-	if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
-		t.Fatalf("B's copy-fence install once its read answers: %v", err)
+	if err := b.InstallMailboxFence(testnats.Context(t)); err != nil {
+		t.Fatalf("B's mailbox-fence install once its read answers: %v", err)
 	}
-	fanouttest.RequireNewVersionAlone(t, w.ops.Leader(bus.Stream), bus.Stream, subject, newest)
-	w.requireVersions(t, bus.Stream, subject, 2)
+	if got := w.requireVersions(t, native.MailboxStream, subject, 1, 2); got[0].seq != newest {
+		t.Fatalf("after B's install the mailbox fence holds %+v, want A's newest at %d and B's", got, newest)
+	}
 }
 
 // A missing exact read confirms neither ownership nor a collision. A raw-id attempt records one
@@ -153,8 +159,8 @@ func TestARebuildReadThatAnswersNoMessageStoresNoRebuildComplete(t *testing.T) {
 
 func TestTheTakeoverListsItsPartitionPrefixesTogether(t *testing.T) {
 	w := startWorld(t)
-	conn, js, proxy := w.fanout(t, 0)
-	a, err := store.Acquire(testnats.Context(t), conn, admitted(t, js, config(0, holderA)))
+	conn, _, proxy := w.fanout(t, 0)
+	a, err := store.Acquire(testnats.Context(t), conn, config(0, holderA))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,8 +187,8 @@ func TestTheTakeoverListsItsPartitionPrefixesTogether(t *testing.T) {
 
 func TestTheTakeoverDoesNotReadStateWrittenAboveItsWitness(t *testing.T) {
 	w := startWorld(t)
-	conn, js, proxy := w.fanout(t, 0)
-	a, err := store.Acquire(testnats.Context(t), conn, admitted(t, js, config(0, holderA)))
+	conn, _, proxy := w.fanout(t, 0)
+	a, err := store.Acquire(testnats.Context(t), conn, config(0, holderA))
 	if err != nil {
 		t.Fatalf("acquire the partition: %v", err)
 	}

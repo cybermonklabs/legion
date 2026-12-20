@@ -13,8 +13,6 @@ body: |-
   sequence under the old identity; a live router refreshes that identity after a writer hold too.
   The owner and both arms discard deliveries of the replaced stream without Ack or Nak, so they
   neither answer the restored durable's unrelated deliveries nor block its later acknowledgements.
-  The prototype requires separate `ENVOY_FANOUT_MAILBOXES_WRITER_BYTES` and
-  `ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES` settings for the two streams, with no default.
 time: 2026-12-13T15:00:00Z
 custom:
     Issue: INFRA-8633

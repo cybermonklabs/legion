@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -31,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/nativeaccounts"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -44,10 +44,6 @@ const project = "INFRA"
 
 // contextCap is the context cap the arms' copy writers keep.
 const contextCap = 8
-
-// unbounded are admission bounds no test of the arm's processing reaches: a soft limit and writer
-// bytes far past any stream a test fills, and a reading age longer than any test.
-var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
 // world is a rig with fan-out's stores and the durables of partitions partitions, as its
 // operator, its test writer and the role-service stand-in reach it, with a stand-in of Cipher.
@@ -121,18 +117,15 @@ func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 	return js
 }
 
-// config is holder's arm configuration on the world, with admission bounds settings of both
-// streams, partition 0's authority writer reading project from the stand-in of Cipher each half
-// second, and short contention and retry intervals.
-func (w *world) config(holder string, settings softlimit.Settings) scan.Config {
+// config is holder's arm configuration on the world, with partition 0's authority writer reading
+// project from the stand-in of Cipher each half second, and short contention and retry intervals.
+func (w *world) config(holder string) scan.Config {
 	return scan.Config{
-		Partitions:    w.partitions,
-		Holder:        holder,
-		Mailboxes:     settings,
-		Notifications: settings,
-		ContextCap:    contextCap,
-		ScopePermits:  native.ScopePermits,
-		Visibility:    privateProjects{},
+		Partitions:   w.partitions,
+		Holder:       holder,
+		ContextCap:   contextCap,
+		ScopePermits: native.ScopePermits,
+		Visibility:   privateProjects{},
 		Authority: store.AuthorityConfig{
 			Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"),
 			PassEvery: 500 * time.Millisecond,
@@ -535,15 +528,24 @@ func fillerSubject(t *testing.T, stream string) string {
 	return mailboxOf(t, "ses_filler", ctxN(1))
 }
 
-// fill stores filler in stream as the test writer, messages of 1 KiB to bytes in all, carrying it
-// past the soft limit the tests set, as other writers' messages carry a stream there.
-func (w *world) fill(t *testing.T, stream string, bytes int) {
+// fillUp stores filler in stream as the test writer until the stream refuses one byte more of it:
+// messages of 1 KiB, then of 64 B, then of 1 B, each until the stream's byte limit refuses one, so
+// the stream holds less room than any copy or marker takes, as other writers' messages fill it.
+func (w *world) fillUp(t *testing.T, stream string) {
 	t.Helper()
-	subject, body := fillerSubject(t, stream), make([]byte, 1<<10)
-	for range bytes / len(body) {
-		ack, err := w.writer.Publish(testnats.Context(t), subject, body)
-		if err != nil || ack.Stream != stream {
-			t.Fatalf("store filler on %s: %+v, %v; want it in %s", subject, ack, err, stream)
+	subject := fillerSubject(t, stream)
+	for _, size := range []int{1 << 10, 64, 1} {
+		for {
+			ack, err := w.writer.Publish(testnats.Context(t), subject, make([]byte, size))
+			if err != nil {
+				if !strings.Contains(err.Error(), "maximum bytes exceeded") {
+					t.Fatalf("store filler on %s: %v; want it stored or refused at %s's byte limit", subject, err, stream)
+				}
+				break
+			}
+			if ack.Stream != stream {
+				t.Fatalf("filler on %s was stored in %s, not %s", subject, ack.Stream, stream)
+			}
 		}
 	}
 }
@@ -561,13 +563,4 @@ func (w *world) purgeFiller(t *testing.T, stream string) {
 			t.Fatalf("delete %s's filler at %d: %v", stream, msg.Sequence, err)
 		}
 	}
-}
-
-// awaitAlert waits until the reading of fill reaches its soft limit.
-func awaitAlert(t *testing.T, stream string, fill func() softlimit.Fill) {
-	t.Helper()
-	testwait.Until(t, stream+"'s reading to reach its soft limit", func() (softlimit.Fill, bool) {
-		f := fill()
-		return f, f.AtAlert()
-	})
 }

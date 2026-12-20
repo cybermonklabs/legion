@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -121,14 +120,13 @@ type AuthorityConfig struct {
 // pass subject. A writer hold that gives ENVOY_NOTIFICATIONS a new identity begins a new term of
 // the chains (Forget).
 //
-// Each record, the index and each validation record is an ordinary write admitted through the
-// owner's admission of ENVOY_NOTIFICATIONS (Config.Notifications), so at the stream's soft limit
-// none is stored. A write the admission or the stream refuses discards the whole pass: it stores
-// nothing further and no pass record, and the next pass stores what is still owed; a refusal by
-// the copy fence also stops the owner (ErrFenceRefused), as a refused retirement request does. A
-// write whose acknowledgement does not come is read back: the writer reads its subject at the
-// stream's leader, and takes the write as stored only where the newest message there is that record
-// under the same copy fence, newer than the writer's own tip on the subject, or stores it again.
+// A record, the index or a validation record the stream refuses, ENVOY_NOTIFICATIONS full among
+// the causes, discards the whole pass: it stores nothing further and no pass record, and the next
+// pass stores what is still owed; a refusal by the copy fence also stops the owner
+// (ErrFenceRefused), as a refused retirement request does. A write whose acknowledgement does not
+// come is read back: the writer reads its subject at the stream's leader, and takes the write as
+// stored only where the newest message there is that record under the same copy fence, newer than
+// the writer's own tip on the subject, or stores it again.
 //
 // A project's answer that names a repository no record can name is refused, as is one whose
 // authority state, one project's repositories and its last pass as a partition stores them under
@@ -752,8 +750,7 @@ var errValidationRefused = errors.New("store: the validation record's store prov
 // storeValidation stores a validation record on subject in ENVOY_NOTIFICATIONS: an empty body whose
 // one listenerwire.CatchupAuthorityValidationHeader value is expected (native.FormatSequence),
 // conditional on the subject's own last sequence being expected and on no fence, and carrying no
-// Nats-Msg-Id, an ordinary write admitted through the owner's admission of the stream as the
-// records are. It answers the sequence the stream stored it at. A refused expectation and a
+// Nats-Msg-Id. It answers the sequence the stream stored it at. A refused expectation and a
 // duplicate answer, which names no store of this publish, are errValidationRefused. A stopped owner
 // stores nothing and answers its stop.
 func (o *Owner) storeValidation(ctx context.Context, subject string, expected uint64) (uint64, error) {
@@ -765,40 +762,31 @@ func (o *Owner) storeValidation(ctx context.Context, subject string, expected ui
 		jetstream.ExpectedLastSubjSeqHeader:           {strconv.FormatUint(expected, 10)},
 		listenerwire.CatchupAuthorityValidationHeader: {native.FormatSequence(expected)},
 	}
-	admitted, err := o.cfg.Notifications.Admit(softlimit.Ordinary, "", softlimit.StoredSize(subject, header, nil))
-	if err != nil {
-		return 0, fmt.Errorf("admit the validation record on %s: %w", subject, err)
-	}
 	ack, err := o.h.js.PublishMsg(ctx, &nats.Msg{Subject: subject, Header: header})
 	var refused *jetstream.APIError
 	switch {
 	case errors.As(err, &refused) && (refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence || refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant):
-		answer(admitted, err)
 		return 0, fmt.Errorf("%w: %s's last sequence is no longer %d: %w", errValidationRefused, subject, expected, err)
 	case err != nil:
-		answer(admitted, err)
 		return 0, fmt.Errorf("store the validation record on %s: %w", subject, bus.Reconnecting(err))
 	case ack.Stream != bus.Stream:
-		admitted.NotStored()
 		return 0, fmt.Errorf("the validation record on %s was stored in %s, not %s", subject, ack.Stream, bus.Stream)
 	case ack.Duplicate:
-		admitted.NotStored()
 		return 0, fmt.Errorf("%w: answered as a duplicate at %d", errValidationRefused, ack.Sequence)
 	}
-	admitted.Stored()
 	return ack.Sequence, nil
 }
 
 // write stores body on subject in ENVOY_NOTIFICATIONS, a control record of the owner's under its
 // copy fence (fencedControl), and answers the sequence it is stored at, which becomes the subject's
-// tip. A write the admission or the stream refuses is its error, and a refusal by the copy fence
-// stops the owner. A write whose answer does not come is read back (readBack): found, it is stored;
-// not found, it is stored again, maxAttempts times in all.
+// tip. A write the stream refuses is its error, and a refusal by the copy fence stops the owner. A
+// write whose answer does not come is read back (readBack): found, it is stored; not found, it is
+// stored again, maxAttempts times in all.
 func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte) (uint64, error) {
 	var lost error
 	for range maxAttempts {
-		fence, admitted, seq, err := a.owner.fencedControl(ctx, subject, body)
-		if admitted == nil {
+		fence, sent, seq, err := a.owner.fencedControl(ctx, subject, body)
+		if !sent {
 			return 0, err
 		}
 		var refusal *jetstream.APIError
@@ -814,63 +802,41 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 			return 0, fmt.Errorf("the record on %s had no answer (%w), and reading its subject back failed: %w", subject, err, readErr)
 		}
 		if landed {
-			admitted.Stored()
 			a.tips[subject] = seq
 			return seq, nil
 		}
-		admitted.NotStored()
 		lost = err
 	}
 	return 0, fmt.Errorf("the record on %s had no answer and was not stored, %d times: %w", subject, maxAttempts, lost)
 }
 
-// controlAttempt makes one attempt at a control record of the owner's on subject in
+// fencedControl makes one attempt at a control record of the owner's on subject in
 // ENVOY_NOTIFICATIONS, a key's authority record, the authority index, a pass record or a
-// retirement request: an ordinary write admitted through the owner's admission of the stream by its
-// stored size, conditional on fence, the owner's copy fence, and carrying no Nats-Msg-Id
-// (bus.Client.PublishIfLastSubjectSequence), whose answer goes back to the admission (answer). A
-// record the admission refuses is not published: controlAttempt answers no admitted write, and the
-// refusal. Otherwise it answers the admitted write, which the caller marks stored or not once a
-// read-back decides a publication whose answer did not come, the sequence the record is stored at,
-// and the publication's error.
-func (o *Owner) controlAttempt(ctx context.Context, fence Fence, subject string, body []byte) (*softlimit.Write, uint64, error) {
-	size := softlimit.StoredSize(subject, nats.Header{
-		jetstream.ExpectedStreamHeader:          {fence.Stream},
-		jetstream.ExpectedLastSubjSeqHeader:     {strconv.FormatUint(fence.Seq, 10)},
-		jetstream.ExpectedLastSubjSeqSubjHeader: {fence.Subject},
-	}, body)
-	admitted, err := o.cfg.Notifications.Admit(softlimit.Ordinary, "", size)
-	if err != nil {
-		return nil, 0, fmt.Errorf("admit the record on %s: %w", subject, err)
-	}
-	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
-	answer(admitted, err)
-	return admitted, seq, err
-}
-
-// fencedControl makes one attempt at a control record on subject (controlAttempt) under the
-// owner's copy fence as the owner key records it, read and written under the owner's lock, so the
-// owner's own refresh (RefreshFences) never moves the fence in between; it answers the fence the
-// attempt named. A stopped owner writes nothing and answers its stop, and so does one whose
-// replica's clock skew holds its writes (ClockSkew.Held), which answers the hold. A refusal by the
-// fence stops the owner (ErrFenceRefused): a later term's version or a restore replaced the
-// owner's, so no control record and no copy of the owner's may follow.
-func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, *softlimit.Write, uint64, error) {
+// retirement request, conditional on the owner's copy fence as the owner key records it and
+// carrying no Nats-Msg-Id (bus.Client.PublishIfLastSubjectSequence). It reads the fence and writes
+// under the owner's lock, so the owner's own refresh (RefreshFences) never moves the fence in
+// between, and answers the fence the attempt named, whether it sent the record, the sequence the
+// record is stored at, and the publication's error. A stopped owner sends nothing and answers its
+// stop, and so does one whose replica's clock skew holds its writes (ClockSkew.Held), which
+// answers the hold. A refusal by the fence stops the owner (ErrFenceRefused): a later term's
+// version or a restore replaced the owner's, so no control record and no copy of the owner's may
+// follow.
+func (o *Owner) fencedControl(ctx context.Context, subject string, body []byte) (Fence, bool, uint64, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.stopped != nil {
-		return Fence{}, nil, 0, o.stopped
+		return Fence{}, false, 0, o.stopped
 	}
 	if err := o.cfg.ClockSkew.Held(); err != nil {
-		return Fence{}, nil, 0, err
+		return Fence{}, false, 0, err
 	}
 	fence := copyFenceOf(o.cfg.Partition)
 	fence.Seq = o.record.CopyFenceSeq
-	admitted, seq, err := o.controlAttempt(ctx, fence, subject, body)
+	seq, err := o.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 	if errors.Is(err, bus.ErrWrongLastSequence) {
 		err = o.stopLocked(ErrFenceRefused, err)
 	}
-	return fence, admitted, seq, err
+	return fence, true, seq, err
 }
 
 // readBack reads the newest message on subject at ENVOY_NOTIFICATIONS' leader, after a write of

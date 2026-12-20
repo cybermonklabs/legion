@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -54,9 +53,6 @@ const (
 	// router arm.
 	passEvery = time.Hour
 )
-
-// unbounded are admission bounds no replay reaches.
-var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
 // arm is one prototype as a replay drives it. Model term t's process is the arm's owner of the
 // replay's acquisition for t, on a connection of its own; each operation is one the arm's code
@@ -119,7 +115,7 @@ func connect(w *world, term int) (*natsgo.Conn, *testnats.Proxy) {
 // scanConfig is model term's scan arm configuration on w, on clk.
 func scanConfig(w *world, term int, clk *clocktest.Fake) scan.Config {
 	return scan.Config{
-		Partitions: 1, Holder: holder(term), Mailboxes: unbounded, Notifications: unbounded, ContextCap: 8,
+		Partitions: 1, Holder: holder(term), ContextCap: 8,
 		ScopePermits: native.ScopePermits, Visibility: privateProjects{}, FreshnessWindow: freshnessWindow,
 		Authority: store.AuthorityConfig{
 			Projects: []string{projectP}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), PassEvery: passEvery,

@@ -11,7 +11,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	fanoutstore "github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
@@ -200,7 +199,9 @@ func testFanoutMailboxMarkersFitTheirStoredRecordCapacity(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encoding the %s marker's header: %v", kind, err)
 			}
-			stored := softlimit.StoredSize(mailbox, headers.Map(), nil)
+			// A file store's record of a message: 30 bytes of framing, the subject, the header
+			// block's 4-byte length and the block, and no body.
+			stored := uint64(30 + len(mailbox) + 4 + len(block))
 			for _, cap := range []int{1, 8, native.SessionContextsMaxIDs} {
 				bound, err := capacity.StoredMaxBytes(cap)
 				if err != nil {

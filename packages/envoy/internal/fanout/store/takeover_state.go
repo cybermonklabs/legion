@@ -73,7 +73,7 @@ func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoin
 			if !errors.Is(read.err, ErrUndecided) {
 				return
 			}
-			if err := c.snapshotSleep(ctx); err != nil {
+			if err := c.sleep(ctx); err != nil {
 				read.err = err
 				return
 			}
@@ -81,16 +81,19 @@ func (c *Contender) startStateRead(ctx context.Context, opening *storedCheckpoin
 	}()
 }
 
-// stateReadRetry is the arms' default retry interval (scan.DefaultRetryEvery), which store cannot
-// import: an undecided snapshot is relisted at the pace any other undecided takeover read uses.
-const stateReadRetry = 250 * time.Millisecond
+// retryEvery is the arms' default retry interval (scan.DefaultRetryEvery), which store cannot
+// import: what store makes again by itself waits it, at the pace any other undecided takeover read
+// uses: an undecided snapshot's relist, a fence store refused for room, and a delete of a replaced
+// mailbox-fence version that failed.
+const retryEvery = 250 * time.Millisecond
 
-func (c *Contender) snapshotSleep(ctx context.Context) error {
+// sleep waits retryEvery on the contender's clock, or until ctx ends.
+func (c *Contender) sleep(ctx context.Context) error {
 	clk := c.cfg.Clock
 	if clk == nil {
 		clk = clock.Real()
 	}
-	return clk.Sleep(ctx, stateReadRetry)
+	return clk.Sleep(ctx, retryEvery)
 }
 
 // Close cancels and joins a contender's outstanding raw-state branch.

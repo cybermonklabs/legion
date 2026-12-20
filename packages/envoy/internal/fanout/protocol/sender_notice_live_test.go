@@ -77,8 +77,8 @@ func TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions(t *test
 							t.Fatalf("the notice is copied to %q, want only both contexts of its subject's sender", got)
 						}
 						for _, w := range writesOf(result.Writes, protocol.WriteCopy) {
-							if !w.Settling || w.OriginProject != "INFRA" {
-								t.Errorf("the notice's copy is settling %t with project %q, want settling with INFRA", w.Settling, w.OriginProject)
+							if w.OriginProject != "INFRA" {
+								t.Errorf("the notice's copy has project %q, want INFRA", w.OriginProject)
 							}
 						}
 					}

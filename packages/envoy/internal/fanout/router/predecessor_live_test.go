@@ -35,7 +35,7 @@ type mailboxRouter struct {
 // in flight when a test drains an owner or holds its connection for a restore.
 func (w *world) mailboxRouter(t *testing.T, member int, holder string, ttl time.Duration, now clock.Clock) *mailboxRouter {
 	t.Helper()
-	cfg := w.config(holder, unbounded)
+	cfg := w.config(holder)
 	cfg.TTL, cfg.Clock = ttl, now
 	cfg.CheckpointEvery, cfg.FenceRefreshEvery = time.Second, time.Hour
 	conn, proxy := w.rig.ConnectFanout(t, member, reconnecting()...)

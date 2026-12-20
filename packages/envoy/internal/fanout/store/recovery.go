@@ -150,10 +150,12 @@ type Recovery struct {
 }
 
 // Recover is the partition's recovery at its owner's activation, read before the writer stores
-// anything: the chains of recovery records the writer read before ENVOY_MAILBOXES' identity, read
+// anything: the chains of recovery records the writer read beside ENVOY_MAILBOXES' identity, read
 // again first where a writer hold may have come since; the acquisition's checkpoint witnessed
 // after its owner-key CAS, whose rewrite's sequence it answers as Witness; and ENVOY_NOTIFICATIONS'
-// first and last sequences at its leader. A changed envoy_fanout identity stops the owner.
+// first and last sequences at its leader, from the information the writer read beside the chains
+// where this is the first recovery since that read, and read again otherwise. A changed
+// envoy_fanout identity stops the owner.
 //
 // A restore is owed where the checkpoint names another identity of ENVOY_NOTIFICATIONS or of
 // ENVOY_MAILBOXES than the stream's now, or where envoy_fanout's restore took the checkpoint back:
@@ -172,7 +174,8 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	}
 	w.mu.Lock()
 	err := w.readAfterHold(ctx)
-	streams := w.streams
+	streams, tail := w.streams, w.tail
+	w.tail = nil
 	w.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -184,7 +187,7 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if streams.state.Identity != w.owner.stateRead.identity {
 		return nil, w.owner.stop(ErrRestored, errors.New("state identity changed after acquisition"))
 	}
-	rec, err := w.recoverFrom(ctx, streams, read, nil)
+	rec, err := w.recoverFrom(ctx, streams, tail, read, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +231,8 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 	}
 	w.mu.Lock()
 	err := w.acceptRestore(ctx)
-	streams := w.streams
+	streams, tail := w.streams, w.tail
+	w.tail = nil
 	w.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -237,22 +241,27 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 	if err != nil {
 		return nil, err
 	}
-	return w.recoverFrom(ctx, streams, read, &reached)
+	return w.recoverFrom(ctx, streams, tail, read, &reached)
 }
 
-// recoverFrom is the recovery from streams, the chains the writer read, and read, the partition's
-// checkpoint: Recover's for a restarted owner, whose rebuild ends at its checkpoint, and
-// RecoverInPlace's for a live one, whose rebuild ends at reached. Past that boundary the owner
-// copies as it does any source.
-func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
+// recoverFrom is the recovery from streams, the chains the writer read, tail, ENVOY_NOTIFICATIONS'
+// information read beside them, nil to read it now, and read, the partition's checkpoint: Recover's
+// for a restarted owner, whose rebuild ends at its checkpoint, and RecoverInPlace's for a live one,
+// whose rebuild ends at reached. Past that boundary the owner copies as it does any source.
+func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, tail *bus.StreamStatus, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
 	checkpoint := read.value
-	floor, err := w.RetentionFloor(ctx)
-	if err != nil {
-		return nil, err
+	if tail == nil {
+		status, err := w.owner.h.status(ctx, bus.Stream, "")
+		if err != nil {
+			return nil, err
+		}
+		tail = &status
 	}
+	floor := max(tail.FirstSequence, 1) - 1
 	source := streams.notifications
 	rec := &Recovery{Chain: source, Checkpoint: checkpoint, After: protocol.Position{StreamID: source.Identity, Seq: floor}}
 	restored := false
+	var err error
 	if checkpoint != nil {
 		if restored, err = w.recoverCheckpoint(ctx, rec, streams, *checkpoint, floor); err != nil {
 			return nil, err

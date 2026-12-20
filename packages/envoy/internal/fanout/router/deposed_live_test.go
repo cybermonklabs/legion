@@ -121,7 +121,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 				contexts[n] = w.heads.Context(sid, native.ProjectScopePerson, false, contextProjects(t, n)...)
 			}
 			bConn, bProxy := w.rig.ConnectFanout(t, 1)
-			aCfg := w.config("replica-a", unbounded)
+			aCfg := w.config("replica-a")
 			aCfg.Authority.PassEvery = time.Hour
 			armA, a := w.startArm(t, 0, aCfg)
 			w.awaitAll(t, armA, "replica A to run the router and the partition")
@@ -184,7 +184,7 @@ func TestATakeoverWitnessesItsCheckpointAndReadsItsStateUpToTheWitness(t *testin
 			if row.failedCheckpoint {
 				replaced = append(replaced, bProxy.NoMessageAnswers(t, fanouttest.MessageGet(fanouttest.StateStream), checkpointRead, 1))
 			}
-			cfg := w.config("replica-b", unbounded)
+			cfg := w.config("replica-b")
 			cfg.CheckpointEvery = time.Hour
 			cfg.Authority.PassEvery = time.Hour
 			armB, _ := w.startArmOn(t, bConn, bProxy, cfg)
@@ -221,7 +221,7 @@ func TestARoutedSourceReadThatAnswersNoMessageIsRoutedAgain(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_routed", 0)
 	w.register(t, sid, ctxN(1), alpha)
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.Authority.PassEvery = time.Hour
 	armA, a := w.startArm(t, 0, cfg)
 	w.awaitAll(t, armA, "replica A to run the router and the partition")
@@ -281,12 +281,12 @@ func TestAFirstOwnerCrashedAroundItsOwnerKeysCreationIsTakenOver(t *testing.T) {
 				w.register(t, sid, ctxN(1), alpha)
 				aConn, aProxy := w.rig.ConnectFanout(t, 0)
 				held := aProxy.Withhold(row.subject, "")
-				_, a := w.startArmOn(t, aConn, aProxy, w.config("replica-a", unbounded))
+				_, a := w.startArmOn(t, aConn, aProxy, w.config("replica-a"))
 				testwait.Receive(t, "A's write to be held back", held.Held())
 				a.crash(t)
 				by := time.Now().Add(fanouttest.RetryBound)
 
-				armB, _ := w.startArm(t, 1, w.config("replica-b", unbounded))
+				armB, _ := w.startArm(t, 1, w.config("replica-b"))
 				awaitBy(t, by, "replica B to take the router and the partition over", func() bool {
 					return armB.Routing() && slices.Equal(armB.Owned(), []uint32{0})
 				})
@@ -316,7 +316,7 @@ func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFe
 	if err != nil {
 		t.Fatalf("snapshot %s: %v", fanouttest.StateStream, err)
 	}
-	armA, a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	armA, a := w.startArm(t, 0, w.config("replica-a"))
 	w.awaitAll(t, armA, "replica A to run the router and the partition")
 	m1 := w.directMail(t, sid)
 	w.awaitCopies(t, "A's copy", sid, ctxN(1), m1)
@@ -335,7 +335,7 @@ func TestAStateBucketRestoredFromBeforeTheFirstAcquisitionIsAcquiredAboveEveryFe
 	testnats.AwaitStreamCopies(t, js, fanouttest.StateStream, 3)
 
 	by := time.Now().Add(fanouttest.RetryBound)
-	armB, _ := w.startArm(t, 1, w.config("replica-b", unbounded))
+	armB, _ := w.startArm(t, 1, w.config("replica-b"))
 	awaitBy(t, by, "replica B to take the router and the partition", func() bool {
 		return armB.Routing() && slices.Equal(armB.Owned(), []uint32{0})
 	})
@@ -368,7 +368,7 @@ func startTakeoverRig(t *testing.T) *takeoverRig {
 	w := startWorld(t, 1, fanouttest.Options{})
 	r := &takeoverRig{world: w, sid: w.sessionIn(t, "ses_absent", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 1)
-	r.armA, r.a = w.startArm(t, 0, w.config("replica-a", unbounded))
+	r.armA, r.a = w.startArm(t, 0, w.config("replica-a"))
 	w.awaitAll(t, r.armA, "replica A to run the router and the partition")
 	w.register(t, r.sid, ctxN(1), alpha)
 	registered := w.register(t, r.sid, ctxN(2), alpha)
@@ -399,7 +399,7 @@ func (r *takeoverRig) skipContext(t *testing.T, n int) *testnats.ReplacedAnswers
 // startB starts replica B on the rig's connection, logging into the rig's logs.
 func (r *takeoverRig) startB(t *testing.T) *router.Arm {
 	t.Helper()
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Logger = slog.New(&r.logs)
 	arm, _ := r.startArmOn(t, r.bConn, r.bProxy, cfg)
 	return arm
@@ -505,7 +505,7 @@ func TestAContenderSendsItsOpeningReadsAtOnceWithItsLivenessCheck(t *testing.T) 
 	read := fanouttest.DirectLastGet(fanouttest.LivenessStream, liveness)
 	first := proxy.Withhold(read, "")
 	index := proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream), fanouttest.IndexRead(liveness))
-	cfg := w.config("replica-b", unbounded)
+	cfg := w.config("replica-b")
 	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, clocktest.New(time.Now()))
 	b, _ := w.startArmOn(t, conn, proxy, cfg)
 	testwait.Receive(t, "B's first read of the router's liveness key", first.Held())
@@ -534,7 +534,7 @@ func TestAContenderStartsEveryFreePartitionTogether(t *testing.T) {
 		indexes[i] = proxy.Withhold(fanouttest.StreamInfo(fanouttest.LivenessStream),
 			fanouttest.IndexRead(fanouttest.LivenessSubject(store.LivenessKey(slot))))
 	}
-	b, _ := w.startArmOn(t, conn, proxy, w.config("replica-b", unbounded))
+	b, _ := w.startArmOn(t, conn, proxy, w.config("replica-b"))
 	for i, index := range indexes {
 		if _, ok := testwait.Within(index.Held(), openingReadsWait); !ok {
 			t.Fatalf("slot %d's acquisition sent no opening index read while the others wait: free slots must start together", i)
@@ -559,7 +559,7 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 	for _, operation := range []string{"DEL", "PURGE"} {
 		t.Run(operation, func(t *testing.T) {
 			w := startWorld(t, 1, fanouttest.Options{})
-			armA, a := w.startArm(t, 0, w.config("replica-a", unbounded))
+			armA, a := w.startArm(t, 0, w.config("replica-a"))
 			w.awaitAll(t, armA, "replica A to run the router and the partition")
 			a.drained(t)
 			key := store.LivenessKey(store.RouterSlot)
@@ -580,7 +580,7 @@ func TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert(t *testing.T) {
 			conn, proxy := w.rig.ConnectFanout(t, 1)
 			again := proxy.RecordAnswers(fanouttest.MessageGet(fanouttest.LivenessStream), fanouttest.LastRead(subject))
 			var logs logtest.Recorder
-			cfg := w.config("replica-b", unbounded)
+			cfg := w.config("replica-b")
 			cfg.Logger = slog.New(&logs)
 			armB, _ := w.startArmOn(t, conn, proxy, cfg)
 			testwait.Until(t, "B to take the router or alert on its liveness marker", func() (bool, bool) {
@@ -606,18 +606,41 @@ type routerGapRig struct {
 	bProxy *testnats.Proxy
 }
 
-func startRouterGapRig(t *testing.T) *routerGapRig {
+// gapEnd is how a row takes f out of ENVOY_NOTIFICATIONS, which its gap rig is made for.
+type gapEnd int
+
+const (
+	// fStays: nothing takes f out.
+	fStays gapEnd = iota
+	// fDeleted: the operator deletes f from a stream made without deny_delete
+	// (fanouttest.Options.NotificationsAllowDeletes), as a server's repair of a damaged block
+	// leaves the messages it lost on the stream's deleted list.
+	fDeleted
+	// fAgesOut: age takes the stream's front past f (fanouttest.AgeOut), with m1 stored once the
+	// stream has stored nothing for fanouttest.AgeGap, so age can take f and keep m1.
+	fAgesOut
+)
+
+func startRouterGapRig(t *testing.T, end gapEnd) *routerGapRig {
 	t.Helper()
-	w := startWorld(t, 1, fanouttest.Options{})
+	w := startWorld(t, 1, fanouttest.Options{NotificationsAllowDeletes: end == fDeleted})
 	r := &routerGapRig{world: w, sid: w.sessionIn(t, "ses_gap", 0)}
 	r.bConn, r.bProxy = w.rig.ConnectFanout(t, 2)
-	w.startOwners(t, 0, w.config("owners", unbounded))
-	cfg := w.config("router-a", unbounded)
+	owners := w.config("owners")
+	if end == fAgesOut {
+		// A pass record each PassEvery would leave the stream no quiet AgeGap after f.
+		owners.Authority.PassEvery = time.Hour
+	}
+	w.startOwners(t, 0, owners)
+	cfg := w.config("router-a")
 	cfg.CheckpointEvery = time.Hour
 	_, routerA := w.startRouter(t, 1, cfg)
 	w.register(t, r.sid, ctxN(1), alpha)
 	w.awaitMarker(t, r.sid, ctxN(1))
 	r.f = w.topic(t, gamma)
+	if end == fAgesOut {
+		fanouttest.AwaitAgeGap(t, w.ops)
+	}
 	r.m1 = w.directMail(t, r.sid)
 	w.awaitCopies(t, "router A's route of m1", r.sid, ctxN(1), r.m1)
 	routerA.crash(t)
@@ -625,11 +648,11 @@ func startRouterGapRig(t *testing.T) *routerGapRig {
 }
 
 func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
-	r := startRouterGapRig(t)
+	r := startRouterGapRig(t, fStays)
 	m2 := r.directMail(t, r.sid)
 	at := r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	var logs logtest.Recorder
-	cfg := r.config("router-b", unbounded)
+	cfg := r.config("router-b")
 	cfg.Logger = slog.New(&logs)
 	b, err := router.ActivateRouter(testnats.Context(t), r.bConn, cfg)
 	if err != nil {
@@ -652,7 +675,7 @@ func TestASkippedRangeReadThatAnswersNoMessageTakesNoLaterSource(t *testing.T) {
 }
 
 func TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain(t *testing.T) {
-	r := startRouterGapRig(t)
+	r := startRouterGapRig(t, fStays)
 	arm, _, _ := r.damageB(t)
 	fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 	r.requireCopies(t, "after router B's stop", r.sid, ctxN(1), r.m1)
@@ -664,7 +687,7 @@ func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time
 	at = r.bProxy.NoMessageAnswers(t, fanouttest.MessageGet(bus.Stream), fanouttest.SeqRead(r.f), testnats.UntilReleased)
 	held := clocktest.Held()
 	var logs logtest.Recorder
-	cfg := r.config("replica-b", unbounded)
+	cfg := r.config("replica-b")
 	cfg.Logger = slog.New(&logs)
 	cfg.Clock = clocktest.WithNow(clock.Real(), held.Now)
 	arm, err := router.New(r.bConn, cfg)
@@ -701,22 +724,21 @@ func (r *routerGapRig) damageB(t *testing.T) (arm *router.Arm, advance func(time
 func TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves(t *testing.T) {
 	for _, row := range []struct {
 		name string
+		gap  gapEnd
 		end  func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers)
 	}{
-		{"the record reads whole", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) { at.Release() }},
-		{"the deleted list names the record", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
+		{"the record reads whole", fStays, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) { at.Release() }},
+		{"the deleted list names the record", fDeleted, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
 			if err := r.notifications(t).DeleteMsg(testnats.Context(t), r.f); err != nil {
 				t.Fatalf("delete f at %d: %v", r.f, err)
 			}
 		}},
-		{"the stream's first sequence passes the record", func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
-			if err := r.notifications(t).Purge(testnats.Context(t), jetstream.WithPurgeSequence(r.f+1)); err != nil {
-				t.Fatalf("take the stream's front past f, at %d: %v", r.f, err)
-			}
+		{"the stream's first sequence passes the record", fAgesOut, func(t *testing.T, r *routerGapRig, at *testnats.ReplacedAnswers) {
+			fanouttest.AgeOut(t, r.ops, r.m1)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r := startRouterGapRig(t)
+			r := startRouterGapRig(t, row.gap)
 			arm, advance, at := r.damageB(t)
 			fanouttest.RequireNotTakenAgain(t, r.ops, store.RouterSlot, arm.Routing)
 			fanouttest.RequireDamageRelease(t, r.ops, store.RouterSlot, advance, at, func() { row.end(t, r, at) })
@@ -737,23 +759,22 @@ func (r *routerGapRig) notifications(t *testing.T) jetstream.Stream {
 // sequence before that first, and the live owner whose last source lies below it takes the gap
 // behind a retention marker, as an owner's activation does where retention passed its checkpoint.
 // Contexts 1 and 2 of a session follow alpha; router A routes s1, commits it and crashes. s2, s3
-// and s4 are stored on alpha while no router runs, and the operator purges the stream below s4, as
-// its age limit removes its oldest messages: the stream holds no source after router A's
-// checkpoint, nor after the last source the partition's live owner has, before s4. Router B takes
-// the router over, and neither it nor the owner stops: each mailbox holds its registration marker,
-// the copy of s1, one retention marker whose gap starts after s1 and no later than s2, and the
-// copies of s4 and of s5, stored after B took over, in that order, and the router's checkpoint
-// passes s5.
+// and s4 are stored on alpha while no router runs, s4 AgeGap after s3, and age takes the stream's
+// front to s4: the stream holds no source after router A's checkpoint, nor after the last source
+// the partition's live owner has, before s4. Router B takes the router over, and neither it nor
+// the owner stops: each mailbox holds its registration marker, the copy of s1, one retention
+// marker whose gap starts after s1 and no later than s2, and the copies of s4 and of s5, stored
+// after B took over, in that order, and the router's checkpoint passes s5.
 func TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	sid := w.sessionIn(t, "ses_retention", 0)
 	contexts := []string{ctxN(1), ctxN(2)}
-	cfg := w.config("owners", unbounded)
-	// The purge takes the owner's copy fence with the stream's front, and a pass record is the one
-	// write of this test the fence guards.
+	cfg := w.config("owners")
+	// Age takes the owner's copy fence with the stream's front, and a pass record is the one write
+	// of this test the fence guards.
 	cfg.Authority.PassEvery = time.Hour
 	_, owners := w.startOwners(t, 0, cfg)
-	_, routerA := w.startRouter(t, 1, w.config("router-a", unbounded))
+	_, routerA := w.startRouter(t, 1, w.config("router-a"))
 	for _, n := range contexts {
 		w.register(t, sid, n, alpha)
 		w.awaitMarker(t, sid, n)
@@ -767,16 +788,11 @@ func TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker(t *
 
 	s2 := w.topic(t, alpha)
 	w.topic(t, alpha)
+	fanouttest.AwaitAgeGap(t, w.ops)
 	s4 := w.topic(t, alpha)
-	stream, err := w.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("open %s: %v", bus.Stream, err)
-	}
-	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s4)); err != nil {
-		t.Fatalf("take the stream's front to s4, at %d: %v", s4, err)
-	}
+	fanouttest.AgeOut(t, w.ops, s4)
 
-	_, routerB := w.startRouter(t, 2, w.config("router-b", unbounded))
+	_, routerB := w.startRouter(t, 2, w.config("router-b"))
 	s5 := w.topic(t, alpha)
 	running := func() {
 		routerB.requireRunning(t)
@@ -784,7 +800,7 @@ func TestARouterCheckpointBelowTheStreamsFirstRoutesOnBehindARetentionMarker(t *
 	}
 	want := []string{native.MarkerRegistration, "copy " + native.FormatSequence(s1), retentionInGap, "copy " + native.FormatSequence(s4), "copy " + native.FormatSequence(s5)}
 	for _, n := range contexts {
-		testwait.Until(t, fmt.Sprintf("router B's routes past the purged front into %s's context %s", sid, n), func() ([]string, bool) {
+		testwait.Until(t, fmt.Sprintf("router B's routes past the aged-out front into %s's context %s", sid, n), func() ([]string, bool) {
 			running()
 			got := w.mailboxLog(t, sid, n, s1+1, s2)
 			return got, slices.Equal(got, want)

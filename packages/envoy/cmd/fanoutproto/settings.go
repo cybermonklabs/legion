@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsurl"
@@ -46,14 +47,9 @@ const (
 	cipherTokenFileSetting = "ENVOY_FANOUT_CIPHER_TOKEN_FILE"
 	// agentInputAfterSetting is the agent-input cut, <source stream id>:<sequence>.
 	agentInputAfterSetting = "ENVOY_FANOUT_AGENT_INPUT_AFTER"
-	// mailboxesSoftLimitSetting and notificationsSoftLimitSetting are each stream's soft limit S.
-	mailboxesSoftLimitSetting     = "ENVOY_FANOUT_MAILBOXES_SOFT_LIMIT"
-	notificationsSoftLimitSetting = "ENVOY_FANOUT_NOTIFICATIONS_SOFT_LIMIT"
-	// readingAgeSetting is τ, the oldest stream reading a write is admitted under.
-	readingAgeSetting = "ENVOY_FANOUT_READING_AGE"
-	// Each stream declares its own unreflected-byte allowance B_w.
-	mailboxesWriterBytesSetting     = "ENVOY_FANOUT_MAILBOXES_WRITER_BYTES"
-	notificationsWriterBytesSetting = "ENVOY_FANOUT_NOTIFICATIONS_WRITER_BYTES"
+	// batchSetting is each partition's most decided sources above its committed checkpoint at once
+	// (scan.Config.Batch).
+	batchSetting = "ENVOY_FANOUT_BATCH"
 	// drainLimitSetting is how long a stop may take.
 	drainLimitSetting = "ENVOY_FANOUT_DRAIN_LIMIT"
 )
@@ -68,13 +64,11 @@ const (
 const (
 	defaultDrainLimit = 30 * time.Second
 	minDrainLimit     = time.Second
-	minReadingAge     = time.Nanosecond
 )
 
 // settings is the program's settings table: every setting it reads, each with its type, default,
 // rule and when it is required. readSettings reads these names and no other.
 func settings() []serviceboot.Setting {
-	bytesRule := "positive whole number of bytes"
 	return []serviceboot.Setting{
 		{Name: layoutSetting, Type: "word", Default: "none", RuleText: layoutScan + " or " + layoutRouter, Required: "always", Description: "the fan-out arm the replica runs"},
 		{Name: natsURLsSetting, Type: "URL list", Default: "none", RuleText: "nonempty comma-separated NATS server URLs", Required: "always", Description: "the NATS servers of the store account"},
@@ -86,30 +80,24 @@ func settings() []serviceboot.Setting {
 		{Name: cipherURLSetting, Type: "URL", Default: "none", RuleText: "http or https URL with a host", Required: "always", Description: "Cipher's base URL, which the authority writer reads"},
 		{Name: cipherTokenFileSetting, Type: "file", Default: "none", RuleText: "readable file", Required: "always", Description: "the projected token the authority writer presents to Cipher"},
 		{Name: agentInputAfterSetting, Type: "position", Default: "unset, no agent-input source is routed", RuleText: "<source stream id>:<sequence>", Description: "the agent-input cut, above which the daemon's agent-input family is routed"},
-		{Name: mailboxesSoftLimitSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "S of ENVOY_MAILBOXES"},
-		{Name: notificationsSoftLimitSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "S of ENVOY_NOTIFICATIONS"},
-		{Name: readingAgeSetting, Type: "duration", Default: "none", RuleText: "Go duration such as 2s, above 0", Required: "always", Description: "τ, the oldest stream reading a write is admitted under"},
-		{Name: mailboxesWriterBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w of each partition owner's ENVOY_MAILBOXES writer"},
-		{Name: notificationsWriterBytesSetting, Type: "bytes", Default: "none", RuleText: bytesRule, Required: "always", Description: "B_w of each ENVOY_NOTIFICATIONS writer"},
+		{Name: batchSetting, Type: "integer", Default: strconv.Itoa(scan.DefaultBatch), RuleText: "whole number, at least 1", Description: "the most decided sources each partition holds above its committed checkpoint at once"},
 		{Name: drainLimitSetting, Type: "duration", Default: defaultDrainLimit.String(), RuleText: fmt.Sprintf("Go duration such as 30s, at least %s", minDrainLimit), Description: "how long a stop may take"},
 	}
 }
 
 // values are the program's settings as readSettings took them.
 type values struct {
-	layout                                         string
-	natsURLs                                       []string
-	credentialsFile                                string
-	holder                                         string
-	partitions                                     uint32
-	contextCap                                     int
-	projects                                       []string
-	cipherURL, cipherTokenFile                     string
-	agentInputAfter                                *protocol.Position
-	mailboxesSoftLimit, notificationsSoftLimit     uint64
-	readingAge                                     time.Duration
-	mailboxesWriterBytes, notificationsWriterBytes uint64
-	drainLimit                                     time.Duration
+	layout                     string
+	natsURLs                   []string
+	credentialsFile            string
+	holder                     string
+	partitions                 uint32
+	contextCap                 int
+	projects                   []string
+	cipherURL, cipherTokenFile string
+	agentInputAfter            *protocol.Position
+	batch                      int
+	drainLimit                 time.Duration
 }
 
 // readSettings takes the program's settings from environ, the process environment as os.Environ
@@ -135,7 +123,7 @@ func readSettings(environ []string) (values, error) {
 		}
 		return raw, nil
 	}
-	v := values{drainLimit: defaultDrainLimit}
+	v := values{batch: scan.DefaultBatch, drainLimit: defaultDrainLimit}
 	var err error
 	if v.layout, err = required(layoutSetting, "the arm to run, "+layoutScan+" or "+layoutRouter); err != nil {
 		return values{}, err
@@ -195,30 +183,10 @@ func readSettings(environ []string) (values, error) {
 			return values{}, err
 		}
 	}
-	for _, b := range []struct {
-		name, what string
-		into       *uint64
-	}{
-		{mailboxesSoftLimitSetting, "S of ENVOY_MAILBOXES in bytes", &v.mailboxesSoftLimit},
-		{notificationsSoftLimitSetting, "S of ENVOY_NOTIFICATIONS in bytes", &v.notificationsSoftLimit},
-		{mailboxesWriterBytesSetting, "B_w of ENVOY_MAILBOXES in bytes", &v.mailboxesWriterBytes},
-		{notificationsWriterBytesSetting, "B_w of ENVOY_NOTIFICATIONS in bytes", &v.notificationsWriterBytes},
-	} {
-		raw, err := required(b.name, b.what)
-		if err != nil {
-			return values{}, err
+	if raw, ok := set[batchSetting]; ok {
+		if v.batch, err = readWhole(raw); err != nil || v.batch < 1 {
+			return values{}, fmt.Errorf("invalid %s %q: want a whole number of at least 1", batchSetting, raw)
 		}
-		n, err := strconv.ParseUint(raw, 10, 64)
-		if err != nil || n == 0 || strings.ContainsFunc(raw, func(r rune) bool { return r < '0' || r > '9' }) {
-			return values{}, fmt.Errorf("invalid %s %q: want a positive whole number of bytes", b.name, raw)
-		}
-		*b.into = n
-	}
-	if raw, err = required(readingAgeSetting, "τ, a Go duration above 0"); err != nil {
-		return values{}, err
-	}
-	if v.readingAge, err = serviceboot.ParseDuration(readingAgeSetting, raw, minReadingAge); err != nil {
-		return values{}, err
 	}
 	if raw, ok := set[drainLimitSetting]; ok {
 		if v.drainLimit, err = serviceboot.ParseDuration(drainLimitSetting, raw, minDrainLimit); err != nil {

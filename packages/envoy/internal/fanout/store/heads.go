@@ -173,20 +173,25 @@ func (h *HeadRecords) Epoch() uint64 { return h.epoch }
 // ReadContextEpoch is the epoch of the bucket's source an owner reads heads under: the newest whose
 // consumer ENVOY_NOTIFICATIONS's source of the bucket names, by catch-up's rule
 // (contextstate.HeadEpochOf), from the bucket's recovery records and ENVOY_NOTIFICATIONS' sources,
-// each read at its stream's leader. An owner reads it at its activation and at each recovery in
-// place, since the restore it recovers from may have attached the next epoch's consumer.
+// each read at its stream's leader, both reads sent together. An owner reads it at its activation
+// and at each recovery in place, since the restore it recovers from may have attached the next
+// epoch's consumer.
 func ReadContextEpoch(ctx context.Context, client *bus.Client) (uint64, error) {
-	bucket, err := client.StreamStatus(ctx, ContextRecordsStream, "")
-	if err != nil {
-		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
+	var bucket, notifications bus.StreamStatus
+	var bucketErr, notificationsErr error
+	var reads sync.WaitGroup
+	reads.Go(func() { bucket, bucketErr = client.StreamStatus(ctx, ContextRecordsStream, "") })
+	reads.Go(func() { notifications, notificationsErr = client.StreamStatus(ctx, bus.Stream, "") })
+	reads.Wait()
+	if bucketErr != nil {
+		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, bucketErr)
+	}
+	if notificationsErr != nil {
+		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, notificationsErr)
 	}
 	chain, err := listenerwire.DecodeRecoveryChain(ContextRecordsStream, bucket.ID, bucket.Metadata)
 	if err != nil {
 		return 0, fmt.Errorf("store: read %s's recovery records: %w", ContextRecordsStream, err)
-	}
-	notifications, err := client.StreamStatus(ctx, bus.Stream, "")
-	if err != nil {
-		return 0, fmt.Errorf("store: read the source of %s: %w", bus.Stream, err)
 	}
 	sources := make([]contextstate.HeadSource, 0, len(notifications.Sources))
 	for _, source := range notifications.Sources {

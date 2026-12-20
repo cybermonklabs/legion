@@ -129,9 +129,6 @@ type Write struct {
 	// SessionContexts is a copy's Envoy-Session-Contexts: every context of the copy's session the
 	// same source is copied to, this one included, in ascending order. A marker carries none.
 	SessionContexts []string
-	// Settling marks the copy of a role-service sender notice, the one settling write of fan-out's
-	// copies.
-	Settling bool
 	// Marker is a marker's kind: native.MarkerRegistration or native.GapKindRepositoryWithheld.
 	Marker string
 	// RegistrationOrigin and RegistrationRevision are a registration marker's registration identity,

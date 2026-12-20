@@ -485,7 +485,8 @@ const holderD = "replica-d"
 // envoy_fanout is snapshotted; B and then C take it over, at terms 2 and 3, and C's term stands in
 // both fences; envoy_fanout is restored from the snapshot, so its owner key names A, active at term
 // 1, at A's revision again. Contender D acquires in every step at its first attempt: at term 4, the
-// owner key active at D's fence sequences, and each fence holding one version, D's. A copy and a
+// owner key active at D's fence sequences, and the mailbox fence holding D's version beside C's,
+// which D's cleanup deletes after its first copy (store.Owner.CleanUpFence). A copy and a
 // control record under each former owner's fence are refused, and A's state batch, whose owner
 // revision the restore made current again, is refused once D holds the key; D's copy, control
 // record and state batch are stored. The writer hold of the restore stops a former owner whose
@@ -500,8 +501,8 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 	if b.Term() != 2 || c.Term() != 3 {
 		t.Fatalf("B and C hold terms %d and %d, want 2 and 3", b.Term(), c.Term())
 	}
-	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 3)
-	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 3)
+	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 2, 3)
+	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 2, 3)
 	r.restore(t, stateStream, snap, "fanout-state-restored", "restore-state-1")
 	r.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseActive, a)
 
@@ -510,8 +511,8 @@ func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing
 		t.Fatalf("D acquires at term %d, want 4, above the term 3 both fences' versions name", d.Term())
 	}
 	r.requireOwner(t, p, 4, holderD, listenerwire.FanoutPhaseActive, d)
-	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 4)
-	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 4)
+	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 1, 2, 3, 4)
+	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 3, 4)
 
 	for _, former := range []struct {
 		name  string
@@ -1037,11 +1038,10 @@ func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 
 // When retention passes the checkpoint, a retention gap marker is stored in each registered
 // context's mailbox before later copies. Contexts c1 and c2 follow a topic; owner A copies s1 and
-// checkpoints it; s2 and s3 are stored and not yet decided; the operator purges ENVOY_NOTIFICATIONS
-// below s3's successor, as its age limit removes its oldest messages, so the stream no longer holds
-// the sources after the checkpoint. Owner B recovers: no restore is owed and nothing is rebuilt, and
-// each mailbox holds a retention marker at the first source after the checkpoint, before the copy
-// of a later source.
+// checkpoints it; s2 and s3 are stored and not yet decided; ENVOY_NOTIFICATIONS' age limit then
+// takes every message through s3, so the stream no longer holds the sources after the checkpoint.
+// Owner B recovers: no restore is owed and nothing is rebuilt, and each mailbox holds a retention
+// marker at the first source after the checkpoint, before the copy of a later source.
 func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aw := r.owner(t, 0, holderA)
@@ -1053,19 +1053,13 @@ func TestRetentionPastTheCheckpointPutsARetentionMarkerBeforeLaterCopies(t *test
 	r.commit(t, a, aw, s1)
 	r.publish(t, restoreTopic, bus.Stream)
 	s3 := r.publish(t, restoreTopic, bus.Stream)
-	s, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s3+1)); err != nil {
-		t.Fatalf("purge %s below %d: %v", bus.Stream, s3+1, err)
-	}
+	fanouttest.AgeOut(t, r.ops, s3+1)
 	notifications := r.streamID(t, bus.Stream)
 
 	_, bw := r.owner(t, 1, holderB)
 	rec, bArm := r.recoverAndRebuild(t, bw, aArm.State())
 	if len(rec.Restores) != 0 || rec.Through != rec.After.Seq || rec.After.Seq < s3 {
-		t.Fatalf("the recovery is %+v, want no restore and no rebuild, starting past the purged %d", rec, s3)
+		t.Fatalf("the recovery is %+v, want no restore and no rebuild, starting past %d, which age took", rec, s3)
 	}
 	s4 := r.processNew(t, bArm, restoreTopic)
 	for _, ctx := range []string{c1, c2} {
@@ -1112,13 +1106,7 @@ func TestRetentionIsDecidedByTheFirstSequenceAndNeverByANoMessageRead(t *testing
 	r.requireLog(t, mailbox, native.MarkerRegistration, copyAt(notifications, s1), copyAt(notifications, s2))
 
 	s3 := r.publish(t, restoreTopic, bus.Stream)
-	s, err := r.ops.JetStream(bus.Stream).Stream(testnats.Context(t), bus.Stream)
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	if err := s.Purge(testnats.Context(t), jetstream.WithPurgeSequence(s3+1)); err != nil {
-		t.Fatalf("purge %s below %d: %v", bus.Stream, s3+1, err)
-	}
+	fanouttest.AgeOut(t, r.ops, s3+1)
 	_, cw := r.owner(t, 0, holderC)
 	rec, cArm := r.recoverAndRebuild(t, cw, bArm.State())
 	if want := (protocol.Position{StreamID: notifications, Seq: s2 + 1}); len(rec.Gaps) != 1 || rec.Gaps[0].Kind != native.GapKindRetention || rec.Gaps[0].Gap != want {

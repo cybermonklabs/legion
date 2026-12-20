@@ -508,12 +508,11 @@ func (w *world) restoreWithIdentity(t *testing.T, stream, identity string) {
 }
 
 // acquireReconnecting is cfg's owner, acquired in all its steps through member on a connection of
-// its own that reconnects after a drop (reconnecting), with the admission admitted gives it, and
-// that connection and its proxy.
+// its own that reconnects after a drop (reconnecting), and that connection and its proxy.
 func (w *world) acquireReconnecting(t *testing.T, member int, cfg store.Config) (*store.Owner, *natsgo.Conn, *testnats.Proxy) {
 	t.Helper()
 	conn, proxy := w.rig.ConnectFanout(t, member, reconnecting()...)
-	owner, err := store.Acquire(testnats.Context(t), conn, admitted(t, jetStream(t, conn), cfg))
+	owner, err := store.Acquire(testnats.Context(t), conn, cfg)
 	if err != nil {
 		t.Fatalf("acquire partition %d as %s: %v", cfg.Partition, cfg.Holder, err)
 	}

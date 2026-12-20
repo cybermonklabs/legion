@@ -13,8 +13,8 @@ It must fail TestAGitHubSourceIsDecidedByTheRepositoryItsEventNames and TestAKey
 +	"encoding/json"
  	"errors"
  	"fmt"
- 	"slices"
-@@ -35,6 +36,20 @@
+ 	"maps"
+@@ -104,6 +105,20 @@ func passRead(rec listenerwire.CatchupPassRecord) map[string]bool {
  // names its payload or repo under keys its readers disagree on.
  func eventRepository(src Source, cls Classification) (string, WithheldReason) {
  	owner, name, named, err := githubevent.Repository(src.Data)

@@ -26,7 +26,7 @@ func TestTheRouterHoldsAHeadWhoseKeyItsStreamListsButDoesNotHandOver(t *testing.
 	sid := w.sessionIn(t, "ses_unavailable", 0)
 	key := fanouttest.TopicKey(t, sid, contextOf(t, sid, ctxN(1)), alpha)
 	var logs logtest.Recorder
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.Logger = slog.New(&logs)
 	_, arm := w.startArm(t, 0, cfg)
 	missing := fanouttest.NoMessageForKey(t, arm.proxy, key, testnats.UntilReleased)

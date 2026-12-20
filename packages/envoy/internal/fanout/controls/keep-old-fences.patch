@@ -1,25 +1,27 @@
-Control keep-old-fences of fanout-v-engine: a fence's new version is stored and the version it
-replaced is kept, so a refresh leaves two versions.
+Control keep-old-fences of fanout-v-engine: a refresh stores a fence's new version and keeps the
+version it replaced, so a refresh leaves the mailbox fence two versions.
 It must fail the two fence-version rows, TestARefreshedMailboxFenceKeepsExactlyOneVersion and
 TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects:
   go -C packages/envoy test -tags natslive -count=1 -run '^(TestARefreshedMailboxFenceKeepsExactlyOneVersion|TestFanoutDeletesOnlyOlderVersionsOfItsOwnFenceSubjects)$' ./internal/fanout/store/
 
---- a/packages/envoy/internal/fanout/store/fence.go
-+++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -90,15 +90,7 @@
- 		if err != nil {
- 			return 0, err
- 		}
--		if current != nil {
--			if err := deleteReplaced(ctx, h, f, identity, current.seq, seq, budget); err != nil {
--				if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRestored) {
--					return 0, err
--				}
--				log.Warn("a fence's replaced version stays until its next write deletes it",
--					"fence", f.Subject, "stream", f.Stream, "replaced", current.seq, "stored", seq, "error", err)
--			}
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -435,16 +435,8 @@
+ 		// the new sequence at once.
+ 		*fence.seq = seq
+ 		o.record = record
+-		if replaced == 0 {
+-			continue
 -		}
-+		// Control keep-old-fences: the version a store replaced is kept after the store.
- 		return seq, nil
+-		if err := deleteReplaced(ctx, o.h, fence.f, o.mailboxes, replaced, seq, &deletes); err != nil {
+-			if errors.Is(err, ErrUnavailable) || errors.Is(err, ErrRestored) {
+-				return stop("delete the version of "+fence.f.Subject+" the refresh replaced", err)
+-			}
+-			o.log.Warn("a mailbox fence's replaced version stays until its next write deletes it",
+-				"fence", fence.f.Subject, "stream", fence.f.Stream, "replaced", replaced, "stored", seq, "error", err)
+-		}
++		// Control keep-old-fences: the version a refresh's store replaced is kept after the store.
++		_ = replaced
  	}
- 	return 0, fmt.Errorf("%s moved before each of %d stores: %w", f.Subject, maxAttempts, moved)
+ 	o.owed = nil
+ 	if err := o.writeRecordLocked(ctx, record); err != nil {

@@ -8,7 +8,7 @@ and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -710,9 +710,9 @@ func (w *CopyWriter) acceptRestore(ctx context.Context) error {
+@@ -713,9 +713,9 @@ func (w *CopyWriter) acceptRestore(ctx context.Context) error {
  	if err != nil {
  		return err
  	}
@@ -18,6 +18,6 @@ and TestTheRouterArmAgreesWithTheDeliveryPromiseModel:
 +	// Control term-marker-after-each-restore: every restore, not only one that gave
 +	// ENVOY_MAILBOXES another identity, makes the writer forget each mailbox's tip.
 +	clear(w.tips)
+ 	w.owner.takeMailboxes(identity)
  	w.identity, w.streams, w.reconnects, w.violation, w.restored = identity, streams, reconnects, violation, false
  	return nil
- }

@@ -308,15 +308,15 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 		return FollowStateAt(src.Seq, inForce, known, byContext[key])
 	}
 	var recipients []recipient
-	take := func(key ContextKey, f FollowState, copied, unknown bool, project string, settling bool) {
+	take := func(key ContextKey, f FollowState, copied, unknown bool, project string, notice bool) {
 		switch {
 		case unknown:
 			result.ContextLost = append(result.ContextLost, key)
-		case copied && (settling || p.permitsScope(f.Scope, project, src.Subject)):
-			recipients = append(recipients, recipient{key: key, project: project, settling: settling})
+		case copied && (notice || p.permitsScope(f.Scope, project, src.Subject)):
+			recipients = append(recipients, recipient{key: key, project: project})
 		}
 	}
-	session := func(settling bool) {
+	session := func(notice bool) {
 		if !p.sessionPartition(cls.Session) {
 			return
 		}
@@ -325,7 +325,7 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 				continue
 			}
 			f := state(key)
-			take(key, f, f.Registered, !f.Known, cls.Project, settling)
+			take(key, f, f.Registered, !f.Known, cls.Project, notice)
 		}
 	}
 	switch cls.Class {
@@ -364,7 +364,7 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 		result.Writes = append(result.Writes, Write{
 			Kind: WriteCopy, Session: r.key.Session, Context: r.key.Context, Mailbox: mailbox,
 			Source: src.Position(), OriginSubject: src.Subject, OriginProject: r.project,
-			SessionContexts: stamps[r.key.Session], Settling: r.settling,
+			SessionContexts: stamps[r.key.Session],
 		})
 	}
 	return result, nil

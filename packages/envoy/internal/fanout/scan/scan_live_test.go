@@ -3,8 +3,10 @@
 package scan_test
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,12 +17,12 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
-	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -61,7 +63,7 @@ func TestTheScanArmCopiesEveryEligibleSourceOnceInOrderAcrossATakeover(t *testin
 		{sid: s2, ctx: ctxN(1), topics: []string{alpha}},
 	}
 
-	a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	a := w.startArm(t, 0, w.config("replica-a"))
 	w.awaitOwned(t, a.Arm, "replica A to own every partition")
 	for _, box := range boxes {
 		w.register(t, box.sid, box.ctx, box.topics...)
@@ -111,7 +113,7 @@ func TestTheScanArmCopiesEveryEligibleSourceOnceInOrderAcrossATakeover(t *testin
 	a.drain(t)
 
 	// The second replica commits its activation's checkpoint and none after it.
-	cfg := w.config("replica-b", unbounded)
+	cfg := w.config("replica-b")
 	cfg.CheckpointEvery = time.Hour
 	b := w.startArm(t, 1, cfg)
 	w.awaitOwned(t, b.Arm, "replica B to take every partition over once replica A drained")
@@ -126,7 +128,7 @@ func TestTheScanArmCopiesEveryEligibleSourceOnceInOrderAcrossATakeover(t *testin
 		}
 	}
 
-	c := w.startArm(t, 2, w.config("replica-c", unbounded))
+	c := w.startArm(t, 2, w.config("replica-c"))
 	w.awaitOwned(t, c.Arm, "replica C to take every partition over once replica B's liveness aged out")
 	_, last = publish(15)
 	for p := range uint32(partitions) {
@@ -150,7 +152,7 @@ func TestTheScanArmCopiesEveryEligibleSourceOnceInOrderAcrossATakeover(t *testin
 func TestTheScanArmKeepsOneDurablePerPartitionWhateverTheSessions(t *testing.T) {
 	const partitions = 4
 	w := startWorld(t, partitions, fanouttest.Options{})
-	a := w.startArm(t, 0, w.config("replica-a", unbounded))
+	a := w.startArm(t, 0, w.config("replica-a"))
 	w.awaitOwned(t, a.Arm, "the replica to own every partition")
 	var durables, presence, positions []string
 	for p := range uint32(partitions) {
@@ -207,35 +209,20 @@ func TestTheScanArmKeepsOneDurablePerPartitionWhateverTheSessions(t *testing.T) 
 	require("twenty-five sessions", read())
 }
 
-// hardLimit is each stream's byte limit in the soft-limit tests, the hard limit a settling write
-// stops at, far above their soft limit.
+// hardLimit is each stream's byte limit in a test that fills a stream up.
 const hardLimit = 1 << 20
 
-// held are the admission bounds of the soft-limit tests: a soft limit of 64 KiB, a reading age
-// ten times the second between two readings, so a slow read of a loaded machine refuses nothing,
-// and writer bytes of 64 KiB.
-var held = softlimit.Settings{SoftLimit: 64 << 10, ReadingAge: 10 * time.Second, WriterBytes: 64 << 10}
-
-// startHeld is a world of one partition whose streams hold at most mailboxesMax and hardLimit
-// bytes, and partition 0's owner running with the held bounds, with adjust's changes to its
-// configuration on that world, nil for none.
-func startHeld(t *testing.T, mailboxesMax int64, adjust func(*world, *scan.Config)) (*world, *scan.Partition) {
+// startFull is a world of one partition whose streams hold at most hardLimit bytes each, and
+// partition 0's owner running, with adjust's changes to its configuration on that world, nil for
+// none.
+func startFull(t *testing.T, adjust func(*world, *scan.Config)) (*world, *scan.Partition) {
 	t.Helper()
-	w := startWorld(t, 1, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: mailboxesMax})
-	cfg := w.config("replica-a", held)
+	w := startWorld(t, 1, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit})
+	cfg := w.config("replica-a")
 	if adjust != nil {
 		adjust(w, &cfg)
 	}
 	return w, w.startPartition(t, 0, cfg, 0)
-}
-
-// mailboxFill and notificationsFill are p's readings of each stream.
-func mailboxFill(p *scan.Partition) func() softlimit.Fill {
-	return func() softlimit.Fill { f, _ := p.Fill(); return f }
-}
-
-func notificationsFill(p *scan.Partition) func() softlimit.Fill {
-	return func() softlimit.Fill { _, f := p.Fill(); return f }
 }
 
 // awaitTaken waits until partition 0's durable has delivered seq, and then for two checkpoint
@@ -265,40 +252,6 @@ func (w *world) requireCheckpointBelow(t *testing.T, what string, seq uint64) {
 	}
 }
 
-// With ENVOY_NOTIFICATIONS past the soft limit, partition 0's authority pass owes a change record
-// of a repository Cipher now answers, and the soft limit refuses it. Direct mail of a session of
-// the partition, stored after that refusal, is not copied while the change waits unstored, through
-// several passes the soft limit refuses. Once capacity returns, the change record stores, and only
-// then the direct mail's copy.
-func TestThePartitionCopiesNothingPastAnUnstoredAuthorityChange(t *testing.T) {
-	w, p := startHeld(t, hardLimit, nil)
-	a := w.sessionIn(t, "ses_control", 0)
-	w.register(t, a, ctxN(1))
-	w.awaitMarker(t, a, ctxN(1))
-
-	w.fill(t, bus.Stream, 96<<10)
-	awaitAlert(t, bus.Stream, notificationsFill(p))
-	// The read after the new answer is a pass's that owes the change record; the read after that
-	// comes once that pass's refusal has returned.
-	reads := w.cipher.answer(project, "acme/widgets")
-	w.cipher.awaitReads(t, project, reads+2)
-	direct := w.directMail(t, a)
-	w.awaitTaken(t, direct)
-	w.cipher.awaitReads(t, project, reads+5)
-	w.requireCopies(t, "while the authority change waits unstored", a, ctxN(1))
-	if changes := w.messagesOn(t, bus.Stream, native.AuthorityRecordPrefix+">"); len(changes) != 0 {
-		t.Fatalf("%d authority change records are stored past the soft limit, want none", len(changes))
-	}
-	w.requireCheckpointBelow(t, "while the authority change waits unstored", direct)
-
-	w.purgeFiller(t, bus.Stream)
-	w.awaitCopies(t, "once capacity returned", a, ctxN(1), direct)
-	if changes := w.messagesOn(t, bus.Stream, native.AuthorityRecordPrefix+">"); len(changes) == 0 {
-		t.Fatalf("the direct mail was copied with the authority change still unstored")
-	}
-	w.awaitCheckpoint(t, 0, direct)
-}
-
 // A former owner of partition 0 whose authority pass the copy fence refuses, once a contender of a
 // later term has installed its copy fence, stops at that refusal (store.ErrFenceRefused), as the
 // delivery-promise model's writerPass stops a process whose term the fence no longer names, rather
@@ -310,7 +263,7 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 	a := w.sessionIn(t, "ses_former", 0)
 	w.register(t, a, ctxN(1))
 	conn, _ := w.rig.ConnectFanout(t, 0)
-	former, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a", unbounded), 0)
+	former, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a"), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -324,7 +277,7 @@ func TestAFormerOwnersAuthorityPassTheCopyFenceRefusesStopsIt(t *testing.T) {
 	})
 
 	nextConn, _ := w.rig.ConnectFanout(t, 1)
-	next, err := scan.Contend(testnats.Context(t), nextConn, w.config("replica-b", unbounded), 0)
+	next, err := scan.Contend(testnats.Context(t), nextConn, w.config("replica-b"), 0)
 	if err != nil {
 		t.Fatalf("contend for partition 0 as replica-b: %v", err)
 	}
@@ -402,7 +355,7 @@ func TestAHeldRepositoryEventIsCopiedOnlyOnceAReadReachesThePassRecord(t *testin
 	event := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: fanouttest.GitHubEvent(t, subject, fanouttest.RepositoryPayload("acme/widget"))})
 
 	conn, proxy := w.rig.ConnectFanout(t, 0)
-	p, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a", unbounded), 0)
+	p, err := scan.Activate(testnats.Context(t), conn, w.config("replica-a"), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -465,7 +418,7 @@ func TestTheFirstPassAfterATakeoverDecidesAnEventEveryPartitionHolds(t *testing.
 	topic := contracts.GithubRepositoryPrefix("acme", "widget") + ".>"
 	sids := []string{w.sessionIn(t, "ses_gap", 0), w.sessionIn(t, "ses_gap", 1)}
 	w.cipher.answer(project, "acme/widget")
-	cfg := w.config("replica-a", unbounded)
+	cfg := w.config("replica-a")
 	cfg.FreshnessWindow = window
 	a := w.startArm(t, 0, cfg)
 	w.awaitOwned(t, a.Arm, "replica A to own every partition")
@@ -509,7 +462,7 @@ func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
 	w := startWorld(t, 1, fanouttest.Options{})
 	ctx := testnats.Context(t)
 	conn, _ := w.rig.ConnectFanout(t, 0)
-	former, err := scan.Activate(ctx, conn, w.config("replica-a", unbounded), 0)
+	former, err := scan.Activate(ctx, conn, w.config("replica-a"), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0 as replica-a: %v", err)
 	}
@@ -521,7 +474,7 @@ func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
 		}
 	}
 	nextConn, _ := w.rig.ConnectFanout(t, 1)
-	next, err := scan.Contend(ctx, nextConn, w.config("replica-b", unbounded), 0)
+	next, err := scan.Contend(ctx, nextConn, w.config("replica-b"), 0)
 	if err != nil {
 		t.Fatalf("contend for partition 0 as replica-b: %v", err)
 	}
@@ -554,11 +507,11 @@ func TestAStoppedOwnerHandsBackItsDeliveries(t *testing.T) {
 	}
 }
 
-// With ENVOY_MAILBOXES past the soft limit, every source of the partition with a copy waits
-// unsettled, copied nowhere, and the checkpoint stays below the first. Once capacity returns, every
-// copy is stored once, in source order in each mailbox, and the checkpoint passes the last source.
+// With ENVOY_MAILBOXES full, every source of the partition with a copy waits unsettled, copied
+// nowhere, and the checkpoint stays below the first. Once the stream accepts again, every copy is
+// stored once, in source order in each mailbox, and the checkpoint passes the last source.
 func TestOnceCapacityReturnsEveryWriteStoresInSourceOrder(t *testing.T) {
-	w, p := startHeld(t, hardLimit, nil)
+	w, _ := startFull(t, nil)
 	a, b := w.sessionIn(t, "ses_order_a", 0), w.sessionIn(t, "ses_order_b", 0)
 	w.register(t, a, ctxN(1), alpha)
 	w.register(t, a, ctxN(2))
@@ -567,8 +520,7 @@ func TestOnceCapacityReturnsEveryWriteStoresInSourceOrder(t *testing.T) {
 		w.awaitMarker(t, box[0], box[1])
 	}
 
-	w.fill(t, native.MailboxStream, 96<<10)
-	awaitAlert(t, native.MailboxStream, mailboxFill(p))
+	w.fillUp(t, native.MailboxStream)
 	s1 := w.directMail(t, a)
 	s2 := w.topic(t, alpha)
 	s3 := w.directMail(t, b)
@@ -576,216 +528,372 @@ func TestOnceCapacityReturnsEveryWriteStoresInSourceOrder(t *testing.T) {
 	s5 := w.topic(t, alpha)
 	w.awaitTaken(t, s5)
 	for _, box := range [][2]string{{a, ctxN(1)}, {a, ctxN(2)}, {b, ctxN(1)}} {
-		w.requireCopies(t, "past the soft limit", box[0], box[1])
+		w.requireCopies(t, "with ENVOY_MAILBOXES full", box[0], box[1])
 	}
-	w.requireCheckpointBelow(t, "past the soft limit", s1)
+	w.requireCheckpointBelow(t, "with ENVOY_MAILBOXES full", s1)
 
 	w.purgeFiller(t, native.MailboxStream)
 	w.awaitCheckpoint(t, 0, s5)
-	w.requireCopies(t, "once capacity returned", a, ctxN(1), s1, s2, s4, s5)
-	w.requireCopies(t, "once capacity returned", a, ctxN(2), s1, s4)
-	w.requireCopies(t, "once capacity returned", b, ctxN(1), s2, s3, s5)
+	w.requireCopies(t, "once the stream accepts again", a, ctxN(1), s1, s2, s4, s5)
+	w.requireCopies(t, "once the stream accepts again", a, ctxN(2), s1, s4)
+	w.requireCopies(t, "once the stream accepts again", b, ctxN(1), s2, s3, s5)
 }
 
-// With ENVOY_MAILBOXES past the soft limit, direct mail of session B waits unsettled; then the
-// role-service stand-in publishes a sender notice of session A, which B's waiting source owes
-// nothing. The owner looks past B's source and stores the notice in both of A's contexts from the
-// reserve, while B's source waits and the checkpoint stays below it. Once capacity returns B's copy
-// is stored, and only then does the checkpoint pass B's source and the notice.
-func TestANoticeBehindAnotherSessionsWaitingSourceStoresWhileTheCheckpointStays(t *testing.T) {
-	w, p := startHeld(t, hardLimit, nil)
-	a, b := w.sessionIn(t, "ses_notice_a", 0), w.sessionIn(t, "ses_notice_b", 0)
+// A copy that fits under ENVOY_MAILBOXES' byte limit is stored at once, however full the stream:
+// the owner holds no copy back short of the limit. The server counts a copy against the limit with
+// the Nats-Request-Info header it adds to a write across accounts, as fan-out's storage user's
+// are, and removes before it stores the copy. With the stream's room at least the next copy's
+// counted size and short of it plus the smallest filler message, direct mail of a session of the
+// partition, its next write with no refused write of the partition before it, is copied as soon as
+// the owner takes it, and the checkpoint passes it.
+func TestACopyThatFitsUnderTheByteLimitIsStoredAtOnce(t *testing.T) {
+	var logs logtest.Recorder
+	w, _ := startFull(t, func(_ *world, cfg *scan.Config) { cfg.Logger = slog.New(&logs) })
+	// Each sequence a copy's header names takes as many digits in the copy of the mail that fits
+	// as in the first copy, so both take the same stored size: the sources are past 99 and below
+	// 1000, and the mailbox's messages past 9 and below 100.
+	for w.topic(t, gamma) < 100 {
+	}
+	filler := fillerSubject(t, native.MailboxStream)
+	for range 10 {
+		if _, err := w.writer.Publish(testnats.Context(t), filler, nil); err != nil {
+			t.Fatalf("store filler on %s: %v", filler, err)
+		}
+	}
+	fanout, _ := w.rig.ConnectFanout(t, 0)
+	bound, probe := fanouttest.RequestInfoBound(t, w.ops, native.MailboxStream, fanout, mailboxOf(t, "ses_probe", ctxN(1)), natsgo.Header{"Probe": []string{"1"}})
+	a := w.sessionIn(t, "ses_fits", 0)
 	w.register(t, a, ctxN(1))
-	w.register(t, a, ctxN(2))
-	w.register(t, b, ctxN(1))
-	for _, box := range [][2]string{{a, ctxN(1)}, {a, ctxN(2)}, {b, ctxN(1)}} {
-		w.awaitMarker(t, box[0], box[1])
+	w.awaitMarker(t, a, ctxN(1))
+	first := w.directMail(t, a)
+	w.awaitCopies(t, "with the stream's room", a, ctxN(1), first)
+	// The second copy names a copy as its predecessor, as the next one does: the server counts the
+	// next copy as it counted the second.
+	before := fanouttest.MailboxRoom(t, w.ops)
+	second := w.directMail(t, a)
+	w.awaitCopies(t, "with the stream's room", a, ctxN(1), first, second)
+	size := before - fanouttest.MailboxRoom(t, w.ops)
+
+	// The mail that fits is the partition's next write: every source before it is settled, below
+	// the checkpoint, no write of the partition was refused, and the mailbox holds every copy owed
+	// before it.
+	w.awaitCheckpoint(t, 0, second)
+	room := size + bound
+	slack, smallest := bound-probe, fanouttest.SmallestFiller(filler)
+	t.Logf("the next copy stores %d bytes, and the server adds at most %d bytes to it (%d to the probe): the room is %d, %d above the probe's count", size, bound, probe, room, slack)
+	if slack >= smallest {
+		t.Fatalf("the room is %d bytes above the probe's count, not short of the smallest filler message's %d", slack, smallest)
+	}
+	fanouttest.FillMailboxesTo(t, w.ops, w.writer, filler, room)
+	w.requireCopies(t, "with the stream filled to the next copy's size", a, ctxN(1), first, second)
+	if n := fanouttest.RefusedWrites(logs.Records()); n != 0 {
+		t.Fatalf("partition 0 refused %d writes before the mail that fits, want none", n)
+	}
+	fits := w.directMail(t, a)
+	w.awaitTaken(t, fits)
+	w.requireCopies(t, "once the owner took the mail that fits", a, ctxN(1), first, second, fits)
+	if got := w.checkpoint(t, 0); got < fits {
+		t.Fatalf("partition 0's checkpoint is at %d once the owner took the mail that fits, want it at %d or past", got, fits)
+	}
+	if got := fanouttest.MailboxRoom(t, w.ops); got != bound {
+		t.Fatalf("%s has room for %d bytes after the copy, want %d: the copy's stored size is not the second copy's %d", native.MailboxStream, got, bound, size)
+	}
+}
+
+// While ENVOY_NOTIFICATIONS refuses partition 0's authority change record, which a pass owes for a
+// repository Cipher now answers, direct mail of a session of the partition, stored after that
+// refusal, is not copied, through several passes the stream refuses. The operator's message size
+// limit, at least the size the server counts of a direct mail and short of it plus the smallest
+// message, below the record's, stands for any refusal of a control write while sources are
+// stored. Once the limit is back, the change record stores, and only then the direct mail's copy.
+func TestThePartitionCopiesNothingPastAnUnstoredAuthorityChange(t *testing.T) {
+	w := startWorld(t, 1, fanouttest.Options{})
+	w.startPartition(t, 0, w.config("replica-a"), 0)
+	a := w.sessionIn(t, "ses_control", 0)
+	w.register(t, a, ctxN(1))
+	w.awaitMarker(t, a, ctxN(1))
+	earlier := w.directMail(t, a)
+	w.awaitCopies(t, "the earlier direct mail's copy", a, ctxN(1), earlier)
+	reply, err := w.ops.Conn(bus.Stream).RequestWithContext(testnats.Context(t), fanouttest.MessageGet(bus.Stream), []byte(fanouttest.SeqRead(earlier)))
+	if err != nil {
+		t.Fatalf("read the earlier direct mail: %v", err)
+	}
+	var stored struct {
+		Message struct{ Hdrs, Data []byte } `json:"message"`
+	}
+	if err := json.Unmarshal(reply.Data, &stored); err != nil || stored.Message.Data == nil {
+		t.Fatalf("the earlier direct mail reads %s (%v), want its message", reply.Data, err)
 	}
 
-	w.fill(t, native.MailboxStream, 96<<10)
-	awaitAlert(t, native.MailboxStream, mailboxFill(p))
-	waiting := w.directMail(t, b)
-	notice := w.notice(t, a)
-	w.awaitCopies(t, "the notice past B's waiting source", a, ctxN(1), notice)
-	w.awaitCopies(t, "the notice past B's waiting source", a, ctxN(2), notice)
-	w.awaitTaken(t, notice)
-	w.requireCopies(t, "B's source behind the soft limit", b, ctxN(1))
-	w.requireCheckpointBelow(t, "with the notice stored past B's waiting source", waiting)
+	probeSubject := contracts.AgentSubject(project, "ses_probe")
+	bound, probe := fanouttest.RequestInfoBound(t, w.ops, bus.Stream, w.writer.Conn(), probeSubject, nil)
+	limit := int64(len(stored.Message.Hdrs)+len(stored.Message.Data)) + bound
+	slack, smallest := bound-probe, fanouttest.SmallestFiller(probeSubject)
+	t.Logf("a direct mail stores %d bytes, and the server adds at most %d bytes to it (%d to the probe): the limit is %d, %d above the probe's count", len(stored.Message.Hdrs)+len(stored.Message.Data), bound, probe, limit, slack)
+	if slack >= smallest {
+		t.Fatalf("the limit is %d bytes above the probe's count, not short of the smallest message's %d", slack, smallest)
+	}
+	restore := fanouttest.LimitNotificationsMessageSize(t, w.ops, int32(limit))
+	// The read after the new answer is a pass's that owes the change record; the read after that
+	// comes once that pass's refusal has returned.
+	reads := w.cipher.answer(project, "acme/widgets")
+	w.cipher.awaitReads(t, project, reads+2)
+	direct := w.directMail(t, a)
+	w.awaitTaken(t, direct)
+	w.cipher.awaitReads(t, project, reads+5)
+	w.requireCopies(t, "while the authority change waits unstored", a, ctxN(1), earlier)
+	if changes := w.messagesOn(t, bus.Stream, native.AuthorityRecordPrefix+">"); len(changes) != 0 {
+		t.Fatalf("%d authority change records are stored past the message size limit, want none", len(changes))
+	}
+	w.requireCheckpointBelow(t, "while the authority change waits unstored", direct)
 
-	w.purgeFiller(t, native.MailboxStream)
-	w.awaitCopies(t, "once capacity returned", b, ctxN(1), waiting)
-	w.awaitCheckpoint(t, 0, notice)
-	w.requireCopies(t, "once capacity returned", a, ctxN(1), notice)
-	w.requireCopies(t, "once capacity returned", a, ctxN(2), notice)
+	restore()
+	w.awaitCopies(t, "once the stream takes the change record", a, ctxN(1), earlier, direct)
+	if changes := w.messagesOn(t, bus.Stream, native.AuthorityRecordPrefix+">"); len(changes) == 0 {
+		t.Fatalf("the direct mail was copied with the authority change still unstored")
+	}
+	w.awaitCheckpoint(t, 0, direct)
 }
 
-// With ENVOY_MAILBOXES past the soft limit, a topic one of session A's two contexts follows waits
-// unsettled; then the role-service stand-in publishes a sender notice of A. The waiting source owes
-// A a copy, so the notice waits behind it, in neither of A's contexts, with the checkpoint below
-// the topic. Once capacity returns, the following context holds the topic's copy and then the
-// notice's, and the other context the notice's.
-func TestANoticeBehindAWaitingCopyForItsSenderWaitsAndStoresAfterIt(t *testing.T) {
-	w, p := startHeld(t, hardLimit, nil)
-	a := w.sessionIn(t, "ses_own", 0)
-	w.register(t, a, ctxN(1), alpha)
-	w.register(t, a, ctxN(2))
-	w.awaitMarker(t, a, ctxN(1))
-	w.awaitMarker(t, a, ctxN(2))
+// A partition owner whose copy-fence refresh ENVOY_NOTIFICATIONS refuses for room keeps running and
+// copying: the copy-fence version it holds stays valid, and its copies go to ENVOY_MAILBOXES under
+// its mailbox fence, so the refresh waits, made again each retry interval, while the copies go on.
+// Partition 1's owner runs on a fake clock. Its backlog of three direct mails is stored while
+// ENVOY_MAILBOXES is full, so it waits uncopied; ENVOY_NOTIFICATIONS is then filled and the fake
+// clock moved past the refresh interval, so the refresh's store of the copy fence is refused for
+// room. ENVOY_MAILBOXES' filler is then taken away: while the refresh waits, the owner copies the
+// whole backlog, in order, and keeps running, the copy fence's newest version still the one it
+// held. Once ENVOY_NOTIFICATIONS' filler is taken away too, the refresh lands: the copy fence's
+// newest version is the owner's, of its term, past the one it held.
+func TestACopyFenceRefreshRefusedForRoomLeavesItsOwnerCopying(t *testing.T) {
+	const partition = 1
+	w := startWorld(t, 2, fanouttest.Options{NotificationsMaxBytes: hardLimit, MailboxesMaxBytes: hardLimit})
+	sid := w.sessionIn(t, "ses_refused_refresh", partition)
+	w.register(t, sid, ctxN(1))
+	fake := clocktest.New(time.Now())
+	var logs logtest.Recorder
+	cfg := w.config("replica-a")
+	cfg.Clock, cfg.Logger, cfg.FenceRefreshEvery = fake, slog.New(&logs), time.Hour
+	p := w.startPartition(t, 0, cfg, partition)
+	w.awaitMarker(t, sid, ctxN(1))
+	copyFence := func() bus.SubjectMessage {
+		return fanouttest.LastOn(t, w.ops.Leader(bus.Stream), bus.Stream, native.CopyFenceSubject(partition))
+	}
+	held := copyFence().Sequence
 
-	w.fill(t, native.MailboxStream, 96<<10)
-	awaitAlert(t, native.MailboxStream, mailboxFill(p))
-	waiting := w.topic(t, alpha)
-	notice := w.notice(t, a)
-	w.awaitTaken(t, notice)
-	w.requireCopies(t, "the notice behind its session's waiting copy", a, ctxN(1))
-	w.requireCopies(t, "the notice behind its session's waiting copy", a, ctxN(2))
-	w.requireCheckpointBelow(t, "with the notice behind its session's waiting copy", waiting)
+	w.fillUp(t, native.MailboxStream)
+	backlog := []uint64{w.directMail(t, sid), w.directMail(t, sid), w.directMail(t, sid)}
+	w.fillUp(t, bus.Stream)
+	fake.Advance(cfg.FenceRefreshEvery)
+	testwait.Until(t, "the owner's refresh to be refused for room, or the owner to stop", func() (bool, bool) {
+		refused := slices.ContainsFunc(logs.Records(), func(r slog.Record) bool { return strings.Contains(r.Message, "refused for room") })
+		return refused, refused || p.Err() != nil
+	})
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped at its refresh refused for room: %v", err)
+	}
 
 	w.purgeFiller(t, native.MailboxStream)
-	w.awaitCheckpoint(t, 0, notice)
-	w.requireCopies(t, "once capacity returned", a, ctxN(1), waiting, notice)
-	w.requireCopies(t, "once capacity returned", a, ctxN(2), notice)
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the backlog's copies while the refresh waits for room", func() bool {
+		fake.Advance(cfg.RetryEvery)
+		return slices.Equal(w.copiedSources(t, sid, ctxN(1)), backlog)
+	})
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped while its refresh waited for room: %v", err)
+	}
+	if now := copyFence().Sequence; now != held {
+		t.Fatalf("the copy fence's newest version is at %d while the refresh waits for room, want the one the owner held, at %d", now, held)
+	}
+
+	w.purgeFiller(t, bus.Stream)
+	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "the refresh to land once ENVOY_NOTIFICATIONS has room", func() bool {
+		fake.Advance(cfg.RetryEvery)
+		return copyFence().Sequence > held
+	})
+	version, err := listenerwire.DecodeFanout[listenerwire.FanoutFence](copyFence().Data)
+	if err != nil {
+		t.Fatalf("the copy fence's newest version: %v", err)
+	}
+	if version.Term != p.Term() || version.Holder != cfg.Holder {
+		t.Fatalf("the copy fence's newest version is %+v, want the owner's, term %d of %s", version, p.Term(), cfg.Holder)
+	}
+	if err := p.Err(); err != nil {
+		t.Fatalf("the owner stopped once its refresh landed: %v", err)
+	}
 }
 
-// A sender notice of session A, whose two contexts are registered, arrives with ENVOY_MAILBOXES
-// holding room for one copy of it below its hard limit. Its first copy stores from the reserve and
-// the stream refuses its second, so the notice waits unsettled, and the checkpoint stays below it
-// through the commits that follow. Once room returns the second copy stores, and only then does
-// the checkpoint pass the notice. The copies' size is read from an earlier notice of A, which
-// differs from it in its source sequence alone.
-func TestTheCheckpointPassesANoticeOnlyAfterBothCopiesAreStored(t *testing.T) {
-	const mailboxesMax = 256 << 10
-	w, _ := startHeld(t, mailboxesMax, func(_ *world, cfg *scan.Config) {
-		// One pass, on taking the partition, so the stream's sequences move only with the test's
-		// sources.
+// With ENVOY_MAILBOXES full and a Batch of 4, twelve direct mails of a session of the partition
+// each wait unsettled: the owner holds at most four decided sources unsettled at once, pulls no
+// further source while it holds four, so its durable delivers nothing past the fourth mail, and its
+// counts name four as the partition's most. Once the stream accepts again, every copy is stored
+// once, in source order, and the checkpoint passes the last mail.
+func TestAPartitionHoldsAtMostBatchSourcesUnsettled(t *testing.T) {
+	const batch, mails = 4, 12
+	w, p := startFull(t, func(_ *world, cfg *scan.Config) {
+		cfg.Batch = batch
+		// One pass, on taking the partition, so the stream's sources are the test's alone.
 		cfg.Authority.PassEvery = time.Hour
 	})
-	a := w.sessionIn(t, "ses_both", 0)
-	w.register(t, a, ctxN(1))
-	w.register(t, a, ctxN(2))
+	a := w.sessionIn(t, "ses_window", 0)
+	registered := w.register(t, a, ctxN(1))
 	w.awaitMarker(t, a, ctxN(1))
-	w.awaitMarker(t, a, ctxN(2))
-	probe := w.notice(t, a)
-	w.awaitCopies(t, "an earlier notice", a, ctxN(1), probe)
-	w.awaitCopies(t, "an earlier notice", a, ctxN(2), probe)
-	w.awaitCheckpoint(t, 0, probe)
+	w.awaitCheckpoint(t, 0, registered)
 
-	copies := w.messagesOn(t, native.MailboxStream, mailboxOf(t, a, ctxN(2)))
-	last := copies[len(copies)-1]
-	next := w.streamLastSeq(t, bus.Stream) + 1
-	size := softlimit.StoredSize(last.Subject, last.Header, last.Data) + uint64(len(strconv.FormatUint(next, 10))-len(strconv.FormatUint(probe, 10)))
-	w.fillTo(t, mailboxesMax, size+size/2)
-	if room := mailboxesMax - w.streamBytes(t, native.MailboxStream); room < size || room >= 2*size {
-		t.Fatalf("ENVOY_MAILBOXES holds room for %d bytes, want room for one copy of %d bytes and not two", room, size)
+	w.fillUp(t, native.MailboxStream)
+	var sent []uint64
+	for range mails {
+		sent = append(sent, w.directMail(t, a))
 	}
-
-	notice := w.notice(t, a)
-	if notice != next {
-		t.Fatalf("the notice is at %d, want %d, the sequence its copies' size was read for", notice, next)
-	}
-	w.awaitCopies(t, "the notice's first copy", a, ctxN(1), probe, notice)
-	w.awaitTaken(t, notice)
-	w.requireCopies(t, "the notice's second copy refused at the hard limit", a, ctxN(2), probe)
-	w.requireCheckpointBelow(t, "with one copy of the notice stored", notice)
-
-	w.deleteOneFiller(t)
-	w.awaitCopies(t, "the notice's second copy, once room returned", a, ctxN(2), probe, notice)
-	w.awaitCheckpoint(t, 0, notice)
-	w.requireCopies(t, "once room returned", a, ctxN(1), probe, notice)
-}
-
-// With ENVOY_MAILBOXES past the soft limit, a message of the daemon's agent-input family addressed
-// to session A, above the cut, is an ordinary write: its copy waits unsettled, stored nowhere and
-// taking nothing of the reserve, with the checkpoint below it. Once capacity returns it stores.
-func TestAnAgentInputCopyAtTheSoftLimitWaitsAndUsesNoReserve(t *testing.T) {
-	w, p := startHeld(t, hardLimit, func(w *world, cfg *scan.Config) {
-		cfg.AgentInputAfter = &protocol.Position{StreamID: w.notifications, Seq: 0}
-	})
-	a := w.sessionIn(t, "ses_input", 0)
-	w.register(t, a, ctxN(1))
-	w.awaitMarker(t, a, ctxN(1))
-	subject, err := native.AgentInputSubject(strings.ToLower(project), a, native.AgentInputInstruction)
+	w.awaitTaken(t, sent[batch-1])
+	durable, err := w.ops.JetStream(bus.Stream).Consumer(testnats.Context(t), bus.Stream, scan.Durable(0))
 	if err != nil {
-		t.Fatalf("native.AgentInputSubject: %v", err)
+		t.Fatalf("read partition 0's durable: %v", err)
 	}
-
-	w.fill(t, native.MailboxStream, 96<<10)
-	awaitAlert(t, native.MailboxStream, mailboxFill(p))
-	before := w.streamBytes(t, native.MailboxStream)
-	input := w.publish(t, w.writer, &natsgo.Msg{Subject: subject, Data: []byte(`{"test":"agent input"}`)})
-	w.awaitTaken(t, input)
-	w.requireCopies(t, "the agent input past the soft limit", a, ctxN(1))
-	if after := w.streamBytes(t, native.MailboxStream); after != before {
-		t.Fatalf("ENVOY_MAILBOXES holds %d bytes with the agent input waiting, want the %d it held before: nothing of the reserve taken", after, before)
+	info, err := durable.Info(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("read partition 0's durable: %v", err)
 	}
-	w.requireCheckpointBelow(t, "with the agent input waiting", input)
+	if info.Delivered.Stream != sent[batch-1] {
+		t.Fatalf("partition 0's durable delivered through %d with %d mails unsettled, want through the %dth mail at %d and no further", info.Delivered.Stream, batch, batch, sent[batch-1])
+	}
+	if got := p.Counts().MaxUnsettled[0]; got != batch {
+		t.Fatalf("partition 0 held at most %d sources unsettled, want %d, its Batch", got, batch)
+	}
+	w.requireCopies(t, "with ENVOY_MAILBOXES full", a, ctxN(1))
+	w.requireCheckpointBelow(t, "with ENVOY_MAILBOXES full", sent[0])
 
 	w.purgeFiller(t, native.MailboxStream)
-	w.awaitCopies(t, "once capacity returned", a, ctxN(1), input)
-	w.awaitCheckpoint(t, 0, input)
+	w.awaitCheckpoint(t, 0, sent[mails-1])
+	w.requireCopies(t, "once the stream accepts again", a, ctxN(1), sent...)
+	if got := p.Counts().MaxUnsettled[0]; got > batch {
+		t.Fatalf("partition 0 held %d sources unsettled at once, past its Batch of %d", got, batch)
+	}
 }
 
-// streamLastSeq is stream's last sequence, as its leader answers.
-func (w *world) streamLastSeq(t *testing.T, stream string) uint64 {
+// A partition with a Batch of 4 drains a backlog of four hundred direct mails of a session of the
+// partition, stored before its owner starts, each copy's id taken already by a role copy a session
+// had stored under it, so each copy is stored under a nonce whose key the owner creates first.
+// Whenever four decided sources sit above its committed checkpoint and the first is settled, the
+// owner commits at once, before it pulls another source, rather than at its one-second interval,
+// and the commit purges the nonce keys of the sources it passes. So the owner never holds a full
+// window half a second after its first source settled, and the backlog, a hundred windows, drains in
+// under fifty seconds, where an owner that commits only at its interval holds each window up to a
+// second and takes a second a window: the checkpoint passes the last mail, and every copy is stored
+// once, in source order. The owner's counts name four as its most decided sources above its
+// committed checkpoint at once and as its most live nonce keys, at least the four purge markers of
+// one commit at a full window within their TTL, and at least three commits within one second, past
+// the two an owner that commits only at its interval reaches.
+func TestADrainingPartitionCommitsAtOnceWhenBatchSourcesSitAboveItsCheckpoint(t *testing.T) {
+	const batch, mails = 4, 400
+	w := startWorld(t, 1, fanouttest.Options{})
+	a := w.sessionIn(t, "ses_drain", 0)
+	w.register(t, a, ctxN(1))
+	ids := make([]string, mails)
+	taken := make([]string, mails)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("drain-%d", i)
+		taken[i] = native.FanoutMsgIDPrefix + mailCopyID(t, a, ctxN(1), ids[i])
+	}
+	w.roleCopies(t, taken...)
+	var sent []uint64
+	for _, id := range ids {
+		sent = append(sent, w.directMailUnder(t, a, id))
+	}
+
+	cfg := w.config("replica-a")
+	cfg.Batch = batch
+	began := time.Now()
+	p := w.startPartition(t, 0, cfg, 0)
+	for w.checkpoint(t, 0) < sent[mails-1] && time.Since(began) < 100*time.Second {
+		time.Sleep(100 * time.Millisecond)
+	}
+	took := time.Since(began)
+	c := p.Counts()
+	t.Logf("the drain took %s; partition 0's maxima: %+v", took, c.Maxima)
+	if took >= 50*time.Second {
+		t.Errorf("the backlog of %d mails, %d windows, took %s to drain, want under 50s", mails, mails/batch, took)
+	}
+	if got := c.MaxCommitLagMillis[0]; got >= 500 {
+		t.Errorf("partition 0 held a full window %dms after the window's first source settled before a commit passed it, want under 500ms", got)
+	}
+	w.requireCopies(t, "once the checkpoint passed the last mail", a, ctxN(1), sent...)
+	if got := c.MaxAboveCheckpoint[0]; got != batch {
+		t.Fatalf("partition 0 held at most %d decided sources above its committed checkpoint, want %d, its Batch", got, batch)
+	}
+	if got := c.MaxLiveNonces[0]; got != batch {
+		t.Fatalf("partition 0 held at most %d live nonce keys, want %d, one for each source of a full window", got, batch)
+	}
+	if got := c.MaxNonceMarkers[0]; got < batch {
+		t.Fatalf("partition 0's most purge markers within their TTL is %d, want at least the %d one commit at a full window purges", got, batch)
+	}
+	if got := c.MaxCommitsPerSecond[0]; got < 3 {
+		t.Fatalf("partition 0 committed at most %d checkpoints within one second, want at least 3, past the two an owner that commits only at its one-second interval reaches", got)
+	}
+}
+
+// mailBody is the body of each direct mail directMailUnder stores.
+var mailBody = []byte(`{"test":"direct"}`)
+
+// directMailUnder stores, as the test writer, a source on sid's direct subject under the tests'
+// project and the raw publication id msgID, and returns its sequence.
+func (w *world) directMailUnder(t *testing.T, sid, msgID string) uint64 {
 	t.Helper()
-	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
+	header := natsgo.Header{}
+	header.Set(jetstream.MsgIDHeader, msgID)
+	return w.publish(t, w.writer, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Header: header, Data: mailBody})
+}
+
+// mailCopyID is the copy id of the copy into sid's mailbox in its context named n of a direct mail
+// directMailUnder stores under msgID.
+func mailCopyID(t *testing.T, sid, n, msgID string) string {
+	t.Helper()
+	digest, err := native.ComputePublicationDigest(native.StatedSender(mailBody), native.MsgIDPublicationID(msgID), contracts.AgentSubject(project, sid))
 	if err != nil {
-		t.Fatalf("read %s: %v", stream, err)
+		t.Fatalf("the publication digest of the mail under %s: %v", msgID, err)
 	}
-	return s.CachedInfo().State.LastSeq
-}
-
-// streamBytes is stream's stored bytes, as its leader answers.
-func (w *world) streamBytes(t *testing.T, stream string) uint64 {
-	t.Helper()
-	s, err := w.ops.JetStream(stream).Stream(testnats.Context(t), stream)
+	id, err := native.CopyID(digest, mailboxOf(t, sid, n))
 	if err != nil {
-		t.Fatalf("read %s's bytes: %v", stream, err)
+		t.Fatalf("the copy id of the mail under %s: %v", msgID, err)
 	}
-	return s.CachedInfo().State.Bytes
+	return id
 }
 
-// fillTo stores filler in ENVOY_MAILBOXES as the test writer until the stream, whose byte limit is
-// limit, holds room for room bytes and less than a filler message more: messages of 1 KiB, then
-// one of the size that leaves room.
-func (w *world) fillTo(t *testing.T, limit, room uint64) {
+// roleCopies stores, as the role-service stand-in, a role copy under each raw publication id of
+// msgIDs, in order, on a role mailbox no context of a test follows, with the header the role
+// service writes: a message of ENVOY_MAILBOXES under each id that is no copy of fan-out's.
+func (w *world) roleCopies(t *testing.T, msgIDs ...string) {
 	t.Helper()
-	subject := fillerSubject(t, native.MailboxStream)
-	overhead := softlimit.StoredSize(subject, nil, nil)
-	store := func(data []byte) {
-		ack, err := w.writer.Publish(testnats.Context(t), subject, data)
-		if err != nil || ack.Stream != native.MailboxStream {
-			t.Fatalf("store filler on %s: %+v, %v", subject, ack, err)
-		}
-	}
-	full := uint64(1 << 10)
-	for {
-		left := limit - w.streamBytes(t, native.MailboxStream) - room
-		switch {
-		case left >= overhead+full:
-			store(make([]byte, full))
-		case left > overhead:
-			store(make([]byte, left-overhead))
-			return
-		default:
-			return
-		}
-	}
-}
-
-// deleteOneFiller takes one of ENVOY_MAILBOXES' filler messages away, as the operator: room for
-// what waits returns.
-func (w *world) deleteOneFiller(t *testing.T) {
-	t.Helper()
-	filler := w.messagesOn(t, native.MailboxStream, fillerSubject(t, native.MailboxStream))
-	if len(filler) == 0 {
-		t.Fatalf("ENVOY_MAILBOXES holds no filler to take away")
+	mailbox, err := native.RoleMailboxSubject(project, "implementer")
+	if err != nil {
+		t.Fatalf("the role mailbox subject: %v", err)
 	}
 	s, err := w.ops.JetStream(native.MailboxStream).Stream(testnats.Context(t), native.MailboxStream)
 	if err != nil {
 		t.Fatalf("read %s: %v", native.MailboxStream, err)
 	}
-	if err := s.DeleteMsg(testnats.Context(t), filler[0].Sequence); err != nil {
-		t.Fatalf("delete the filler at %d: %v", filler[0].Sequence, err)
+	var last uint64
+	if msgs := w.messagesOn(t, native.MailboxStream, mailbox); len(msgs) > 0 {
+		last = msgs[len(msgs)-1].Sequence
+	}
+	for _, msgID := range msgIDs {
+		headers, err := native.BuildRoleCopyHeader(native.RoleCopy{
+			OriginSubject:   "notifications.team.role-test",
+			Sender:          "ses_role_sender",
+			PublicationID:   native.MsgIDPublicationID(msgID),
+			OriginProject:   project,
+			MailboxSubject:  mailbox,
+			MailboxStreamID: s.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey],
+			Predecessor:     last,
+		})
+		if err != nil {
+			t.Fatalf("build the role copy header: %v", err)
+		}
+		header := natsgo.Header(headers.Map())
+		header.Set(jetstream.MsgIDHeader, msgID)
+		ack, err := w.role.PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: mailbox, Header: header, Data: []byte(`{"test":"role copy"}`)})
+		if err != nil || ack.Duplicate {
+			t.Fatalf("the role service's role copy under %s: %+v, %v", msgID, ack, err)
+		}
+		last = ack.Sequence
 	}
 }

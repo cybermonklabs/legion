@@ -28,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
-	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -41,8 +40,6 @@ const (
 	quiet       = "notifications.team.nobody"
 	stateStream = "KV_" + topology.FanoutStateBucket
 )
-
-var unbounded = softlimit.Settings{SoftLimit: 1 << 50, ReadingAge: time.Hour, WriterBytes: 1 << 50}
 
 // world is the fence proof's cluster, with the account layout of fan-out's rig: fanout is a
 // connection as fan-out's storage user, ops the operator's connections to each store account, and
@@ -128,28 +125,13 @@ func (w *world) identity(stream string) string {
 	return s.CachedInfo().Config.Metadata[bus.StreamIDMetadataKey]
 }
 
-func (w *world) config(conn *natsgo.Conn, partition uint32, holder string) store.Config {
-	w.t.Helper()
-	client := &bus.Client{Conn: conn}
-	admit := func(stream string) *softlimit.Writer {
-		writer, err := softlimit.New(stream, unbounded, func(ctx context.Context) (uint64, error) {
-			status, err := client.StreamStatus(ctx, stream, "")
-			return status.Bytes, err
-		})
-		if err != nil {
-			w.t.Fatal(err)
-		}
-		if err := writer.Read(w.ctx()); err != nil {
-			w.t.Fatal(err)
-		}
-		return writer
-	}
-	return store.Config{Partition: partition, Holder: holder, Mailboxes: admit(native.MailboxStream), Notifications: admit(bus.Stream)}
+func (w *world) config(partition uint32, holder string) store.Config {
+	return store.Config{Partition: partition, Holder: holder}
 }
 
 func (w *world) acquire(conn *natsgo.Conn, partition uint32, holder string) *store.Owner {
 	w.t.Helper()
-	o, err := store.Acquire(w.ctx(), conn, w.config(conn, partition, holder))
+	o, err := store.Acquire(w.ctx(), conn, w.config(partition, holder))
 	if err != nil {
 		w.t.Fatalf("acquire %s: %v", holder, err)
 	}
@@ -240,15 +222,15 @@ func (w *world) move(enabled bool) {
 	w.moves++
 }
 
-func (w *world) checkFences() {
+// checkFences fails the test unless the mailbox fence holds at most two versions, and, where
+// cleaned, one: once the cleanup of the owner whose takeover stored its newest version has ended
+// (store.Owner.CleanUpFence). The copy fence keeps each version until ENVOY_NOTIFICATIONS' age
+// removes it, so it has no such bound.
+func (w *world) checkFences(cleaned bool) {
 	w.t.Helper()
-	for _, f := range []store.Fence{
-		{Stream: bus.Stream, Subject: native.CopyFenceSubject(0)},
-		{Stream: native.MailboxStream, Subject: native.MailboxFenceSubject(0)},
-	} {
-		if versions := w.messages(f.Stream, f.Subject); len(versions) != 1 {
-			w.t.Fatalf("between acquisitions %s holds %d versions, want one", f.Subject, len(versions))
-		}
+	subject := native.MailboxFenceSubject(0)
+	if versions := w.messages(native.MailboxStream, subject); len(versions) > 2 || cleaned && len(versions) != 1 {
+		w.t.Fatalf("%s holds %d versions, want at most two, and one once its owner's cleanup has ended (ended: %t)", subject, len(versions), cleaned)
 	}
 }
 
@@ -263,7 +245,7 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 	for boundary := 1; boundary <= steps; boundary++ {
 		w.move(moving)
 		conn := w.hub.Connect(w.t, w.hub.Fanout)
-		c, err := store.NewContender(w.ctx(), conn, w.config(conn, partition, fmt.Sprintf("crash-%d-%d", partition, boundary)))
+		c, err := store.NewContender(w.ctx(), conn, w.config(partition, fmt.Sprintf("crash-%d-%d", partition, boundary)))
 		if err != nil {
 			w.t.Fatal(err)
 		}
@@ -291,7 +273,7 @@ func (w *world) crashAcquisitions(partition uint32, afterTerm uint64, moving boo
 		}
 		conn.Close()
 		if partition == 0 {
-			w.checkFences()
+			w.checkFences(false)
 		}
 	}
 	return afterTerm
@@ -408,7 +390,10 @@ func (w *world) provePausedHolder(moving bool) {
 	if err := old.Hold(eligible.Seq, store.Delivery{Ack: func() error { t.Error("a stopped holder acknowledged a source"); return nil }}); !errors.Is(err, store.ErrStateWriteRefused) {
 		t.Fatalf("a stopped holder accepted an acknowledgement: %v", err)
 	}
-	w.checkFences()
+	if err := newOwner.CleanUpFence(w.ctx()); err != nil {
+		t.Fatalf("the completed takeover's cleanup: %v", err)
+	}
+	w.checkFences(true)
 	w.startArm(nil)
 	w.awaitCheckpoint(eligible.Seq)
 	w.requireCopies(c, eligible.Seq)
@@ -598,7 +583,7 @@ type armRun struct{ stop func() }
 
 func (w *world) startArm(fake *clocktest.Fake) *armRun {
 	w.t.Helper()
-	cfg := scan.Config{Partitions: 1, Holder: "real-" + w.arm, Mailboxes: unbounded, Notifications: unbounded,
+	cfg := scan.Config{Partitions: 1, Holder: "real-" + w.arm,
 		ContextCap: 8, ScopePermits: native.ScopePermits, Visibility: privateProjects{}, Authority: w.authority}
 	if fake != nil {
 		cfg.Clock = fake
