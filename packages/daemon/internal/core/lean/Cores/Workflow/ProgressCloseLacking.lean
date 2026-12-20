@@ -819,7 +819,8 @@ theorem githubDecides_mainView {a b : State} (ha : a.attests = b.attests)
     githubDecides a t (attestedInputs a t p) = githubDecides b t (attestedInputs b t p) := by
   have hsh : a.tasks.map DoneOnly.shape = b.tasks.map DoneOnly.shape := by
     have := congrArg (List.map fun v : String × List String × List LineStep × Bool => (v.1, v.2.1, v.2.2.1)) hv
-    simpa [List.map_map, Function.comp_def, mainView, DoneOnly.shape] using this
+    rw [List.map_map, List.map_map] at this
+    exact this
   have hm : a.tasks.map onMain = b.tasks.map onMain := by
     have := congrArg (List.map fun v : String × List String × List LineStep × Bool => v.2.2.2) hv
     simpa [List.map_map, Function.comp_def, mainView] using this

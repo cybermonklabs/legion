@@ -6785,14 +6785,14 @@
       "test": "TestLean_Faults_LinkedRejectionReport_planted1_staleOwnEvidence"
     },
     {
-      "name": "Workflow.Faults.LinkedRejectionReport.control_reviewRoundOpen",
+      "name": "Workflow.Faults.LinkedRejectionReport.control_movesOn",
       "module": "Cores.Workflow.Faults.LinkedRejectionReport",
-      "test": "TestLean_Faults_LinkedRejectionReport_control_reviewRoundOpen"
+      "test": "TestLean_Faults_LinkedRejectionReport_control_movesOn"
     },
     {
-      "name": "Workflow.Faults.LinkedRejectionReport.b1_review_told",
+      "name": "Workflow.Faults.LinkedRejectionReport.b1_review_onMain",
       "module": "Cores.Workflow.Faults.LinkedRejectionReport",
-      "test": "TestLean_Faults_LinkedRejectionReport_b1_review_told"
+      "test": "TestLean_Faults_LinkedRejectionReport_b1_review_onMain"
     },
     {
       "name": "Workflow.Faults.ProgressLinkedRejection.refutes",
