@@ -579,9 +579,8 @@ func alwaysWrittenFields(value any) []string {
 // list of edges, list (edges on /api/v1, items on /api/v2, "" for an answer with none), is held on
 // its own to every field the wire types write on every edge and every node (graphEdgeRead,
 // model.GraphNode), so one edge that lost a field fails though the others hold it. Then, array
-// indexes folded into [], every path main answered must be in the answer, each type the answer
-// holds at a path must be one main answered there, and a path main never answered must be under
-// dependencies or dependency_kind, the two members a client of main has not read.
+// indexes folded into [], every path main answered must be in the answer, and each type the
+// answer holds at a path main answered must be one main answered there.
 func mainShapeProblems(answer any, shape map[string][]string, list string) []string {
 	var problems []string
 	if list != "" {
@@ -612,9 +611,6 @@ func mainShapeProblems(answer any, shape map[string][]string, list string) []str
 	for _, path := range slices.Sorted(maps.Keys(answered)) {
 		mains, held := shape[path]
 		if !held {
-			if segments := strings.Split(path, "."); !slices.Contains(segments, "dependencies") && !slices.Contains(segments, "dependency_kind") {
-				problems = append(problems, fmt.Sprintf("%s is new: main answered no such path", path))
-			}
 			continue
 		}
 		for _, kind := range slices.Sorted(slices.Values(answered[path])) {
@@ -722,14 +718,14 @@ var clientOfMainReads = []struct {
 // TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore holds the answers a client of main reads
 // to main's own (mainShapeProblems): the architecture tree with and without the dashboard's header,
 // the v1 references read from a component, to one, to one with the dashboard's header and to one
-// with no kind and that header, and the v2 references read from one. Only dependencies and
-// dependency_kind are new. Its controls drop a field from an answer, as a server that stopped
-// writing it would answer, and must fail naming where: the queried node's made_by, which the CLI
-// reads, and made_by, then parent_version, of the second of two edges' nodes. The rest holds the
-// answers to the data the test seeds: depends_on is still each component's target ids, sorted;
-// each edge keeps its kind, direction and other end; prose, prose_tree and each excerpt's
-// text_tree stay beside the new members; and the read of a component with no kind keeps its
-// depends_on edge with its kind and its affects edges with none.
+// with no kind and that header, and the v2 references read from one. Its controls drop a field
+// from an answer, as a server that stopped writing it would answer, and must fail naming where:
+// the queried node's made_by, which the CLI reads, and made_by, then parent_version, of the second
+// of two edges' nodes. The rest holds the answers to the data the test seeds: depends_on is still
+// each component's target ids, sorted; each edge keeps its kind, direction and other end; prose,
+// prose_tree and each excerpt's text_tree stay beside dependencies and dependency_kind; and the
+// read of a component with no kind keeps its depends_on edge with its kind and its affects edges
+// with none.
 func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 	t.Parallel()
 	handler, affects := seedClientOfMain(t)

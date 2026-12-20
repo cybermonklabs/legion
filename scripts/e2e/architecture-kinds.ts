@@ -14,7 +14,7 @@
 // so a run on it differs from a run on the checkout's notes in how each note writes its kinds
 // alone: the negative control names the checkout's notes rewritten in the list form the base
 // commit's parser reads, and a base server, which answers no kind, then fails at the edge
-// comparison rather than at the sync (scripts/e2e/README.md, architecture-kinds.sh).
+// comparison rather than at the sync (scripts/e2e/docs/architecture-kinds.md, "Negative control").
 //
 // ARCHITECTURE_KINDS_E2E_FACTS names a file the driver keeps one line of facts in, which the shell
 // script's last line carries: the source's commit and last_error, and the edges by kind, as the

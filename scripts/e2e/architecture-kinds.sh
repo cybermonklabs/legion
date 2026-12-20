@@ -39,7 +39,8 @@
 # checkout's own notes write. Together the two are this change's negative control: a DISPATCH_BIN
 # built from the base commit, which reads no kind, given the checkout's notes rewritten in the list
 # form that commit's parser reads, takes them at the sync and fails at the edge comparison, since
-# it answers no kind (scripts/e2e/README.md, architecture-kinds.sh, says how to make both).
+# it answers no kind (scripts/e2e/docs/architecture-kinds.md, "Negative control", says how to
+# make both).
 #
 # The ports are ARCHITECTURE_KINDS_E2E_DISPATCH_PORT (19091), ARCHITECTURE_KINDS_E2E_ENVOY_PORT
 # (19093) and ARCHITECTURE_KINDS_E2E_GITHUB_PORT (19095), each refused when something already
