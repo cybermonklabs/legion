@@ -1206,7 +1206,7 @@ exports_files(
 # keep
 step_test(
     name = "merge_window_image",
-    timeout = "long",  # longest CI run: 155.3 s (earlier runs; 129.1 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 155.3 s (earlier runs; 129.2 s in runs 50601219288 50613743207 50622632621)
     command = [
         "bash",
         "packages/envoy/merge-window-image.sh",
@@ -1444,7 +1444,7 @@ step_test(
 # keep
 harness_test(
     name = "smoke_image_notices_test",
-    timeout = "short",  # longest CI run: 0.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 0.9 s (runs 50601219288 50613743207 50622632621)
     src = "smoke-image-notices.test.sh",
     data = ["smoke-image-notices.sh"],
 )
@@ -1530,7 +1530,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_google",
-    timeout = "long",  # longest CI run: 400.7 s (earlier runs; 219.3 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 400.7 s (earlier runs; 219.4 s in runs 50601219288 50613743207 50622632621)
     args = [
         "--in",
         "packages/envoy",
@@ -1556,7 +1556,7 @@ with_tools_test(
 # keep
 with_tools_test(
     name = "go_vet_cipher_no_github",
-    timeout = "eternal",  # longest CI run: 594.0 s (earlier runs; 285.5 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 594.0 s (earlier runs; 285.6 s in runs 50601219288 50613743207 50622632621)
     args = [
         "--in",
         "packages/envoy",
@@ -1684,7 +1684,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "gofmt",
-    timeout = "moderate",  # longest CI run: 51.9 s (earlier runs; 35.2 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 51.9 s (earlier runs; 35.3 s in runs 50601219288 50613743207 50622632621)
     args = ["packages/envoy"],
     tags = ["x86_64"],
     test = ":gofmt_command",
@@ -1702,7 +1702,7 @@ with_tools_test(
 # keep
 step_test(
     name = "pack_envoy_binaries",
-    timeout = "long",  # longest CI run: 201.4 s (earlier runs; 160.6 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 201.4 s (earlier runs; 160.7 s in runs 50601219288 50613743207 50622632621)
     command = [
         "bash",
         "scripts/pack-envoy-binaries.sh",

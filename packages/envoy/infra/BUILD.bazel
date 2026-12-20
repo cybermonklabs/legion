@@ -100,7 +100,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "go_vet_live",
-    timeout = "long",  # longest CI run: 247.9 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 248.0 s (runs 50601219288 50613743207 50622632621)
     args = [
         "--in",
         "packages/envoy/infra",

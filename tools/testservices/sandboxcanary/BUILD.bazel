@@ -7,7 +7,7 @@ load("//bazel/go:defs.bzl", "go_test", "go_test_part")
 # runs it; CI's selection keeps manual tests, so a test leg runs it.
 go_test(
     name = "sandboxcanary_test",
-    timeout = "short",  # longest CI run: 0.5 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 0.6 s (runs 50601219288 50613743207 50622632621)
     srcs = ["canary_test.go"],
     tags = [
         "block-network",

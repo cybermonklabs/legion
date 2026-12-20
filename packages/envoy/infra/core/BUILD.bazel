@@ -25,7 +25,7 @@ go_library(
 
 go_test(
     name = "core_test",
-    timeout = "short",  # longest CI run: 8.5 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 8.6 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "allowed_hosts_agreement_test.go",
         "bucket_raise_test.go",

@@ -45,7 +45,7 @@ go_binary(
 
 go_test(
     name = "ci-test-results_test",
-    timeout = "moderate",  # longest CI run: 22.7 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 22.8 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "measurement_test.go",
         "reading_test.go",

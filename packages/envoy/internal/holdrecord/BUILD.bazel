@@ -21,7 +21,7 @@ go_library(
 
 go_test(
     name = "holdrecord_test",
-    timeout = "long",  # longest CI run: 156.4 s (earlier runs; 34.2 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 156.4 s (earlier runs; 34.3 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "barrier_test.go",
         "client_test.go",

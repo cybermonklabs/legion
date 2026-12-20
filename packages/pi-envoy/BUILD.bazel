@@ -105,7 +105,7 @@ bun_test(
 # a model request: people's answers, stale asks, the ask self-check and the dispatch-first skill.
 bun_test(
     name = "bun_test_answers_omp",
-    timeout = "eternal",  # longest CI run: 664.5 s (earlier runs; 173.2 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 664.5 s (earlier runs; 173.3 s in runs 50601219288 50613743207 50622632621)
     srcs = _ANSWERS_OMP,
     before = _SAME_TEST_SCRIPT,
     data = _SUITE_DATA,
@@ -186,7 +186,7 @@ _STALL_ENV = {
 # route-answers, so the copy holds the API document, as for bun_test (API_GENERATED).
 bun_test(
     name = "bun_test_stall",
-    timeout = "moderate",  # longest CI run: 41.3 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 41.4 s (runs 50601219288 50613743207 50622632621)
     srcs = ["extensions/envoy.test.ts"],
     bun_args = [
         "extensions/envoy.test.ts",

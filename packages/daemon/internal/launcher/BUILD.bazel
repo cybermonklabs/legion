@@ -69,7 +69,7 @@ go_library(
 
 go_test(
     name = "launcher_test",
-    timeout = "eternal",  # longest CI run: 713.5 s (earlier runs; 419.4 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 713.5 s (earlier runs; 419.5 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "childstarts_test.go",
         "claude_opening_test.go",

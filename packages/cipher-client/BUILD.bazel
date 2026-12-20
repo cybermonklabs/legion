@@ -3,7 +3,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # Job test-arm64: the package's test script (`bun run test`).
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # longest CI run: 76.0 s (earlier runs; 69.1 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 76.0 s (earlier runs; 69.2 s in runs 50601219288 50613743207 50622632621)
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],

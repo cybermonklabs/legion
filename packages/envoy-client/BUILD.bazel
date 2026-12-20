@@ -51,7 +51,7 @@ _LONG = [
 # assembles from the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest CI run: 612.1 s (earlier runs; 219.0 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 612.1 s (earlier runs; 219.1 s in runs 50601219288 50613743207 50622632621)
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _LONG,
@@ -133,7 +133,7 @@ _STALL_TAGS = [
 # sized).
 bun_test(
     name = "bun_test_nats_stall",
-    timeout = "moderate",  # longest CI run: 105.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 105.1 s (runs 50601219288 50613743207 50622632621)
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -148,7 +148,7 @@ bun_test(
 # script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
-    timeout = "moderate",  # longest CI run: 84.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 84.3 s (runs 50601219288 50613743207 50622632621)
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -200,7 +200,7 @@ bun_test(
 # test/route-answers.ts, so the copy holds the API document (API_GENERATED).
 bun_test(
     name = "bun_test_ci_report",
-    timeout = "long",  # longest CI run: 256.9 s (earlier runs; 75.9 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 256.9 s (earlier runs; 76.0 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -285,7 +285,7 @@ bun_test(
 # glob leaves it out and this target runs it by path.
 bun_test(
     name = "stack_commands_bundle",
-    timeout = "short",  # longest CI run: 2.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 2.3 s (runs 50601219288 50613743207 50622632621)
     srcs = ["test/stack-commands-bundle.ts"],
     bun_args = [
         "--timeout",

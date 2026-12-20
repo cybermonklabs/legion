@@ -137,7 +137,7 @@ def release_targets():
     # PyYAML.
     tool_harness_test(
         name = "check_changelog_fragments_test",
-        timeout = "short",  # longest CI run: 3.1 s (runs 50601219288 50613743207 50622632621)
+        timeout = "short",  # longest CI run: 3.2 s (runs 50601219288 50613743207 50622632621)
         src = "check-changelog-fragments.test.sh",
         data = [
             "check-changelog-fragments.py",
@@ -186,7 +186,7 @@ def release_targets():
     # that read-only, so no-sandbox, as check_legion_release_paths_test above.
     harness_test(
         name = "release_build_legion_test",
-        timeout = "moderate",  # longest CI run: 33.7 s (earlier runs; 28.9 s in runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 33.7 s (earlier runs; 29.0 s in runs 50601219288 50613743207 50622632621)
         src = "release-build-legion.test.sh",
         data = [
             "release-build-legion.sh",
@@ -202,7 +202,7 @@ def release_targets():
     # with the changie on PATH (.github/actions/install-changie).
     harness_test(
         name = "release_push_fold_check",
-        timeout = "moderate",  # longest CI run: 60.5 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 60.6 s (runs 50601219288 50613743207 50622632621)
         src = "release-push.sh",
         args = [
             "fold-check",

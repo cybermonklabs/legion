@@ -71,7 +71,7 @@ go_test_part(
 # keep
 step_test(
     name = "airlock_model",
-    timeout = "moderate",  # longest CI run: 88.8 s (earlier runs; 63.4 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 88.8 s (earlier runs; 63.5 s in runs 50601219288 50613743207 50622632621)
     command = [
         "bash",
         "-c",

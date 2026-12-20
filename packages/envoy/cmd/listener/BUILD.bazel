@@ -862,7 +862,7 @@ go_tagged_test(
 # keep
 go_tagged_test(
     name = "listener_serverchange_test",
-    timeout = "long",  # longest CI run: 148.1 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 148.2 s (runs 50601219288 50613743207 50622632621)
     of = "listener_test",
     deadline = 900,
     services = [],
@@ -965,7 +965,7 @@ go_test_part(
 # keep
 go_test(
     name = "listener_source_guards_test",
-    timeout = "short",  # longest CI run: 8.3 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 8.4 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "edge_link_guard_test.go",
         "inbox_prefix_test.go",

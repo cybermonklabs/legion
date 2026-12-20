@@ -24,7 +24,7 @@ exports_files(
 # checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",
-    timeout = "moderate",  # longest CI run: 74.3 s (earlier runs; 6.4 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 74.3 s (earlier runs; 6.5 s in runs 50601219288 50613743207 50622632621)
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
@@ -87,7 +87,7 @@ harness_test(
 # holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
-    timeout = "moderate",  # longest CI run: 57.6 s (earlier runs; 22.0 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 57.6 s (earlier runs; 22.1 s in runs 50601219288 50613743207 50622632621)
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",

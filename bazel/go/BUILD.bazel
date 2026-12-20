@@ -48,7 +48,7 @@ exports_files(
 # deadline's TERM is kept, and the seconds left of a deadline the inner reads as TEST_TIMEOUT.
 harness_test(
     name = "wrapper_test",
-    timeout = "short",  # longest CI run: 10.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 10.1 s (runs 50601219288 50613743207 50622632621)
     src = "wrapper.test.sh",
     data = [
         "wrapper.sh",
@@ -62,7 +62,7 @@ harness_test(
 # without GO_TEST_WRAP_TESTV=1 in and outside CI; and the calls it cannot judge.
 harness_test(
     name = "required_cases_check_test",
-    timeout = "short",  # longest CI run: 0.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 0.9 s (runs 50601219288 50613743207 50622632621)
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
 )

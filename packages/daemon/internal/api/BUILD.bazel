@@ -546,7 +546,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_merge_order_test",
-    timeout = "short",  # longest CI run: 10.9 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 11.0 s (runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",
@@ -568,7 +568,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_census_test",
-    timeout = "moderate",  # longest CI run: 26.3 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 26.4 s (runs 50601219288 50613743207 50622632621)
     of = "api_test",
     args = [
         "-test.run",

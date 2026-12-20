@@ -31,7 +31,7 @@ filegroup(
 # Its two control edits copy this tree's airlock.go and anthropicfederation.go.
 harness_test(
     name = "airlock_check_test",
-    timeout = "short",  # longest CI run: 8.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 8.1 s (runs 50601219288 50613743207 50622632621)
     src = "airlock-check.test.sh",
     data = [
         ":files",
@@ -63,7 +63,7 @@ harness_test(
 # database or model).
 harness_test(
     name = "airlock_mutants_test",
-    timeout = "short",  # longest CI run: 5.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 5.1 s (runs 50601219288 50613743207 50622632621)
     src = "airlock-mutants.test.sh",
     data = [":files"],
     deadline = 900,
@@ -92,7 +92,7 @@ harness_test(
 # backends the counter names from the secret store's backend list.
 harness_test(
     name = "backend_count_test",
-    timeout = "short",  # longest CI run: 2.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 2.1 s (runs 50601219288 50613743207 50622632621)
     src = "backend-count.test.sh",
     data = [
         ":files",
@@ -122,7 +122,7 @@ harness_test(
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
-    timeout = "moderate",  # longest CI run: 28.9 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 29.0 s (runs 50601219288 50613743207 50622632621)
     src = "callout-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -184,7 +184,7 @@ harness_test(
 # network).
 harness_test(
     name = "dev_broker_test",
-    timeout = "moderate",  # longest CI run: 38.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 38.9 s (runs 50601219288 50613743207 50622632621)
     src = "dev-broker.test.sh",
     data = [":files"],
     deadline = 900,
@@ -212,7 +212,7 @@ harness_test(
 # no real Postgres or network), one run of the driver.
 harness_test(
     name = "dev_stack_test",
-    timeout = "short",  # longest CI run: 5.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 5.7 s (runs 50601219288 50613743207 50622632621)
     src = "dev-stack.test.sh",
     data = [
         ":files",
@@ -226,7 +226,7 @@ harness_test(
 # related-recall.sh share (the real curl against a fake Dispatch in Python on 127.0.0.1; no stack).
 harness_test(
     name = "dispatch_export_test",
-    timeout = "short",  # longest CI run: 2.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 2.1 s (runs 50601219288 50613743207 50622632621)
     src = "dispatch-export.test.sh",
     data = [":files"],
     deadline = 900,
@@ -269,7 +269,7 @@ harness_test(
 # the hub's authorization callout golden of infra/core.
 harness_test(
     name = "legacy_subjects_gate_test",
-    timeout = "moderate",  # longest CI run: 82.5 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 82.6 s (runs 50601219288 50613743207 50622632621)
     src = "legacy-subjects-gate.test.sh",
     data = [
         ":files",
@@ -307,7 +307,7 @@ harness_test(
 # agent-secrets, bun and psql).
 harness_test(
     name = "project_secrets_check_test",
-    timeout = "moderate",  # longest CI run: 44.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 44.7 s (runs 50601219288 50613743207 50622632621)
     src = "project-secrets-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -341,7 +341,7 @@ harness_test(
 # no network or Go build).
 harness_test(
     name = "scrub_github_fixture_test",
-    timeout = "moderate",  # longest CI run: 25.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 25.3 s (runs 50601219288 50613743207 50622632621)
     src = "scrub-github-fixture.test.sh",
     data = [
         ":files",
@@ -355,7 +355,7 @@ harness_test(
 # network).
 harness_test(
     name = "store_live_check_test",
-    timeout = "short",  # longest CI run: 2.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 2.9 s (runs 50601219288 50613743207 50622632621)
     src = "store-live-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -731,7 +731,7 @@ harness_test(
 # keep
 harness_test(
     name = "forced_order_linked_test",
-    timeout = "eternal",  # longest CI run: 602.8 s (earlier runs; 512.8 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 602.8 s (earlier runs; 512.9 s in runs 50601219288 50613743207 50622632621)
     src = "forced-order.sh",
     args = [
         "-C",
@@ -883,7 +883,7 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
-    timeout = "moderate",  # longest CI run: 15.5 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 15.6 s (runs 50601219288 50613743207 50622632621)
     command = [
         "bun",
         "x",
@@ -909,7 +909,7 @@ bun_script_test(
 # 900-second deadline.
 bun_script_test(
     name = "count_filters",
-    timeout = "long",  # longest CI run: 207.1 s (earlier runs; 24.5 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 207.1 s (earlier runs; 24.6 s in runs 50601219288 50613743207 50622632621)
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
@@ -999,7 +999,7 @@ sh_binary(
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
-        timeout = "long",  # longest CI run: 397.3 s (runs 50601219288 50613743207 50622632621, dispatch_previous_build)
+        timeout = "long",  # longest CI run: 397.4 s (runs 50601219288 50613743207 50622632621, dispatch_previous_build)
         command = [
             "packages/envoy/scripts/dispatch-build-prepare.sh",
             "builder",

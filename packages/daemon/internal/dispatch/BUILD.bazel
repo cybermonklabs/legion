@@ -30,7 +30,7 @@ APPROVAL_SCAN = ["TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory"]
 
 go_test(
     name = "dispatch_test",
-    timeout = "short",  # longest CI run: 3.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 3.7 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "approval_readers_test.go",
         "artifact_changes_test.go",

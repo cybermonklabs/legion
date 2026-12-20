@@ -77,7 +77,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "eternal",  # longest CI run: 568.2 s (earlier runs; 422.8 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 568.2 s (earlier runs; 422.9 s in runs 50601219288 50613743207 50622632621)
     # A new migration's tests need no shared source-list edit. Gazelle preserves this glob.
     srcs = glob(["*_test.go"]),  # keep
     data = [

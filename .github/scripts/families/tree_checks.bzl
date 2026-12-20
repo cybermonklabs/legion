@@ -193,7 +193,7 @@ def tree_checks_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "check_private_names_test",
-        timeout = "long",  # longest CI run: 169.7 s (earlier runs; 124.9 s in runs 50601219288 50613743207 50622632621)
+        timeout = "long",  # longest CI run: 169.7 s (earlier runs; 125.0 s in runs 50601219288 50613743207 50622632621)
         src = "check-private-names.test.sh",
         data = [
             "check-pr-text.sh",
@@ -260,7 +260,7 @@ def tree_checks_targets():
     # Job test-arm64: the kept-for-one-release list check.
     harness_test(
         name = "check_kept_for_one_release_test",
-        timeout = "short",  # longest CI run: 1.2 s (runs 50601219288 50613743207 50622632621)
+        timeout = "short",  # longest CI run: 1.3 s (runs 50601219288 50613743207 50622632621)
         src = "check-kept-for-one-release.test.sh",
         data = [
             "check-kept-for-one-release.sh",
@@ -300,7 +300,7 @@ def tree_checks_targets():
     # install's inputs, and runs its Biome.
     bun_script_test(
         name = "check_biome_tree_test",
-        timeout = "moderate",  # longest CI run: 41.1 s (earlier runs; 15.2 s in runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 41.1 s (earlier runs; 15.3 s in runs 50601219288 50613743207 50622632621)
         command = [
             "bash",
             ".github/scripts/check-biome-tree.test.sh",
@@ -316,7 +316,7 @@ def tree_checks_targets():
     # Job test-arm64: the daemon API contract number check.
     harness_test(
         name = "check_daemon_api_contract_test",
-        timeout = "long",  # longest CI run: 215.7 s (earlier runs; 58.4 s in runs 50601219288 50613743207 50622632621)
+        timeout = "long",  # longest CI run: 215.7 s (earlier runs; 58.5 s in runs 50601219288 50613743207 50622632621)
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
@@ -339,7 +339,7 @@ def tree_checks_targets():
     # Job test-arm64: the repository path derivation.
     harness_test(
         name = "repo_paths_test",
-        timeout = "short",  # longest CI run: 0.5 s (runs 50601219288 50613743207 50622632621)
+        timeout = "short",  # longest CI run: 0.6 s (runs 50601219288 50613743207 50622632621)
         src = "repo-paths.test.sh",
         data = [
             "repo-paths.sh",
@@ -452,7 +452,7 @@ def tree_checks_targets():
     # packages/claude-envoy and packages/test-fixtures with the root configuration.
     harness_test(
         name = "check_biome_tree",
-        timeout = "moderate",  # longest CI run: 95.9 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 96.0 s (runs 50601219288 50613743207 50622632621)
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
@@ -500,7 +500,7 @@ def tree_checks_targets():
     # install writes into the checkout, and reads every Dockerfile of the tree.
     harness_test(
         name = "check_image_build_inputs",
-        timeout = "moderate",  # longest CI run: 60.8 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 60.9 s (runs 50601219288 50613743207 50622632621)
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],
@@ -513,7 +513,7 @@ def tree_checks_targets():
     # registry to resolve what the lockfile does not hold: requires-network.
     bun_script_test(
         name = "check_bun_lock",
-        timeout = "short",  # longest CI run: 0.5 s (runs 50601219288 50613743207 50622632621)
+        timeout = "short",  # longest CI run: 0.6 s (runs 50601219288 50613743207 50622632621)
         command = [
             "bash",
             ".github/scripts/check-bun-lock.sh",
@@ -537,7 +537,7 @@ def tree_checks_targets():
     # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
     harness_test(
         name = "check_daemon_api_contract",
-        timeout = "short",  # longest CI run: 2.0 s (runs 50601219288 50613743207 50622632621)
+        timeout = "short",  # longest CI run: 2.1 s (runs 50601219288 50613743207 50622632621)
         src = "with-legion-base.sh",
         args = [
             "DAEMON_API_CONTRACT_BASE",
@@ -566,7 +566,7 @@ def tree_checks_targets():
     # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     harness_test(
         name = "shellcheck_changed",
-        timeout = "eternal",  # longest CI run: 730.7 s (earlier runs; 370.8 s in runs 50601219288 50613743207 50622632621)
+        timeout = "eternal",  # longest CI run: 730.7 s (earlier runs; 370.9 s in runs 50601219288 50613743207 50622632621)
         src = "with-legion-base.sh",
         args = [
             "BASE",

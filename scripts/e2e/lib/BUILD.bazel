@@ -85,7 +85,7 @@ bun_test(
 # scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest CI run: 71.7 s (earlier runs; 42.9 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 71.7 s (earlier runs; 43.0 s in runs 50601219288 50613743207 50622632621)
     command = [
         "bun",
         "x",
@@ -126,7 +126,7 @@ bun_script_test(
 # keep
 harness_test(
     name = "gofmt",
-    timeout = "short",  # longest CI run: 0.4 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 0.5 s (runs 50601219288 50613743207 50622632621)
     src = "//.github/scripts:gofmt-check.sh",
     args = ["scripts/e2e/lib"],
     data = glob(["*.go"]) + ["//:go_work"],

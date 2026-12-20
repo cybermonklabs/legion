@@ -30,7 +30,7 @@ go_library(
 
 go_test(
     name = "answerloop_test",
-    timeout = "moderate",  # longest CI run: 53.7 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 53.8 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "classify_test.go",
         "delivery_test.go",

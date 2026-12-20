@@ -72,7 +72,7 @@ def github_targets():
     # stand-in merge-bot-check).
     harness_test(
         name = "ci_ok_untouched_test",
-        timeout = "short",  # longest CI run: 2.1 s (runs 50601219288 50613743207 50622632621)
+        timeout = "short",  # longest CI run: 2.2 s (runs 50601219288 50613743207 50622632621)
         src = "ci-ok-untouched.test.sh",
         data = [
             "ci-ok-untouched.sh",
@@ -116,7 +116,7 @@ def github_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "find_pr_payload_test",
-        timeout = "moderate",  # longest CI run: 20.3 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 20.4 s (runs 50601219288 50613743207 50622632621)
         src = "find-pr-payload.test.sh",
         data = [
             "edited-migrations-base.sh",
@@ -145,7 +145,7 @@ def github_targets():
     # served through file://, a stand-in gh), and the steps of ci.yaml that run it.
     harness_test(
         name = "group_held_test",
-        timeout = "moderate",  # longest CI run: 24.6 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 24.7 s (runs 50601219288 50613743207 50622632621)
         src = "group-held.test.sh",
         data = [
             "group-held.sh",
@@ -158,7 +158,7 @@ def github_targets():
     # histories.
     harness_test(
         name = "main_bypass_check_test",
-        timeout = "moderate",  # longest CI run: 64.6 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 64.7 s (runs 50601219288 50613743207 50622632621)
         src = "main-bypass-check.test.sh",
         data = native.glob(["testdata/main-bypass-check/**"]) + [
             "gh-read.sh",

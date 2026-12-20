@@ -52,7 +52,7 @@ bun_test(
 # shorter ends it.
 bun_test(
     name = "bun_test_jj_attribution",
-    timeout = "short",  # longest CI run: 6.3 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 6.4 s (runs 50601219288 50613743207 50622632621)
     srcs = ["src/jj-attribution.test.ts"],
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,

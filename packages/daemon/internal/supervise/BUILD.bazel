@@ -70,7 +70,7 @@ go_library(
 
 go_test(
     name = "supervise_test",
-    timeout = "moderate",  # longest CI run: 103.3 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 103.4 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "abandonedsession_test.go",
         "adopt_branch_test.go",

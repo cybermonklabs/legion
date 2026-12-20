@@ -99,7 +99,7 @@ bun_test(
 # with the web lane's preloads, copy and generated texts.
 bun_test(
     name = "bun_test_web_sign_out",
-    timeout = "moderate",  # longest CI run: 20.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 20.1 s (runs 50601219288 50613743207 50622632621)
     srcs = ["web/src/app-sign-out.test.tsx"],
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -192,7 +192,7 @@ bun_test(
 # rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
 bun_test(
     name = "bun_test_harness_blackhole",
-    timeout = "moderate",  # longest CI run: 43.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 43.3 s (runs 50601219288 50613743207 50622632621)
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -391,7 +391,7 @@ bun_script_test(
 # Job test-arm64: the browser tests' program.
 bun_script_test(
     name = "typecheck_e2e",
-    timeout = "long",  # longest CI run: 272.4 s (earlier runs; 61.9 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 272.4 s (earlier runs; 62.0 s in runs 50601219288 50613743207 50622632621)
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -431,7 +431,7 @@ bun_script_test(
 # among them, with the install's typescript, and reads nothing else.
 bun_script_test(
     name = "check_editor_imports",
-    timeout = "moderate",  # longest CI run: 26.9 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 27.0 s (runs 50601219288 50613743207 50622632621)
     command = [
         "bun",
         "packages/dispatch/web/scripts/check-editor-imports.ts",
@@ -448,7 +448,7 @@ bun_script_test(
 # with, in this test's private copy.
 bun_script_test(
     name = "census_structure",
-    timeout = "long",  # longest CI run: 197.5 s (earlier runs; 191.6 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 197.5 s (earlier runs; 191.7 s in runs 50601219288 50613743207 50622632621)
     bun_args = [
         "--group",
         "guidance",
@@ -484,7 +484,7 @@ bun_script_test(
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
-    timeout = "short",  # longest CI run: 2.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 2.7 s (runs 50601219288 50613743207 50622632621)
     command = [
         "bash",
         "packages/dispatch/scripts/check-clones-ci.test.sh",
@@ -974,7 +974,7 @@ e2e_import_closure(
 
 bun_script_test(
     name = "import_closure_fixture_test",
-    timeout = "short",  # longest CI run: 0.2 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 0.3 s (runs 50601219288 50613743207 50622632621)
     command = [
         "bash",
         "e2e/__tests__/fixtures/import-closure/check-closure.sh",
@@ -1263,7 +1263,7 @@ step_test(
 # request whose change reaches it runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
-    timeout = "long",  # longest CI run: 313.3 s (earlier runs; 252.0 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 313.3 s (earlier runs; 252.1 s in runs 50601219288 50613743207 50622632621)
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
@@ -1403,7 +1403,7 @@ bun_script_test(
 # counting embedder", against the harness's Postgres in Docker.
 step_test(
     name = "e2e_embedder",
-    timeout = "moderate",  # longest CI run: 31.1 s (earlier runs; 21.8 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 31.1 s (earlier runs; 21.9 s in runs 50601219288 50613743207 50622632621)
     command = [_RUN_IDENTITY] + _BUILT + [
         "bun",
         "run",
@@ -1474,7 +1474,7 @@ step_test(
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(
     name = "e2e_visual",
-    timeout = "long",  # longest CI run: 161.4 s (earlier runs; 122.8 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 161.4 s (earlier runs; 122.9 s in runs 50601219288 50613743207 50622632621)
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-visual-suite.sh",
     ],
@@ -1512,7 +1512,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
-    timeout = "eternal",  # longest CI run: 554.1 s (runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 554.2 s (runs 50601219288 50613743207 50622632621)
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-alone-suite.sh",
         _LAYOUT_PROJECT,

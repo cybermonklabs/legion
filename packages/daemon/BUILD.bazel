@@ -169,7 +169,7 @@ harness_test(
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",  # longest CI run: 156.4 s (earlier runs; 98.6 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 156.4 s (earlier runs; 98.7 s in runs 50601219288 50613743207 50622632621)
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -230,7 +230,7 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "long",  # longest CI run: 185.5 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 185.6 s (runs 50601219288 50613743207 50622632621)
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],

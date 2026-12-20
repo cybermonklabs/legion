@@ -18,7 +18,7 @@ go_library(
 
 go_test(
     name = "textcheck_test",
-    timeout = "moderate",  # longest CI run: 121.3 s (earlier runs; 9.0 s in runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 121.3 s (earlier runs; 9.1 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "classify_imports_test.go",
         "credential_argument_test.go",

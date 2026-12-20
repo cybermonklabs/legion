@@ -41,7 +41,7 @@ bun_script_test(
 # @playwright/test, which the screenshots launch on the host (the leg's docs_chromium fact).
 step_test(
     name = "build",
-    timeout = "eternal",  # longest CI run: 610.6 s (earlier runs; 296.4 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 610.6 s (earlier runs; 296.5 s in runs 50601219288 50613743207 50622632621)
     command = [
         "bash",
         "-c",

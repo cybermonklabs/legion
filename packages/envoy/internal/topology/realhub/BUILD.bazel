@@ -15,7 +15,7 @@ alias(
 # The timed admission cases take more than five minutes in a slow run, so the test takes long.
 go_test(
     name = "realhub_test",
-    timeout = "long",  # longest CI run: 163.6 s (earlier runs; 159.9 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 163.6 s (earlier runs; 160.0 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "commands_test.go",
         "fixture_test.go",

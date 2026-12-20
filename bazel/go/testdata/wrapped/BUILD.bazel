@@ -32,7 +32,7 @@ harness_test(
 
 harness_test(
     name = "no_exit_service_test",
-    timeout = "short",  # longest CI run: 2.3 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 2.4 s (runs 50601219288 50613743207 50622632621)
     src = "service.test.sh",
     args = ["forwarded"],
     deadline = 65,

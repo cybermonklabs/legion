@@ -157,7 +157,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "daemon_test",
-    timeout = "eternal",  # longest CI run: 1786.0 s (earlier runs; 592.7 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 1786.0 s (earlier runs; 592.8 s in runs 50601219288 50613743207 50622632621)
     # Every _test.go file of the directory: a test file added later is in daemon_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -488,7 +488,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group1_test",
-    timeout = "eternal",  # longest CI run: 860.3 s (earlier runs; 474.6 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 860.3 s (earlier runs; 474.7 s in runs 50601219288 50613743207 50622632621)
     of = "daemon_test",
     args = [
         "-test.run",
@@ -506,7 +506,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group2_test",
-    timeout = "eternal",  # longest CI run: 562.4 s (earlier runs; 306.3 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 562.4 s (earlier runs; 306.4 s in runs 50601219288 50613743207 50622632621)
     of = "daemon_test",
     args = [
         "-test.run",
@@ -565,7 +565,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_group5_test",
-    timeout = "long",  # longest CI run: 366.0 s (runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 366.1 s (runs 50601219288 50613743207 50622632621)
     of = "daemon_test",
     args = [
         "-test.run",
@@ -588,7 +588,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_kept_property_test",
-    timeout = "moderate",  # longest CI run: 92.7 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 92.8 s (runs 50601219288 50613743207 50622632621)
     of = "daemon_test",
     args = [
         "-test.run",
@@ -617,7 +617,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
-    timeout = "moderate",  # longest CI run: 26.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 26.7 s (runs 50601219288 50613743207 50622632621)
     of = "daemon_test",
     args = [
         "-test.run",
@@ -663,7 +663,7 @@ _PLUGIN_PACK_DATA = glob(["testdata/**"]) + [
 # keep
 go_test_part(
     name = "daemon_plugin_pack_test",
-    timeout = "moderate",  # longest CI run: 117.7 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 117.8 s (runs 50601219288 50613743207 50622632621)
     of = "daemon_test",
     args = [
         "-test.run",
@@ -774,7 +774,7 @@ with_tools_test(
 # keep
 harness_test(
     name = "step_models_chain_run_test",
-    timeout = "short",  # longest CI run: 0.6 s (runs 50601219288 50613743207 50622632621)
+    timeout = "short",  # longest CI run: 0.7 s (runs 50601219288 50613743207 50622632621)
     src = "step-models-chain-run.test.sh",
     data = ["step-models-chain-run.sh"],
 )

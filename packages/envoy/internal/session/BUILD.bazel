@@ -40,7 +40,7 @@ go_library(
 
 go_test(
     name = "session_test",
-    timeout = "long",  # longest CI run: 169.3 s (earlier runs; 70.1 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 169.3 s (earlier runs; 70.2 s in runs 50601219288 50613743207 50622632621)
     srcs = [
         "admission_test.go",
         "bucket_age_test.go",

@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "cipher_test",
+    timeout = "moderate",  # longest CI run: 15.1 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "client_test.go",
         "contract_test.go",

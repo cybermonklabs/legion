@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "modeltoken_test",
-    timeout = "moderate",  # longest CI run: 24.9 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 25.0 s (runs 50601219288 50613743207 50622632621)
     srcs = ["modeltoken_test.go"],
     deadline = 900,  # keep
     embed = [":modeltoken"],

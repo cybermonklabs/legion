@@ -41,7 +41,7 @@ def workflow_checks_targets():
     # controls, which reads the workflows with the declared PyYAML.
     tool_harness_test(
         name = "check_workflow_files_test",
-        timeout = "moderate",  # longest CI run: 31.3 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 31.4 s (runs 50601219288 50613743207 50622632621)
         src = "check-workflow-files.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -66,7 +66,7 @@ def workflow_checks_targets():
     # action.
     harness_test(
         name = "bun_test_steps_test",
-        timeout = "short",  # longest CI run: 9.4 s (runs 50601219288 50613743207 50622632621)
+        timeout = "short",  # longest CI run: 9.5 s (runs 50601219288 50613743207 50622632621)
         src = "bun_test_steps.test.sh",
         data = _WORKFLOW_CHECK_MODULES + [
             "check-workflow-files.sh",
@@ -97,7 +97,7 @@ def workflow_checks_targets():
     # changes this reference too.
     step_test(
         name = "actionlint",
-        timeout = "moderate",  # longest CI run: 37.9 s (runs 50601219288 50613743207 50622632621)
+        timeout = "moderate",  # longest CI run: 38.0 s (runs 50601219288 50613743207 50622632621)
         command = [
             "bash",
             "-c",

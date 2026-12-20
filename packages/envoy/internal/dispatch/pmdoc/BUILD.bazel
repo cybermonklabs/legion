@@ -376,7 +376,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_counted_test",
-    timeout = "long",  # longest CI run: 309.9 s (earlier runs; 160.4 s in runs 50601219288 50613743207 50622632621)
+    timeout = "long",  # longest CI run: 309.9 s (earlier runs; 160.5 s in runs 50601219288 50613743207 50622632621)
     of = "pmdoc_test",
     args = [
         "-test.run",

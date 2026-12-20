@@ -11,7 +11,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # the timeout its line gives.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest CI run: 461.8 s (earlier runs; 228.8 s in runs 50601219288 50613743207 50622632621)
+    timeout = "eternal",  # longest CI run: 461.8 s (earlier runs; 228.9 s in runs 50601219288 50613743207 50622632621)
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],

@@ -39,7 +39,7 @@ go_library(
 
 go_test(
     name = "store_test",
-    timeout = "moderate",  # longest CI run: 75.8 s (runs 50601219288 50613743207 50622632621)
+    timeout = "moderate",  # longest CI run: 75.9 s (runs 50601219288 50613743207 50622632621)
     srcs = [
         "account_writes_test.go",
         "audit_append_only_test.go",
