@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -324,23 +325,64 @@ type v2PageCorpus struct {
 	served   *server
 }
 
-// newV2PageCorpus seeds profile into the database of a server of its own. filled writes the fills
-// of priority_members and issue_resolved recorded done before the server's first read, so a
-// priority= or advances= page sends the stored texts (plain_stored_counted_keys, and
-// plain_stored_count for a page past the end), as on a deployment whose boot fills have finished;
-// otherwise both read not done, and the page walks the parent chains.
+// newV2PageCorpus is a database holding profile (openSeededCorpus) under a server of its own.
+// filled writes the fills of priority_members and issue_resolved recorded done before the server's
+// first read, so a priority= or advances= page sends the stored texts (plain_stored_counted_keys,
+// and plain_stored_count for a page past the end), as on a deployment whose boot fills have
+// finished; otherwise both read not done, and the page walks the parent chains.
 func newV2PageCorpus(t *testing.T, profile issuelistseed.Profile, filled bool) v2PageCorpus {
 	t.Helper()
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
-	handler, database, served := cachedRouteStatusServer(t, roster)
-	corpus, err := issuelistseed.Seed(t.Context(), database.Pool, profile)
-	if err != nil {
-		t.Fatalf("seed %s: %v", profile, err)
-	}
+	database, corpus := openSeededCorpus(t, profile)
+	handler, _, served := cachedRouteStatusServerOn(t, roster, database)
 	recordV2ChainFills(t, database, filled)
 	vacuumV2PageCorpus(t, database)
 	return v2PageCorpus{corpus: corpus, database: database, handler: handler, served: served}
+}
+
+// seededCorpora are the corpora openSeededCorpus seeded, by profile: each is written once per test
+// binary, into the template every clone of it copies.
+var seededCorpora = struct {
+	sync.Mutex
+	byProfile map[issuelistseed.Profile]issuelistseed.Corpus
+}{byProfile: map[issuelistseed.Profile]issuelistseed.Corpus{}}
+
+// openSeededCorpus is a database of its own holding profile, and the corpus Seed answered for it.
+// Production's seed runs for over a minute and seven tests of the package read it, so each profile
+// is seeded once per test binary, into a template this tree's runner migrates
+// (storetest.OpenFrom), and each test takes a clone of it: a file copy that holds its rows, in
+// which what the test writes stays. The template is vacuumed as vacuumV2PageCorpus vacuums, so each
+// clone copies its planner statistics and its visibility map with its files.
+func openSeededCorpus(t *testing.T, profile issuelistseed.Profile) (*store.Store, issuelistseed.Corpus) {
+	t.Helper()
+	database := storetest.OpenFrom(t, "issuelistseed."+profile.String(), func(databaseURL string) error {
+		ctx := t.Context()
+		template, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return fmt.Errorf("open the template of %s: %w", profile, err)
+		}
+		defer template.Pool.Close()
+		if err := template.Migrate(ctx); err != nil {
+			return fmt.Errorf("migrate the template of %s: %w", profile, err)
+		}
+		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
+		if err != nil {
+			return err
+		}
+		for _, vacuum := range []string{`vacuum (analyze)`, `vacuum issues`} {
+			if _, err := template.Pool.Exec(ctx, vacuum); err != nil {
+				return fmt.Errorf("%s the template of %s: %w", vacuum, profile, err)
+			}
+		}
+		seededCorpora.Lock()
+		defer seededCorpora.Unlock()
+		seededCorpora.byProfile[profile] = corpus
+		return nil
+	})
+	seededCorpora.Lock()
+	defer seededCorpora.Unlock()
+	return database, seededCorpora.byProfile[profile]
 }
 
 // recordV2ChainFills writes the fills of priority_members and issue_resolved recorded done, or
@@ -498,12 +540,7 @@ func v2TextNames() map[string]string {
 // fails naming the statement it sent and its scans of issues.
 func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
-	if err != nil {
-		t.Fatalf("seed Production: %v", err)
-	}
+	database, corpus := openSeededCorpus(t, issuelistseed.Production)
 	rig := newV2IssueScanRig(t, database, testServerOptions{}, false)
 	vacuumV2PageCorpus(t, database)
 	names := v2TextNames()
@@ -586,11 +623,7 @@ func TestTheV2PageReadsItsKeysThroughTheListOrderIndex(t *testing.T) {
 func TestARouteStatusPageReadsOnlyTheIssuesItsRosterKeeps(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
-	if err != nil {
-		t.Fatalf("seed Production: %v", err)
-	}
+	database, corpus := openSeededCorpus(t, issuelistseed.Production)
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)
@@ -732,11 +765,7 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 func TestNoV2PageStatementReadsAnIssueOutsideItsPage(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.Open(t)
-	corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
-	if err != nil {
-		t.Fatalf("seed Production: %v", err)
-	}
+	database, corpus := openSeededCorpus(t, issuelistseed.Production)
 	roster := &fakeRoster{}
 	roster.set(v2PageLiveSession, v2PageLiveRole)
 	rig := newV2IssueScanRig(t, database, testServerOptions{envoyURL: newFakeListenerServer(t, roster), clock: clocktest.Held()}, false)

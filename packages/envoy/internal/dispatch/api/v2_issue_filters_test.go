@@ -1585,11 +1585,7 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRows(t *testing.T) {
 
 	t.Run("Production", func(t *testing.T) {
 		t.Parallel()
-		database := storetest.Open(t)
-		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.Production)
-		if err != nil {
-			t.Fatalf("seed Production: %v", err)
-		}
+		database, corpus := openSeededCorpus(t, issuelistseed.Production)
 		if _, err := database.Pool.Exec(ctx, `vacuum (analyze)`); err != nil {
 			t.Fatalf("vacuum analyze Production: %v", err)
 		}

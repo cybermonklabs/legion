@@ -68,6 +68,13 @@ func routeStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.S
 // The TTLs are judged on the database's clock, which a test moves by a write (expireStoredRoster).
 func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *store.Store, *server) {
 	t.Helper()
+	return cachedRouteStatusServerOn(t, roster, nil)
+}
+
+// cachedRouteStatusServerOn is cachedRouteStatusServer on database, or on a database of its own
+// where database is nil.
+func cachedRouteStatusServerOn(t *testing.T, roster *fakeRoster, database *store.Store) (http.Handler, *store.Store, *server) {
+	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {
 			http.NotFound(w, r)
@@ -91,7 +98,7 @@ func cachedRouteStatusServer(t *testing.T, roster *fakeRoster) (http.Handler, *s
 		_ = json.NewEncoder(w).Encode(rows)
 	}))
 	testcleanup.Add(t, listener.Close)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clocktest.Held()})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{store: database, envoyURL: listener.URL, clock: clocktest.Held()})
 	return handler, database, served
 }
 
