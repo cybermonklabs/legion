@@ -25,8 +25,8 @@ theorem enterMembers_keeps {t : Task} {mb : Bool} {c : Handoff} {reason : String
 
 /-- A group's entry keeps `K` where its write of the task and each member's entry do. -/
 theorem enterGroup_keeps {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {ended : Notice}
-    (hput : K { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
-      { t with groupTaken := [], groupReturnTo := 0 } })
+    (hput : K { st with s.tasks := (putTask st.s.tasks (taskIndex st.s.tasks t.id).1
+      { t with groupTaken := [], groupReturnTo := 0 }) })
     (h : ∀ st p told, K st →
       K (enterMember st { t with groupTaken := [], groupReturnTo := 0 } p mb c reason told false default)) :
     K (enterGroup st t mb c reason ended) := by
@@ -116,8 +116,8 @@ theorem endMembersHeld_keeps {t : Task} (hemit : ∀ st f, K st → K (emit st f
 run's end do. -/
 theorem returnGroupAttested_keeps {st : Stepping} {ti : Nat} {reports : List MemberReport}
     (hret : ∀ st p c, K st → K (returnAttestedAt st ti p c).2)
-    (hput : ∀ st, K st → K { st with s.tasks := putTask st.s.tasks ti
-      { st.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 } })
+    (hput : ∀ st, K st → K { st with s.tasks := (putTask st.s.tasks ti
+      { st.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 }) })
     (hemit : ∀ st f, K st → K (emit st f).2) (hk : K st) : K (returnGroupAttested st ti reports).2 := by
   unfold returnGroupAttested
   split
@@ -131,8 +131,8 @@ theorem returnGroupAttested_keeps {st : Stepping} {ti : Nat} {reports : List Mem
 task do. -/
 theorem returnGroup_keeps {st : Stepping} {ti : Nat} {reports : List MemberReport}
     (hret : ∀ st p c, K st → K (returnAttestedAt st ti p c).2)
-    (hputT : ∀ st, K st → K { st with s.tasks := putTask st.s.tasks ti
-      { st.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 } })
+    (hputT : ∀ st, K st → K { st with s.tasks := (putTask st.s.tasks ti
+      { st.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 }) })
     (hput : ∀ st' (t : Task), K st' → t = st.s.tasks.getD ti default →
       K { st' with s.tasks := putTask st'.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } })
     (hemit : ∀ st f, K st → K (emit st f).2) (htell : ∀ st n, K st → K (tellEnded st n))
@@ -150,8 +150,8 @@ theorem returnGroup_keeps {st : Stepping} {ti : Nat} {reports : List MemberRepor
 /-- A group's pass keeps `K` where its runs' ends, its write of the task, the carry and the move do. -/
 theorem passGroup_keeps {st : Stepping} {ti : Nat} {reports : List MemberReport}
     (hput : ∀ st' (t : Task), K st' → t = st.s.tasks.getD ti default →
-      K { st' with s.tasks := putTask st'.s.tasks ti
-        { t with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place } })
+      K { st' with s.tasks := (putTask st'.s.tasks ti
+        { t with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place }) })
     (hemit : ∀ st f, K st → K (emit st f).2) (htell : ∀ st n, K st → K (tellEnded st n))
     (hcarry : ∀ st c, K st → K { st with carry := c })
     (hmove : ∀ st c n w, K st → K (moveOn st ti c n w)) (hk : K st) :
@@ -175,10 +175,9 @@ theorem forIn_keeps {α : Type} (l : List α) (f : α → Stepping → Id (ForIn
     | done y => exact h1
     | yield y => exact ih y h1
 
-/-- The loop of `startWaitingMembers`: each waiting member whose agent is free starts (`enterReady`). -/
+/-- The loop of `startWaitingMembers`: each waiting member whose agent is free starts (`startMemberWait`). -/
 theorem startWaitingMembers_keeps {st : Stepping} {ti : Nat}
-    (h : ∀ st (p : Int64) (step : LineStep) (claim : String) (c : Handoff), K st →
-      K (enterReady st (memberView (st.s.tasks.getD ti default) p) step claim false c "" default false default))
+    (h : ∀ st (i : Nat), K st → K (startMemberWait st ti i))
     (hk : K st) : K (startWaitingMembers st ti) := by
   unfold startWaitingMembers
   dsimp only [Id.run, pure, bind]
@@ -190,4 +189,4 @@ theorem startWaitingMembers_keeps {st : Stepping} {ti : Nat}
     · exact hy
     · split
       · exact hy
-      · exact h _ _ _ _ _ hy
+      · exact h _ _ hy

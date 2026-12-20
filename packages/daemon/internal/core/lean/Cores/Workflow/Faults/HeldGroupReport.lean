@@ -11,8 +11,7 @@ keeps it, on the copy, from a state the decision step leaves before the fact's s
 - `returnTaken`, the witness: `a`'s group lint+test (places 2 and 3) decided a return held at the gate
   (`returnGroupAttested`: `a` at its group's first member, waiting for its attestation, its record cleared); the tester,
   which attests nothing, sends its report of entry 2 again before the settle. The copy takes it as a member's report:
-  the record holds the tester, and `a` still waits for its attestation. The same step also owes a start of the lint
-  member (`settleGroup`'s `startWaitingMembers`), to a task that waits at the gate.
+  the record holds the tester, and `a` still waits for its attestation; the group, its decision made, settles nothing.
 - `passRefused`, the control: where the held member attests inputs (a pass held at the merge's gate, the tester last),
   the same report is refused (`ATTESTATION_WAITING`) and the record stays empty.
 
@@ -78,16 +77,14 @@ def returnHeld : State :=
 def returnAfter : State × List Effect := step returnHeld (NewReport 210 resent)
 
 /-- The witness: from a state that keeps term (1), one report makes the group's record hold the tester while `a` waits
-for its attestation, and owes a start of the lint member. -/
+for its attestation. -/
 theorem returnTaken :
     grouped (returnHeld.tasks.getD 0 default) = true ∧
       (returnHeld.tasks.getD 0 default).wait = WaitAttestation ∧
       (returnHeld.tasks.getD 0 default).groupTaken = [] ∧
       (reportMember returnHeld resent).2 = 3 ∧
       (returnAfter.1.tasks.getD 0 default).wait = WaitAttestation ∧
-      (returnAfter.1.tasks.getD 0 default).groupTaken = [3] ∧
-      returnAfter.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
-      returnAfter.2.map (·.owe.place) = [2, 0] := by
+      (returnAfter.1.tasks.getD 0 default).groupTaken = [3] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.HeldGroupReport.passRefused' depends on axioms: [propext, Classical.choice, Quot.sound] -/

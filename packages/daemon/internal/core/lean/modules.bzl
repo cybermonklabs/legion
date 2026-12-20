@@ -1134,6 +1134,9 @@ MODULES = {
         "Cores.Workflow.LegacyWaits",
         "Cores.Workflow.StartAgentRelease",
     ],
+    "Cores.Workflow.JoinRules": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.LackingRules": [
         "Cores.Workflow.OwnHeadRead",
         "Cores.Workflow.Rows.Inputs",
@@ -1788,6 +1791,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StartWhileBusy",
             "Cores.Workflow.GroupLoops",
             "Cores.Workflow.HeldRelease",
+            "Cores.Workflow.JoinRules",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",
             "Cores.Workflow.Progress",

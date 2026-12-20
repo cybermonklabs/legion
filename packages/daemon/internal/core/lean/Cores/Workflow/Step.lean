@@ -180,11 +180,20 @@ def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since 
                               owner := st.s.owner, workLimit := Core.StartBound, «until» := 0 }
   return (emit st { (default : Effect) with kind := EffectOpen, «open» := opened }).2
 
+/-- Go's `WaiterOfAwait`: the held start the `await_agent` `f` opens, read from `f` alone: its wait's generation,
+moment and agents, its task, place, role and claim, its id as the episode, and its start whole. The runner keeps `f`
+until its start obligation closes or is withdrawn, and the loader reads a member's wait back from it, so the waiter a
+reload gives is the one the core held (`waitMember`). -/
+def waiterOfAwait (f : Effect) : AgentWaiter :=
+  { generation := f.agentWait.generation, task := f.owe.task, place := f.owe.place, role := f.owe.role,
+    claim := f.owe.claim, agent := f.agentWait.agent, claimAgent := f.agentWait.claimAgent, since := f.agentWait.since,
+    episode := f.id, childrenHeld := false, start := f.owe }
+
 /-- Go's `waitMember` (`group.go`): holds `start`, the start of the member of `t`'s group at `place`, on a wait for its
 busy agent from `since`, as `waitAgent` holds the start of a step of its own: an `await_agent` of the member's start at
-its place, its start obligation, and its place in the agent queue, which shows it. Only that member's earlier wait is
-withdrawn (`mootAgentMember`); the task itself waits for nothing and stands where it stood, beside its other members'
-runs. -/
+its place, its start obligation, and its place in the agent queue, which shows it. The waiter is the one the
+`await_agent` opens (`waiterOfAwait`). Only that member's earlier wait is withdrawn (`mootAgentMember`); the task itself
+waits for nothing and stands where it stood, beside its other members' runs. -/
 def waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (start : Owe) (since : Core.Time) :
     Stepping := Id.run do
   let mut st := mootAgentMember st t.id place Core.EntrySuperseded
@@ -197,9 +206,7 @@ def waitMember (st : Stepping) (t : Task) (place : Int64) (step : LineStep) (sta
     { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
   let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
   st := next
-  let w : AgentWaiter := { generation := identity.generation, task := t.id, place, role := step.role,
-                           claim, agent := identity.agent, claimAgent := identity.claimAgent,
-                           since := identity.since, episode := id, childrenHeld := false, start := o }
+  let w := waiterOfAwait { (default : Effect) with id, kind := EffectAwaitAgent, owe := o, agentWait := identity }
   st := { st with s.agentWaiters := put st.s.agentWaiters w fun a b =>
     (compare a.since b.since).then <| (compare a.task b.task).then (compare a.episode b.episode) }
   let opened : Core.Open := { kind := "start", subject := agentWaitSubject st.s.issue w, episode := id,
@@ -422,18 +429,17 @@ def workFromHandoff (s : State) (t : Task) : Handoff :=
 /-- Go's `startMemberWait` (`group.go`): the member whose wait is the agent queue's at `i`, a member of the group of
 the task at `ti`, starts: its wait ends as started, and its task is owed from the wait at its own place, carrying the
 start's report, reason, failed input and the group's reports, as `agentAvailable` starts a free waiter of a step of
-its own. A wait the record kept carries no report, so the start reads the report of the step whose work the group
-reads (`workFromHandoff`). -/
+its own. The wait keeps its start whole: the runner keeps the `await_agent` that opened it, from which the loader reads
+it back. -/
 def startMemberWait (st : Stepping) (ti : Nat) (i : Nat) : Stepping :=
   let w := st.s.agentWaiters.getD i default
   let t := st.s.tasks.getD ti default
   let step := (stepAt t w.place).1
-  let report := if w.start.report == (default : Handoff) then workFromHandoff st.s t else w.start.report
   let closed : Core.Close :=
     { kind := "start", subject := agentWaitSubject st.s.issue w, episode := w.episode, outcome := Core.Started }
   let st := removeAgentWait (emit st { (default : Effect) with kind := EffectClose, close := closed }).2 i
   let st := enterReady { st with carry := w.start.groupReports } (memberView t w.place) step w.claim
-    w.start.movedBack report w.start.reason default true w.start.failed
+    w.start.movedBack w.start.report w.start.reason default true w.start.failed
   { st with carry := [] }
 
 /-- Go's `startWaitingMembers` (`group.go`): each active member of the task at `ti`'s group whose start waits in the
@@ -732,9 +738,15 @@ def approvalWaits (s : State) (view : Task) (row : Row) : Bool × Bool := Id.run
     if roundWaitsOnMergeState d pr then waiting := true
   return (waiting, onItsWay)
 
+/-- Go's `rowPasses`: the row of a member that is no reviewer holds a pass for its group: it completed with no fail. A
+completion that carries no verdict, the planner's or the implementer's, passes. -/
+def rowPasses (row : Row) : Bool :=
+  row.completed != 0 && row.verdict != VerdictFail
+
 /-- Go's `readMember`: the member of `t` at `p` as `settleGroup` reads it. A report that names no commit is of the head
 its run started on, and where the record holds no start head of its run, of the commit the step whose work the group
-reads reported (`workFromHandoff`). The reviewer's report is its round, read again now (`reviewRound`). -/
+reads reported (`workFromHandoff`). A member that is no reviewer passed where its row completed with no fail
+(`rowPasses`). The reviewer's report is its round, read again now (`reviewRound`). -/
 def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
   let step := (stepAt t p).1
   let view := memberView t p
@@ -743,7 +755,7 @@ def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
   let head := if row.commit != "" then row.commit else if entry.startHead != "" then entry.startHead
     else (workFromHandoff st.s t).head
   let m : MemberReport := { place := p, step, row, entry, head }
-  if step.phase != Reviewing then { m with passed := row.verdict == VerdictPass }
+  if step.phase != Reviewing then { m with passed := rowPasses row }
   else
     let r := reviewRound st.s view row st.«at»
     let (waiting, onItsWay) := approvalWaits st.s view row
@@ -754,7 +766,7 @@ def readMember (st : Stepping) (t : Task) (p : Int64) : MemberReport :=
                      else row.decision.head }
 
 /-- Go's `unreadyEarlier`: the earliest member of `t`'s stored group before its active ones whose row holds no pass of
-`head`, 0 for none. -/
+`head` (`rowPasses`, or a reviewer's approval), 0 for none. -/
 def unreadyEarlier (s : State) (t : Task) (head : String) : Int64 := Id.run do
   for p in wholeGroupOf t do
     if p >= t.«at» then return 0
@@ -762,7 +774,7 @@ def unreadyEarlier (s : State) (t : Task) (head : String) : Int64 := Id.run do
     let row := rowAt s.rows t.id p step.role
     let (pass, reported) :=
       if step.phase == Reviewing then (row.decision.state == DecisionApproved, row.decision.head)
-      else (row.verdict == VerdictPass, row.commit)
+      else (rowPasses row, row.commit)
     if !pass || head != "" && reported != head then return p
   return 0
 
