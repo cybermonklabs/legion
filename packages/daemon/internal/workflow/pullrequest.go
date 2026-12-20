@@ -830,6 +830,11 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 				if r.move.before == "" {
 					held.raises[i].move.before = move.before
 				}
+				// A change the review round reads outranks the implementing gate's own event (no
+				// cause): the core reads either as the gate's at implementing.
+				if r.by == "" {
+					held.raises[i].by = by
+				}
 				return nil
 			}
 		}
@@ -1036,8 +1041,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	// phase (raisePullRequest), and the core alone judges whether it is the task's own and the task
 	// stands in implementing: then the implementer's completion held at the merged head applies, and
 	// one held at another head ends as the refusal it would have had at its own time, its implementer
-	// owed again with the words that name the merged head.
-	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, false, headMove{}, byMerge, fact.MergedAt); err != nil {
+	// owed again with the words that name the merged head. The event is the implementing gate's own
+	// (no cause), which the core reads off implementing only to tell a merger of an open pull
+	// request; the review round reads the merge through its own event below (roundChanged), after
+	// the architect is told of it.
+	if err := e.raisePullRequest(ctx, tx, s, "merged", *pr, false, headMove{}, "", fact.MergedAt); err != nil {
 		return intake.Result{}, err
 	}
 	if pr.MergedIntoIssueBase {
@@ -1664,18 +1672,21 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	// its pull_request event in every phase (raisePullRequest), and the core alone judges whether it
 	// is the task's own and the task stands in implementing: then the implementer's completion it
 	// held ends as the refusal it would have had at its own time, closed without merging, its
-	// implementer owed again with those words. A close at another head than the record held hands
-	// the core that move in the same event, classified from the read of its commits as a
-	// synchronize's is (newWorkOf; R13 v117), so the head the core last saw is the one a later reopen
-	// moves from, and no move escapes the approval's resets.
+	// implementer owed again with those words. The event is the implementing gate's own (no cause),
+	// which the core reads off implementing only to tell a merger of an open pull request, and so a
+	// close changes no review round. A close at another head than the record held hands the core that
+	// move instead, as a change the round reads (byClose), classified from the read of its commits as
+	// a synchronize's is (newWorkOf; R13 v117), so the head the core last saw is the one a later
+	// reopen moves from, and no move escapes the approval's resets.
 	var move headMove
+	cause := ""
 	if moved {
-		move.before = priorHead
+		move.before, cause = priorHead, byClose
 		if move.newWork, err = e.newWorkOf(ctx, tx, s, fact.Commits, priorHead, pr.HeadSHA); err != nil {
 			return intake.Result{}, err
 		}
 	}
-	if err := e.raisePullRequest(ctx, tx, s, "closed", *pr, false, move, byClose, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
+	if err := e.raisePullRequest(ctx, tx, s, "closed", *pr, false, move, cause, cmp.Or(fact.ClosedAt, fact.UpdatedAt)); err != nil {
 		return intake.Result{}, err
 	}
 	issue := s.issue
