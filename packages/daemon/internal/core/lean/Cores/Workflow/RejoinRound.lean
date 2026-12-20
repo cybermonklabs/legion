@@ -311,7 +311,7 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settleAttesta
   rw [hrow] at hstands
   have hcomp : (rowAt Z.s.rows (st.s.tasks.getD ti default).id (firstAttesting (st.s.tasks.getD ti default))
       (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role).completed ≠ 0 := by
-    rcases hstands with h | ⟨-, h⟩
+    rcases hstands with h | ⟨-, -, h⟩
     · exact h
     · rw [hzp] at h; exact absurd h (by decide)
   have hu : WorkUnreported Z.s (Z.s.tasks.getD j default) := by
