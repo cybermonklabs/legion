@@ -3326,6 +3326,42 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   }
 });
 
+// A press on "Waiting on you · N" opens the issue's Dashboard with its list of what waits on the
+// reader in view (plan PR 5 row 12; the design's Part 2, 11.1 row 6), and N is that list's count.
+test("IssuePage's Waiting on you opens the Dashboard at the list it counts", async () => {
+  const user = userEvent.setup();
+  const clarifying = {
+    ...openIssueAsk,
+    last_reply: null,
+    waiting_on: "human" as const,
+    waiting_on_person: "alice",
+  };
+  const restore = stubIssuePage({ ...issue, open_asks: [clarifying] });
+  api.listIssueAsks = async () => [clarifying];
+  const scrolled: Element[] = [];
+  const scrollIntoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this);
+  };
+  const view = renderIssuePage("/issues/CORE-1");
+
+  try {
+    const waiting = await screen.findByRole("link", { name: "Waiting on you · 1" });
+    expect(waiting).toHaveAttribute("href", "/issues/CORE-1/dashboard");
+    await user.click(waiting);
+    await waitFor(() =>
+      expect(screen.getByTestId("current-route")).toHaveTextContent("/issues/CORE-1/dashboard")
+    );
+    const list = await screen.findByRole("region", { name: "Waiting on you" });
+    expect(await within(list).findByTestId("dashboard-waiting-count")).toHaveTextContent("1");
+    await waitFor(() => expect(scrolled).toContain(list));
+  } finally {
+    Element.prototype.scrollIntoView = scrollIntoView;
+    view.unmount();
+    restore();
+  }
+});
+
 test("IssuePage hides whose turn when the server sent open asks without waiting_on", async () => {
   const restore = stubIssuePage({
     ...issue,
