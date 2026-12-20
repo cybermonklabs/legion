@@ -30,19 +30,21 @@ export type ProviderTurnOutcome =
 const ANTHROPIC_REFUSAL = /^Refusal(?: \(([^)]{0,200})\))?(?::|$)/;
 
 /** What OpenAI's own filter leaves: the chat completion's `finish_reason`
- * (`packages/ai/src/providers/openai-completions.ts:3049-3050` at the pinned tag) and the
+ * (`packages/ai/src/providers/openai-completions.ts:3052-3053` at the pinned tag) and the
  * responses API's incomplete reason. */
 const OPENAI_FILTER_TEXTS = [
   "Provider finish_reason: content_filter",
   "incomplete: content_filter",
 ];
 
-/** OpenAI's refusal of content it flags for cybersecurity risk, as the host's own
- * `isCyberPolicyRefusal` reads it (`packages/ai/src/error/flags.ts:268` at tag
- * `v18.18.6-sami.20261215-204018`): the `cyber_policy` code, and the sentences its message carries
- * without that code. The same code names the error of a call the host's refusal guard refuses
- * after such a refusal (`refusalScopeMessage`, `session/refusal-scope.ts:90-95` there), so that
- * error reads as the refusal it follows. */
+/** OpenAI's refusal of content it flags for cybersecurity risk: the `cyber_policy` code, and the
+ * sentences OpenAI's message carries without that code. The host's own `isCyberPolicyRefusal`
+ * reads the code only where it stands as a code (`code=cyber_policy`, a body's `"code":
+ * "cyber_policy"`; `CYBER_POLICY_PATTERN`, `packages/ai/src/error/flags.ts:265-272` at the pinned
+ * tag). This reads the bare word as well, so the error an older build gave a call it skipped or
+ * held after such a refusal (`OpenAI refused this operation's content (cyber_policy); …`) reads as
+ * the refusal it follows. A reply a model-call guard held is read by its mark before any text
+ * (`classifyProviderTurn`), so a guard's reason that names the code is no refusal. */
 const OPENAI_CYBER_POLICY =
   /\bcyber_policy\b|trusted access for cyber|\bflagged for possible cybersecurity risk\b/i;
 
@@ -83,15 +85,22 @@ const BEDROCK_FILTER_TEXTS = [
 
 /** What the host puts in front of the provider's own error text when it names why it walked the
  * fallback chain: ``this.#lastFailureReason = `Request failed: ${failed.errorMessage ?? "provider
- * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3832`
- * at the pinned tag). It is taken off before the texts above are read, so one list of patterns
- * reads both a message's own error text and that reason. */
+ * returned an error without details"}` `` (`packages/coding-agent/src/session/turn-recovery.ts:3840`
+ * at the pinned tag, and `:3141` with `message` for `failed`). It is taken off before the texts
+ * above are read, so one list of patterns reads both a message's own error text and that reason. */
 const REQUEST_FAILED = /^Request failed: /;
 
-/** How the provider ended the turn that this message settled. */
+/** How the provider ended the turn that this message settled. A reply a model-call guard of the
+ * host held is a provider error whatever its text names: the host sent no request for it, so no
+ * provider judged it, and its error is the guard's reason, which can name a refusal (the cooldown
+ * guard's names the failure its route cools for). The host marks such a reply
+ * (`AssistantMessage.heldByModelCallGuard`, `packages/ai/src/types.ts:1605-1613` at the pinned
+ * tag) and reads that mark, not the text (`isHeldModelCall`, `packages/ai/src/error/flags.ts`). */
 export function classifyProviderTurn(message: unknown): ProviderTurnOutcome {
   if (typeof message !== "object" || message === null) return { kind: "clean" };
   if (!("stopReason" in message) || message.stopReason !== "error") return { kind: "clean" };
+  if ("heldByModelCallGuard" in message && message.heldByModelCallGuard === true)
+    return { kind: "provider-error" };
   const fromDetails = filterFromStopDetails(message);
   return fromDetails ?? classifyProviderError(errorText(message));
 }
