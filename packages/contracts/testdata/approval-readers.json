@@ -4,7 +4,7 @@
     {
       "id": "G1",
       "reads": "model.ArtifactReview, the review every route and list answers",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactReview struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReview struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -133,7 +133,7 @@
     {
       "id": "G10",
       "reads": "model.ArtifactApproval, the approval of every document read",
-      "anchors": [["envoy/internal/dispatch/model/model.go", "type ArtifactApproval struct {"]],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactApproval struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]
@@ -143,9 +143,7 @@
     {
       "id": "G11",
       "reads": "model.ArtifactReviewEventPayload, one type for artifact.approved and changes_requested",
-      "anchors": [
-        ["envoy/internal/dispatch/model/model.go", "type ArtifactReviewEventPayload struct {"]
-      ],
+      "anchors": [["envoy/internal/dispatch/model/", "type ArtifactReviewEventPayload struct {"]],
       "mode": "go typed",
       "held": [
         ["envoy/internal/dispatch/model/approval_wire_test.go", "TestApprovalWireProjections"]

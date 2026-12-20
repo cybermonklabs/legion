@@ -297,8 +297,8 @@ var storedTextRegistry = []storedTextField{
 	{lensKindSourceRead{}, "Standard", treeSibling, nil, "the block schema reads", nil},
 	{lensKindSourceRead{}, "Reference", treeSibling, nil, "the block schema reads", nil},
 	{displaymodel.ReferenceTarget{}, "Name", treeSibling, kindMode, "the reference targets reads", nameTreeTarget},
-	// Each stored text an event's payload carries, whose trees ride in the envelope, each read in
-	// the mode that payload's reader names for it (eventPayloadTexts).
+	// An event envelope carries trees keyed by payload field; the test reads the seeded event
+	// types' fields independently of the event tree writer.
 	{model.Event{}, "Payload", treeEventEnvelope, nil, "the event logs", nil},
 }
 
@@ -852,9 +852,9 @@ func (w *driveWorld) driveStoredText(t *testing.T, route apiRoute, targets []str
 					text.check(t, name+" ("+variant.name+")", path)
 				}
 				for _, bareText := range readStoredTexts(t, bare, path) {
-					if bareText.tree != nil {
-						t.Errorf("%s (%s) carries %s of %s without the header: %s",
-							name, variant.name, path.treeMember(), path.at(), bareText.tree)
+					if bareText.tree != nil || len(bareText.trees) != 0 {
+						t.Errorf("%s (%s) carries %s of %s without the header: %s %v",
+							name, variant.name, path.treeMember(), path.at(), bareText.tree, bareText.trees)
 					}
 				}
 			}
@@ -1243,19 +1243,14 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 				trees: treesIn(t, holder[path.treeMember()]), want: handoffBodyTrees(t, body, mode), where: path.at(),
 			})
 		case treeEventEnvelope:
-			var event model.Event
-			if err := json.Unmarshal(mustEncode(t, holder), &event); err != nil {
-				t.Fatalf("read the event %s: %v", mustEncode(t, holder), err)
-			}
-			want := map[string]json.RawMessage{}
-			eventPayloadTexts(event, func(at, text string, mode pmdoc.DisplayMode) {
-				want[at] = sameShape(t, pmdoc.DisplayJSON(text, mode))
-			})
-			if len(want) == 0 {
+			want := expectedEventTrees(t, holder)
+			trees := treesIn(t, holder[path.treeMember()])
+			if len(want) == 0 && len(trees) == 0 {
 				return
 			}
 			places = append(places, storedTextPlace{
-				trees: treesIn(t, holder[path.treeMember()]), want: want, where: path.at() + " of " + event.Type,
+				trees: trees, want: want,
+				where: path.at() + " of " + memberString(holder, "type"),
 			})
 		default:
 			text, _ := value.(string)
@@ -1268,6 +1263,74 @@ func readStoredTexts(t *testing.T, response *httptest.ResponseRecorder, path sto
 		}
 	})
 	return places
+}
+
+// expectedEventTrees names the stored-text fields in the seeded event payloads. It deliberately
+// reads the JSON fields rather than calling eventPayloadTexts or the ask-text visitor: otherwise
+// a field the writer stops visiting disappears from the expected trees too.
+func expectedEventTrees(t *testing.T, event map[string]any) map[string]json.RawMessage {
+	t.Helper()
+	want := map[string]json.RawMessage{}
+	payload, _ := event["payload"].(map[string]any)
+	add := func(object map[string]any, prefix, field string, mode pmdoc.DisplayMode) {
+		if text, ok := object[field].(string); ok && text != "" {
+			want[prefix+"."+field] = sameShape(t, pmdoc.DisplayJSON(text, mode))
+		}
+	}
+	child := func(object map[string]any, name string) map[string]any {
+		value, _ := object[name].(map[string]any)
+		return value
+	}
+	options := func(object map[string]any, prefix string) {
+		values, _ := object["options"].([]any)
+		for index, raw := range values {
+			option, _ := raw.(map[string]any)
+			at := prefix + ".options." + strconv.Itoa(index)
+			add(option, at, "label", pmdoc.DisplayLatest)
+			add(option, at, "description", pmdoc.DisplayLatest)
+		}
+	}
+	ask := func(object map[string]any, prefix string) {
+		add(object, prefix, "question", pmdoc.DisplayLatest)
+		options(object, prefix)
+		add(child(object, "answer"), prefix+".answer", "text", pmdoc.DisplayLatest)
+		add(child(object, "resolution"), prefix+".resolution", "reason", pmdoc.DisplayLatest)
+	}
+	kind := memberString(event, "type")
+	switch kind {
+	case "ask.opened", "ask.answered", "ask.edited", "ask.resolved",
+		"ask.rewriting", "ask.rewrite_failed":
+		add(payload, "payload", "body", pmdoc.DisplayLatest)
+		ask(payload, "payload")
+		original := child(child(payload, "rewrite"), "original")
+		add(original, "payload.rewrite.original", "body", pmdoc.DisplayLatest)
+		options(original, "payload.rewrite.original")
+		ask(child(payload, "previous"), "payload.previous")
+		previousAnswer := child(payload, "previous_answer")
+		add(previousAnswer, "payload.previous_answer", "text", pmdoc.DisplayLatest)
+		selected, _ := previousAnswer["selected"].([]any)
+		for index, raw := range selected {
+			if text, ok := raw.(string); ok && text != "" {
+				at := "payload.previous_answer.selected." + strconv.Itoa(index)
+				want[at] = sameShape(t, pmdoc.DisplayJSON(text, pmdoc.DisplayLatest))
+			}
+		}
+	case "comment.created", "comment.edited":
+		add(payload, "payload", "body", pmdoc.DisplayBody)
+		add(payload, "payload", "ask_question", pmdoc.DisplayLatest)
+	case "message.answered", "message.created", "message.delivery", "message.edited":
+		add(payload, "payload", "body", pmdoc.DisplayBody)
+	case "architecture.synced", "artifact.approved", "artifact.changes_requested",
+		"artifact.created", "artifact.version", "handoff.recorded", "issue.closed",
+		"issue.created", "issue.pull_request_attribution_changed", "issue.role_holders_changed",
+		"issue.updated", "priority.updated", "project.created", "project.updated",
+		"result.recorded", "settings.architecture_source.updated", "settings.project_default_assignee.updated",
+		"settings.spec_source.updated", "user_agent_state.updated", "user_state.updated":
+		// These seeded event types carry no stored text in their payload.
+	default:
+		t.Errorf("the seed's event type %q has no independent tree expectation; add its text fields", kind)
+	}
+	return want
 }
 
 // treesIn is a map of trees an answer carries, each read as the value it is, and an empty map

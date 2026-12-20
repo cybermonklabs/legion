@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The OpenAPI documents declare `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, with the `EditLostError`
+  body, on `DELETE /api/v1/comments/{id}`, `DELETE /api/v2/comments/{id}` and
+  `POST /api/v1/comments/{id}/accept`: the answer a delete gives when its reject of a pending
+  insert suggestion rewrote kept text that a concurrent change removed before version capture,
+  and the answer the accept gives when a concurrent change removed the accepted text before
+  version capture.
+time: 2026-12-18T20:21:22Z
+custom:
+  Issue: INFRA-5567

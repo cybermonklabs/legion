@@ -432,6 +432,27 @@ func (w *driveWorld) seedStoredTextRewrite(t *testing.T, id string) {
 		values ($1, $2, 'rewriting', $3, $4)`, id, run.run, askedBy, original); err != nil {
 		t.Fatalf("seed the ask's running rewrite: %v", err)
 	}
+	// Starting a rewrite appends this quiet event before the model answers. Include it in the
+	// event logs the route walk reads, with the original wording the real start writer carries.
+	tx, err := w.rig.served.begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	_, err = w.rig.served.appendEvent(t.Context(), tx, ownerOf(ask.IssueKey, ask.ArtifactID).event(
+		"ask.rewriting", person, model.AskRewriteEventPayload{
+			ID: ask.ID, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID,
+			Rewrite: model.TextRewrite{
+				State: model.RewriteRewriting, By: model.RewriteByPerson,
+				At: time.Now().UTC(), Original: askWordingRead(ask),
+			},
+		}))
+	if err != nil {
+		t.Fatalf("seed the rewriting event: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the rewriting event: %v", err)
+	}
 	subject, err := reviewer.AskSubject(t.Context(), w.raw, id)
 	if err != nil {
 		t.Fatalf("read the ask as a rewrite reads it: %v", err)
