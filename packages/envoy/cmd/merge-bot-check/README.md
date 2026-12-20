@@ -114,8 +114,11 @@ Both help forms accept `-h` and exit successfully without reading an API.
   labels, a changed verdict that `merge-window:held` does not match needs that label's write by
   App 5341240 after the decision. An unread source, a fork that no longer exists or a day with no
   event gives UNKNOWN. A Dispatch change of an issue is checked for the one pull request
-  `GET /api/v2/issues/{key}` names: where the issue holds other open pull requests, or a pull
-  request only its links name, the journal's rows of those go unchecked.
+  `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
+  one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
+  a pull request only its links name, the journal's rows of those go unchecked. The required
+  checks are those of `main`'s branch rules when the check runs, so a day before those rules
+  changed is judged by the rules of today, not by the ones the journal read that day.
 
 ## In ci.yaml: a failure the group did not cause
 

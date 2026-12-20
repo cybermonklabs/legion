@@ -75,7 +75,7 @@ type verdictTimeRecord struct {
 	// event.
 	WorkflowChanges []workflowChange `json:"workflow_changes"`
 	Events          []dispatchEvent  `json:"events"`
-	// IssuePulls is the pull request GET /api/v2/issues/{key} names for each issue a Dispatch
+	// IssuePulls is the pull request GET /api/v1/issues/{key} names for each issue a Dispatch
 	// event of the day names, null where it names none.
 	IssuePulls      map[string]*issuePull `json:"issue_pulls"`
 	StagingsStarted []stagingSpan         `json:"stagings_started"`
@@ -258,11 +258,19 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 	}
 	r.IssuePulls = map[string]*issuePull{}
 	for _, issue := range r.namedIssues() {
+		// GET /api/v2/issues/{key} carries no pull request (IssueReadV2). The v1 read names the
+		// issue's newest open one, else its newest merged or closed one, and leaves the member out
+		// where it has none, so its answer must be the issue's for that to mean none.
 		var answer struct {
+			Key         string     `json:"key"`
 			PullRequest *issuePull `json:"pull_request"`
 		}
-		if err := c.dispatchRead(ctx, "issues/"+url.PathEscape(issue), url.Values{"exclude": {"artifacts"}}, &answer); err != nil {
+		if err := c.dispatchReadV1(ctx, "issues/"+url.PathEscape(issue), url.Values{"exclude": {"artifacts"}}, &answer); err != nil {
 			return err
+		}
+		if !strings.EqualFold(answer.Key, issue) {
+			//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
+			return fmt.Errorf("Dispatch v1/issues/%s: the answer is of issue %q", issue, answer.Key)
 		}
 		r.IssuePulls[issue] = answer.PullRequest
 	}
