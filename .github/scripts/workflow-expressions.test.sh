@@ -250,6 +250,21 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
             ("a keyed agent dispatch", "workflow_dispatch", "refs/heads/feature", {"request_id": request}, "CI · " + request),
             ("a plain dispatch", "workflow_dispatch", "refs/heads/feature", {}, ""),
             ("the merge bot's staging push", "push", staging, {}, ""),
+            # The bypass check reads a full main dispatch's base from its title: a run of main it
+            # finds in flight answers for a push only when it is measured from that push's base
+            # or one under it.
+            ("a full dispatch of main", "workflow_dispatch", "refs/heads/main", {"migration-base": OLD_SHA},
+             "CI · from " + OLD_SHA),
+            ("an uncached full dispatch of main", "workflow_dispatch", "refs/heads/main",
+             {"migration-base": OLD_SHA, "fresh": True}, "CI · from " + OLD_SHA),
+            ("a named job's dispatch of main", "workflow_dispatch", "refs/heads/main",
+             {"migration-base": OLD_SHA, "job": "test-arm64"}, ""),
+            ("a release comparison's dispatch of main", "workflow_dispatch", "refs/heads/main",
+             {"migration-base": OLD_SHA, "two-builds-previous": NEW_SHA}, ""),
+            ("a keyed dispatch of main", "workflow_dispatch", "refs/heads/main",
+             {"migration-base": OLD_SHA, "request_id": request}, "CI · " + request),
+            ("a train's dispatch, which names a base", "workflow_dispatch", "refs/heads/force-march/gM77",
+             {"migration-base": OLD_SHA}, ""),
         ):
             with self.subTest(name):
                 self.assertEqual(want, title(event, ref, inputs))
@@ -272,12 +287,27 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(eval_concurrency(CI_DOC, "pull_request", pr_number=42, label="priority"),
                          ("ci-42-label-46000000001", False))
         self.assertEqual(eval_concurrency(CI_DOC, "merge_group", sha=OLD_SHA), (f"ci-{OLD_SHA}", False))
+        # Every main dispatch of the full route, one per push to main the bypass check found
+        # untested, shares one group whatever its commit and its base: GitHub runs one and keeps
+        # one pending, a newer one replacing the pending one, and cancels none in progress.
         for sha in (OLD_SHA, NEW_SHA):
-            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha),
-                             (f"ci-{sha}", False))
+            for inputs in ({}, {"migration-base": OLD_SHA}, {"migration-base": NEW_SHA}):
+                self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=sha,
+                                                  inputs=inputs), ("ci-main-dispatch", False))
         # GitHub expression comparison is case-insensitive on refs/heads/Main.
         self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/Main", sha=OLD_SHA),
-                         (f"ci-{OLD_SHA}", False))
+                         ("ci-main-dispatch", False))
+        # A main dispatch that a newer full one must not replace keeps the group of its own commit:
+        # an uncached run, a daily comparison, a named job and a release comparison.
+        for inputs, suffix in (({"fresh": True}, ""), ({"daily-comparison": True}, ""),
+                               ({"job": "test-arm64"}, "-test-arm64"),
+                               ({"two-builds-previous": NEW_SHA}, f"-{NEW_SHA}")):
+            self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA,
+                                              inputs={"migration-base": OLD_SHA, **inputs}),
+                             (f"ci-{OLD_SHA}{suffix}", False))
+        staging = "refs/heads/automation/merge-bot/019404f0-0000-7000-8000-000000000001/1"
+        self.assertEqual(eval_concurrency(CI_DOC, "push", ref=staging, run_id="46000000003"),
+                         ("ci-merge-bot-46000000003", False))
         for ref in ("refs/heads/feature", "refs/heads/force-march/train", "refs/tags/v1"):
             for sha in (OLD_SHA, NEW_SHA):
                 self.assertEqual(eval_concurrency(CI_DOC, "workflow_dispatch", ref=ref, sha=sha), (f"ci-{ref}", True))
@@ -325,6 +355,19 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         no_schedule = mutate_ci(("github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || ", ""))
         self.assertEqual(eval_concurrency(no_schedule, "schedule", sha=OLD_SHA, run_id="46000000001"),
                          (f"ci-{OLD_SHA}", False))
+        # Without the shared group a main dispatch keys on its commit again, and two of them at
+        # different commits run beside each other; without the uncached input's test an uncached
+        # dispatch joins the shared group, where a cached one could replace it while it waits.
+        main_dispatch = ("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.job "
+                         "&& !inputs.two-builds-previous && !inputs.fresh && !inputs.daily-comparison && 'main-dispatch' || ")
+        no_main_group = mutate_ci((main_dispatch, ""))
+        for sha in (OLD_SHA, NEW_SHA):
+            self.assertEqual(eval_concurrency(no_main_group, "workflow_dispatch", ref="refs/heads/main", sha=sha,
+                                              inputs={"migration-base": OLD_SHA}), (f"ci-{sha}", False))
+        fresh_joins = mutate_ci(("!inputs.fresh && ", ""))
+        self.assertEqual(eval_concurrency(fresh_joins, "workflow_dispatch", ref="refs/heads/main", sha=OLD_SHA,
+                                          inputs={"migration-base": OLD_SHA, "fresh": True}),
+                         ("ci-main-dispatch", False))
 
     def test_the_base_step_runs_on_every_route_and_hands_on_migration_base(self):
         staging_ref = "refs/heads/automation/merge-bot/0193b6c4-1111-7000-8000-000000000001/1"

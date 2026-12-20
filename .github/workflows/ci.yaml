@@ -1,8 +1,10 @@
 name: CI
 # A dispatch is titled by its request_id, which `legion gh` sends and finds this run by after a
-# lost answer (docs/deployment.md); a run of any other start, a merge group's replacement and the
-# merge bot's staging push among them, keeps the title GitHub gives it.
-run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || '' }}"
+# lost answer (docs/deployment.md). A full dispatch of main with no request_id, the bypass check's,
+# is titled by its migration-base, `CI · from <sha>`, which that check reads off a run still in
+# flight (.github/workflows/main-bypass-check.yaml). A run of any other start, a merge group's
+# replacement and the merge bot's staging push among them, keeps the title GitHub gives it.
+run-name: "${{ inputs.request_id && format('CI · {0}', inputs.request_id) || github.ref == 'refs/heads/main' && inputs.migration-base && !inputs.job && !inputs.two-builds-previous && format('CI · from {0}', inputs.migration-base) || '' }}"
 
 # What a run tests and where, and ALL, the event condition each job writes out in full:
 # why: .github/ci-notes/ci-job-targets.md#what-a-run-tests-and-where
@@ -62,11 +64,12 @@ on:
     - cron: "37 16 * * *"
 
 # A pull request's runs group by head (gate cancels older heads' runs); a newer dispatch of the same
-# ref, job and release cancels the one before; groups, the bot's staging push, schedule and main
-# never cancel.
+# ref, job and release cancels the one before; every full dispatch of main, one per untested push
+# to main, shares one group, where GitHub runs one, keeps one pending and replaces a pending one
+# with a newer one; groups, the bot's staging push, schedule and main never cancel.
 # why: .github/ci-notes/ci-job-targets.md#concurrency-and-check-names
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}-{1}', github.event.pull_request.number, github.event.label.name && (github.event.label.name == 'merge-window:held' && format('{0}-held', github.event.pull_request.head.sha) || format('label-{0}', github.run_id)) || github.event.pull_request.head.sha) || github.event_name == 'push' && format('merge-bot-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.job && !inputs.two-builds-previous && !inputs.fresh && !inputs.daily-comparison && 'main-dispatch' || github.sha }}${{ inputs.job && '-' || '' }}${{ inputs.job }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.label.name && github.event.label.name != 'merge-window:held') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 permissions:

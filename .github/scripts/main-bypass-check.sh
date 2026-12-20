@@ -5,7 +5,8 @@
 # and the ci.yaml dispatch runs of that tree with their own ci-ok check runs, the pull requests
 # GitHub associates with the head with the merge-bot check runs at their own heads, and the run the
 # head's Train-Run trailer names with its head's history, it says whether the head reached main
-# untested. The workflow's step starts ci.yaml on that line; this script makes no GitHub call and
+# untested. The workflow's step starts ci.yaml on that line, unless a full dispatch of ci.yaml in
+# flight already tests the head (the workflow says when); this script makes no GitHub call and
 # reads every fact from its environment, and runs git only to parse the head's message for its
 # trailers, so a test drives it from fixtures with no network.
 #

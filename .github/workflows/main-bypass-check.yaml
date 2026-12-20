@@ -10,9 +10,10 @@ name: CI (main bypass check)
 # whether the merge queue tested it, it ends a passing merge-train group's landing, it is the
 # squash commit of a pull request the merge bot landed, or it is the squash commit of a member of
 # a train or a staging whose run passed and merged it, as its Train-Run and Train-Member trailers
-# name them (.github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip,
-# whose full route tests the push's head with the other commits on that tip. The job summary holds
-# what the check read of the head, and which of those counted it as tested.
+# name: .github/scripts/main-bypass-check.sh). Otherwise it dispatches ci.yaml on main's tip,
+# whose full route tests the push's head with the other commits on that tip, unless a full
+# dispatch of ci.yaml still in flight already does (below). The job summary holds what the check
+# read of the head, which of those counted it as tested, and which run tests it.
 #
 # Why the head alone answers for the push: a passing run of the tree the head names tested main
 # as the push leaves it, every commit the push carried included. The queue lands a group by
@@ -38,12 +39,18 @@ name: CI (main bypass check)
 # fires for it. There is no `concurrency:` block, so a newer push can never replace a run of this
 # check that is waiting or running: every push is read, and a push that lands while this run works
 # gets a check of its own. A coalescing group here would drop exactly the push a bypass arrived in.
+# The runs it starts coalesce in ci.yaml instead, where every full dispatch of main shares one
+# group (.github/ci-notes/ci-job-targets.md#concurrency-and-check-names), and this check starts
+# none for a push whose head a full dispatch in flight already holds, when that run is measured
+# from the push's base or a commit under it. A landing of many pushes in a row so starts at most
+# a run in progress and one pending, not a run per push, and every push still gets its verdict.
 #
 # What it deliberately does not do:
-#   * it starts at most one run per push, named for the push's head; it does not test a commit in
-#     isolation, and it reads no other commit of the push — neither their merge-group runs nor
-#     their ci-ok check runs, nor the compare route for a payload GitHub cut at its documented
-#     2048-commit cap, since the head answers for all of them;
+#   * it starts at most one run per push, named for the push's head, and none when a run in
+#     flight already tests it; it does not test a commit in isolation, and it reads no other
+#     commit of the push — neither their merge-group runs nor their ci-ok check runs, nor the
+#     compare route for a payload GitHub cut at its documented 2048-commit cap, since the head
+#     answers for all of them;
 #   * it reverts nothing, reopens nothing and blocks nothing. It makes the missing CI run, and
 #     what that run reports is for a person to act on;
 #   * it passes over a head whose own message carries one of GitHub's skip markers (the script's
@@ -65,13 +72,15 @@ jobs:
     # each hundred and a merge-bot read at each one's head, a page of dispatch runs for each
     # hundred, a ci-ok read for each run of the head's tree, an artifact download and a history
     # fetch for each group dispatch, the head's own history, and, for a head whose message names
-    # one run in a Train-Run trailer, that run's read, its ci-ok read and its head's history), and
-    # at most one dispatch.
+    # one run in a Train-Run trailer, that run's read, its ci-ok read and its head's history), and,
+    # for a head it found untested, five reads of the full dispatches in flight and a history
+    # fetch for each, and at most one dispatch.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    # The dispatch of ci.yaml needs `actions: write`, and `gh run list` and the read of the run a
-    # Train-Run trailer names need no more than that. The check-run reads need `checks: read` and
+    # The dispatch of ci.yaml needs `actions: write`, and `gh run list`, the list of the runs in
+    # flight and the read of the run a Train-Run trailer names need no more than that. The
+    # check-run reads need `checks: read` and
     # the read of the head's pull requests `pull-requests: read`, each GitHub's documented scope
     # for its route. GitHub also serves both routes for a public repository without them, but
     # these reads run on every push to main before any route decides, so a refusal would fail the
@@ -260,12 +269,73 @@ jobs:
           } >>"$GITHUB_STEP_SUMMARY"
           [ "$decided" -eq 0 ] || exit "$decided"
 
+          # The full dispatches of ci.yaml on this branch not yet finished, each "<id> <status>
+          # <head> <base>" on a line: ci.yaml titles such a run `CI · from <migration-base>` (its
+          # run-name), so a run of any other title, a named job's, a release comparison's or a
+          # keyed one's, is none of them. One read for each status GitHub gives a run that has not
+          # finished; a failed read fails the whole list.
+          in_flight() {
+            local status listed='' page
+            for status in requested queued pending waiting in_progress; do
+              page=$(gh_wait_reset gh api --paginate \
+                "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=$GITHUB_REF_NAME&status=$status&per_page=100" \
+                --jq '.workflow_runs[] | {id, status, head: .head_sha, title: .display_title}') || return 1
+              listed+=$page$'\n'
+            done
+            jq -rs '.[] | ((.title // "") | capture("^CI · from (?<base>[0-9a-f]{40})$")) as $t
+              | "\(.id) \(.status) \(.head) \($t.base)"' <<<"$listed"
+          }
+          # is_under <older> <newer>: whether <older> is <newer> or a commit under it, as far as
+          # this checkout's fetched history reaches: a commit below its shallow edge answers no.
+          is_under() { git merge-base --is-ancestor "$1" "$2"; }
+
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
-            gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA"
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
+            # A run in flight that already tests this push: its head holds the push's head, and it
+            # is measured from the push's base or a commit under it, so its comparison of the
+            # change base holds the push's whole change. Otherwise the run this check starts is
+            # measured from the oldest base among the push's own and those of the runs that have
+            # not started, since GitHub can replace one of those with it (ci.yaml's concurrency).
+            # Only a push that moved main forward is read this way: a push that removed commits
+            # gets a run measured from what it removed, which no other run is.
+            base=$BASE_SHA covering='' replaced=''
+            if ! runs=$(in_flight); then
+              echo "::warning::the runs of ci.yaml in flight on $GITHUB_REF_NAME could not be listed, so this check starts one whatever they test"
+              runs=''
+            elif ! is_under "$BASE_SHA" "$sha"; then
+              runs=''
+            fi
+            while read -r id status head from; do
+              [ -n "$id" ] || continue
+              # The run's head and the 999 commits under it, without trees, to read the run's
+              # head and base against the push's; a head GitHub no longer serves answers nothing.
+              git fetch --quiet --no-tags --filter=tree:0 --depth=1000 origin "$head" </dev/null || continue
+              if is_under "$sha" "$head" && is_under "$from" "$BASE_SHA"; then
+                covering="$id $status $head $from"
+                break
+              fi
+              if [ "$status" != in_progress ] && [ "$from" != "$base" ] && is_under "$from" "$base"; then
+                base=$from replaced="$id ($status)"
+              fi
+            done <<<"$runs"
+
+            if [ -n "$covering" ]; then
+              read -r id status head from <<<"$covering"
+              echo "::notice::$sha reached $GITHUB_REF_NAME untested, and run $id of ci.yaml ($status) at $head already tests it: its head holds this push's head, and it is measured from $from, which this push's base $BASE_SHA holds, so no run was started"
+              {
+                echo
+                echo "Started no \`ci.yaml\` run for commit \`$sha\`: run $id ($status) at \`$head\`, measured from \`$from\`, already tests it."
+              } >>"$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$base"
+            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, landed by no merge bot and naming no passing run that merged it, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it, measured from $base"
             {
               echo
-              echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."
+              if [ -n "$replaced" ]; then
+                echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`, measured from \`$base\`, the base of run $replaced, which has not started and which this run can replace."
+              else
+                echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`, measured from \`$base\`."
+              fi
             } >>"$GITHUB_STEP_SUMMARY"
           done <<<"$tokens"

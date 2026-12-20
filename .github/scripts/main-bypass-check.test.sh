@@ -1110,7 +1110,22 @@ refuse() { echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1; }
 repo=repos/cybermonklabs/legion
 case "${words[*]}" in
   "run list "*) echo '[]' ;;
-  "workflow run "*) printf '%s\n' "${words[*]}" >> "$dir/dispatched" ;;
+  "workflow run "*)
+    printf '%s\n' "${words[*]}" >> "$dir/dispatched"
+    # GitHub makes the run at the branch's tip as the dispatch reaches it, titled as ci.yaml's
+    # run-name titles a full dispatch of main, and lists it among the runs not yet finished.
+    sent="${words[*]}"
+    jq --arg head "$(cat "$dir/main-tip")" --arg base "${sent##*migration-base=}" \
+      --argjson id "$((50568649893 + $(wc -l < "$dir/dispatched")))" \
+      '. + [{id: $id, status: "queued", event: "workflow_dispatch", head_branch: "main", head_sha: $head,
+             display_title: "CI · from \($base)"}]' "$dir/inflight.json" > "$dir/inflight.next"
+    mv "$dir/inflight.next" "$dir/inflight.json" ;;
+  "api $repo/actions/workflows/ci.yaml/runs?event=workflow_dispatch&branch=main&status="*"&per_page=100")
+    [ ! -e "$dir/refuse-inflight" ] || refuse
+    status=${words[1]#*&status=} status=${status%%&*}
+    jq --arg status "$status" '[.[] | select(.status == $status)] | {total_count: length, workflow_runs: .}' \
+      "$dir/inflight.json" > "$dir/inflight-page.json"
+    answer "$dir/inflight-page.json" ;;
   "api $repo/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100") answer "$dir/ci-ok.json" ;;
   "api $repo/actions/workflows/ci.yaml/runs?event=workflow_dispatch&status=success&created=>="*) answer "$dir/workflow-runs.json" ;;
   "api $repo/commits/$HEAD_SHA/pulls?per_page=100")
@@ -1153,6 +1168,12 @@ case "$*" in
   "fetch --quiet --no-tags --filter=tree:0 --depth=100 origin $(cat "$dir/train-head")")
     [ ! -e "$dir/train-head-gone" ] || { echo "fatal: remote error: upload-pack: not our ref $(cat "$dir/train-head")" >&2; exit 128; } ;;
   "log --first-parent -n 100 --format=%H %P $(cat "$dir/train-head")") cat "$dir/train-parents" ;;
+  # A run's head and the commits under it; and whether one commit is the other or under it, as
+  # the case's ancestry file names each older commit beside a newer one.
+  "fetch --quiet --no-tags --filter=tree:0 --depth=1000 origin "*) ;;
+  "merge-base --is-ancestor "*)
+    read -r _ _ older newer <<<"$*"
+    [ "$older" = "$newer" ] || grep -qxF "$older $newer" "$dir/ancestry" ;;
   *) echo "stand-in git: no answer for: $*" >&2; exit 1 ;;
 esac
 GIT
@@ -1174,15 +1195,20 @@ jq -n --arg head "$bot_head" --argjson gate "$gate_check" --argjson app "$app_ch
       app: {id: 5341240, slug: "legion-implementer"}}]}' > "$step_dir/merge-bot.json"
 : > "$step_dir/train-run-id"
 : > "$step_dir/train-head"
+: > "$step_dir/ancestry"
 real_git=$(type -P git)
 
 # step_run [<pull requests file>]: the step on the push of step_sha, with step_message, from
 # step_before: #43's squash commit from 9e912699 until the cases set them otherwise, with #43 as
-# GitHub serves it unless the case gives another answer.
+# GitHub serves it unless the case gives another answer. GitHub lists the runs of step_inflight
+# (REST runs, [] unless a case sets it) as the runs of ci.yaml on main not yet finished, and a
+# dispatch makes its run at step_tip, the push's head unless a case sets it.
 step_sha=$bot_landed step_message=$bot_subject step_before=$bot_before
 step_run() {
   cp "${1-$step_dir/bot-pulls.json}" "$step_dir/pulls.json"
   rm -f "$step_dir/calls" "$step_dir/dispatched"
+  printf '%s\n' "${step_inflight:-[]}" > "$step_dir/inflight.json"
+  printf '%s\n' "${step_tip:-$step_sha}" > "$step_dir/main-tip"
   : > "$step_dir/summary"
   set +e
   (cd "$step_dir/checkout" && PATH="$step_dir/bin:$PATH" STAND_IN_DIR="$step_dir" GH_TOKEN=stand-in \
@@ -1313,5 +1339,131 @@ check "reads ci-ok, not ci-ok (dispatch), at the run's head" \
   "$(contains "$(cat "$step_dir/calls")" "^api repos/cybermonklabs/legion/commits/$group_head/check-runs?check_name=ci-ok&filter=all&per_page=100 ")"
 check "and its summary names the staging's run" \
   "$(contains "$(cat "$step_dir/summary")" "^- this push's head is the squash commit of pull request #9490 from its head $member_head, which run 49673787694 on $staging_branch merged and passed, as the head's Train-Run and Train-Member trailers name them: no run is started\$")"
+
+# Two pushes in a row to main, as on 2026-12-20: the merge bot landed #10979 (ec8e9fd9) and then
+# #10171 (3d2dda5d), a push each, and the check of each push started ci.yaml on main. Both runs,
+# 50568649894 and 50568654781, tested main's tip 3d2dda5d. The stand-ins serve each head with its
+# subject alone and no pull request, so the decision reads each as untested, as it read the real
+# pushes then; the ancestry file holds main's first-parent order of the four commits.
+r0=055ea8883d68512432aa89faf5919e96b39781fa r0_tree=7a8c9aad4e8b3b931e82d5440dd5eeb19017226a
+r1_before=7e7470c1d1fd957c2e0db0681af8c98e9bfc1891 r1_before_tree=354b91e44208fd199f5e2dac40b99d8530159acb
+r1=ec8e9fd979180d044df737dfb43963b821d6a494 r1_tree=f72a3012f8fefd4721d8eb1be54b6c0bdbd823ac
+r2=3d2dda5d5e46435948b86f1d7bd45387dc77d8b1 r2_tree=339db4889252b197b628330500ba4746cef1ffaf
+printf '%s\n' "$r0 $r1_before" "$r0 $r1" "$r0 $r2" "$r1_before $r1" "$r1_before $r2" "$r1 $r2" > "$step_dir/ancestry"
+: > "$step_dir/train-run-id"
+: > "$step_dir/train-head"
+# push1 and push2: the step's inputs for the push of #10979 from 7e7470c1, and of #10171 from it.
+push1() {
+  step_sha=$r1 step_before=$r1_before step_message="fix(daemon): bound review initialization object checks (#10979)"
+  printf '%s\n' "$r1_tree" > "$step_dir/tree"
+  printf '%s\n' "$r1 $r1_tree" "$r1_before $r1_before_tree" "$r0 $r0_tree" > "$step_dir/history"
+}
+push2() {
+  step_sha=$r2 step_before=$r1 step_message="fix(dispatch): the check states settler stores SHA-256 heads and drops a settle Postgres refuses for good (INFRA-9323) (#10171)"
+  printf '%s\n' "$r2_tree" > "$step_dir/tree"
+  printf '%s\n' "$r2 $r2_tree" "$r1 $r1_tree" "$r1_before $r1_before_tree" "$r0 $r0_tree" > "$step_dir/history"
+}
+# in_flight <id> <status> <head> <title>: one run of ci.yaml on main not yet finished, as GET
+# /actions/workflows/ci.yaml/runs serves it.
+in_flight() {
+  jq -nc --argjson id "$1" --arg status "$2" --arg head "$3" --arg title "$4" \
+    '{id: $id, status: $status, event: "workflow_dispatch", head_branch: "main", head_sha: $head,
+      display_title: $title, path: ".github/workflows/ci.yaml"}'
+}
+
+echo "case: of two pushes in a row, the second finds the run the first started at its own tip, and starts none"
+push1
+step_inflight='[]' step_tip=$r2
+step_run "$step_dir/no-pulls.json"
+check "the first push's step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main, measured from the commit before it" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r1_before")"
+both=$dispatched
+push2
+step_inflight=$(cat "$step_dir/inflight.json") step_tip=$r2
+step_run "$step_dir/no-pulls.json"
+check "the second push's step passes" "$(is "$status" 0)"
+check "and starts no run" "$(is "$dispatched" "")"
+both+=${dispatched:+$'\n'$dispatched}
+check "so the two pushes start one run" "$(is "$(grep -c . <<<"$both")" 1)"
+check "and the second's summary names the queued run at its tip and the base it is measured from" \
+  "$(contains "$(cat "$step_dir/summary")" "^Started no \`ci.yaml\` run for commit \`$r2\`: run 50568649894 (queued) at \`$r2\`, measured from \`$r1_before\`, already tests it\.\$")"
+
+echo "case: a push whose head an in-progress run's head holds, measured from its own base, starts no run"
+push1
+step_inflight="[$(in_flight 50568649894 in_progress "$r2" "CI · from $r1_before")]" step_tip=$r2
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "starts no run" "$(is "$dispatched" "")"
+check "and its summary names that run" \
+  "$(contains "$(cat "$step_dir/summary")" "^Started no \`ci.yaml\` run for commit \`$r1\`: run 50568649894 (in_progress) at \`$r2\`, measured from \`$r1_before\`, already tests it\.\$")"
+check "and the log says so" "$(contains "$(cat "$step_dir/out")" "^::notice::$r1 reached main untested, and run 50568649894 of ci.yaml (in_progress) at $r2 already tests it")"
+
+echo "case: a lone push starts one run"
+push1
+step_inflight='[]' step_tip=$r1
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main once, measured from the commit before it" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r1_before")"
+
+echo "case: a list of the runs in flight GitHub refuses starts a run, whatever they test"
+push1
+step_inflight="[$(in_flight 50568649894 in_progress "$r2" "CI · from $r1_before")]" step_tip=$r2
+touch "$step_dir/refuse-inflight"
+step_run "$step_dir/no-pulls.json"
+rm "$step_dir/refuse-inflight"
+check "the step passes" "$(is "$status" 0)"
+check "starts ci.yaml on main, measured from the commit before the push" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r1_before")"
+check "and says the list could not be read" \
+  "$(contains "$(cat "$step_dir/out")" "^::warning::the runs of ci.yaml in flight on main could not be listed, so this check starts one whatever they test\$")"
+
+echo "case: a run that holds the head but is measured from a later base answers nothing, and the push starts its own"
+# The check of #10171's push started its run first, measured from #10979's squash; that run's
+# comparison of the change base holds nothing of #10979's own change.
+push1
+step_inflight="[$(in_flight 50568654781 in_progress "$r2" "CI · from $r1")]" step_tip=$r2
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main, measured from the commit before the push" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r1_before")"
+
+echo "case: a run that has not started, measured from an older base, gives that base to the run that can replace it"
+# GitHub keeps one full main dispatch pending and replaces it with a newer one, so the newer one
+# is measured from the older base too, and #10979's change is still compared.
+push2
+step_inflight="[$(in_flight 50568649894 pending "$r1" "CI · from $r1_before")]" step_tip=$r2
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main, measured from the pending run's base" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r1_before")"
+check "and its summary names that run" \
+  "$(contains "$(cat "$step_dir/summary")" "^Started \`ci.yaml\` on \`main\` for commit \`$r2\`, measured from \`$r1_before\`, the base of run 50568649894 (pending), which has not started and which this run can replace\.\$")"
+echo "case: a run in progress, which nothing replaces, keeps the push's own base"
+step_inflight="[$(in_flight 50568649894 in_progress "$r1" "CI · from $r1_before")]" step_tip=$r2
+step_run "$step_dir/no-pulls.json"
+check "the step starts ci.yaml on main, measured from the commit before the push" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r1")"
+
+echo "case: a run of main that names a job or a request, whatever its head, answers nothing"
+push1
+for title in CI "CI · 0123456789abcdef" "CI · from ${r1_before:0:12}"; do
+  step_inflight="[$(in_flight 50568649894 in_progress "$r2" "$title")]" step_tip=$r2
+  step_run "$step_dir/no-pulls.json"
+  check "a run titled \"$title\" leaves the push its own run" \
+    "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r1_before")"
+done
+
+echo "case: a push that moved main back starts its own run, measured from what it removed"
+# A force-push of main from #10171's squash back to #10979's: the run at 3d2dda5d holds the head,
+# but compares with nothing this push removed.
+push1
+step_before=$r2
+step_inflight="[$(in_flight 50568649894 in_progress "$r2" "CI · from $r1_before")]" step_tip=$r1
+step_run "$step_dir/no-pulls.json"
+check "the step passes" "$(is "$status" 0)"
+check "and starts ci.yaml on main, measured from the commit it moved main from" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$r2")"
 
 summary "the main bypass check's decision"

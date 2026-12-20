@@ -299,7 +299,12 @@ A cancelled run ends in about a minute: no job of it starts after the cancel, an
 Some work still runs after a cancel: each leg's post step that drains setup-bazel's remote cache for up to 60 s (`drain` in `.github/actions/setup-bazel/remote-cache.sh`).
 Before runs keyed on their head, a newer push's run waited in the group of the run it cancelled until that run ended: over 2026-12-14T20Z to 2026-12-15T20Z, when `ci-ok` ran under `always()`, the wait held 235 of 1,319 pull-request runs, 688 minutes in all, 9.0 at the 90th percentile and 17.6 at most; 75 of those waited for the older run's `ci-ok`.
 An off-main dispatch keys on its ref, named job and previous-build input and replaces an older dispatch of the same key.
-A merge group or main dispatch keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
+A merge group keys on its commit and is not cancelled; scheduled runs have their own run-id key, and so does the merge bot's staging push (`ci-merge-bot-<run id>`), which is never cancelled, so nothing cancels the run the bot binds.
+Every full dispatch of main, which names no job and no release comparison and asks for neither an uncached run nor the daily comparison, keys on `ci-main-dispatch`, whatever its commit: GitHub runs one, keeps one pending and cancels none in progress, and a newer one replaces the pending one, whose commit main's newer tip holds.
+The bypass check (`.github/workflows/main-bypass-check.yaml`) starts such a run for each push to main it finds untested, so a landing of many pushes starts at most two runs at a time instead of one per push.
+Its runs are measured from the commit before their push (`migration-base`), and a replaced run's base is not lost: ci.yaml titles a full dispatch of main `CI · from <migration-base>`, and the check starts its run from the oldest base among its push's own and those of the full dispatches that have not started.
+It starts no run where a full dispatch in flight already holds the push's head and is measured from the push's base or a commit under it, and it starts one whenever it cannot list the runs in flight.
+Any other main dispatch keys on its commit, its named job and its release comparison, and is not cancelled.
 GitHub can still replace a pending run in the same concurrency group even when `cancel-in-progress` is false.
 
 An off-main dispatch names its verdict `ci-ok (dispatch)`.
