@@ -657,6 +657,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"issue_links.kind":                 {meets: "issue_links_kind_check", literal: "'blocked_by'"},
 	"issue_role_holders.role":          {meets: "issue_role_holders_role_check", literal: "'implementer'"},
+	"issue_search_owed.part":           {meets: "issue_search_owed_part_check", literal: "'spec'"},
 	"kept_delivery_expiries.post_kind": {meets: "kept_delivery_expiries_post_kind_check", literal: "'comment'"},
 	"legion_reads": {
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
@@ -791,6 +792,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_records.fallback_reason":        {meets: "search_records_fallback_reason_check", literal: "'no_embedder'"},
 	"search_records.source":                 {meets: "search_records_source_check", literal: "'/api/v1/search'"},
 	"search_records.status":                 {meets: "search_records_status_check", literal: "'ok'"},
+	"search_term_queue.part":                {meets: "search_term_queue_part_check", literal: "null"},
 	"search_term_totals.snapshot":           {meets: "the type pg_snapshot, which the seed has no rule for", literal: "pg_current_snapshot()"},
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},

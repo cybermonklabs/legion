@@ -123,7 +123,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	// that existed before this change. The move of vector to 0.8.7 alters the extension alone,
 	// which locks no relation. Block schema 19's restatement updates the eight supertag nodes and
 	// inserts their version tuples, ROW EXCLUSIVE on graph_nodes and graph_tuples, as the lens
-	// catalogue's migrations do.
+	// catalogue's migrations do. The issue spec table's migration adds a column to
+	// search_term_queue, which no long read holds, under ACCESS EXCLUSIVE; its other tables are new.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -226,6 +227,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261220122548_window_file_failures": {},
 		"20261220170000_doc_history_floors":   {},
+		"20261220105300_issue_spec_search": {
+			"search_term_queue": {"AccessExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))

@@ -23,7 +23,7 @@
 // build's registration or the return of its lapsed row, takes the owner lock gate (migration
 // 20261115200014). It records too whether the process takes the Legion daemons' observations from
 // their state events (LegionStateIntake, migration 20261118212431), which the Legion intake reads
-// before it takes a project's starting point (EarlierLegionIntake). Three registration tables hold
+// before it takes a project's starting point (EarlierLegionIntake). Four registration tables hold
 // facts whose migrations take no lock on server_processes: server_process_keyword_spec_vectors
 // records whether the process reads an issue version that stores its spec's vector once whole
 // (KeywordSpecVectors, migration 20261202072449), which the keyword pass reads before it narrows
@@ -33,7 +33,10 @@
 // version write that owes its document reads (ExcerptsOwedByRow); server_process_rank_lock_order
 // records whether it takes the owner locks of an issue write before it tries the board rank keys
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
-// before it takes any lock (EarlierRankLockOrder).
+// before it takes any lock (EarlierRankLockOrder); server_process_issue_spec_search records whether
+// it reads an issue's keyword vector through issue_search_effective (IssueSpecSearch, migration
+// 20261220105300), which the issue spec pass reads before it sets the cutover
+// (EarlierIssueSpecSearch).
 package processes
 
 import (
@@ -296,6 +299,30 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
 	}
 	return earlier, nil
+}
+
+// IssueSpecSearch is how this build reads an issue's keyword vector, which admit registers in
+// server_process_issue_spec_search (migration 20261220105300): 1, a build that reads
+// issue_search_effective, the issue's own row joined with its spec row once the row holds the key
+// and the title alone. A process with no registration row, or a row at 0, reads issues.search alone
+// and would miss an issue whose spec alone holds the words, so the cutover is not set while such a
+// process is in the fleet (EarlierIssueSpecSearch).
+const IssueSpecSearch = 1
+
+// selectEarlierIssueSpecSearch is the owner lock's fleet read of an earlier build
+// (selectEarlierKeywordSpecVectors' form) over server_process_issue_spec_search.
+const selectEarlierIssueSpecSearch = `
+	select exists (
+		select from server_processes
+		where heartbeat_at > now() - make_interval(secs => $1)
+			and coalesce((select s.issue_spec_search from server_process_issue_spec_search s where s.instance = server_processes.instance), 0) = 0)`
+
+// EarlierIssueSpecSearch reports whether a process whose issue spec registration reads 0 (no row,
+// or a row at 0) has heartbeated within store.OwnerLockLegacyWindow of the database's now(), so
+// until that row is deregistered or pruned (PruneAge), as EarlierKeywordSpecVectors counts one.
+func EarlierIssueSpecSearch(ctx context.Context, db store.Queryer) (bool, error) {
+	return earlierInFleet(ctx, db, selectEarlierIssueSpecSearch,
+		"read whether a Dispatch process of a build that reads issues.search alone is in the fleet")
 }
 
 // Live returns the live processes: those whose last heartbeat is within LiveWindow of the
@@ -568,10 +595,11 @@ func tryRegister(ctx context.Context, pool *store.Pool, id string, instance Inst
 // column's default, 0, is an earlier build's, which legion's startBlocked reads
 // (EarlierLegionIntake). In the same statement, fed by the registry row, it writes the process's
 // feature rows in server_process_rank_lock_order, server_process_keyword_spec_vectors,
-// server_process_excerpts_owed_by_document and, for a print-enabled Instance,
-// server_process_mergeable_barriers. A process with no rank row records no rank lock order; one
-// with no keyword row reads as 0; one with no excerpt row reads refs alone; one with no barrier row
-// requires no mergeability cutoff. Feature tables avoid locking the registry that every page reads.
+// server_process_excerpts_owed_by_document, server_process_issue_spec_search and, for a
+// print-enabled Instance, server_process_mergeable_barriers. A process with no rank row records no
+// rank lock order; one with no keyword or issue spec row reads as 0; one with no excerpt row reads
+// refs alone; one with no barrier row requires no mergeability cutoff. Feature tables avoid locking
+// the registry that every page reads.
 func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusal error, err error) {
 	live, err := Live(ctx, tx)
 	if err != nil {
@@ -610,13 +638,18 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_excerpts_owed_by_document (instance)
 			select instance from registered
 			on conflict (instance) do nothing
+		), specs as (
+			insert into server_process_issue_spec_search (instance, issue_spec_search)
+			select instance, $14::integer from registered
+			on conflict (instance) do nothing
 		)
 		insert into server_process_mergeable_barriers (instance, read_since)
 		select instance, $12::timestamptz from registered where $12::timestamptz is not null
 		on conflict (instance) do update set read_since = excluded.read_since`,
 		id, instance.Commit, instance.DashboardBuild, instance.SigningKeys,
 		instance.SchemaVersion, instance.SchemaCreatable, instance.EmbedderIdentity, instance.FileStore,
-		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder); err != nil {
+		store.OwnerLockProtocol, LegionStateIntake, KeywordSpecVectors, mergeableReadSince, RankLockOrder,
+		IssueSpecSearch); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -834,6 +867,8 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+	), specs as (
+		delete from server_process_issue_spec_search s using removed where s.instance = removed.instance
 	), barriers as (
 		delete from server_process_mergeable_barriers b using removed where b.instance = removed.instance
 	)
@@ -875,6 +910,8 @@ const pruneStatement = `
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
+	), specs as (
+		delete from server_process_issue_spec_search s using pruned where s.instance = pruned.instance
 	), excerpts as (
 		delete from server_process_excerpts_owed_by_document e using pruned where e.instance = pruned.instance
 	), barriers as (
