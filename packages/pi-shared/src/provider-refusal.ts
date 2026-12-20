@@ -164,7 +164,11 @@ function errorText(message: object): string {
   return message.errorMessage.trim();
 }
 
-/** The filter one provider's error text names, or undefined when the text is some other failure. */
+/** The filter one provider's error text names, or undefined when the text is some other failure.
+ * Each provider's own structured text is read before OpenAI's cyber_policy phrases, since a
+ * provider can append its own detail to that text (Google's blocked text does), and only the reason
+ * the provider names classes its filter: a Google or Amazon Bedrock filter whose detail happens to
+ * name cyber_policy stays that provider's filter. */
 function filterFromText(text: string): ProviderTurnOutcome | undefined {
   const anthropic = ANTHROPIC_REFUSAL.exec(text);
   if (anthropic !== null) {
@@ -175,11 +179,12 @@ function filterFromText(text: string): ProviderTurnOutcome | undefined {
   }
   if (OPENAI_FILTER_TEXTS.some((phrase) => text.includes(phrase)))
     return { kind: "content-filter" };
-  if (OPENAI_CYBER_POLICY.test(text)) return { kind: "content-filter", category: "cyber_policy" };
   const google = googleFilter(text);
   if (google !== undefined) return google;
+  if (GOOGLE_FINISH_REASON.test(text)) return undefined;
   if (BEDROCK_FILTER_TEXTS.some((phrase) => text.includes(phrase)))
     return { kind: "content-filter" };
+  if (OPENAI_CYBER_POLICY.test(text)) return { kind: "content-filter", category: "cyber_policy" };
   return undefined;
 }
 
