@@ -24,9 +24,10 @@ import (
 // A loadable spec whose earlier versions leave too many deleted items for the conversion's next
 // write is rebuilt through the upload's own path. An ordinary live writer, even one naming the
 // step's actor, still refuses that result. A process that does not answer whether it holds a room
-// rolls the issue's whole pass back, without retirement or lost debt. Once it leaves, the pass
-// converts every section, retires the decisions document and owes nothing. Every saved version,
-// existing block id, comment anchor and margin record survives the spec's rebuilt history.
+// rolls the issue's whole pass back, without retirement or lost debt, and the step waits for its
+// answer with no transaction holding the spec's lock. Once it leaves, the pass converts every
+// section, retires the decisions document and owes nothing. Every saved version, existing block
+// id, comment anchor and margin record survives the spec's rebuilt history.
 func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testing.T) {
 	// Not parallel: it holds a history of about a million CRDT items, as the upload regression does.
 	const (
@@ -231,12 +232,15 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 
 	leave := silentMember(t, service)
 	t.Run("a room that may be open rolls back the pass and keeps its debt", func(t *testing.T) {
+		service.roomQueries.wait = roomQueryWait
+		asked := watchRoomQueries(t, service, issue.spec)
 		step := NewDecisionStep(issue.database, "", nil)
 		step.UseDocuments(service)
 		pass, err := step.RestoreAndConvert(ctx, "DOC", true, false)
 		if err != nil || len(pass.Done) != 0 || len(pass.Left) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" {
 			t.Fatalf("the pass beside a silent process answered %+v (%v), want DOC-1 alone failed and no conversion committed", pass, err)
 		}
+		requireAskedWithNoLockHeld(t, "the decisions step", asked())
 		// Report rollback and debt independently, even if the refusal names the wrong cause.
 		if isRetired := readRetired(t, issue.database, decisions); isRetired {
 			t.Error("the refused pass retired the decisions document, want it still live")

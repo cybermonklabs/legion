@@ -202,18 +202,28 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 // is made again from its first read, for as long as ctx lasts. The rebuilt rooms it reports are
 // read only after a commit, so a retry loses none of them.
 //
+// Nor does it wait inside for the other processes' answers to whether they hold the room of a
+// document a write of it rebuilds past the decode cap (rebuildHold): an attempt whose rebuild has
+// no answer readied ends rolled back, the restore asks them with no transaction open
+// (readyStepRebuilds), and the next attempt takes the answers up. It asks again before every next
+// attempt, so no attempt takes up answers read before a wait for a carry's lock.
+//
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
 	return store.RetryHeld(ctx, s.database.Pool, func() (DecisionIssue, error) {
+		rebuilds := stepRebuilds{}
 		for {
-			result, err := s.restoreIssueOnce(WithCarryTry(ctx), issue, work, convert, dryRun)
-			if waited, waitErr := s.documents.waitForBusyCarry(ctx, err); waited {
-				if waitErr != nil {
-					return DecisionIssue{Issue: issue}, waitErr
-				}
-				continue
+			result, err := s.restoreIssueOnce(withStepRebuilds(WithCarryTry(ctx), rebuilds), issue, work, convert, dryRun)
+			waited, waitErr := s.documents.waitForBusyCarry(ctx, err)
+			if !waited && !errors.Is(err, errStepRebuildUnasked) {
+				return result, err
 			}
-			return result, err
+			if waitErr == nil {
+				waitErr = s.documents.readyStepRebuilds(ctx, rebuilds)
+			}
+			if waitErr != nil {
+				return DecisionIssue{Issue: issue}, waitErr
+			}
 		}
 	})
 }

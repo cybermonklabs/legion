@@ -44,8 +44,8 @@ import (
 // longer counts as live hiding a live process that is no member. A fork the write read warm is
 // refused first: a room stood when the write read, which roomHeld finds too unless it has closed
 // since, so the cold check is a second guard. Asking the other processes waits up to
-// roomQueryWait for their answers, so a write its route prepared (WithPrepared) asks before its
-// transaction begins (rebuildHold).
+// roomQueryWait for their answers, so a write its route prepared (WithPrepared), and the decisions
+// step's, asks before its transaction begins (rebuildHold).
 //
 // The transaction also stores every client of the replaced history as the document's retired
 // clients (doc_retired_clients), outside the document, where no browser writes; the clients of an
@@ -125,61 +125,80 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	return seed, persistence.Version(report.Head), nil
 }
 
-// rebuildHold is holdRoomForRebuild for rebuildUpload. In a transaction whose route prepared the
-// document (WithPrepared) it takes up what the preparation readied outside every transaction
-// (adoptRebuild), and where none is readied it records the need and answers ErrPreparationStale,
-// so the route rolls the transaction back, readies the rebuild (readyRebuild) and writes again. A
-// transaction no route prepared, the decisions step's, asks the other processes inside itself.
+// rebuildHold is holdRoomForRebuild for rebuildUpload. A write its route prepared (WithPrepared),
+// and a write of the decisions step's restore (withStepRebuilds), takes up what was readied for its
+// rebuild outside every transaction (adoptRebuild); where nothing is readied it records the need
+// and answers ErrPreparationStale, or errStepRebuildUnasked for the step, so its caller rolls the
+// transaction back, readies the rebuild (readyRebuild) and writes again. A write neither prepared
+// asks the other processes inside its transaction.
 func (s *Service) rebuildHold(ctx context.Context, tx pgx.Tx, artifactID string) (string, error) {
-	prepared := preparedDocumentFor(ctx, artifactID)
-	if prepared == nil {
-		return s.holdRoomForRebuild(ctx, tx, artifactID, s.roomHeld, true)
+	if prepared := preparedDocumentFor(ctx, artifactID); prepared != nil {
+		if prepared.rebuild == nil || !prepared.rebuild.ready {
+			prepared.rebuild = &preparedRebuild{}
+			return "", prepared.stale("its rebuild has not yet asked the other processes whether they hold its room")
+		}
+		return s.adoptRebuild(ctx, prepared.rebuild, artifactID)
 	}
-	if prepared.rebuild == nil || !prepared.rebuild.ready {
-		prepared.rebuild = &preparedRebuild{}
-		return "", prepared.stale("its rebuild has not yet asked the other processes whether they hold its room")
+	if steps, ok := ctx.Value(stepRebuildsKey{}).(stepRebuilds); ok {
+		r := steps[artifactID]
+		if r == nil || !r.ready {
+			steps[artifactID] = &preparedRebuild{}
+			return "", fmt.Errorf("%w: document %s", errStepRebuildUnasked, artifactID)
+		}
+		return s.adoptRebuild(ctx, r, artifactID)
 	}
-	return s.adoptRebuild(ctx, prepared.rebuild, artifactID)
+	return s.holdRoomForRebuild(ctx, tx, artifactID, s.roomHeld, true)
 }
 
-// readyRebuild readies d's rebuild outside every transaction (preparedRebuild), as
-// holdRoomForRebuild readies a rebuild inside one, reading through the pool: it lets go of a mark
-// an earlier preparation made that no transaction took up, marks the document as rebuilding here,
-// and asks whether a room of it may be open (roomOpenForRebuild). A document another rebuild has
-// marked answers ErrDocumentLive and leaves that mark in place.
-func (s *Service) readyRebuild(ctx context.Context, d *preparedDocument) {
-	s.releaseRebuild(d)
-	r := d.rebuild
+// stepRebuilds is the rebuilds the attempts of a decisions step's restore of one issue found they
+// need, by document, which the restore readies between its attempts (readyStepRebuilds), as a
+// route's preparation readies a write's (preparedRebuild).
+type stepRebuilds map[string]*preparedRebuild
+
+type stepRebuildsKey struct{}
+
+// withStepRebuilds is ctx for an attempt of a decisions step's restore, whose rebuilds take up
+// what rebuilds holds (rebuildHold).
+func withStepRebuilds(ctx context.Context, rebuilds stepRebuilds) context.Context {
+	return context.WithValue(ctx, stepRebuildsKey{}, rebuilds)
+}
+
+// errStepRebuildUnasked is a rebuild of a decisions step's write that nothing readied yet
+// (rebuildHold): the restore rolls its transaction back, readies the rebuild (readyStepRebuilds)
+// and is made again.
+var errStepRebuildUnasked = errors.New("the decisions step's rebuild has not yet asked the other processes whether they hold its room")
+
+// readyStepRebuilds readies again, with no transaction open, every rebuild a restore's attempts
+// recorded (readyRebuild), so the next attempt's transaction waits for no process's answer.
+func (s *Service) readyStepRebuilds(ctx context.Context, rebuilds stepRebuilds) error {
+	for artifactID, r := range rebuilds {
+		s.readyRebuild(ctx, r, artifactID)
+	}
+	return ctx.Err()
+}
+
+// readyRebuild readies the rebuild of artifactID outside every transaction (preparedRebuild),
+// reading through the pool whether a room of it may be open in this process or another
+// (roomOpenForRebuild). It marks nothing: the write's next attempt reads its fork before its
+// rebuild takes the answer up, and a mark would refuse that read (refuseIfRebuilding).
+func (s *Service) readyRebuild(ctx context.Context, r *preparedRebuild, artifactID string) {
 	r.ready = true
-	if r.err = s.markRebuilding(d.artifactID); r.err != nil {
-		return
-	}
-	r.marked = true
-	r.cause, r.err = s.roomOpenForRebuild(ctx, s.queryFrom(ctx), d.artifactID, s.roomHeld, true)
+	r.cause, r.err = s.roomOpenForRebuild(ctx, s.queryFrom(ctx), artifactID, s.roomHeld, true)
 }
 
-// adoptRebuild answers the cause and the error a preparation read for the rebuild of artifactID
-// (readyRebuild), moving its mark to the transaction ctx joined, whose ledger ends it with that
-// transaction (Ledger.holdRebuild), as holdRoomForRebuild's mark ends.
+// adoptRebuild takes up what a preparation read for the rebuild of artifactID (readyRebuild): it
+// marks the document as rebuilding for the transaction ctx joined, as holdRoomForRebuild does, and
+// asks this process again, since a room may have begun to load here after the preparation asked;
+// the other processes' answers stand as the preparation read them.
 func (s *Service) adoptRebuild(ctx context.Context, r *preparedRebuild, artifactID string) (string, error) {
-	if r.marked {
-		r.marked = false
-		ledgerFrom(ctx).holdRebuild(artifactID)
+	if err := s.markRebuilding(artifactID); err != nil {
+		return "", err
+	}
+	ledgerFrom(ctx).holdRebuild(artifactID)
+	if s.roomHeld(artifactID) {
+		return roomOpenHere, nil
 	}
 	return r.cause, r.err
-}
-
-// releaseRebuild lets go of d's rebuild mark where a preparation made it and no transaction took
-// it up (adoptRebuild), and leaves the rebuild to be readied again.
-func (s *Service) releaseRebuild(d *preparedDocument) {
-	r := d.rebuild
-	if r == nil {
-		return
-	}
-	if r.marked {
-		s.rebuilding.Delete(d.artifactID)
-	}
-	r.ready, r.marked, r.cause, r.err = false, false, "", nil
 }
 
 // capRebuildWords is what capRebuildRefused says in the words of the write it refuses, and the

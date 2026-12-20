@@ -199,7 +199,8 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 // An edit its route prepared (WithPrepared) asks the other processes whether they hold its room
 // before its transaction begins: while it waits out a member that does not answer, no transaction
 // holds the document's lock, which every other process's append of the document waits on. Its
-// rebuild is then refused, as a member silent past the wait refuses it.
+// rebuild is then refused, as a member silent past the wait refuses it. Once that member has gone,
+// the same prepared edit rebuilds the document.
 func TestAPreparedEditsRebuildAsksTheOtherProcessesOutsideItsTransaction(t *testing.T) {
 	// Not parallel: it holds a history of a million items.
 	service, artifactID := newTestService(t)
@@ -208,18 +209,32 @@ func TestAPreparedEditsRebuildAsksTheOtherProcessesOutsideItsTransaction(t *test
 	appendEditHistory(t, service, artifactID)
 	runRoomSync(t, newRoomSync(service))
 	history := historyCountOf(t, service, artifactID)
-	silentMember(t, service)
+	leave := silentMember(t, service)
 	asked := watchRoomQueries(t, service, artifactID)
 
 	_, err := preparedEditPastDecodeCap(service, artifactID)
 	rebuildRefused(t, service, artifactID, "a prepared edit beside a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
-	readings := asked()
+	requireAskedWithNoLockHeld(t, "the prepared edit", asked())
+
+	leave()
+	edit, err := preparedEditPastDecodeCap(service, artifactID)
+	if err != nil || !edit.Changed || edit.Applied != 1 {
+		t.Fatalf("a prepared edit past the decode cap once every process answers: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
+	}
+	requireRebuiltEditHistory(t, service, artifactID, history)
+}
+
+// requireAskedWithNoLockHeld fails t unless the readings of watchRoomQueries hold one or more
+// readings and none found a transaction holding the document's lock: what sent the queries (what)
+// asked the other processes outside its transaction.
+func requireAskedWithNoLockHeld(t *testing.T, what string, readings []bool) {
+	t.Helper()
 	if len(readings) == 0 {
-		t.Fatal("the edit sent the other processes no query of whether they hold its room")
+		t.Fatalf("%s sent the other processes no query of whether they hold its room", what)
 	}
 	for _, held := range readings {
 		if held {
-			t.Fatalf("a transaction held the document's lock while the edit waited for the other processes' answers (readings %v): the edit asked them inside its transaction", readings)
+			t.Fatalf("a transaction held the document's lock while %s waited for the other processes' answers (readings %v): it asked them inside its transaction", what, readings)
 		}
 	}
 }

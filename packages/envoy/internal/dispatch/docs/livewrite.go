@@ -909,16 +909,13 @@ type preparedMark struct {
 
 // preparedRebuild is a decode-cap rebuild a write of the transaction found it needs
 // (rebuildUpload), which each next preparation readies outside every transaction (readyRebuild):
-// the document marked as rebuilding in this process, which refuses every load of its room here
-// from then on (marked), and the answer of this process and of every other live one to whether a
-// room of the document may be open (cause, err), so the write's transaction waits for no process's
-// answer. The rebuild that takes it up moves the mark to its transaction's ledger, which ends it
-// with that transaction (adoptRebuild); a mark no rebuild took up goes at the next preparation and
-// when the preparation is released (releaseRebuild).
+// the answer of this process and of every other live one to whether a room of the document may be
+// open (cause, err), so the write's transaction waits for no process's answer. The rebuild that
+// takes it up marks the document as rebuilding for its transaction (adoptRebuild).
 type preparedRebuild struct {
-	ready, marked bool
-	cause         string
-	err           error
+	ready bool
+	cause string
+	err   error
 }
 
 type preparationContextKey struct{}
@@ -1093,7 +1090,7 @@ func (p *Preparation) Again(ctx context.Context) error {
 			}
 		}
 		if d.rebuild != nil {
-			s.readyRebuild(ctx, d)
+			s.readyRebuild(ctx, d.rebuild, artifactID)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -1304,14 +1301,10 @@ func (p *Preparation) drop() {
 }
 
 // Release lets go of what the preparation still holds once its caller's last attempt has returned
-// (drop), a rebuild's mark no transaction took up among it (releaseRebuild), and ends it: a
-// released preparation serves no read (preparedDocumentFor) and prepares nothing more (Again). It
-// may be called more than once.
+// (drop) and ends it: a released preparation serves no read (preparedDocumentFor) and prepares
+// nothing more (Again). It may be called more than once.
 func (p *Preparation) Release() {
 	p.drop()
-	for _, d := range p.documents {
-		p.service.releaseRebuild(d)
-	}
 	p.documents, p.ledger = nil, nil
 }
 
