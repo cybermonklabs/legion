@@ -128,10 +128,18 @@ test("an SVG file draws as a picture and its script does not run @firefox @webki
     expect(await page.evaluate(() => Reflect.get(window, "svgProbe"))).toBeUndefined();
 
     // The control: the same markup put into the page's own document runs its script, so the
-    // probe above could have fired.
+    // probe above could have fired. Chromium and WebKit run no SVG script that
+    // createContextualFragment parsed, and Firefox does, so each such script is made again by
+    // the DOM, which each engine runs.
     await page.evaluate((markup) => {
+      const fragment = document.createRange().createContextualFragment(markup);
+      for (const parsed of fragment.querySelectorAll("script")) {
+        const script = document.createElementNS(parsed.namespaceURI, "script");
+        script.textContent = parsed.textContent;
+        parsed.replaceWith(script);
+      }
       const scratch = document.createElement("div");
-      scratch.append(document.createRange().createContextualFragment(markup));
+      scratch.append(fragment);
       document.body.append(scratch);
     }, fixtureText("chart.svg"));
     await expect.poll(() => page.evaluate(() => Reflect.get(window, "svgProbe"))).toBe(1);
@@ -195,8 +203,8 @@ test("a file of another kind says why", async ({ browser }) => {
     // its text, so the line follows the kind the name selects and not the type alone.
     await page.goto(filePage(issue, patch.slug));
     await expect(drawnText(page, patch)).toBeVisible();
-    await expect(fileView(page, patch).getByText(otherType("application/octet-stream"))).toHaveCount(
-      0
-    );
+    await expect(
+      fileView(page, patch).getByText(otherType("application/octet-stream"))
+    ).toHaveCount(0);
   });
 });

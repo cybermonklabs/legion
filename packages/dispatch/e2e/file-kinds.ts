@@ -127,16 +127,20 @@ export function versionPath(file: UploadedFile, version = 1): string {
 }
 
 /** Loads the page again and answers the milliseconds from the end of the answer whose address ends
- *  in `versionPath` (its `performance` resource entry's `responseEnd`) to the time a
- *  `MutationObserver`, installed before the page loads, first sees an element marked
- *  `data-file-view-drawn`: the time a view takes to draw a file whose bytes have arrived. */
+ *  in `versionPath` (its `performance` resource entry's `responseEnd`) to the end of the first frame
+ *  after a `MutationObserver`, installed before the page loads, first sees an element marked
+ *  `data-file-view-drawn`: the time a view takes to draw a file whose bytes have arrived, its
+ *  layout and paint included. A task after the frame's animation callback runs once the browser
+ *  has laid out and painted that frame. */
 export async function measureDraw(page: Page, versionPath: string): Promise<number> {
   await page.addInitScript(() => {
     performance.setResourceTimingBufferSize(100_000);
     const observer = new MutationObserver(() => {
       if (document.querySelector("[data-file-view-drawn]") === null) return;
-      Reflect.set(window, "fileViewDrawnAt", performance.now());
       observer.disconnect();
+      requestAnimationFrame(() => {
+        setTimeout(() => Reflect.set(window, "fileViewDrawnAt", performance.now()), 0);
+      });
     });
     observer.observe(document, { attributes: true, childList: true, subtree: true });
   });

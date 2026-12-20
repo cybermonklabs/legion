@@ -51,10 +51,7 @@ export function FileText({
   } else {
     shown = (
       <div className={`rounded-lg border ${borderDefault} p-3`}>
-        <pre
-          className="whitespace-pre-wrap break-words font-mono text-sm"
-          data-file-view-drawn=""
-        >
+        <pre className="whitespace-pre-wrap break-words font-mono text-sm" data-file-view-drawn="">
           {text.data}
         </pre>
       </div>

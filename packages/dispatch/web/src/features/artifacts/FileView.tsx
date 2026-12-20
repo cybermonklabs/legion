@@ -66,7 +66,13 @@ function TypedPicture({ artifact, version }: { artifact: Artifact; version: Vers
 
 /** The view of one version of a file, under the file page's header (INFRA-3895's spec, Design,
  *  "What a person sees"). `fileKind` chooses it; a kind this build draws no view of says so. */
-export function FileView({ artifact, version }: { artifact: Artifact; version: Version }): ReactNode {
+export function FileView({
+  artifact,
+  version,
+}: {
+  artifact: Artifact;
+  version: Version;
+}): ReactNode {
   switch (fileKind(artifact, version)) {
     case "picture":
       return artifact.kind === "image" ? (
