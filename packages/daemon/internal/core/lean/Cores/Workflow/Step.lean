@@ -546,7 +546,9 @@ def settleAttestations (st : Stepping) : Stepping := Id.run do
     let row := rowAt st.s.rows t.id t.«at» step.role
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
     -- of any role not completed, or no row at all (the zero row `rowAt` answers), stands not yet.
-    if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+    -- A step of work on main stands only on its completed report: no approval on GitHub passes such
+    -- work, since the report of its agent alone decides it (spec v135, "A review round").
+    if row.completed == 0 && (onMain t || row.decision.state != DecisionApproved || row.decision.person) then
       continue
     -- A failure that names only work on main holds no task (`mergedFailure`, R7): the step went on as after a pass, so it
     -- is neither a rejection nor a review the wait is held for. A reviewer's verdict counts only where the report decides
