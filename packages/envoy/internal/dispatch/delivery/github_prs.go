@@ -48,6 +48,10 @@ type FetchedPullRequest struct {
 	// head to nobody by it (AttributionInputs.HeadRepo).
 	HeadRepo      string
 	FirstCommitAt *time.Time
+	// history is what FetchPullRequest's read of the pull request says of its history, which its
+	// history read takes rather than reading the pull request again (completePullRequest); nil on
+	// a search result.
+	history *pullHistory
 }
 
 type githubLabel struct {
@@ -81,6 +85,10 @@ type pullRequestPayload struct {
 	// ChangedFiles is how many files the change touches, which a listing of its files that GitHub
 	// cut short holds fewer of (FetchPullRequestEnd).
 	ChangedFiles int `json:"changed_files"`
+	// Commits is GitHub's count of the pull request's commits, which a history read holds its
+	// commit list and comparison to (fetchCommitMessagesWithToken). It is nil in the list form of a
+	// commit's pull requests, which carries no count.
+	Commits *int `json:"commits"`
 	// Locked reports whether GitHub locked the pull request conversation.
 	Locked bool `json:"locked"`
 	Head   struct {
@@ -94,7 +102,9 @@ type pullRequestPayload struct {
 		} `json:"repo"`
 	} `json:"head"`
 	Base struct {
-		Ref  string `json:"ref"`
+		Ref string `json:"ref"`
+		// SHA is the base commit a history read compares the head with.
+		SHA  string `json:"sha"`
 		Repo struct {
 			// Archived reports whether GitHub made the base repository read-only.
 			Archived bool `json:"archived"`
@@ -159,6 +169,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 
 	additions := payload.Additions
 	deletions := payload.Deletions
+	history := historyOf(payload)
 	return FetchedPullRequest{
 		Number:         payload.Number,
 		Title:          payload.Title,
@@ -174,6 +185,7 @@ func FetchPullRequest(ctx context.Context, waits pageClock, client *githubapp.Cl
 		HeadRef:        payload.Head.Ref,
 		HeadRepo:       headRepositoryOf(payload, owner+"/"+repo),
 		FirstCommitAt:  &firstCommitAt,
+		history:        &history,
 	}, nil
 }
 
@@ -241,12 +253,15 @@ func fetchCommitPullPayloads(ctx context.Context, waits pageClock, client *githu
 
 // fetchAttributionFacts reads what the issue attribution needs of a pull request already stored
 // complete, and nothing else: the pull request (its title, body, head branch and the repository
-// that branch lives in, "" where GitHub names none) and then its commits' messages, one page of
-// 100 at a time. A complete row already holds every other fact FetchPullRequest reads, its first
-// commit's time included, so the backfill makes one call plus one per commits page rather than
-// FetchPullRequest's two plus fetchCommitMessages' pages. It answers how many calls it made, a
-// failed one included (retries inside readGitHubPage aside), for the backfill's call budget.
-func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int) (attributionFacts, string, int, error) {
+// that branch lives in, "" where GitHub names none) and then its whole history
+// (fetchCommitMessagesWithToken), which takes the pull request's count, base and head from that
+// read rather than reading it again, and runs reserve, the backfill's second step of its
+// reservation, once the comparison's page 1 names its total. A complete row already holds every
+// other fact FetchPullRequest reads, its first commit's time included, so the backfill makes one
+// call plus the history's rather than FetchPullRequest's two plus them. It answers how many calls
+// it made, a failed one included (retries inside readGitHubPage aside), for the backfill's call
+// budget.
+func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, repoFull string, number int, reserve func(pagesLeft int) error) (attributionFacts, string, int, error) {
 	tokenSource := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
 	token, err := tokenSource()
 	if err != nil {
@@ -256,7 +271,9 @@ func fetchAttributionFacts(ctx context.Context, waits pageClock, client *githuba
 	if err != nil {
 		return attributionFacts{}, "", 1, err
 	}
-	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number)
+	history := historyOf(payload)
+	options := historyOptions{head: payload.Head.SHA, pull: &history, reserve: reserve}
+	messages, pages, err := fetchCommitMessagesWithToken(ctx, waits, client, tokenSource, owner, repo, number, options)
 	if err != nil {
 		return attributionFacts{}, "", 1 + pages, err
 	}

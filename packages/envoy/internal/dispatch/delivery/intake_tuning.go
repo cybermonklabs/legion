@@ -24,7 +24,8 @@ import (
 // past such a span rather than shortening it.
 type intakeTuning struct {
 	// messageTimeout bounds one handler's own work (Intake.deliver) and one job read
-	// (JobIntake.fire) on the intake's clock (heldDurable.clock): intakeMessageTimeout.
+	// (JobIntake.fire) on the intake's clock (heldDurable.clock): intakeMessageTimeout. A head
+	// write's history read has a deadline of its own inside it (historyTimeout).
 	messageTimeout time.Duration
 	// maxAckPending is the durable's MaxAckPending: intakeMaxAckPending. Together with
 	// messageTimeout and ackLanding it sets the durable's ack wait (ackWait).
@@ -152,4 +153,14 @@ func newIntakeTuning() *intakeTuning {
 
 func addDurable(js natsgo.JetStreamContext, config *natsgo.ConsumerConfig, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 	return js.AddConsumer(bus.Stream, config, opts...)
+}
+
+// historyTimeout is the deadline of a pull request's history read of the intake's own
+// (recordPullRequestHead), armed on the intake's clock inside the handler's messageTimeout: two
+// thirds of it, 40 s of production's minute. A cold history of 4,205 commits, 21 pages, read in
+// 14.2 s one page after another, fits it, and the head write that follows keeps the rest. A read
+// past it leaves the head row incomplete and unread, for the reconcile, which has no such deadline,
+// to read whole.
+func (t *intakeTuning) historyTimeout() time.Duration {
+	return t.messageTimeout * 2 / 3
 }

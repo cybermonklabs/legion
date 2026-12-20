@@ -7,8 +7,10 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -651,37 +653,284 @@ func TestSearchMergedPullRequestsPaginatesAcrossPages(t *testing.T) {
 	}
 }
 
-// TestFetchCommitMessagesAsksForATokenPerPage: a pull request's commit pages, up to
-// maxCommitPages of them, each ask for a token, so a page answered after the previous page's
-// token expired is asked for with a new one.
+// TestFetchCommitMessagesAsksForATokenPerPage: a pull request's history read asks for a token
+// before each page it reads, of its commit list (up to maxCommitPages of them), of the pull
+// request and of its comparison, so a page answered after the previous page's token expired is
+// asked for with a new one.
 func TestFetchCommitMessagesAsksForATokenPerPage(t *testing.T) {
 	t.Parallel()
-	fake := newFakeGitHub(t)
-	refuse, expired, outlive := expiringTokens(t, fake)
-	fake.handle("GET /repos/acme/widgets/pulls/7/commits", func(w http.ResponseWriter, r *http.Request) {
-		if refuse(w, r) {
-			return
-		}
-		count := 100
-		if r.URL.Query().Get("page") == "1" {
-			outlive()
-			githubtest.LinkNextPage(w, r, 2)
-		} else {
-			count = 5
-		}
-		commits := make([]map[string]any, count)
-		for i := range commits {
-			commits[i] = map[string]any{"commit": map[string]any{"message": "feat: a step"}}
-		}
-		mustEncode(t, w, commits)
-	})
-	messages, err := fetchCommitMessages(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7)
-	if err != nil {
-		t.Fatalf("fetchCommitMessages across a token's expiry: %v", err)
+	for _, row := range []struct {
+		name                string
+		commits             int
+		pull, list, compare int32
+	}{
+		{name: "a list under 250 commits", commits: 105, list: 2},
+		{name: "a history past 250 commits", commits: 600, pull: 1, list: 3, compare: 3},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			fake := newFakeGitHub(t)
+			refuse, expired, outlive := expiringTokens(t, fake)
+			h := &servedHistory{repo: "acme/widgets", number: 7, base: fmt.Sprintf("%040d", 0),
+				history: historyOfLength(7, row.commits, func(int) string { return "feat: a step" }),
+				fail: func(w http.ResponseWriter, r *http.Request, _ string, _ int) bool {
+					if refuse(w, r) {
+						return true
+					}
+					outlive()
+					return false
+				}}
+			calls := serveHistory(t, fake, h)
+			messages, err := fetchCommitMessages(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 7, historyOptions{head: h.headSHA()})
+			if err != nil {
+				t.Fatalf("fetchCommitMessages across a token's expiry: %v", err)
+			}
+			if len(messages) != row.commits || expired.Load() != 0 {
+				t.Fatalf("read %d commit messages, want %d; %d requests carried an expired token, want none", len(messages), row.commits, expired.Load())
+			}
+			if calls.pull.Load() != row.pull || calls.list.Load() != row.list || calls.compare.Load() != row.compare {
+				t.Fatalf("read the pull request %d times, %d list pages and %d comparison pages; want %d, %d and %d",
+					calls.pull.Load(), calls.list.Load(), calls.compare.Load(), row.pull, row.list, row.compare)
+			}
+		})
 	}
-	if len(messages) != 105 || expired.Load() != 0 {
-		t.Fatalf("read %d commit messages, want 105; %d requests carried an expired token, want none", len(messages), expired.Load())
+}
+
+// TestAPullRequestsWholeHistoryIsRead: the history read (fetchCommitMessagesWithToken) answers a
+// pull request's whole history, oldest first, or no history and a typed error, by the rows of the
+// history read (A1 to A12), each against a fake GitHub in the formats GitHub answered for #10593,
+// with each request the fake served counted against the count the read answers, and a token asked
+// for each page. GitHub lists a pull request's newest 250 commits at most and names no page after
+// them, so a list of 250 is whole only where the pull request counts 250 (A2); past that the
+// comparison of its base and head is the history (A3 to A7), accepted only where it adds up to the
+// pull request's count and head and holds every listed commit (A8, A9) and holds at most
+// maxHistoryCommits (A10). A comparison that counts other than the pull request ends after its
+// page 1. GitHub failing to answer is the read's error and unanswered (A11), and a rate limit goes
+// back as one (A12). A caller that holds the pull request's count, base and head makes no read of
+// the pull request.
+func TestAPullRequestsWholeHistoryIsRead(t *testing.T) {
+	t.Parallel()
+	const number = 4205
+	base := fmt.Sprintf("%040d", 0)
+	step := func(i int) string { return fmt.Sprintf("step %d", i) }
+	// trailed is a history of 300 commits whose commit older is an older commit, outside the newest
+	// 250, whose commit newer is one of the newest 250, and the trailers each carries.
+	trailed := func(older, newer string) []githubapp.Commit {
+		return historyOfLength(number, 300, func(i int) string {
+			switch {
+			case i == 10 && older != "":
+				return "An older step\n\nDispatch: " + older
+			case i == 280 && newer != "":
+				return "A newer step\n\nDispatch: " + newer
+			}
+			return step(i)
+		})
 	}
+	long := historyOfLength(number, 300, step)
+	stray := githubapp.Commit{SHA: fmt.Sprintf("%040x", 0xdead), Message: "a commit of no list"}
+	count := func(n int) *int { return &n }
+	whole := func(err error) bool { return err == nil }
+	incomplete := func(final bool) func(error) bool {
+		return func(err error) bool {
+			var short *commitListIncompleteError
+			return errors.As(err, &short) && errors.Is(err, errCommitListIncomplete) && short.Number == number && short.Final == final
+		}
+	}
+	tooLong := func(err error) bool {
+		return errors.Is(err, githubapp.PageLimitError(maxHistoryCommits/comparePageSize))
+	}
+	status := func(code int) func(error) bool {
+		return func(err error) bool {
+			var refused *githubapp.StatusError
+			return errors.As(err, &refused) && refused.Status == code
+		}
+	}
+	limited := func(err error) bool { _, ok := githubapp.AsRateLimit(err); return ok }
+	failing := func(what string, code int) func(http.ResponseWriter, *http.Request, string, int) bool {
+		return func(w http.ResponseWriter, _ *http.Request, asked string, _ int) bool {
+			if asked != what {
+				return false
+			}
+			if code == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "60")
+			}
+			w.WriteHeader(code)
+			return true
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		history *servedHistory
+		// known says the caller holds the pull request's count, base and head.
+		known bool
+		// read says how the read ends: whole answers history's messages and no error.
+		read func(error) bool
+		// trailers is the commit trailer keys a whole history names, in commit order.
+		trailers []string
+		// refused is commitReadRefusedForGood of the read's error.
+		refused bool
+		// pull, list and compare are the requests the fake served; calls is what the read counts,
+		// a page asked again after GitHub's timeout counted once.
+		pull, list, compare int32
+		calls               int
+	}{
+		{name: "A1 a list under 250 commits", history: &servedHistory{history: historyOfLength(number, 30, step)},
+			read: whole, list: 1, calls: 1},
+		{name: "A2 a list of 250 the pull request counts", history: &servedHistory{history: historyOfLength(number, 250, step)},
+			read: whole, pull: 1, list: 3, calls: 4},
+		{name: "A2 a list of 250 whose count the caller holds", history: &servedHistory{history: historyOfLength(number, 250, step)}, known: true,
+			read: whole, list: 3, calls: 3},
+		{name: "A3 an older trailer and a newer one", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12")},
+			read: whole, trailers: []string{"GDGT-11", "GDGT-12"}, pull: 1, list: 3, compare: 2, calls: 6},
+		{name: "A3 whose count, base and head the caller holds", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12")}, known: true,
+			read: whole, trailers: []string{"GDGT-11", "GDGT-12"}, list: 3, compare: 2, calls: 5},
+		{name: "A4 an older trailer alone of a held issue", history: &servedHistory{history: trailed("GDGT-11", "GDGT-9999")},
+			read: whole, trailers: []string{"GDGT-11", "GDGT-9999"}, pull: 1, list: 3, compare: 2, calls: 6},
+		{name: "A5 a newer trailer alone", history: &servedHistory{history: trailed("", "GDGT-12")},
+			read: whole, trailers: []string{"GDGT-12"}, pull: 1, list: 3, compare: 2, calls: 6},
+		{name: "A6 an older trailer, a newer one and a title that mentions a third", history: &servedHistory{history: trailed("GDGT-11", "GDGT-12"), title: "GDGT-13: the work"},
+			read: whole, trailers: []string{"GDGT-11", "GDGT-12"}, pull: 1, list: 3, compare: 2, calls: 6},
+		{name: "A7 a comparison whose page 1 passes 1 MiB", history: capturedHistory(t),
+			read: whole, pull: 1, list: 3, compare: 2, calls: 6},
+		{name: "A8 a merged pull request the comparison counts otherwise", history: &servedHistory{history: long, merged: true, compared: long[1:]},
+			read: incomplete(true), refused: true, pull: 1, list: 3, compare: 1, calls: 5},
+		{name: "A8 an open pull request whose head is behind its base", history: &servedHistory{history: long, compared: []githubapp.Commit{}, status: "behind"},
+			read: incomplete(false), pull: 1, list: 3, compare: 1, calls: 5},
+		{name: "A9 a comparison whose last commit is not the head", history: &servedHistory{history: long, compared: append(slices.Clone(long[:299]), stray)},
+			read: incomplete(false), pull: 1, list: 3, compare: 2, calls: 6},
+		{name: "A9 a listed commit the comparison lacks", history: &servedHistory{history: long, compared: slices.Concat(long[:200], []githubapp.Commit{stray}, long[201:])},
+			read: incomplete(false), pull: 1, list: 3, compare: 2, calls: 6},
+		{name: "A9 a list whose head moved", history: &servedHistory{history: long, list: long[49:299]},
+			read: incomplete(false), pull: 1, list: 3, calls: 4},
+		{name: "A9 a merged pull request whose list's head moved", history: &servedHistory{history: long, merged: true, list: long[49:299]},
+			read: incomplete(true), refused: true, pull: 1, list: 3, calls: 4},
+		{name: "A10 a comparison past maxHistoryCommits", history: &servedHistory{history: long, merged: true, commits: count(maxHistoryCommits + 1), total: count(maxHistoryCommits + 1)},
+			read: tooLong, refused: true, pull: 1, list: 3, compare: 1, calls: 5},
+		{name: "A10 an open pull request whose count is under maxHistoryCommits", history: &servedHistory{history: long, total: count(maxHistoryCommits + 1)},
+			read: tooLong, refused: true, pull: 1, list: 3, compare: 1, calls: 5},
+		{name: "A11 a comparison GitHub answers 502 at every try", history: &servedHistory{history: long, fail: failing("compare", http.StatusBadGateway)},
+			read: status(http.StatusBadGateway), pull: 1, list: 3, compare: githubPageAttempts, calls: 5},
+		{name: "A11 a pull request GitHub answers 503", history: &servedHistory{history: long, fail: failing("pull", http.StatusServiceUnavailable)},
+			read: status(http.StatusServiceUnavailable), pull: 1, list: 3, calls: 4},
+		{name: "A12 a comparison GitHub answers 429", history: &servedHistory{history: long, fail: failing("compare", http.StatusTooManyRequests)},
+			read: limited, pull: 1, list: 3, compare: 1, calls: 5},
+		{name: "A12 a pull request GitHub answers 429", history: &servedHistory{history: long, fail: failing("pull", http.StatusTooManyRequests)},
+			read: limited, pull: 1, list: 3, calls: 4},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := row.history
+			h.repo, h.number = "acme/widgets", number
+			if h.base == "" {
+				h.base = base
+			}
+			fake := newFakeGitHub(t)
+			calls := serveHistory(t, fake, h)
+			client := fake.newTestClient()
+			var asks atomic.Int32
+			token := func() (string, error) {
+				asks.Add(1)
+				return client.RepositoryToken(t.Context(), "acme", "widgets")
+			}
+			options := historyOptions{head: h.headSHA()}
+			if row.known {
+				var payload pullRequestPayload
+				if err := json.Unmarshal(mustMarshal(t, h.pullJSON(false)), &payload); err != nil {
+					t.Fatalf("decode the pull request the caller holds: %v", err)
+				}
+				pull := historyOf(payload)
+				if pull.commits == nil {
+					t.Fatal("the pull request the caller holds names no count of its commits")
+				}
+				options.pull = &pull
+			}
+			messages, read, err := fetchCommitMessagesWithToken(t.Context(), noPageWaits{}, client, token, "acme", "widgets", number, options)
+			if !row.read(err) {
+				t.Fatalf("the read answered %d messages and %v; not the end the row names", len(messages), err)
+			}
+			if err == nil {
+				if want := messagesOfCommits(h.history); !slices.Equal(messages, want) {
+					t.Fatalf("the read answered %d messages, want the %d of the whole history, oldest first", len(messages), len(want))
+				}
+				if got := commitTrailerKeys(messages); !slices.Equal(got, row.trailers) {
+					t.Errorf("the history's commit trailers name %q, want %q", got, row.trailers)
+				}
+			} else {
+				if messages != nil {
+					t.Errorf("the read failed with %v and answered %d messages, want none", err, len(messages))
+				}
+				if got := commitReadRefusedForGood(err); got != row.refused {
+					t.Errorf("commitReadRefusedForGood(%v) = %t, want %t", err, got, row.refused)
+				}
+			}
+			if got := [3]int32{calls.pull.Load(), calls.list.Load(), calls.compare.Load()}; got != [3]int32{row.pull, row.list, row.compare} {
+				t.Errorf("the fake served %d pull request reads, %d list pages and %d comparison pages; want %d, %d and %d",
+					got[0], got[1], got[2], row.pull, row.list, row.compare)
+			}
+			if read != row.calls || int(asks.Load()) != row.calls {
+				t.Errorf("the read counted %d calls and asked %d tokens; want %d of each, a token for each page", read, asks.Load(), row.calls)
+			}
+		})
+	}
+}
+
+// capturedHistory is a history in the commits GitHub's comparison of cybermonklabs/legion#10593
+// answered on its first and last pages, as testdata holds them: page 1, its 250 oldest commits,
+// then page 10, its 42 newest, a history of 292 commits from the pull request's base to its head,
+// whose page 1 is padded to the bytes GitHub's page 1 measured (1,055,087, over 1 MiB). Captured
+// on 2026-12-20 with
+//
+//	gh api repos/cybermonklabs/legion/pulls/10593
+//	gh api -i 'repos/cybermonklabs/legion/pulls/10593/commits?per_page=100&page=3'
+//	gh api -i 'repos/cybermonklabs/legion/compare/<base.sha>...<head.sha>?per_page=250&page=1'
+//	gh api -i 'repos/cybermonklabs/legion/compare/<base.sha>...<head.sha>?per_page=250&page=10'
+//
+// and cut to the fields the history read decodes, each commit message replaced by neutral text of
+// its length; page 1's files are left out, their 37,549 bytes and the page's whole length kept as
+// files_bytes and page_bytes. GitHub's list page 3 held 50 commits and named no next page, the
+// last of them the pull request's head, which page 10's last commit is too.
+func capturedHistory(t *testing.T) *servedHistory {
+	t.Helper()
+	type page struct {
+		Status  string `json:"status"`
+		Total   int    `json:"total_commits"`
+		Commits []struct {
+			SHA    string `json:"sha"`
+			Commit struct {
+				Message string `json:"message"`
+			} `json:"commit"`
+		} `json:"commits"`
+		PageBytes int `json:"page_bytes"`
+	}
+	read := func(name string, into any) {
+		t.Helper()
+		raw, err := os.ReadFile("testdata/" + name)
+		if err != nil {
+			t.Fatalf("read the capture: %v", err)
+		}
+		if err := json.Unmarshal(raw, into); err != nil {
+			t.Fatalf("decode testdata/%s: %v", name, err)
+		}
+	}
+	var first, last page
+	var pull pullRequestPayload
+	var list []struct {
+		SHA string `json:"sha"`
+	}
+	read("compare-10593-page-1.json", &first)
+	read("compare-10593-page-10.json", &last)
+	read("pull-10593.json", &pull)
+	read("pull-10593-commits-page-3.json", &list)
+	h := &servedHistory{base: pull.Base.SHA, status: first.Status, pageBytes: []int{first.PageBytes}}
+	for _, commit := range append(first.Commits, last.Commits...) {
+		h.history = append(h.history, githubapp.Commit{SHA: commit.SHA, Message: commit.Commit.Message})
+	}
+	if pull.Commits == nil || *pull.Commits != first.Total || len(first.Commits) != 250 || len(list) != 50 ||
+		h.headSHA() != pull.Head.SHA || list[len(list)-1].SHA != pull.Head.SHA || first.PageBytes <= 1<<20 {
+		t.Fatalf("the captures no longer say what capturedHistory reads of them: a count of %v against a total of %d, a page 1 of %d commits and %d bytes, a list page of %d, and heads %s, %s and %s",
+			pull.Commits, first.Total, len(first.Commits), first.PageBytes, len(list), h.headSHA(), list[len(list)-1].SHA, pull.Head.SHA)
+	}
+	return h
 }
 
 // TestSearchMergedPullRequestsAcrossInstallationAsksForATokenPerPage: the reconcile's merged-PR

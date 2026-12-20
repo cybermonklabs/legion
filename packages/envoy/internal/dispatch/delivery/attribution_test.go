@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/citebody"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 // seedAttributionIssues writes one issue per key (ATTR-<n>) in the project that owns
@@ -567,73 +568,161 @@ func TestReconcileBackfillsAttributionInputsOnce(t *testing.T) {
 	}
 }
 
-// TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial: a completion whose commit read fails
-// (a 500 here, which readGitHubPage does not retry) writes nothing, so the row stays partial with
-// no sessions and no attribution inputs rather than recording them short for good, and the next
-// pass completes it once the commits answer.
+// TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial: a completion whose history read fails
+// (a 500 here, which readGitHubPage does not retry) or does not add up to the whole history (A8: a
+// merged pull request of 300 commits whose comparison counts 299) writes nothing, so the row stays
+// partial with no sessions and no attribution inputs rather than recording them short for good,
+// and the next pass completes it once the history answers whole.
 func TestCompletingAPullRequestWhoseCommitsFailLeavesItPartial(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		// long serves a merged pull request of 300 commits whose comparison counts 299 while it
+		// fails, in place of a commit list GitHub answers 500.
+		long bool
+	}{
+		{name: "a 500"},
+		{name: "A8 a comparison that counts otherwise", long: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			seedDeliverySettings(t, ctx, pool)
+			seedAttributionIssues(t, ctx, pool, []string{"ATTR-181"}, nil)
+			merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
+			if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
+				Repo: "acme/widgets", Number: 180, Title: "feat: commits fail once", URL: "https://github.com/acme/widgets/pull/180",
+				Author: "octocat", CreatedAt: &merged, Partial: true,
+			}); err != nil {
+				t.Fatalf("seed partial #180: %v", err)
+			}
+
+			var commitsFailing atomic.Bool
+			commitsFailing.Store(true)
+			fake := newFakeGitHub(t)
+			fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
+				mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
+			})
+			if row.long {
+				// The issue is named in a commit older than the newest 250, which only the whole
+				// history holds.
+				history := historyOfLength(180, 300, func(i int) string {
+					if i == 10 {
+						return "fix ATTR-181: commits"
+					}
+					return "step " + strconv.Itoa(i)
+				})
+				serveHistory(t, fake, &servedHistory{repo: "acme/widgets", number: 180, merged: true, base: strings.Repeat("0", 40),
+					title: "feat: commits fail once", branch: "feature", history: history,
+					fail: func(w http.ResponseWriter, r *http.Request, what string, _ int) bool {
+						if !commitsFailing.Load() || what != "compare" {
+							return false
+						}
+						githubtest.LinkNextPage(w, r, 2)
+						mustEncode(t, w, map[string]any{"status": "ahead", "total_commits": 299, "commits": commitsJSON(history[:250])})
+						return true
+					}})
+			} else {
+				fake.handle("GET /repos/acme/widgets/pulls/180", func(w http.ResponseWriter, r *http.Request) {
+					mustEncode(t, w, map[string]any{
+						"number": 180, "title": "feat: commits fail once", "html_url": "https://github.com/acme/widgets/pull/180",
+						"user": map[string]any{"login": "octocat"}, "labels": []any{},
+						"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
+						"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
+						"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
+					})
+				})
+				fake.handle("GET /repos/acme/widgets/pulls/180/commits", func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Query().Get("per_page") == "1" {
+						mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
+						return
+					}
+					// A 500, which readGitHubPage does not retry (it retries only timeouts and gateway
+					// timeouts), for the whole first pass: the completion's read and the backfill's.
+					if commitsFailing.Load() {
+						http.Error(w, "boom", http.StatusInternalServerError)
+						return
+					}
+					mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix ATTR-181: commits"}}})
+				})
+			}
+			noRuns(t, fake)
+
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+			reconcile.runOnce(ctx)
+			first, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
+			if err != nil {
+				t.Fatalf("read #180 after the first pass: %v", err)
+			}
+			if !first.Partial || first.Attribution != nil || first.IssueKey != nil || len(first.Sessions) != 0 {
+				t.Fatalf("#180 after its commits failed: partial = %v, inputs = %+v, issue = %v, sessions = %v; want still partial with nothing written",
+					first.Partial, first.Attribution, first.IssueKey, first.Sessions)
+			}
+
+			commitsFailing.Store(false)
+			reconcile.runOnce(ctx)
+			second, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
+			if err != nil {
+				t.Fatalf("read #180 after the second pass: %v", err)
+			}
+			if second.Partial || second.Attribution == nil || len(second.Attribution.CommitKeys) != 1 || second.IssueKey == nil || *second.IssueKey != "ATTR-181" {
+				t.Fatalf("#180 after the commits answer: partial = %v, inputs = %+v, issue = %v; want complete with ATTR-181 from its commit message",
+					second.Partial, second.Attribution, second.IssueKey)
+			}
+		})
+	}
+}
+
+// TestCompletingALongPullRequestStoresEverySession: completing a merged pull request of 600
+// commits (completePullRequest, from the reconcile's completion of a partial row) stores the
+// sessions every one of its commits names, in first-seen order, among them a session only a commit
+// older than the newest 250 names, which GitHub's commit list cuts: the delivery row's sessions are
+// the whole history's.
+func TestCompletingALongPullRequestStoresEverySession(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
-	seedAttributionIssues(t, ctx, pool, []string{"ATTR-181"}, nil)
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
-		Repo: "acme/widgets", Number: 180, Title: "feat: commits fail once", URL: "https://github.com/acme/widgets/pull/180",
+		Repo: "acme/widgets", Number: 190, Title: "feat: a long one", URL: "https://github.com/acme/widgets/pull/190",
 		Author: "octocat", CreatedAt: &merged, Partial: true,
 	}); err != nil {
-		t.Fatalf("seed partial #180: %v", err)
+		t.Fatalf("seed partial #190: %v", err)
 	}
-
-	var commitsFailing atomic.Bool
-	commitsFailing.Store(true)
+	// Each commit names one of a session per 50 commits, so the history names twelve, the oldest
+	// of them in commits the cut list leaves out.
+	session := func(i int) string { return "ses-" + strconv.Itoa(i/50) }
+	history := historyOfLength(190, 600, func(i int) string {
+		return "step " + strconv.Itoa(i) + "\n\nOmp-Session: " + session(i)
+	})
 	fake := newFakeGitHub(t)
 	fake.handle("POST /graphql", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, searchResponseJSON(0, nil, false, ""))
 	})
-	fake.handle("GET /repos/acme/widgets/pulls/180", func(w http.ResponseWriter, r *http.Request) {
-		mustEncode(t, w, map[string]any{
-			"number": 180, "title": "feat: commits fail once", "html_url": "https://github.com/acme/widgets/pull/180",
-			"user": map[string]any{"login": "octocat"}, "labels": []any{},
-			"created_at": "2024-01-01T00:00:00Z", "merged_at": "2024-01-01T01:00:00Z",
-			"merge_commit_sha": "abc", "additions": 1, "deletions": 1, "body": "",
-			"head": map[string]any{"ref": "feature", "repo": map[string]any{"full_name": "acme/widgets"}},
-		})
-	})
-	fake.handle("GET /repos/acme/widgets/pulls/180/commits", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Query().Get("per_page") == "1" {
-			mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "x", "author": map[string]any{"date": "2024-01-01T00:00:00Z"}}}})
-			return
-		}
-		// A 500, which readGitHubPage does not retry (it retries only timeouts and gateway
-		// timeouts), for the whole first pass: the completion's read and the backfill's.
-		if commitsFailing.Load() {
-			http.Error(w, "boom", http.StatusInternalServerError)
-			return
-		}
-		mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": "fix ATTR-181: commits"}}})
-	})
+	calls := serveHistory(t, fake, &servedHistory{repo: "acme/widgets", number: 190, merged: true, base: strings.Repeat("0", 40),
+		title: "feat: a long one", branch: "feature", history: history})
 	noRuns(t, fake)
 
-	reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
-	reconcile.runOnce(ctx)
-	first, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
+	pr, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 190`))
 	if err != nil {
-		t.Fatalf("read #180 after the first pass: %v", err)
+		t.Fatalf("read #190: %v", err)
 	}
-	if !first.Partial || first.Attribution != nil || first.IssueKey != nil || len(first.Sessions) != 0 {
-		t.Fatalf("#180 after its commits failed: partial = %v, inputs = %+v, issue = %v, sessions = %v; want still partial with nothing written",
-			first.Partial, first.Attribution, first.IssueKey, first.Sessions)
+	var want []string
+	for i := range history {
+		if !slices.Contains(want, session(i)) {
+			want = append(want, session(i))
+		}
 	}
-
-	commitsFailing.Store(false)
-	reconcile.runOnce(ctx)
-	second, err := ScanPullRequest(pool.QueryRow(ctx, `select `+PullRequestColumns+` from delivery_pull_requests where number = 180`))
-	if err != nil {
-		t.Fatalf("read #180 after the second pass: %v", err)
+	if pr.Partial || !slices.Equal(pr.Sessions, want) {
+		t.Fatalf("#190 after its completion: partial = %v, sessions = %v; want complete with the sessions of all 600 commits in first-seen order, %v",
+			pr.Partial, pr.Sessions, want)
 	}
-	if second.Partial || second.Attribution == nil || len(second.Attribution.CommitKeys) != 1 || second.IssueKey == nil || *second.IssueKey != "ATTR-181" {
-		t.Fatalf("#180 after the commits answer: partial = %v, inputs = %+v, issue = %v; want complete with ATTR-181 from its commit message",
-			second.Partial, second.Attribution, second.IssueKey)
+	if !slices.Contains(pr.Sessions, session(0)) || slices.Contains(sessionTrailers(messagesOfCommits(history[350:])), session(0)) {
+		t.Fatalf("the newest 250 commits name %s too, so this row shows nothing of the cut list", session(0))
+	}
+	if got := calls.compare.Load(); got != 3 {
+		t.Fatalf("the completion read %d pages of the comparison, want the 3 that hold 600 commits", got)
 	}
 }
 

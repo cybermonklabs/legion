@@ -683,19 +683,23 @@ func (r *Reconcile) reconcilePullRequestHeads(ctx context.Context, now time.Time
 }
 
 // attributionBackfillCalls bounds the GitHub calls reconcileAttributionInputs makes in one pass. A
-// row costs one call for the pull request and one per page of 100 commits
-// (fetchAttributionFacts): two for a pull request under 100 commits, at most maxAttributionCalls.
-// At twelve passes an hour that is at most 1,440 calls an hour, under a third of an
+// row costs one call for the pull request and its whole history (fetchAttributionFacts): one call
+// per page of its commit list, 100 commits a page, and, past the 250 commits GitHub lists, a page
+// of its comparison per 250 commits. That is two calls for a pull request under 100 commits, four
+// for one of 250 to 300, and 21 for one of 4,205 (1 + 3 + 17). A row reserves its first step,
+// maxAttributionCalls, before it reads, and the rest of its comparison's pages once page 1 names
+// its total (callBudget.tryReserve), so its calls never pass what it reserved, and the pass's never
+// pass this. At twelve passes an hour that is at most 1,440 calls an hour, under a third of an
 // installation's 5,000, and the rest of each pass (the merged-PR search, partial rows, the
 // workflow runs and their jobs) keeps the remainder. How many passes a backlog takes depends on
 // its pull requests' commit counts: about 58 rows a pass while nearly all are under 100 commits
-// (~4,000 rows in about 70 passes, six hours), down to 20 a pass when every one needs all
-// maxCommitPages pages (about 207 passes, 17 hours).
+// (~4,000 rows in about 70 passes, six hours), down to five histories of 4,205 commits a pass.
 const attributionBackfillCalls = 120
 
-// maxAttributionCalls is the most one row's attribution read can cost: the pull request and every
-// commits page fetchCommitMessagesWithToken reads (maxCommitPages, intake.go).
-const maxAttributionCalls = 1 + maxCommitPages
+// maxAttributionCalls is the first step of one row's reservation: the most its read can cost
+// before its comparison names a total, the pull request, every commit list page
+// fetchCommitMessagesWithToken reads (maxCommitPages, intake.go) and the comparison's page 1.
+const maxAttributionCalls = 1 + maxCommitPages + 1
 
 // attributionBackfillRows is how many unread rows a pass lists for the backfill: what the call
 // budget reads when every row is under 100 commits (two calls each). A row with more costs more,
@@ -703,9 +707,14 @@ const maxAttributionCalls = 1 + maxCommitPages
 // this count, bounds the calls.
 const attributionBackfillRows = attributionBackfillCalls / 2
 
+// errBackfillBudgetSpent is a row's history read the pass's call budget cannot cover past its
+// comparison's page 1 (readAttributionInputs): the row stops unread, for a later pass.
+var errBackfillBudgetSpent = errors.New("the pass's call budget cannot cover the rest of the pull request's history")
+
 // callBudget is one pass's allowance of GitHub calls, shared by concurrent reads. A read reserves
-// the most it can cost before it starts and gives back what it did not use, waiting while other
-// reads hold reservations, so the calls made never exceed the allowance however the reads
+// the most its first step can cost before it starts, waiting while other reads hold reservations
+// (reserve), then the rest it learns it needs, a try that never waits (tryReserve), and gives back
+// what it did not use (settle), so the calls made never exceed the allowance however the reads
 // interleave, and a read gives up only once the allowance is spent.
 //
 // golang.org/x/sync/semaphore.Weighted (routes/router.go) does not fit: its weight is held and
@@ -736,6 +745,21 @@ func (b *callBudget) reserve(n int) bool {
 	for b.left < n && b.reserved > 0 {
 		b.changed.Wait()
 	}
+	if b.left < n {
+		return false
+	}
+	b.left -= n
+	b.reserved += n
+	return true
+}
+
+// tryReserve takes n more calls from the allowance for a read that already holds a reservation,
+// or answers false at once when the allowance cannot cover them. It never waits: reserve waits
+// while any reservation is out, the asking read's own among them, and waits for no context, so a
+// read that waited there for the rest of its calls could wait on itself for good.
+func (b *callBudget) tryReserve(n int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if b.left < n {
 		return false
 	}
@@ -783,9 +807,15 @@ func (r *Reconcile) reconcileAttributionInputs(ctx context.Context) error {
 
 // readAttributionInputs is reconcileAttributionInputs' per-row body, run as its own boundedFanOut
 // goroutine: it reads only what the attribution needs (fetchAttributionFacts), since the row
-// already holds every other fact, and only when budget still covers the most that read can cost.
-// Like completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError, and it
-// logs and skips any other failure, leaving the row listed for a later pass. Where GitHub answers
+// already holds every other fact, and only within budget, in two steps: the first step's most
+// (maxAttributionCalls) before it reads, and once the comparison's page 1 names its total, the
+// pages left of it, a try that never waits (callBudget.tryReserve). A row the budget cannot cover
+// past that page stops there, unread and not backed off, for a later pass. Like
+// completePartialPullRequest, it returns non-nil only for a *githubapp.RateLimitError, and it
+// logs and skips any other failure, leaving the row listed for a later pass. A row whose whole
+// history read GitHub refuses for good (historyRefusedForGood: a merged pull request's history
+// that does not add up, one past maxHistoryCommits) backs off as a gone row does
+// (backOffAttributionRead), rather than coming back at every pass. Where GitHub answers
 // the pull request or its repository gone, a row whose inputs were never read is marked
 // unfetchable (MarkPullRequestUnfetchable), as completePartialPullRequest marks one, and a row
 // with stored inputs stores them back, which keeps them and ends its read
@@ -801,15 +831,33 @@ func (r *Reconcile) readAttributionInputs(ctx context.Context, pr DeliveryPullRe
 		slog.Warn("dispatch delivery: read attribution inputs", "repo", pr.Repo, "number", pr.Number, "error", err)
 		return nil
 	}
-	if !budget.reserve(maxAttributionCalls) {
+	reserved := maxAttributionCalls
+	if !budget.reserve(reserved) {
 		return nil
 	}
-	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number)
-	budget.settle(maxAttributionCalls, calls)
+	facts, headRepo, calls, err := fetchAttributionFacts(ctx, r.clock, r.github, owner, repo, pr.Repo, pr.Number, func(pagesLeft int) error {
+		if !budget.tryReserve(pagesLeft) {
+			return errBackfillBudgetSpent
+		}
+		reserved += pagesLeft
+		return nil
+	})
+	budget.settle(reserved, calls)
 	if err != nil {
 		if limited, ok := githubapp.AsRateLimit(err); ok {
 			slog.Warn("dispatch delivery: stopped reading attribution inputs: rate limit", "repo", pr.Repo, "number", pr.Number, "error", err)
 			return limited
+		}
+		if errors.Is(err, errBackfillBudgetSpent) {
+			slog.Info("dispatch delivery: a pull request's history is left for a later pass", "repo", pr.Repo, "number", pr.Number, "error", err)
+			return nil
+		}
+		if historyRefusedForGood(err) {
+			slog.Info("dispatch delivery: a pull request's whole history is refused for good; its read backs off", "repo", pr.Repo, "number", pr.Number, "error", err)
+			if backErr := backOffAttributionRead(ctx, r.pool, pr.Repo, pr.Number, pr.UpdatedAt); backErr != nil {
+				slog.Warn("dispatch delivery: back off the attribution read of a pull request", "repo", pr.Repo, "number", pr.Number, "error", backErr)
+			}
+			return nil
 		}
 		if errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, githubapp.ErrNoInstallation) {
 			// A row with stored inputs keeps them, and storing them back ends its read, unless they

@@ -1,9 +1,12 @@
 package githubapp
 
 import (
+	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -149,8 +152,12 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			messages, err := c.CheckRunAnnotationMessages(ctx, "test-installation-token", "acme", "widgets", 7)
 			return len(messages), err
 		}},
-		{"pull request commits", repoPath + "/pulls/7/commits", `[{"commit":{"message":"one"}}]`, `[{"commit":{"message":"two"}}]`, func(c *Client) (int, error) {
-			items, _, err := c.PullRequestCommitMessages(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+		{"pull request commits", repoPath + "/pulls/7/commits", `[{"sha":"one","commit":{"message":"one"}}]`, `[{"sha":"two","commit":{"message":"two"}}]`, func(c *Client) (int, error) {
+			items, _, err := c.PullRequestCommitList(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
+			return len(items), err
+		}},
+		{"compare commits", repoPath + "/compare/b0a5e...c0ffee", `{"status":"ahead","total_commits":2,"commits":[{"sha":"one","commit":{"message":"one"}}]}`, `{"status":"ahead","total_commits":2,"commits":[{"sha":"two","commit":{"message":"two"}}]}`, func(c *Client) (int, error) {
+			items, _, err := c.CompareCommitList(ctx, "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 16<<20, func() (string, error) { return "token", nil }, nil, nil)
 			return len(items), err
 		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
@@ -280,6 +287,7 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 	const comments = "/repos/acme/widgets/issues/7/comments"
 	const deliveries = "/app/hook/deliveries"
 	const events = "/repos/acme/widgets/issues/7/events"
+	const compare = "/repos/acme/widgets/compare/b0a5e...c0ffee"
 	listComments := func(c *Client) error {
 		_, err := c.ListIssueCommentsSince(ctx, "test-installation-token", "acme", "widgets", 7, now)
 		return err
@@ -313,6 +321,12 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 			first: []string{`<{origin}` + events + `?page=last>; rel="last"`}, body: `[]`, list: closeEvent},
 		{name: "a previous page that is no number", path: events, refusal: "the prev page link names no page number",
 			first: []string{`<{origin}` + events + `?page=7>; rel="last"`}, second: []string{`<{origin}` + events + `?page=six>; rel="prev"`}, body: `[]`, list: closeEvent},
+		{name: "a compare next page that is no number", path: compare, refusal: "the next page link names no page number",
+			first: []string{`<{origin}` + compare + `?page=two>; rel="next"`}, body: `{"status":"ahead","total_commits":2,"commits":[{"sha":"one","commit":{"message":"one"}}]}`,
+			list: func(c *Client) error {
+				_, _, err := c.CompareCommitList(ctx, "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, 16<<20, func() (string, error) { return "token", nil }, nil, nil)
+				return err
+			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var calls atomic.Int32
@@ -346,6 +360,150 @@ func TestALinkWhosePageGoGitHubCannotReadFailsTheListing(t *testing.T) {
 			}
 			if got := calls.Load(); err == nil || !strings.Contains(err.Error(), row.refusal) || got != wantCalls {
 				t.Fatalf("the listing ended with %v after %d requests; want an error naming %q after %d", err, got, row.refusal, wantCalls)
+			}
+		})
+	}
+}
+
+// TestACompareListingIsWholeOrFails: CompareCommitList answers the commits GitHub compares base and
+// head over only whole, each page read under a token of its own. It fails a page whose total
+// differs from page 1's, a total past maxCommits after page 1 alone (PageLimitError), a page 1 that
+// holds no commit of a total above 0 before afterFirst runs (ErrCommitPageUndecodable), a walk that
+// would read more pages than the total takes at page 1's size, one that ends short of the total or
+// lists more, a page past its limit (*ResponseTooLargeError), a page that does not decode, and an
+// error afterFirst answers. A GitHub that serves fewer commits a page than were asked still reads
+// whole, and afterFirst is told the pages left sized from what page 1 holds; a page over 1 MiB
+// within the limit reads.
+func TestACompareListingIsWholeOrFails(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/compare/b0a5e...c0ffee"
+	refused := errors.New("the walk may not go on")
+	// page is a compare page as GitHub answers it, counting total commits and holding count of them
+	// from the from-th on, with files of fill bytes beside them.
+	page := func(total, from, count, fill int) string {
+		type entry struct {
+			SHA    string `json:"sha"`
+			Commit struct {
+				Message string `json:"message"`
+			} `json:"commit"`
+		}
+		answer := struct {
+			Status  string           `json:"status"`
+			Total   int              `json:"total_commits"`
+			Commits []entry          `json:"commits"`
+			Files   []map[string]any `json:"files,omitempty"`
+		}{Status: "ahead", Total: total, Commits: []entry{}}
+		for n := from; n < from+count; n++ {
+			commit := entry{SHA: fmt.Sprintf("%040d", n)}
+			commit.Commit.Message = fmt.Sprintf("step %d", n)
+			answer.Commits = append(answer.Commits, commit)
+		}
+		if fill > 0 {
+			answer.Files = []map[string]any{{"filename": "big.txt", "patch": strings.Repeat("+", fill)}}
+		}
+		body, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	// served is the pages of a history of total commits GitHub serves size to a page.
+	served := func(total, size int) []string {
+		var pages []string
+		for from := 1; from <= total; from += size {
+			pages = append(pages, page(total, from, min(size, total-from+1), 0))
+		}
+		return pages
+	}
+	isUndecodable := func(err error) bool { return errors.Is(err, ErrCommitPageUndecodable) }
+	naming := func(words string) func(error) bool {
+		return func(err error) bool { return err != nil && strings.Contains(err.Error(), words) }
+	}
+	for _, row := range []struct {
+		name  string
+		pages []string
+		// limit bounds each page's body; 0 is 16 MiB.
+		limit      int64
+		afterFirst error
+		// commits is how many commits a whole walk answers; failed says how a walk that is not
+		// whole fails, nil for a whole one.
+		commits int
+		failed  func(error) bool
+		calls   int
+		// told is what afterFirst was told, the total and the pages left, nil where it never ran.
+		told []int
+	}{
+		{name: "a short history", pages: served(3, 250), commits: 3, calls: 1, told: []int{3, 0}},
+		{name: "a history of two pages", pages: served(300, 250), commits: 300, calls: 2, told: []int{300, 1}},
+		{name: "a GitHub that serves 100 where 250 were asked", pages: served(4205, 100), commits: 4205, calls: 43, told: []int{4205, 42}},
+		{name: "a page whose total differs from page 1's", pages: []string{page(4, 1, 2, 0), page(3, 3, 1, 0)},
+			failed: naming("counts 3 commits on page 2, and counted 4 on page 1"), calls: 2, told: []int{4, 1}},
+		{name: "a total past maxCommits", pages: []string{page(10_001, 1, 250, 0), page(10_001, 251, 250, 0)},
+			failed: func(err error) bool { return errors.Is(err, PageLimitError(40)) }, calls: 1},
+		{name: "a page 1 that holds no commit of a total above 0", pages: []string{page(3, 1, 0, 0), page(3, 1, 3, 0)},
+			failed: isUndecodable, calls: 1},
+		{name: "a next page past those the total takes at page 1's size", pages: []string{page(4, 1, 2, 0), page(4, 3, 1, 0), page(4, 4, 1, 0)},
+			failed: naming("past the 2 pages"), calls: 2, told: []int{4, 1}},
+		{name: "a walk that ends short of its total", pages: []string{page(3, 1, 2, 0)},
+			failed: naming("ended with 2 of the 3 commits"), calls: 1, told: []int{3, 1}},
+		{name: "a page that lists more commits than the total", pages: []string{page(2, 1, 3, 0)},
+			failed: naming("lists 3 commits of the 2"), calls: 1, told: []int{2, 0}},
+		{name: "an error afterFirst answers", pages: served(500, 250), afterFirst: refused,
+			failed: func(err error) bool { return errors.Is(err, refused) }, calls: 1, told: []int{500, 1}},
+		{name: "a page past its limit", pages: []string{page(3, 1, 3, 4096)}, limit: 1024,
+			failed: func(err error) bool { var tooLarge *ResponseTooLargeError; return errors.As(err, &tooLarge) }, calls: 1},
+		{name: "a page over 1 MiB under the 16 MiB limit", pages: []string{page(3, 1, 3, 1_200_000)}, commits: 3, calls: 1, told: []int{3, 0}},
+		{name: "a later page that does not decode", pages: []string{page(4, 1, 2, 0), "{"}, failed: isUndecodable, calls: 2, told: []int{4, 1}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != path {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				served := int(calls.Add(1))
+				if served > len(row.pages) {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				if q := r.URL.Query(); q.Get("per_page") != "250" || q.Get("page") != fmt.Sprint(served) {
+					t.Errorf("request %d asked %q, want per_page=250 and page=%d", served, r.URL.RawQuery, served)
+				}
+				if served < len(row.pages) {
+					githubtest.LinkNextPage(w, r, served+1)
+				}
+				_, _ = fmt.Fprint(w, row.pages[served-1])
+			}})
+			var tokens atomic.Int32
+			token := func() (string, error) {
+				return fmt.Sprintf("token-%d", tokens.Add(1)), nil
+			}
+			var told []int
+			limit := cmp.Or(row.limit, 16<<20)
+			commits, read, err := pageTestClient(t, base).CompareCommitList(t.Context(), "acme", "widgets", "b0a5e", "c0ffee", 250, 10_000, limit, token, nil,
+				func(total, pagesLeft int) error {
+					told = []int{total, pagesLeft}
+					return row.afterFirst
+				})
+			if row.failed == nil {
+				if err != nil || len(commits) != row.commits {
+					t.Fatalf("the walk answered %d commits: %v; want %d, whole", len(commits), err, row.commits)
+				}
+				for i, commit := range commits {
+					if want := fmt.Sprintf("%040d", i+1); commit.SHA != want || commit.Message != fmt.Sprintf("step %d", i+1) {
+						t.Fatalf("commit %d = %+v, want %s, oldest first", i, commit, want)
+					}
+				}
+			} else if !row.failed(err) || commits != nil {
+				t.Fatalf("the walk answered %d commits: %v; want no commits and the failure the row names", len(commits), err)
+			}
+			if got := int(calls.Load()); got != row.calls || read != row.calls || int(tokens.Load()) != row.calls {
+				t.Errorf("the walk made %d calls, counted %d and asked %d tokens; want %d of each, one token a page", got, read, tokens.Load(), row.calls)
+			}
+			if !slices.Equal(told, row.told) {
+				t.Errorf("afterFirst was told %v, want %v", told, row.told)
 			}
 		})
 	}

@@ -733,18 +733,26 @@ func TestACommitReadFailureDoesNotCreditAProvisionalMention(t *testing.T) {
 }
 
 // TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass keeps the head stamped and the
-// merge window's retry delayed after a commit list GitHub refuses for good, here a page that does
-// not decode (commitReadRefusedForGood), unless a link overtakes the read.
+// merge window's retry delayed after a commit history GitHub refuses for good, here a page that
+// does not decode, or a merged pull request whose comparison counts other than the pull request
+// (A8, after the comparison's page 1) (commitReadRefusedForGood), unless a link overtakes the
+// read. A merged pull request owes the merge window no link read.
 func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		number         int
 		linkDuringRead bool
-		wantChecked    bool
+		// merged serves a merged pull request of 300 commits whose comparison counts 299, in place
+		// of a commit list that does not decode.
+		merged      bool
+		wantChecked bool
+		// wantReads is the commit list's pages and the comparison's the refresh read.
+		wantReads int32
 	}{
-		{name: "nothing else changes", number: 5821, wantChecked: true},
-		{name: "overtaken by a link", number: 5822, linkDuringRead: true},
+		{name: "nothing else changes", number: 5821, wantChecked: true, wantReads: 1},
+		{name: "overtaken by a link", number: 5822, linkDuringRead: true, wantReads: 1},
+		{name: "A8 a merged pull request whose comparison counts otherwise", number: 5825, merged: true, wantChecked: true, wantReads: 3 + 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -752,17 +760,26 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 			issues := seedFirstSourceIssues(t, ctx, pool)
 			pull := firstSourcePull{title: issues.own + ": the work", branch: "topic"}
 			fake := newFakeGitHub(t)
-			reads := serveFirstSourcePullWith(t, fake, tc.number, &pull, func(w http.ResponseWriter) bool {
-				if tc.linkDuringRead {
-					if _, err := pool.Exec(ctx, `
-						insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
-					`, issues.own, firstSourceURL(tc.number)); err != nil {
-						t.Errorf("link %s to pull request #%d: %v", issues.own, tc.number, err)
+			var reads func() int32
+			if tc.merged {
+				history := historyOfLength(tc.number, 300, func(i int) string { return fmt.Sprintf("step %d", i) })
+				calls := serveHistory(t, fake, &servedHistory{repo: "acme/gadgets", number: tc.number, merged: true, base: fmt.Sprintf("%040d", 0),
+					title: pull.title, branch: pull.branch, history: history, compared: history[1:]})
+				reads = func() int32 { return calls.list.Load() + calls.compare.Load() }
+			} else {
+				listed := serveFirstSourcePullWith(t, fake, tc.number, &pull, func(w http.ResponseWriter) bool {
+					if tc.linkDuringRead {
+						if _, err := pool.Exec(ctx, `
+							insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')
+						`, issues.own, firstSourceURL(tc.number)); err != nil {
+							t.Errorf("link %s to pull request #%d: %v", issues.own, tc.number, err)
+						}
 					}
-				}
-				fmt.Fprint(w, "{")
-				return true
-			})
+					fmt.Fprint(w, "{")
+					return true
+				})
+				reads = listed.Load
+			}
 			attributor := NewAttributor().WithMergeWindow([]string{"acme/gadgets"})
 			if err := attributor.RefreshPullRequestHead(ctx, pool, fake.newTestClient(), events.NewBroker(), nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 				t.Fatalf("refresh #%d: %v", tc.number, err)
@@ -774,10 +791,10 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 			if checked := got.CheckedAt != nil; checked != tc.wantChecked {
 				t.Errorf("head is checked = %t, want %t", checked, tc.wantChecked)
 			}
-			if got := reads.Load(); got != 1 {
-				t.Errorf("commit reads = %d, want 1", got)
+			if got := reads(); got != tc.wantReads {
+				t.Errorf("commit reads = %d, want %d", got, tc.wantReads)
 			}
-			if tc.wantChecked {
+			if tc.wantChecked && !tc.merged {
 				var dueInFuture bool
 				if err := pool.QueryRow(ctx, `
 					select due_at > clock_timestamp() from pull_request_link_reads
@@ -798,23 +815,26 @@ func TestARefreshWhoseCommitReadIsRefusedIsNotReadAgainAtEveryPass(t *testing.T)
 // Dispatch trailer of another issue of the same repository, is one the rule arm of
 // ListStalePullRequestHeads offers. A refresh whose read of the commits GitHub fails to answer,
 // with a 503 or with a connection closed before any answer (a transport failure that is no
-// timeout, which readGitHubPage does not ask again for), leaves the row incomplete and unread: it
-// keeps its issue and its older rule, and the next pass offers it again. Stamped under the
-// current rule instead, the row would keep the title's issue for good. The refresh after GitHub
-// answers credits the trailer's issue, stamps the current rule and records the move on both
-// issues.
+// timeout, which readGitHubPage does not ask again for), or whose history does not add up for an
+// open pull request, here a commit list of 300 commits' newest 250 that ends before the head a push
+// moved (A9), leaves the row incomplete and unread: it keeps its issue and its older rule, and the
+// next pass offers it again. Stamped under the current rule instead, the row would keep the
+// title's issue for good. The refresh after GitHub answers credits the trailer's issue, stamps the
+// current rule and records the move on both issues.
 func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		number int
-		// fail answers a read of the commits as GitHub fails to answer it.
+		// fail answers a read of the commits as GitHub fails to answer it; nil serves a history of
+		// 300 commits whose list ends before the head while GitHub fails.
 		fail func(t *testing.T, w http.ResponseWriter)
 	}{
 		{name: "a 503", number: 5823, fail: func(_ *testing.T, w http.ResponseWriter) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}},
 		{name: "a connection closed with no answer", number: 5824, fail: closeWithNoAnswer},
+		{name: "A9 a list whose head moved", number: 5826},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -831,13 +851,37 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			// one closes before any byte of its answer, so that refresh may ask more than once.
 			var failing atomic.Bool
 			failing.Store(true)
-			reads := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
-				if !failing.Load() {
-					return false
-				}
-				tc.fail(t, w)
-				return true
-			})
+			var reads func() int32
+			if tc.fail != nil {
+				listed := serveFirstSourcePullWith(t, fake, number, &pull, func(w http.ResponseWriter) bool {
+					if !failing.Load() {
+						return false
+					}
+					tc.fail(t, w)
+					return true
+				})
+				reads = listed.Load
+			} else {
+				// The trailer is in a commit older than the newest 250, which only the whole
+				// history holds.
+				history := historyOfLength(number, 300, func(i int) string {
+					if i == 10 {
+						return pull.commits[0]
+					}
+					return fmt.Sprintf("step %d", i)
+				})
+				history[len(history)-1].SHA = firstSourceHead(number)
+				calls := serveHistory(t, fake, &servedHistory{repo: "acme/gadgets", number: number, base: fmt.Sprintf("%040d", 0),
+					title: pull.title, branch: pull.branch, history: history,
+					fail: func(w http.ResponseWriter, r *http.Request, what string, _ int) bool {
+						if !failing.Load() || what != "list" {
+							return false
+						}
+						writeListPage(t, w, r, history[49:299])
+						return true
+					}})
+				reads = calls.list.Load
+			}
 			client := fake.newTestClient()
 			broker := events.NewBroker()
 
@@ -879,7 +923,7 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, client, broker, nil, "acme/gadgets", number, time.Now()); err != nil {
 				t.Fatalf("the refresh whose commit read GitHub failed to answer with %s: %v", tc.name, err)
 			}
-			if got := reads.Load(); got < 1 {
+			if got := reads(); got < 1 {
 				t.Errorf("commit reads after the first refresh = %d, want at least 1", got)
 			}
 			after := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -917,6 +961,114 @@ func TestARefreshWhoseCommitReadGitHubFailsToAnswerIsReadAgainOnALaterPass(t *te
 				if event.Payload.From == nil || *event.Payload.From != issues.bystander || event.Payload.To == nil || *event.Payload.To != issues.own ||
 					event.Payload.Reason == "" {
 					t.Errorf("the move's event = %+v, want it from %s to %s with a reason", event.Payload, issues.bystander, issues.own)
+				}
+			}
+		})
+	}
+}
+
+// TestEveryCallerTakesTheIssueOfTheWholeHistory: rows A3 to A6 of the history read, a pull request
+// of 300 commits whose commit list GitHub cuts at its newest 250, through each caller that reads
+// a history: the record-time read-through (ReadThroughCommitPulls, whose commit's pull requests
+// carry no count, so its history read reads the pull request), the intake's head write
+// (recordPullRequestHead, which reads it too), the reconcile's refresh (RefreshPullRequestHead)
+// and the backfill (readAttributionInputs, whose inputs the stored rows' walk then credits). Each
+// reads the whole history and credits the issue the first commit trailer of a held issue names,
+// in commit order, so all four credit the same issue: an older commit's trailer above a newer
+// one's (A3), an older trailer where the newer names no held issue (A4), the newer where no older
+// one names an issue (A5), and an older trailer above a title that mentions a third issue (A6).
+// A read of the cut list would credit the newer trailer or nobody in A3, A4 and A6.
+func TestEveryCallerTakesTheIssueOfTheWholeHistory(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issues := seedFirstSourceIssues(t, ctx, pool)
+	mentioned := seedGadgetsIssue(t, ctx, pool, 649)
+	older, newer := issues.bystander, issues.own
+	for _, row := range []struct {
+		name               string
+		number             int
+		olderKey, newerKey string
+		title, want        string
+	}{
+		{name: "A3 an older trailer and a newer one", number: 6110, olderKey: older, newerKey: newer, title: "feat: the work", want: older},
+		{name: "A4 an older trailer alone of a held issue", number: 6120, olderKey: older, newerKey: "GDGT-9999", title: "feat: the work", want: older},
+		{name: "A5 a newer trailer alone", number: 6130, newerKey: newer, title: "feat: the work", want: newer},
+		{name: "A6 an older trailer, a newer one and a title that mentions a third", number: 6140, olderKey: older, newerKey: newer, title: mentioned + ": the work", want: older},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			// serve serves the row's pull request as number, merged where the caller reads a
+			// merged row, and answers what serving it counts.
+			serve := func(number int, merged bool) (*fakeGitHub, *servedHistory, *historyCalls) {
+				fake := newFakeGitHub(t)
+				h := &servedHistory{repo: "acme/gadgets", number: number, merged: merged, base: fmt.Sprintf("%040d", number),
+					title: row.title, branch: "topic",
+					history: historyOfLength(number, 300, func(i int) string {
+						switch {
+						case i == 10 && row.olderKey != "":
+							return "An older step\n\nDispatch: " + row.olderKey
+						case i == 280 && row.newerKey != "":
+							return "A newer step\n\nDispatch: " + row.newerKey
+						}
+						return fmt.Sprintf("step %d", i)
+					})}
+				return fake, h, serveHistory(t, fake, h)
+			}
+			credited := map[string]string{}
+			read := map[string]int32{}
+
+			fake, h, calls := serve(row.number+1, false)
+			if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", h.headSHA(), time.Now()); err != nil {
+				t.Fatalf("read through #%d's head: %v", h.number, err)
+			}
+			credited["the read-through"], read["the read-through"] = creditedTo(readHead(t, ctx, pool, "acme/gadgets", h.number).IssueKey), calls.compare.Load()
+
+			fake, h, calls = serve(row.number+2, false)
+			intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
+			envelope := envelopePayload(t, map[string]any{"action": "opened", "repository": map[string]any{"full_name": "acme/gadgets"}, "pull_request": h.pullJSON(false)})
+			if _, err := intake.recordPullRequestHead(ctx, envelope, h.number); err != nil {
+				t.Fatalf("write #%d's head from its envelope: %v", h.number, err)
+			}
+			credited["the intake"], read["the intake"] = creditedTo(readHead(t, ctx, pool, "acme/gadgets", h.number).IssueKey), calls.compare.Load()
+
+			fake, h, calls = serve(row.number+3, false)
+			if err := NewAttributor().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", h.number, time.Now()); err != nil {
+				t.Fatalf("refresh #%d: %v", h.number, err)
+			}
+			credited["the refresh"], read["the refresh"] = creditedTo(readHead(t, ctx, pool, "acme/gadgets", h.number).IssueKey), calls.compare.Load()
+
+			fake, h, calls = serve(row.number+4, true)
+			if _, err := pool.Exec(ctx, `
+				insert into delivery_pull_requests (repo, number, title, url, author, created_at, merged_at, partial)
+				values ('acme/gadgets', $1, $2, $3, 'octocat', $4, $4, false)`,
+				h.number, row.title, h.url(), firstSourceMerged); err != nil {
+				t.Fatalf("store #%d as a merged row whose inputs are unread: %v", h.number, err)
+			}
+			unread, err := ListUnreadAttributionPullRequests(ctx, pool, attributionBackfillRows)
+			if err != nil {
+				t.Fatalf("list the unread rows: %v", err)
+			}
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor())
+			for _, pr := range unread {
+				if pr.Repo == "acme/gadgets" && pr.Number == h.number {
+					if err := reconcile.readAttributionInputs(ctx, pr, newCallBudget(attributionBackfillCalls)); err != nil {
+						t.Fatalf("read #%d's attribution inputs: %v", h.number, err)
+					}
+				}
+			}
+			if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
+				t.Fatalf("attribute the stored rows: %v", err)
+			}
+			credited["the backfill"], read["the backfill"] = storedIssueKey(t, ctx, pool, "acme/gadgets", h.number), calls.compare.Load()
+			if credited["the backfill"] == "none" {
+				credited["the backfill"] = ""
+			}
+
+			for caller, issue := range credited {
+				if issue != row.want {
+					t.Errorf("%s credits %q, want %q, which the whole history's first held trailer names", caller, issue, row.want)
+				}
+				if read[caller] == 0 {
+					t.Errorf("%s read no page of the comparison: it did not read the whole history", caller)
 				}
 			}
 		})

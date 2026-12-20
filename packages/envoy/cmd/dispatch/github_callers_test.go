@@ -46,6 +46,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// historyKind is the caller kind of a pull request's history read beneath any caller (delivery's
+// historyCaller).
+const historyKind = "commit_history"
+
 // Every caller of the GitHub client in the server counts its calls under a caller kind of its own
 // (githubrate.WithCaller), and no call counts as other or, where a narrower kind names its
 // caller, as api. Each row drives one caller once, built as main builds it, against one counting
@@ -56,7 +60,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompareCommitList|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitList|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds but one: the token mint
 // of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
@@ -90,6 +94,10 @@ import (
 //     (Evaluator.renew, through mintCheckToken), its read of a held repository's installation
 //     (RepositoryInstallation), its App identity read, its check-run reads and its check-run
 //     writes, all on the context of the pass.
+//   - commit_history: delivery/commit_history.go, a pull request's history read (its commit
+//     list's pages, its read of the pull request and its comparison's pages), beneath whichever
+//     caller asks for it, so a row's calls count under its caller's kind or under this one; the
+//     github_intake row's merged pull request reads one, and must.
 //   - webhook_intake: delivery/intake.go, github_prs.go, github_runs.go and github_pages.go, from
 //     the GitHub intake and the job intake; and delivery/ci_results.go, from the GitHub intake's
 //     read of a completed CI-results run (readCIResultsRun), whose row reads a push run as far as
@@ -440,6 +448,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		stepped.Step(t.Context())
 	}
 
+	// readsHistory is each row whose caller reads a pull request's history, whose calls count
+	// under historyKind beneath it: the merged pull request the GitHub intake completes.
+	readsHistory := map[string]bool{"github_intake": true}
 	for _, row := range []struct {
 		name, caller, kind string
 		drive              func(t *testing.T)
@@ -722,8 +733,17 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			if len(counted) == 0 {
 				t.Fatalf("%s made no call to GitHub the counter recorded", row.caller)
 			}
-			if _, own := counted[row.kind]; !own || len(counted) > 1 {
-				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s", row.caller, counted, row.kind)
+			others := 0
+			for kind := range counted {
+				if kind != row.kind && kind != historyKind {
+					others++
+				}
+			}
+			if _, own := counted[row.kind]; !own || others > 0 {
+				t.Errorf("%s's calls to GitHub counted under %v, want every one under %s, or %s for a history read", row.caller, counted, row.kind, historyKind)
+			}
+			if _, read := counted[historyKind]; readsHistory[row.name] && !read {
+				t.Errorf("%s's calls to GitHub counted under %v; want its history read's under %s", row.caller, counted, historyKind)
 			}
 		})
 	}

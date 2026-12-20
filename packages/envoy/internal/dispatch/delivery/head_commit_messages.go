@@ -92,9 +92,10 @@ func (m *headCommitMessages) keep(repoFull string, number int, head, base string
 	}
 }
 
-// commitReads is the memo attributeHead reads an envelope's commit messages through: for an
-// `edited` envelope at the head and base of the read headCommitMessages holds, one that answers
-// that read's messages; nil, which reads GitHub, for every other envelope.
+// commitReads is the memo attributeHead reads an envelope's history through: for an `edited`
+// envelope at the head and base of the read headCommitMessages holds, one that answers that read's
+// messages under the head the envelope holds (historyKey), which is the head attributeHead reads
+// at; nil, which reads GitHub, for every other envelope.
 func (m *headCommitMessages) commitReads(repoFull string, number int, payload map[string]string) *CommitMessageReads {
 	head, base := payload["head_sha"], payload["base_ref"]
 	if payload["action"] != "edited" || head == "" {
@@ -106,7 +107,7 @@ func (m *headCommitMessages) commitReads(repoFull string, number int, payload ma
 	}
 	done := make(chan struct{})
 	close(done)
-	return &CommitMessageReads{reads: map[pullRequestKey]*commitMessageRead{
-		headCommitKey(repoFull, number): {done: done, messages: messages},
+	return &CommitMessageReads{reads: map[historyKey]*commitMessageRead{
+		{repo: strings.ToLower(repoFull), number: number, head: head}: {done: done, messages: messages},
 	}}
 }

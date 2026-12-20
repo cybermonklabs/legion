@@ -48,6 +48,7 @@ const (
 	commitPullsRow   = "a commit's pull requests"
 	pullRow          = "a pull request"
 	pullCommitsRow   = "a pull request's commits"
+	historyRow       = "a pull request's history"
 	onBranchRow      = "a commit on a branch"
 	holdsRow         = "a merge a commit holds"
 	defaultBranchRow = "the repository's default branch"
@@ -56,6 +57,10 @@ const (
 	grantRow         = "the installation's grant"
 	tokenRow         = "the installation's token"
 )
+
+// historyPages is the most pages of a comparison one history read fetches: delivery's
+// maxHistoryCommits over its comparePageSize, at 250 commits a page.
+const historyPages = 40
 
 // pageAttempts is delivery's githubPageAttempts: how many times readGitHubPage asks for one page
 // that GitHub answered with a timeout, a 502 or a 504.
@@ -76,21 +81,34 @@ var dependencyKeys = []dependencyRow{
 		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullsKey(standInRepo(r), r.PathValue("sha")) },
 	},
-	// Keyed by the repository and the number: delivery.fetchPullRequestPayload, and the read's
-	// mergeTimeFills (refreshMerge).
+	// Keyed by the repository and the number: delivery.fetchPullRequestPayload through the read's
+	// memo (delivery.CommitMessageReads.pullRequest), which a refresh and a history read of one
+	// request share, and the read's mergeTimeFills (refreshMerge).
 	{
 		name: pullRow, route: parityPull,
 		pages: 1, attempts: pageAttempts,
 		key: func(r *http.Request) string { return pullKey(standInRepo(r), r.PathValue("number")) },
 	},
-	// Keyed by the repository and the number: delivery.fetchCommitMessagesWithToken, up to
-	// maxCommitPages pages.
+	// Keyed by the repository, the number and the head the caller holds the pull request at:
+	// delivery.CommitMessageReads. GitHub lists 250 commits at most, three pages of 100.
 	{
 		name: pullCommitsRow, route: parityPullCommits,
-		pages: 5, attempts: pageAttempts,
+		pages: 3, attempts: pageAttempts,
 		key: func(r *http.Request) string {
 			number, _ := strconv.Atoi(r.PathValue("number"))
 			return messagesKey(standInRepo(r), number)
+		},
+	},
+	// Keyed by the repository, the number and the head the caller holds the pull request at:
+	// delivery.CommitMessageReads, whose history read compares the pull request's base and head,
+	// 250 commits a page, up to historyPages pages.
+	{
+		name: historyRow, route: parityCompare,
+		pages: historyPages, attempts: pageAttempts,
+		applies: func(r *http.Request) bool { return r.URL.Query().Get("per_page") == "250" },
+		key: func(r *http.Request) string {
+			base, head := compareSides(r)
+			return historyKeyOf(standInRepo(r), base, head)
 		},
 	},
 	// Keyed by the repository, the branch and the commit: the reader's commits memo (onBranch) and
@@ -105,11 +123,15 @@ var dependencyKeys = []dependencyRow{
 		},
 	},
 	// Keyed by the repository, the commit and the merge: the reader's holdAnswers (holds) and
-	// commit_holds.
+	// commit_holds. Its compare asks one commit a page (githubapp.Client.CommitOnBranch), which
+	// tells it from a history read's compare of two commits.
 	{
 		name: holdsRow, route: parityCompare,
 		pages: 1, attempts: 1,
-		applies: func(r *http.Request) bool { base, _ := compareSides(r); return isCommitSHA(base) },
+		applies: func(r *http.Request) bool {
+			base, _ := compareSides(r)
+			return isCommitSHA(base) && r.URL.Query().Get("per_page") == "1"
+		},
 		key: func(r *http.Request) string {
 			commit, merge := compareSides(r)
 			return holdsKey(standInRepo(r), commit, merge)
@@ -164,6 +186,11 @@ func onBranchKey(repo, branch, sha string) string {
 // holdsKey is the key of a compare read asking whether commit of repo holds merge.
 func holdsKey(repo, commit, merge string) string {
 	return fmt.Sprintf("whether %s's %s holds %s", repo, commit, merge)
+}
+
+// historyKeyOf is the key of a history read's compare of repo from base to head.
+func historyKeyOf(repo, base, head string) string {
+	return fmt.Sprintf("the history of %s from %s to %s", repo, base, head)
 }
 
 // repositoryKey is the key of a read of repo's default branch.
@@ -270,7 +297,8 @@ func TestEveryGitHubRouteOfTheResultsReadHasAKeyRow(t *testing.T) {
 // of its own, and asserts for each row that the read fetched each key it asked once, each fetch
 // inside its route's bounds, and each key the fixture asks from two places among them
 // (keyedTwice). GitHub answers the first read of keyedUnheaded's pull requests 502, so its one
-// fetch is two requests.
+// fetch is two requests. Pull request 62, which both those commits name, is past the 250 commits
+// GitHub lists (A3), so the read fetches its commit list, its read and its comparison once each.
 //
 // A process that reads after a writer's read stored what it learned fetches no key a stored fact
 // answers. Two reads at once log the fetches of both together and assert no bound on them, since
@@ -471,6 +499,9 @@ type keyedGitHub struct {
 	pulls map[string]string
 	// merged is the pull requests GitHub answers a read of, by pullKey; any other is a 404.
 	merged map[string]linkedMerge
+	// histories is the open pull requests past the 250 commits GitHub lists, by pullKey: their
+	// read, their commit list (the newest 250) and the compare of their base and head.
+	histories map[string]keyedHistory
 	// carries is each compare GitHub answers `behind`, by the key of its row; every other compare
 	// answers `diverged`.
 	carries map[string]bool
@@ -494,10 +525,39 @@ type standInRequest struct {
 	page, status    int
 }
 
+// keyedHistory is one open pull request of parityRepo past the 250 commits GitHub lists, titled
+// with no issue's key, from the branch legion/x into main: its base commit and its commits, oldest
+// first, the last its head, none of whose messages names an issue.
+type keyedHistory struct {
+	number  int
+	base    string
+	commits []string
+}
+
+// keyedCommitsJSON is the commits of shas as GitHub lists them, each with a message that names no
+// issue.
+func keyedCommitsJSON(shas []string) []any {
+	commits := make([]any, len(shas))
+	for i, sha := range shas {
+		commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": "a step of the work"}}
+	}
+	return commits
+}
+
+// writeJSON writes body as JSON, or a 500 where it does not encode.
+func writeJSON(w http.ResponseWriter, body any) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	_, _ = w.Write(encoded)
+}
+
 func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 	t.Helper()
 	g := &keyedGitHub{
-		pulls: map[string]string{}, merged: map[string]linkedMerge{}, carries: map[string]bool{},
+		pulls: map[string]string{}, merged: map[string]linkedMerge{}, histories: map[string]keyedHistory{}, carries: map[string]bool{},
 		runs: map[string][]map[string]any{}, faults: map[string][]int{}, lapsing: lapsing,
 	}
 	mux := http.NewServeMux()
@@ -541,21 +601,63 @@ func newKeyedGitHub(t *testing.T, lapsing bool) *keyedGitHub {
 		fmt.Fprint(w, named)
 	})
 	g.route(mux, parityPull, func(w http.ResponseWriter, r *http.Request) {
+		key := pullKey(standInRepo(r), r.PathValue("number"))
 		g.mu.Lock()
-		merge, held := g.merged[pullKey(standInRepo(r), r.PathValue("number"))]
+		merge, held := g.merged[key]
+		history, long := g.histories[key]
 		g.mu.Unlock()
-		if !held {
+		switch {
+		case long:
+			writeJSON(w, map[string]any{
+				"number": history.number, "title": "Tidy the build", "body": "",
+				"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", parityRepo, history.number),
+				"state":    "open", "merged": false, "updated_at": "2026-11-05T07:15:08Z", "commits": len(history.commits),
+				"head": map[string]any{"ref": "legion/x", "sha": history.commits[len(history.commits)-1], "repo": map[string]any{"full_name": parityRepo}},
+				"base": map[string]any{"ref": "main", "sha": history.base, "repo": map[string]any{"full_name": parityRepo}},
+			})
+		case held:
+			merge.serve(w, standInRepo(r), r.PathValue("number"))
+		default:
 			w.WriteHeader(http.StatusNotFound)
 			fmt.Fprint(w, `{"message":"Not Found"}`)
+		}
+	})
+	g.route(mux, parityPullCommits, func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		history, long := g.histories[pullKey(standInRepo(r), r.PathValue("number"))]
+		g.mu.Unlock()
+		if !long {
+			fmt.Fprint(w, `[]`)
 			return
 		}
-		merge.serve(w, standInRepo(r), r.PathValue("number"))
-	})
-	g.route(mux, parityPullCommits, func(w http.ResponseWriter, _ *http.Request) {
-		fmt.Fprint(w, `[]`)
+		listed := history.commits[len(history.commits)-250:]
+		page := requestedPage(r)
+		from, to := min((page-1)*100, len(listed)), min(page*100, len(listed))
+		if to < len(listed) {
+			githubtest.LinkNextPage(w, r, page+1)
+		}
+		writeJSON(w, keyedCommitsJSON(listed[from:to]))
 	})
 	g.route(mux, parityCompare, func(w http.ResponseWriter, r *http.Request) {
-		_, key := rowOf(parityCompare, r)
+		row, key := rowOf(parityCompare, r)
+		if row == historyRow {
+			base, head := compareSides(r)
+			g.mu.Lock()
+			var history keyedHistory
+			for _, held := range g.histories {
+				if held.base == base && held.commits[len(held.commits)-1] == head {
+					history = held
+				}
+			}
+			g.mu.Unlock()
+			page := requestedPage(r)
+			from, to := min((page-1)*250, len(history.commits)), min(page*250, len(history.commits))
+			if to < len(history.commits) {
+				githubtest.LinkNextPage(w, r, page+1)
+			}
+			writeJSON(w, map[string]any{"status": "ahead", "total_commits": len(history.commits), "commits": keyedCommitsJSON(history.commits[from:to])})
+			return
+		}
 		g.mu.Lock()
 		behind := g.carries[key]
 		g.mu.Unlock()
@@ -680,9 +782,12 @@ const (
 	keyedLinkedHead = "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
 	// keyedUnheaded heads no pull request Dispatch stores; GitHub names pull request 62 of
 	// parityRepo for it, open and headed there, whose title, body and branch name no issue. GitHub
-	// names the same pull request for keyedBehind, a commit behind its head.
+	// names the same pull request for keyedBehind, a commit behind its head. Its history is 300
+	// commits from keyedHistoryBase, past the 250 GitHub lists (keyedHistory).
 	keyedUnheaded = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 	keyedBehind   = "d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6d6"
+	// keyedHistoryBase is the base commit of pull request 62.
+	keyedHistoryBase = "d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9"
 	// keyedOnMain is a commit main carries, which holds keyedMerge; keyedOffMain is one main does
 	// not carry.
 	keyedOnMain  = "d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7"
@@ -698,16 +803,18 @@ var keyedVerification = siblingChecks + "\n" + ciCheckBlock("c1", ciCheckKept) +
 
 // keyedTwice is, by row of the key table, the keys the fixture's read asks from two places:
 // keyedUnheaded's pull requests from k1's pass and k3's, and from the speculative read and its
-// application; pull request 51 from d1's merge and m1's; pull request 62's commits from the
-// answers of keyedUnheaded and keyedBehind; whether main carries keyedOnMain from d1's speculative
-// read and from m1, and whether it holds keyedMerge from d1 and m1; parityRepo's default branch
-// from every place that reads it; the check runs at keyedHead from c1 and c2; the installation of
-// parityRepo from each of its reads; and installation 77's token from parityRepo and
-// parityLinkedRepo. Its grant is in no read's key: the installation lookup answers it.
+// application; pull request 51 from d1's merge and m1's; pull request 62's commits, its read and
+// its history from the answers of keyedUnheaded and keyedBehind, which name it at one head;
+// whether main carries keyedOnMain from d1's speculative read and from m1, and whether it holds
+// keyedMerge from d1 and m1; parityRepo's default branch from every place that reads it; the check
+// runs at keyedHead from c1 and c2; the installation of parityRepo from each of its reads; and
+// installation 77's token from parityRepo and parityLinkedRepo. Its grant is in no read's key: the
+// installation lookup answers it.
 var keyedTwice = map[string][]string{
 	commitPullsRow:   {pullsKey(parityRepo, keyedUnheaded), pullsKey(parityRepo, keyedBehind)},
-	pullRow:          {pullKey(parityRepo, "51")},
+	pullRow:          {pullKey(parityRepo, "51"), pullKey(parityRepo, "62")},
 	pullCommitsRow:   {messagesKey(parityRepo, 62)},
+	historyRow:       {historyKeyOf(parityRepo, keyedHistoryBase, keyedUnheaded)},
 	onBranchRow:      {onBranchKey(parityRepo, "main", keyedOnMain), onBranchKey(parityRepo, "main", keyedOffMain)},
 	holdsRow:         {holdsKey(parityRepo, keyedOnMain, keyedMerge)},
 	defaultBranchRow: {repositoryKey(parityRepo)},
@@ -749,7 +856,9 @@ type keyedProcess struct {
 // keyedMergedHead, and links pull request 7 of parityLinkedRepo, open at keyedLinkedHead. It holds
 // k1's passes at keyedBehind, keyedUnheaded and keyedHead, k3's at keyedUnheaded, d1's at
 // keyedOffMain and keyedOnMain and m1's at keyedOnMain. Once they are recorded, with GitHub naming no
-// pull request for any commit, GitHub names pull request 62 for keyedUnheaded and keyedBehind, and
+// pull request for any commit, GitHub names pull request 62 for keyedUnheaded and keyedBehind, an
+// open pull request of 300 commits, keyedBehind the one before its head, whose list GitHub cuts at
+// its newest 250, so its attribution reads its whole history (delivery's attributeHead), and
 // answers the first read of keyedUnheaded's pull requests 502; answers pull request 51 merged as
 // keyedMerge; carries keyedOnMain on main, holding keyedMerge; and lists a passing c1 run at
 // keyedHead.
@@ -780,6 +889,12 @@ func newKeyedFixture(t *testing.T, lapsing bool) *keyedFixture {
 	github.pulls[pullsKey(parityRepo, keyedUnheaded)] = pull62
 	github.pulls[pullsKey(parityRepo, keyedBehind)] = pull62
 	github.faults[pullsKey(parityRepo, keyedUnheaded)] = []int{http.StatusBadGateway}
+	history := keyedHistory{number: 62, base: keyedHistoryBase}
+	for i := range 298 {
+		history.commits = append(history.commits, fmt.Sprintf("d0%038x", i))
+	}
+	history.commits = append(history.commits, keyedBehind, keyedUnheaded)
+	github.histories[pullKey(parityRepo, "62")] = history
 	github.merged[pullKey(parityRepo, "51")] = linkedMerge{
 		title: fixture.issue + ": the work", headRef: "legion/work", headSHA: keyedMergedHead, base: "main",
 		mergeCommit: keyedMerge, mergedAt: "2026-11-20T12:00:00Z",

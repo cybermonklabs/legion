@@ -428,17 +428,29 @@ func StoreGoneAttributionInputs(ctx context.Context, pool *store.Pool, repo stri
 	return err
 }
 
-// attributionGoneBackOff backs off the stale row $1#$2 the backfill listed at updated_at $3, which
-// GitHub answered gone: the backfill lists it again (ListUnreadAttributionPullRequests) only after
-// a wait as long as the time it has been gone, at least 15 minutes and at most a day, so the waits
-// double from 15 minutes. It leaves updated_at alone, so the walk and a concurrent store are
-// unaffected, and writes nothing of a row an edit or a head write marked since the listing.
+// attributionGoneBackOff backs off the unread row $1#$2 the backfill listed at updated_at $3, which
+// GitHub answered gone (StoreGoneAttributionInputs) or whose whole history read GitHub refuses for
+// good (backOffAttributionRead): the backfill lists it again (ListUnreadAttributionPullRequests)
+// only after a wait as long as the time it has been so, at least 15 minutes and at most a day, so
+// the waits double from 15 minutes. It leaves updated_at alone, so the walk and a concurrent store
+// are unaffected, and writes nothing of a row a store, an edit or a head write changed since the
+// listing, nor of one that is no longer unread (attributionInputsUnread).
 const attributionGoneBackOff = `
 	update delivery_pull_requests
 	set attribution_gone_since = coalesce(attribution_gone_since, now()),
 		attribution_retry_after = now() + least(interval '1 day',
 			greatest(interval '15 minutes', now() - coalesce(attribution_gone_since, now())))
-	where repo = $1 and number = $2 and updated_at = $3 and attribution_inputs_stale`
+	where repo = $1 and number = $2 and updated_at = $3 and ` + attributionInputsUnread
+
+// backOffAttributionRead backs the read of repo#number off (attributionGoneBackOff), which the
+// backfill listed at updated_at listed and whose whole history read GitHub refuses for good
+// (readAttributionInputs): the same read meets the same answer, so the row takes no slot of the
+// backfill's newest-first list at every pass. A store of inputs read from GitHub, an edit's forget
+// or a head write that credits another issue ends the back-off.
+func backOffAttributionRead(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time) error {
+	_, err := pool.Exec(ctx, attributionGoneBackOff, repo, number, listed)
+	return err
+}
 
 func storeAttributionInputs(ctx context.Context, pool *store.Pool, repo string, number int, listed time.Time, inputs AttributionInputs, sessions []string, also string) error {
 	_, err := pool.Exec(ctx, `
@@ -637,8 +649,9 @@ const attributionInputsUnread = `(attribution_title_keys is null or attribution_
 
 // ListUnreadAttributionPullRequests lists up to limit complete rows whose attribution inputs
 // the backfill reads (attributionInputsUnread), newest merge first: the reconcile's backfill of
-// them, through delivery_pull_requests_attribution_unread. A row a gone answer backed off
-// (attributionGoneBackOff) waits out its retry time, so it holds no slot meanwhile.
+// them, through delivery_pull_requests_attribution_unread. A row a gone answer or a history read
+// GitHub refuses for good backed off (attributionGoneBackOff) waits out its retry time, so it holds
+// no slot meanwhile.
 func ListUnreadAttributionPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]DeliveryPullRequest, error) {
 	return listPullRequests(ctx, pool, `
 		select `+PullRequestColumns+`

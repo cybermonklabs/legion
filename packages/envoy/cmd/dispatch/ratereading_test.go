@@ -1500,7 +1500,8 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // publishes a merged pull request for the GitHub intake to fetch and a job event for a tracked
 // deploy run for the job intake to list jobs. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
-// reads as webhook_intake, the settings save's as api's one call and the proxy's read as proxy's
+// reads as webhook_intake, but the merged pull request's history read, whose calls count as
+// commit_history, the settings save's as api's one call and the proxy's read as proxy's
 // one, the reading's own among the rest, and no call as other. The webhook redelivery sweep reads
 // with the App's JWT alone, which no installation pays for, so it is in neither own count: its
 // calls count under the App (app_jwt_own). Each caller's own kind, one row a caller, is
@@ -1628,8 +1629,9 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
 		}
 	}
-	if own[intakeKind] < float64(intakeReads) {
-		t.Errorf("the reading counts %v calls of the intakes, want at least their %d reads of the pull request and the run's jobs: %v", own[intakeKind], intakeReads, own)
+	if own[intakeKind]+own[historyKind] < float64(intakeReads) || own[historyKind] == 0 {
+		t.Errorf("the reading counts %v calls of the intakes and %v of history reads, want at least their %d reads of the pull request, its commits and the run's jobs, the commit list's among the history reads: %v",
+			own[intakeKind], own[historyKind], intakeReads, own)
 	}
 	if own["api"] != 1 || own["proxy"] != 1 {
 		t.Errorf("the reading counts %v calls of the API and %v of the GitHub proxy, want the settings save's one and the proxy's one: %v", own["api"], own["proxy"], own)

@@ -34,7 +34,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -1125,21 +1124,27 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 // facts (FetchPullRequest's answer) are in hand. The shared tail both intake's live
 // handlePullRequestEnvelope and reconcile's completePartialPullRequest call, so "a live webhook
 // completes a PR" and "reconcile completes a partial row" write through the exact same last
-// steps, never two copies that can drift from each other. A commit fetch that fails, for any
-// reason, returns its error without writing anything: completing the row from what was read
-// would record its sessions and commit-message keys short for good. The row stays as it was
-// (still partial, for reconcile's own caller; unwritten, for intake's, whose merged-PR search then
-// finds it), so the next pass retries the whole completion. A rate limit comes back as the
-// *githubapp.RateLimitError, which stops reconcile's batch.
+// steps, never two copies that can drift from each other. A history read that fails or is
+// incomplete, for any reason, returns its error without writing anything: completing the row from
+// what was read would record its sessions and commit-message keys short for good. The row stays as
+// it was (still partial, for reconcile's own caller; unwritten, for intake's, whose merged-PR
+// search then finds it), so the next pass retries the whole completion. A rate limit comes back as
+// the *githubapp.RateLimitError, which stops reconcile's batch.
 //
-// read is the pull request's commit messages when the caller has already paged them — intake's
-// head write does where no source above commit trailers names an issue — and nil when it has
-// not. A non-nil read spares this the same paginated call a second time. Its commit pages wait
-// between their tries on waits, the caller's clock (readGitHubPage).
+// read is the pull request's whole history when the caller has already read it — intake's head
+// write does where no source above commit trailers names an issue — and nil when it has not. A
+// non-nil read spares this the same history read a second time; a nil one reads it whole
+// (fetchCommitMessages), taking the count, base and head FetchPullRequest read (fetched.history)
+// rather than reading the pull request again. Its pages wait between their tries on waits, the
+// caller's clock (readGitHubPage).
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
 	messages := read
 	if messages == nil {
-		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
+		options := historyOptions{pull: fetched.history}
+		if fetched.history != nil {
+			options.head = fetched.history.head
+		}
+		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number, options)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return limited
@@ -1216,101 +1221,37 @@ func (in *Intake) handleWorkflowEnvelope(ctx context.Context, settings DeliveryS
 	return true, UpsertRunJobs(ctx, in.pool, repoFull, runID, fetched.RunAttempt, jobs, JobsComplete(jobs))
 }
 
-// maxCommitPages bounds fetchCommitMessages' pagination: 500 commits is already an enormous pull
-// request, and a PR beyond that is not worth the API cost of chasing its full history.
+// maxCommitPages bounds the walk of a pull request's commit list (fetchCommitMessagesWithToken):
+// GitHub lists pullRequestCommitListCap commits at most, three pages of 100, so a list it names a
+// page past five for is not the list it documents, and the read takes the comparison instead.
 const maxCommitPages = 5
 
-// commitPageLimit bounds the body of one page of a pull request's commits, in place of
-// githubapp's generic 1 MiB. Each commit in that list carries its message, which GitHub cuts to
-// 65,536 characters, and a signed commit also carries its verification payload: the raw commit,
-// whose message GitHub does not cut. A page of 97 signed commits has measured 1,694,058 bytes, its
-// largest commit 202,339 bytes (a message cut to 65,536 characters and a payload of 127,720).
-// Sixteen MiB holds 100 commits of 167,772 bytes each, about ten times that page's mean commit.
-// A page is read whole and only its messages are decoded.
+// pullRequestCommitListCap is the most commits GitHub lists of a pull request
+// (`GET /repos/{o}/{r}/pulls/{n}/commits`): its newest 250, with no next page named after them, so
+// a list that long is whole only where the pull request counts as many.
+const pullRequestCommitListCap = 250
+
+// comparePageSize is the commits a history read asks of each page of a comparison
+// (githubapp.CompareCommitList). GitHub documents 100 at most, but answers 250 a page (a
+// 4,205-commit history in 17 pages of 0.73-1.05 s each); the read sizes its pages from what page 1
+// holds, so a GitHub that serves 100 costs more pages and never a cut history.
+const comparePageSize = 250
+
+// maxHistoryCommits bounds a history read: a comparison that counts more fails after its page 1
+// (errHistoryTooLong), which the same read meets again. The longest history measured on
+// cybermonklabs/legion was #9565's, 4,712 commits.
+const maxHistoryCommits = 10_000
+
+// commitPageLimit bounds the body of one page of a pull request's commit list or of its
+// comparison, in place of githubapp's generic 1 MiB. Each commit in either carries its message,
+// which GitHub cuts to 65,536 characters, and a signed commit also carries its verification
+// payload: the raw commit, whose message GitHub does not cut. A list page of 97 signed commits has
+// measured 1,694,058 bytes, its largest commit 202,339 bytes (a message cut to 65,536 characters
+// and a payload of 127,720), and the comparison's pages of #10241, 250 commits each, measured up to
+// 1,285,277 bytes, page 1 with its files among them. Sixteen MiB holds 100 commits of 167,772
+// bytes each, about ten times that list page's mean commit. A page is read whole and only its
+// commits' shas and messages are decoded.
 const commitPageLimit = 16 << 20
-
-// fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
-// trailers (sessionTrailers) and its commit-message issue keys (AttributionInputs.CommitKeys) are
-// read from. Shared by Intake and Reconcile (both complete a PR the same way; reconcile must read
-// them itself rather than carrying forward whatever a stale row already had, see store.go's
-// UpsertPullRequest doc comment on why a partial row is never allowed to regress a complete one's
-// attribution). On an error it answers the messages of the pages it read. Each page waits between
-// its tries on waits (readGitHubPage).
-func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
-	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-	return messages, err
-}
-
-// fetchCommitMessagesWithToken is fetchCommitMessages asking token for each page's installation
-// token, by readGitHubPage's rule. It also answers how many commit pages it asked GitHub for, the
-// failed one included, so a caller can count what a read cost (reconcileAttributionInputs' call
-// budget).
-func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, int, error) {
-	return client.PullRequestCommitMessages(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
-}
-
-// CommitMessageReads is one results read's memo of the commit-message reads its attributions make
-// (attributeHead): what each read of a pull request's commits answered, its messages or its error,
-// by the repository, lowercased, and the pull request's number. Two commits of one read
-// whose pull requests GitHub names as the same pull request attribute it twice, and the second
-// attribution takes the first's answer, whether it read the messages or failed, rather than paging
-// the pull request's commits again: one read fetches each key from GitHub once. A results read
-// attributes side by side in its speculative reads (api/results_comparison.go,
-// comparisonReader.prefetchCommitPulls), so a caller of a key whose read is under way waits for
-// that read's answer, and its merge-time refresh reads through the same memo (api/results_merge.go,
-// refreshMerge; Attributor.RefreshPullRequestHead, Attributor.ReadPullRequestHead). The reader
-// makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
-// Nil holds nothing and reads every time, which every other caller of the attribution passes: the
-// record-time read-through, the reconcile and the intakes, but for an `edited` envelope that an
-// intake's memo of its last commit read answers (headCommitMessages.commitReads).
-type CommitMessageReads struct {
-	mu    sync.Mutex
-	reads map[pullRequestKey]*commitMessageRead
-}
-
-// commitMessageRead is one read CommitMessageReads holds: done is closed once messages and err
-// hold its answer.
-type commitMessageRead struct {
-	done     chan struct{}
-	messages []string
-	err      error
-}
-
-// read is the commit messages of pull request number of owner/repo and the error of their read
-// (fetchCommitMessagesWithToken), read once for each key of m: a later caller of the key takes the
-// first's answer, waiting for it while it is under way, and gives up when its own ctx ends first.
-// A nil m reads every time.
-func (m *CommitMessageReads) read(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) ([]string, error) {
-	if m == nil {
-		messages, _, err := fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-		return messages, err
-	}
-	key := pullRequestKey{repo: strings.ToLower(owner + "/" + repo), number: number}
-	m.mu.Lock()
-	held, found := m.reads[key]
-	if !found {
-		if m.reads == nil {
-			m.reads = map[pullRequestKey]*commitMessageRead{}
-		}
-		held = &commitMessageRead{done: make(chan struct{})}
-		m.reads[key] = held
-	}
-	m.mu.Unlock()
-	if found {
-		select {
-		case <-held.done:
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	} else {
-		held.messages, _, held.err = fetchCommitMessagesWithToken(ctx, waits, client, token, owner, repo, number)
-		close(held.done)
-	}
-	// Clipped, so a caller that appends to its messages copies them rather than writing into
-	// another caller's.
-	return slices.Clip(held.messages), held.err
-}
 
 // sessionTrailers is every `Omp-Session:` commit trailer across messages (LEGION-294's rule,
 // ported from the prototype's `session_ids`), first-seen order, no repeats.

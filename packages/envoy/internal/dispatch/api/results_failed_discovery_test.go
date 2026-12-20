@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -26,7 +27,8 @@ import (
 // which pull requests carry a result's commit, and what it keeps of what it did learn. GitHub
 // failing the read of the repository itself for a reason other than the App not seeing it, GitHub
 // failing the read of the commit's pull requests, GitHub failing the read of a pull request's
-// commit messages, so that its head, at the commit or past it, is stored without its attribution,
+// commit messages, or the comparison that holds the whole history of one past the 250 commits
+// GitHub lists, so that its head, at the commit or past it, is stored without its attribution,
 // and Dispatch's own read of the heads it stores at the commit failing each leave open whether
 // that commit heads a pull request of the issue. A commit the issue's own repository and a linked
 // one share is discovered in each, so a failed read of either leaves it open, whichever result at
@@ -37,7 +39,9 @@ import (
 // with no known merge reads every result and its pass not known, keeping each basis it names, and
 // one of an issue with a known merge reads not known each result of the repository whose read
 // failed. A closed pull request that never merged is neither a head nor a merge, and leaves
-// nothing open. A deleted fork's pull request, whose every read names no head repository, is
+// nothing open, and neither does a pull request whose whole history credits another issue, though
+// the newest 250 commits GitHub lists of it name this one. A deleted fork's pull request, whose
+// every read names no head repository, is
 // attributed from every source it will have and leaves nothing open. A read whose GitHub answer
 // came back and whose store of it failed answers from that answer, and a read cancelled while it
 // held a commit's claim lets the claim go, so the next read asks GitHub at once. A linked
@@ -660,6 +664,52 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 			rig.wantStands(t, read, "k3", failAtHead, model.CommitAtBasis+" "+head)
 			wantPass(t, read, "k1", model.PassStandsNo, head+": yes", past+": no (no_result)")
 			wantPass(t, read, "k3", model.PassStandsNo, head+": no (fail)", past+": no (no_result)")
+		})
+	})
+
+	t.Run("A11 a pull request at the commit past the 250 commits GitHub lists, whose history GitHub fails to compare at every try, leaves the check unknown for read_failed", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			rig.namesUnattributedPull()
+			rig.answersLongHistory(func(i int) string { return fmt.Sprintf("step %d", i) }, &discoveryBadGateway)
+			read, asked := rig.read(t, caller, "the read whose pull request's history GitHub fails to compare")
+			wantAsked(t, asked, messagesKey(parityRepo, 62), 1)
+			wantAsked(t, asked, parityCompare+" of "+parityRepo, pageAttempts)
+			notKnown(t, rig, read, head)
+		})
+	})
+
+	t.Run("A3 a pull request at the commit whose whole history credits another issue changes no answer and leaves no read_failed", func(t *testing.T) {
+		t.Parallel()
+		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
+			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.recordUnheaded(t)
+			other := issueInRepository(t, rig.stack.rig.handler, "FDA", parityRepo, "Work a commit older than the newest 250 names").Key
+			baseline, _ := rig.read(t, discoveryReadOnly, "the read before GitHub names the pull request")
+			rig.namesUnattributedPull()
+			// The newest 250 commits name the rig's issue and an older one names the other: the cut
+			// list would credit the rig's issue, and the whole history credits the other.
+			rig.answersLongHistory(func(i int) string {
+				switch i {
+				case 10:
+					return "An older step\n\nDispatch: " + other
+				case 280:
+					return "A newer step\n\nDispatch: " + rig.issue
+				}
+				return fmt.Sprintf("step %d", i)
+			}, nil)
+			read, asked := rig.read(t, caller, "the read whose pull request's whole history credits another issue")
+			wantAsked(t, asked, messagesKey(parityRepo, 62), 1)
+			wantAsked(t, asked, parityCompare+" of "+parityRepo, 1)
+			keptAnswer(t, rig, read, head)
+			if got, want := rig.summary(read), rig.summary(baseline); got != want {
+				t.Errorf("the pull request credited to %s changed the answer:\n%s\nwant the answer without it:\n%s", other, got, want)
+			}
+			if summary := rig.summary(read); strings.Contains(summary, model.ReasonReadFailed) {
+				t.Errorf("the pull request credited to %s left read_failed in %s", other, summary)
+			}
 		})
 	})
 
@@ -1833,6 +1883,44 @@ const pastHeadCommit = "c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4"
 // attribution reads its commit messages (delivery's attributeHead).
 func (r *discoveryRig) namesPullPast() {
 	r.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryAnswered("["+parityOpenPullTitled(62, pastHeadCommit, "Tidy the build")+"]"))
+}
+
+// longHistoryBase is the base commit of pull request 62 where its history is past the 250
+// commits GitHub lists (answersLongHistory).
+const longHistoryBase = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
+
+// answersLongHistory makes GitHub answer pull request 62 of parityRepo, open at unheadedCommit
+// (namesUnattributedPull), as a pull request of 300 commits from longHistoryBase, whose i-th
+// commit's message is message(i): its commit list the newest 250, on one page, its read naming
+// the 300, and its comparison compared, or the whole history on one page where compared is nil.
+func (r *discoveryRig) answersLongHistory(message func(i int) string, compared *discoveryAnswer) {
+	commits := make([]map[string]any, 300)
+	for i := range commits {
+		sha := fmt.Sprintf("c6%038x", i)
+		if i == len(commits)-1 {
+			sha = unheadedCommit
+		}
+		commits[i] = map[string]any{"sha": sha, "commit": map[string]any{"message": message(i)}}
+	}
+	encoded := func(body any) string {
+		text, err := json.Marshal(body)
+		if err != nil {
+			panic(err)
+		}
+		return string(text)
+	}
+	r.github.answer(messagesKey(parityRepo, 62), discoveryAnswered(encoded(commits[50:])))
+	r.github.answer(parityPull+" of "+parityRepo, discoveryAnswered(encoded(map[string]any{
+		"number": 62, "title": "Tidy the build", "body": "", "html_url": "https://github.com/" + parityRepo + "/pull/62",
+		"state": "open", "merged": false, "updated_at": "2026-11-05T07:15:08Z", "commits": len(commits),
+		"head": map[string]any{"ref": "legion/x", "sha": unheadedCommit, "repo": map[string]any{"full_name": parityRepo}},
+		"base": map[string]any{"ref": "main", "sha": longHistoryBase, "repo": map[string]any{"full_name": parityRepo}},
+	})))
+	if compared == nil {
+		whole := discoveryAnswered(encoded(map[string]any{"status": "ahead", "total_commits": len(commits), "commits": commits}))
+		compared = &whole
+	}
+	r.github.answer(parityCompare+" of "+parityRepo, *compared)
 }
 
 // deletedForkPull is one open pull request of parityRepo as GitHub's answer naming a commit's pull
