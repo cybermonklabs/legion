@@ -4,6 +4,7 @@ go_library(
     name = "agentloop",
     srcs = [
         "agentloop.go",
+        "call.go",
         "convert.go",
         "decide.go",
         "doc.go",
