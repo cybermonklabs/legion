@@ -4,7 +4,7 @@
 # named paths such as the built site), file names, and a pull request's title, body, branch name,
 # commits (each one's message), issue comments, reviews and review comments; and
 # `pr-title-check.sh`, the pr-title step, on a merge group behind an entry whose title fails, and
-# beside a check of a text that reads stdin. The deployment's own term list, the script's fifth
+# beside a check of a text that reads stdin. The deployment's own term list, the script's fourth
 # rule, has a harness of its own, check-private-names-terms.test.sh; the fixtures, the name pieces
 # and the stand-in GitHub API both read are check-private-names-test-lib.sh's.
 #
@@ -151,28 +151,11 @@ for index in "${!namespaces[@]}"; do
   check "namespace-$index passes" "$(is "$status" 0)"
 done
 
-echo "case: a Tailscale MagicDNS host is refused, whatever its case"
-# shellcheck disable=SC2034 # read by name through assert_each_refused's nameref
-tailnet_hosts=(
-  "https://nats.$tailnet_label.$tailnet_suffix:4222"
-  "https://nats.${tailnet_label^^}.$tailnet_suffix:4222"
-  "https://nats.$tailnet_label.${tailnet_suffix^^}"
-  "https://a.$tailnet_example.$tailnet_suffix and https://b.$tailnet_label.$tailnet_suffix"
-  "see _nats.$tailnet_label.${tailnet_suffix}_ in italics"
-  "NATS_$tailnet_label.$tailnet_suffix"
-)
-assert_each_refused tailnet "names a Tailscale MagicDNS host" tailnet_hosts
-
-echo "case: the reserved example tailnet passes, under any machine name, and a longer word is not" \
-  "mistaken for one"
-root=$(fixture public-tailnet)
+echo "case: a Tailscale MagicDNS host passes, since no rule reads it"
+root=$(fixture tailnet-host)
 {
-  printf 'https://nats.%s.%s:4222\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'https://example-host-mx.%s.%s\n' "$tailnet_example" "$tailnet_suffix"
-  printf 'nats://<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'nats://<name>.<tailnet>.%s:4222\n' "$tailnet_suffix"
-  printf 'host.%s.%swork, a longer word the boundary must not mistake for one\n' \
-    "$tailnet_label" "$tailnet_suffix"
+  printf 'https://nats.%s.%s:4222\n' "$tailnet_label" "$tailnet_suffix"
+  printf 'NATS_%s.%s\n' "$tailnet_label" "$tailnet_suffix"
 } > "$root/docs/notes.md"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
@@ -471,6 +454,15 @@ check "does not print the title" "$(is "$(contains "$out" 'Keep the inbox order'
 run_pr_text "feat!: keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 check "a breaking change with no scope passes" "$(is "$status" 0)"
 
+for marker in '[skip ci]' '[CI Skip]' '[no ci]' '[skip actions]' '[actions skip]'; do
+  run_pr_text "fix(dispatch): keep the inbox order $marker" "Refs LEGION-7" "fix: keep the order"
+  check "a title holding $marker fails" "$(is "$status" 1)"
+  check "  and says GitHub starts no push run of it" \
+    "$(contains "$out" '^::error::PR title holds a CI skip marker')"
+done
+run_pr_text "fix(dispatch): skip ci in the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a title that names skipping without a marker passes" "$(is "$status" 0)"
+
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
 jq --arg key "$key" '.title = "fix(dispatch): keep the inbox order (\($key)-7)"' "$work/pull" > "$work/pull.next"
@@ -510,6 +502,27 @@ run_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the
   "dev@example.com" "a@$company$labs.example"
 check "a commit's committer email naming the company passes, with a clean message and author" "$(is "$status" 0)"
 check "does not print the domain" "$(is "$(contains "$out" "$company$labs")" false)"
+
+echo "case: each run prints a receipt: its mode, the rules it applied, the pull request, the head and updated_at"
+# A later reading tells which edits a run covered from this line alone, by the pull request's
+# updatedAt from the answer the run read its text from. The pull request as GitHub has it now
+# differs from the event's here, so the receipt is the answer's.
+write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+jq '.title = "fix(dispatch): keep the edited order" | .body = "Line one.\nRefs LEGION-7\n"
+  | .updated_at = "2026-12-18T10:11:12Z"' "$work/pull" > "$work/pull.next"
+mv "$work/pull.next" "$work/pull"
+run_pr_text
+check "passes" "$(is "$status" 0)"
+check "prints one receipt: a run with the list, the title rule and rules 1 to 4, #7 at the event's head, the answer's updated_at" \
+  "$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T10:11:12Z)"
+check "the receipt holds no text of the title or the body" \
+  "$(is "$(contains "$(receipt "$out")" 'edited order'):$(contains "$(receipt "$out")" 'Line one')" false:false)"
+PRIVATE_NAME_PUBLIC_ONLY=yes PRIVATE_NAME_TERMS='' run_pr_text
+check "a public-only run's receipt names its mode, the title rule and rules 1 to 3" \
+  "$(receipt_is "$out" public-only '["title","1","2","3"]' 2026-12-18T10:11:12Z)"
+run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a run whose title fails prints its receipt too" \
+  "$(is "$status:$(receipt_is "$out" with-list '["title","1","2","3","4"]' 2026-12-18T09:30:00Z)" 1:true)"
 
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
 write_pr_text "fix(dispatch): keep the inbox order" "Refs LEGION-7" "fix: keep the order"
@@ -608,11 +621,31 @@ check "a git log that exits 0 with one record of the 1001 exits 2" "$(is "$statu
 check "says UNKNOWN, naming both counts" \
   "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} whole (git lists 1001 commits and 1 of its records parse)")"
 failing_git "$work/git-log-fails" log -z
-PATH="$work/git-log-fails:$PATH" run_pr_text
+# The trace checks below read each record by the time and source line it starts with, which a
+# GIT_TRACE_BARE in the harness's environment would drop.
+unset GIT_TRACE_BARE
+: > "$work/git-trace"
+PATH="$work/git-log-fails:$PATH" GIT_TRACE="$work/git-trace" run_pr_text
 check "a git log that fails exits 2" "$(is "$status" 2)"
 check "says UNKNOWN, naming the commits" \
   "$(contains "$out" "UNKNOWN: git could not read the commits from main to [0-9a-f]\{40\} (fatal: the case refuses this read)")"
 check "and scans nothing" "$(is "$(contains "$out" '^check-private-names:')" false)"
+# A fetch can start git's automatic maintenance in the background. If it creates an entry after
+# the EXIT trap's rm lists its parent, rm can fail and replace the run's exit code under errexit.
+# GIT_TRACE writes each command git starts to the file, each record starting a line with its time
+# and source line. A path argument holding a newline and then a whole launch record would read as
+# a launch and fail this check; it cannot hide a real one.
+trace=$(< "$work/git-trace")
+trace_record='^[^[:space:]]\{1,\}[[:space:]][^[:space:]]\{1,\}[[:space:]]*trace: '
+check "the trace holds the fetch of the pull request's ref, so it saw the run's git" \
+  "$(contains "$trace" "${trace_record}built-in: git fetch -q --filter=tree:0 --no-tags origin +refs/pull/7/head:refs/pull/7/head\$")"
+maintenance_launch="${trace_record}run_command: git maintenance run --auto\([[:space:]]\|\$\)"
+check "a fetch path containing git maintenance is not a maintenance launch" \
+  "$(is "$(contains '0 run-command.c:1 trace: run_command: git fetch /tmp/git maintenance/repo' "$maintenance_launch")" false)"
+check "a maintenance launch is recognized" \
+  "$(contains '0 run-command.c:1 trace: run_command: git maintenance run --auto --quiet --detach' "$maintenance_launch")"
+check "and that fetch starts no git maintenance, which would outlive the run" \
+  "$(is "$(contains "$trace" "$maintenance_launch")" false)"
 # A jq that fails whenever it is handed -R and -s, which only the reading of git's records is.
 mkdir -p "$work/records-jq"
 {
@@ -1169,7 +1202,10 @@ check "skips the stranger's" "$(contains "$out" '^skipped comment:406: its autho
 
 # The pr-title step on a merge group: #7's group is built on #6's, which lands with it when it
 # passes. #6's title is no conventional commit subject; #7's is one. The step runs as CI runs it,
-# in a checkout one commit deep of a fixture origin whose main is the commit under both entries.
+# in a checkout of a fixture origin whose main is the commit under both entries: the one commit
+# actions/checkout leaves, and then the whole history of HEAD and of main, without file contents,
+# which the step that runs fetch-main-history.sh brings. The base script reads the range's base
+# from that history and fetches nothing.
 echo "case: the pr-title step on a merge group behind an entry whose title fails names that entry and fails"
 group_git() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name='CI test' \
@@ -1179,6 +1215,7 @@ group_origin="$work/group-origin.git"
 group_fixture="$work/group-fixture"
 group_git init -q --bare "$group_origin"
 group_git -C "$group_origin" config uploadpack.allowAnySHA1InWant true
+group_git -C "$group_origin" config uploadpack.allowFilter true
 group_git init -q -b main "$group_fixture"
 for subject in 'main, its tip' 'Keep the inbox order (#6)' 'fix(dispatch): keep the inbox order (#7)'; do
   echo "$subject" > "$group_fixture/file.txt"
@@ -1191,10 +1228,18 @@ group_head=$(group_git -C "$group_fixture" rev-parse HEAD)
 group_git -C "$group_fixture" push -q "$group_origin" "$group_main:refs/heads/main" \
   "$group_head:refs/heads/gh-readonly-queue/main/pr-7-$group_ahead"
 group_checkout="$work/group-checkout"
-group_git init -q "$group_checkout"
-group_git -C "$group_checkout" remote add origin "file://$group_origin"
-group_git -C "$group_checkout" fetch -q --no-tags --depth=1 origin "$group_head"
-group_git -C "$group_checkout" checkout -q --detach FETCH_HEAD
+group_git clone -q --depth=1 --no-tags --single-branch \
+  --branch "gh-readonly-queue/main/pr-7-$group_ahead" "file://$group_origin" "$group_checkout"
+# The history step's own pkill and pgrep, after a fetch that does not complete, would kill every
+# git process of the machine the harness runs on (fetch-main-history.test.sh), so stand-ins that
+# find no process come first on its PATH.
+mkdir -p "$work/history-stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$work/history-stubs/$tool"
+  chmod +x "$work/history-stubs/$tool"
+done
+(cd "$group_checkout" && PATH="$work/history-stubs:$PATH" GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+  "$script_dir/fetch-main-history.sh") > /dev/null
 jq -n --arg ref "refs/heads/gh-readonly-queue/main/pr-7-$group_ahead" --arg sha "$group_head" \
   '{merge_group: {head_ref: $ref, head_sha: $sha}}' > "$work/group-event.json"
 # #6, laid out under $work/pr.6 as #7 is under $work.

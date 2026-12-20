@@ -95,15 +95,11 @@ const oldSchemaScale = 0.001
 
 // dropBeforeSearchTable makes the schema before migrations 20261201082431 and 20261201082432 from
 // the head's: their trigger functions, whose triggers go with them, and their three tables. First
-// it drops what 20261213152844 made on top of them, so the schema holds none of that either: its
-// tables, search_items_bm25_counts, whose foreign key would refuse the drop of search_items, and
-// search_items_bm25_fill, and its search_items_bm25_* functions, whose triggers go with them. A
-// test process has no checkout of that release to migrate from.
+// it drops search_items_bm25_config, the one function of 20261213152844 left on top of them, so
+// the schema holds none of that either. A test process has no checkout of that release to
+// migrate from.
 const dropBeforeSearchTable = `
-	drop table search_items_bm25_counts, search_items_bm25_fill;
-	drop function search_items_bm25_counts_write, search_items_bm25_chunks, search_items_bm25_min_bytes,
-	              search_items_bm25_index_matches, search_items_bm25_fingerprint,
-	              search_items_bm25_read_config, search_items_bm25_config cascade;
+	drop function search_items_bm25_config cascade;
 	drop function search_items_queue_by_id, issues_search_items_queue, messages_search_items_queue,
 	              document_search_items_queue cascade;
 	drop table search_items_queue, search_items, search_items_fill`
@@ -564,6 +560,48 @@ func TestSeedWithoutMigratingBuildsNoSearchIndex(t *testing.T) {
 			}
 			if len(built) != 0 {
 				t.Errorf("Seed without migrating left the search indexes %q; want none", built)
+			}
+		})
+	}
+}
+
+// TestSeedThatMigratesRetiresTheRetiredIndexes holds Seed with Migrate true to dropping the indexes
+// this release retires (store.RetireIndexes), as a server does once it serves: migration 0072
+// builds embeddings_cosine on an empty database. storetest's template has already dropped it, so
+// each row builds it again first, as that migration built it, and Seed then runs over a migrated
+// database that holds no row. With Migrate true the graph is gone after the seed and the HNSW
+// indexes of embeddings are the three per-kind graphs alone; with Migrate false, the control, which
+// --no-migrate leaves to its caller, the graph stands, so a reading that could not see it fails.
+func TestSeedThatMigratesRetiresTheRetiredIndexes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		migrate bool
+		want    []string
+	}{
+		{"migrating", true, []string{"embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+		{"control: not migrating", false, []string{"embeddings_cosine", "embeddings_cosine_ask_part", "embeddings_cosine_issue", "embeddings_cosine_message_block"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database := storetest.Open(t)
+			for _, statement := range store.RetiredIndexRebuildsForTest() {
+				if _, err := database.Pool.Exec(ctx, statement); err != nil {
+					t.Fatalf("rebuild %q: %v", statement, err)
+				}
+			}
+			if err := Seed(ctx, Options{DatabaseURL: databaseURLOf(t, database), Scale: oldSchemaScale, Migrate: row.migrate, Out: io.Discard}); err != nil {
+				t.Fatalf("Seed: %v", err)
+			}
+			var graphs []string
+			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(c.relname::text order by c.relname), '{}')
+				from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am am on am.oid = c.relam
+				where i.indrelid = 'public.embeddings'::regclass and am.amname = 'hnsw'`).Scan(&graphs); err != nil {
+				t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+			}
+			if !slices.Equal(graphs, row.want) {
+				t.Fatalf("after the seed the HNSW indexes of embeddings are %q; want %q", graphs, row.want)
 			}
 		})
 	}
@@ -1772,15 +1810,16 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
-// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
-// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
-// over the relations out of a finding of a lens: 29 arms. Seven arms answer only the rows of their
-// table that name no node, and the seed names the node of every row it writes to those tables
-// (writeAsks for the asks and their followers): the four over comments, document blocks and block
-// references (armEmptyHere) answer nothing here, and the asks arms of anchored_to and owned_by and
-// the ask_followers arm of followed_by answer the rows leaveAsksUnmarked clears, as a process of
-// the release before wrote them.
+// 20261126050007_graph_edges_store_class_last keeps that list, with 20261125163553's tests on the
+// asks and ask_followers arms, 20261120122700's filter of the tuple arm and 20261126050002's class
+// `store` in it, and adds 20261126050002's arm over the relations out of a finding of a lens: 29
+// arms. 20261218043224_graph_edges_block_ref_probe_by_source, the last migration to restate
+// graph_edges, keeps those 29 and changes one probe of the tuple arm. Seven arms answer only the
+// rows of their table that name no node, and the seed names the node of every row it writes to
+// those tables (writeAsks for the asks and their followers): the four over comments, document
+// blocks and block references (armEmptyHere) answer nothing here, and the asks arms of
+// anchored_to and owned_by and the ask_followers arm of followed_by answer the rows
+// leaveAsksUnmarked clears, as a process of the release before wrote them.
 const graphArmCount = 29
 
 var (
@@ -1819,7 +1858,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261218043224, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}

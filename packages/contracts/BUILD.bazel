@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
 
 # The Go files the package's tests and gen-go.ts --check hold the generators to: the committed
@@ -29,29 +29,39 @@ _GENERATED = [
 # scripts/adopt-api-layout.test.ts run the host's jj (on PATH), and refuse on GitHub Actions without
 # one. Four tests of src/ import schemas/dispatch-openapi.json, which the root postinstall
 # assembles; the install of bazel/bun/repositories.bzl runs no postinstall (--ignore-scripts), so
-# the copy assembles it from the committed entries first (GEN_API).
+# the copy holds it, built once from the committed entries (API_GENERATED).
 bun_test(
     name = "bun_test",
     srcs = glob(["**/*.test.ts"]),
-    before = GEN_API,
     data = glob(
         ["**"],
         exclude = ["**/*.test.ts"] + _GENERATED,
     ) + _GO_READS + [
+        # scripts/openapi-files.test.ts runs the root manifest's postinstall.
+        "//:package.json",
         "//packages/test-fixtures:srcs",
         # src/dispatch-tools.test.ts checks that the skill dispatch_issue's spec names exists.
         "//skills:tree",
     ],
+    overlay = API_GENERATED,
 )
 
-# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/, whose tests
-# import @legion/test-fixtures).
-bun_script_test(
-    name = "typecheck",
-    data = glob(
+# What the typecheck reads: every file but the generated ones, which gen-api.ts writes again, and
+# @legion/test-fixtures, which src/'s tests import. The control test of issue-create-clients.sh's
+# signin-scopes reads them too (//scripts:control_issue_create_clients_signin_scopes).
+filegroup(
+    name = "typecheck_files",
+    srcs = glob(
         ["**"],
         exclude = _GENERATED,
     ) + ["//packages/test-fixtures:srcs"],
+    visibility = ["//scripts:__pkg__"],
+)
+
+# Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
+bun_script_test(
+    name = "typecheck",
+    data = [":typecheck_files"],
 )
 
 # Job test-arm64: `bun run build` into the copy's dist/. A test that reads dist/ builds it in its
@@ -89,6 +99,25 @@ filegroup(
     ]) + [
         "scripts/gen-api.ts",
         "scripts/openapi-files.ts",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The Dispatch API's documents (schemas/dispatch-openapi*.json) and their rendered types
+# (src/dispatch-api*.generated.ts), which git ignores, built once from the committed entries by
+# gen-api.ts under the output directory at their paths from the root. A target that reads them
+# takes this directory as its overlay (bazel/bun/defs.bzl's API_GENERATED), copied onto its copy,
+# in place of running gen-api.ts there. Bun reads the package's tsconfig.json when it loads the
+# generator (its paths would change what an import resolves to); the manifest is the install's.
+bun_output(
+    name = "api_generated",
+    srcs = [
+        "tsconfig.json",
+        ":api_documents",
+    ],
+    command = [
+        "bun",
+        "packages/contracts/scripts/gen-api.ts",
     ],
     visibility = ["//visibility:public"],
 )
@@ -132,6 +161,7 @@ filegroup(
         "fixtures/decision-blocks/**",
         "fixtures/live/**",
     ]) + [
+        ":files_fixtures_dispatch_api_all",
         # The web client's captured approval reads and writes, also compiled by its typecheck.
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
@@ -156,6 +186,7 @@ filegroup(
         "fixtures/approval-readers/v2-reviews.json",
         "fixtures/approval-readers/write-answers.json",
         "fixtures/ask-reply-recipients.json",
+        "fixtures/dispatch-events/check-state-changed.json",
         "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
@@ -215,13 +246,14 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# //:bun_install_inputs holds the manifest of every workspace package.
+# //:bun_install_inputs holds the manifest of every workspace package, and a Bun test that runs in
+# this directory holds this one (bazel/bun/defs.bzl).
 exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
     ],
-    visibility = ["//:__pkg__"],
+    visibility = ["//visibility:public"],
 )
 
 # The package's changelog configuration and the fragments it has not released, for the check that
@@ -352,6 +384,17 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/rendered-answers.json",
+    ],
+    visibility = [
+        "//packages/envoy/going/chips:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         "fixtures/project-tokens.json",
     ],
     visibility = [
@@ -367,6 +410,25 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
+    ],
+)
+
+# The check.state_changed contract: its payload's schema and lists of CI cases, and the golden
+# payload both builds write and read. Each check-state test holds it in its data, so a change to the
+# contract selects every one of them.
+# keep
+filegroup(
+    name = "check_state_contract",
+    srcs = [
+        "fixtures/dispatch-events/check-state-changed.json",
+        "src/dispatch-api-issues.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/daemon/internal/record:__pkg__",
+        "//packages/envoy/cicase:__pkg__",
+        "//packages/envoy/internal/dispatch/mergewindow:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
     ],
 )
@@ -551,6 +613,17 @@ exports_files(
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
+exports_files(
+    [
+        "src/dispatch-tools-constants.ts",
+    ],
+    visibility = [
+        "//packages/daemon/internal/dispatchtool:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
 filegroup(
     name = "files_all",
     srcs = glob(
@@ -612,6 +685,18 @@ filegroup(
     srcs = glob(["fixtures/decision-blocks/*"]),
     visibility = [
         "//packages/envoy/internal/dispatch/docs:__pkg__",
+    ],
+)
+
+# The answers-read fixtures are shared by the API recorder and the deployed-client
+# compatibility tests in the web app.
+# keep
+filegroup(
+    name = "files_fixtures_dispatch_api_all",
+    srcs = glob(["fixtures/dispatch-api/**"]),
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
     ],
 )
 

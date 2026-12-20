@@ -43,8 +43,9 @@ Change the source and regenerate; never edit these by hand.
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
   The assembled bytes match the Go emitter.
   Bazel's own install (`bazel/bun/repositories.bzl`) skips that postinstall (`--ignore-scripts`)
-  on every machine, so each Bun target that reads an assembled document runs `scripts/gen-api.ts`
-  first in its copy (`GEN_API` in `bazel/bun/defs.bzl`).
+  on every machine, so `//packages/contracts:api_generated` runs `scripts/gen-api.ts` once, in a
+  cached action, and each Bun target that reads an assembled document takes its output as the
+  overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
   Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
@@ -99,6 +100,7 @@ granularity they need using wildcard patterns.
 |-----------|----------------|
 | PR opened/closed/merged, or out of the merge queue (a `dequeued` payload has an optional `reason`, GitHub's word for why the pull request left the queue; an `auto_merge_enabled` or `auto_merge_disabled` payload has GitHub's `reason` too) | `notifications.github.{owner}.{repo}.pr.{number}` |
 | PR check settlement | `notifications.github.{owner}.{repo}.pr.{number}.checks` |
+| PR head conflicts with its base: a copy on each subscribed session's own consumer, not a broadcast | logical `notifications.github.{owner}.{repo}.pr.{number}.merge_state` |
 | PR comment | `notifications.github.{owner}.{repo}.pr.{number}.comment` |
 | PR review | `notifications.github.{owner}.{repo}.pr.{number}.review` |
 | Merge group checks requested or destroyed (a `destroyed` payload has an optional `reason`: `dequeued`, `invalidated` or `merged`) | `notifications.github.{owner}.{repo}.merge_group` |
@@ -151,12 +153,12 @@ Dispatch then invalidates every repository.
 Events can only end authority.
 A `publicized` event does not grant public source.
 
-The type `github_repository.invalidated` is the browser event that would tell a page a repository event ended authority; the current Dispatch release appends none, because the release a rollback reaches does not know the type.
+The Dispatch browser stream carries `github_repository.invalidated` in the transaction that applies a repository or installation event that names repositories, or every repository.
 Its payload is `{repository_ids: string[], every_repository: boolean}`.
 The ids are numeric GitHub ids as decimal strings, matching `X-Dispatch-Snippet-Repository-ID`.
 When `every_repository` is true, the array is empty and every repository is affected.
 This ownerless event wakes no agent, changes no document and grants no access.
-Older readers ignore the new event type.
+A page built before the type existed reads it as an unknown event and offers a reload.
 `GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
 
 ### CI check settlement

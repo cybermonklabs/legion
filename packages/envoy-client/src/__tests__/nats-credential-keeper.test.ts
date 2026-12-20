@@ -549,8 +549,8 @@ describe("keepNatsCredential with a refused live token", () => {
 
       // Back, and then refused twice: a new outage, warned of and cured as the first was.
       fake.push("reconnect");
-      fake.push("error", "AUTHENTICATION_EXPIRED");
-      fake.push("error", "AUTHENTICATION_EXPIRED");
+      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", "AUTHORIZATION_VIOLATION");
       await readerAtRest(fake);
       expect(dropped.length).toBe(2);
       jest.advanceTimersByTime(1);
@@ -558,7 +558,7 @@ describe("keepNatsCredential with a refused live token", () => {
         state: () => `${broker.state.trades} trades`,
       });
       expect(warnings.length).toBe(2);
-      expect(warnings[1]).toContain("(AUTHENTICATION_EXPIRED)");
+      expect(warnings[1]).toContain("(AUTHORIZATION_VIOLATION)");
     } finally {
       stop();
     }
@@ -614,7 +614,7 @@ describe("keepNatsCredential with a refused live token", () => {
     }
   });
 
-  test("a refusal of a lapsed token, of one the connection is moving off, or of another kind drops nothing", async () => {
+  test("a refusal of a lapsed token, of one the connection is moving off, of another kind, or the close at the user's expiry drops nothing", async () => {
     // A stand-in credential, so each condition is set alone.
     let expiresAt = Date.now() + 600_000;
     let moving = false;
@@ -653,6 +653,13 @@ describe("keepNatsCredential with a refused live token", () => {
       // A token that lapsed is the renewal's to replace.
       moving = false;
       expiresAt = Date.now() - 1;
+      fake.push("error", "AUTHORIZATION_VIOLATION");
+      fake.push("error", "AUTHORIZATION_VIOLATION");
+      await readerAtRest(fake);
+      // The server closes the connection at its user's expiry, ten minutes after the auth service
+      // admitted it whatever the token's life, and the reconnect is decided again: no refusal of
+      // the live token in hand.
+      expiresAt = Date.now() + 600_000;
       fake.push("error", "AUTHENTICATION_EXPIRED");
       fake.push("error", "AUTHENTICATION_EXPIRED");
       await readerAtRest(fake);
@@ -660,7 +667,6 @@ describe("keepNatsCredential with a refused live token", () => {
       expect(warnings).toEqual([]);
       // The control: the same two refusals of a live token in hand drop it, and the renewal the
       // drop asks for runs.
-      expiresAt = Date.now() + 600_000;
       fake.push("error", "AUTHORIZATION_VIOLATION");
       fake.push("error", "AUTHORIZATION_VIOLATION");
       await readerAtRest(fake);
@@ -798,7 +804,16 @@ describe("keepNatsCredential with a refused live token", () => {
       await readerAtRest(fake);
       expect(dropped.length).toBe(1);
       jest.advanceTimersByTime(1);
-      await turnsUntil("traded after A's drop", () => broker.state.trades === 2);
+      // The token, not the trade's count: the broker counts a trade before it records the token it
+      // mints, and the check below reads whose token it recorded last.
+      await turnsUntil(
+        "the broker to record A's token traded after its drop",
+        () => broker.state.minted.length === 2,
+        {
+          state: () =>
+            `${broker.state.minted.length} tokens recorded, ${broker.state.trades} trades counted`,
+        }
+      );
       // The host moves to session B, whose token is revoked too, before the connection is back.
       session = "ses_b";
       await credential.renew(undefined, true);

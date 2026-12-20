@@ -47,8 +47,7 @@
 #     k, which waits for a: Legion takes it, f's first step is given to its agent, g waits with its
 #     new steps, and k is gone, never started; version 3, which changes the steps of the running a,
 #     is refused 409 PLAN_REFUSED with the one reason `task a is running, so a later version can
-#     change only its text. Stop it with stop_task before you change any other part of it or
-#     remove it.`, and a keeps the steps it started with;
+#     change only its text.`, and a keeps the steps it started with;
 #   - cycle-refused: on the fourth issue, at admitted, a plan whose a needs b and b needs a is
 #     refused 409 PLAN_REFUSED among whose reasons is `task a needs itself: a needs b, b needs a.`,
 #     and the issue holds no plan row.
@@ -194,12 +193,12 @@
 # that is not 127.0.0.1, localhost or ::1 with exit 2, before it builds or starts anything; a
 # TASKS_CONTROL that names no control is refused with exit 2 before that. This script starts no
 # database. The broker is the run's own: a nats-server from LEGION_E2E_NATS_BIN, or the pinned one
-# installed with `go install`. TASKS_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp
-# when it is unset, kept and printed) keeps the transcript, the nats-server's log, the daemon's,
-# Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a deployed
-# Dispatch. The run around the driver is lib/live-daemon-proof.sh's, in a subshell of its own, so
-# this script's own EXIT trap puts back a source edit; the driver's deadline is 30m, not that run's
-# 20m, since the joined case boots a second daemon and restarts it four times.
+# built into a directory of the run's own. TASKS_EVIDENCE_DIR (default a fresh directory under
+# TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log,
+# the daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
+# deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's, in a subshell of its
+# own, so this script's own EXIT trap puts back a source edit; the driver's deadline is 30m, not
+# that run's 20m, since the joined case boots a second daemon and restarts it four times.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

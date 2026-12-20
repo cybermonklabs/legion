@@ -25,9 +25,10 @@ var ErrDefaultOwnerNotInstalled = errors.New("is no owner the controller's App i
 // ClaimRepositories is the repositories the daemon records for a claim of role on issue beyond the
 // repository its bundle is asked for: for a phase role, those of its issue's recorded pull
 // requests; for the architect, which works its tree, each live issue record's repository of the
-// tree and those of each of those issues' recorded pull requests. Each is as the record keeps it,
-// and the bundle turns it into the name GitHub holds it under (ghrepo.Renames.Serving). A nil
-// reader records none.
+// tree and those of each of those issues' recorded pull requests; and for either, the repository
+// of each issue of the project that one of those issues is blocked by. Each is as the record
+// keeps it, and the bundle turns it into the name GitHub holds it under
+// (ghrepo.Renames.Serving). A nil reader records none.
 type ClaimRepositories func(ctx context.Context, issue string, role claim.Role) ([]ghrepo.Repository, error)
 
 // RoleCredential is a role's gh bundle for repo on issue, the claim's issue key, minted as the App
@@ -67,7 +68,8 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 // The drift check names the directories of repo alone (GitHubDirs), and compares one way: a pod
 // that holds more than that is no pod to replace. So a pod made before its claim recorded a
 // repository of a new owner — a pull request opened in another account's repository, a child of
-// the architect's tree on another account — lacks that owner's directory until a new pod replaces
+// the architect's tree on another account, a blocker of the claim's issue in another account's
+// repository — lacks that owner's directory until a new pod replaces
 // it for some other reason, while a repository of an owner it already projects reaches it at the
 // next refresh.
 //
@@ -97,7 +99,10 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 // removes it stops minting there. A read that fails fails the bundle, naming the App: a bundle
 // built from a set the daemon could not read would narrow or widen a role's reach silently, and
 // failing closed is this rule's whole point. What it read is recorded in installed for the drift
-// check to compare a pod against (Installed, GitHubDirs), which may call no GitHub of its own.
+// check to compare a pod against (Installed, GitHubDirs), which may call no GitHub of its own. A
+// walk's memo (GitHubBundles) reads an App whose leases tell their role once for the whole walk
+// (walkInstallations), so every bundle of that App in the walk is built from that one read, and
+// the next walk reads afresh.
 //
 // Default is the directory the issue's own repository routes to, which GH_CONFIG_DIR names: the
 // one `legion gh` and `legion git-credential` answer that repository from (ghconfig.RouteDir,
@@ -139,11 +144,18 @@ type RoleCredential func(ctx context.Context, issue string, role claim.Role, rep
 //
 // It reads the role's App on the claim's issue (apps.Of) at every ask and mints as it (mintAs); a
 // walk's memo reads that App once per ask and mints as the App it read (GitHubBundles).
+//
+// Where source's leases of that App tell their role, as the Manager's do in token mode
+// (leaseRoleNamer), it also chooses the role they tell (RoleApps.lease, LeaseRoleFor) and mints
+// every lease of the bundle for it (withLeaseRole), so the App's token_command is told whose
+// bundle it serves; a role it can name no permission set for (ErrUnknownRoleType) fails the
+// bundle before anything is minted.
 func GitHubCredential(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, apps RoleApps, claims ClaimRepositories, log *slog.Logger) RoleCredential {
 	mint := mintAs(source, served, renames, installed, left, log)
+	names := leaseRoleNames(source)
 	return func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-		app, err := apps.Of(ctx, issue, role)
+		app, leaseRole, err := apps.lease(ctx, issue, role, names)
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
@@ -151,7 +163,7 @@ func GitHubCredential(source Source, served func(ghrepo.Repository) bool, rename
 		if err != nil {
 			return ghconfig.Bundle{}, err
 		}
-		return mint(ctx, app, issue, role, repo, named)
+		return mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo, named)
 	}
 }
 
@@ -207,11 +219,47 @@ func mintAs(source Source, served func(ghrepo.Repository) bool, renames ghrepo.R
 // GitHubBundles is the daemon's source of every role's gh bundle for a runtime
 // (sandbox.Options.GitHubBundles, tmux.Options.GitHubBundles): each call is a fresh memo
 // (Bundles) that reads a role's App over apps and the claim's repositories over claims, and mints
-// as that App, as GitHubCredential of these arguments does. The runtime holds this one value, so
-// the App a walk's memo keys a role by is the App it mints that role as.
+// as that App, as GitHubCredential of these arguments does, for the role its leases tell where
+// source's leases tell one (leaseRoleNames). The runtime holds this one value, so the App a walk's
+// memo keys a role by is the App it mints that role as. Where an App's leases tell their role,
+// each role has a bundle of its own, and the walk reads that App's installations once for all of
+// them (walkInstallations).
 func GitHubBundles(source Source, served func(ghrepo.Repository) bool, renames ghrepo.Renames,
 	installed *Installed, left *LeftOut, apps RoleApps, claims ClaimRepositories, log *slog.Logger) func() *Bundles {
-	return memosOver(mintAs(source, served, renames, installed, left, log), apps, claims)
+	names := leaseRoleNames(source)
+	return func() *Bundles {
+		walk := &walkInstallations{Source: source, names: names, read: map[AppRole][]string{}}
+		bundles := memosOver(mintAs(walk, served, renames, installed, left, log), apps, claims)()
+		bundles.names = names
+		return bundles
+	}
+}
+
+// walkInstallations is one walk's source (GitHubBundles): source itself, with the owners an App
+// whose leases tell their role (names) is installed on read once for the walk. Such an App's roles
+// each have a bundle of their own, and each build opens with that read (installedLayout), which in
+// token mode is a run of the App's token_command releasing every installation; so the walk asks it
+// once per App. A read that fails is not kept, so the walk's next bundle of that App reads again,
+// as a failed build is not kept either. A walk is one goroutine, so it needs no lock.
+type walkInstallations struct {
+	Source
+	names func(AppRole) bool
+	read  map[AppRole][]string
+}
+
+func (w *walkInstallations) InstalledOwners(ctx context.Context, role AppRole) ([]string, error) {
+	if w.names == nil || !w.names(role) {
+		return w.Source.InstalledOwners(ctx, role)
+	}
+	if owners, held := w.read[role]; held {
+		return slices.Clone(owners), nil
+	}
+	owners, err := w.Source.InstalledOwners(ctx, role)
+	if err != nil {
+		return nil, err
+	}
+	w.read[role] = slices.Clone(owners)
+	return owners, nil
 }
 
 // BundlesOf is the source of memos over credential for a deployment that defines no role of its
@@ -233,7 +281,8 @@ func BundlesOver(credential RoleCredential, apps RoleApps) func() *Bundles {
 
 // memosOver is the source of memos over mint, each keying a role by the App apps gives it and the
 // repositories claims records for its claim, which it then hands mint: GitHubBundles pairs the
-// daemon's own, and BundlesOver a test's stub.
+// daemon's own, and BundlesOver a test's stub. A memo of it tells no lease its role (names);
+// GitHubBundles sets which Apps' leases tell one.
 func memosOver(mint appMint, apps RoleApps, claims ClaimRepositories) func() *Bundles {
 	return func() *Bundles {
 		return &Bundles{mint: mint, apps: apps, claims: claims, built: map[bundleKey]ghconfig.Bundle{}}
@@ -254,7 +303,10 @@ func memosOver(mint appMint, apps RoleApps, claims ClaimRepositories) func() *Bu
 // project made 120 of those reads a minute where 40 answer every bundle it needs, and a pod's
 // launch made six serial round trips to GitHub before its first role could start. The architect,
 // whose claim records its tree's repositories, has a bundle of its own wherever its tree reaches a
-// repository its issue's own pull requests do not.
+// repository its issue's own pull requests do not. In token mode a fourth thing decides a bundle,
+// the role its leases tell the App's token_command (LeaseRoleFor), since the command chooses a
+// role's release by it; there each role has a bundle of its own, and each build's installation
+// read is a run of that command, not a read under a JWT.
 //
 // It is a memo of one walk and no cache: every walk reads GitHub for what its bundles hold, and
 // the records for the repositories they name, and what stops is one walk asking the same question
@@ -267,17 +319,21 @@ type Bundles struct {
 	mint   appMint
 	apps   RoleApps
 	claims ClaimRepositories
-	built  map[bundleKey]ghconfig.Bundle
+	// names says which Apps' leases tell their role (leaseRoleNames); nil tells none.
+	names func(AppRole) bool
+	built map[bundleKey]ghconfig.Bundle
 }
 
-// bundleKey is what one bundle of a walk is held under: the App role it is minted as, the
-// repository it is built for and the repositories it names (namedKey), each lowercased as GitHub
-// compares a repository's two halves. The App is the one the ask read (RoleApps.Of), which the
-// build mints as, and nothing read back from the bundle it built.
+// bundleKey is what one bundle of a walk is held under: the App role it is minted as, the role
+// its leases tell ("" where the App's leases tell none), the repository it is built for and the
+// repositories it names (namedKey), each lowercased as GitHub compares a repository's two halves.
+// The App and the role are the ones the ask read (RoleApps.lease), which the build mints as and
+// for, and nothing read back from the bundle it built.
 type bundleKey struct {
-	app   AppRole
-	repo  string
-	named string
+	app       AppRole
+	leaseRole string
+	repo      string
+	named     string
 }
 
 // Bundle is role's gh bundle for repo on issue, the claim's issue key, built once per App role,
@@ -290,7 +346,7 @@ type bundleKey struct {
 // the App it was minted as, and a version of the plan taken during the build changes nothing of it.
 // A walk is one goroutine, so the memo needs no lock of its own.
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-	app, err := b.apps.Of(ctx, issue, role)
+	app, leaseRole, err := b.apps.lease(ctx, issue, role, b.names)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -298,11 +354,11 @@ func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, rep
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
-	key := bundleKey{app: app, repo: strings.ToLower(repo.String()), named: namedKey(named)}
+	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String()), named: namedKey(named)}
 	if built, held := b.built[key]; held {
 		return built, nil
 	}
-	built, err := b.mint(ctx, app, issue, role, repo, named)
+	built, err := b.mint(withLeaseRole(ctx, leaseRole), app, issue, role, repo, named)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
@@ -404,11 +460,12 @@ func installedLayout(ctx context.Context, installations OwnerInstallations, appR
 // It is sticky, not timed: a directory stays recorded left out until a mint of it answers, which
 // clears it, and the comparison then names it once and the pod is replaced once, which is right.
 // It is kept per App role, and read for the App roles of the pod an answer is about alone
-// (left, GitHubDirs): a pod's projection is its roles' directory sets intersected (sandbox's
-// gitHubBundles), so a directory one of its own Apps does not reach is in no such pod's
-// projection, however readily the other App mints it — while what the other App's mint found
-// says nothing about a pod that does not run it. The project controller's pod runs the review
-// App alone: were the implement App's record read for it too, a controller launched before an
+// (left, GitHubDirs): the set every role of a pod is read against is the one all of its roles'
+// Apps' bundles hold, though each role projects its own (sandbox's gitHubBundles), so a directory
+// one of its own Apps does not reach is never asked of such a pod, however readily the other App
+// mints it — while what the other App's mint found says nothing about a pod that does not run
+// it. The project controller's pod runs the review App alone: were the implement App's record
+// read for it too, a controller launched before an
 // owner was served would never be found to lack that owner's directory, its gh would hold no
 // token for an owner the review App reaches, and in a project with no live issue pod nothing
 // would mint for the implement App to clear the record (INFRA-513).
@@ -567,11 +624,12 @@ func (i *Installed) lastRead(role AppRole, proofs bool) ([]string, bool) {
 
 // shared is the owners every one of roles' Apps was last read installed on — their
 // intersection — and whether every one of them has been read at all, by a bundle build or,
-// where proofs, by the boot's proof of its key (lastRead). A pod's gh projection is its roles'
-// bundles intersected (sandbox's gitHubBundles), so an owner one of its Apps is not installed on
-// is in no such pod's projection however readily the other App mints it. A role nothing has been
-// read for leaves the answer unknown: a set built without it would name a pod lacking for a
-// directory an App that has never been read may well not hold.
+// where proofs, by the boot's proof of its key (lastRead). The set every role of a pod is read
+// against is the one all of its roles' Apps hold, though each role projects its own bundle
+// (sandbox's gitHubBundles), so an owner one of its Apps is not installed on is never asked of
+// such a pod however readily the other App mints it. A role nothing has been read for leaves the
+// answer unknown: a set built without it would name a pod lacking for a directory an App that has
+// never been read may well not hold.
 func (i *Installed) shared(roles []AppRole, proofs bool) ([]string, bool) {
 	if i == nil {
 		return nil, false
@@ -600,12 +658,12 @@ func (i *Installed) shared(roles []AppRole, proofs bool) ([]string, bool) {
 //
 // roles are the App roles of the pod that pod projection belongs to, which both records are read
 // for: the owners the last bundle of each of those Apps read installed, intersected (installed,
-// Installed), less every directory a mint of those Apps could not fill (left, LeftOut). An issue
-// pod runs both Apps and projects what both their bundles hold, so an owner either App is not
-// installed on, and a directory either App left out, is in no projection of it; the project
-// controller's pod runs the review App alone and is handed every directory that App mints,
-// whatever the implement App's installation reaches (sandbox's movedGhDirs, which maps its pod's
-// kind's roles through AppRoleFor).
+// Installed), less every directory a mint of those Apps could not fill (left, LeftOut). Each role
+// of an issue pod projects its own bundle, and its roles run as both Apps, so the set every role
+// is read against leaves out an owner either App is not installed on, and a directory either App
+// left out; the project controller's pod runs the review App alone and is handed every directory
+// that App mints, whatever the implement App's installation reaches (sandbox's movedGhDirs, which
+// maps its pod's kind's roles through AppRoleFor).
 //
 // It mints nothing and calls GitHub not at all — the drift check reads it on every evaluation of
 // every pod, so a call to GitHub here would be one per pod per sweep — which is what the
@@ -635,7 +693,8 @@ func GitHubDirs(served func(ghrepo.Repository) bool, renames ghrepo.Renames, ins
 // AddressingDirs is GitHubDirs as a launch's addressing asks it (internal/daemon's
 // plan.appOwners): the same rule over the same description, but an App of roles no bundle has
 // been built of yet is read as the boot's proof of its key read it (Installed.RecordProof), so a
-// launch from the first one on is told the owners its container holds a directory for. No mint of
+// launch from the first one on is told the owners of the project's live repositories that a
+// bundle of those Apps would hold a directory for. No mint of
 // such an App has left anything out yet (LeftOut), so its read stands for every directory its
 // installations make; once a bundle of each App of roles is built, the answer is GitHubDirs' own.
 // It is never what a pod is compared against, for the reason GitHubDirs gives.

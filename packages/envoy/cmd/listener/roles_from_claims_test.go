@@ -570,7 +570,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 			t.Fatalf("read stream %s: %v", roleStream, err)
 		}
 		last := stream.CachedInfo().State.LastSeq
-		for _, consumer := range consumerInfos(t, stream) {
+		for _, consumer := range streamConsumerInfos(t, adminJS, roleStream) {
 			if consumer.Name == watcherConsumer {
 				return fmt.Sprintf("delivered through stream sequence %d of %d, %d pending", consumer.Delivered.Stream, last, consumer.NumPending),
 					consumer.Delivered.Stream == last && consumer.NumPending == 0
@@ -599,7 +599,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	// The fillers go in as one pipelined burst of writes to the bucket's key subjects, and every
 	// acknowledgement is read before reviewer's claim goes in, so that claim is the bucket's last.
-	burst, err := client.Conn.JetStream()
+	burst, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}

@@ -1482,8 +1482,12 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // at its task's own place (placeNamed), where no step ends, since an issue in verifying runs no
 // step and no reader reads that end (standingStep), its task done where it stands (closeOnChecks),
 // the issue written where its tasks put it (putScope), and child-closed to the architect above a
-// child. It retires nobody and suspends nothing: the linger's own rows already did, and the tree's
-// close retires every member's claims.
+// child. It retires nobody and suspends nothing. The linger's own rows suspended every claim of
+// the member but the ones it spared, and queued the pod's suspension for a member it spared none
+// of (beginLinger). The close of the last check it spared a worker for queues it when that close
+// retires the worker (checkClosed), and so does the end of a retro whose agent it spared
+// (finishRetroAfterClose): a member closes on its checks only once each check has closed. The
+// tree's close retires every member's claims.
 func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
@@ -1934,10 +1938,10 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // closeMerged's take makes the move (takeMerge) with that task's walk set at its line's merge,
 // wherever its stop left it. So the task is done at its merge, and the child waits in verifying
 // with its stored wait written and a read of its checks queued, as after a merge in merging, a
-// lingering tree's member included. Every other task of its plan must be done or left already,
-// since the child stands where its tasks put it. A child that awaits its merge never comes here:
-// its merge moves it (closeMerged). The move's status write, testing, observes the done Dispatch
-// shows, so it is the done's set-back (architectsDoneSetBack).
+// lingering tree's member included. Every other task of its plan must be done, left, or stand as
+// merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
+// its merge never comes here: its merge moves it (closeMerged). The move's status write, testing,
+// observes the done Dispatch shows, so it is the done's set-back (architectsDoneSetBack).
 //
 // A child on a next change (record.OnNextChange) moves the same way once the change merged a pull
 // request of its own, and the take ends the change at it, marking merged the reasons it carries
@@ -1948,9 +1952,10 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 //
 // It answers the child's record as the move left it once the child stands in verifying, and
 // otherwise why it stays held: its next change has merged no pull request of its own, the record
-// holds no merged pull request of that task, another task of its plan is not done, this process's
-// boot has still to take the links of the running issues (awaitsBoot), or a pull request of its
-// set holds its close (takeMerge tells the architect of each). All but the last write nothing.
+// holds no merged pull request of that task, another task of its plan is neither done nor stands as
+// merged (inputDone), this process's boot has still to take the links of the running issues
+// (awaitsBoot), or a pull request of its set holds its close (takeMerge tells the architect of
+// each). All but the last write nothing.
 func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.Issue, string, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
@@ -1969,7 +1974,14 @@ func (e *Engine) stoppedMergeVerifies(ctx context.Context, tx pgx.Tx, issue reco
 	if s.plan != nil {
 		var open []string
 		for _, task := range s.plan.Tasks {
-			if task.Task != s.walk.Task && task.State != record.TaskDone && task.State != record.TaskLeft {
+			if task.Task == s.walk.Task || task.State == record.TaskLeft {
+				continue
+			}
+			done, err := e.inputDone(ctx, tx, issue, s.plan, task)
+			if err != nil {
+				return nil, "", err
+			}
+			if !done {
 				open = append(open, task.Task)
 			}
 		}
