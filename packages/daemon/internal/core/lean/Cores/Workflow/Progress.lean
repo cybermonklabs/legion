@@ -445,8 +445,8 @@ theorem Carried.held {s s' : State} {T : Task} (h : Carried s T) (hh : holdable 
       · exact absurd (hp.symm.trans hr) (by decide)
       · exact c6 (Or.inl hwa) hi
 
-/-- A task that waits for a verifying, as the end of the hold leaves it (`releasedTask`: running and waiting for its
-attestation again, or passed and waiting for nothing), carries what it must in any state whose plan attests as it did:
+/-- A task that waits for a verifying, as the end of the hold leaves it (`releasedTask`: passed and waiting for nothing,
+or waiting for its attestation again), carries what it must in any state whose plan attests as it did:
 it is neither idle nor waiting for its agent, so no other field of the state is read. -/
 theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wait = WaitVerifying)
     (ha : s'.attests = s.attests) : Carried s' (releasedTask T) := by
@@ -459,12 +459,12 @@ theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wai
     · rw [hv] at hw; exact absurd hw (by decide)
     · exact hs
   have hrel : releasedTask T =
-      { T with wait := if (T.state == TaskRunning) = true then WaitAttestation else "" } := by
+      { T with wait := if (T.state == TaskPassed) = true then "" else WaitAttestation } := by
     unfold releasedTask
     rw [if_neg (by simp [hv])]
   rw [hrel]
   rcases hrp with hr | hp
-  · have hif : (if (T.state == TaskRunning) = true then WaitAttestation else "") = WaitAttestation := by
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = WaitAttestation := by
       rw [hr]; decide
     rw [hif]
     have hne : WaitAttestation ≠ ("" : String) := by decide
@@ -475,7 +475,7 @@ theorem Carried.released {s s' : State} {T : Task} (h : Carried s T) (hv : T.wai
       · exact hs
       · rw [hv] at hw'; exact absurd hw' (by decide)
     · rw [ha]; exact c4 (Or.inr (Or.inr hv))
-  · have hif : (if (T.state == TaskRunning) = true then WaitAttestation else "") = "" := by
+  · have hif : (if (T.state == TaskPassed) = true then "" else WaitAttestation) = "" := by
       rw [hp]; decide
     rw [hif]
     have hnr : T.state ≠ TaskRunning := by rw [hp]; decide
@@ -497,7 +497,7 @@ theorem releasedTask_wait (t : Task) : (releasedTask t).wait ≠ WaitVerifying :
   split
   · rename_i h
     simpa using h
-  · show (if (t.state == TaskRunning) = true then WaitAttestation else "") ≠ WaitVerifying
+  · show (if (t.state == TaskPassed) = true then "" else WaitAttestation) ≠ WaitVerifying
     split <;> decide
 
 /-- Every task carries in its own state what the end of the hold leaves of it. -/

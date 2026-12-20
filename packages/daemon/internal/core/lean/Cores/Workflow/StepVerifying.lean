@@ -160,7 +160,7 @@ theorem releasedSoFar_getD (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) 
 theorem releasedSoFar_step (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) :
     (if (C.s.tasks[k].wait != WaitVerifying) = true then releasedSoFar C k
      else { releasedSoFar C k with s.tasks := putTask (releasedSoFar C k).s.tasks k ({ C.s.tasks[k] with
-       wait := if (C.s.tasks[k].state == TaskRunning) = true then WaitAttestation else "" }) }) =
+       wait := if (C.s.tasks[k].state == TaskPassed) = true then "" else WaitAttestation }) }) =
       releasedSoFar C (k + 1) := by
   have hlen : ((C.s.tasks.take k).map releasedTask).length = k := by simp [Nat.min_eq_left (Nat.le_of_lt hk)]
   have hT : (C.s.tasks.take (k + 1)).map releasedTask ++ C.s.tasks.drop (k + 1) =
@@ -173,7 +173,7 @@ theorem releasedSoFar_step (C : Stepping) (k : Nat) (hk : k < C.s.tasks.length) 
     simp only [releasedSoFar]
     rw [hT, hr, ← List.drop_eq_getElem_cons hk]
   · have hr : releasedTask C.s.tasks[k] =
-        { C.s.tasks[k] with wait := if (C.s.tasks[k].state == TaskRunning) = true then WaitAttestation else "" } := by
+        { C.s.tasks[k] with wait := if (C.s.tasks[k].state == TaskPassed) = true then "" else WaitAttestation } := by
       simp only [releasedTask, hw, Bool.false_eq_true, ↓reduceIte]
     simp only [hw, Bool.false_eq_true, ↓reduceIte]
     simp only [releasedSoFar, putTask]

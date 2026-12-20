@@ -489,8 +489,9 @@ def waitVerifying (st : Stepping) (ti : Nat) : Stepping :=
   else { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with wait := WaitVerifying } }
 
 /-- Go's `releaseVerifying` (`attest.go`), the first pass of a `Settle`: where no task verifies, each task that waits for
-a verifying waits again as it did before the hold, a running task for its attestation and a passed one for nothing, so
-the passes after it do what the verifying held back (LEGION's ruling (a), INFRA-3570). -/
+a verifying waits again as it did before the hold: a passed task for nothing, and any other for its attestation, a task
+held for its claim since included (record's `HoldTask` keeps a step's wait, and its release makes the task running at
+it), so the passes after it do what the verifying held back (LEGION's ruling (a), INFRA-3570). -/
 def releaseVerifying (st : Stepping) : Stepping := Id.run do
   if aTaskVerifies st.s.tasks then
     return st
@@ -499,15 +500,15 @@ def releaseVerifying (st : Stepping) : Stepping := Id.run do
     let t := st.s.tasks.getD ti default
     if t.wait != WaitVerifying then
       continue
-    let t := { t with wait := if t.state == TaskRunning then WaitAttestation else "" }
+    let t := { t with wait := if t.state == TaskPassed then "" else WaitAttestation }
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return st
 
-/-- A task as `releaseVerifying` leaves it: where it waits for a verifying, running and waiting for its attestation
-again, or passed and waiting for nothing; else as it was. -/
+/-- A task as `releaseVerifying` leaves it: where it waits for a verifying, passed and waiting for nothing, or waiting
+for its attestation again; else as it was. -/
 def releasedTask (t : Task) : Task :=
   if (t.wait != WaitVerifying) = true then t
-  else { t with wait := if (t.state == TaskRunning) = true then WaitAttestation else "" }
+  else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
 /-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
 attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
