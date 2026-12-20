@@ -2,7 +2,7 @@ import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react
 import { createContext, useContext, useMemo } from "react";
 
 import { askHandOnRequest, type WriteMethod } from "../../api/client";
-import { inboxQuery, myAsksKey, whoAmIQuery } from "../../api/queries";
+import { inboxKey, myAsksKey, whoAmIQuery } from "../../api/queries";
 import type { Ask, InboxRow } from "../../api/types";
 import { askWritten } from "../../api/write-events";
 import type { KeptNote } from "../writes/KeptWriteNotice";
@@ -109,7 +109,6 @@ const HAND_ON_METHOD: WriteMethod = "PUT";
 function handOnWrite(
   queryClient: QueryClient
 ): KeyedWriteOptions<unknown, HandOnPress, [QueryKey, InboxRow[] | undefined][]> {
-  const inboxKey = inboxQuery().queryKey;
   // The card says why its hand-on was refused, where the reader pressed it. A read of the Inbox
   // asked while the hand-on is out waits until Dispatch has taken it (its answer or the ask's
   // `ask.asked_of` event): Dispatch can answer it before, with the person from before the press.

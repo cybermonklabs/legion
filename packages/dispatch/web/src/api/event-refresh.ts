@@ -1,7 +1,7 @@
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import type { QueryClient } from "@tanstack/react-query";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
@@ -11,7 +11,8 @@ import { isArtifactDeleted } from "./client";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
-  inboxQuery,
+  inboxKey,
+  myInboxKey,
   inboxThreadsKey,
   myAsksKey,
   myRepliesKey,
@@ -60,7 +61,6 @@ import { isViewer } from "./write-events";
  * existed, or by an older server mid-rollout - falls back to what any value could have moved.
  */
 
-const inboxKey = inboxQuery().queryKey;
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
 
@@ -2621,5 +2621,12 @@ export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string
   if (POST_CORRECTIONS[event.type] !== undefined) {
     targets.push(SEARCH_ANSWERS);
   }
+  // The one Inbox read and its count (`myInboxKey`) move with every Inbox row and count they
+  // hold: whatever refreshes the Inbox's asks, the reader's ask counts or their threads refreshes
+  // them too, so the Inbox number moves with the rows it counts.
+  const movesInbox = targets.some(({ queryKey }) =>
+    [inboxKey, myAsksKey, myRepliesKey].some((prefix) => partialMatchKey(queryKey, prefix))
+  );
+  if (movesInbox) targets.push({ queryKey: myInboxKey });
   return targets;
 }

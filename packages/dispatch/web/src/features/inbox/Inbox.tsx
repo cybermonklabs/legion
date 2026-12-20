@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type ReactNode,
@@ -14,7 +14,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, inboxKey, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -241,6 +241,7 @@ import {
   sectionTitles,
   UNASSIGNED_FILTER_VALUE,
 } from "./sections";
+import { inboxWaitingOn } from "./one-read";
 import { isSnoozed } from "./snooze";
 import { ThreadRowCard } from "./ThreadRowCard";
 import { ThreadTitle } from "./ThreadTitle";
@@ -1152,9 +1153,10 @@ interface SnoozeName {
 }
 
 /**
- * How many reads of the Inbox (`inboxQuery`) Dispatch has answered since the list mounted: each
- * fetch of it that succeeded, and none of the changes a write makes to its data itself - an
- * optimistic update, a rollback - which no answer of Dispatch's is. A read answered with what the
+ * How many reads of the Inbox's asks (`inboxQuery`, for any `waiting_on`) Dispatch has answered
+ * since the list mounted: each fetch of one that succeeded, and none of the changes a write makes
+ * to its data itself - an optimistic update, a rollback - which no answer of Dispatch's is. A
+ * read answered with what the
  * data already held counts as well, though it leaves that data as it was, the same array: the
  * read the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the
  * moment the optimistic update already drew.
@@ -1164,9 +1166,8 @@ function useInboxReads(): number {
   const answered = useRef(0);
   const subscribe = useCallback(
     (onChange: () => void) => {
-      const hash = hashKey(inboxQuery().queryKey);
       return queryClient.getQueryCache().subscribe((event) => {
-        if (event.type !== "updated" || event.query.queryHash !== hash) return;
+        if (event.type !== "updated" || event.query.queryKey[0] !== inboxKey[0]) return;
         if (event.action.type !== "success" || event.action.manual === true) return;
         answered.current += 1;
         onChange();
@@ -1487,10 +1488,11 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  // One inbox query, which only this page and its drawer read; the list below is a client-side
-  // partition of it, so an answered row leaves every list of it at once.
-  const inbox = useQuery(inboxQuery());
+  // One read of the Inbox's asks for whose asks the Assignee choice names (`inboxWaitingOn`),
+  // which only this page and its drawer read; the list below is a client-side partition of it,
+  // so an answered row leaves every list of it at once. Its threads come from the same request.
   const whoAmI = useQuery(whoAmIQuery());
+  const inbox = useQuery(inboxQuery(inboxWaitingOn(filter.assignees, whoAmI.data?.login)));
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";

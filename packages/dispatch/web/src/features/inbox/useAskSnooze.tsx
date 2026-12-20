@@ -7,7 +7,7 @@ import {
   type WriteMethod,
   type WriteRequest,
 } from "../../api/client";
-import { inboxQuery, myAsksKey } from "../../api/queries";
+import { inboxKey, myAsksKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
 import { snoozeWritten } from "../../api/write-events";
@@ -221,7 +221,6 @@ export function useAskSnooze(askId: string): AskSnoozeWrite {
  */
 export function useAskSnoozeWrites(): AskSnoozeWrites {
   const queryClient = useQueryClient();
-  const inboxKey = inboxQuery().queryKey;
   // A read of the Inbox asked while a snooze is out waits until Dispatch has taken it (its answer
   // or the viewer's snooze event): Dispatch can answer it before, with the row's moment from
   // before the press.
@@ -327,7 +326,6 @@ export interface AskSnoozeManyWrite {
 export function useAskSnoozeMany(): AskSnoozeManyWrite {
   const queryClient = useQueryClient();
   const writes = useWrites();
-  const inboxKey = inboxQuery().queryKey;
   const [pending, setPending] = useState(0);
   return {
     pending: pending > 0,

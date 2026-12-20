@@ -40,7 +40,7 @@ import {
   DISPATCH_WEB_BUILD_HEADER,
   readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
-import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
 
 import {
   type BrowserRequestTiming,
@@ -1276,6 +1276,12 @@ function statesOfList(
     });
 }
 
+
+/** One answer of the one Inbox read (`getMyInbox`): its body, and the time it was read at. */
+export interface MyInboxRead {
+  readonly answer: MeInbox;
+  readonly asOf: string | undefined;
+}
 export class DispatchApiClient {
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
@@ -1918,6 +1924,21 @@ export class DispatchApiClient {
    *  below. */
   getInbox() {
     return this.read("/api/v1/inbox", {});
+  }
+
+  /** `GET /api/v2/me/inbox`: the one Inbox read - the asks waiting on `waiting_on` (`me`, the
+   *  default, one person's email or login, or `anyone`) with each ask's thread, every thread and
+   *  agent conversation in the caller's Inbox, and the counts the Inbox number adds up
+   *  (`counts.needs_you`). `limit: 0` answers the counts alone. The time the answer was read at
+   *  comes in the `Dispatch-As-Of` header, so an unchanged re-read keeps its ETag and is answered
+   *  304. The Inbox page, its drawer and the Inbox number read it, and nothing else does. */
+  getMyInbox(
+    query: { readonly waiting_on?: string; readonly limit?: number } = {}
+  ): Promise<MyInboxRead> {
+    return this.exchange(routeUrl("/api/v2/me/inbox", {}, query), {}, undefined, async (response) => ({
+      answer: (await response.json()) as MeInbox,
+      asOf: response.headers.get("Dispatch-As-Of") ?? undefined,
+    }));
   }
 
   /** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the caller, by the rule
