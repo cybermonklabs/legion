@@ -280,7 +280,9 @@ func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, confl
 // of the check's heads and no_head where the check's rows hold no open or merged pull request head
 // at all, nil for every other check and for a head it was not read at: the subject carries it, and
 // where GitHub could not be read there, the subject's state is unknown
-// (model.PassSubjectReasonReadFailed), since the run it would have read may decide either way. The
+// (model.PassSubjectReasonReadFailed), since the run it would have read may decide either way. A
+// target the pull request's run did not select (model.CIStateNotSelected) is not due at that head:
+// the subject is yes there with no result, and the merge group's run decides the check. The
 // results that count at the commit count whatever repository derived them: a commit holds one
 // answer (R4), so a pass of one repository and a fail of another at one commit make it not known.
 // A yes or a no names, of the results another head's run derived at the commit, none of the
@@ -308,6 +310,10 @@ func subjectState(check displaymodel.CheckBlock, basis model.CheckBasis, conflic
 	}
 	if ci != nil && ci.State == model.CIStateUnread {
 		state.Answer, state.Reason = model.PassStandsUnknown, unreadReason(ci)
+		return state
+	}
+	if ci != nil && ci.State == model.CIStateNotSelected {
+		state.Answer, state.Reason = model.PassStandsYes, ""
 		return state
 	}
 	newestFail := ""

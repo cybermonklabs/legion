@@ -2191,11 +2191,14 @@ func (branches CheckBranchSet) Matches(repo, ref string) bool {
 // the check either way, or a read that decides it did not answer: GitHub's, or Dispatch's own read
 // of when each merged pull request of an issue with none open merged, where it cannot tell which
 // of them is the newest (the case read_failed). Only a pass and a fail carry a result.
+// CIStateNotSelected is a check a Bazel target proves whose target the pull request's run did not
+// select: it is not due at that head, carries no result, and the merge group's run decides it.
 const (
-	CIStatePass     = "pass"
-	CIStateFail     = "fail"
-	CIStateNoResult = "no_result"
-	CIStateUnread   = "unread"
+	CIStatePass        = "pass"
+	CIStateFail        = "fail"
+	CIStateNoResult    = "no_result"
+	CIStateUnread      = "unread"
+	CIStateNotSelected = "not_selected"
 )
 
 // CheckCI is what Dispatch read of the GitHub check run a check CI proves names, at one head of
@@ -2222,19 +2225,34 @@ const (
 // the check's `ci_check`, though Dispatch read no head there. In a read at a commit that heads no
 // open or merged pull request of the issue, or none in the check's `ci_repo` where it carries one
 // (the case not_derived_at), Commit is that commit and Repo is not set: Dispatch read no check run
-// there. Result is the id of the
-// result the read derived from the run (displaymodel.CheckResult.ID, `ci-run:` and the check run's id), set
-// where the run passed or failed and only there: a reader picks the derived result of a head by
-// this id, never by the words of Line.
+// there. Result is the id of the derived displaymodel.CheckResult, set only for a pass or a fail:
+// `ci-run:<check run id>` for a job, or
+// `ci-run:target:<check run id>:<document>:<block>:<repository>:<head>` for a target, which names
+// the deciding report's verified check run, qualified by the check and head. A reader picks the
+// derived result of a head by this id, never by the words of Line.
+//
+// A check that names `ci_target` is read from the reports CI stored at the head, never from a
+// check run: Run and Target are its label, Test its case, Execution the effective records'
+// execution kinds, JobName, JobURL, RunID, RunAttempt and CheckRunID the deciding report's job and
+// verified run, and Reports the reports it used as evidence.
 type CheckCI struct {
-	Run    string `json:"run"`
-	State  string `json:"state" enum:"pass,fail,no_result,unread"`
-	Case   string `json:"case"`
-	Detail string `json:"detail"`
-	Line   string `json:"line"`
-	Commit string `json:"commit,omitempty"`
-	Repo   string `json:"repo,omitempty"`
-	Result string `json:"result,omitempty"`
+	Run        string   `json:"run"`
+	State      string   `json:"state" enum:"pass,fail,no_result,unread,not_selected"`
+	Case       string   `json:"case"`
+	Detail     string   `json:"detail"`
+	Line       string   `json:"line"`
+	Commit     string   `json:"commit,omitempty"`
+	Repo       string   `json:"repo,omitempty"`
+	Result     string   `json:"result,omitempty"`
+	Target     string   `json:"target,omitempty"`
+	Test       string   `json:"test,omitempty"`
+	Execution  []string `json:"execution,omitempty"`
+	JobName    string   `json:"job_name,omitempty"`
+	JobURL     string   `json:"job_url,omitempty"`
+	RunID      int64    `json:"run_id,omitempty"`
+	RunAttempt int64    `json:"run_attempt,omitempty"`
+	CheckRunID int64    `json:"check_run_id,omitempty"`
+	Reports    []string `json:"reports,omitempty"`
 }
 
 // CheckResultEventPayload is the payload of result.recorded, appended on the check's issue: the

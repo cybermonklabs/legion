@@ -18,7 +18,7 @@ var _ = declareRoute(routeDecl{
 	Pattern: "/api/v1/issues/{key}/results",
 	Auth:    authAny,
 	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
-		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
+		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_target, ci_test, ci_config, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
 		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
@@ -307,6 +307,7 @@ var _ = declareRoute(routeDecl{
 		"recorded and derived results.\n\n" +
 		"A check with ci_check that does not meet the CI rules, or already has a recorded result, reads as an " +
 		"ordinary check.\n\n" +
+		ciTargetResultsDescription + "\n\n" +
 		"Comparison uses the check's issue, not the recording issue. A child's pull request does not become a " +
 		"basis for a parent's check because the child recorded a result. A push does not rewrite a recorded " +
 		"result. The old head ceases to be its basis when the pull request advances, unless another eligible " +

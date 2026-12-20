@@ -109,7 +109,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"an issue with no Verification document answers no checks. A caller that sent " +
 			"Dispatch-Trees: 1 is also given each check's text_tree, its whole content as the tree a reader is shown, " +
 			"links and references kept, and each result's observed_tree, the tree its observed text is shown as. " +
-			"404 ISSUE_NOT_FOUND.",
+			"404 ISSUE_NOT_FOUND.\n\n" +
+			ciTargetResultsDescription,
 		Handler:  s.listIssueChecksV2,
 		Resource: "checks", Kind: kindCollection,
 		Query:    issueChecksV2Query{},

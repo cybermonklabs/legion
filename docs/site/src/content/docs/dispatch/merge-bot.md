@@ -200,6 +200,12 @@ a head commit that also heads a pull request of the issue in another repository,
 snapshot holds no view; and a snapshot read at another head. Each leaves the pull request out with
 `issue_results_not_passed`, unless the ordinary read below decides the check.
 
+A `before_merge` check that names a Bazel target (`ci_target`) reads no check run and no snapshot:
+the read derives it at the head from the target and selection reports CI stored for that commit.
+A target the pull request's run did not select is not due at the head, so it holds nothing back
+there; a target it selected with no report, and one no selection report names, fail the check.
+Such a check adds no head to `ci_heads` below.
+
 Where a check of the issue names branches, the bot also makes the ordinary read, which names no
 commit and reads check runs from GitHub as the results routes do. Where that read holds the asked
 pull request as a subject of a check CI proves, the answer it read from GitHub decides that check,
