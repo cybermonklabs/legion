@@ -3288,10 +3288,18 @@ test("IssuePage updates whose turn when a human clarification is latest", async 
   const view = renderIssuePage("/issues/CORE-1", undefined, undefined, queryClient);
 
   try {
-    // The head draws what waits on the reader in the waiting colour, as a dot and words with no
-    // fill (the design's Part 5, 21.2 rule 7), where the Details-era header drew a tinted chip.
-    const waiting = await screen.findByText("Waiting on you · 1");
+    // What waits on the reader is an orange dot and orange words, with no fill (the design's
+    // Part 5, 22.4 fault 9: "what waits on the reader is an orange dot and orange words"; 21.2
+    // rule 8: "One filled badge on the issue page (the status)"; Part 2, 11.1 row 6: "Waiting on
+    // you · N" in the one orange).
+    const waiting = await screen.findByTestId("issue-whose-turn");
+    expect(waiting).toHaveTextContent(/^Waiting on you · 1$/);
     expect([...waiting.classList]).toContain("text-page-waiting-text");
+    expect([...waiting.classList].filter((token) => /^(bg|border)-/.test(token))).toEqual([]);
+    const dot = waiting.querySelector<HTMLElement>(":scope > [aria-hidden='true']");
+    expect(dot?.className.split(" ")).toEqual(
+      expect.arrayContaining(["size-2", "rounded-full", "bg-current"])
+    );
     act(() => {
       // The reader answered: the ask waits on the agent now, in the issue read the header's
       // "Waiting on agents" counts and in the open asks read its "Waiting on you" counts
