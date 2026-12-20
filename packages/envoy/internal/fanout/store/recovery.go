@@ -9,6 +9,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -57,15 +58,17 @@ type recoveryStreams struct {
 // readRecoveryStreams reads each of recoveryStreams' chains through records.
 func readRecoveryStreams(ctx context.Context, records RecoveryRecords) (recoveryStreams, error) {
 	out := recoveryStreams{read: true}
-	for _, read := range []struct {
+	errs := make([]error, 3)
+	var reads sync.WaitGroup
+	for i, read := range []struct {
 		stream string
 		chain  *listenerwire.RecoveryChain
 	}{{bus.Stream, &out.notifications}, {native.MailboxStream, &out.mailboxes}, {stateStream, &out.state}} {
-		chain, err := records.Read(ctx, read.stream)
-		if err != nil {
-			return recoveryStreams{}, err
-		}
-		*read.chain = chain
+		reads.Go(func() { *read.chain, errs[i] = records.Read(ctx, read.stream) })
+	}
+	reads.Wait()
+	if err := errors.Join(errs...); err != nil {
+		return recoveryStreams{}, err
 	}
 	return out, nil
 }
@@ -148,10 +151,9 @@ type Recovery struct {
 
 // Recover is the partition's recovery at its owner's activation, read before the writer stores
 // anything: the chains of recovery records the writer read before ENVOY_MAILBOXES' identity, read
-// again first where a writer hold may have come since; the partition's checkpoint at envoy_fanout's
-// leader, witnessed (witnessCheckpoint), whose rewrite's sequence it answers as Witness; and
-// ENVOY_NOTIFICATIONS' first and last sequences at its leader. A checkpoint read the rewrite
-// cannot witness is ErrUndecided, and the caller reads again.
+// again first where a writer hold may have come since; the acquisition's checkpoint witnessed
+// after its owner-key CAS, whose rewrite's sequence it answers as Witness; and ENVOY_NOTIFICATIONS'
+// first and last sequences at its leader. A changed envoy_fanout identity stops the owner.
 //
 // A restore is owed where the checkpoint names another identity of ENVOY_NOTIFICATIONS or of
 // ENVOY_MAILBOXES than the stream's now, or where envoy_fanout's restore took the checkpoint back:
@@ -175,9 +177,12 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	read, witness, err := witnessCheckpoint(ctx, w.client, w.owner.cfg.Partition)
-	if err != nil {
-		return nil, err
+	read, witness, acquired := w.owner.acquiredCheckpoint()
+	if !acquired {
+		return nil, errors.New("store: recovery has no acquired checkpoint")
+	}
+	if streams.state.Identity != w.owner.stateRead.identity {
+		return nil, w.owner.stop(ErrRestored, errors.New("state identity changed after acquisition"))
 	}
 	rec, err := w.recoverFrom(ctx, streams, read, nil)
 	if err != nil {
@@ -228,7 +233,7 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 	if err != nil {
 		return nil, err
 	}
-	read, err := readCheckpoint(ctx, w.client, w.owner.cfg.Partition)
+	read, err := readCheckpoint(ctx, w.client, w.owner.log, w.owner.cfg.Partition)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +246,7 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 // copies as it does any source.
 func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
 	checkpoint := read.value
-	tail, err := w.client.StreamStatus(ctx, bus.Stream, "")
+	tail, err := w.owner.h.status(ctx, bus.Stream, "")
 	if err != nil {
 		return nil, err
 	}

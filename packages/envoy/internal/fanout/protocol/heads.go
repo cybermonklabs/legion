@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -279,6 +280,12 @@ func (p *Partition) DecideAt(src Source, later []Source) (Result, error) {
 	result := Result{Source: src.Position(), Class: cls.Class}
 	if cls.Class == ClassGitHub {
 		return Result{}, ErrDecidedByAuthority
+	}
+	if cls.Class == ClassSenderNotice && p.sessionPartition(cls.Session) {
+		if _, err := rolenotice.DecodeSenderNotice(src.Subject, src.Data); err != nil {
+			result.Unreadable = err
+			return result, nil
+		}
 	}
 	byContext := map[ContextKey][]Source{}
 	for _, rec := range later {

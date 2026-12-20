@@ -92,9 +92,20 @@
 // its authority parts, which carry no approve-only flag, since the context id hashes none, so a
 // context's scope is never approve-only. The state the owner keeps of a context in envoy_fanout
 // (ContextStateValue) holds its topics by digest and its authority by the count of its parts,
-// and no ctx beside the one its key context.<sid>.<ctx> names; a context whose head in force
+// and no ctx beside the one its key context.<partition>.<sid>.<ctx> names; a context whose head in force
 // carries a loss mark is kept there with the status unknown, and whether the mark was kept or
 // stale stays in the head records, where the follow state at an earlier position reads it.
+//
+// # Clock skew
+//
+// A replica's contenders, owners, writers' readings and router share one ClockSkew, which takes
+// each STREAM.INFO they read at a stream's leader as a reading of the replica's clock against that
+// leader's: the leader's time in the answer less the replica's clock at the request's midpoint.
+// Past half of contracts.ClockSkewBound in magnitude the replica logs an alert. Past the bound every
+// owner of the replica holds its writes: no copy, marker, state batch with its checkpoint, fence
+// refresh, control record or registration confirmation is sent, each answers ErrClockSkewHold, no
+// owner stops, and each source that owes one stays unsettled, until a later reading is back within
+// the bound. The owners' liveness renewals go on, so the replica keeps its partitions through it.
 //
 // # Stops
 //
@@ -170,12 +181,17 @@ var (
 	// ErrRestored is the stop at a restore the owner's copy writer read after a writer hold, a
 	// recovery record of ENVOY_NOTIFICATIONS, ENVOY_MAILBOXES or envoy_fanout it had not read at its
 	// owner's activation, where either fence no longer holds the owner's own version, or the owner
-	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace): the replica that
-	// acquires the partition next recovers from the restore at its activation.
+	// key no longer holds the owner's revision (CopyWriter.RecoverInPlace); and at a delete of a
+	// mailbox-fence version that finds ENVOY_MAILBOXES under another identity than its owner's or
+	// contender's (install), which sends no delete: the replica that acquires the partition next
+	// recovers from the restore at its activation.
 	ErrRestored = errors.New("store: a stream was restored since the owner's activation")
 	// ErrDamaged is the stop at a record of ENVOY_NOTIFICATIONS that the stream stores and cannot
 	// load (DamagedError): the owner takes no source past it, so nothing past it is decided as if
-	// it were absent.
+	// it were absent. Its alert is only a candidate for INFRA-7052's stream-damage entry, which
+	// confirms it under a writer hold before any restore: fan-out starts no restore of its own, and
+	// a replica whose owner stopped so contends for that partition again only once a read of the
+	// record each DamageRelease finds the damage ended (DamageCleared).
 	ErrDamaged = errors.New("store: a stored record cannot be loaded")
 	// ErrLeftByAge is the stop at a jump of the partition's durable past sources the partition never
 	// decided that left the stream's front by age (Owner.ReadSkipped): the partition's next
@@ -192,8 +208,9 @@ var (
 var ErrUndecided = errors.New("store: the read decides nothing yet")
 
 // DamagedError names a record that the stream stores and no read returns: a delivery past it
-// proves it committed, a read of it by its own sequence answers no message, and the stream's
-// deleted list, read at its leader in an answer that reaches past it, does not list it.
+// proves it committed, and two reads of it by its own sequence at least DamageRecheck apart answer
+// no message while the stream's deleted list, read at its leader in an answer that reaches past
+// it, does not list it.
 type DamagedError struct {
 	Stream string
 	Seq    uint64

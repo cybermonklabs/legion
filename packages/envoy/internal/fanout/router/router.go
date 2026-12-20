@@ -10,10 +10,9 @@
 // key owner.router and the checkpoint checkpoint.router in envoy_fanout, its own term, its liveness
 // key and its own copy fence, notifications.envoy.fanout.owner.router, taken by the same
 // acquisition (store.Acquire), which a takeover of the router runs again at a higher term. Its
-// state batch, the router checkpoint alone, commits only while the owner key is still at the
-// router's revision, and it acknowledges a delivery of its durable only once a checkpoint it
-// committed passes the source, a source no partition concerns included; so a router crash repeats
-// work but discards no source an owner has not confirmed.
+// state batches save its private routing view beside its checkpoint under the
+// router owner revision. It acknowledges a delivery only once that checkpoint
+// passes its source, so a crash repeats work but discards no unconfirmed source.
 //
 // # Routes
 //
@@ -26,9 +25,8 @@
 // sender notice; for a topic or a repository's event, each partition with a registered context
 // that follows it, from the router's own index of contexts); a context's head, its session's
 // partition; an authority change or pass record, every partition; and nothing else. The index
-// takes each head through the head-record adapter in source order, by the rule in force, and
-// starts from the context states the owners committed, so it may name a partition a source does
-// not reach, which the owner's core then copies nothing to, and never leaves out one it reaches.
+// takes each head through the head-record adapter in source order and starts
+// from its own checkpointed routing view, never partition context keys.
 //
 // # A source's two steps
 //
@@ -166,6 +164,15 @@ func (cfg Config) logger() *slog.Logger { return cmp.Or(cfg.Logger, slog.Default
 
 func (cfg Config) clock() clock.Clock { return cmp.Or[clock.Clock](cfg.Clock, clock.Real()) }
 
+// withClockSkew is cfg with a ClockSkew of its own where it names none (scan.Config.ClockSkew),
+// which the router and every owner of the replica share.
+func (cfg Config) withClockSkew() Config {
+	if cfg.ClockSkew == nil {
+		cfg.ClockSkew = store.NewClockSkew(cfg.logger().With("holder", cfg.Holder))
+	}
+	return cfg
+}
+
 func (cfg Config) routeWait() time.Duration { return cmp.Or(cfg.RouteWait, DefaultRouteWait) }
 
 func (cfg Config) retryEvery() time.Duration { return cmp.Or(cfg.RetryEvery, scan.DefaultRetryEvery) }
@@ -185,10 +192,12 @@ type Counts struct {
 	Routes uint64
 	// RouterTerms is each term of the router this replica took.
 	RouterTerms uint64
-	// Receipts, RefusedReceipts and DeliveredAgain are the owners' positions readers' counts, and
-	// ForeignDuplicates and MsgIDRefused their copy writers' (scan.Counts).
-	Receipts, RefusedReceipts, DeliveredAgain uint64
-	ForeignDuplicates, MsgIDRefused           uint64
+	// Receipt counts come from the owners' positions readers; duplicate and refused-id counts
+	// come from their copy writers (scan.Counts).
+	Receipts, RefusedReceipts, DeliveredAgain              uint64
+	ForeignDuplicates, UnconfirmedDuplicates, MsgIDRefused uint64
+	// RefusedSenderNotices is the addressed owners' live decoder-refusal count (scan.Counts).
+	RefusedSenderNotices uint64
 }
 
 // addOwner adds an owner's counts, but its stored series, which the router counts.
@@ -197,7 +206,9 @@ func (c *Counts) addOwner(o scan.Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
 }
 
 func (c *Counts) add(o Counts) {
@@ -208,5 +219,7 @@ func (c *Counts) add(o Counts) {
 	c.RefusedReceipts += o.RefusedReceipts
 	c.DeliveredAgain += o.DeliveredAgain
 	c.ForeignDuplicates += o.ForeignDuplicates
+	c.UnconfirmedDuplicates += o.UnconfirmedDuplicates
 	c.MsgIDRefused += o.MsgIDRefused
+	c.RefusedSenderNotices += o.RefusedSenderNotices
 }

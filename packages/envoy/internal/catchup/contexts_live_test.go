@@ -348,7 +348,8 @@ func (c *contextClient) retired() uint64 {
 	return stored(c.t, "the retirement of "+c.ctx, result, refusal)
 }
 
-// tailCheck sends the context's tail check and returns its answer.
+// tailCheck sends the context's tail check and returns its answer. The answer's decoder refuses a
+// result that names no registration, so a registered answer without one fails the test.
 func (c *contextClient) tailCheck() listenerwire.CatchupTailAnswer {
 	c.t.Helper()
 	requestID := newRequestID()
@@ -357,6 +358,26 @@ func (c *contextClient) tailCheck() listenerwire.CatchupTailAnswer {
 		c.t.Fatalf("the tail check %s was answered for request %s", requestID, answer.RequestID)
 	}
 	return answer
+}
+
+// registeredTail fails t unless answer is a tail check's result, and returns it.
+func registeredTail(t *testing.T, what string, answer listenerwire.CatchupTailAnswer) listenerwire.CatchupTailResult {
+	t.Helper()
+	if answer.Result == nil {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s answered %s, want a registered result", what, raw)
+	}
+	return *answer.Result
+}
+
+// tailChallenge fails t unless answer is a tail check's challenge of reason, and returns it.
+func tailChallenge(t *testing.T, what, reason string, answer listenerwire.CatchupTailAnswer) native.ContextChallenge {
+	t.Helper()
+	if answer.Challenge == nil || answer.Challenge.Challenge.Reason != reason {
+		raw, _ := json.Marshal(answer)
+		t.Fatalf("%s answered %s, want the %s challenge", what, raw, reason)
+	}
+	return *answer.Challenge
 }
 
 type storedRecord struct {
@@ -849,9 +870,7 @@ func TestANarrowerContextCannotRetireAWiderContext(t *testing.T) {
 	if tail := wider.tailCheck(); tail.Result == nil {
 		t.Errorf("the wider context's tail check answered %+v, want it still registered", tail)
 	}
-	if tail := narrower.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired {
-		t.Errorf("the narrower context's tail check answered %+v, want retired", tail)
-	}
+	retiredTail(t, r, narrower, "the narrower context's tail check", seq)
 }
 
 // The service recomputes the context id from the scope, read_only and projects a registration
@@ -999,14 +1018,12 @@ func TestAFollowOfARefusedSubjectIsRefusedWithItsCause(t *testing.T) {
 	retirement := c.retired()
 	result, refusal = c.followAs(newChangeID(), betaTopic)
 	contextRefusedAs(t, "a follow of a retired context", native.ContextRefusalRetired, result, refusal)
-	if tail := c.tailCheck(); tail.Refusal == nil || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != retirement {
-		t.Errorf("the tail after retired answered %+v, want retirement position %d", tail, retirement)
-	}
+	retiredTail(t, r, c, "the tail check after the retirement", retirement)
 }
 
 // An owner's retirement that names the record just before it takes effect: the tail check answers
-// retired naming it, and its context leaves admission's count, so a registration past the cap
-// before it is admitted after it.
+// the retired challenge naming its record, and its context leaves admission's count, so a
+// registration past the cap before it is admitted after it.
 func TestAnEffectiveOwnerRetirementAnswersRetiredAndFreesItsSlot(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -1022,9 +1039,7 @@ func TestAnEffectiveOwnerRetirementAnswersRetiredAndFreesItsSlot(t *testing.T) {
 		t.Fatalf("the registration past the cap was answered %+v, want too_many_contexts", answer)
 	}
 	owner := contexts[0].testOwnerRetirement(registrations[0])
-	if tail := contexts[0].tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != owner {
-		t.Errorf("the tail check of the context its owner retired answered %+v, want retired naming %d", tail, owner)
-	}
+	retiredTail(t, r, contexts[0], "the tail check of the context its owner retired", owner)
 	past.registered(alphaTopic)
 }
 
@@ -1054,38 +1069,168 @@ func TestAVoidOwnerRetirementNeitherAnswersRetiredNorLeavesTheCount(t *testing.T
 	past.noRecords("the registration past the cap")
 }
 
-// A context retired by its owner's record of fan-out's format answers retired at the tail check,
-// naming that record's position, and so does a context the service retired, naming its own
-// retirement.
+// A context retired by its owner's record of fan-out's format answers the retired challenge at the
+// tail check, naming that record's seq and stream and binding the retirement head, and so does a
+// context the service retired, naming its own retirement's record.
 func TestAContextRetiredByAnOwnerRecordAnswersRetiredWithItsPosition(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	owned := r.contextOf(1, rigSession, 0)
 	registration := owned.registered(alphaTopic).Commit.Seq
 	owner := owned.testOwnerRetirement(registration)
-	if tail := owned.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != owner {
-		t.Errorf("the tail check of the context its owner retired answered %+v, want retired naming %d", tail, owner)
-	}
+	retiredTail(t, r, owned, "the tail check of the context its owner retired", owner)
 	self := r.contextOf(1, rigSession, 1)
 	self.registered(alphaTopic)
 	retirement := self.retired()
-	if tail := self.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalRetired || tail.Refusal.RetirementSeq == nil || *tail.Refusal.RetirementSeq != retirement {
-		t.Errorf("the tail check of the retired context answered %+v, want retired naming %d", tail, retirement)
-	}
+	retiredTail(t, r, self, "the tail check of the retired context", retirement)
 }
 
-// A context subject with no record answers unknown at the tail check, and its retirement unknown
-// too; neither stores a record.
+// retiredTail fails t unless c's tail check answers the retired challenge of the retirement whose
+// record landed at seq under ENVOY_NOTIFICATIONS' identity now, binding the head c's key holds.
+func retiredTail(t *testing.T, r *rig, c *contextClient, what string, seq uint64) {
+	t.Helper()
+	from := time.Now()
+	answer := c.tailCheck()
+	challenge := tailChallenge(t, what, native.ContextChallengeRetired, answer)
+	boundBy(t, r, c, answer.RequestID, challenge, bindingWant{reason: native.ContextChallengeRetired, retirement: &native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}}, from, time.Now())
+}
+
+// A context subject with no record answers the unknown challenge at the tail check, which binds the
+// key's absence and carries no generation_seen while the generation's key does not exist, and its
+// retirement is refused unknown; neither stores a record.
 func TestAContextSubjectWithNoRecordAnswersUnknown(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
 	c := r.contextOf(1, rigSession, 0)
-	if tail := c.tailCheck(); tail.Refusal == nil || tail.Refusal.Code != listenerwire.CatchupRefusalUnknown {
-		t.Errorf("the tail check of a context with no record answered %+v, want unknown", tail)
+	from := time.Now()
+	answer := c.tailCheck()
+	challenge := tailChallenge(t, "the tail check of a context with no record", native.ContextChallengeUnknown, answer)
+	boundBy(t, r, c, answer.RequestID, challenge, bindingWant{reason: native.ContextChallengeUnknown}, from, time.Now())
+	if !challenge.GenerationSeen.IsZero() {
+		t.Errorf("the tail check's challenge carries generation_seen %s, want none while the generation key does not exist", challenge.GenerationSeen)
 	}
 	result, refusal := c.retireAs(newChangeID())
 	contextRefusedAs(t, "the retirement of a context with no record", native.ContextRefusalUnknown, result, refusal)
 	c.noRecords("the tail check and the retirement of a context with no record")
+}
+
+// The third history of case (25h): while no collection pass has run, the replica's own collection
+// held off by its first hour, the bucket's current generation has no generation key. A new context's
+// challenge carries no generation_seen, and its registration stores no generation key. A collection
+// pass then creates g.<generation> once, with an empty body, and a second new context's challenge
+// carries that key's stored time, as the bucket's stream holds it, as generation_seen.
+func TestAMissingHeadsChallengeCarriesTheGenerationKeysStoredTimeOnceAPassCreatedIt(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	key, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := r.contextOf(1, rigSession, 0)
+	if challenge := challenged(t, "the first new context's registration", first.registerWith(first.registerRequest(alphaTopic))); !challenge.GenerationSeen.IsZero() {
+		t.Errorf("the challenge before any pass carries generation_seen %s, want none", challenge.GenerationSeen)
+	}
+	if msg, held := collectionKey(t, r, key); held {
+		t.Fatalf("the registration stored the generation key: %+v", msg)
+	}
+	collectionPass(t, passCollector(a))
+	created := collectionPresent(t, r, key)
+	if len(created.Data) != 0 {
+		t.Errorf("the pass stored the generation key with the body %q, want none", created.Data)
+	}
+	second := r.contextOf(1, rigSession, 1)
+	if challenge := challenged(t, "the second new context's registration", second.registerWith(second.registerRequest(alphaTopic))); !challenge.GenerationSeen.Equal(created.Time) {
+		t.Errorf("the challenge after the pass carries generation_seen %s, want the key's stored time %s", challenge.GenerationSeen, created.Time)
+	}
+	if msg := collectionPresent(t, r, key); msg.Sequence != created.Sequence {
+		t.Errorf("a registration stored the generation key again at %d, after the pass's %d", msg.Sequence, created.Sequence)
+	}
+}
+
+// restoreBucket restores envoy_context_records from a snapshot taken now, every proxy of the rig cut
+// meanwhile, as a restore that starts a new generation: the restored stream names its restore in a
+// recovery record, which gives it a new identity, and the next epoch's source takes its records from
+// the write after the snapshot's last.
+func restoreBucket(t *testing.T, r *rig) {
+	t.Helper()
+	ctx := testnats.Context(t)
+	proxies := r.proxies()
+	for _, proxy := range proxies {
+		proxy.Cut()
+	}
+	previous := r.writer.ContextRecordsIdentity()
+	boundary := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	notifications := r.streamInfo(bus.Stream).Config
+	epoch := nextHeadEpoch(t, notifications.Sources)
+	snapshot, err := testnats.SnapshotStream(ctx, r.operator, catchuptest.ContextRecordsStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	notifications.Sources = nil
+	if _, err := r.js.UpdateStream(ctx, notifications); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.js.DeleteStream(ctx, catchuptest.ContextRecordsStream); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitMetaApplied(t)
+	if err := testnats.RestoreStream(ctx, r.operator, catchuptest.ContextRecordsStream, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, catchuptest.ContextRecordsStream)
+	writeBucketRecovery(t, r, previous, boundary, epoch)
+	catchuptest.AttachHeadSource(t, r.cluster, epoch, boundary+1)
+	for _, proxy := range proxies {
+		proxy.Restore()
+	}
+}
+
+// The fourth history of case (25h): after a pass created the current generation's key, the bucket is
+// restored from a snapshot that holds that key, which starts a new generation. A new context's
+// challenge before the next pass carries no generation_seen; the next pass creates the new
+// generation's key, and a challenge after it carries that key's stored time, after the restore.
+// Later passes, past 72 hours, store neither generation's key again and delete neither.
+func TestABucketRestoreGivesANewGenerationKeyThatLaterPassesLeaveAlone(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	collector := passCollector(a)
+	collectionPass(t, collector)
+	earlier, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlierKey := collectionPresent(t, r, earlier)
+	restored := time.Now()
+	restoreBucket(t, r)
+	awaitServing(t, r, a)
+	current, err := listenerwire.CatchupGenerationKey(r.writer.ContextRecordsIdentity())
+	if err != nil || current == earlier {
+		t.Fatalf("the restore left the generation key %s (%v), want a new generation's", current, err)
+	}
+	first := r.contextOf(1, rigSession, 0)
+	if challenge := challenged(t, "the new context's registration after the restore", first.registerWith(first.registerRequest(alphaTopic))); !challenge.GenerationSeen.IsZero() {
+		t.Errorf("the challenge before the next pass carries generation_seen %s, want none", challenge.GenerationSeen)
+	}
+	collectionPass(t, collector)
+	created := collectionPresent(t, r, current)
+	if !created.Time.After(restored) {
+		t.Errorf("the new generation's key was stored at %s, not after the restore at %s", created.Time, restored)
+	}
+	second := r.contextOf(1, rigSession, 1)
+	if challenge := challenged(t, "a new context's registration after the next pass", second.registerWith(second.registerRequest(alphaTopic))); !challenge.GenerationSeen.Equal(created.Time) {
+		t.Errorf("the challenge after the next pass carries generation_seen %s, want the new key's stored time %s", challenge.GenerationSeen, created.Time)
+	}
+	for range 2 {
+		clock.advance(73 * time.Hour)
+		collectionPass(t, collector)
+		for _, kept := range []bus.SubjectMessage{earlierKey, created} {
+			key := strings.TrimPrefix(kept.Subject, "$KV."+native.ContextRecordsBucket+".")
+			if msg := collectionPresent(t, r, key); msg.Sequence != kept.Sequence {
+				t.Errorf("a later pass left the generation key %s at %d, want %d", key, msg.Sequence, kept.Sequence)
+			}
+		}
+	}
 }
 
 // A retry of a registration whose answer was lost, the same change under a fresh request id,
@@ -1193,12 +1338,15 @@ func TestARegistrationUnderAnIdentityNoRegistrationStreamNamesIsAnsweredUnavaila
 // resolver gives unknown, in the fourth unknown history of (24h): a test-written registration whose
 // confirmation names its own record as its birth pair and witness, whose records then expire, and a
 // restore of ENVOY_NOTIFICATIONS from an archive of an earlier identity, whose recorded restores
-// reach neither pair; the new epoch's source then lands the head again. It returns the head's
-// revision.
-func unknownRegistration(t *testing.T, r *rig, c *contextClient) uint64 {
+// reach neither pair; the new epoch's source then lands the head again. The head follows follows. It
+// returns the head's revision.
+func unknownRegistration(t *testing.T, r *rig, c *contextClient, follows ...string) uint64 {
 	t.Helper()
 	_, revision, seq := unconfirmedRegistration(t, r, c)
 	v := *r.writer.Head(c.sid, c.ctx).Value
+	if len(follows) != 0 {
+		v.Follows = slices.Sorted(slices.Values(topicDigests(t, follows)))
+	}
 	v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
 	stream := r.writer.RegistrationStream()
 	v.Registration.Seq, v.Registration.Stream = new(seq), stream
@@ -1416,12 +1564,12 @@ func keptLost(t *testing.T, r *rig, c *contextClient, lost catchuptest.StoredHea
 // context then takes, each in a run of its own, a follow, an unfollow, a tail check, a collection
 // record, a session's own retirement, an owner's retirement, a confirmation and a witness record
 // asked of it directly, and the registration again. After each run but the registration again the
-// tail check answers unknown, each write keeps the lost member, and no record confirms the
-// registration or names its witness: the follow, the unfollow and the session's own retirement are
-// refused unknown and, with the tail check and the confirmation and witness record asked directly,
-// write nothing; the collection record and the owner's retirement keep lost. Only the acknowledged
-// registration writes a head with no lost member, and after it the context answers registered. A
-// confirmation and a witness record asked of a retirement write nothing either.
+// tail check answers the unknown challenge, each write keeps the lost member, and no record
+// confirms the registration or names its witness: the follow, the unfollow and the session's own
+// retirement are refused unknown and, with the tail check and the confirmation and witness record
+// asked directly, write nothing; the collection record and the owner's retirement keep lost. Only
+// the acknowledged registration writes a head with no lost member, and after it the context answers
+// registered. A confirmation and a witness record asked of a retirement write nothing either.
 func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T) {
 	type run func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string
 	for _, row := range []struct {
@@ -1525,11 +1673,10 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			}
 			keptLost(t, r, c, lost, marked, replacement)
 			answer := c.tailCheck()
-			switch {
-			case replacement != "" && answer.Result == nil:
-				t.Errorf("after the acknowledged registration the tail check answered %+v, want registered", answer)
-			case replacement == "" && (answer.Refusal == nil || answer.Refusal.Code != listenerwire.CatchupRefusalUnknown):
-				t.Errorf("after %s the tail check answered %+v, want unknown", row.name, answer)
+			if replacement != "" {
+				registeredTail(t, "the tail check after the acknowledged registration", answer)
+			} else {
+				tailChallenge(t, "the tail check after "+row.name, native.ContextChallengeUnknown, answer)
 			}
 		})
 	}
@@ -1570,7 +1717,7 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 		result, refusal := c.retireAs(change)
 		stored(t, "the retirement", result, refusal)
 		clock.advance(73 * time.Hour)
-		if err := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx).Commit(testnats.Context(t)); err != nil {
+		if err := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx).Collect(testnats.Context(t)); err != nil {
 			t.Fatal(err)
 		}
 		h := r.writer.Head(c.sid, c.ctx)
@@ -1610,11 +1757,13 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 				t.Fatalf("the repeat landed at %d, want after the change's own record at %d", repeated, commit.Seq)
 			}
 			if row.left {
+				// A record leaves ENVOY_NOTIFICATIONS from its front, so the first sequence passes it:
+				// one read as none above the first sequence proves nothing.
 				stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := stream.DeleteMsg(testnats.Context(t), commit.Seq); err != nil {
+				if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSequence(commit.Seq+1)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1628,4 +1777,49 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 			committedNothing(t, r, c, "the retry", revision, before)
 		})
 	}
+}
+
+// Admission's count leaves a young retirement whose record is gone. A context registered with no
+// topic is retired, its authority part deleted, so its head key alone is left to judge, and the
+// retirement's record is deleted at once. A registration at the cap runs the count, whose collection
+// of the retired context finds no record, a head key whose own last message is young, and
+// ENVOY_NOTIFICATIONS's first sequence not above 1, so it keeps the head. With the clock moved 73
+// hours, the head key's own last message is more than 72 hours old, and the next count deletes it.
+func TestAdmissionsCountLeavesAYoungRetirementWhoseRecordIsGone(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &collectionClock{}
+	r.start("a", 0, replicaConfig{now: clock.now})
+	retired := r.contextOf(1, rigSession, 0)
+	retired.registered()
+	for index := 1; index < catchuptest.ContextCap; index++ {
+		r.contextOf(1, rigSession, index).registered()
+	}
+	retired.retired()
+	retirement := landedHead(t, r, retired)
+	kv, err := r.js.KeyValue(testnats.Context(t), native.ContextRecordsBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := native.ContextAuthorityKey(retired.sid, retired.ctx, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := kv.Delete(testnats.Context(t), authority); err != nil {
+		t.Fatal(err)
+	}
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.DeleteMsg(testnats.Context(t), r.writer.Landed(retired.sid, retired.ctx, retirement.Revision)); err != nil {
+		t.Fatal(err)
+	}
+	syncNow(t, r)
+	r.contextOf(1, rigSession, catchuptest.ContextCap).registered()
+	if h := r.writer.Head(retired.sid, retired.ctx); h.Marker || h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
+		t.Fatalf("the count at the cap collected the young retirement whose record is gone: %+v", h)
+	}
+	clock.advance(73 * time.Hour)
+	r.contextOf(1, rigSession, 1).registered(betaTopic)
+	headMarked(t, r, retired.ctx)
 }

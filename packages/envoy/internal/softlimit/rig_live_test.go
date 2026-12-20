@@ -293,7 +293,7 @@ func (w *world) directMail(t *testing.T, sid string, size int) protocol.Source {
 // notifications.envoy.kept.session.<project>.<sid>.
 func (w *world) notice(t *testing.T, sid string) protocol.Source {
 	t.Helper()
-	return w.publish(t, w.role, &natsgo.Msg{Subject: bus.KeptTopicPrefix + "session." + project + "." + sid, Data: []byte(`{"kind":"expiry_notice"}`)})
+	return w.publish(t, w.role, &natsgo.Msg{Subject: bus.KeptTopicPrefix + "session." + project + "." + sid, Data: fanouttest.SenderNotice(t, sid)})
 }
 
 // registration stores, as the test writer, a message on sid's context ctx's head subject and

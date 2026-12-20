@@ -1,0 +1,65 @@
+Control backfill-authority-range-read of fanout-v-eligibility: the backfill takes the authority
+its repository events need from one filtered range read of every authority message from a day
+before the window of its first event through the first pass record after its last, with no walk
+back by message get along the chains, so a get that answers no message for a record a chain
+names is never made and the backfill decides on what the range read skipped to.
+It must fail TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestABackfillHoldsWhileARecordItsChainNamesIsUnansweredAndNotAgedOut$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/backfill.go
++++ b/packages/envoy/internal/fanout/store/backfill.go
+@@ -175,46 +175,20 @@
+ 		}
+ 		read.FirstStoredAt = first.Time
+ 	}
+-	start, _, found, err := c.firstPassAfter(ctx, pending.Through)
+-	if err != nil {
+-		return protocol.Read{}, err
+-	}
+-	if !found {
+-		return protocol.Read{}, fmt.Errorf("store: the stream holds no pass record after the backfill's last repository event at %d yet", pending.Through)
+-	}
+-	if err := c.passesBack(ctx, start, func(pass protocol.Source) bool {
+-		return pass.Seq < pending.After && pass.StoredAt.Before(pending.Since)
+-	}); err != nil {
+-		return protocol.Read{}, err
+-	}
+-	walked := map[uint64]bool{}
+-	for _, src := range c.sources() {
+-		if src.Subject != native.AuthorityPassSubject || src.Seq <= pending.After {
+-			continue
++	msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, "notifications.envoy.authority.>", pending.Since.Add(-protocol.AuthorityRewriteInterval))
++	for {
++		if errors.Is(err, bus.ErrNoMessage) {
++			return protocol.Read{}, fmt.Errorf("store: the authority read answered no message before the first pass record after %d", pending.Through)
+ 		}
+-		link, err := passLink(src)
+ 		if err != nil {
+-			return protocol.Read{}, fmt.Errorf("store: the pass subject's message at %d: %w", src.Seq, err)
+-		}
+-		if link.Validation || walked[link.Record.AuthorityIndexSeq] {
+-			continue
+-		}
+-		walked[link.Record.AuthorityIndexSeq] = true
+-		index, err := c.index(ctx, link.Record.AuthorityIndexSeq, src.StoredAt)
+-		if err != nil {
+ 			return protocol.Read{}, err
+ 		}
+-		indexAt := c.read[link.Record.AuthorityIndexSeq].StoredAt
+-		for _, key := range pending.Keys {
+-			if seq, listed := index[key]; listed {
+-				if _, _, err := c.keyBack(ctx, key, seq, indexAt, pending.After); err != nil {
+-					return protocol.Read{}, err
+-				}
+-			}
++		read.Sources = append(read.Sources, b.source(pending, msg))
++		if msg.Subject == native.AuthorityPassSubject && msg.Sequence > pending.Through {
++			return read, nil
+ 		}
++		msg, err = b.owner.h.client.NextBySubject(ctx, bus.Stream, "notifications.envoy.authority.>", msg.Sequence+1)
+ 	}
+-	read.Sources = c.sources()
+-	return read, nil
+ }
+ 
+ // source is msg, read for pending, as the core takes a source: its stream's identity is the held

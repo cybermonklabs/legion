@@ -18,7 +18,7 @@ import (
 )
 
 // The partition's state in envoy_fanout. A state batch carries, beside the checkpoint, the keys of
-// the core's state that changed: each context's, context.<sid>.<ctx> (listenerwire.FanoutContextState),
+// the core's state that changed: each context's, context.<partition>.<sid>.<ctx> (listenerwire.FanoutContextState),
 // and each project's authority as the partition applied it, authority.<partition>.<project>
 // (listenerwire.FanoutAuthorityState); the checkpoint itself carries the newest pass and the
 // mapped agent-input cut. An owner reads them back at its activation, as of the checkpoint it
@@ -32,7 +32,9 @@ import (
 const stateQuantum = time.Minute
 
 // contextKey is the key of envoy_fanout that holds key's context state.
-func contextKey(key protocol.ContextKey) string { return "context." + key.Session + "." + key.Context }
+func contextKey(partition uint32, key protocol.ContextKey) string {
+	return store.ContextPrefix(partition) + key.Session + "." + key.Context
+}
 
 // authorityKey is the key of envoy_fanout that holds project's authority as partition applied it.
 func authorityKey(partition uint32, project string) string {
@@ -46,14 +48,10 @@ type saved struct {
 	authority map[string][]byte
 }
 
-// readState reads the partition's state as of rec's checkpoint, nil for none, at envoy_fanout's
-// leader, in one read of the stream that ends at the checkpoint's witness rewrite (store.ReadState,
-// rec.Witness): each context of the partition's sessions, each project's authority as the
-// partition applied it, and from the checkpoint the newest pass and the mapped cut; and answers it
-// with the keys as read. Each context's scope and its topics' texts come from envoy_context_records,
-// by the count of its authority parts and its topics' digests its stored value holds, read through
-// the head-record adapter (store.HeadRecords.Resume); a registered context whose reads the bucket
-// does not answer fails the activation, which a later one makes again.
+// readState decodes the raw state snapshot the owner's acquisition joined: one witnessed
+// checkpoint and its own partition's context, authority and nonce keys. Each context's scope and
+// topics come from envoy_context_records; a registered context whose reads the bucket does not
+// answer fails the activation, which a later acquisition makes again.
 func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protocol.State, saved, error) {
 	checkpoint := rec.Checkpoint
 	state := protocol.State{
@@ -70,8 +68,8 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 			state.Cut = &protocol.Position{StreamID: checkpoint.CutStreamID, Seq: *checkpoint.CutSeq}
 		}
 	}
-	contextPrefix, authorityPrefix := "context.", authorityKey(p.partition, "")
-	keys, err := store.ReadState(ctx, p.client, rec.Witness, contextPrefix, authorityPrefix)
+	contextPrefix, authorityPrefix := store.ContextPrefix(p.partition), authorityKey(p.partition, "")
+	keys, err := p.owner.RecoveredState()
 	if err != nil {
 		return protocol.State{}, saved{}, err
 	}
@@ -79,8 +77,8 @@ func (p *Partition) readState(ctx context.Context, rec *store.Recovery) (protoco
 	for key, data := range keys {
 		if name, ok := strings.CutPrefix(key, contextPrefix); ok {
 			contexts[name] = data
-		} else {
-			authority[strings.TrimPrefix(key, authorityPrefix)] = data
+		} else if name, ok := strings.CutPrefix(key, authorityPrefix); ok {
+			authority[name] = data
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(contexts)) {
@@ -141,7 +139,7 @@ func (p *Partition) changes(state protocol.State) (map[string][]byte, saved, err
 		if err != nil {
 			return nil, saved{}, fmt.Errorf("scan: partition %d's state of %s/%s: %w", p.partition, key.Session, key.Context, err)
 		}
-		changed[contextKey(key)] = encoded
+		changed[contextKey(p.partition, key)] = encoded
 		next.contexts[key] = value
 	}
 	for project, value := range state.Authority {

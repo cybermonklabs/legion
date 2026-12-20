@@ -7,16 +7,14 @@ It must fail TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStrea
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -487,11 +487,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
- 	}, next); err != nil {
+@@ -537,9 +537,7 @@
  		return false, err
  	}
--	if p.identity != rec.Chain.Identity {
+ 	if p.identity != rec.Chain.Identity {
 -		// The deliveries since the last CommitStep are the replaced stream's, which the owner
 -		// drops unacknowledged (store.Owner.ObserveNotifications).
 -		p.deliveries = nil
--	}
-+	// Control scan-holds-replaced-delivery: deliveries pulled before the restore are kept.
- 	p.identity = rec.Chain.Identity
- 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
- 	p.rec, p.rebuilding, p.kept = rec, true, kept
++		// Control scan-holds-replaced-delivery: deliveries pulled before the restore are kept.
+ 		if p.authority != nil {
+ 			p.authority.Forget()
+ 		}

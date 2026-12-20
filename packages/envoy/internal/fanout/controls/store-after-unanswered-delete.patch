@@ -6,16 +6,16 @@ It must fail TestAnUnansweredDeleteBeforeAStoreStoresNothing:
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -166,9 +166,9 @@ func deleteOlder(ctx context.Context, h
+@@ -176,9 +176,9 @@
  		if err := budget.spend(f, msg.Sequence, errBeforeStore); err != nil {
  			return err
  		}
--		if err := deleteVersion(ctx, h, f, msg, budget); err != nil {
+-		if err := deleteVersion(ctx, h, f, identity, msg, budget); err != nil {
 -			return err
 -		}
 +		// Control store-after-unanswered-delete: a delete before a store that never gets an
 +		// answer is taken as done, and the store goes on.
-+		_ = deleteVersion(ctx, h, f, msg, budget)
++		_ = deleteVersion(ctx, h, f, identity, msg, budget)
  		next = msg.Sequence + 1
  	}
  	return nil

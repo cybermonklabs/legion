@@ -18,6 +18,8 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/githubevent",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
@@ -34,6 +36,7 @@ go_test(
         "classify_live_test.go",
         "eligibility_live_test.go",
         "rig_live_test.go",
+        "sender_notice_live_test.go",
     ],
     # The agent-input cut's table reads native's committed parse vectors.
     data = [
@@ -47,7 +50,9 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contextstate",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/fanout/fanouttest",
         "//packages/envoy/internal/fanout/store",
+        "//packages/envoy/internal/rolenotice",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",

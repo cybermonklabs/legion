@@ -3,20 +3,20 @@ sends, the source the moved client's legacy position names, where that is past t
 record's start.
 It must fail TestTheBackfillTakesNoStartFromTheClient:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestTheBackfillTakesNoStartFromTheClient$' ./internal/fanout/store/
-
 --- a/packages/envoy/internal/fanout/store/backfill.go
 +++ b/packages/envoy/internal/fanout/store/backfill.go
-@@ -7,6 +7,9 @@
+@@ -6,7 +6,10 @@
  	"fmt"
  	"maps"
  	"slices"
 +	"time"
-+
-+	"github.com/nats-io/nats.go/jetstream"
  
++	"github.com/nats-io/nats.go/jetstream"
++
  	"github.com/sjawhar/envoy/internal/bus"
  	"github.com/sjawhar/envoy/internal/fanout/protocol"
-@@ -127,6 +130,11 @@
+ 	"github.com/sjawhar/envoy/listenerwire/native"
+@@ -131,6 +134,11 @@
  	if err != nil {
  		return protocol.Read{}, err
  	}
@@ -25,10 +25,10 @@ It must fail TestTheBackfillTakesNoStartFromTheClient:
 +	if after, ok := b.clientStart(ctx, pending.Session); ok && after > pending.After {
 +		pending.After = after
 +	}
- 	for _, subject := range pending.Subjects {
- 		if err := b.readSubject(ctx, pending, subject, pending.After+1, pending.Before); err != nil {
- 			return protocol.Read{}, err
-@@ -135,6 +143,30 @@
+ 	for next := pending.After + 1; next < pending.Before; {
+ 		msg, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", next)
+ 		if errors.Is(err, bus.ErrNoMessage) {
+@@ -150,6 +158,30 @@
  	return protocol.Read{Sources: b.inOrder(), FirstSeq: status.FirstSequence}, nil
  }
  
@@ -56,6 +56,6 @@ It must fail TestTheBackfillTakesNoStartFromTheClient:
 +	return position.SourceSeq, true
 +}
 +
- // readAuthority is the backfill's read of the authority its repository events need: the pass
- // records stored at or after pending.Since through the first after pending.Through, the change
- // records stored at or after pending.Since up to that pass record, in stored order, and the stored
+ // readAuthority is the backfill's read of the authority its repository events need, each message
+ // by sequence at ENVOY_NOTIFICATIONS' leader (chainReader): the first pass record after
+ // pending.Through, the pass chain back from it past the first backfilled repository event,

@@ -1,0 +1,13 @@
+Control head-key-one-not-found-absent of fanout-v-engine: the head-record adapter takes a key that
+the stream's information lists, and whose read answered no message once, as absent, with no read
+again and no alert, so the source before a lost head is counted context_lost.
+It must fail TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAnswersNoMessage:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAnswersNoMessage$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/heads.go
++++ b/packages/envoy/internal/fanout/store/heads.go
+@@ -110,2 +110,4 @@
+ 		}
++		// Control head-key-one-not-found-absent: one "no message" of a listed key is the key absent.
++		return nil, false, nil
+ 		msg, err = b.Client.LastBySubject(ctx, ContextRecordsStream, subject)

@@ -2,55 +2,162 @@ package protocol
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/githubevent"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Repository authority: partition 0's change and pass records, applied at their sequences into
-// each project's state, and the freshness rule each GitHub source is decided by.
+// Repository authority: partition 0's key and pass records, applied at their sequences into each
+// project's state, and the freshness rule each GitHub source is decided by, under the set in force
+// of the repository its event names. Each record names the message stored before it on its subject
+// (listenerwire.DecodeCatchupChained), and a validation record among them decides nothing: it is a
+// position a reader passes over to the record it names.
 
-// applyChange applies an authority change record: the key's set in force is the record's
-// projects, and an empty set is no set.
-func (p *Partition) applyChange(src Source, cls Classification) error {
-	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](src.Data)
+// AuthorityRepository is a repository as its key's authority record names it, and as a project's
+// authority state lists it: its owner and name, each lower-cased as the record holds them, joined
+// by a dot. GitHub compares owners and names ignoring case, and an owner holds no dot, so the first
+// dot ends the owner and the form names one repository alone, a dot of its name kept.
+func AuthorityRepository(owner, name string) string {
+	return strings.ToLower(owner) + "." + strings.ToLower(name)
+}
+
+// authorityKey is the key repository (AuthorityRepository) is recorded under, its authority
+// subject's tokens after native.AuthorityRecordPrefix, or "" for a repository no key names.
+func authorityKey(repository string) string {
+	owner, name, _ := strings.Cut(repository, ".")
+	subject, err := native.RepositoryAuthoritySubject(owner, name)
 	if err != nil {
+		return ""
+	}
+	return strings.TrimPrefix(subject, native.AuthorityRecordPrefix)
+}
+
+// chainLink is one message of an authority chain, of a key's authority subject or of the pass
+// subject, as the core reads it: its subject, whether it is a validation record, the sequence it
+// names, and for a key's record the set of each repository it lists (AuthorityRepository), in
+// ascending order. A repository of the key that a record does not list has no set.
+type chainLink struct {
+	subject    string
+	validation bool
+	names      uint64
+	sets       map[string][]string
+}
+
+// keyLinkOf reads src, a message of a key's authority subject, as a link of that key's chain: a
+// validation record, which decides nothing, or a record, with the set of each repository it lists.
+// A record that lists a repository of another key is refused.
+func keyLinkOf(src Source) (chainLink, error) {
+	link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupRepositoryAuthorityRecord](src.Seq, src.Header[listenerwire.CatchupAuthorityValidationHeader], src.Data)
+	if err != nil {
+		return chainLink{}, err
+	}
+	out := chainLink{subject: src.Subject, validation: link.Validation, names: link.Names}
+	if link.Validation {
+		return out, nil
+	}
+	out.sets = make(map[string][]string, len(link.Record.Repositories))
+	for _, repository := range link.Record.Repositories {
+		if subject, err := native.RepositoryAuthoritySubject(repository.Owner, repository.Repo); err != nil || subject != src.Subject {
+			return chainLink{}, fmt.Errorf("protocol: the authority record on %s lists %s/%s, which is no repository of its key", src.Subject, repository.Owner, repository.Repo)
+		}
+		out.sets[AuthorityRepository(repository.Owner, repository.Repo)] = repository.Projects
+	}
+	return out, nil
+}
+
+// key is the key of a link of a key's chain, its subject's tokens after
+// native.AuthorityRecordPrefix.
+func (l chainLink) key() string {
+	return strings.TrimPrefix(l.subject, native.AuthorityRecordPrefix)
+}
+
+// passOf reads src, a message of the pass subject, as a link of the pass chain: a validation record
+// answers validation and is no pass.
+func passOf(src Source) (rec listenerwire.CatchupPassRecord, validation bool, err error) {
+	link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](src.Seq, src.Header[listenerwire.CatchupAuthorityValidationHeader], src.Data)
+	return link.Record, link.Validation, err
+}
+
+// passRead is each project of rec and whether its read succeeded.
+func passRead(rec listenerwire.CatchupPassRecord) map[string]bool {
+	read := make(map[string]bool, len(rec.Projects))
+	for _, line := range rec.Projects {
+		read[line.Project] = line.Outcome == listenerwire.CatchupPassSucceeded
+	}
+	return read
+}
+
+// eventRepository is the repository a GitHub source's event itself names (AuthorityRepository),
+// read from its stored envelope's payload.repo by the exact keys the session's plugin reads
+// (githubevent.Repository), never from its subject: a subject writes a dot in a name as an
+// underscore, so acme/a.b and acme/a_b publish on one subject and share its key. Where it reads
+// none, it answers why the source is withheld from every context that follows it, with no marker:
+// not_in_project for an event that names no repository, or one whose key is not the subject's, so
+// that no record of the subject's key can list it; ambiguous_key or prototype_key for one that
+// names its payload or repo under keys its readers disagree on.
+func eventRepository(src Source, cls Classification) (string, WithheldReason) {
+	owner, name, named, err := githubevent.Repository(src.Data)
+	switch {
+	case errors.Is(err, githubevent.ErrPrototypeKey):
+		return "", WithheldPrototypeKey
+	case err != nil:
+		return "", WithheldAmbiguousKey
+	case !named:
+		return "", WithheldNotInProject
+	}
+	subject, err := native.RepositoryAuthoritySubject(owner, name)
+	if err != nil || strings.TrimPrefix(subject, native.AuthorityRecordPrefix) != cls.Key {
+		return "", WithheldNotInProject
+	}
+	return AuthorityRepository(owner, name), ""
+}
+
+// applyChange applies a key's authority record: the sets in force of the key's repositories are the
+// record's, so a repository of the key that it does not list has no set. A validation record
+// applies nothing.
+func (p *Partition) applyChange(src Source) error {
+	link, err := keyLinkOf(src)
+	if err != nil || link.validation {
 		return err
 	}
-	if key := rec.Owner + "." + rec.Repo; key != cls.Key {
-		return fmt.Errorf("protocol: the authority change of %s names %s", cls.Key, key)
-	}
+	key := link.key()
 	if p.state.Authority == nil {
 		p.state.Authority = map[string]listenerwire.FanoutAuthorityState{}
 	}
 	for project, state := range p.state.Authority {
-		at, found := slices.BinarySearch(state.Keys, cls.Key)
-		switch named := slices.Contains(rec.Projects, project); {
-		case named && !found:
-			state.Keys = slices.Insert(state.Keys, at, cls.Key)
-		case !named && found:
-			state.Keys = slices.Delete(state.Keys, at, at+1)
-		default:
-			continue
+		kept := slices.DeleteFunc(slices.Clone(state.Keys), func(repository string) bool { return authorityKey(repository) == key })
+		if len(kept) != len(state.Keys) {
+			state.Keys = kept
+			p.state.Authority[project] = state
 		}
-		p.state.Authority[project] = state
 	}
-	for _, project := range rec.Projects {
-		if _, ok := p.state.Authority[project]; !ok {
-			p.state.Authority[project] = listenerwire.FanoutAuthorityState{Project: project, Keys: []string{cls.Key}}
+	for _, repository := range slices.Sorted(maps.Keys(link.sets)) {
+		for _, project := range link.sets[repository] {
+			state, ok := p.state.Authority[project]
+			if !ok {
+				state = listenerwire.FanoutAuthorityState{Project: project, Keys: []string{}}
+			}
+			if at, found := slices.BinarySearch(state.Keys, repository); !found {
+				state.Keys = slices.Insert(state.Keys, at, repository)
+			}
+			p.state.Authority[project] = state
 		}
 	}
 	return nil
 }
 
 // applyPass applies a pass record: the partition's newest pass, and the last successful pass of
-// each project it read.
+// each project it read. A validation record of the pass subject is no pass and applies nothing.
 func (p *Partition) applyPass(src Source) error {
-	rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](src.Data)
-	if err != nil {
+	rec, validation, err := passOf(src)
+	if err != nil || validation {
 		return err
 	}
 	p.state.LastPass = &Pass{Seq: src.Seq, At: src.StoredAt}
@@ -72,11 +179,12 @@ func (p *Partition) applyPass(src Source) error {
 	return nil
 }
 
-// setInForce is the projects whose keys name key, in ascending order: the key's set in force.
-func (p *Partition) setInForce(key string) []string {
+// setInForce is the projects whose repositories name repository, in ascending order: the
+// repository's set in force.
+func (p *Partition) setInForce(repository string) []string {
 	var set []string
 	for project, state := range p.state.Authority {
-		if _, found := slices.BinarySearch(state.Keys, key); found {
+		if _, found := slices.BinarySearch(state.Keys, repository); found {
 			set = append(set, project)
 		}
 	}
@@ -97,10 +205,13 @@ func (p *Partition) freshnessWindow() time.Duration {
 	return cmp.Or(p.cfg.FreshnessWindow, FreshnessWindow)
 }
 
-// github decides a GitHub source by the authority rule. A project is fresh when a pass naming it
-// read was stored within the freshness window before the source; when no pass record at all was
-// stored in that window, the writer was not running, and the source is held until the first pass
-// after it, which decides it with the set in force there.
+// github decides a GitHub source by the authority rule, under the set in force of the repository
+// its event names (eventRepository): a source that names none of its subject's key, or names it
+// under keys its readers disagree on, is withheld from every following context at once. A project
+// is fresh when a pass naming it read was stored within the freshness window before the source;
+// when no pass record at all was stored in that window, the writer was not running, and the source
+// is held until the first pass after it, which decides it with the set in force there, as the
+// index that pass names gives it.
 func (p *Partition) github(src Source, cls Classification, result Result) (Result, error) {
 	var followers []ContextKey
 	for _, key := range p.order {
@@ -112,9 +223,17 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		p.state.Applied = src.Position()
 		return result, nil
 	}
+	repository, reason := eventRepository(src, cls)
+	if reason != "" {
+		for _, key := range followers {
+			result.Withheld = append(result.Withheld, Withheld{Source: src.Position(), Session: key.Session, Context: key.Context, Reason: reason})
+		}
+		p.state.Applied = src.Position()
+		return result, nil
+	}
 	if p.state.LastPass == nil || !p.within(p.state.LastPass.At, src.StoredAt) {
-		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq}
-		p.held = &held{pending: pending, source: src, cls: cls, followers: followers}
+		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{authorityKey(repository)}}
+		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
 		result.Pending = &pending
 		return result, nil
 	}
@@ -122,58 +241,148 @@ func (p *Partition) github(src Source, cls Classification, result Result) (Resul
 		state, ok := p.state.Authority[project]
 		return ok && state.PassSeq != nil && p.within(state.PassAt, src.StoredAt)
 	}
-	if err := p.decideGitHub(src, followers, p.setInForce(cls.Key), fresh, &result); err != nil {
+	if err := p.decideGitHub(src, followers, p.setInForce(repository), fresh, &result); err != nil {
 		return Result{}, err
 	}
 	p.state.Applied = src.Position()
 	return result, nil
 }
 
-// resumePass decides the held GitHub source with the authority records read after it: the first
-// pass record among them decides it, with the set in force at that pass. The records are applied
-// to the state only when the partition reaches them in order.
+// resumePass decides the held GitHub source with what was read for it: the first pass record after
+// it decides it, with the set in force of its event's repository as the index that pass names
+// gives it. A key the index does not list has no set; a key it lists at or before the source has
+// the set the partition applied there, and one it lists after the source the set of the record
+// there, which the read holds. The records are applied to the state only when the partition
+// reaches them in order. A read that holds no pass record after the source leaves it held.
 func (p *Partition) resumePass(read Read) (Result, error) {
 	h := p.held
 	result := Result{Source: h.source.Position(), Class: h.cls.Class}
-	set := p.setInForce(h.cls.Key)
-	last := h.source.Seq
-	for _, src := range read.Sources {
-		if src.Seq <= last {
-			return Result{}, fmt.Errorf("%w: authority record %d after %d", errOrder, src.Seq, last)
+	c, err := readChains(read.Sources)
+	if err != nil {
+		return Result{}, err
+	}
+	at := slices.IndexFunc(c.passes, func(pass chainPass) bool { return pass.src.Seq > h.source.Seq })
+	if at < 0 {
+		pending := h.pending
+		result.Pending = &pending
+		return result, nil
+	}
+	deciding := c.passes[at]
+	index, err := c.indexOf(deciding)
+	if err != nil {
+		return Result{}, err
+	}
+	key := authorityKey(h.repository)
+	set := p.setInForce(h.repository)
+	switch seq, listed := index[key]; {
+	case !listed:
+		set = nil
+	case seq > h.source.Seq:
+		var whole bool
+		if set, whole, err = c.setAt(key, h.repository, seq, seq); err != nil {
+			return Result{}, err
 		}
-		last = src.Seq
-		switch cls := Classify(src.Subject); cls.Class {
-		case ClassAuthorityChange:
-			rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](src.Data)
-			if err != nil {
-				return Result{}, fmt.Errorf("protocol: the authority change at %d: %w", src.Seq, err)
-			}
-			if cls.Key == h.cls.Key {
-				set = slices.Sorted(slices.Values(rec.Projects))
-			}
-		case ClassAuthorityPass:
-			rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupPassRecord](src.Data)
-			if err != nil {
-				return Result{}, fmt.Errorf("protocol: the pass record at %d: %w", src.Seq, err)
-			}
-			read := map[string]bool{}
-			for _, line := range rec.Projects {
-				read[line.Project] = line.Outcome == listenerwire.CatchupPassSucceeded
-			}
-			fresh := func(project string) bool { return read[project] }
-			if err := p.decideGitHub(h.source, h.followers, set, fresh, &result); err != nil {
-				return Result{}, err
-			}
-			p.held = nil
-			p.state.Applied = h.source.Position()
-			return result, nil
-		default:
-			return Result{}, fmt.Errorf("protocol: a pass read holds %s, which is no authority record", src.Subject)
+		if !whole {
+			return Result{}, fmt.Errorf("protocol: the index at %d names %s's record at %d, which the pass read does not hold", deciding.rec.AuthorityIndexSeq, key, seq)
 		}
 	}
-	pending := h.pending
-	result.Pending = &pending
+	fresh := func(project string) bool { return deciding.read[project] }
+	if err := p.decideGitHub(h.source, h.followers, set, fresh, &result); err != nil {
+		return Result{}, err
+	}
+	p.held = nil
+	p.state.Applied = h.source.Position()
 	return result, nil
+}
+
+// chains is a read of authority messages by sequence: each message of a key's authority subject
+// or of the pass subject, a record or a validation record, as a link of its subject's chain; each
+// pass record, in stored order; and each authority index, the record sequence of each key it
+// lists.
+type chains struct {
+	links   map[uint64]chainLink
+	passes  []chainPass
+	indexes map[uint64]map[string]uint64
+}
+
+// chainPass is a pass record of a read, and each project it read.
+type chainPass struct {
+	src  Source
+	rec  listenerwire.CatchupPassRecord
+	read map[string]bool
+}
+
+// readChains reads sources, authority messages in stored order, each once: key records, pass
+// records, validation records of either subject and authority indexes. Another message, one out of
+// order and one a decoder refuses are refused.
+func readChains(sources []Source) (chains, error) {
+	c := chains{links: map[uint64]chainLink{}, indexes: map[uint64]map[string]uint64{}}
+	if err := inStoredOrder(sources); err != nil {
+		return chains{}, err
+	}
+	for _, src := range sources {
+		switch cls := Classify(src.Subject); {
+		case cls.Class == ClassAuthorityChange:
+			link, err := keyLinkOf(src)
+			if err != nil {
+				return chains{}, fmt.Errorf("protocol: the authority record at %d: %w", src.Seq, err)
+			}
+			c.links[src.Seq] = link
+		case cls.Class == ClassAuthorityPass:
+			link, err := listenerwire.DecodeCatchupChained[listenerwire.CatchupPassRecord](src.Seq, src.Header[listenerwire.CatchupAuthorityValidationHeader], src.Data)
+			if err != nil {
+				return chains{}, fmt.Errorf("protocol: the pass record at %d: %w", src.Seq, err)
+			}
+			c.links[src.Seq] = chainLink{subject: src.Subject, validation: link.Validation, names: link.Names}
+			if !link.Validation {
+				c.passes = append(c.passes, chainPass{src: src, rec: link.Record, read: passRead(link.Record)})
+			}
+		case src.Subject == native.AuthorityIndexSubject:
+			index, err := listenerwire.DecodeCatchup[listenerwire.CatchupAuthorityIndex](src.Data)
+			if err != nil {
+				return chains{}, fmt.Errorf("protocol: the authority index at %d: %w", src.Seq, err)
+			}
+			keys := make(map[string]uint64, len(index.Keys))
+			for _, key := range index.Keys {
+				keys[key.Key] = key.Seq
+			}
+			c.indexes[src.Seq] = keys
+		default:
+			return chains{}, fmt.Errorf("protocol: an authority read holds %s, which is no authority message", src.Subject)
+		}
+	}
+	return c, nil
+}
+
+// indexOf is the authority index pass names, which the read must hold.
+func (c chains) indexOf(pass chainPass) (map[string]uint64, error) {
+	index, ok := c.indexes[pass.rec.AuthorityIndexSeq]
+	if !ok {
+		return nil, fmt.Errorf("protocol: the pass record at %d names the authority index at %d, which the read does not hold", pass.src.Seq, pass.rec.AuthorityIndexSeq)
+	}
+	return index, nil
+}
+
+// setAt is repository's set at sequence at, walking key's chain back by the sequences its links
+// name from its record at from, which is at or after at, past every validation record, to the
+// newest record at or before at; nil where the chain ends first, since the key held no record
+// there. whole is false where a message the walk reaches is not in the read: its reader proved it
+// aged out of the stream. A link that is no message of key's subject is refused.
+func (c chains) setAt(key, repository string, from, at uint64) (set []string, whole bool, err error) {
+	subject := native.AuthorityRecordPrefix + key
+	for seq := from; seq != 0; {
+		link, ok := c.links[seq]
+		switch {
+		case !ok:
+			return nil, false, nil
+		case link.subject != subject:
+			return nil, false, fmt.Errorf("protocol: %s's chain reaches the message at %d, which is on %s", key, seq, link.subject)
+		case seq <= at && !link.validation:
+			return link.sets[repository], true, nil
+		}
+		seq = link.names
+	}
+	return nil, true, nil
 }
 
 // decideGitHub decides src for each following context by authorityFor: a copy, or a withholding
@@ -204,10 +413,11 @@ func (p *Partition) decideGitHub(src Source, followers []ContextKey, set []strin
 	return nil
 }
 
-// authorityFor decides a GitHub source src for a context of state st, under the key's set in
-// force and the projects fresh for the source: the projects of set that are fresh and that the
-// context's scope permits, which admit a copy; else why it is withheld, and whether it owes a
-// repository_withheld marker, which it does when a project of the context's scope is stale.
+// authorityFor decides a GitHub source src for a context of state st, under the set in force of the
+// repository its event names and the projects fresh for the source: the projects of set that are
+// fresh and that the context's scope permits, which admit a copy; else why it is withheld, and
+// whether it owes a repository_withheld marker, which it does when a project of the context's scope
+// is stale.
 func (p *Partition) authorityFor(st ContextState, src Source, set []string, fresh func(string) bool) (admitted []string, reason WithheldReason, marked bool) {
 	for _, project := range set {
 		if fresh(project) && p.permits(st, project, src.Subject) {
@@ -220,7 +430,7 @@ func (p *Partition) authorityFor(st ContextState, src Source, set []string, fres
 	stale := slices.ContainsFunc(st.Scope.Projects, func(project string) bool { return !fresh(project) })
 	switch {
 	case len(set) == 0:
-		return nil, WithheldUnknownRepository, stale
+		return nil, WithheldNotInProject, stale
 	case stale:
 		return nil, WithheldStale, true
 	}

@@ -39,7 +39,8 @@ type Partition struct {
 	// client makes the leader-answered reads of single subjects on the same connection
 	// (bus.Client.NextBySubject).
 	client *bus.Client
-	// heads is the head-record adapter, reading envoy_context_records through client.
+	// heads is the head-record adapter, reading envoy_context_records through client, of the epoch
+	// readHeads read last.
 	heads *store.HeadRecords
 
 	owner     *store.Owner
@@ -74,9 +75,14 @@ type Partition struct {
 
 	// incoming are the sources taken from deliveries, or read from the stream where a delivery
 	// skipped them, in stream order, that the core has not decided yet; seen is the last sequence
-	// among them or decided.
+	// among them or decided, or that a read of skipped sources decided.
 	incoming []protocol.Source
 	seen     uint64
+	// behind are the delivered sources past the next one the partition has not taken whose skipped
+	// sources a read has not decided yet, in stream order, and readAt when the owner reads them
+	// again (takeBehind).
+	behind []protocol.Source
+	readAt time.Time
 	// deliveries are the durable's deliveries since the last CommitStep, each held by the owner
 	// there until a committed checkpoint covers it.
 	deliveries []delivery
@@ -119,7 +125,8 @@ type Partition struct {
 	// retirements are the retirement requests the core owed that the owner has not stored yet.
 	retirements []protocol.Write
 
-	stored atomic.Uint64
+	stored               atomic.Uint64
+	refusedSenderNotices atomic.Uint64
 }
 
 // delivery is one delivery of the partition's durable: its source's sequence and how it is
@@ -192,15 +199,19 @@ func (o *owed) wait(sessions map[string]bool) {
 // Acquisition.InstallMailboxFence, Acquisition.Activate), each step of the rebuild
 // (Partition.RebuildStep), and Partition.Start.
 func Activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32) (*Partition, error) {
-	return activate(ctx, conn, cfg, partition, false)
+	return activate(ctx, conn, cfg, partition, false, false)
 }
 
 // activate is Activate, or, where routed, ActivateRouted: an owner that opens no durable and whose
-// presence and positions readers are fed.
-func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32, routed bool) (*Partition, error) {
+// presence and positions readers are fed; ifFree, it checks the partition's liveness key again
+// with its first reads (Acquisition.CheckLiveness), as the arm's acquisition does.
+func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32, routed, ifFree bool) (*Partition, error) {
 	a, err := contend(ctx, conn, cfg, partition, routed)
 	if err != nil {
 		return nil, err
+	}
+	if ifFree {
+		a.CheckLiveness()
 	}
 	p, err := a.activate(ctx)
 	if err != nil {
@@ -218,6 +229,8 @@ func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32
 type Acquisition struct {
 	p         *Partition
 	contender *store.Contender
+	// ifFree has the first step check the partition's liveness key again (CheckLiveness).
+	ifFree bool
 }
 
 // Contend begins an acquisition of partition of cfg on conn, a connection as fan-out's storage
@@ -235,6 +248,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	if partition >= cfg.Partitions {
 		return nil, fmt.Errorf("scan: partition %d is no partition of %d", partition, cfg.Partitions)
 	}
+	cfg = cfg.withClockSkew()
 	js, err := jetstream.New(conn)
 	if err != nil {
 		return nil, fmt.Errorf("scan: open JetStream: %w", err)
@@ -245,7 +259,6 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, routed: routed,
 		running: running, halt: halt, halted: make(chan struct{}),
 	}
-	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client}, cfg.ContextEpoch)
 	go func() {
 		<-running.Done()
 		p.runs.Wait()
@@ -257,7 +270,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 		settings softlimit.Settings
 	}{{&p.mailboxes, native.MailboxStream, cfg.Mailboxes}, {&p.notifications, bus.Stream, cfg.Notifications}} {
 		writer, err := softlimit.New(w.stream, w.settings, func(ctx context.Context) (uint64, error) {
-			status, err := p.client.StreamStatus(ctx, w.stream, "")
+			status, err := cfg.ClockSkew.Read(ctx, p.client, w.stream, "")
 			return status.Bytes, err
 		})
 		if err != nil {
@@ -277,7 +290,7 @@ func contend(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32,
 	contender, err := store.NewContender(ctx, conn, store.Config{
 		Partition: partition, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
-		Clock: cfg.Clock, Logger: cfg.Logger, Mailboxes: p.mailboxes, Notifications: p.notifications,
+		Clock: cfg.Clock, Logger: cfg.Logger, Mailboxes: p.mailboxes, Notifications: p.notifications, ClockSkew: cfg.ClockSkew,
 	})
 	if err != nil {
 		p.Close()
@@ -314,8 +327,21 @@ func (a *Acquisition) activate(ctx context.Context) (*Partition, error) {
 // Term is the term the acquisition took at its first step; 0 before.
 func (a *Acquisition) Term() uint64 { return a.contender.Term() }
 
-// TakeOwnerKey is the acquisition's first step (store.Contender.TakeOwnerKey).
-func (a *Acquisition) TakeOwnerKey(ctx context.Context) error { return a.contender.TakeOwnerKey(ctx) }
+// TakeOwnerKey is the acquisition's first step (store.Contender.TakeOwnerKey, or
+// store.Contender.TakeOwnerKeyIfFree after CheckLiveness).
+func (a *Acquisition) TakeOwnerKey(ctx context.Context) error {
+	if a.ifFree {
+		return a.contender.TakeOwnerKeyIfFree(ctx)
+	}
+	return a.contender.TakeOwnerKey(ctx)
+}
+
+// CheckLiveness has the acquisition's first step read the partition's liveness key again, with
+// the key's index, together with its first reads, and write nothing while a live owner holds the
+// partition (store.Contender.TakeOwnerKeyIfFree): what an arm's acquisition does once its read of
+// the key answered not found, which a deleted key, one gone with its age and a stored one a read
+// did not load all answer.
+func (a *Acquisition) CheckLiveness() { a.ifFree = true }
 
 // InstallCopyFence installs this term's copy fence (store.Contender.InstallCopyFence).
 func (a *Acquisition) InstallCopyFence(ctx context.Context) error {
@@ -329,13 +355,14 @@ func (a *Acquisition) InstallMailboxFence(ctx context.Context) error {
 
 // Close stops the writers of an acquisition that made no owner, or the owner it made
 // (Partition.Close).
-func (a *Acquisition) Close() { a.p.Close() }
+func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 
 // Activate is the acquisition's last step: it writes the owner key active (store.Contender.Activate)
-// and keeps the owner's intervals from then on; opens the copy writer, reads the recovery
-// (store.CopyWriter.Recover), whose checkpoint it witnesses, and the partition's state up to that
-// witness (readState); makes the core and, for partition 0, the authority writer, from the
-// authority that state holds; and starts the rebuild through the owner
+// and keeps the owner's intervals from then on; opens the copy writer, reads the epoch of the
+// bucket's source (readHeads), reads recovery from the checkpoint witnessed after the owner-key
+// CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority
+// writer, which takes from that state's authority only the keys whose last records it proves at
+// its first pass (store.AuthorityWriter); and starts the rebuild through the owner
 // (store.CopyWriter.StartRebuild), which stores the gap markers the recovery owes. A read that
 // decides nothing (store.ErrUndecided) is made again each retry interval, while the owner's
 // liveness holds the partition. It answers the partition's owner, whose rebuild RebuildStep goes
@@ -361,6 +388,9 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		}
 	}()
 	if p.cw, err = owner.CopyWriter(ctx, store.WriterConfig{ContextCap: p.cfg.ContextCap, TTL: p.cfg.TTL, Records: p.cfg.Records}); err != nil {
+		return nil, err
+	}
+	if err := p.readHeads(ctx); err != nil {
 		return nil, err
 	}
 	var rec *store.Recovery
@@ -456,16 +486,19 @@ func (p *Partition) RebuildStep(ctx context.Context) (bool, error) {
 
 // RecoverAfterHold reads the chains of recovery records again where a writer hold may have come
 // since the copy writer last read them (store.CopyWriter.Restored). Where they hold a restore since,
-// the owner recovers in place under its own term, as a live owner after a writer hold does: its
+// the owner reads the epoch of the bucket's source again (readHeads) and recovers in place under
+// its own term, as a live owner after a writer hold does: its
 // copy writer checks that both fences still name its term, which stops it otherwise, and reads the
 // recovery whose rebuild ends at the source the owner had reached, the last whose copy step ran
 // (store.CopyWriter.RecoverInPlace); the owner keeps the checkpoint its commits name until the
 // rebuild ends (kept); the owner's core starts again after the rebuild's start, as at an
 // activation, its unsettled sources are decided again by the rebuild, and the sources it took past
-// the boundary that the restored stream still holds wait for their turn after it; and the rebuild
-// starts, storing the gap markers the recovery owes (store.CopyWriter.StartRebuild). It reports
-// whether it began a rebuild, which RebuildStep goes on with; CopyStep and Turn decide no source
-// until it has ended.
+// the boundary that the restored stream still holds wait for their turn after it, as those it keeps
+// behind a gap wait behind it (survivors); where ENVOY_NOTIFICATIONS has a new identity, partition
+// 0's authority writer begins a new term of its chains (store.AuthorityWriter.Forget); and the
+// rebuild starts, storing the gap markers the recovery owes (store.CopyWriter.StartRebuild). It
+// reports whether it began a rebuild, which RebuildStep goes on with; CopyStep and Turn decide no
+// source until it has ended.
 func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if !p.started {
 		return false, errNotStarted
@@ -475,6 +508,9 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	}
 	restored, err := p.cw.Restored(ctx)
 	if err != nil || !restored {
+		return false, err
+	}
+	if err := p.readHeads(ctx); err != nil {
 		return false, err
 	}
 	reached := p.settled
@@ -498,13 +534,8 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		waiting = append(waiting, p.held.src)
 	}
 	waiting = append(waiting, p.incoming...)
-	p.held, p.queue, p.incoming = nil, nil, nil
-	for _, src := range waiting {
-		if seq, ok := rec.Chain.Map(src.StreamID, src.Seq); ok && seq == src.Seq && seq > rec.Through {
-			src.StreamID = rec.Chain.Identity
-			p.incoming = append(p.incoming, src)
-		}
-	}
+	p.held, p.queue = nil, nil
+	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
 	next := p.core.State()
 	next.Applied = rec.After
 	if p.core, err = protocol.New(protocol.Config{
@@ -518,6 +549,9 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		// The deliveries since the last CommitStep are the replaced stream's, which the owner
 		// drops unacknowledged (store.Owner.ObserveNotifications).
 		p.deliveries = nil
+		if p.authority != nil {
+			p.authority.Forget()
+		}
 	}
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
@@ -526,6 +560,31 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// readHeads makes the owner's head-record adapter of the epoch of the bucket's source now
+// (store.ReadContextEpoch): at its activation, and at each recovery in place, since the restore it
+// recovers from may have attached the next epoch's consumer.
+func (p *Partition) readHeads(ctx context.Context) error {
+	epoch, err := store.ReadContextEpoch(ctx, p.client)
+	if err != nil {
+		return err
+	}
+	p.heads = store.NewHeadRecords(store.LeaderBucket{Client: p.client, Log: p.log}, epoch)
+	return nil
+}
+
+// survivors are the sources of sources that the stream recovered from, rec, still holds past its
+// boundary, under its identity.
+func survivors(rec *store.Recovery, sources []protocol.Source) []protocol.Source {
+	var out []protocol.Source
+	for _, src := range sources {
+		if seq, ok := rec.Chain.Map(src.StreamID, src.Seq); ok && seq == src.Seq && seq > rec.Through {
+			src.StreamID = rec.Chain.Identity
+			out = append(out, src)
+		}
+	}
+	return out
 }
 
 // recoverAfterHold is RecoverAfterHold with every step of the rebuild it begins, each step whose
@@ -583,15 +642,15 @@ func (p *Partition) Fill() (mailboxes, notifications softlimit.Fill) {
 	return p.mailboxes.Fill(), p.notifications.Fill()
 }
 
-// Counts are what the owner counted: for partition 0 each source it took, and the readers' and
-// the copy writer's counts.
+// Counts are this activation's counts; source and sender-notice counts exclude recovery replay.
 func (p *Partition) Counts() Counts {
-	c := Counts{Stored: p.stored.Load()}
+	c := Counts{Stored: p.stored.Load(), RefusedSenderNotices: p.refusedSenderNotices.Load()}
 	if p.positions != nil {
 		c.Receipts, c.RefusedReceipts, c.DeliveredAgain = p.positions.Receipts(), p.positions.RefusedReceipts(), p.positions.DeliveredAgain()
 	}
 	if p.cw != nil {
 		c.ForeignDuplicates, c.MsgIDRefused = p.cw.ForeignDuplicates(), p.cw.MsgIDRefused()
+		c.UnconfirmedDuplicates = p.cw.UnconfirmedDuplicates()
 	}
 	return c
 }
@@ -938,7 +997,7 @@ func (p *Partition) Drain(ctx context.Context) error {
 	if err != nil || value.Holder != p.cfg.Holder || value.Term != p.owner.Term() {
 		return nil
 	}
-	if err := liveness.Delete(ctx, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyExists) {
+	if err := liveness.Delete(ctx, store.LivenessKey(p.partition), jetstream.LastRevision(entry.Revision())); err != nil && !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 		return fmt.Errorf("scan: take partition %d's liveness out: %w", p.partition, err)
 	}
 	return nil
@@ -1000,14 +1059,22 @@ func (p *Partition) decided() uint64 {
 	return p.settled
 }
 
-// receive pulls up to batch deliveries of the partition's durable, waiting at most wait. Every
-// delivery is kept for the next CommitStep to hold. A delivery of a source the partition has
-// taken already is a delivery again, and adds nothing else; a delivery past the next source the
-// partition has not taken comes after sources a former owner's deliveries hold, which the owner
-// reads from the stream directly (store.Owner.ReadSkipped) and takes before it. It waits at most
-// wait for the first delivery, and takes the rest the durable has ready at once: a pull that ends
-// with no delivery is no error.
+// receive takes the partition's next sources. Where sources wait behind a gap whose read decided
+// nothing, it pulls nothing: it waits until readAt, at most wait, and then reads the gap again
+// (takeBehind). Otherwise it pulls up to batch deliveries of the partition's durable, waiting at
+// most wait for the first and taking the rest the durable has ready at once, and takes each
+// (take); a pull whose delivery leaves sources behind a gap takes no more. A pull that ends with
+// no delivery is no error.
 func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) error {
+	if len(p.behind) > 0 {
+		if err := p.clock.Sleep(ctx, min(p.readAt.Sub(p.clock.Now()), wait)); err != nil {
+			return err
+		}
+		if p.clock.Now().Before(p.readAt) {
+			return nil
+		}
+		return p.takeBehind(ctx)
+	}
 	first, err := p.durable.Next(jetstream.FetchMaxWait(wait))
 	switch {
 	case errors.Is(err, nats.ErrTimeout) || errors.Is(err, jetstream.ErrNoMessages):
@@ -1019,8 +1086,7 @@ func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) 
 		p.log.Warn("a pull of the partition's durable failed; the owner pulls again", "error", err)
 		return p.clock.Sleep(ctx, p.retryEvery())
 	}
-	taking, err := p.take(ctx, first, true)
-	if err != nil || batch <= 1 {
+	if err := p.take(ctx, first); err != nil || batch <= 1 || len(p.behind) > 0 {
 		return err
 	}
 	rest, err := p.durable.FetchNoWait(batch - 1)
@@ -1032,7 +1098,7 @@ func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) 
 		return nil
 	}
 	for msg := range rest.Messages() {
-		if taking, err = p.take(ctx, msg, taking); err != nil {
+		if err := p.take(ctx, msg); err != nil {
 			return err
 		}
 	}
@@ -1045,37 +1111,63 @@ func (p *Partition) receive(ctx context.Context, batch int, wait time.Duration) 
 	return nil
 }
 
-// take keeps msg, a delivery of the partition's durable, for the next CommitStep to hold, and,
-// while taking, takes its source and any a former owner's deliveries hold before it. It answers
-// whether it still takes sources: a read of skipped sources that fails takes none of this pull's
-// later ones, which a later delivery's read takes again.
-func (p *Partition) take(ctx context.Context, msg jetstream.Msg, taking bool) (bool, error) {
+// take keeps msg, a delivery of the partition's durable, for the next CommitStep to hold, and takes
+// its source after those a former owner's deliveries hold before it (takeBehind). A delivery of a
+// source the partition has taken already, or keeps behind a gap, is a delivery again, and adds
+// nothing else.
+func (p *Partition) take(ctx context.Context, msg jetstream.Msg) error {
 	meta, err := msg.Metadata()
 	if err != nil {
 		p.log.Warn("a delivery of the partition's durable carried no metadata", "subject", msg.Subject(), "error", err)
-		return taking, nil
+		return nil
 	}
 	seq := meta.Sequence.Stream
 	p.deliveries = append(p.deliveries, delivery{seq: seq, delivery: store.Delivery{Ack: msg.Ack, Nak: msg.Nak}})
-	if !taking || seq <= p.seen {
-		return taking, nil
+	if n := len(p.behind); seq <= p.seen || n > 0 && seq <= p.behind[n-1].Seq {
+		return nil
 	}
-	if seq > p.seen+1 {
-		skipped, err := p.owner.ReadSkipped(ctx, ">", p.seen, seq)
-		if err != nil {
-			if stop := p.stopped(ctx); stop != nil {
-				return false, stop
+	if len(p.behind) == 0 && seq == p.seen+1 {
+		p.incoming = append(p.incoming, p.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+		p.seen = seq
+		return nil
+	}
+	p.behind = append(p.behind, p.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
+	if len(p.behind) > 1 {
+		return nil
+	}
+	return p.takeBehind(ctx)
+}
+
+// takeBehind takes each source behind, in order, each after the sources it skipped past the last
+// sequence the partition took, which the owner reads from the stream directly
+// (store.Owner.ReadSkipped). A read that decides nothing, or fails, takes the sources it read
+// before the first sequence it could not decide, and leaves that source and those after it
+// behind, to be read again a retry interval later (receive): the partition takes no later source
+// meanwhile.
+func (p *Partition) takeBehind(ctx context.Context) error {
+	for len(p.behind) > 0 {
+		src := p.behind[0]
+		if src.Seq > p.seen+1 {
+			skipped, through, err := p.owner.ReadSkipped(ctx, ">", p.seen, src.Seq)
+			for _, raw := range skipped {
+				p.incoming = append(p.incoming, p.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
 			}
-			p.log.Warn("the owner could not read the sources a delivery skipped; it reads them at a later delivery", "after", p.seen, "before", seq, "error", err)
-			return false, nil
+			p.seen = through
+			if err != nil {
+				if stop := p.stopped(ctx); stop != nil {
+					return stop
+				}
+				p.log.Warn("the owner could not read the sources a delivery skipped; it reads them again a retry interval later", "after", p.seen, "before", src.Seq, "error", err)
+				p.readAt = p.clock.Now().Add(p.retryEvery())
+				return nil
+			}
 		}
-		for _, raw := range skipped {
-			p.incoming = append(p.incoming, p.sourceOf(raw.Sequence, raw.Subject, raw.Time, raw.Header, raw.Data))
-		}
+		p.incoming = append(p.incoming, src)
+		p.seen = src.Seq
+		p.behind = p.behind[1:]
 	}
-	p.incoming = append(p.incoming, p.sourceOf(seq, msg.Subject(), meta.Timestamp, msg.Headers(), msg.Data()))
-	p.seen = seq
-	return true, nil
+	p.behind = nil
+	return nil
 }
 
 // sourceOf is a stored message of ENVOY_NOTIFICATIONS as the core takes it.
@@ -1150,6 +1242,9 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 	if p.partition == 0 && !p.rebuilding {
 		p.stored.Add(1)
 	}
+	if !p.rebuilding && result.Class == protocol.ClassSenderNotice && result.Unreadable != nil {
+		p.refusedSenderNotices.Add(1)
+	}
 	if result.Pending != nil {
 		p.held = &heldSource{src: src, before: before}
 		return p.resolve(ctx)
@@ -1197,10 +1292,11 @@ func (p *Partition) enqueue(o *owed) {
 	p.queue = append(p.queue, o)
 }
 
-// resolve reads what the core holds its source for, and resumes the core with it: the authority
-// change and pass records after a held repository event, through the first pass record, or a
-// registration's backfill through the backfill executor (store.Backfill). Where the read finds no
-// pass record yet, the source stays held, and the next turn reads again.
+// resolve reads what the core holds its source for, and resumes the core with it: for a held
+// repository event, the first pass record after it, the index that pass names and the record it
+// names (store.Owner.ReadPass), or a registration's backfill through the backfill executor
+// (store.Backfill). Where the read finds no pass record yet, the source stays held, and the next
+// turn reads again.
 func (p *Partition) resolve(ctx context.Context) error {
 	h := p.held
 	if h.head {
@@ -1214,12 +1310,12 @@ func (p *Partition) resolve(ctx context.Context) error {
 	var result protocol.Result
 	switch pending.Kind {
 	case protocol.PendingPass:
-		read, err := p.readPass(ctx, *pending)
+		read, err := p.owner.ReadPass(ctx, *pending)
 		if err != nil {
 			if stop := p.stopped(ctx); stop != nil {
 				return stop
 			}
-			p.log.Warn("the owner could not read the authority records after a held source; it reads again", "seq", pending.Source.Seq, "error", err)
+			p.log.Warn("the owner could not read the authority after a held source; it reads again", "seq", pending.Source.Seq, "error", err)
 			return nil
 		}
 		if result, err = p.core.Resume(read); err != nil {
@@ -1250,36 +1346,6 @@ func (p *Partition) resolve(ctx context.Context) error {
 	p.held = nil
 	p.enqueue(p.owedOf(h.src, result, h.before, h.backfill))
 	return nil
-}
-
-// readPass reads the records a repository event the core holds for a pass waits for: the first
-// pass record stored after it, and each authority change record between, in stored order, each
-// read at ENVOY_NOTIFICATIONS' leader. With no pass record after it yet the read holds nothing.
-func (p *Partition) readPass(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	pass, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, pending.After+1)
-	if errors.Is(err, bus.ErrNoMessage) {
-		return protocol.Read{}, nil
-	}
-	if err != nil {
-		return protocol.Read{}, err
-	}
-	var read protocol.Read
-	for next := pending.After + 1; next < pass.Sequence; {
-		msg, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityRecordPrefix+">", next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			break
-		}
-		if err != nil {
-			return protocol.Read{}, err
-		}
-		if msg.Sequence >= pass.Sequence {
-			break
-		}
-		read.Sources = append(read.Sources, p.sourceOf(msg.Sequence, msg.Subject, msg.Time, msg.Header, msg.Data))
-		next = msg.Sequence + 1
-	}
-	read.Sources = append(read.Sources, p.sourceOf(pass.Sequence, pass.Subject, pass.Time, pass.Header, pass.Data))
-	return read, nil
 }
 
 // drain stores what the queue owes, in source order. A source whose write is refused is unsettled,

@@ -1,0 +1,36 @@
+Control witness-from-other-chunk of fanout-v-engine, case (dl22d): only the first state chunk names
+the checkpoint key, so later chunks borrow its proof of W.
+It must fail TestOneChunkCannotBorrowAnotherChunksWitness:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestOneChunkCannotBorrowAnotherChunksWitness$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -279,7 +279,8 @@
+ 		size := len(subject) + valueBytes + 4096
+ 		if len(chunk) == 1024 || responseBytes+size >= 64<<20 || requestBytes+len(encoded)+1 > 1<<20 {
+ 			chunks = append(chunks, chunk)
+-			chunk = []string{checkpoint.Subject}
++			// Control witness-from-other-chunk: a later chunk names no checkpoint of its own.
++			chunk = []string{}
+ 			responseBytes = len(checkpoint.Subject) + listenerwire.FanoutCheckpointMaxBytes + 4096
+ 			requestBytes = len(checkpoint.Subject) + 128
+ 		}
+@@ -293,7 +294,7 @@
+ 	for i, chunk := range chunks {
+ 		wg.Go(func() {
+ 			values, err := client.DirectMultiLast(ctx, stateStream, chunk, checkpoint.Sequence, 64<<20)
+-			if err == nil {
++			if err == nil && i == 0 {
+ 				actual := values[checkpoint.Subject]
+ 				if actual.Sequence != checkpoint.Sequence || !bytes.Equal(actual.Data, checkpoint.Data) ||
+ 					nats.Header(actual.Header).Get(witnessedSeqHeader) != nats.Header(checkpoint.Header).Get(witnessedSeqHeader) ||
+@@ -303,7 +304,7 @@
+ 			}
+ 			if err != nil {
+-				keys := make([]string, 0, len(chunk)-1)
+-				for _, subject := range chunk[1:] {
++				keys := make([]string, 0, len(chunk))
++				for _, subject := range chunk {
+ 					keys = append(keys, strings.TrimPrefix(subject, stateSubject("")))
+ 				}
+ 				log.Error("a witnessed state chunk is unavailable; the takeover lists and reads it again",

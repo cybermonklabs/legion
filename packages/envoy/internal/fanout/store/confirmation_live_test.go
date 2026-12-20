@@ -132,7 +132,7 @@ func TestTheOwnerConfirmsARegistrationBeforeItAppliesIt(t *testing.T) {
 	if !ok || checkpoint.SourceSeq != activation.Seq {
 		t.Fatalf("the owner's checkpoint is %+v, present=%t; want the registration at %d", checkpoint, ok, activation.Seq)
 	}
-	messages := w.messagesOn(t, native.MailboxStream, mailbox)
+	messages := w.mailboxItems(t, mailbox)
 	if len(messages) != 1 {
 		t.Fatalf("the mailbox holds %d records, want the registration marker alone", len(messages))
 	}

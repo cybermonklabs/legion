@@ -129,7 +129,7 @@ func (o *Owner) openReader(ctx context.Context, bucket, durable string, recorded
 		return nil, err
 	}
 	stream := "KV_" + bucket
-	status, err := o.h.client.StreamStatus(ctx, stream, "")
+	status, err := o.h.status(ctx, stream, "")
 	if err != nil {
 		return nil, fmt.Errorf("store: read %s's identity and last sequence: %w", bucket, err)
 	}
@@ -175,7 +175,7 @@ func (r *reader) reset(ctx context.Context, from uint64) error {
 // reads again before it pulls.
 func (r *reader) checkBucket() error {
 	r.signaled.Store(false)
-	status, err := r.owner.h.client.StreamStatus(r.owner.ctx, r.stream, "")
+	status, err := r.owner.h.status(r.owner.ctx, r.stream, "")
 	if err == nil && !native.ValidStreamID(status.ID) {
 		err = fmt.Errorf("store: %s's stream %s carries no stream identity in %s", r.bucket, r.stream, bus.StreamIDMetadataKey)
 	}
@@ -464,7 +464,7 @@ func (p *PresenceReader) CheckAbsence(ctx context.Context, core *protocol.Partit
 	if err := owner.Err(); err != nil {
 		return nil, err
 	}
-	tail, err := owner.h.client.StreamStatus(ctx, p.r.stream, "")
+	tail, err := owner.h.status(ctx, p.r.stream, "")
 	if err != nil {
 		if stop := owner.Err(); stop != nil {
 			return nil, stop

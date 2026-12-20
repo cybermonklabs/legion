@@ -1,0 +1,14 @@
+Control successor-replaces-copy-nonce of fanout-v-ids, case (1): a writer ignores a recovered
+nonce and publishes under a new nonce, storing a second copy after its predecessor's lost acknowledgement.
+It must fail TestALostNoncedAcknowledgementKeepsItsNonceAcrossATakeover:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestALostNoncedAcknowledgementKeepsItsNonceAcrossATakeover$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/copy.go
++++ b/packages/envoy/internal/fanout/store/copy.go
+@@ -401,3 +401,6 @@
+ 	nonce, recorded := w.owner.nonceFor(mw.id)
++	if recorded {
++		nonce = id.New()
++	}
+ 	seq, err := w.storeUnder(ctx, mw, nonce)
+ 	if err == nil || !errors.Is(err, errDuplicateUnconfirmed) || recorded {

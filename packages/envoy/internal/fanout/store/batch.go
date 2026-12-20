@@ -29,6 +29,8 @@ type batchEntry struct {
 	key      string
 	value    []byte
 	purgeTTL time.Duration
+	header   map[string][]string
+	last     *uint64
 }
 
 // The header and value by which a KV message purges its key, as nats.go's KeyValue.Purge writes it
@@ -54,17 +56,29 @@ const (
 // its way leaves the batch incomplete, which the commit's answer reports. ctx bounds each request;
 // one carrying no deadline is bounded by js's DefaultTimeout.
 func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) error {
+	_, err := commitBatchSequence(ctx, js, ownerSubject, ownerRevision, entries)
+	return err
+}
+
+func commitBatchSequence(ctx context.Context, js jetstream.JetStream, ownerSubject string, ownerRevision uint64, entries []batchEntry) (uint64, error) {
 	ctx, cancel := bounded(ctx, js)
 	defer cancel()
 	batch := id.New()
 	conn := js.Conn()
 	for i, entry := range entries {
 		header := nats.Header{}
+		for key, values := range entry.header {
+			header[key] = values
+		}
 		header.Set(batchIDHeader, batch)
 		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
 		header.Set(jetstream.ExpectedStreamHeader, stateStream)
 		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(ownerRevision, 10))
 		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, ownerSubject)
+		if entry.last != nil {
+			header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(*entry.last, 10))
+			header.Del(jetstream.ExpectedLastSubjSeqSubjHeader)
+		}
 		commit := i == len(entries)-1
 		if entry.purgeTTL != 0 {
 			header.Set(kvOperationHeader, kvOperationPurge)
@@ -77,13 +91,13 @@ func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject strin
 		msg := &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value}
 		if !commit && i > 0 {
 			if err := conn.PublishMsg(msg); err != nil {
-				return fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
+				return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
 			}
 			continue
 		}
 		reply, err := conn.RequestMsgWithContext(ctx, msg)
 		if err != nil {
-			return fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
+			return 0, fmt.Errorf("send message %d of state batch %s: %w", i+1, batch, bus.Reconnecting(err))
 		}
 		if !commit {
 			// The stream answers a message it took into an open batch with an empty message.
@@ -91,14 +105,16 @@ func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject strin
 				continue
 			}
 		}
-		if _, err := batchAnswer(reply.Data, batch, len(entries)); err != nil {
-			return fmt.Errorf("state batch %s of %d messages on %s's revision %d: %w", batch, len(entries), ownerSubject, ownerRevision, err)
+		sequence, err := batchAnswer(reply.Data, batch, len(entries))
+		if err != nil {
+			return 0, fmt.Errorf("state batch %s of %d messages on %s's revision %d: %w", batch, len(entries), ownerSubject, ownerRevision, err)
 		}
 		if !commit {
-			return fmt.Errorf("state batch %s: the stream answered its first message with a publish acknowledgement", batch)
+			return 0, fmt.Errorf("state batch %s: the stream answered its first message with a publish acknowledgement", batch)
 		}
+		return sequence, nil
 	}
-	return nil
+	return 0, errors.New("empty state batch")
 }
 
 // createOwnerKey writes owner, a new owner key's value, to key's subject in envoy_fanout's stream,
@@ -172,4 +188,11 @@ func batchAnswer(data []byte, batch string, count int) (uint64, error) {
 		return 0, errors.New("the stream acknowledged another batch than the one sent: " + string(data))
 	}
 	return answer.Sequence, nil
+}
+
+func wrongStateRevision(err error) bool {
+	var refused *jetstream.APIError
+	return errors.As(err, &refused) &&
+		(refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequence ||
+			refused.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant)
 }

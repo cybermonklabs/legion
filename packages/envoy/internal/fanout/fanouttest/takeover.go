@@ -1,0 +1,97 @@
+//go:build unix
+
+package fanouttest
+
+import (
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// The takeover's reads of a key that a test answers as not found once, or as long as it chooses,
+// while the key's stream lists it (store.ErrKeyUnavailable): the liveness bucket's direct gets,
+// which a replica reads before it contends and its acquisition reads again; its STREAM.INFO with
+// a subject filter and its leader-answered message get after a "no message" answer; and the
+// record of the requests a takeover sends together.
+
+// LivenessStream is envoy_fanout_liveness's stream.
+const LivenessStream = "KV_" + topology.FanoutLivenessBucket
+
+// LivenessSubject is key's subject in envoy_fanout_liveness.
+func LivenessSubject(key string) string { return "$KV." + topology.FanoutLivenessBucket + "." + key }
+
+// DirectLastGet is the subject of a direct get of the newest message on subject of stream, which a
+// bucket handle sends for a key's read (jetstream.KeyValue.Get on a bucket that allows direct gets).
+func DirectLastGet(stream, subject string) string {
+	return "$JS.API.DIRECT.GET." + stream + "." + subject
+}
+
+// StreamInfo is the subject of a STREAM.INFO of stream.
+func StreamInfo(stream string) string { return "$JS.API.STREAM.INFO." + stream }
+
+// IndexRead is the body of fan-out's STREAM.INFO with filter as its subject filter, its first page
+// (bus.Client.StreamStatus).
+func IndexRead(filter string) string {
+	return body(struct {
+		SubjectsFilter string `json:"subjects_filter"`
+	}{filter})
+}
+
+// UnavailableKeyAlert reports whether an Error record of records reports key of stream unavailable
+// (store.ErrKeyUnavailable): a key its stream's index lists that a read again answered as not
+// found.
+func UnavailableKeyAlert(records []slog.Record, stream, key string) bool {
+	for _, record := range records {
+		if record.Level != slog.LevelError {
+			continue
+		}
+		var gotStream, gotKey string
+		var unavailable bool
+		record.Attrs(func(attr slog.Attr) bool {
+			switch attr.Key {
+			case "stream":
+				gotStream = attr.Value.String()
+			case "key":
+				gotKey = attr.Value.String()
+			case "keys":
+				if keys, ok := attr.Value.Any().([]string); ok && slices.Contains(keys, key) {
+					gotKey = key
+				}
+			case "error":
+				err, ok := attr.Value.Any().(error)
+				unavailable = ok && errors.Is(err, store.ErrKeyUnavailable)
+			}
+			return true
+		})
+		if unavailable && gotStream == stream && gotKey == key {
+			return true
+		}
+	}
+	return false
+}
+
+// RequireTogether fails t unless the connection through proxy sends a request on each subject of
+// sent while a request of its that the test holds back waits unanswered, and publishes on none of
+// unsent by then: those requests went out together with the held one, not after its answer. It
+// reads, and takes, the proxy's record of what the connection sent (testnats.Proxy.TakeSubjects)
+// since the test last took it.
+func RequireTogether(t testing.TB, proxy *testnats.Proxy, sent []string, unsent ...string) {
+	t.Helper()
+	var seen []string
+	testwait.Until(t, fmt.Sprintf("the requests on %v to go out while the held request waits", sent), func() ([]string, bool) {
+		seen = append(seen, proxy.TakeSubjects(t)...)
+		return seen, !slices.ContainsFunc(sent, func(subject string) bool { return !slices.Contains(seen, subject) })
+	})
+	for _, subject := range unsent {
+		if slices.Contains(seen, subject) {
+			t.Fatalf("a publish on %s went out while the held request waits: %v", subject, seen)
+		}
+	}
+}

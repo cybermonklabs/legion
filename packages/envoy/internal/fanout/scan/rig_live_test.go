@@ -387,11 +387,10 @@ func (w *world) directMail(t *testing.T, sid string) uint64 {
 	return w.publish(t, w.writer, &natsgo.Msg{Subject: contracts.AgentSubject(project, sid), Data: []byte(`{"test":"direct"}`)})
 }
 
-// notice stores, as the role-service stand-in, a sender notice of session sid on
-// notifications.envoy.kept.session.<project>.<sid>, and returns its sequence.
+// notice publishes as the role-service stand-in so the fixture crosses its real account grant.
 func (w *world) notice(t *testing.T, sid string) uint64 {
 	t.Helper()
-	return w.publish(t, w.role, &natsgo.Msg{Subject: bus.KeptTopicPrefix + "session." + project + "." + sid, Data: []byte(`{"kind":"expiry_notice"}`)})
+	return w.publish(t, w.role, &natsgo.Msg{Subject: contracts.KeptSessionSubjectPrefix + project + "." + sid, Data: fanouttest.SenderNotice(t, sid)})
 }
 
 // messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.
@@ -431,11 +430,11 @@ func (w *world) copiedSources(t *testing.T, sid, ctx string) []uint64 {
 	return out
 }
 
-// markers is the kind of each marker in sid's mailbox in ctx, in the mailbox's order.
+// Content-free term markers are checked separately from the application's markers.
 func (w *world) markers(t *testing.T, sid, ctx string) []string {
 	t.Helper()
 	var out []string
-	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx)) {
+	for _, msg := range fanouttest.ApplicationMailboxItems(t, w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx))) {
 		if kind := natsgo.Header(msg.Header).Get(native.HeaderMarker); kind != "" {
 			out = append(out, kind)
 		}

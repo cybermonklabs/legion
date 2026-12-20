@@ -7,13 +7,14 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// ClassifyForTest classifies context cid of session sid on s's pinned connection.
+// ClassifyForTest classifies context cid of session sid on s's pinned connection, as a tail check
+// does.
 func ClassifyForTest(ctx context.Context, s *Service, sid, cid string) (Class, error) {
 	conn, err := s.pinned()
 	if err != nil {
 		return Class{}, err
 	}
-	result, err := s.classify(ctx, conn, sid, cid)
+	result, err := s.classify(ctx, conn, sid, cid, landingTailCheck)
 	return result.class, err
 }
 

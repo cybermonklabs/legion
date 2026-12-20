@@ -208,11 +208,11 @@ func TestNoAcknowledgementPassesTheAcceptedCheckpoint(t *testing.T) {
 	if got := sequence(t, m3); got != s3 {
 		t.Fatalf("B's pull delivered %d, want %d: the source at %d waits for its delivery to A to lapse", got, s3, s2)
 	}
-	skipped, err := bOwner.ReadSkipped(testnats.Context(t), sourceSubjectOf(p), recovered.SourceSeq, s3)
+	skipped, through, err := bOwner.ReadSkipped(testnats.Context(t), sourceSubjectOf(p), recovered.SourceSeq, s3)
 	if err != nil {
 		t.Fatalf("B's read of the sources its delivery skipped: %v", err)
 	}
-	if len(skipped) != 1 || skipped[0].Sequence != s2 {
-		t.Fatalf("B read %d skipped sources (%+v), want the one at %d", len(skipped), skipped, s2)
+	if len(skipped) != 1 || skipped[0].Sequence != s2 || through != s3-1 {
+		t.Fatalf("B read %d skipped sources (%+v) through %d, want the one at %d through %d", len(skipped), skipped, through, s2, s3-1)
 	}
 }

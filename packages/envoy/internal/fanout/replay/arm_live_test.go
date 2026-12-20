@@ -163,8 +163,13 @@ func (a *scanArm) contend(term int) error {
 	}
 	a.acq[term] = acq
 	a.w.t.Cleanup(acq.Close)
-	return acq.TakeOwnerKey(ctx)
+	return acq.TakeOwnerKey(acquisitionContext(a.w))
 }
+
+// acquisitionContext is the context of an acquisition's first step, the owner key: the read of the
+// partition's state that step starts goes on after it returns, until the activation joins it
+// (store.Contender.Activate), so it ends with the test or the acquisition's Close, not the step.
+func acquisitionContext(w *world) context.Context { return testnats.Context(w.t) }
 
 func (a *scanArm) step(term int, f func(context.Context, *scan.Acquisition) error) error {
 	acq, ok := a.acq[term]
@@ -468,7 +473,7 @@ func (a *routerArm) contend(term int) error {
 	}
 	a.acq[term] = acq
 	a.w.t.Cleanup(acq.Close)
-	return acq.TakeOwnerKey(ctx)
+	return acq.TakeOwnerKey(acquisitionContext(a.w))
 }
 
 func (a *routerArm) step(term int, f func(context.Context, *router.OwnerAcquisition) error) error {
@@ -627,10 +632,8 @@ func (a *routerArm) pass(term int) error {
 	after := a.w.streamLast(bus.Stream)
 	a.advance(term, passEvery)
 	testwait.Until(a.w.t, fmt.Sprintf("term %d's owner's pass", term), func() (bool, bool) {
-		for _, msg := range a.w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
-			if msg.Sequence > after {
-				return true, true
-			}
+		if _, found := a.w.passAfter(after); found {
+			return true, true
 		}
 		return false, o.Err() != nil
 	})

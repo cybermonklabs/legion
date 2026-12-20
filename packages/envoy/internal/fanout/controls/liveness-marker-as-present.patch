@@ -1,0 +1,21 @@
+Control liveness-marker-as-present of fanout-v-engine, case (dl20): a contender that finds the
+liveness key gone, whose index lists the key and whose leader read finds its DEL or PURGE marker,
+takes the marker for a key the stream does not hand over and answers unavailable with an alert,
+so a drained owner's absent liveness key raises an alert and holds the partition back until the
+marker ages out.
+It must fail TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert in both arms:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestADrainedOwnersDeletedLivenessKeyIsAbsentWithNoAlert$' ./internal/fanout/scan/ ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/witness.go
++++ b/packages/envoy/internal/fanout/store/witness.go
+@@ -119,7 +119,9 @@
+ 		return err
+ 	}
+ 	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
+-		return nil
++		// Control liveness-marker-as-present: a marker the index lists is a key that a read
++		// again does not hand over.
++		return keyUnavailable(logger(c.cfg), "KV_"+topology.FanoutLivenessBucket, key, bus.ErrNoMessage)
+ 	}
+ 	return c.liveOwner(msg.Data)
+ }

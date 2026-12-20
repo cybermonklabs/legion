@@ -40,6 +40,51 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	return func() { severResetHook.Store(previous) }
 }
 
+// StreamRead is one stream message get of a Client (LastBySubject, NextBySubject,
+// NextBySubjectSince, MessageAt) as a StreamReadAnswer sees it: the stream it reads, the subject or
+// filter it names, "" for MessageAt, and the sequence it names, 0 for LastBySubject and
+// NextBySubjectSince.
+type StreamRead struct {
+	Stream  string
+	Subject string
+	Seq     uint64
+}
+
+// StreamReadAnswer answers read in the place of the stream's leader: with leader's answer, which
+// it gets by calling leader, or with one of its own. nats-server v2.15.4 answers "no message"
+// (ErrNoMessage) for a load error and from a leader that lost its quorum too, and a copy that is
+// behind answers an older message or none.
+type StreamReadAnswer func(read StreamRead, leader func() (SubjectMessage, error)) (SubjectMessage, error)
+
+// AnswerStreamReadsForTest makes answer answer each stream message get of c from here on, until the
+// function it returns puts back the answer it found. It is for tests alone: a test answers chosen
+// reads, by subject and by call, as a server that lost its quorum or a copy that is behind does,
+// and reads what a caller decides on that answer.
+func (c *Client) AnswerStreamReadsForTest(answer StreamReadAnswer) (restore func()) {
+	previous := c.streamReads.Swap(&answer)
+	return func() { c.streamReads.Store(previous) }
+}
+
+// ReaderRead is one Reader.Next as a ReaderReadAnswer sees it: the stream, the reader's filter, the
+// sequence it reads from and the most messages it asks for.
+type ReaderRead struct {
+	Stream, Filter string
+	Start          uint64
+	Max            int
+}
+
+// ReaderReadAnswer answers read in the place of the reader's consumer: with the consumer's answer,
+// which it gets by calling consumer, or with one of its own. A consumer on a peer that is behind
+// answers fewer messages than the stream holds, and a pending count of 0 below the stream's tail.
+type ReaderReadAnswer func(read ReaderRead, consumer func() ([]SubjectMessage, uint64, error)) ([]SubjectMessage, uint64, error)
+
+// AnswerReaderReadsForTest makes answer answer each Reader.Next of a reader c opened from here on,
+// until the function it returns puts back the answer it found. It is for tests alone.
+func (c *Client) AnswerReaderReadsForTest(answer ReaderReadAnswer) (restore func()) {
+	previous := c.readerReads.Swap(&answer)
+	return func() { c.readerReads.Store(previous) }
+}
+
 type streamReadStep uint8
 
 const (
