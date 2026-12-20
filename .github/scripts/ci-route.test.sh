@@ -525,11 +525,11 @@ class Routes(unittest.TestCase):
                "(steps.route.outputs.route == 'named' && inputs.job != 'test-arm64')) }}\n", "")],
              "pull request", [arm], [targets, arm]),
             ("a second targets gate duplicates only release",
-             [('      # These routes admit no arm64 leg: keep the same graph command here without widening their\n',
+             [("      # Routes with no arm64 leg run the graph checks here; no job condition reads this step.\n",
                '      - name: Duplicate the graph checks on release\n'
                "        if: ${{ steps.route.outputs.route == 'release' }}\n"
                f'        run: {GRAPH_COMMAND}\n'
-               '      # These routes admit no arm64 leg: keep the same graph command here without widening their\n')],
+               "      # Routes with no arm64 leg run the graph checks here; no job condition reads this step.\n")],
              "release at a tag", [targets], [targets, targets]),
         ):
             with self.subTest(label=label):
