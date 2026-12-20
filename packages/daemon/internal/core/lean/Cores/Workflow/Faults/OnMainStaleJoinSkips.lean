@@ -159,12 +159,12 @@ theorem skip_leaves : ((skipSettle classB).s.tasks.getD 1 default).state = TaskP
 theorem fields_id : ((fieldsSettle classB).s.tasks.getD 1 default).id ≠ bTask.id := by
   decide +kernel
 
-/-- `rejoins_on_main` refuses today's settle: `b` is on main, the stale-join rejoin takes it, and today's settle leaves
-it passed. -/
+/-- `rejoins_on_main` refuses today's settle: `b` is on main, the stale-join rejoin takes it, no task verifies, and
+today's settle leaves it passed. -/
 theorem refutes_skip : ¬ RejoinsOnMain skipSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -, -⟩ := facts
-  have hs := (h classB hN ha hl 1 (by decide) hm hR hok).2.2.2.2.2.2.1
+  have hs := (h classB hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).2.2.2.2.2.2.1
   rw [skip_leaves] at hs
   exact absurd hs (by decide)
 
@@ -173,7 +173,7 @@ theorem refutes_skip : ¬ RejoinsOnMain skipSettle := by
 theorem refutes_fields : ¬ RejoinsOnMain fieldsSettle := by
   intro h
   obtain ⟨hN, ha, hl, hm, hR, hok, -, -⟩ := facts
-  have hid := (h classB hN ha hl 1 (by decide) hm hR hok).1
+  have hid := (h classB hN ha hl 1 (by decide) hm hR hok (by decide +kernel)).1
   exact fields_id hid
 
 /-- info: 'Workflow.Faults.OnMainStaleJoinSkips.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/

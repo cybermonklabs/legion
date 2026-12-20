@@ -13,16 +13,17 @@ Before it, such a task waited at the merge's gate forever: the settle's last pas
 its own pull request merged), its gate needed its own coverage (`passedHeadCurrent` through `containsAttestationHeads`),
 which a read that lacks an input never gives, and nothing else moves a task that waits for attestation at the gate.
 `Faults/MergedGateWaits.lean` plants that gate. The copy's gate (`mergeAttested`) now lets such a task through wherever
-each other task is done or stands as on main, and the move on takes it to its merge, whose entry takes the merge already
-made (`takeMerge`) where the issue's pull request merged to main.
+no other task blocks it (`gateInputBlocked`: each other task is done or stands as on main, and no done attester's own
+evidence is stale), and the move on takes it to its merge, whose entry takes the merge already made (`takeMerge`) where
+the issue's pull request merged to main.
 
 - `mergeAttested_stands`: the statement over a gate (`StandsMergedAtGate`), which the copy's gate meets.
 - `gate_frame`: every other case of the gate is as it was: for a task whose own pull request did not merge to main, the
-  gate opens exactly where each other task is done or stands as on main and the task's attestation is complete, and
-  wherever the gate is read its stepping is the rounds, then the task's ancestry read (`mergeAttested_reads`).
+  gate opens exactly where no other task blocks it and the task's attestation is complete, and wherever the gate is read
+  its stepping is the rounds, then the task's ancestry read (`mergeAttested_reads`).
 - `merged_never_waits`: from every stepping whose task ids are distinct, a task that waits for attestation at the
-  merge's gate, whose own pull request merged to main and each other task of which is done or stands as on main, is not
-  held there: its wait is left and the move on is the entry of its next place (`MovesFrom`, `Entry`).
+  merge's gate, whose own pull request merged to main and which no other task blocks after the finish, is not held
+  there: its wait is left and the move on is the entry of its next place (`MovesFrom`, `Entry`).
 - `merged_gate_takes_merge`: under the loader's contract on a `Settle`'s state (`GatePullLoaded`, LEGION's decision of
   2026-12-17 05:01Z: a task at its merge's gate has its own pull request loaded), the move of such a task (`MergedAtGate`:
   its merge next, no link holding the close, no hold of the owner's retro) takes the merge already made: the task is
@@ -89,24 +90,6 @@ theorem finishAttested_pull (st : Stepping) (j : Nat) :
       onMainByOwnPullRequest (st.s.tasks.getD j default) := by
   rcases (finishAttested_tasks st).2.2 j with h | h <;> rw [h] <;> exact ⟨rfl, rfl⟩
 
-/-- A task done or standing as on main before the finish is so after it: the finish makes tasks done and changes no
-other task. -/
-theorem finishAttested_others (st : Stepping) (id : String)
-    (ho : ∀ u ∈ st.s.tasks, u.id ≠ id → inputDone u = true) :
-    ∀ u ∈ (finishAttested st).s.tasks, u.id ≠ id → inputDone u = true := by
-  intro u hu hne
-  obtain ⟨i, hi, rfl⟩ := List.getElem_of_mem hu
-  have hl := (finishAttested_tasks st).1
-  have hi' : i < st.s.tasks.length := by omega
-  have hget : (finishAttested st).s.tasks[i] = (finishAttested st).s.tasks.getD i default := by
-    simp [List.getD_eq_getElem?_getD, hi]
-  rw [hget] at hne ⊢
-  rcases (finishAttested_tasks st).2.2 i with h | h
-  · rw [h] at hne ⊢
-    exact ho _ (getD_mem hi') hne
-  · rw [h]
-    simp [inputDone, isDone]
-
 /-- From every stepping whose task ids are distinct, on a plan that attests: a task that waits for attestation, as at
 the merge's gate (its line merges, its place is its last step, a place of its line after it; elsewhere the pass holds
 nothing), whose own pull request merged to main, and no other task of which blocks the gate after the finish
@@ -154,15 +137,16 @@ def GatePullLoaded (s : State) : Prop :=
 instance (s : State) : Decidable (GatePullLoaded s) := by unfold GatePullLoaded; infer_instance
 
 /-- The case of the task at `j` of `x` that waits for attestation at its merge's gate, whose own pull request merged to
-main, each other task done or standing as on main: distinct task ids on a plan that attests; the place after its last
+main, no other task blocking the gate after the finish (`gateInputBlocked`: each other task done or standing as on
+main, and no done attester's own evidence stale): distinct task ids on a plan that attests; the place after its last
 step is its merge; no link holds the issue's close (`closeHeld`); and no hold of the owner's retro applies at the merge
 (`retroHoldOf`, which an entry reads before it takes a merge). -/
 def MergedAtGate (x : Stepping) (j : Nat) : Prop :=
   let T := x.s.tasks.getD j default
   j < x.s.tasks.length ∧ (x.s.tasks.map (·.id)).Nodup ∧ x.s.attests = true ∧ GateRead T ∧
     T.wait = WaitAttestation ∧ T.state ≠ TaskPassed ∧ onMainByOwnPullRequest T = true ∧
-    (∀ u ∈ x.s.tasks, u.id ≠ T.id → inputDone u = true) ∧ x.s.closeHeld = false ∧
-    (stepAt T (T.«at» + 1)).1.phase = Merging ∧
+    (∀ u ∈ (finishAttested x).s.tasks, u.id ≠ T.id → gateInputBlocked (finishAttested x).s u = false) ∧
+    x.s.closeHeld = false ∧ (stepAt T (T.«at» + 1)).1.phase = Merging ∧
     (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false
 
 instance (x : Stepping) (j : Nat) : Decidable (MergedAtGate x j) := by unfold MergedAtGate; infer_instance
