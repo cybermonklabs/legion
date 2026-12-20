@@ -36,7 +36,9 @@ func TestBlockPathVisitsInProportionToItsPath(t *testing.T) {
 	if os.Getenv(blockPathProbeEnv) != "" {
 		t.Fatal("a counted child must not start another counted binary")
 	}
-	storetest.SkipWithoutDatabase(t)
+	if os.Getenv(storetest.DatabaseURLEnv) == "" {
+		t.Skip(storetest.DatabaseURLEnv + " is not set")
+	}
 
 	// Build once and subtract a child that stops just before the call. The counted child
 	// makes the weak load rendering and settlement deterministic before the two paths split.
