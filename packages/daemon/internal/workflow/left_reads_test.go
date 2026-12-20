@@ -94,6 +94,9 @@ func TestALeaveKeepsEveryRowItsTableKeeps(t *testing.T) {
 
 	rig.stands(waitRoot, phase.Done, "backlog")
 	standing := standingIDs(rig, slices.Collect(maps.Values(ids)))
+	if !standing[ids[record.OutboxKindGatewayClass]] {
+		t.Error("the waiting gateway-class row is gone after the issue left; want it kept")
+	}
 	for _, kind := range kinds {
 		decision := leaveDecisions[kind]
 		if got, want := standing[ids[kind]], decision == keptByLeave; got != want {
@@ -122,6 +125,9 @@ var leaveDecisions = map[record.OutboxKind]leaveDecision{
 	// The move is the issue's status now, so no status write queued before it may land over it:
 	// dispatchIssue calls record.Store.DropStatusWrites before the leave.
 	record.OutboxKindDispatchStatus: droppedByMainsLeave,
+	// The write reads the issue's own Sandbox and its current class, or finishes if it is gone
+	// (runtime/sandbox/gateway_class.go:612-645,706-745).
+	record.OutboxKindGatewayClass: keptByLeave,
 	// Each of the rest is still owed after the leave, or ends at its own run on a fence or a bound.
 	record.OutboxKindSupervise:             keptByLeave,
 	record.OutboxKindIssueSuspend:          keptByLeave,
@@ -235,6 +241,7 @@ func waitingPayloads(t *testing.T, now time.Time) map[record.OutboxKind]record.O
 		record.TaskBranch{Generation: waitGeneration, Task: "t1", Attempt: 1},
 		record.TaskPullRequestsClose{Generation: waitGeneration, Numbers: []int{waitChildNumber}, Comment: "Merged in #42."},
 		record.TaskCopyRemove{Task: "gone", Branch: branch + ".gone"},
+		record.GatewayClass{Issue: waitRoot},
 		record.CheckWakeDue{Look: 1, OpenedAt: now, WakeAt: now, Reason: "the wake the checking agent named"},
 		record.CheckLook{Look: 1, OpenedAt: now},
 		record.CheckBound{OpenedAt: now},
