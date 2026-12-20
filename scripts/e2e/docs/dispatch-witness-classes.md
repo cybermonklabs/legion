@@ -41,9 +41,12 @@ The library guide defines entry selection, dependency resolution and byte compar
 A failed closure stops before `install`.
 The step also runs when both commits select the checkout, so `--allow-dirty` does not hide a changed closure file.
 
-The driver sets `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the resolved commits.
-Thus a baseline can run main's actual runtime with a later harness rather than labelling the later runtime as main.
+The driver sets `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the resolved commits, so a record never labels one runtime as another.
 Build B always comes from its exact `--build-b` commit through the repository's build helper.
+
+The harness waits for each server's schema-admission re-check by the count its test hook serves, `GET /api/v1/artifacts/_test/schema-rechecks` (`packages/dispatch/e2e/witness/recheck.ts`), which cybermonklabs/legion#10276 added.
+A source or build B from before that merge, every release cut before it among them, answers that hook 404, and every row that waits for a re-check fails; only `witness control:observer`, `witness control:store-gate` and the three `C-programmatic` rows wait for none.
+So with this harness, the source and build B are commits from that merge on; a baseline of an older runtime runs that runtime's own harness (`--harness-commit` equal to `--source-commit`).
 
 ## Inputs and machine
 
@@ -65,7 +68,7 @@ Run builds and browser rows in a build Job rather than an issue pod.
 - `--build-b <commit>` optionally selects B's exact build and requires `--processes 2`.
 
 - `--source-commit <commit>` and `--harness-commit <commit>` default to the checkout's commit.
-  A baseline using main's runtime and the head's harness supplies both explicitly.
+  A baseline using main's runtime and the head's harness supplies both explicitly, from a main that serves the re-check count ("Source and harness").
 
 - `--pg-bin <dir>` defaults to `DISPATCH_E2E_PG_BIN`, then `pg_config --bindir`.
 
@@ -76,13 +79,15 @@ Run builds and browser rows in a build Job rather than an issue pod.
 Both drivers source [`lib/dispatch-driver.sh`](lib/dispatch-driver.md) for checkout evidence, work isolation under `--out/work`, the Playwright command and result copying.
 This driver chooses Chromium, the spec and narrowing pattern, `witness-report.json` and the flat `results/` destination.
 
+Each `<...-commit>` below that a run's servers build from, the source and build B, serves the re-check count.
+
 ```bash
 bash scripts/e2e/dispatch-witness-classes.sh --out "$TMPDIR/witness-one" \
-  --source-commit <main-commit> --harness-commit <harness-commit> \
+  --source-commit <source-commit> --harness-commit <harness-commit> \
   --grep 'witness control:(observer|store-gate)'
 bash scripts/e2e/dispatch-witness-classes.sh --out "$TMPDIR/witness-two-builds" \
-  --processes 2 --build-b <earlier-build-commit> \
-  --source-commit <main-commit> --harness-commit <harness-commit> \
+  --processes 2 --build-b <build-b-commit> \
+  --source-commit <source-commit> --harness-commit <harness-commit> \
   --grep 'witness L-checked-bullet-list-only'
 ```
 
