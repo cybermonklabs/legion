@@ -183,6 +183,8 @@ cat > "$work/bin/bazel" <<'STUB'
 ints=0 cancelled='' bep=''
 interrupted() {
   ints=$((ints + 1))
+  # The first SIGINT's time, on the clock the harness took the launch's: when it was handled.
+  [ "$ints" -ne 1 ] || printf '%s\n' "$EPOCHREALTIME" > "$STUB_ORDINARY_STALL/sigint_at"
   echo "SIGINT $ints" >> "$STUB_ORDINARY_STALL/signals"
   [ -z "$bep" ] || printf '{"id":{"progress":{"opaqueCount":%s}},"progress":{"stderr":"Bazel caught interrupt signal' "$ints" >> "$bep"
   if [ -z "$cancelled" ]; then
@@ -274,12 +276,17 @@ case "$command" in
       # each of the first two only cancels the run, and the client exits 8, Bazel's interrupted (a
       # third would kill its server hard, and is only logged). The run ends $STUB_CANCEL_SECONDS
       # (2 by default) after the first SIGINT, or, where $STUB_END_AT_SECOND is set, at the second
-      # SIGINT, so a case that sends two signals need not time the client's exit between them. It
-      # never outlives 300 s, so a broken step that never signals it leaves it no longer.
+      # SIGINT, so a case that sends two signals need not time the client's exit between them; and
+      # where $STUB_HOLD names a file, not before that file exists, so the harness can keep it
+      # running past a signal it is still to forward. It never outlives 300 s, so a broken step
+      # that never signals it leaves it no longer. It writes the time it started, ready_at, on the
+      # clock the harness took the launch's.
       trap 'echo SIGTERM >> "$STUB_ORDINARY_STALL/signals"' TERM
       printf '%s\n' '{"id":{"started":{}},"started":{"uuid":"stalled-run","command":"test"}}' > "$bep"
+      printf '%s\n' "$EPOCHREALTIME" > "$STUB_ORDINARY_STALL/ready_at"
       echo "$$" > "$STUB_ORDINARY_STALL/pid"
-      until { [ -n "$cancelled" ] && [ "$SECONDS" -ge "$cancelled" ]; } || [ "$SECONDS" -ge 300 ]; do
+      until { [ -n "$cancelled" ] && [ "$SECONDS" -ge "$cancelled" ] && { [ -z "${STUB_HOLD:-}" ] || [ -e "$STUB_HOLD" ]; }; } ||
+        [ "$SECONDS" -ge 300 ]; do
         sleep 0.2
       done
       [ -n "$cancelled" ] || echo "no SIGINT in 300 s" >> "$STUB_ORDINARY_STALL/signals"
@@ -457,7 +464,7 @@ new_case() {
     STUB_TEST_WORK_JSON LEGION_RUN_FUZZ_ITERS LEGION_KEPT_PROPERTY_RUNS \
     CI_LEG_MACHINE_SNAPSHOT STUB_IMAGE_PLATFORM STUB_IMAGE_MISSING STUB_BROWSER_EXIT STUB_BROWSER_OUTPUT \
     BROWSER_IMAGE BROWSER_CONTAINER_OPTIONS STUB_OMP_REPO STUB_ORDINARY_STALL STUB_CANCEL_SECONDS \
-    STUB_END_AT_SECOND CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
+    STUB_END_AT_SECOND STUB_HOLD CI_LEG_DEADLINE_MARGIN_SECONDS ends_by deadline_at leftovers_by
   event=pull_request
   ref=refs/pull/7/merge
   actions=true
@@ -1248,8 +1255,9 @@ marked() {
 # the stand-in started no later), $sigint_after (the seconds until it saw the stand-in log its
 # first SIGINT, where it did before any probe), $probed (yes where it sent the probe; ended where
 # the step ended before its Bazel wrote its pid), $term_alive (in a cap run, yes where the
-# stand-in still ran when the SIGTERM went), $outlasted (in a case with `deadline_at`, why the run
-# shows nothing of the deadline: here, a stand-in that never started while the step still ran;
+# stand-in still ran when its hold ended, 10 s after the SIGTERM), $outlasted (in a case with
+# `deadline_at`, why the run shows nothing of the deadline: here, a stand-in that never started
+# while the step still ran;
 # deadline_step sets it too), $signals (what the stand-in logged), $seen (1 when the marker is
 # found on the running stand-in; a plain step can end before any read, so the stall cases show the
 # scan sees the step's processes) and $left.
@@ -1263,7 +1271,10 @@ run_step() {
   mkdir -p "$temp/stall"
   [ "$how" = plain ] || stall=$temp/stall
   # A background command of this harness would start with SIGINT and SIGQUIT ignored; the runner
-  # starts a step with both at their defaults, so env restores them.
+  # starts a step with both at their defaults, so env restores them. The launch's time, on the
+  # clock the stand-in writes its start and first SIGINT with, so a late read of either does not
+  # move it.
+  launch_t=$EPOCHREALTIME
   (cd "$at" && exec env --default-signal=INT,QUIT -u ENVOY_SMOKE_IMAGE -u ENVOY_SMOKE_HELD_PORT_IMAGE \
     -u LEGION_ENVOY_STACK_BIN RUNNER_TEMP="$temp" GITHUB_RUN_ID=4711 GITHUB_RUN_ATTEMPT=2 GITHUB_SHA="$head_sha" \
     GITHUB_EVENT_NAME="$event" GITHUB_REF="$ref" GITHUB_ACTIONS="$actions" GITHUB_JOB=test-arm64 PATH="$work/bin:$PATH" \
@@ -1284,6 +1295,10 @@ run_step() {
     done
     started_after=$((SECONDS - launched))
     [ ! -s "$temp/stall/pid" ] || ready=yes
+    [ ! -s "$temp/stall/ready_at" ] || started_after=$(since_launch "$(< "$temp/stall/ready_at")")
+    # CI_LEG_TEST_OBSERVER_DELAY: a fault for the harness's own controls, a reader slow by that
+    # many seconds after it sees the stand-in start.
+    sleep "${CI_LEG_TEST_OBSERVER_DELAY:-0}"
     # One file, not a scan of /proc: the marker on the stand-in shows the scan can see the step.
     seen=$({ grep -lsxzF -- "CI_LEG_TEST_MARK=$mark" "/proc/$(cat "$temp/stall/pid" 2> /dev/null || true)/environ" || true; } | wc -l | tr -d ' ')
     if [ -n "${deadline_at:-}" ] && [ -z "$ready" ] && kill -0 "$shell" 2> /dev/null; then
@@ -1304,6 +1319,7 @@ run_step() {
       done
       if grep -qx 'SIGINT 1' "$temp/stall/signals" 2> /dev/null; then
         sigint_after=$((SECONDS - launched))
+        [ ! -s "$temp/stall/sigint_at" ] || sigint_after=$(since_launch "$(< "$temp/stall/sigint_at")")
       else
         kill -INT "$shell" 2> /dev/null || true
         probed=yes
@@ -1323,16 +1339,19 @@ run_step() {
     cap)
       # The deadline's SIGINT has reached the stand-in (above). The runner's SIGINT, and its SIGTERM
       # only once the stand-in has logged that SIGINT as its second, so the two cannot arrive
-      # together; the stand-in's cancel takes `STUB_CANCEL_SECONDS` after its first SIGINT, so it
-      # still runs to log a third forward, which $term_alive records.
+      # together. With $STUB_HOLD the stand-in stays until the harness writes that file, 10 s after
+      # the SIGTERM, so it still runs to log a third forward wherever ci-leg.sh's trap takes that
+      # SIGTERM within 10 s; $term_alive records that it still ran when the hold ended.
       kill -INT "$shell" 2> /dev/null || true
       until grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null || [ "$SECONDS" -ge "$end_by" ]; do
         sleep 0.1
       done
       if grep -qx 'SIGINT 2' "$temp/stall/signals" 2> /dev/null; then
         kill -TERM "$shell" 2> /dev/null || true
+        [ -z "${STUB_HOLD:-}" ] || sleep 10
         pid=$(cat "$temp/stall/pid" 2> /dev/null || true)
         { [ -n "$pid" ] && kill -0 "$pid" 2> /dev/null; } && term_alive=yes || term_alive=no
+        [ -z "${STUB_HOLD:-}" ] || touch "$STUB_HOLD"
       fi
       ;;
   esac
@@ -1360,6 +1379,12 @@ run_step() {
   signals=$(cat "$temp/stall/signals" 2> /dev/null || true)
   out=$(< "$work/out")
   err=$(< "$work/err")
+}
+
+# since_launch <EPOCHREALTIME>: the whole seconds from run_step's launch ($launch_t) to that time,
+# rounded down.
+since_launch() {
+  awk -v a="$1" -v b="$launch_t" 'BEGIN { printf "%d\n", a - b }'
 }
 
 # deadline_step <checkout> <step text> <how>: run_step for a case that holds the step to ci-leg.sh's
@@ -1394,7 +1419,7 @@ deadline_step() {
       echo "  $outlasted"
       break
     elif [ "$probed" = yes ] && [ $((started_after + 1)) -lt "$at" ]; then
-      outlasted="the deadline fired after Bazel started ($started_after s, deadline $at s) and its SIGINT never reached it; status \"$(cat "$temp/leg/ordinary/status" 2> /dev/null || echo none)\""
+      outlasted="no deadline SIGINT reached Bazel, which started $started_after s after the launch, before its $at s deadline; status \"$(cat "$temp/leg/ordinary/status" 2> /dev/null || echo none)\""
       echo "  $outlasted"
       break
     elif [ -n "$probed" ]; then
@@ -1408,6 +1433,14 @@ deadline_step() {
       # The deadline fired as the setup ended and its SIGINT still reached Bazel: no time to judge.
       why="ci-leg.sh's setup ran $((started_after - at)) s past the $at s deadline (an overloaded box): its Bazel started $started_after s after the step"
     elif [ $((at - started_after)) -lt "$room" ]; then
+      # Too little room makes the wall-time floor unusable, but not a late cut: a SIGINT past the
+      # deadline's 10 s, or a wall time past its ceiling, is judged here.
+      wall=$(cat "$temp/leg/ordinary/wall-seconds" 2> /dev/null || echo 0)
+      if [ "${sigint_after:-0}" -gt $((at + 10)) ] || [ "$wall" -gt $((at - started_after + 6)) ] 2> /dev/null; then
+        outlasted="the deadline landed late: its SIGINT reached Bazel ${sigint_after:-?} s after the launch, and the wall time is $wall s, against the $at s deadline and a $started_after s setup"
+        echo "  $outlasted"
+        break
+      fi
       why="ci-leg.sh's setup ended $((at - started_after)) s before the $at s deadline, under the $room s the case's wall-time bounds need"
     fi
     [ -n "$why" ] || break
@@ -1512,11 +1545,12 @@ select_leg test-arm64 1 '["//:pass_test"]' '[]' '.legs["test-arm64"]["1"].step_m
 leg service test-arm64 1
 # Times: the deadline's SIGINT by 10 s (this case reads no wall time, so its deadline is the short
 # one), the harness's SIGINT as soon as the stand-in logs it, its SIGTERM once the stand-in logs
-# that as its second. The client stays 15 s after its first SIGINT, so it still runs when the
-# SIGTERM goes and could log a third forward, and the step ends well inside the 40 s after the
-# launch that `ends_by` allows, which holds the deadline too. Where the deadline fired during the
-# setup, deadline_step runs the step again with both later.
-export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=15
+# that as its second. The client stays until the harness writes $STUB_HOLD, 10 s after the
+# SIGTERM, so it still runs when ci-leg.sh's trap takes that SIGTERM and could log a third forward;
+# the step ends well inside the 40 s after the launch that `ends_by` allows, which holds the
+# deadline too. Where the deadline fired during the setup, deadline_step runs the step again with
+# both later.
+export CI_LEG_DEADLINE_MARGIN_SECONDS=110 STUB_CANCEL_SECONDS=6 STUB_HOLD="$temp/stall/release"
 deadline_at=10 ends_by=40 deadline_step "$root" "$step_text" cap
 check "ci-leg.sh's setup finished before the deadline, so its SIGINT reached a running Bazel" \
   "$(is "$outlasted" '')"
