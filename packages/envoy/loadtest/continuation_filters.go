@@ -67,11 +67,6 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 	if err := conn.QueryRow(ctx, `select l, count(*)::int from issues, unnest(labels) l group by l order by 2 desc, 1 limit 1`).Scan(&label, &labelCount); err != nil {
 		return nil, nil, fmt.Errorf("read the label most issues hold: %w", err)
 	}
-	var parent string
-	var children int
-	if err := conn.QueryRow(ctx, `select parent_key, count(*)::int from issues where parent_key is not null group by 1 order by 2 desc, 1 limit 1`).Scan(&parent, &children); err != nil {
-		return nil, nil, fmt.Errorf("read the issue with the most children: %w", err)
-	}
 	var from time.Time
 	var kept int
 	if err := conn.QueryRow(ctx, `with t as (select percentile_disc(0.1) within group (order by updated_at) as f from issues)
@@ -111,20 +106,20 @@ func filterForms(ctx context.Context, conn *pgx.Conn, c *continuationClient, cor
 	}
 	notes = append(notes,
 		fmt.Sprintf("label=%s is held by %d issues", label, labelCount),
-		fmt.Sprintf("parent=%s has %d children", parent, children),
 		fmt.Sprintf("advances=%s: the corpus counts %d issues", advances.ID, advances.Issues),
-		fmt.Sprintf("updated_from=%s keeps %d issues by SQL", from.UTC().Format(time.RFC3339Nano), kept),
-		fmt.Sprintf("pinned=true: the corpus says %s pins %d issues", corpus.PinnedBy, corpus.Pinned))
+		fmt.Sprintf("updated_from=%s keeps %d issues by SQL", from.UTC().Format(time.RFC3339Nano), kept))
+	updated := "updated_from=" + url.QueryEscape(from.UTC().Format(time.RFC3339Nano))
 	forms := []filterForm{
 		{"none", ""},
 		{"open", "open=true"},
 		{"label", "label=" + url.QueryEscape(label)},
-		{"parent", "parent=" + url.QueryEscape(parent)},
 		{"priority", "priority=" + priority},
 		{"priority-none", "priority=none"},
+		{"priority-all", "priority=0&priority=1&priority=2&priority=3&priority=none"},
 		{"advances", "advances=" + url.QueryEscape(advances.ID)},
-		{"updated", "updated_from=" + url.QueryEscape(from.UTC().Format(time.RFC3339Nano))},
-		{"pinned", "pinned=true"},
+		{"advances-all", "advances=none&advances=any"},
+		{"updated", updated},
+		{"updated-label", updated + "&label=" + url.QueryEscape(label)},
 		{"route-no-holder", "route_status=no_holder"},
 	}
 	return forms, notes, nil
@@ -159,6 +154,8 @@ func runContinuationFilters(args []string) error {
 	requests := fs.Int("requests", 50, "first pages a group")
 	quietWait := fs.Duration("quiet-wait", 2*time.Hour, "the most the waits for a quiet database take together")
 	node := fs.String("node", "", "the node the run's pod runs on")
+	limitedFile := fs.String("limited-token-file", "", "file holding the bearer of a caller who may read only the project's list")
+	limitedCaller := fs.String("limited-caller", "", "that caller's login")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -169,10 +166,11 @@ func runContinuationFilters(args []string) error {
 	if err != nil {
 		return err
 	}
-	var pg, token string
+	var pg, token, limitedToken string
 	if err := readRequiredCredentials(
 		credentialFile{"-pg", "-pg-file", *pgFile, &pg},
 		credentialFile{"-token", "-token-file", *tokenFile, &token},
+		credentialFile{"-limited-token", "-limited-token-file", *limitedFile, &limitedToken},
 	); err != nil {
 		return err
 	}
@@ -187,6 +185,7 @@ func runContinuationFilters(args []string) error {
 	defer func() { _ = conn.Close(context.Background()) }()
 	db := continuationDB{conn: conn}
 	client := newContinuationClient(baseURL, token)
+	limited := newContinuationClient(baseURL, limitedToken)
 	gate := &quietGate{
 		read: db.active, now: time.Now, out: os.Stdout, bound: *quietWait,
 		sleep: func(ctx context.Context, d time.Duration) bool { return sleepUntil(ctx, time.Now().Add(d)) },
@@ -214,18 +213,38 @@ func runContinuationFilters(args []string) error {
 	if err := write(); err != nil {
 		return err
 	}
+	everyone, err := client.get(ctx, continuationIssues.Path+"?limit=1", "limited-count")
+	if err != nil {
+		return err
+	}
+	readable, err := limited.get(ctx, continuationIssues.Path+"?limit=1", "limited-count")
+	if err != nil {
+		return err
+	}
+	summary.Notes = append(summary.Notes, fmt.Sprintf("the limited caller %s may read %d issues and may not read %d (%s reads %d; answers %s and %s)",
+		*limitedCaller, readable.Total, everyone.Total-readable.Total, *caller, everyone.Total, everyone.answer(), readable.answer()))
+	fmt.Printf("continuation-filters: %s\n", summary.Notes[len(summary.Notes)-1])
 	projectPath := newContinuationProjectList(*project).Path
 	type plan struct {
 		name, target string
+		client       *continuationClient
 	}
 	var plans []plan
 	for _, sort := range []string{"status", "rank"} {
 		for _, form := range forms {
 			plans = append(plans,
-				plan{"issues-" + sort + "-" + form.Name + "-cont", filterTarget(continuationIssues.Path, sort, form, true)},
-				plan{"issues-" + sort + "-" + form.Name + "-plain", filterTarget(continuationIssues.Path, sort, form, false)},
-				plan{"project-" + sort + "-" + form.Name + "-cont", filterTarget(projectPath, sort, form, true)})
+				plan{"issues-" + sort + "-" + form.Name + "-cont", filterTarget(continuationIssues.Path, sort, form, true), client},
+				plan{"issues-" + sort + "-" + form.Name + "-plain", filterTarget(continuationIssues.Path, sort, form, false), client},
+				plan{"project-" + sort + "-" + form.Name + "-cont", filterTarget(projectPath, sort, form, true), client})
 		}
+	}
+	for _, form := range forms {
+		if form.Name != "priority" && form.Name != "priority-none" {
+			continue
+		}
+		plans = append(plans,
+			plan{"limited-status-" + form.Name + "-cont", filterTarget(continuationIssues.Path, "status", form, true), limited},
+			plan{"limited-status-" + form.Name + "-plain", filterTarget(continuationIssues.Path, "status", form, false), limited})
 	}
 	for _, p := range plans {
 		if _, err := gate.wait(ctx, p.name); err != nil {
@@ -237,7 +256,7 @@ func runContinuationFilters(args []string) error {
 		}
 		g := filterGroup{Name: p.name, Target: p.target, Start: pages, StartedAt: time.Now().UTC(), Statuses: map[string]int{}}
 		for range *requests {
-			page, err := client.get(ctx, p.target, p.name)
+			page, err := p.client.get(ctx, p.target, p.name)
 			// A first page past the client's 2 minutes is recorded, and a group stops at its second.
 			var timeout net.Error
 			if errors.As(err, &timeout) && timeout.Timeout() {
