@@ -804,11 +804,14 @@ func checkRepositories(repositories, accounts []string, refuse func(field, why s
 // JSON Web Token is no installation's, where a routed App's airlock holds a slot for each account,
 // which the proxy chooses among. Each entry is OWNER/* or OWNER/REPO, OWNER a GitHub login and
 // REPO a name GitHub can hold, and, for a profile with a github block, OWNER one of its accounts,
-// since no token of the App reaches a repository of another. Each refusal names the entry by its
-// index and as written. Whether the profile is behind a kind, which only a routed profile behind
-// the proxy can be chosen by, is the policy load's to refuse (ProxyFaults), since the kind is
-// often its source's proxy tag, which no file holds; checkMinted has refused serves on a dpop
-// block.
+// since no token of the App reaches a repository of another. A block that lists its repositories
+// mints tokens of those alone, so each entry is one of them as OWNER/REPO, without regard to case:
+// OWNER/*, or a repository the list does not name, would route to the profile a call its token
+// cannot reach, which GitHub answers 404 where the proxy refuses an unserved repository by name.
+// Each refusal names the entry by its index and as written. Whether the profile is behind a kind,
+// which only a routed profile behind the proxy can be chosen by, is the policy load's to refuse
+// (ProxyFaults), since the kind is often its source's proxy tag, which no file holds; checkMinted
+// has refused serves on a dpop block.
 func (e profileEntry) checkServes(refuse func(field, why string) error) error {
 	if e.Serves == nil {
 		return nil
@@ -834,6 +837,9 @@ func (e profileEntry) checkServes(refuse func(field, why string) error) error {
 		}
 		if e.GitHub != nil && !slices.Contains(accounts, login) {
 			return refuse(field, fmt.Sprintf("%q is a repository of %s, which github.accounts does not name", entry, login))
+		}
+		if e.GitHub != nil && len(e.GitHub.Repositories) > 0 && !slices.ContainsFunc(e.GitHub.Repositories, func(listed string) bool { return strings.EqualFold(listed, entry) }) {
+			return refuse(field, fmt.Sprintf("%q is not one of github.repositories, the repositories this profile's tokens are minted for, so the proxy would send it calls its token cannot reach; name each listed repository as OWNER/REPO", entry))
 		}
 	}
 	return nil

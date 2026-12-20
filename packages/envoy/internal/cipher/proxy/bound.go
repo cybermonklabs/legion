@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -514,11 +515,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// anything of it is sent. The chosen secret and slot replace chosen for the decision, the
 	// swap, the watcher and the call line, and secret becomes the chosen secret's values.
 	var account githubAccount
-	// A GraphQL request, read once, bounded, and put back for the call (readGitHubGraphQL): every
-	// reader of the call reads this one parse. The zero value for every other request.
-	graphql := readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
-	if routed := githubRoutedFor(rules, info, chosen, values); holdsPlaceholder && routed != nil {
-		picked, refusal := s.chooseGitHubAccount(r.Context(), r, graphql, routed, githubOwnerLookup{s})
+	if routed := githubRoutedFor(rules, info, chosen, values, s.gitHubAPIHost); holdsPlaceholder && routed != nil {
+		// The GraphQL request of a call the chooser decides, read once, bounded, and put back for
+		// the call (readGitHubGraphQL); every other call's body streams to its service unread.
+		graphql := readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		// Each owner lookup is a call GitHub counts against an installation, so it writes the call
+		// line every call writes, marked owner_lookup (ownerLookupFields).
+		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
+			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: asked.secret, slot: asked.slot, way: rules.Lookup(asked.secret).Way}}
+			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
+		}}
+		picked, refusal := s.chooseGitHubAccount(r.Context(), r, graphql, routed, owners)
 		if refusal != nil {
 			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
 			return
@@ -1493,6 +1500,26 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 		fields = append(fields, "reason", reason)
 	}
 	return answer.ClipFields(fields)
+}
+
+// ownerLookupFields is the call line of one owner lookup the chooser sent GitHub for a call
+// (githubOwnerLookup): the call's own answer id and grant, the secret and slot the lookup went
+// under, GET /repositories/{id} on GitHub's API host, GitHub's status as both the line's status and
+// its upstream_status, the slot's account and installation, and owner_lookup, which tells it from
+// the call's own line. GitHub counts each lookup against the installation as it counts any call.
+func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
+	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
+	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
+	if asked.status != 0 {
+		fields = append(fields, "upstream_status", asked.status)
+	}
+	if asked.account != "" {
+		fields = append(fields, "account", asked.account)
+	}
+	if asked.installation != 0 {
+		fields = append(fields, "installation", asked.installation)
+	}
+	return fields
 }
 
 // kindBinds is whether a kind binds host on port: port 443, a kind that exists and whose hosts

@@ -35,6 +35,15 @@ import (
 // gitHubGitHost is the host GitHub serves a repository's git transport on, at /{owner}/{repo}.
 const gitHubGitHost = "github.com"
 
+// gitHubUploadsHost is the host GitHub takes release assets on.
+const gitHubUploadsHost = "uploads.github.com"
+
+// isGitHubHost reports whether host is one of GitHub's own: its API host (apiHost, the configured
+// one), the git host, and the uploads host.
+func isGitHubHost(host, apiHost string) bool {
+	return host == apiHost || host == gitHubGitHost || host == gitHubUploadsHost
+}
+
 // The codes of the chooser's refusals, each answered before anything of the request reaches
 // GitHub and before any secret is sent. Every one is 400 but GITHUB_REPOSITORY_NOT_SERVED's 403,
 // a request the grant may not make where the others are requests it did not say enough about.
@@ -119,14 +128,17 @@ func (a githubAccount) callFields() []any {
 // repositories it serves ("owner/*" or "owner/repo", lowercased), whether it is an App (its value
 // one installation token per account, in the slot requests.GitHubSlot(account)) or a token (its
 // value slot), the accounts an App holds a slot of, in slot order, and the tokens an owner lookup
-// is asked under: each slot token of an App, in slot order, or the token's value. Tokens are real
-// values, never written to a line.
+// is asked under: each slot token of an App, in slot order, or the token's value, with each
+// token's slot and the installation it is of (0 for a stored token), which the lookup's own call
+// line names. Tokens are real values, never written to a line.
 type routedSecret struct {
-	Name     string
-	Serves   []string
-	App      bool
-	Accounts []string
-	Tokens   []string
+	Name          string
+	Serves        []string
+	App           bool
+	Accounts      []string
+	Tokens        []string
+	Slots         []string
+	Installations []int64
 }
 
 // repositoryOwners is who owns a repository GitHub knows by id: the full name GitHub answers GET
@@ -171,13 +183,19 @@ func (n githubName) spelled() string {
 }
 
 // githubRoutedFor is the routed secrets the chooser hands a request carrying chosen's placeholder
-// to, and nil where it does not run. Where chosen's name is routed (its values hold serves), they
+// to, and nil where it does not run. It runs for GitHub's own hosts alone (isGitHubHost): a name of
+// GitHub installation slots bound to any other host - a test stand, a service that takes a GitHub
+// token - keeps the slot whose placeholder a request carries, as before the chooser, since no
+// GitHub repository is named there. Where chosen's name is routed (its values hold serves), they
 // are every routed name of the grant - one its connection still holds and whose kind binds the
 // request's host - in name order. Where chosen's name holds GitHub installation slots and serves
 // nothing, it is that name alone, serving "<account>/*" for each slot the grant holds of it, as an
 // installations name always reached each account it was installed on. Any other name - a token of
 // no serves, every name that is no GitHub secret - is no request of the chooser's.
-func githubRoutedFor(rules proxyrules.Rules, info connInfo, chosen pair, values map[string]requests.AirlockSecret) []routedSecret {
+func githubRoutedFor(rules proxyrules.Rules, info connInfo, chosen pair, values map[string]requests.AirlockSecret, apiHost string) []routedSecret {
+	if !isGitHubHost(info.host, apiHost) {
+		return nil
+	}
 	if len(values[chosen.name].Serves) == 0 {
 		var serves []string
 		for slot := range info.grant.Names[chosen.name].Slots {
@@ -214,18 +232,21 @@ func holdsInstallationSlot(slots map[string]string) bool {
 }
 
 // routedOf is the routed secret of name: its serves, whether it is an App, and the tokens an owner
-// lookup is asked under, read from its released values.
+// lookup is asked under, with their slots and installations, read from its released values.
 func routedOf(name string, serves []string, app bool, secret requests.AirlockSecret) routedSecret {
 	routed := routedSecret{Name: name, Serves: serves, App: app}
 	for _, slot := range slices.Sorted(maps.Keys(secret.Slots)) {
 		account, installation := strings.CutPrefix(slot, requests.SlotGitHubPrefix)
 		switch {
 		case app && installation:
-			routed.Tokens = append(routed.Tokens, secret.Slots[slot])
 			routed.Accounts = append(routed.Accounts, account)
 		case !app && slot == requests.SlotValue:
-			routed.Tokens = append(routed.Tokens, secret.Slots[slot])
+		default:
+			continue
 		}
+		routed.Tokens = append(routed.Tokens, secret.Slots[slot])
+		routed.Slots = append(routed.Slots, slot)
+		routed.Installations = append(routed.Installations, secret.GitHubScopes[slot].InstallationID)
 	}
 	return routed
 }
@@ -308,16 +329,17 @@ func parseGitHubGraphQL(body []byte) githubGraphQL {
 // call is sent with, from the request alone. It reads the names the request spells, in this
 // order: the Cipher-Repository header (OWNER/REPO); the REST path (/repos/{o}/{r}/…, /orgs/{o},
 // /users/{o}, /repositories/{id}/…, and git's /{o}/{r} on github.com); the GraphQL names
-// (graphQLNames); and the qualifiers of a REST search's q. Only where none of them names an
-// account does it read the repository ids of the node ids the GraphQL body holds. A repository
-// named by id is asked of GitHub (owners), and the full_name of the answer decides it, not which
-// secret could read it.
+// (graphQLNames); and the qualifiers of a REST search's q; then the repository ids of the node ids
+// the GraphQL body holds, beside the names or in their place. A repository named by id is asked of
+// GitHub (owners), and the full_name of the answer decides it, not which secret could read it.
 //
-// Every name must be one account (GITHUB_ACCOUNTS_MIXED else); the first decides the secret: the
-// one routed secret whose serves covers it (GITHUB_REPOSITORY_NOT_SERVED for none,
-// GITHUB_REPOSITORY_SERVED_TWICE for two), which must cover every other name too. An owner-only
-// name is covered by an "owner/*" entry alone. A request naming nothing is GITHUB_ACCOUNT_UNNAMED.
-// No name the request does not spell is read, the placeholder it carries least of all.
+// Every name, a node id's repository among them, must be one account (GITHUB_ACCOUNTS_MIXED
+// else): a call that names acme and carries the node id of beta's object is two accounts, as one
+// that names both is (plan D4). The first name decides the secret: the one routed secret whose
+// serves covers it (GITHUB_REPOSITORY_NOT_SERVED for none, GITHUB_REPOSITORY_SERVED_TWICE for
+// two), which must cover every other name too. An owner-only name is covered by an "owner/*"
+// entry alone. A request naming nothing is GITHUB_ACCOUNT_UNNAMED. No name the request does not
+// spell is read, the placeholder it carries least of all.
 func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graphql githubGraphQL, routed []routedSecret, owners repositoryOwners) (githubAccount, *accountRefusal) {
 	names, refusal := namedAccounts(r, graphql)
 	if refusal != nil {
@@ -333,10 +355,14 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
 			return only, nil
 		}
-		if names = nodeIDNames(graphql); len(names) > maxNodeRepositories {
-			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id alone, more than the broker asks GitHub about for one call; %s", maxNodeRepositories, nameRepository)}
-		}
 	}
+	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
+	// call that names one account and carries another's object is refused as two accounts.
+	nodes := nodeIDNames(graphql)
+	if len(nodes) > maxNodeRepositories {
+		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id, more than the broker asks GitHub about for one call; send them in calls of at most %d", maxNodeRepositories, maxNodeRepositories)}
+	}
+	names = append(names, nodes...)
 	if len(names) == 0 {
 		return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, accountUnnamed}
 	}
@@ -922,8 +948,24 @@ func (c *githubOwnerCache) keep(id int64, fullName, reader string) {
 
 // githubOwnerLookup is the proxy's repositoryOwners: GET /repositories/{id} on GitHub's API host,
 // on the transport every bound call goes out on (Server.upstream), under each token of each
-// routed secret in order until one answers 200, held in the pod's githubOwnerCache.
-type githubOwnerLookup struct{ s *Server }
+// routed secret in order until one answers 200, held in the pod's githubOwnerCache. line writes
+// each lookup's own call line (ownerLookupFields), nil for none.
+type githubOwnerLookup struct {
+	s    *Server
+	line func(ownerAsk)
+}
+
+// ownerAsk is one owner lookup, as its call line names it: the routed secret, the slot and the
+// installation of the token it was sent under, the account of that slot ("" for a stored token),
+// the repository id asked about, GitHub's status (0 where the call did not happen), and why it did
+// not, if it did not.
+type ownerAsk struct {
+	secret, slot, account string
+	installation          int64
+	repositoryID          int64
+	status                int
+	reason                string
+}
 
 // OwnerOf answers the full name the first 200 names, ErrRepositoryUnknown when every token was
 // answered 404, and an error naming what went wrong when no token was answered 200 and one was not
@@ -935,8 +977,18 @@ func (l githubOwnerLookup) OwnerOf(ctx context.Context, repositoryID int64, rout
 	}
 	var unanswered error
 	for _, secret := range routed {
-		for _, token := range secret.Tokens {
+		for i, token := range secret.Tokens {
 			status, fullName, err := l.s.askRepositoryOwner(ctx, repositoryID, token)
+			if l.line != nil {
+				asked := ownerAsk{secret: secret.Name, slot: secret.Slots[i], installation: secret.Installations[i], repositoryID: repositoryID, status: status}
+				if secret.App {
+					asked.account = secret.Accounts[i]
+				}
+				if err != nil {
+					asked.reason = err.Error()
+				}
+				l.line(asked)
+			}
 			switch {
 			case err == nil && status == http.StatusOK:
 				l.s.githubOwners.keep(repositoryID, fullName, secret.Name)
