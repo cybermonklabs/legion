@@ -73,34 +73,19 @@ func (s *Store) RegisterConversation(ctx context.Context, c AgentConversation) (
 	return written[0], nil
 }
 
-// ScanConversations records each of cs as one the daemon found rather than one a registration
-// recorded (its Source is ignored), unless its session is recorded already, in one statement
-// whatever len(cs) is: a scan never rewrites a row, a registration's least of all, and of two
-// conversations of one session in cs the first is recorded. recorded is how many rows it wrote.
-func (s *Store) ScanConversations(ctx context.Context, cs []AgentConversation) (recorded int, err error) {
-	if len(cs) == 0 {
-		return 0, nil
-	}
-	var sessions, projects, issues, roles, tokens, harnesses, locations []string
-	var started, recordedAt []time.Time
-	for _, c := range cs {
-		sessions, projects, issues = append(sessions, c.Session), append(projects, c.Project), append(issues, c.Issue)
-		roles, tokens, harnesses = append(roles, string(c.Role)), append(tokens, string(c.Token)), append(harnesses, string(c.Harness))
-		locations, started, recordedAt = append(locations, c.Location), append(started, c.StartedAt), append(recordedAt, c.RecordedAt)
-	}
+// ScanConversation records c as one the backfill found (its Source is ignored), unless its session
+// is recorded already: a scan never rewrites a row, a registration's least of all. recorded is
+// whether it wrote one.
+func (s *Store) ScanConversation(ctx context.Context, c AgentConversation) (recorded bool, err error) {
 	err = Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `insert into agent_conversations (`+conversationColumns+`)
-			select session, project, issue, role, token, harness, location, started_at, 'scan', recorded_at
-			from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[])
-				with ordinality as c(session, project, issue, role, token, harness, location, started_at, recorded_at, n)
-			order by n
-			on conflict (session) do nothing`,
-			sessions, projects, issues, roles, tokens, harnesses, locations, started, recordedAt)
-		recorded = int(tag.RowsAffected())
+			values ($1, $2, $3, $4, $5, $6, $7, $8, 'scan', $9) on conflict (session) do nothing`,
+			c.Session, c.Project, c.Issue, string(c.Role), string(c.Token), string(c.Harness), c.Location, c.StartedAt, c.RecordedAt)
+		recorded = tag.RowsAffected() == 1
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("record %d scanned conversations: %w", len(cs), err)
+		return false, fmt.Errorf("record the scanned conversation %s of %s: %w", c.Session, c.Token, err)
 	}
 	return recorded, nil
 }

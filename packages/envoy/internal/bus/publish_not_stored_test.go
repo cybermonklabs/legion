@@ -8,7 +8,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -38,7 +37,7 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 			t.Fatal(err)
 		}
 		items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
-			Event: "push", Delivery: id, Body: contractstest.Github(t, "push", body), EventID: "event-" + id, TraceID: "trace-" + id,
+			Event: "push", Delivery: id, Body: body, EventID: "event-" + id, TraceID: "trace-" + id,
 		}, "@legion")
 		if len(items) != 1 {
 			t.Fatalf("a push to %s makes %d envelopes, want 1", branch, len(items))

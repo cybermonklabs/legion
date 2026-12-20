@@ -32,10 +32,6 @@ func (visibilityBootStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 	return supervise.Claim{}, false, nil
 }
 
-func (visibilityBootStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
-	return supervise.Claim{}, 0, false, nil
-}
-
 type visibilitySupervisor struct{ api.Supervisor }
 
 func (visibilitySupervisor) Machine(claim.Token) (*supervise.Machine, bool) {

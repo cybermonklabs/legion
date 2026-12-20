@@ -533,21 +533,13 @@ var imageDigestRef = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
 // (`cipher`) and the lifetime to 3600 s, the most the cluster's admission policy admits for a
 // Legion worker token; the API server issues none under 600. ExchangeAudience is the audience of a
 // second projected token every enrolled pod carries, the identity the broker's exchange trades for
-// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one. GitHub is `github`: by
-// role, the secret names whose grant that role's GitHub access goes through, behind the broker's
-// proxy, by way of the role's forwarder (`legion forwarder`); a role it names gets no App token from
-// the daemon. Nil, every role's App token is minted by the daemon as before. GitHubHosts is
-// `github_hosts`: the hosts the broker's GitHub kind binds, lowercased, which each forwarder is
-// told, so a call to one of them waits for its first grant and every other call goes out at once;
-// required with GitHub, since the daemon holds no copy of the broker's kinds.
+// a broker token (`BROKER_EXCHANGE_K8S_AUDIENCE`); empty, no pod carries one.
 type AgentSecretsConfig struct {
 	URL                string
 	TokenFile          string
 	Audience           string
 	TokenExpirySeconds int
 	ExchangeAudience   string
-	GitHub             map[claim.Role][]string
-	GitHubHosts        []string
 }
 
 // DefaultAgentSecretsAudience is the audience an agent_secrets block that names none settles on,
@@ -632,109 +624,7 @@ func readAgentSecrets(value *yaml.Node) (*AgentSecretsConfig, error) {
 		return nil, fmt.Errorf("%s.exchange_audience must differ from %s.audience (both %s)", agentSecretsKey, agentSecretsKey, exchange)
 	}
 	block.ExchangeAudience = exchange
-	if github := fields["github"]; github != nil {
-		if block.GitHub, err = readGitHubProxy(github, agentSecretsKey+".github"); err != nil {
-			return nil, err
-		}
-	}
-	if hosts := fields["github_hosts"]; hosts != nil {
-		if block.GitHubHosts, err = readGitHubHosts(hosts, agentSecretsKey+".github_hosts"); err != nil {
-			return nil, err
-		}
-	}
-	if len(block.GitHub) > 0 && len(block.GitHubHosts) == 0 {
-		return nil, fmt.Errorf("%s.github_hosts is required when %s.github names a role: the hosts the broker's GitHub kind binds, which each forwarder sends to the broker", agentSecretsKey, agentSecretsKey)
-	}
 	return block, nil
-}
-
-// hostNamePattern is a DNS name as a kind's hosts are written: lowercase labels of letters, digits
-// and inner hyphens, at least two, optionally after one `*.` (every name under the rest).
-var hostNamePattern = regexp.MustCompile(`^(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
-
-// readGitHubHosts is `agent_secrets.github_hosts`: the hosts the broker's GitHub kind binds, which
-// the deployment renders from the profiles file that defines the kind. Each is lowercased; a list
-// that is empty or holds no strings, an entry that is no host name (a port, a URL, a bare `*`) and
-// a host given twice are refused naming the entry: as written where it has a path's shape
-// (pathShape) or, given twice, holds no token's run, and by its number otherwise, since a token
-// pasted where a host goes fits no grammar of the key.
-func readGitHubHosts(value *yaml.Node, key string) ([]string, error) {
-	list, err := readStrings(value, key)
-	if err != nil {
-		return nil, err
-	}
-	if len(list) == 0 {
-		return nil, fmt.Errorf("%s names no host: give the hosts the broker's GitHub kind binds", key)
-	}
-	hosts := make([]string, 0, len(list))
-	for index, entry := range list {
-		host := strings.ToLower(entry)
-		switch {
-		case !hostNamePattern.MatchString(host):
-			named := fmt.Sprintf("%s entry %d", key, index+1)
-			if pathShape(entry) {
-				named = fmt.Sprintf("%s entry %q", key, entry)
-			}
-			return nil, fmt.Errorf("%s is no host name: a DNS name, or `*.` and one, with no scheme or port", named)
-		case slices.Contains(hosts, host) && tokenShaped(host):
-			return nil, fmt.Errorf("%s entry %d names an earlier entry's host again", key, index+1)
-		case slices.Contains(hosts, host):
-			return nil, fmt.Errorf("%s names %s twice", key, host)
-		}
-		hosts = append(hosts, host)
-	}
-	return hosts, nil
-}
-
-// secretNamePattern is the name the secrets broker holds a secret under, the one a session asks
-// for: uppercase letters, digits and single underscores, starting with a letter (the broker's
-// policy namePattern).
-var secretNamePattern = regexp.MustCompile(`^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$`)
-
-// readGitHubProxy is `agent_secrets.github`: a mapping of a role (RoleConfigRoles, or a role of
-// `roles`) to the secret names that role's grant asks for. A name that fits neither the key
-// grammar nor the role grammar (nameShape) is refused by its line; a role named twice, a list that
-// is empty or holds no strings, a name the broker could hold no secret under and a name given twice
-// are each refused naming the entry: the role's forwarder would ask for it at every generation and
-// be refused every time. A name the broker could hold no secret under is named as written only
-// where it has a key's shape (entryNamed), and a name given twice only where it holds no token's
-// run. Whether a key is a role, Legion's or one of `roles`, is checkDeploymentRoleKeys', once both
-// keys are read: it is the one refusal of a name that is none.
-func readGitHubProxy(value *yaml.Node, key string) (map[claim.Role][]string, error) {
-	if value.Kind != yaml.MappingNode {
-		return nil, fmt.Errorf("%s must be a mapping of a role to the secret names its GitHub access goes through the broker's proxy under, e.g. {implementer: [LEGION_IMPLEMENT_APP]}", key)
-	}
-	names := map[claim.Role][]string{}
-	for i := 0; i+1 < len(value.Content); i += 2 {
-		roleNode, listNode := value.Content[i], value.Content[i+1]
-		role := claim.Role(roleNode.Value)
-		if !nameShape(roleNode.Value) {
-			return nil, fmt.Errorf("%s: it must be a Legion role (%s) or a role of the deployment", unknownKeyAt(roleNode, key), runtime.JoinRoles(RoleConfigRoles))
-		}
-		if _, seen := names[role]; seen {
-			return nil, fmt.Errorf("%s names %s twice", key, role)
-		}
-		field := key + "." + string(role)
-		list, err := readStrings(listNode, field)
-		if err != nil {
-			return nil, err
-		}
-		if len(list) == 0 {
-			return nil, fmt.Errorf("%s names no secret: give the role at least one, or leave it out", field)
-		}
-		for index, name := range list {
-			switch {
-			case !secretNamePattern.MatchString(name):
-				return nil, fmt.Errorf("%s is no secret name: uppercase letters, digits and single underscores, starting with a letter", entryNamed(field, index, name))
-			case slices.Contains(list[:index], name) && tokenShaped(name):
-				return nil, fmt.Errorf("%s entry %d names an earlier entry's secret again", field, index+1)
-			case slices.Contains(list[:index], name):
-				return nil, fmt.Errorf("%s names %s twice", field, name)
-			}
-		}
-		names[role] = list
-	}
-	return names, nil
 }
 
 // audienceShape reports whether a refusal may name audience, a token audience the file writes

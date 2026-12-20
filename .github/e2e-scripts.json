@@ -151,7 +151,7 @@
       "omp": false,
       "evidence_variable": "",
       "timeout_minutes": 25,
-      "why_hosted": "Run it from a checkout on a Linux host with go, bun, psql and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/dispatch-broker.sh; LEGION_TEST_PG_DSN must name a loopback host, which CI's service satisfies, and the script starts no container. Its default run, K2, K4 and the document-socket check, takes a few minutes; LEGION_E2E_TOKEN_RENEWAL=1 runs K3 in about fifteen",
+      "why_hosted": "Run it from a checkout on a Linux host with go, bun, psql and python3, as LEGION_TEST_PG_DSN=... bash scripts/e2e/dispatch-broker.sh; LEGION_TEST_PG_DSN must name a loopback host, which CI's service satisfies, and the script starts no container. Its default run, K2 and K4, takes a few minutes; LEGION_E2E_TOKEN_RENEWAL=1 runs K3 in about fifteen",
       "jj": false
     },
     {
@@ -1007,7 +1007,7 @@
     },
     {
       "script": "dispatch-task-form-rows.sh",
-      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
+      "needs": "a Linux build Job or Linux host with go, bun/bunx, git, jq, tar, GNU coreutils/findutils, PostgreSQL 18 binaries with vector and pg_textsearch, Chromium's system libraries, network access to the public origin and package/browser downloads, and disk for the checkout, caches and pinned builds; --rows writers or all requires --writers-base: main at the pull request's merge base for a pull request run, the merge's first parent for a production rerun"
     },
     {
       "script": "dispatch-witness-classes.sh",
@@ -1047,7 +1047,7 @@
     },
     {
       "script": "dispatch-served-addresses.sh",
-      "needs": "a checkout whose commit is on origin and is not its own merge base with main, unless BASE_COMMIT names the base commit in the checkout's history (for an unpushed head, say) or BASE_BIN names a build of it: by default the script reads the merge base of main and the checkout's commit from origin, fetches that commit where the checkout lacks it, shallow or not, and builds the base envoy-dispatch from its tree, taken with `git archive`; c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
+      "needs": "a commit of this repository's own history to build the base commit's envoy-dispatch from, which it takes with `git archive` from BASE_COMMIT (by default the script's BASE_COMMIT default, the main commit the branch's latest merge of main took) unless BASE_BIN names a build of it: a CI checkout is shallow and carries none but its own head, and c-l-served (6) holds this build's answers with no served or former list equal to that build's. It is the live proof of INFRA-5491's c-l-served, c-l-record, c-l-proxy, the API half of c-l-refs and c-l-cli through the real envoy-dispatch, dev-oidc-issuer and the dispatch command, run by hand from a full checkout with go, bun and this repository's node_modules, python3 (which runs the loopback guard), git and tar, and a loopback PostgreSQL carrying pgvector (LEGION_TEST_PG_DSN)"
     },
     {
       "script": "hnsw-freeze-scenarios.sh",
@@ -1096,10 +1096,6 @@
     {
       "script": "leak-guard-image-probe.sh",
       "needs": "the worker image and the Job leak-guard-image-job.sh creates: it is that proof's probe, not a proof of its own, and the harness writes it into the Job's command because a Job holds no checkout to read it from; it runs inside the image against scratch repositories on the Job's emptyDir, which it pushes to through a git daemon it serves on 127.0.0.1 or, for a push that can only write to a local path, by their path, and judges nothing a runner could give it"
-    },
-    {
-      "script": "lockout-generations.sh",
-      "needs": "the pinned Oh My Pi (LEGION_OMP_PATH, an executable), the model gateway (LEGION_E2E_MODEL_BASE_URL or ANTHROPIC_BASE_URL) and its key (LEGION_E2E_MODEL_KEY_FILE or LEGION_E2E_MODEL_KEY_COMMAND), PostgreSQL on a loopback host (LEGION_TEST_PG_DSN), go, git, jj 0.38 or later, awk, tar, python3 and bun with this repository's node_modules; its --base-commit control also needs that commit in the checkout's history"
     },
     {
       "script": "pack-memory-job.sh",

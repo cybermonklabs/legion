@@ -430,9 +430,6 @@ var deletedRoutes = map[string]deletedRoute{
 	"PUT /api/v2/comments/{id}/state": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/comments/" + s.suggestion + "/state"
 	}, fixed(map[string]any{"state": "accepted"})),
-	"POST /api/v2/comments/{id}/rejections": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
-		return "/api/v2/comments/" + s.suggestion + "/rejections"
-	}, fixed(map[string]any{"precondition": map[string]any{"document": "sha256:" + strings.Repeat("0", 64)}})),
 	"GET /api/v1/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v1", "/decisions"), nil),
 	"GET /api/v2/issues/{key}/decisions": sentAt(decisionsOnly, issueTarget("v2", "/decisions"), nil),
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": sentAt(decisionsOnly, func(f *deletedFixture, s deletedSubject) string {

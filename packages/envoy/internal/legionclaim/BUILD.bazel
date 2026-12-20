@@ -2,19 +2,13 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "legionclaim",
-    srcs = [
-        "legionclaim.go",
-        "project_token.go",
-    ],
+    srcs = ["legionclaim.go"],
     importpath = "github.com/sjawhar/envoy/internal/legionclaim",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
 go_test(
     name = "legionclaim_test",
-    srcs = [
-        "legionclaim_test.go",
-        "project_token_test.go",
-    ],
+    srcs = ["legionclaim_test.go"],
     deps = [":legionclaim"],
 )
