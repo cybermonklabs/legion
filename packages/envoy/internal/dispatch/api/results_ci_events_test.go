@@ -106,7 +106,7 @@ func newCILaneFedRig(t *testing.T, pool *store.Pool) *ciLaneFedRig {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop, err := delivery.StartCIIntake(ctx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{uri}, bus.WithName(name))
-	}, pool, storetest.RawLeases(t, pool), nil)
+	}, pool, storetest.RawLeases(t, pool), nil, delivery.CIWindow{})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the CI intake: %v", err)
