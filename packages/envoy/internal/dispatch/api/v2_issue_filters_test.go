@@ -2293,16 +2293,19 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 		}
 		return false
 	}
-	for _, indexRow := range []struct {
+	for _, keyRow := range []struct {
 		name, target string
 		keep         func(storedIssueMeta) bool
 	}{
 		{"plain_index_continued", "/api/v2/issues?continuation=true&limit=1", func(storedIssueMeta) bool { return true }},
 		{"plain_project_index_continued", "/api/v2/issues?project=" + corpus.PrivateProject + "&continuation=true&limit=1", func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
+		{"plain_windowed_continued", "/api/v2/issues?closed_from=2000-01-01T00:00:00Z&continuation=true&limit=1", func(m storedIssueMeta) bool { return m.ClosedAt != nil }},
+		{"plain_project_windowed_continued", "/api/v2/issues?project=" + corpus.PrivateProject + "&updated_from=2000-01-01T00:00:00Z&continuation=true&limit=1",
+			func(m storedIssueMeta) bool { return m.Project == corpus.PrivateProject }},
 	} {
 		inventory = append(inventory, textRow{
-			name: indexRow.name, target: indexRow.target, continued: true,
-			expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, indexRow.keep) },
+			name: keyRow.name, target: keyRow.target, continued: true,
+			expected: func(c accessCred) []storedIssueMeta { return filterOracle(c, keyRow.keep) },
 		})
 	}
 	for _, set := range []struct {

@@ -228,13 +228,14 @@ func (o v2Order) name() string {
 // its count, that cuts route_status in SQL (routeStatusPredicate). continued is the key statement
 // of a first page with continuation=true (dispatch://INFRA-7641), in its order, which reads the
 // list's keys once: for the plain set across every project and over one project (ProjectScan), the
-// index form, the stored form (stored, issueStoredContinuedV2Query) and each form of the filter
-// terms (terms, v2IssueFilterTermsForms), pinned or not, and for each set with ancestor= or key=
-// each form of the filter terms, pinned or not, each answering the page's keys and the count and
-// keeping the list where more keys stand than the page takes; and with routes its routes form,
-// which reads the keys and routes of a route_status read's candidates and writes nothing
-// (issueContinuedListingV2Query). keptKeys is the statement that keeps the keys a route_status
-// read's roster chose (issueRouteStatusContinuedV2Query).
+// index form, the stored form (stored, issueStoredContinuedV2Query), the windowed form (windowed,
+// issueWindowedContinuedV2Query) plus each form of the filter terms (terms,
+// v2IssueFilterTermsForms), pinned or not, and for each set with ancestor= or key= each form of the
+// filter terms, pinned or not, each answering the page's keys and the count and keeping the list
+// where more keys stand than the page takes; and with routes its routes form, which reads the keys
+// and routes of a route_status read's candidates and writes nothing (issueContinuedListingV2Query).
+// keptKeys is the statement that keeps the keys a route_status read's roster chose
+// (issueRouteStatusContinuedV2Query).
 type v2IssueListTextKey struct {
 	filters      v2IssueFilterSet
 	order        v2Order
@@ -244,6 +245,7 @@ type v2IssueListTextKey struct {
 	count        bool
 	index        bool
 	stored       bool
+	windowed     bool
 	counted      bool
 	everyProject bool
 	routed       bool
@@ -271,6 +273,9 @@ func (k v2IssueListTextKey) name() string {
 	}
 	if k.stored {
 		name += "_stored"
+	}
+	if k.windowed {
+		name += "_windowed"
 	}
 	if k.counted {
 		name += "_counted"
@@ -837,11 +842,12 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 		for _, order := range v2Orders {
 			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, index: true}] = issuePlainIndexContinuedV2Query(plain.ProjectScan, order)
 			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, stored: true}] = issueStoredContinuedV2Query(plain.ProjectScan, order)
+			texts[v2IssueListTextKey{filters: plain, order: order, continued: true, windowed: true}] = issueWindowedContinuedV2Query(plain.ProjectScan, order)
 			for _, pinned := range []bool{false, true} {
 				for _, routes := range []bool{false, true} {
 					for _, terms := range v2IssueFilterTermsForms(false) {
 						key := v2IssueListTextKey{filters: plain, order: order, pinned: pinned, routes: routes, continued: true, terms: terms}
-						texts[key] = issueContinuedListingV2Query(plain, pinned, terms, routes, order)
+						texts[key] = issueContinuedListingV2Query(plain, pinned, terms, routes, order, true)
 					}
 				}
 			}
@@ -879,7 +885,7 @@ func buildV2IssueListTexts() map[v2IssueListTextKey]string {
 					texts[key] = issueFilteredListingV2Query(set, pinned, routes, order)
 					for _, terms := range v2IssueFilterTermsForms(set.hasFilter()) {
 						continued := v2IssueListTextKey{filters: set, order: order, pinned: pinned, routes: routes, continued: true, terms: terms}
-						texts[continued] = issueContinuedListingV2Query(set, pinned, terms, routes, order)
+						texts[continued] = issueContinuedListingV2Query(set, pinned, terms, routes, order, true)
 					}
 				}
 			}
@@ -1847,8 +1853,11 @@ type v2IssueListRead struct {
 	noProjectSeen bool
 	// stored is a first page of the plain list with continuation=true whose key statement reads
 	// priority= and advances= from the stored membership, as the same list read without
-	// continuation=true does (issueStoredContinuedV2Query).
-	stored bool
+	// continuation=true does (issueStoredContinuedV2Query), and windowed one whose only filters
+	// beyond the index form's are time windows (updated_from, updated_to, closed_from or
+	// closed_to), whose key statement keeps its projects by `exists` (issueWindowedContinuedV2Query).
+	stored   bool
+	windowed bool
 }
 
 // text is the builder's text of read's filters, pinned or not, paged or routes, in its order.
