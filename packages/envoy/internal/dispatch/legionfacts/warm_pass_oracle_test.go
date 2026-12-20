@@ -112,7 +112,7 @@ func TestEveryPassOfAProcessWritesTheWholeComputation(t *testing.T) {
 	everyPassWritesTheWholeComputation(t, testBuild)
 }
 
-// TestEveryPassOfAStampedProcessWritesTheWholeComputation (INFRA-3663, D-3) is
+// TestEveryPassOfAStampedProcessWritesTheWholeComputation is
 // TestEveryPassOfAProcessWritesTheWholeComputation under a build a release stamped, whose passes
 // are idle where every feed stands at its head and nothing else moved (idlePass): after each
 // step's pass, the passes until one is idle (untilIdle) leave the stored rows and filings the whole

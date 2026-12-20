@@ -9,8 +9,8 @@ body: |-
   admission block's every open row, reads the project's issues and the daemon's report whole
   instead, at most twice each, as before (from 64 keys and a 32nd of the project's rows). The facts
   and filings are the ones a computation of the whole project writes. A pass of a stamped release
-  that finds every feed at its
-  head, its workflow feed and the delivery outbox empty, and the registry, the Legion settings and
+  that finds every feed at its head, its workflow feed and the delivery outbox empty, and the
+  registry, the Legion settings and
   the roll row where its last page left them is idle: it reads those probes and writes nothing, its
   cursors' stamps included, so the other process's pass after a page that changed no stored row
   leaves the inputs the process that read the page keeps. A page that changed rows appends their

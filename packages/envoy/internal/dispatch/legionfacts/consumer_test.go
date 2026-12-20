@@ -1149,9 +1149,9 @@ func tracedPass(t *testing.T, run *consumer) ([]timedStatement, []string) {
 	return tracer.Statements(), changed
 }
 
-// TestANarrowPassReadsOnlyTheTouchedTrees: a pass over an observation of one
-// issue reads the issues of the tree that issue stands in and the daemon's report of them, and no
-// other issue of the project. The rig's two trees each grow to 50 issues: 22 children below each
+// TestANarrowPassReadsOnlyTheTouchedTrees: a pass over an observation of one issue reads the
+// issues of the tree that issue stands in and the daemon's report of them, and no other issue of
+// the project. The rig's two trees each grow to 50 issues: 22 children below each
 // root by their parent link, and 22 the daemon reports in the root's tree with no parent link of
 // their own; beside them stand 100 issues of the project in no tree of theirs, each its own tree.
 // After the whole read, the first tree's root moves its phase, and the pass after it is traced:
@@ -1342,9 +1342,9 @@ func sameCursorRows(a, b map[string]cursor) bool {
 	return maps.EqualFunc(a, b, func(x, y cursor) bool { return x.position == y.position && x.updatedAt.Equal(y.updatedAt) })
 }
 
-// TestAPassWithEveryFeedAtItsHeadReadsNoProject: a pass of a stamped build
-// whose feeds all stand at their heads, whose workflow feed holds nothing, and whose registry and
-// Legion settings stand where its last page read them, reads its head probes alone and writes
+// TestAPassWithEveryFeedAtItsHeadReadsNoProject: a pass of a stamped build whose feeds all stand
+// at their heads, whose workflow feed holds nothing, and whose registry and Legion settings stand
+// where its last page read them, reads its head probes alone and writes
 // nothing, its cursors' stamps included (requireIdle). Each thing an idle pass probes moves the next
 // pass back to a page (requireNotIdle), which computes what moved, and the pass after that page is
 // idle again:
@@ -1418,10 +1418,9 @@ func untilIdle(t *testing.T, run *consumer, what string) {
 	t.Fatalf("%s: no pass of four was idle", what)
 }
 
-// TestEachProbeOfAnIdlePassBringsBackAPage: each probe of an idle pass
-// (idlePass) answers for a write that owes a page, so after each of these writes the next pass
-// of a stamped build reads a page (requireNotIdle), and the passes after it are idle again
-// (untilIdle):
+// TestEachProbeOfAnIdlePassBringsBackAPage: each probe of an idle pass (idlePass) answers for a
+// write that owes a page, so after each of these writes the next pass of a stamped build reads a
+// page (requireNotIdle), and the passes after it are idle again (untilIdle):
 //
 //   - an event, which moves the events feed alone;
 //   - an observation newer than the pass's moment, which the page holds, and the pass after it,
@@ -1529,15 +1528,15 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 	untilIdle(t, run, "after the compare")
 }
 
-// TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm: two processes of one
-// release share the lease, and both are woken by each commit, so the one that found the lease held
-// passes after the other's passes have read the commit and the change rows its write appended. That
-// pass is idle and writes no cursor row, so the process that read the commit still finds the cursor
-// rows its own page wrote (keptInputs.judge), and its next computation of the tree it read holds
-// the tree's inputs: it sends no read of the tree's whole observations. A pass that stamped its
-// cursors there would make the other process forget every input
-// and read the tree cold. Where the other process runs the pass over the change rows instead, it
-// reads a page and the holder reads cold after it (pass's doc).
+// TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm: two processes of one release share the
+// lease, and both are woken by each commit, so the one that found the lease held passes after the
+// other's passes have read the commit and the change rows its write appended. That pass is idle and
+// writes no cursor row, so the process that read the commit still finds the cursor rows its own
+// page wrote (keptInputs.judge), and its next computation of the tree it read holds the tree's
+// inputs: it sends no read of the tree's whole observations. A pass that stamped its cursors there
+// would make the other process forget every input and read the tree cold. Where the other process
+// runs the pass over the change rows instead, it reads a page and the holder reads cold after it
+// (pass's doc).
 func TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm(t *testing.T) {
 	seeded := seed(t, 2)
 	holder := startConsumer(seeded, stampedTestBuild, seeded.now)

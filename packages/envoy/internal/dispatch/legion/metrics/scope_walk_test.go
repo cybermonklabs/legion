@@ -346,8 +346,8 @@ func TestTheScopeWalkReadsTheTreesThroughTheirIndexes(t *testing.T) {
 // read does, since no issue has that key.
 //
 // Control, first, on the history before the write: the same write in a rolled-back transaction,
-// with a B-tree of the project and the tree's text in place of
-// the hash index, fails, as the intake's write would.
+// with a B-tree of the project and the tree's text in place of the hash index, fails, as the
+// intake's write would.
 func TestTheIntakeRecordsAReportedTreeOfAnyLength(t *testing.T) {
 	database := scopeHistory(t, 0)
 	ctx := t.Context()
