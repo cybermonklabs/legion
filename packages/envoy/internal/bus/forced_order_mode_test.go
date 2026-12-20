@@ -6,11 +6,13 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -38,10 +40,12 @@ func forcedSessionConsumers(t *testing.T, urls []string, conn *natsgo.Conn, repl
 // forcedProcess is another process's SessionConsumers on uri, in the build's mode, over the bucket
 // the rig made. It is built through answered, so, while the test's give-up is still ahead, its
 // request wait (WithRequestWait) and start hang guard are the time left to that give-up, not the
-// bus's ten seconds and 36 s.
+// bus's ten seconds and 36 s; and its stored writes' bound (publishBound), a resume record's among
+// them, runs on an acknowledgement clock held until that give-up (WithPublishAcknowledgementClock),
+// not on the wall clock's five seconds.
 func forcedProcess(t *testing.T, urls []string) *SessionConsumers {
 	t.Helper()
-	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh))...)
+	consumers, err := ConnectSessionConsumers(urls, 0, nil, answered(t, WithConsumerNames(consumernames.ModeFresh), WithPublishAcknowledgementClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect session consumers in the fresh mode: %v", err)
 	}
