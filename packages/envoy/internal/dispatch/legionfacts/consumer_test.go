@@ -1542,11 +1542,13 @@ func TestEachProbeOfAnIdlePassBringsBackAPage(t *testing.T) {
 
 // TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm (INFRA-3663, D-3): two processes of one
 // release share the lease, and both are woken by each commit, so the one that found the lease held
-// passes after the other's pass has read the commit. That pass is idle and writes no cursor row,
-// so the process that read the commit still finds the cursor rows its own page wrote
-// (keptInputs.judge), and its next computation of the tree it read holds the tree's inputs: it
-// sends no read of the tree's whole observations. A pass that stamped its cursors there, as every
-// pass did before idle passes, made the other process forget every input and read the tree cold.
+// passes after the other's passes have read the commit and the change rows its write appended. That
+// pass is idle and writes no cursor row, so the process that read the commit still finds the cursor
+// rows its own page wrote (keptInputs.judge), and its next computation of the tree it read holds
+// the tree's inputs: it sends no read of the tree's whole observations. A pass that stamped its
+// cursors there, as every pass did before idle passes, made the other process forget every input
+// and read the tree cold. Where the other process runs the pass over the change rows instead, it
+// reads a page and the holder reads cold after it (pass's doc).
 func TestAnIdlePassOfAnotherProcessLeavesTheHoldersInputsWarm(t *testing.T) {
 	seeded := seed(t, 2)
 	holder := startConsumer(seeded, stampedTestBuild, seeded.now)

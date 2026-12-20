@@ -8,13 +8,12 @@ body: |-
   twice before. A computation of so many keys that the walk would cost more, as a move of the
   admission block's every open row, reads the project's issues and the daemon's report whole once
   each instead (from 64 keys and a 32nd of the project's rows). The facts and filings are the ones a
-  computation of the whole project writes. A
-  pass of a stamped release that finds every feed at its head, its workflow feed and the delivery
-  outbox empty, and the registry, the Legion settings and the roll row where its last page left them
-  is idle: it reads those probes and writes nothing, its cursors' stamps included. So after a commit
-  of an observation, an event or a delivery change, the other process's pass leaves the inputs the
-  process that read the commit keeps; a workflow write reaches both processes' workflow feeds, and
-  both read a page. The pass's end line says `idle`.
+  computation of the whole project writes. A pass of a stamped release that finds every feed at its
+  head, its workflow feed and the delivery outbox empty, and the registry, the Legion settings and
+  the roll row where its last page left them is idle: it reads those probes and writes nothing, its
+  cursors' stamps included, so the other process's pass after a page that changed no stored row
+  leaves the inputs the process that read the page keeps. A page that changed rows appends their
+  change rows, which the next pass reads as a page. The pass's end line says `idle`.
 time: 2026-12-20T05:36:42Z
 custom:
     Issue: INFRA-3663

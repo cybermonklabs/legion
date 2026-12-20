@@ -408,9 +408,12 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // its feeds has moved since, it reads no page, computes no project and writes nothing, its cursors'
 // stamps included, and answers no key. Two processes are woken by every commit, and the one that
 // finds the lease held runs its pass a lease retry later, after the other's pass read the commit;
-// that pass is idle, and so leaves the cursor rows the other process wrote, by which that process
-// knows it still holds its issues' inputs (keptInputs.judge). A workflow write is the exception:
-// each process's own workflow feed hears it (WorkflowSignals), so both passes read a page.
+// where that page changed no stored row the later pass is idle, and leaves the cursor rows the
+// other process wrote, by which that process knows it still holds its issues' inputs
+// (keptInputs.judge). A page that changed rows appended their change rows to the change log, which
+// the next pass must read, so the pass after it reads a page and stamps the cursors, whichever
+// process runs it, and a process that did not run that pass reads cold after it. A workflow write
+// reaches each process's own workflow feed (WorkflowSignals), so both passes read a page.
 //
 // Each pass writes two Info lines, from which its length and how long its events waited for the
 // cursor can be read: `dispatch: Legion facts pass started`, with started, before its horizon
