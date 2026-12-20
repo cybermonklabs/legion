@@ -226,7 +226,7 @@ What the two processes share, and what each keeps to itself:
   `envoy-dispatch migrate` sets no signal handler, so the signal ends it at once with its run unfinished; the next run starts the same way: it goes on if the record is there by then, waits again if another process still holds the lease, and otherwise runs the fix itself.
   A change that fails ends the migrate run or the step-off boot with exit 1 and no record, and the next run plans the fix again from what stands.
   Each change and its comment commit together, so no issue is changed or commented twice.
-  With the setting off, neither `envoy-dispatch migrate` nor the boot reads or writes anything for the fix.
+  With the setting off, `envoy-dispatch migrate` and the boot read or write nothing for the fix.
   A server process still reserves the fix's connection of the lease pool, so it holds the same count of connections either way; `envoy-dispatch migrate` opens its lease pool only with the setting on.
   Since no second fix runs, a parent and a child that came to break the rule while the setting was off still break it once the setting is on again.
   The rule judges each status change of such a child against its parent, a move within a group too (`parentStatusConflictOf`, `api/parent_status_rule.go`), so a daemon's move of the child from `in_progress` to `testing` under a `done` parent is refused with `409 PARENT_STATUS_CONFLICT`.
