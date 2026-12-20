@@ -472,6 +472,14 @@ func differingSpan(wanted, read string) string {
 // before does not read back): that spread is not the write's, and it is kept. Blocks outside
 // first to last are doc's own.
 func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
+	out, _ := agreeWithReadBackIn(before, doc, first, last, halves, nil)
+	return out
+}
+
+// agreeWithReadBackIn is AgreeWithReadBack making its searches through q (searcher): a lookup-only
+// view's *NeedsSpelling is its error, and any other failure of a read-back leaves the spreads as
+// AgreeWithReadBack leaves them.
+func agreeWithReadBackIn(before, doc *Node, first, last int, halves bool, q *searcher) (*Node, error) {
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: slices.Clone(doc.Children)}
 	for index := first; index <= last; index++ {
 		out.Children[index] = cloneNode(doc.Children[index])
@@ -494,9 +502,12 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		out.Children = kept
 		last -= dropped
 	}
-	back, err := ReadBack(out)
+	read, err := readBackWrittenIn(out, maxSpanCells, q)
+	if need := (*NeedsSpelling)(nil); errors.As(err, &need) {
+		return nil, err
+	}
 	if err != nil {
-		return out
+		return out, nil
 	}
 	held := map[string]*Node{}
 	Walk(before, func(node *Node) bool {
@@ -505,23 +516,32 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 		}
 		return true
 	})
-	stale, known := staleSpreads(before)
-	spreadDifferences(out, back, first, last, func(node, read *Node) {
+	stale, known, err := staleSpreadsIn(before, q)
+	if err != nil {
+		return nil, err
+	}
+	spreadDifferences(out, read.Tree, first, last, func(node, read *Node) {
 		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
 			return
 		}
 		setListSpread(node, listSpread(read))
 	})
-	return out
+	return out, nil
 }
 
-func staleSpreads(before *Node) (map[string]bool, bool) {
-	back, err := ReadBack(before)
-	if err != nil {
-		return nil, false
+// staleSpreadsIn is the block ids of before's lists and list items whose spread already read back
+// otherwise (spreadIDs), and whether before read back, its search made through q (searcher), with a
+// lookup-only view's *NeedsSpelling as its error.
+func staleSpreadsIn(before *Node, q *searcher) (map[string]bool, bool, error) {
+	read, err := readBackWrittenIn(before, maxSpanCells, q)
+	if need := (*NeedsSpelling)(nil); errors.As(err, &need) {
+		return nil, false, err
 	}
-	return spreadIDs(before, back), true
+	if err != nil {
+		return nil, false, nil
+	}
+	return spreadIDs(before, read.Tree), true, nil
 }
 
 // spreadIDs is the block ids of doc's lists and list items whose spread back, doc's read-back,

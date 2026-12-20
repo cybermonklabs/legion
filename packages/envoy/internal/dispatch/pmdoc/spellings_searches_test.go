@@ -27,6 +27,7 @@ type writeCalls struct {
 	readBackBlock        func(*Node) BlockReadBack
 	refuseMisreadWrite   func(before, after *Node) error
 	newMisread           func(before, after *Node) (string, error)
+	agreeWithReadBack    func(before, doc *Node, first, last int, halves bool) (*Node, error)
 	parseWritten         func(markdown string, live *Node) (*Node, WrittenReadBack, error)
 	parseForWrite        func(markdown string, live *Node) (*Node, error)
 	parseAsReplacement   func(markdown string) (*Node, WrittenReadBack, error)
@@ -39,12 +40,15 @@ type writeCalls struct {
 
 func functionCalls() writeCalls {
 	return writeCalls{
-		render:               func(d ValidDocument) (string, []BlockOffset, *Layout, error) { return d.RenderWithLayout() },
-		nearestLosses:        func(doc *Node) ([]Loss, error) { return NearestLosses(doc), nil },
-		lossyAsBaseBytes:     LossyAsBaseBytes,
-		readBackBlock:        ReadBackBlock,
-		refuseMisreadWrite:   RefuseMisreadWrite,
-		newMisread:           NewMisread,
+		render:             func(d ValidDocument) (string, []BlockOffset, *Layout, error) { return d.RenderWithLayout() },
+		nearestLosses:      func(doc *Node) ([]Loss, error) { return NearestLosses(doc), nil },
+		lossyAsBaseBytes:   LossyAsBaseBytes,
+		readBackBlock:      ReadBackBlock,
+		refuseMisreadWrite: RefuseMisreadWrite,
+		newMisread:         NewMisread,
+		agreeWithReadBack: func(before, doc *Node, first, last int, halves bool) (*Node, error) {
+			return AgreeWithReadBack(before, doc, first, last, halves), nil
+		},
 		parseWritten:         ParseWritten,
 		parseForWrite:        ParseForWrite,
 		parseAsReplacement:   ParseWrittenAsReplacement,
@@ -64,6 +68,9 @@ func spellingsCalls(s *Spellings, form Form) writeCalls {
 		readBackBlock:      func(block *Node) BlockReadBack { return s.ReadBackBlock(form, block) },
 		refuseMisreadWrite: func(before, after *Node) error { return s.RefuseMisreadWrite(form, before, after) },
 		newMisread:         func(before, after *Node) (string, error) { return s.NewMisread(form, before, after) },
+		agreeWithReadBack: func(before, doc *Node, first, last int, halves bool) (*Node, error) {
+			return s.AgreeWithReadBack(form, before, doc, first, last, halves)
+		},
 		parseWritten: func(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 			return s.ParseWritten(form, markdown, live)
 		},
@@ -104,6 +111,8 @@ func (c writeCalls) answers(t *testing.T, before, tree *Node) []writeAnswer {
 	answers = append(answers, writeAnswer{call: "RefuseMisreadWrite", values: []any{errText(c.refuseMisreadWrite(before, tree))}})
 	reason, err := c.newMisread(before, tree)
 	answers = append(answers, writeAnswer{call: "NewMisread", values: []any{reason, errText(err)}})
+	agreed, err := c.agreeWithReadBack(before, tree, 0, len(tree.Children)-1, true)
+	answers = append(answers, writeAnswer{call: "AgreeWithReadBack", values: []any{errText(err)}, trees: []*Node{agreed}})
 	doc, read, err := c.parseWritten(markdown, nil)
 	answers = append(answers, writeAnswer{call: "ParseWritten", values: []any{read.Markdown, errText(err)}, trees: []*Node{doc, read.Tree}})
 	doc, err = c.parseForWrite(markdown, tree)
@@ -282,6 +291,14 @@ func lookupCalls(t *testing.T, before, tree *Node, markdown string) []lookupCall
 				return "", err
 			}
 			return spelling.Markdown + errText(err), nil
+		}},
+		{name: "AgreeWithReadBack", call: func(s *Spellings, form Form) (string, error) {
+			agreed, err := s.AgreeWithReadBack(form, before, tree, 0, len(tree.Children)-1, true)
+			if need, err := needsSpelling(err); need != nil {
+				return "", err
+			}
+			markdown, _, err := RenderUnsearched(agreed)
+			return markdown + errText(err), nil
 		}},
 	}
 }

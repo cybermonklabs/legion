@@ -186,6 +186,33 @@ func (s *Spellings) ReadBackBlock(form Form, block *Node) BlockReadBack {
 	return read
 }
 
+// agreedTree is one AgreeWithReadBack a write's Spellings keeps: copies of its documents, its other
+// arguments, and a copy of its answer.
+type agreedTree struct {
+	before, doc *Node
+	first, last int
+	halves      bool
+	out         *Node
+}
+
+// AgreeWithReadBack is AgreeWithReadBack of doc over before, its searches made through s within
+// form's place and its answer kept by all its arguments, block ids compared, so a repeat answers a
+// copy of the same tree. A lookup-only view's *NeedsSpelling is its error, and is not kept.
+func (s *Spellings) AgreeWithReadBack(form Form, before, doc *Node, first, last int, halves bool) (*Node, error) {
+	m := s.shared()
+	for _, kept := range m.agreed {
+		if kept.first == first && kept.last == last && kept.halves == halves && kept.doc.EqualWithBlockIDs(doc) && kept.before.EqualWithBlockIDs(before) {
+			return cloneNode(kept.out), nil
+		}
+	}
+	out, err := agreeWithReadBackIn(before, doc, first, last, halves, s.searcher(form))
+	if err != nil {
+		return nil, err
+	}
+	m.agreed = append(m.agreed, agreedTree{before: cloneNode(before), doc: cloneNode(doc), first: first, last: last, halves: halves, out: cloneNode(out)})
+	return out, nil
+}
+
 // clone is a copy of l that shares nothing with it, nil for nil.
 func (l *Layout) clone() *Layout {
 	if l == nil {

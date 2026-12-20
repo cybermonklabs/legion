@@ -26,6 +26,7 @@ type writeMemo struct {
 	parses    []*writeParse
 	stamps    []stampedIDs
 	readBacks []blockReadBack
+	agreed    []agreedTree
 }
 
 // shared is s's memo, made where s has none yet.
