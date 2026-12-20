@@ -253,7 +253,7 @@ func sendTake(ctx context.Context, db Takes, name string, holder uuid.UUID, opts
 	// A transaction already committed ignores Rollback. Otherwise, end it within one renewal
 	// interval even if the connection stops answering after the take.
 	defer func() {
-		rollback, cancel := opts.Clock.WithTimeout(context.WithoutCancel(ctx), opts.Renew)
+		rollback, cancel := context.WithoutCancel(ctx), func() {}
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
