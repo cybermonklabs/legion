@@ -53,8 +53,7 @@ var openScheme = scheme{
 }
 
 // openSet is what Open's template is made of: its scheme, the function that answers the digest
-// that names it, and the migrate that brings a build of it to its schema. Production's are
-// openScheme, templateDigest, run once in the process (sync.OnceValues), and migrateWithThisTree.
+// that names it, and the migrate that brings a build of it to its schema.
 var openSet = struct {
 	scheme  scheme
 	digest  func() (string, error)

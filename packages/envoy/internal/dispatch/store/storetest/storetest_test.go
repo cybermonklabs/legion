@@ -10,8 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
@@ -80,30 +78,6 @@ func TestABuiltFromTemplate1StartsEmptyAndTheBuiltsThatCopyItShareOneBuild(t *te
 	if gotFirst, gotSecond := firstBuilds.Load(), secondBuilds.Load(); gotFirst != 1 || gotSecond != 1 {
 		t.Errorf("the two Builts' Builds ran %d and %d times; want 1 each", gotFirst, gotSecond)
 	}
-}
-
-// migrateRowSet is a row's fake migrate: where gate names a file it waits until the file exists,
-// then creates the one table storetest_row_set in the database databaseURL names, on a connection
-// it closes before it returns.
-func migrateRowSet(databaseURL, gate string) error {
-	if gate != "" {
-		if err := testwait.InMain("the gate file "+gate+" to exist", func() bool {
-			_, err := os.Stat(gate)
-			return err == nil
-		}); err != nil {
-			return err
-		}
-	}
-	ctx := context.Background()
-	conn, err := pgx.Connect(ctx, databaseURL)
-	if err != nil {
-		return fmt.Errorf("connect to the build: %w", err)
-	}
-	defer conn.Close(ctx)
-	if _, err := conn.Exec(ctx, "create table storetest_row_set (made boolean)"); err != nil {
-		return fmt.Errorf("create storetest_row_set: %w", err)
-	}
-	return nil
 }
 
 // Open clones the template by copying its files (the package comment says why). The test reads

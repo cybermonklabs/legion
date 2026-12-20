@@ -69,9 +69,18 @@ func randomName(t testing.TB, prefix string) string {
 }
 
 // rowMigrate is the rows' fake migrate: it creates the one table storetest_row_set in the build
-// (migrateRowSet), with no gate.
+// databaseURL names, on a connection it closes before it returns.
 func rowMigrate(databaseURL string) error {
-	return migrateRowSet(databaseURL, "")
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("connect to the build: %w", err)
+	}
+	defer conn.Close(ctx)
+	if _, err := conn.Exec(ctx, "create table storetest_row_set (made boolean)"); err != nil {
+		return fmt.Errorf("create storetest_row_set: %w", err)
+	}
+	return nil
 }
 
 // rowAdmin opens the row's own connection to the server's postgres database, beside the

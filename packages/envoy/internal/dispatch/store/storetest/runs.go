@@ -19,11 +19,9 @@ import (
 )
 
 // runName matches the name of a private database or a template of a binary's own: its kind, run_,
-// its binary's 16-hex run and its own 16 hex (runDatabaseName). The run_ keeps these names out of
-// dispatch_(test|template)_<16 hex>_<16 hex>, the names of a sweep that drops a database a session
-// still uses, with force: such a sweep, run from another checkout against the same server, never
-// drops one of these. The store package's single-segment databases and the shared Open templates
-// do not match either. Postgres reads it as a regular expression too.
+// its binary's 16-hex run and its own 16 hex (runDatabaseName). The store package's single-segment
+// databases and the shared Open templates do not match it. Postgres reads it as a regular
+// expression too.
 var runName = regexp.MustCompile(`^dispatch_(?:test|template)_run_([0-9a-f]{16})_[0-9a-f]{16}$`)
 
 // runDatabaseName is a name for a private database or a template of this binary's own: prefix,

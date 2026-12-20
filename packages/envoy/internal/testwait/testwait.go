@@ -33,12 +33,13 @@
 //
 // A wait that gives up writes "testwait: <test>: gave up waiting for <what> 30s before the test
 // binary's deadline; last read: <reading>" to stderr at once, then fails the test with the same
-// text (InMain, which has no test to fail, returns it as an error); "last read" is there only for
-// a wait that has a reading. An Eventually writes "testwait: <test>: gave up waiting for <what>
-// after Eventually's one minute", or "... 1s before the test binary's deadline" when the deadline
-// came first, the same way. The direct write is there because Go's alarm panics without printing a
-// running test's log, so a cleanup that outlasted the margin would otherwise take the message with
-// it. The text is one line: a newline in what or in the reading is written as \n. The reading
+// text (InHelper and ReceiveInHelper, which have no test to fail, return it as an error); "last
+// read" is there only for a wait that has a reading. An Eventually writes "testwait: <test>: gave up
+// waiting for <what> after Eventually's one minute", or "... 1s before the test binary's deadline"
+// when the deadline came first, the same way. The direct write is there because Go's alarm panics
+// without printing a running test's log, so a cleanup that outlasted the margin would otherwise
+// take the message with it. The text is one line: a newline in what or in the reading is written
+// as \n. The reading
 // prints as %+v prints it at its top level; below the top it reads a basic value or calls a Format,
 // Error or String method behind a pointer of an exported field, which prints <nil> where it is nil
 // and its address otherwise, and it reads nothing behind an unexported field, an anonymous
@@ -78,12 +79,12 @@
 // to return: a call that waits on what the code under test holds, such as a database pool's Close,
 // which returns only once every connection in use has come back. Context gives a call that takes
 // a context the same bound, and GiveUpAt names its moment for a call that takes a deadline or a
-// span instead (a socket's SetDeadline, a client's timeout option). InMain waits until a condition
-// holds, as Eventually does, under the bound of every other wait, for a wait in TestMain, which has
-// no t: it takes its deadline from the -timeout flag and the process's start, and returns an error
-// where the others fail the test; MainGiveUpAt names that moment, as GiveUpAt names a test's.
-// InHelper and ReceiveInHelper are InMain and Receive for a helper whose callers hand it no t, such
-// as clocktest's fake, and name that helper where InMain names TestMain. A wait inside a
+// span instead (a socket's SetDeadline, a client's timeout option). InHelper waits until a
+// condition holds, as Eventually does, under the bound of every other wait, for a helper whose
+// callers hand it no t, such as clocktest's fake: it takes its deadline from the -timeout flag and
+// the process's start, names that helper where a test's wait names the test, and returns an error
+// where the others fail the test; ReceiveInHelper is Receive for such a helper, and MainGiveUpAt
+// names their moment, as GiveUpAt names a test's. A wait inside a
 // testing/synctest bubble takes the t Bubble hands its function, since the bubble's own t refuses
 // to name a deadline: Bubble names what was left of the test's deadline as the bubble began, past
 // the bubble's start on its clock.
@@ -455,20 +456,11 @@ func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why s
 	}
 }
 
-// InMain waits until holds reports true, for a wait in TestMain, which has no t, and returns nil
-// once it does. Its bound is the one every wait here has, the test binary's deadline less the
-// margin, read from the -timeout flag and the process's start; under -timeout 0 it has no end.
-// Once the margin has passed it asks once more, then writes "testwait: TestMain: gave up waiting
-// for <what> 30s before the test binary's deadline" to stderr and returns an error with the same
-// text. Before m.Run the command line is not parsed yet, so InMain parses it, as testing asks of a
-// TestMain that reads a flag and as m.Run would.
-func InMain(what string, holds func() bool) error {
-	return InHelper("TestMain", what, holds)
-}
-
-// InHelper is InMain for a wait in a helper that has no t because its callers hand it none: its
-// give-up text names helper where InMain's names TestMain ("testwait: <helper>: gave up waiting
-// for <what> …"), and its bound and its parse of the command line are InMain's.
+// InHelper waits until holds reports true, for a wait in a helper that has no t because its callers
+// hand it none, and returns nil once it does. Its bound is the one every wait here has, the test
+// binary's deadline less the margin (MainGiveUpAt); under -timeout 0 it has no end. Once the margin
+// has passed it asks once more, then writes "testwait: <helper>: gave up waiting for <what> 30s
+// before the test binary's deadline" to stderr and returns an error with the same text.
 func InHelper(helper, what string, holds func() bool) error {
 	end, bounded := MainGiveUpAt()
 	if asked(end, bounded, holds) {
@@ -478,8 +470,8 @@ func InHelper(helper, what string, holds func() bool) error {
 }
 
 // ReceiveInHelper is Receive for a helper that has no t because its callers hand it none, as
-// InHelper is InMain for one: it waits for one receive from ch and returns what it received and
-// nil. Its bound and its parse of the command line are InMain's. Once the margin has passed it
+// InHelper is Eventually for one: it waits for one receive from ch and returns what it received and
+// nil. Its bound is InHelper's. Once the margin has passed it
 // takes a value that came beside the timer, or writes "testwait: <helper>: gave up waiting for
 // <what> …" to stderr and returns the zero value and an error with the same text.
 func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
@@ -576,7 +568,7 @@ func expiryAt(end time.Time, bounded bool) (<-chan time.Time, func() bool) {
 	return currentClock().Timer(end)
 }
 
-// MainGiveUpAt is the moment a wait in TestMain gives up (InMain): the -timeout flag's deadline,
+// MainGiveUpAt is the moment a wait with no t gives up (InHelper): the -timeout flag's deadline,
 // counted from the process's start, less the margin, and false under -timeout 0. It is GiveUpAt for
 // code that has no t, a TestMain or a helper it calls, which hands the moment to a call that takes
 // a deadline or a span (storetest's RunEager bounds its connects by it). It is no later than a
