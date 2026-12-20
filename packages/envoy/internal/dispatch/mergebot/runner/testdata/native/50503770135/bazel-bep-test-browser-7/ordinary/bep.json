@@ -1,0 +1,11 @@
+{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"testResult":{"label":"//packages/dispatch:e2e_firefox_alone","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_firefox_alone","configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
+{"id":{"testResult":{"label":"//packages/dispatch:e2e_full_shard_21","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_full_shard_21","configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
+{"id":{"testResult":{"label":"//packages/dispatch:e2e_full_shard_16","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_full_shard_16","configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
+{"id":{"testResult":{"label":"//packages/dispatch:e2e_chromium_bus","run":1,"shard":1,"attempt":1,"configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testResult":{"status":"PASSED","cachedLocally":null,"executionInfo":{"cachedRemotely":null}}}
+{"id":{"testSummary":{"label":"//packages/dispatch:e2e_chromium_bus","configuration":{"id":"3b1ce82c45bf53047a4f65daea435ba7acf9760d7f0fb98a9a85fd54d97649d0"}}},"testSummary":{"overallStatus":"PASSED","totalNumCached":null}}
+{"id":{"buildFinished":{}},"finished":{"overallSuccess":true,"exitCode":{"name":"SUCCESS"}}}
+{"id":{"buildMetrics":{}},"lastMessage":true}

@@ -1,0 +1,109 @@
+{
+  "targets": [
+    {
+      "label": "//packages/dispatch:e2e_chromium_alone",
+      "project": "chromium-alone"
+    },
+    {
+      "label": "//packages/dispatch:e2e_chromium_bus",
+      "project": "chromium-bus"
+    },
+    {
+      "label": "//packages/dispatch:e2e_firefox_alone",
+      "project": "firefox-alone"
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_101",
+      "lane": "full",
+      "shard": 101
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_11",
+      "lane": "full",
+      "shard": 11
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_12",
+      "lane": "full",
+      "shard": 12
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_13",
+      "lane": "full",
+      "shard": 13
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_14",
+      "lane": "full",
+      "shard": 14
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_15",
+      "lane": "full",
+      "shard": 15
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_16",
+      "lane": "full",
+      "shard": 16
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_17",
+      "lane": "full",
+      "shard": 17
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_18",
+      "lane": "full",
+      "shard": 18
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_19",
+      "lane": "full",
+      "shard": 19
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_20",
+      "lane": "full",
+      "shard": 20
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_201",
+      "lane": "full",
+      "shard": 201
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_202",
+      "lane": "full",
+      "shard": 202
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_21",
+      "lane": "full",
+      "shard": 21
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_22",
+      "lane": "full",
+      "shard": 22
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_23",
+      "lane": "full",
+      "shard": 23
+    },
+    {
+      "label": "//packages/dispatch:e2e_full_shard_24",
+      "lane": "full",
+      "shard": 24
+    },
+    {
+      "label": "//packages/dispatch:e2e_layout",
+      "project": "chromium-layout"
+    },
+    {
+      "label": "//packages/dispatch:e2e_webkit_alone",
+      "project": "webkit-alone"
+    }
+  ]
+}

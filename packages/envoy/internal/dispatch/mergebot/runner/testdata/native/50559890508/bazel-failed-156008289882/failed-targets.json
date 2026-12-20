@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "complete": false,
+  "reason": "//packages/daemon/internal/daemon:daemon_group5_test can read a state no input shows (external, job-service=postgres, requires-network)",
+  "targets": [
+    {
+      "label": "//packages/daemon/internal/daemon:daemon_group5_test",
+      "status": "FAILED"
+    }
+  ]
+}
