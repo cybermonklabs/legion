@@ -13,7 +13,7 @@ import (
 //
 //   - row_unsaved: evidence other than the take's row, an echo or a result naming the Send alone,
 //     proves the take, and no sync of the transcript covers its row.
-//   - turn_incomplete: a restart found the take with its turn incomplete, where replay is barred.
+//   - turn_incomplete: a restart found the take with its row missing, where replay is barred.
 //     ToolRecord says what its turn's output records hold: named, the tool requests in Tools;
 //     none, where the capture in force had started durably before the handover and recorded no
 //     response after it; unknown otherwise, where the session may have started tools the bridge

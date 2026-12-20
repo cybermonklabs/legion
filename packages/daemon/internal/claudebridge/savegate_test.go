@@ -38,10 +38,13 @@ func saveCovers(t *testing.T, r *rig, uuid string) {
 // launcher's committed save covers the Send's row, not at the bridge's own fsync of it: the take
 // is answered take_unrecorded, and no settled line comes while the saved length stops short of
 // the row. Once the save covers it, the settled line follows. A crash between the row's fsync and
-// that save restarts on the transcript the save held, which lacks the row: the restart's receipts
-// connection gets no settled line, and the Send's line, offered again, is answered
-// transcript_unread, so the Send never reads "Delivered". A bridge that counts the row at its own fsync sends the settled line before
-// any save, and after such a crash the Send reads "Delivered" for a row no transcript holds.
+// that save restarts on the transcript the save held, which lacks the row. The script's turn
+// reached its own result before the crash, so the restart's receipts connection gets no settled
+// line but the Send's transcript_unread line, with the report of its take, whose row the restart
+// found missing, and which says in turn_ended that the turn ended; the Send's line, offered again,
+// is answered transcript_unread, so the Send never reads "Delivered". A bridge that counts the row
+// at its own fsync sends the settled line before any save, and after such a crash the Send reads
+// "Delivered" for a row no transcript holds.
 func TestADefaultPodsSettledLineWaitsForTheLaunchersSaveOfItsRow(t *testing.T) {
 	for _, saved := range []bool{true, false} {
 		t.Run(map[bool]string{true: "the save commits", false: "a crash before the save"}[saved], func(t *testing.T) {
@@ -61,9 +64,13 @@ func TestADefaultPodsSettledLineWaitsForTheLaunchersSaveOfItsRow(t *testing.T) {
 				restarted := r.crashed(files, nil, func(cfg *Config) { cfg.SaveGate = true })
 				after := restarted.receiptsReading("after the restart")
 				restarted.logged("bytes of the native transcript in")
-				for range 3 {
-					after.noAnswer()
+				var line receiptLine
+				after.readLine(&line)
+				if line.Kind != codeTranscriptUnread || line.ID != "send" || line.Taken == nil || line.Taken.Reason != takenTurnIncomplete || !line.Taken.TurnEnded {
+					t.Fatalf("the restart's receipts connection sent %+v with the report %+v, want the Send's %s line with its take's report, %s with turn_ended; the bridge logged:\n%s", line, line.Taken, codeTranscriptUnread, takenTurnIncomplete, restarted.log)
 				}
+				after.writeLine(map[string]string{"kind": "ack", "id": line.ID, "uuid": line.UUID, "of": line.Kind})
+				after.noAnswer()
 				again := restarted.dialInbox()
 				again.writeLine(marked("send", dispatchUUID, sendScript))
 				if got := again.answer(); got.ID != "send" || got.OK || got.Code != codeTranscriptUnread {

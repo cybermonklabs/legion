@@ -3645,8 +3645,8 @@ var Handoffs = []string{HandoffPending, HandoffRecorded}
 
 // DeliveryTake is a session's report of a take whose transcript record is missing: Claude Code
 // took the Send, and the take is proved by evidence other than its row. Reason row_unsaved is a
-// take whose row is not saved yet; turn_incomplete is a take a restart found with its turn
-// incomplete, which names the tool requests its output records hold (Tools, ToolRecord named),
+// take whose row is not saved yet; turn_incomplete is a take a restart found with its row missing,
+// which names the tool requests its output records hold (Tools, ToolRecord named),
 // says it recorded none where a capture that started before the handoff recorded no response
 // after it (none), or says the session may have started tools it could not record (unknown).
 // TurnEnded is a take whose turn reached its own result with no Stop's interrupt aborting it,
