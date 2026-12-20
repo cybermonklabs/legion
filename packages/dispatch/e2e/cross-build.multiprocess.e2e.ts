@@ -95,9 +95,11 @@ import {
   keptWrites,
   outage,
   pendingWrites,
+  routedAnswers,
   tabEntries,
   tabEntriesAtLoad,
   watchAnswers,
+  watchRoutedAnswers,
   watchWrites,
   watchWritesUnder,
 } from "./keyed-writes";
@@ -1399,28 +1401,25 @@ interface ReadAnswer {
 }
 
 /** The reads the page makes from here on of `path`: each attempt counted as it goes out
- *  (`sent`), and the answer to each, in order (`answers`). An answer is listed once its body has
- *  been read, after the response event, so a row polls `answers` up to `sent`. */
-function watchReads(page: Page, path: string): { answers: ReadAnswer[]; sent: string[] } {
-  const reads = { answers: [] as ReadAnswer[], sent: [] as string[] };
+ *  (`sent`), and the answer to each, in order (`answers`), read from the row's side
+ *  (`routedAnswers`). An answer is listed once the page has it, after the request event, so a row
+ *  polls `answers` up to `sent`. */
+async function watchReads(
+  page: Page,
+  path: string
+): Promise<{ answers: ReadAnswer[]; sent: string[] }> {
+  const sent: string[] = [];
   page.on("request", (request) => {
     if (request.method() === "GET" && new URL(request.url()).pathname === path) {
-      reads.sent.push(request.url());
+      sent.push(request.url());
     }
   });
-  page.on("response", async (response) => {
-    const request = response.request();
-    if (request.method() !== "GET" || new URL(request.url()).pathname !== path) return;
-    const body: unknown = await response.json().catch(() => null);
-    reads.answers.push({
-      error:
-        body !== null && typeof body === "object" && "error" in body
-          ? String(body.error)
-          : undefined,
-      status: response.status(),
-    });
-  });
-  return reads;
+  const answers = await routedAnswers(page, "GET", path, (_request, answer, body) => ({
+    error:
+      body !== null && typeof body === "object" && "error" in body ? String(body.error) : undefined,
+    status: answer.status(),
+  }));
+  return { answers, sent };
 }
 
 // (a) This tree's page against the previous build's server. The editor's read of the body as it
@@ -1445,7 +1444,7 @@ test(`a comment edit (a): a page of ${builds.a} against the server of ${builds.b
     const page = await context.newPage();
     const entry = page.locator('head > script[type="module"][src^="/assets/"]');
     const writes = watchWritesUnder(page, commentRoutes(comment.id));
-    const reads = watchReads(page, bodyPath);
+    const reads = await watchReads(page, bodyPath);
     // Without its live socket the page does not learn of the other session's save, so its editor
     // reads the body only as it opens and as Save is pressed: every read counted below is one of
     // those. The route counts each socket it closed, so a matcher that missed it fails here.
@@ -3750,8 +3749,8 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     contexts.b = await splitContext(browser, "b", "b");
     const named = watchCapability(contexts.b);
     const older = await contexts.b.newPage();
-    const olderEdits = watchAnswers(older, "POST", editsPath);
-    const olderReads = watchAnswers(older, "GET", textPath);
+    const olderEdits = await watchRoutedAnswers(older, "POST", editsPath);
+    const olderReads = await watchRoutedAnswers(older, "GET", textPath);
     const olderDown = await outage(older, `**${editsPath}`, "POST");
     await seedQueuedWrite(older, editsPath, editBatch(queued.b, undefined));
     const olderTransport = await documentTransport(older);
@@ -3772,7 +3771,7 @@ async function returningTab(browser: Browser, restored: boolean): Promise<void> 
     if (restored) {
       contexts.a = await splitContext(browser, "a", "a");
       const page = await contexts.a.newPage();
-      newerEdits = watchAnswers(page, "POST", editsPath);
+      newerEdits = await watchRoutedAnswers(page, "POST", editsPath);
       newerDown = await outage(page, `**${editsPath}`, "POST");
       const key = await seedQueuedWrite(page, editsPath, editBatch(queued.a, 0));
       const transport = await documentTransport(page);
@@ -3969,7 +3968,7 @@ test(`safe delete: flag and capability: other callers: a page of ${builds.a} and
   const context = await splitContext(browser, "a", "a");
   try {
     const page = await context.newPage();
-    const pageEdits = watchAnswers(page, "POST", editsPath);
+    const pageEdits = await watchRoutedAnswers(page, "POST", editsPath);
     const held = await outage(page, `**${editsPath}`, "POST");
     const key = await seedQueuedWrite(page, editsPath, editBatch(written.pageAt0, 0));
     await page.goto(document.path);

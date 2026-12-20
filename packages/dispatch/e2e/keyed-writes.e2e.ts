@@ -35,6 +35,7 @@ import {
   replayed,
   runClockUntil,
   watchAnswers,
+  watchRoutedAnswers,
   watchWrites,
 } from "./keyed-writes";
 import { refuseIssuePatches, stopTrying } from "./pick-writes";
@@ -565,7 +566,7 @@ test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, a
   try {
     const page = await alice.newPage();
     const posts = watchWrites(page, "POST", path);
-    const answers = watchAnswers(page, "POST", path);
+    const answers = await watchRoutedAnswers(page, "POST", path);
     await page.goto(`/issues/${issue.key}/conversation`);
 
     // Everything the press needs is ready before the row is held, so the hold is spent on the
@@ -1400,7 +1401,7 @@ test("a write pending for alice is dropped when bob signs in from another tab, a
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const answers = watchAnswers(page, "PATCH", path);
+    const answers = await watchRoutedAnswers(page, "PATCH", path);
     const logins: (string | undefined)[] = [];
     page.on("request", (request) => {
       if (request.method() === "PATCH" && new URL(request.url()).pathname === path) {

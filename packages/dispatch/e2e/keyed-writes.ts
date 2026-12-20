@@ -1,4 +1,4 @@
-import type { Locator, Page, Request, Response, Route } from "@playwright/test";
+import type { APIResponse, Locator, Page, Request, Response, Route } from "@playwright/test";
 
 import type { KeptWrite } from "../web/src/features/writes/write-storage";
 
@@ -353,11 +353,34 @@ export interface KeyedAnswer {
   readonly replayed?: string;
 }
 
-/** Every answer the page gets from here on to a `method` request to `path`, in order. An attempt
- *  the page cut off itself has none, so this lists only what reached the page. An answer is listed
- *  once its body has been read, after the response event, so a row that has just awaited the
- *  response (`waitForResponse`, `replayed`) polls the list (`expect.poll`) rather than reading it
- *  once. */
+/** What a row reads of `answer`, the answer to `request`, with `body` its body as JSON (null where
+ *  it holds none): the key the request went under, the status, the error code, and the two headers
+ *  a keyed answer may carry. */
+function keyedAnswer(
+  request: Request,
+  answer: Pick<APIResponse, "headers" | "status">,
+  body: unknown
+): KeyedAnswer {
+  return {
+    code:
+      body !== null && typeof body === "object" && "code" in body ? String(body.code) : undefined,
+    key: request.headers()["idempotency-key"],
+    replayed: answer.headers()["idempotency-replayed"],
+    retryAfter: answer.headers()["retry-after"],
+    status: answer.status(),
+  };
+}
+
+/** Every answer the page gets from here on to a `method` request to `path`, in order, read from the
+ *  page's side. An attempt the page cut off itself has none, so this lists only what reached the
+ *  page. An answer is listed once its body has been read, after the response event, so a row that
+ *  has just awaited the response (`waitForResponse`, `replayed`) polls the list (`expect.poll`)
+ *  rather than reading it once. The body can be gone by then: a page done with the answer before
+ *  Playwright asks the browser for its body leaves the browser none (`Network.getResponseBody`: "No
+ *  data found for resource with given identifier"), and the answer is then listed with no code. A
+ *  row that reads the code takes `watchRoutedAnswers`; this one is for a row whose request must
+ *  stay the browser's own: an upload the browser paces, a request made while the context is
+ *  offline, or one the page gives up on while Dispatch still runs it. */
 export function watchAnswers(page: Page, method: string, path: string): KeyedAnswer[] {
   const answers: KeyedAnswer[] = [];
   page.on("response", async (response) => {
@@ -365,16 +388,66 @@ export function watchAnswers(page: Page, method: string, path: string): KeyedAns
       return;
     }
     const body: unknown = await response.json().catch(() => null);
-    answers.push({
-      code:
-        body !== null && typeof body === "object" && "code" in body ? String(body.code) : undefined,
-      key: response.request().headers()["idempotency-key"],
-      replayed: response.headers()["idempotency-replayed"],
-      retryAfter: response.headers()["retry-after"],
-      status: response.status(),
-    });
+    answers.push(keyedAnswer(response.request(), response, body));
   });
   return answers;
+}
+
+/**
+ * Every answer the page gets from here on to a `method` request to `path`, in order, each as `read`
+ * reads it, read from the row's side: a route takes Dispatch's answer (`route.fetch`), hands that
+ * one answer to the page (`route.fulfill`), and lists it once the page has it, with the whole body
+ * it was given. An attempt the page cut off itself is listed with none: `route.fulfill` does not
+ * fail for it, so the request's own response, which it then lacks, decides. A row polls the list
+ * (`expect.poll`) as it would `watchAnswers`'s.
+ *
+ * The route's fetch is Playwright's, outside the browser's network, so two requests stay the
+ * browser's to answer, since a fetch from here would reach Dispatch for both: one the page gave up
+ * on while an earlier route held it, and one made while the context is offline (`setOffline`),
+ * which the page reads in `navigator.onLine`. A fetch that fails leaves its request to the network,
+ * as if no route were here. A route the caller adds afterwards runs first: an outage that fails a
+ * request keeps it from here, and one that passes it on (`route.fallback`) leaves it to this one.
+ */
+export async function routedAnswers<T>(
+  page: Page,
+  method: string,
+  path: string,
+  read: (request: Request, answer: APIResponse, body: unknown) => T
+): Promise<T[]> {
+  const answers: T[] = [];
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      const request = route.request();
+      try {
+        if (request.method() !== method) return await route.fallback();
+        const online = await page.evaluate(() => navigator.onLine).catch(() => false);
+        if (!online || request.failure() !== null) return await route.fallback();
+        let answer: APIResponse;
+        try {
+          answer = await route.fetch({ timeout: 0 });
+        } catch {
+          return await route.fallback();
+        }
+        const body: unknown = await answer.json().catch(() => null);
+        await route.fulfill({ response: answer });
+        if ((await request.response()) !== null) answers.push(read(request, answer, body));
+      } catch (error) {
+        // A page closed with the request still out has nothing left to answer.
+        if (!page.isClosed()) throw error;
+      }
+    }
+  );
+  return answers;
+}
+
+/** `routedAnswers` of each answer as a `KeyedAnswer`: `watchAnswers`, with every answer's body. */
+export function watchRoutedAnswers(
+  page: Page,
+  method: string,
+  path: string
+): Promise<KeyedAnswer[]> {
+  return routedAnswers(page, method, path, keyedAnswer);
 }
 
 /** Lets the first `method` request matching `pattern` through to Dispatch and drops its answer,
