@@ -15,6 +15,8 @@ import (
 
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
 // lineField is one field of a logged line, nil where the line has none.
@@ -86,6 +88,37 @@ func TestOldUserStillWorks(t *testing.T) {
 		}
 		if got := lineField(line, "route"); got != "/repos/{owner}/{repo}" {
 			t.Errorf("user %q: the call line's route = %#v; want /repos/{owner}/{repo}", user, got)
+		}
+	}
+}
+
+// TestARoutedCallLineNamesItsAccountInstallationAndGraphQLRoute: a routed grant's calls, sent
+// through a proxy user naming their caller, each write one line naming the caller, the account the
+// chooser read and its installation, and the route: a REST read of acme/a under acme's installation,
+// and a GraphQL enqueue that names beta/b's pull request by node id alone under beta's, whose route
+// is the mutation's operation and field, read from the one parse the chooser read too. The named
+// revert: proxy-call-line-graphql-route-unread, which names every GraphQL call "graphql".
+func TestARoutedCallLineNamesItsAccountInstallationAndGraphQLRoute(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	client := rr.clientAs(rr.addr, cipheraddr.AirlockProxyUserFor("routed-session", "routed-machine", "0123456789abcdef"), rr.password)
+	held := rr.holder(routedApp, "acme")
+	for i, row := range []struct {
+		what, method, path, body, account, source, route string
+		installation                                     int64
+	}{
+		{"a REST read of acme/a", http.MethodGet, "/repos/acme/a", "", "acme", "path", "/repos/{owner}/{repo}", 7001},
+		{"an enqueue of beta/b's pull request by node id", http.MethodPost, "/graphql", enqueueByID(proxyrulestest.GitHubNodeID("PR", 1415231272, 4)), "beta", "node-id", "graphql mutation enqueuePullRequest", 7002},
+	} {
+		answer, body := rr.do(client, row.method, "https://"+boundHost+row.path, row.body, "Authorization", "token "+held)
+		if answer.StatusCode != http.StatusOK {
+			t.Fatalf("%s answered %d %s; want 200", row.what, answer.StatusCode, body)
+		}
+		line := rr.logs.callsAtLeast(t, i+1)[i]
+		checkAccountLine(t, row.what, line, routedApp, requests.GitHubSlot(row.account), row.account, row.source, row.installation)
+		for name, want := range map[string]any{"session": "routed-session", "machine": "routed-machine", "invocation": "0123456789abcdef", "route": row.route} {
+			if got := lineField(line, name); got != want {
+				t.Errorf("%s: the call line's %s = %#v; want %#v", row.what, name, got, want)
+			}
 		}
 	}
 }
