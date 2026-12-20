@@ -28,7 +28,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { readFile } from "node:fs/promises"
-import { dirname, join, resolve } from "node:path"
+import { dirname, join } from "node:path"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
@@ -46,6 +46,7 @@ import {
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { readTakenMessages, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
+import { buildPlugin } from "./plugin-build"
 import {
   type Cleanup,
   exerciseRealTakeRetention,
@@ -88,8 +89,6 @@ const contentTrust = ((): boolean => {
   if (named === null) throw new Error(`${codex} --version names no release`)
   return Number(named[1]) > 0 || Number(named[2]) >= 164
 })()
-
-const packageRoot = resolve(import.meta.dir, "..")
 const root = temporaryDirectory("codex-real")
 const processLog = join(root, "take-processes.jsonl")
 const WAIT_MS = 60_000
@@ -295,11 +294,7 @@ describe.skipIf(skipped)("the Codex plugin on the real Codex binary", () => {
     const pluginDir = join(market, "plugins", "codex-envoy")
     const manifest = join(pluginDir, ".codex-plugin", "plugin.json")
     if (released === undefined) {
-      const build = Bun.spawnSync(
-        [process.execPath, "scripts/build.ts", "--codex-out", pluginDir],
-        { cwd: packageRoot, stderr: "pipe" },
-      )
-      if (build.exitCode !== 0) throw new Error(`build failed: ${build.stderr.toString()}`)
+      buildPlugin(pluginDir, "--codex-out")
       // Observe the actual built entries in their real host-spawned processes. The launcher
       // logs only process ids/times, then loads the unmodified entry with its original argv.
       const launcher = join(import.meta.dir, "real-answers-process.ts")
