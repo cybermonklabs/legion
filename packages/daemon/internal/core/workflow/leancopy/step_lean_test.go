@@ -4479,6 +4479,35 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// c7b5f919: c reviews a, which is on main, so c's report decides its step, but only for c1, the head its
+			// review read. A push outside Legion moved c's own pull request to c2: the settle joins c again (attempt 2)
+			// for a review of c2 and takes no merge. A Go without that rejoin merges c2, which no report read.
+			name:   "a_push_after_the_report_sends_a_report_decided_attester_back_to_review",
+			start:  pushedAttester([]workflow.LineStep{pushedReviewStep, pushedMergeStep}, workflow.ReviewDecision{}, true, true),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				c := states[0].Tasks[1]
+				if c.JoinAttempt != 2 || c.Wait != workflow.WaitJoin || !slices.Contains(kinds(effects[0]), workflow.EffectJoin) ||
+					slices.Contains(kinds(effects[0]), workflow.EffectTakeMerge) {
+					t.Fatalf("after a push to c2 the settle left c at attempt %d waiting %q with %v; want it joined again at attempt 2, no merge",
+						c.JoinAttempt, c.Wait, kinds(effects[0]))
+				}
+			},
+		},
+		{
+			// The same push where GitHub decides c's step (a not on main): the approval of c1 names a head the pull
+			// request left, so the settle holds c at its review: no end, no join.
+			name: "a_push_after_the_approval_holds_the_github_decided_attester",
+			start: pushedAttester([]workflow.LineStep{pushedReviewStep},
+				workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1", Body: "review body"}, true, false),
+			events: []workflow.Event{workflow.NewSettle(300)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if k := kinds(effects[0]); slices.Contains(k, workflow.EffectEndStep) || slices.Contains(k, workflow.EffectJoin) {
+					t.Fatalf("after a push to c2 the settle moved or joined c on its approval of c1: %v", k)
+				}
+			},
+		},
+		{
 			// t's own pull request merged; its failure names a and c, whose evidence of t's step is of a later attempt,
 			// so no input goes back: t never returns, its own defect is recorded and it goes on.
 			name:   "attester_on_main_that_returns_nothing_goes_on",
@@ -5261,6 +5290,38 @@ func ownReviewerReport(verdict string, failed ...string) workflow.Report {
 	return workflow.Report{Key: "rev-1", Claim: "v", Role: workflow.Reviewer, Task: "m", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "m1", Verdict: verdict, Summary: "review", Body: caseReviewBody, Record: "rec-rev", Version: 1, Session: "s-rev",
 		FailedTasks: failed}
+}
+
+var (
+	pushedReviewStep = workflow.LineStep{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "v", Attests: true,
+		Type: workflow.TypeReview}
+	pushedMergeStep = workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
+)
+
+// pushedAttester is the core's wovPushed: a passed at a1, its passed head on the base where aOnMain holds; c, which
+// implements nothing, joined at c1 with a at a1, on line, waiting for its attestation at its review, its reviewer's row
+// completed at c1 and holding d; and c's own pull request o/r#12 open at c1, or pushed to c2 outside Legion where pushed
+// holds.
+func pushedAttester(line []workflow.LineStep, d workflow.ReviewDecision, pushed, aOnMain bool) workflow.State {
+	head := "c1"
+	if pushed {
+		head = "c2"
+	}
+	return workflow.State{Issue: "LEG-7", Tree: "LEG-1", Generation: 3, Owner: "LEG-1/architect", Attests: true, MovedAt: 100,
+		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: head, Repo: "o/r", Number: 12, Task: "c",
+			MergeState: workflow.MergeStateClean},
+		Tasks: []workflow.Task{
+			{ID: "a", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i",
+				Implements: true, Type: workflow.TypeImplementation}}, At: 1, State: workflow.TaskPassed, PassedHead: "a1",
+				PassedHeadOnMain: aOnMain, JoinedHead: "a1", JoinedInputs: []workflow.Input{{Key: "head:a", Head: "a1"}},
+				ReadComparedKnown: true, PullState: workflow.PullRequestOpen, PullHead: "a1"},
+			{ID: "c", Line: line, At: 1, State: workflow.TaskRunning, Wait: workflow.WaitAttestation, Needs: []string{"a"},
+				JoinedHead: "c1", JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
+				PullState: workflow.PullRequestOpen, PullHead: head}},
+		Runs: []workflow.Run{{Task: "a", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true},
+			{Task: "c", Place: 1, Role: workflow.Reviewer, Claim: "v", Entry: 1, Given: true}},
+		Rows: []workflow.Row{{Task: "c", Place: 1, Role: workflow.Reviewer, Commit: "c1", Record: "rec-rev", Completed: 250,
+			Decision: d}}}
 }
 
 // heldOverMergedFail: t waits for attestation at its tester, its line merging after it; its tester failed a, whose passed
