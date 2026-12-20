@@ -37,6 +37,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -442,6 +444,15 @@ func (t *githubKeyedTransport) settleClaimed(out *http.Request, outcome store.Gi
 // keyedStoreFailedMessage is logged, at ERROR, when a keyed write's store write after its call
 // failed, followed by attempt=, state= where it was a settle, and error=.
 const keyedStoreFailedMessage = "airlock proxy: a GitHub write's key could not be settled"
+
+// keyedAwaitMessage is logged, at INFO, when a keyed write waits for an identical attempt another
+// call is sending, followed by attempt=.
+const keyedAwaitMessage = "airlock proxy: a GitHub write waits for an identical attempt being sent"
+
+// marksWrites says whether a write served by secret carries the marker.
+func marksWrites(secret requests.AirlockSecret) bool {
+	return secret.GitHubValue == githubname.ValueInstallations
+}
 
 // joined answers the command with row's kept answer: the answer GitHub gave the attempt this
 // write is identical to.
