@@ -579,6 +579,19 @@ jobs:
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
           test-docker: ${{ steps.restores.outputs.docker == 'true' }}
+      # The fixed graph path is part of each graph-reading test's key through env_inherit.
+      # why: .github/ci-notes/ci-job-test-arm64.md#the-build-graph-for-the-tests-that-read-it
+      - &graph-tests
+        id: graph-tests
+        name: Read whether this leg runs a test that reads the build graph
+        if: steps.restores.outputs.empty != 'true'
+        run: jq -r --arg job "$GITHUB_JOB" --arg leg "${{ matrix.leg }}" '"graph=\(any(.legs[$job][$leg].env_inherit[]?; . == "CI_SIZE_GRAPH"))"' "$RUNNER_TEMP/ci-targets/selection.json" >> "$GITHUB_OUTPUT"
+      - &graph
+        name: Write the build graph for this leg's tests that read it
+        if: steps.graph-tests.outputs.graph == 'true'
+        run: |
+          .github/scripts/ci-graph.sh /tmp/ci-graph.jsonl
+          .github/scripts/ci-graph.sh --env /tmp/ci-graph.jsonl >> "$GITHUB_ENV"
       # why: .github/ci-notes/ci-caches.md#the-sandbox
       - &docker-canary
         name: Check the test Docker's contract
@@ -891,6 +904,8 @@ jobs:
         timeout-minutes: 5
         uses: ./.github/actions/install-strace
       - *setup-bazel
+      - *graph-tests
+      - *graph
       - *docker-canary
       - *postgres-settings
       - *postgres-ceiling
@@ -941,6 +956,8 @@ jobs:
       - *setup-go
       - *setup-bun
       - *setup-bazel
+      - *graph-tests
+      - *graph
       - *validate
       - *prepare
       - *service
