@@ -201,12 +201,17 @@ on a copy of production's shape, 701,617 items, the document name scan read 25,9
 Where more names hold every word, the name scans run, and stop at their depth.
 Scoring a candidate from its text reads and parses its whole text, about 108 ns a character, so a read over the kinds' own indexes scores each candidate once from its text, whichever lists hold it (`bm25_text_bm25query_score`, `searchBM25ReadSQL` in `api/search_bm25.go`):
 that was 485 ms of a 500 ms read of `outbox latency` on the load test's seed, and 2,681 ms of a 2,770 ms read of `Spec Legion` in INFRA on production, 13.5 MB of text, before the read over the index over every kind.
-The read over the index over every kind parses at most `searchBM25RescoreDepth` texts of a kind, from the text its scan's own row holds, and reads no candidate's text again.
-A title-only candidate is scored from its text on either path, since no text scan found it.
+Each wide body scan rescores at most `searchBM25RescoreDepth` texts of its kind, from the text its scan's own row holds.
+The few-name scan scores its candidates independently from their text; for a candidate also found by a body scan, the merge uses the body's score for the title-list tie.
+An item found only by a title scan is scored from its text on either path.
 The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, and the title list scores names from their text too.
-The read of those indexes is a statement of its own at the top level of its query, run before the capped count and the statement that ranks the page in the same REPEATABLE READ, READ ONLY transaction, so the three read one snapshot (`searchBM25ReadSQL`, `readBM25`, `countBM25`, `beginSearchScan`):
-pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
+On the wide path, the read runs each requested kind's body and ranked-title scans in parallel on connections from the shared pool, when it can acquire all extra connections within a short wait.
+The few-title scan and newest list run on the search's own connection, and one SQL statement merges and orders the candidates.
+The process holds at most 16 extra connections for these scans; if the cap is full or a connection is unavailable, the read uses the original single statement.
+After it reads the query and chooses the wide path, and only for a reserved split, the search transaction exports its snapshot, which it does before the fill-progress read opens a savepoint, and the other connections import it in read-only, repeatable-read transactions, so the candidates, capped count and page read one snapshot.
+On the 37 slowest plain LINUX, BET and OSSV searches in a production replay, the wide read took 1,227 ms at p50 and 1,764 ms at p95; a model using the longest scan instead of their sum gave 442 ms and 646 ms, not an observed parallel-run measurement ([INFRA-8556](dispatch://INFRA-8556)).
+The ordered scans stay at the top level of a statement or in a subquery of its FROM: pg_textsearch 1.5.1 takes its ranked top-k path only there, and the same scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
 The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`searchParameters.readScan`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
 each list of a question that ranks by a word holds only items whose vector holds one of its words.
 The same settings set `default_text_search_config` to `english`, the configuration pg_textsearch requires of a Boolean scan of its indexes, which parses the left side of `@@` with that setting.

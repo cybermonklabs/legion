@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A wide keyword search can run its kind scans in parallel on the shared database pool. The scans
+  import the search transaction's snapshot, and one SQL statement merges and orders their candidates.
+  A process holds at most 16 extra connections for these scans; a search that cannot acquire all of
+  its connections promptly uses the existing single-statement read instead.
+  If a kind scan panics, its sibling scans stop and return their connections before the panic reaches
+  the search's caller.
+time: 2026-12-19T23:31:16Z
+custom:
+  Issue: INFRA-8556

@@ -139,6 +139,12 @@ type serverSearchState struct {
 	// statement and keyword fallback (searchBoundsAtACut); zero keeps statementBound().
 	// Only a test sets it, independently of the regular searchBound.
 	cutStatementBound time.Duration
+	// searchKindScansInline, set only by a test, makes a wide bm25 read run its one statement rather
+	// than split its kind scans across connections (prepareSearchKindRead returns nil, so planBM25
+	// reserves nothing), so a test that reads the read's statements by text sees the single
+	// statement (TestEverySearchStatementRunsInsideItsBoundedTransaction). Every server the
+	// deployment builds leaves it false.
+	searchKindScansInline bool
 	// termStats is the per-project term-statistics refreshes a related-item check started
 	// (ensureSearchTermStats), keyed by project, so a project's many checks start one.
 	termStats singleflight.Group

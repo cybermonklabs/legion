@@ -945,7 +945,12 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	const degradedQuery, anyWordQuery = "lighthouse keeper", "lighthouse zzzabsent"
 	embedder := refusingQueryEmbedder{fakeEmbedder: &fakeEmbedder{vectors: map[string][]float32{anyWordQuery: queryVector()}}, refused: degradedQuery}
 	statements := &backendStatements{}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
+	// This test reads each read by its statement text, so it holds the wide read to its one
+	// statement rather than its split kind scans (server.searchKindScansInline);
+	// TestEverySplitSearchStatementRunsInsideItsBoundedTransaction holds the split's statements to
+	// the same bound and check, and search_bm25_parallel_test.go holds its equality.
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, tracer: statements})
+	served.searchKindScansInline = true
 	issue := createInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	processAllPending(t, database, embedder)
@@ -1023,6 +1028,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
+			served.searchKindScansInline = true
 			response, err := served.runSearch(context.Background(), directSearchOrigin(), parameters)
 			// The search's record is stored on the direct server's own background work, which no
 			// cleanup waits for, so the run waits for it before the database it writes can close.
