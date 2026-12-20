@@ -208,20 +208,23 @@ type grantRelease struct {
 // prove), any granted name carries a requesters tag (anyListed: an entry naming a service
 // matches by those same accounts, and one naming a group by the group's members), any granted
 // name is a group's (anyGroupOwned: the version does not cover the group's members), or the
-// grant is a person's pod's (personPodGrant: the policy's version does not cover which person
-// BROKER_POD_OPERATORS maps the pod's account to) — that the current policy still allows the
-// session, with the names its operator withheld from it, every granted name under the login that
-// decided it, or, for a grant the model judge decided, under the judge the name's tags still give
-// it (stillAllowed), and that no granted name's max-grant is now shorter than the lifetime the
-// grant's request signed (overMaxGrant). On every release, whatever the version says, no granted
-// name's profile may differ from the one its request recorded as decided under, which ends the
-// grant for good.
+// grant is a person's pod's (personPodGrant: the policy's version does not cover whom the pod
+// acts for, which BROKER_POD_OPERATORS or its role namespace's roster group decides) — that the
+// current policy still allows the session, with the names its operator withheld from it, every
+// granted name under the login that decided it, or, for a grant the model judge decided, under the
+// judge the name's tags still give it (stillAllowed), and that no granted name's max-grant is now
+// shorter than the lifetime the grant's request signed (overMaxGrant). On every release, whatever
+// the version says, no granted name's profile may differ from the one its request recorded as
+// decided under, which ends the grant for good.
 //
-// For a person's pod, the session is the pod as requester reads it now. When the setting no
-// longer maps the pod's account to its person, an automatic grant the pod got as that person is
-// refused (ErrGrantNotLive) but not ended, so it releases again when the entry comes back. A
-// grant a person approved still releases. A grant whose requesters tag no longer names the person
-// ends for good (errRequesterNotListed); one whose requesters tag names a group the broker has not
+// For a person's pod, the session is the pod as requester reads it now (unmappedPersonPod). When
+// it no longer acts for its person (BROKER_POD_OPERATORS no longer maps its account to them, or
+// its role namespace's roster group no longer admits them), an automatic grant the pod got as
+// that person is refused (ErrGrantNotLive) but not ended, so it releases again once the pod acts
+// for them again. A grant a person approved still releases to a pod the setting no longer maps;
+// a person's pod of a role namespace is released nothing meanwhile, since its signed calls are
+// refused (enroll.Service.Lookup). A grant whose requesters tag no longer names the person ends
+// for good (errRequesterNotListed); one whose requesters tag names a group the broker has not
 // read in the last two hours is refused and not ended (policy.ReasonRequesterGroupUnread), and
 // releases again once a read lists the person.
 //
@@ -271,6 +274,10 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 	if !live {
 		return grantRelease{}, ErrGrantNotLive
 	}
+	// The one roster reading this release rests on, taken once the grant is the caller's and live:
+	// its requester, the project facts' read of the projects the credential names
+	// (credentialProjects) and every check below read it.
+	m.readRoster(&enr)
 	granted, err := requestedSecrets(ctx, m.Store.Pool, requestID)
 	if err != nil {
 		return grantRelease{}, err
@@ -760,6 +767,15 @@ func requesterNotListed(name string) error {
 // (AirlockConnection) alike.
 func restrictedMember() error {
 	return fmt.Errorf("%w: %w: this grant is released to no restricted member's session", ErrGrantNotLive, errRestrictedMember)
+}
+
+// personPodActsForNobody is the refusal of a grant held by a person's pod of a role namespace that
+// acts for no person now (rolePodActsForNobody: its namespace's roster group no longer admits its
+// person), at an airlock connection (AirlockConnection) and the proxy's read of the enrollment's
+// grants (ProxyGrantsOfEnrollment). It leaves the grant live: a roster read that went stale
+// recovers, and the pod's own calls are refused meanwhile (enroll.Service.Lookup).
+func personPodActsForNobody() error {
+	return fmt.Errorf("%w: %w: this grant's session is a person's pod that acts for no person now", ErrGrantNotLive, errPersonPodActsForNobody)
 }
 
 // judgedAdminSecret is the refusal of a granted name the live policy tags as an administrator's
@@ -1310,6 +1326,9 @@ var errRequesterNotListed = errors.New("requester not listed")
 // hold is released again.
 var errRestrictedMember = errors.New("restricted member")
 
+// errPersonPodActsForNobody marks personPodActsForNobody's refusal, which ends no grant.
+var errPersonPodActsForNobody = errors.New("a person's pod that acts for nobody")
+
 // errJudgedAdminSecret is judgeStillDecides's refusal of a judged grant of a secret a person now
 // approves every release of under the live policy (policy.Secret.PersonApprovesEveryRelease): one
 // tagged as an administrator's (policy.TagAdmin) after the model judge decided the request, or one
@@ -1459,8 +1478,9 @@ func (m *Machine) Get(ctx context.Context, id string) (Request, error) {
 // the request hangs off now (Machine.owner). A caller may read and cancel the request when its own
 // enrollment has the same owner (EnrollmentOwner). So a request is any enrollment's of the
 // person, the Legion claim or the machine that made it, and an enrollment with no owner's alone.
-// A person's pod shares its person's owner only while BROKER_POD_OPERATORS maps its account to
-// that person. It reads the request's enrollment as it stands, which an adoption rewrites, so a
+// A person's pod shares its person's owner only while it acts for that person (unmappedPersonPod):
+// while BROKER_POD_OPERATORS maps its account to them, or its role namespace's roster group admits
+// them. It reads the request's enrollment as it stands, which an adoption rewrites, so a
 // request that moved with its session belongs to whoever it moved to. GET /v1/requests/{id}
 // checks it before it answers, and its held read reads it again at each step while the request is
 // pending. A request with no row is pgx.ErrNoRows.
@@ -1477,10 +1497,21 @@ func (m *Machine) EnrollmentOwner(ctx context.Context, enrollmentID string) (str
 }
 
 // ownerColumns is the one SQL text of the columns of the enrollment aliased alias that
-// Machine.owner reads: the owner it records, its id, kind, operator and subject. OwnerAndState,
+// Machine.owner reads: the owner it records, its id, kind, operator, subject, issuer and the
+// service of the login that enrolled it (credentialServiceOf), the last two of which decide whether
+// a person's pod of a role namespace still acts for its person (unmappedPersonPod). OwnerAndState,
 // EnrollmentOwner and Cancel select these columns first, and scanOwner reads them.
 func ownerColumns(alias string) string {
-	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject`
+	return alias + `.owner, ` + alias + `.id::text, ` + alias + `.kind, ` + alias + `.operator, ` + alias + `.subject, ` +
+		alias + `.issuer, ` + credentialServiceOf(alias)
+}
+
+// credentialServiceOf is the SQL text of the service of the launcher credential that enrolled the
+// enrollment aliased alias, null for one no credential enrolled. A person's pod of a role namespace
+// is one whose login is under podperson.LoginService, so every read whose row unmappedPersonPod or
+// operatorOf takes selects it, as it selects the enrollment's issuer.
+func credentialServiceOf(alias string) string {
+	return `(select c.service from launcher_credentials c where c.id = ` + alias + `.launcher_credential_id)`
 }
 
 // scanOwner scans row, whose first columns are ownerColumns, and answers the owner that
@@ -1488,7 +1519,7 @@ func ownerColumns(alias string) string {
 func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 	var recorded *string
 	var enr enrollmentRow
-	if err := row.Scan(append([]any{&recorded, &enr.ID, &enr.Kind, &enr.Operator, &enr.Subject}, rest...)...); err != nil {
+	if err := row.Scan(append([]any{&recorded, &enr.ID, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Issuer, &enr.Service}, rest...)...); err != nil {
 		return "", err
 	}
 	return m.owner(recorded, enr), nil
@@ -1498,11 +1529,12 @@ func (m *Machine) scanOwner(row pgx.Row, rest ...any) (string, error) {
 // compare. It is the owner that the enrollment records (recorded: enrollments.owner, enroll's
 // ownerKey), or 'enrollment:<id>' for an enrollment that records none. No other enrollment's
 // owner can spell that text. A person's pod records its person's owner, but it has that owner
-// only while BROKER_POD_OPERATORS maps its account to that person (unmappedPersonPod, the test
-// that requester reads too). After the setting drops the account, or maps it to another person,
-// the pod's owner is 'enrollment:<id>'. The pod then reads and cancels its own requests alone,
-// and its person reads none of them. The setting is in Go, so the owner is computed here and not
-// in SQL.
+// only while it acts for that person (unmappedPersonPod, the test that requester reads too):
+// while BROKER_POD_OPERATORS maps its account to them, or, for a person's pod of a role
+// namespace, while a read of its namespace's roster group two hours old or newer lists them.
+// Otherwise the pod's owner is 'enrollment:<id>'. The pod then reads and cancels its own requests
+// alone, and its person reads none of them. The setting and the roster are read in Go, so the
+// owner is computed here and not in SQL.
 func (m *Machine) owner(recorded *string, enr enrollmentRow) string {
 	if recorded == nil || m.unmappedPersonPod(enr) {
 		return "enrollment:" + enr.ID
@@ -1814,14 +1846,15 @@ func liveGrantsLookup(more string) string {
 // matches by those same accounts, and one naming a group by the group's members), no granted name
 // is a group's (anyGroupOwned: the version does not cover the group's members), no granted name
 // is tagged with a project (anyProjectTagged: whether it is private is Dispatch's) and the grant
-// is no person's pod's (personPodGrant: the policy's version does not cover which person
-// BROKER_POD_OPERATORS maps the pod's account to), or the current policy still allows it to the
-// session (stillAllowed, the check Values makes, which holds a judged grant to the judge its
-// name's tags still give it, over the lifetime this reuse matched it on, the grant's own, and refuses
-// one whose secret the policy now tags as an administrator's), and its whole approval chain still
-// verifies (verifyChainForRelease, the same check Values makes, read first). A caller that already
-// holds a live grant for these exact names never re-asks a human who already approved it, a policy
-// tightened since then is never bypassed by reuse, and neither is a chain that no longer verifies.
+// is no person's pod's (personPodGrant: the policy's version does not cover whom the pod acts for,
+// which BROKER_POD_OPERATORS or its role namespace's roster group decides), or the current policy
+// still allows it to the session (stillAllowed, the check Values makes, which holds a judged grant
+// to the judge its name's tags still give it, over the lifetime this reuse matched it on, the
+// grant's own, and refuses one whose secret the policy now tags as an administrator's), and its
+// whole approval chain still verifies (verifyChainForRelease, the same check Values makes, read
+// first). A caller that already holds a live grant for these exact names never re-asks a human who
+// already approved it, a policy tightened since then is never bypassed by reuse, and neither is a
+// chain that no longer verifies.
 // Every exact match is a candidate, newest grant first, and each gets those checks in turn. A
 // candidate whose chain fails, or whose group approval has lapsed, is passed over for the next,
 // and logged (GrantChainInvalidMessage, GrantApproverLapsedMessage, at=reuse). A grant a
@@ -1847,12 +1880,14 @@ func liveGrantsLookup(more string) string {
 // Dispatch calls a restricted member (enrollmentRow.Restricted, which Create asked before this)
 // has the grant ended before any name is re-checked (restrictedMember), and Create goes on to the
 // denied request that names restricted-member.
-// An automatic grant a person's pod got as that person is not ended once BROKER_POD_OPERATORS no
-// longer maps the pod's account to that person, but its re-check refuses it (ErrGrantNotLive),
+// An automatic grant a person's pod got as that person is not ended once the pod no longer acts
+// for that person (BROKER_POD_OPERATORS no longer maps its account to them, or its role
+// namespace's roster group no longer admits them), but its re-check refuses it (ErrGrantNotLive),
 // which answers no reusable grant, so Create asks for the names afresh. The grant is reusable
-// again when the entry comes back. The exception is a grant whose secret's requesters tag names
-// the person: the secret no longer lists the requester, so the grant is ended for good, as the
-// paragraph above says (errRequesterNotListed).
+// again once the pod acts for the person again. The exception is a grant whose secret's
+// requesters tag names the person: the secret no longer lists the requester, so the grant is ended
+// for good, as the paragraph above says (errRequesterNotListed). A person's pod of a role
+// namespace makes no Create meanwhile, since enroll.Service.Lookup refuses its signed calls.
 // A grant of which a granted name's profile is not the one its request recorded is ended for
 // good here too, whatever the policy's version, as its release ends it, in the release's order:
 // after that name's re-check, so a name the policy merely stops serving still only pauses the
@@ -2272,7 +2307,7 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 //
 // A session's move re-points its requests row and not the append-only record, so enr is the
 // enrollment that asked and cur the one the request hangs off now. enr is read for its session id,
-// and both for the projects their credentials name (credentialColumns, currentCredentialColumns,
+// and both for the projects their credentials name (credentialColumnsOf("enr"), credentialColumnsOf("cur"),
 // credentialsProjects): an adoption moves a session's rows only to another enrollment of the same
 // session id (the carry pair enroll.Create matches on), so that id is the one the enrollment
 // holding the request names too, but the projects the two credentials name can differ. Which
@@ -2291,8 +2326,8 @@ const recordDeadlineSQL = `coalesce(req.pending_expires_at, cr.expires_at)`
 // list tells a person's own machine login from a row that waits on them only as one of its
 // approvers (approverRow), and its own dispatch_scopes column, which says whether a machine login
 // is a Dispatch sign-in and the scopes it asks for (machine.Service.LoginDevice).
-const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''),
-		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumns + `, ` + currentCredentialColumns + `
+var pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created_at, coalesce(req.session_id, ''), coalesce(enr.session_id, ''),
+		s.state, ` + recordDeadlineSQL + `, coalesce(cr.notify, ''), cr.dispatch_scopes, ` + credentialColumnsOf("enr") + `, ` + credentialColumnsOf("cur") + `
 	from credential_requests cr
 	left join requests req on req.record_id = cr.id
 	left join enrollments enr on enr.id = cr.enrollment_id
@@ -2300,21 +2335,21 @@ const pendingListFrom = `select cr.id, cr.kind, cr.approver, cr.body, cr.created
 	cross join lateral (select ` + recordStateSQL + ` as state offset 0) s
 	where (cr.approver = $1 or cr.approver = $2 or cr.approver = any($3::text[])) and `
 
-// credentialColumns are the enrollment's columns namedProjects reads, over a left join aliased
-// enr, in the order a scan into enrollmentRow's Kind, Operator, Subject, Issuer and Projects takes
-// them (credentialDest). A record no enrollment asked answers an empty kind, which names no
-// project.
-const credentialColumns = `coalesce(enr.kind, ''), enr.operator, enr.subject, enr.issuer, coalesce(enr.projects, '{}')`
+// credentialColumnsOf is the one SQL text of the columns of the enrollment aliased alias that
+// namedProjects and unmappedPersonPod read, in the order a scan into enrollmentRow's Kind,
+// Operator, Subject, Issuer, Projects and Service takes them (credentialDest): the service is its
+// login's (credentialServiceOf). Over a left join, a record no enrollment asked or held answers an
+// empty kind, which names no project. pendingListFrom, rowFactsColumns, grantsForApproverQuery and
+// hideFromSession select it.
+func credentialColumnsOf(alias string) string {
+	return `coalesce(` + alias + `.kind, ''), ` + alias + `.operator, ` + alias + `.subject, ` + alias + `.issuer, coalesce(` + alias + `.projects, '{}'), ` +
+		credentialServiceOf(alias)
+}
 
-// currentCredentialColumns are credentialColumns over a left join aliased cur: the enrollment a
-// request hangs off now, where enr is the one that asked. A record with no request (a machine
-// login) answers an empty kind, which names no project.
-const currentCredentialColumns = `coalesce(cur.kind, ''), cur.operator, cur.subject, cur.issuer, coalesce(cur.projects, '{}')`
-
-// credentialDest is where a scan of credentialColumns or currentCredentialColumns puts each of
-// its columns: e's Kind, Operator, Subject, Issuer and Projects, in that order.
+// credentialDest is where a scan of credentialColumnsOf puts each of its columns: e's Kind,
+// Operator, Subject, Issuer, Projects and Service, in that order.
 func (e *enrollmentRow) credentialDest() []any {
-	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects}
+	return []any{&e.Kind, &e.Operator, &e.Subject, &e.Issuer, &e.Projects, &e.Service}
 }
 
 // pendingForApproverQuery is PendingForApprover's statement for a caller that asks for no state
@@ -2347,7 +2382,7 @@ func (e *enrollmentRow) credentialDest() []any {
 // nothing about how Postgres joins in req and enr (a hash join over requests and enrollments,
 // measured locally at 5,000 enrollments — free to change with the planner's own cost estimates,
 // and not this test's concern).
-const pendingForApproverQuery = pendingListFrom + `(
+var pendingForApproverQuery = pendingListFrom + `(
 		cr.kind='agent_secret' and cr.id in (select r.record_id from requests r where r.state='pending' and (r.judge_until is null or r.judge_until <= now()))
 		or cr.kind='launcher_credential' and not exists (
 			select 1 from credential_request_events ev where ev.record_id=cr.id and ev.event in ('approved','denied','expired','cancelled'))
@@ -2362,7 +2397,7 @@ const pendingForApproverQuery = pendingListFrom + `(
 // nobody can.
 // TestPendingForApproverAvoidsSequentialScans holds the dismissal's NOT EXISTS to the table's
 // primary key, as it holds the rest of this statement to pendingForApproverQuery's indexes.
-const pendingOrExpiredForApproverQuery = pendingListFrom + `(
+var pendingOrExpiredForApproverQuery = pendingListFrom + `(
 		s.state = 'pending' and $4::boolean
 		or s.state = 'expired' and $5::boolean and not exists (
 			select 1 from credential_request_dismissals d where d.record_id = cr.id)
@@ -2451,6 +2486,7 @@ func (m *Machine) PendingForApprover(ctx context.Context, approver string, state
 			asked.credentialDest(), current.credentialDest())...); err != nil {
 			return nil, err
 		}
+		m.readRoster(&asked, &current)
 		identifiers, reason, service, err := m.requestedIdentifiers(canonical, createdAt)
 		if err != nil {
 			if !byState || state != "expired" {
@@ -3103,9 +3139,9 @@ type ApproverGrant struct {
 // enrollment-keyed read writes grantUnexpiredIndexed instead, so it can never match that
 // broker-wide index. The operator an enrollment records is not always the person it acts for now
 // (operatorOf), so GrantsForApprover drops each row this selects by that record alone.
-const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
+var grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, coalesce(e.operator,''), e.slot, coalesce(g.approver,''), coalesce(r.decided_by,''), g.expires_at, g.created_at,
 		coalesce((select array_agg(rs.name order by rs.name) from request_secrets rs where rs.request_id=r.id and rs.decision<>'deny'), '{}'),
-		coalesce(e.projects, '{}'), e.subject, e.issuer, r.reason, ` + credentialColumns + `
+		coalesce(e.projects, '{}'), e.subject, e.issuer, ` + credentialServiceOf("e") + `, r.reason, ` + credentialColumnsOf("enr") + `
 		from grants g
 		join requests r on r.id=g.request_id
 		join enrollments e on e.id=g.enrollment_id
@@ -3124,11 +3160,12 @@ const grantsForApproverQuery = `select g.id, r.record_id, e.kind, e.runtime_id, 
 //
 // It lists no other grant. A grant whose recorded approver is anyone or another person appears
 // only through a current-session relationship. An automatic grant of a session that acts for nobody
-// appears on no person's list, including a service pod and a person's pod BROKER_POD_OPERATORS no
-// longer maps to the person its login carried (unmappedPersonPod). The session still holds it.
-// The statement finds a formerly mapped pod by its recorded operator, but the loop drops its
-// grants unless the person or one of their groups is the recorded approver. Revocation by id is
-// a separate rule (RevokeByApprover). An empty login and record.AnyoneApprover list nothing.
+// appears on no person's list, including a service pod and a person's pod that acts for nobody now
+// (unmappedPersonPod: BROKER_POD_OPERATORS no longer maps it to the person its login carried, or
+// its role namespace's roster group no longer admits them). The session still holds it. The
+// statement finds such a pod by its recorded operator, but the loop drops its grants unless the
+// person or one of their groups is the recorded approver. Revocation by id is a separate rule
+// (RevokeByApprover). An empty login and record.AnyoneApprover list nothing.
 //
 // A person Dispatch calls a restricted member gets only the grants of sessions that act for them
 // now, not grants selected through their approval or a group. While Dispatch cannot say what
@@ -3169,18 +3206,20 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		var s seen
 		var current, asked enrollmentRow
 		if err := rows.Scan(slices.Concat([]any{&g.GrantID, &g.RecordID, &g.Enrollment.Kind, &g.Enrollment.RuntimeID, &g.Enrollment.Operator, &g.Enrollment.Slot, &g.Approver, &g.DecidedBy, &g.ExpiresAt, &g.CreatedAt, &g.Names,
-			&current.Projects, &current.Subject, &current.Issuer, &s.reason}, asked.credentialDest())...); err != nil {
+			&current.Projects, &current.Subject, &current.Issuer, &current.Service, &s.reason}, asked.credentialDest())...); err != nil {
 			return nil, err
 		}
 		current.Kind = g.Enrollment.Kind
 		if g.Enrollment.Operator != "" {
 			current.Operator = &g.Enrollment.Operator
 		}
+		m.readRoster(&asked, &current)
 		s.operator = m.operatorOf(current)
 		s.notOwn = record.CanonicalLogin(deref(s.operator)) != login
 		// The statement selected this row by the enrollment's recorded operator alone where login
-		// neither approved it nor holds it through a group: a person's pod BROKER_POD_OPERATORS no
-		// longer maps to login, which acts for no one now, so the grant is not login's.
+		// neither approved it nor holds it through a group: a person's pod that acts for no one now
+		// (operatorOf: BROKER_POD_OPERATORS no longer maps it to login, or its role namespace's
+		// roster group no longer admits login), so the grant is not login's.
 		// The g.Enrollment.Operator == login test keeps this drop to that one row. Every other row
 		// is the statement's to answer, so a statement that selects too much fails the grant-list
 		// relationship test rather than this loop hiding it.
@@ -3189,8 +3228,9 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		}
 		s.sessionProjects = m.credentialsProjects(asked, current)
 		// The row names the operator the revoke decides by (operatorOf), not the enrollment's
-		// record: a person's pod BROKER_POD_OPERATORS no longer maps names none, so the page
-		// offers Revoke only where the broker would take it.
+		// record: a person's pod that acts for no person now (BROKER_POD_OPERATORS no longer maps
+		// it, or its role namespace's roster group no longer admits its person) names none, so the
+		// page offers Revoke only where the broker would take it.
 		g.Enrollment.Operator = deref(s.operator)
 		g.Granted = policy.Approval
 		if g.RecordID == nil {
@@ -3211,8 +3251,8 @@ func (m *Machine) GrantsForApprover(ctx context.Context, approver string) ([]App
 		approves = m.listApprovesSecrets(ctx, login, "grants")
 	}
 	// A private project's grant is left off the list of everyone outside the project but its
-	// approver and its operator (operatorOf: none for a person's pod BROKER_POD_OPERATORS no longer
-	// maps), read once the rows are closed so no call to Dispatch holds the pooled connection
+	// approver and its operator (operatorOf: none for a person's pod that acts for no person now),
+	// read once the rows are closed so no call to Dispatch holds the pooled connection
 	// (maySeeRecord). The grants are read at once, listRowsAtOnce at a time, within the list's
 	// clock (listOwnRowsBound), as PendingForApprover's own rows are: a grant Dispatch cannot
 	// answer for, or has not answered for when the clock runs out, is left off alone and logged,
