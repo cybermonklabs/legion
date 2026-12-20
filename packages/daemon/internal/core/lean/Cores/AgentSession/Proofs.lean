@@ -497,6 +497,44 @@ private theorem stopTurn_of_cancel (s : State) (code : TurnCode) (h : s.cancel �
   unfold stopTurn
   rw [ite_eq_right_of_eq_false _ _ (eq_false (by simp [h]))]
 
+/-- A `turn_ended` of the current turn closes the calls that never started, and changes no call
+otherwise. -/
+private theorem turnEnded_calls (s : State) (q t : Int64) (c : TurnCode) :
+    (turnEnded s q t c).1.calls =
+      if s.phase != .idle && t == s.turn then closeUnstarted s.calls q else s.calls := by
+  unfold turnEnded
+  by_cases h1 : (s.phase != .idle && t == s.turn) = true
+  · rw [if_pos h1, if_pos h1]
+    by_cases h2 : (s.session == .closing) = true
+    · rw [if_pos h2]; rfl
+    · rw [if_neg h2]
+      by_cases h3 : (s.parent != "" && s.session == .active) = true
+      · rw [if_pos h3]; rfl
+      · rw [if_neg h3]
+        by_cases h4 : ((endedState s q c).waiting != []) = true
+        · rw [if_pos h4]; rfl
+        · rw [if_neg h4]; rfl
+  · rw [if_neg h1, if_neg h1]
+
+/-- A `turn_ended` keeps the stop that stands, or starts the next turn. -/
+private theorem turnEnded_cancel (s : State) (q t : Int64) (c : TurnCode) :
+    (turnEnded s q t c).1.cancel = s.cancel ∨
+      ∃ t' ins, (turnEnded s q t c).2 = [.startTurn t' ins] := by
+  unfold turnEnded
+  by_cases h1 : (s.phase != .idle && t == s.turn) = true
+  · rw [if_pos h1]
+    by_cases h2 : (s.session == .closing) = true
+    · rw [if_pos h2]; exact Or.inl rfl
+    · rw [if_neg h2]
+      by_cases h3 : (s.parent != "" && s.session == .active) = true
+      · rw [if_pos h3]; exact Or.inl rfl
+      · rw [if_neg h3]
+        by_cases h4 : ((endedState s q c).waiting != []) = true
+        · rw [if_pos h4]; exact Or.inr ⟨_, _, rfl⟩
+        · rw [if_neg h4]; exact Or.inl rfl
+  · rw [if_neg h1]; exact Or.inl rfl
+
+
 private theorem keeps_closeUnstarted (cs : List Call) (q : Int64) : Keeps cs (closeUnstarted cs q) := by
   unfold closeUnstarted
   exact keeps_map _ _ (by intro c hs; split <;> simp_all [CallStatus.settled])
@@ -603,11 +641,13 @@ private theorem step_keeps (s : State) (e : Event) (hc : e.isCheckpoint = false)
         · exact keeps_refl _
       · exact keeps_refl _
     | turnEnded q t c =>
-      simp only [seqOfFresh, turnEnded, startTurn, endSessionClosed, endedState]
-      repeat' split
-      all_goals first
-        | exact keeps_refl _
-        | exact keeps_closeUnstarted _ _
+      simp only [seqOfFresh]
+      split
+      · rw [turnEnded_calls]
+        split
+        · exact keeps_closeUnstarted _ _
+        · exact keeps_refl _
+      · exact keeps_refl _
     | sessionEnded q c =>
       simp only [seqOfFresh, sessionEnded]
       split
@@ -877,11 +917,12 @@ theorem cancelKillsRunning : CancelKillsRunning step := by
           · exact Or.inl hc
         · exact Or.inl hc
       | turnEnded q t c =>
-        simp only [seqOfFresh, turnEnded, startTurn, endSessionClosed, endedState]
-        repeat' split
-        all_goals first
-          | exact Or.inl hc
-          | exact Or.inr ⟨_, _, rfl⟩
+        simp only [seqOfFresh]
+        split
+        · rcases turnEnded_cancel { s with seq := q } q t c with h | h
+          · exact Or.inl (by rw [h]; exact hc)
+          · exact Or.inr (by simpa using h)
+        · exact Or.inl hc
       | checkpoint q c =>
         simp only [seqOfFresh, checkpoint]
         split <;> exact Or.inl hc
@@ -1038,6 +1079,312 @@ theorem limitKillsRunning : LimitKillsRunning step := by
         ite_eq_left_of_eq_true _ _ (eq_true (by simp))]
       exact ⟨s.taken, by simp [endTurn]⟩
 
+/-! ## noLostInput -/
+
+@[simp] private theorem pending_seq (s : State) (q : Int64) :
+    pending { s with seq := q } = pending s := rfl
+
+@[simp] private theorem pending_startTurn (s : State) (ins : List Int64) :
+    pending (startTurn s ins).1 = s.started ++ (s.taken ++ (s.joined ++ ins)) := by
+  simp [pending, startTurn]
+
+@[simp] private theorem pending_callModel (s : State) : pending (callModel s).1 = pending s := by
+  simp [pending, callModel, List.append_assoc]
+
+@[simp] private theorem pending_endTurn (s : State) (code : TurnCode) (b : String) :
+    pending (endTurn s code b).1 = pending s := by
+  simp [pending, endTurn]
+
+@[simp] private theorem pending_replied (s : State) : pending (replied s) = pending s := by
+  simp [pending, replied, List.append_assoc]
+
+@[simp] private theorem pending_afterClose (s : State) : pending (afterClose s).1 = pending s := by
+  unfold afterClose
+  split
+  · split
+    · simp
+    · split <;> simp
+  · rfl
+
+@[simp] private theorem pending_stopTurn (s : State) (code : TurnCode) :
+    pending (stopTurn s code).1 = pending s := by
+  unfold stopTurn
+  split
+  · split <;> simp only [pending_endTurn] <;> simp [pending, stoppedState]
+  · rfl
+
+@[simp] private theorem pending_advance (s : State) (q : Int64) :
+    pending (advance s q) = pending s := by
+  unfold advance
+  split <;> rfl
+
+/-- A wrapper that applies `f` to the state of a later seq keeps what `f` keeps. -/
+private theorem pending_seqOfFresh (s : State) (q : Int64) (f : State → State × List Effect)
+    (hf : ∀ s', pending (f s').1 = pending s') : pending (seqOfFresh s q f).1 = pending s := by
+  unfold seqOfFresh
+  split
+  · rw [hf]; rfl
+  · rfl
+
+/-! Each branch keeps the inputs the session holds, but for an input, which adds one, and a
+`turn_ended`, whose record lists those a reply confirmed. -/
+
+private theorem pending_toolStarted (s : State) (id : String) (q : Int64) :
+    pending (toolStarted s id q) = pending s := by
+  unfold toolStarted
+  split <;> rfl
+
+private theorem pending_toolResult (s : State) (id : String) (q : Int64) :
+    pending (toolResult s id q).1 = pending s := by
+  unfold toolResult
+  split
+  · simp [pending]
+  · split
+    · rfl
+    · simp only [pending_afterClose]
+      simp [pending]
+
+private theorem pending_turnStarted (s : State) (t : Int64) :
+    pending (turnStarted s t).1 = pending s := by
+  unfold turnStarted
+  split
+  · split <;> simp only [pending_endTurn, pending_callModel] <;> simp [pending]
+  · rfl
+
+private theorem pending_reply (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool)
+    (u : Fault) : pending (reply s q t k cs f u).1 = pending s := by
+  unfold reply
+  split
+  · split
+    · simp only [pending_endTurn, pending_replied]
+    · split
+      · simp [pending, replied, List.append_assoc]
+      · split <;> simp only [pending_endTurn, pending_callModel, pending_replied]
+  · rfl
+
+private theorem pending_toolPlanned (s : State) (id : String) (ends : Bool) :
+    pending (toolPlanned s id ends).1 = pending s := by
+  unfold toolPlanned
+  split <;> rfl
+
+private theorem pending_cancelApplied (s : State) (q t : Int64) (c : TurnCode) :
+    pending (cancelApplied s q t c).1 = pending s := by
+  unfold cancelApplied
+  split
+  · simp only [pending_afterClose]
+    simp [pending]
+  · rfl
+
+private theorem pending_closeRequested (s : State) : pending (closeRequested s).1 = pending s := by
+  unfold closeRequested
+  split
+  · rfl
+  · split
+    · rfl
+    · split
+      · rfl
+      · simp only [cancelRequested, pending_stopTurn]
+        rfl
+
+private theorem pending_contextFull (s : State) (m : String) :
+    pending (contextFull s m).1 = pending s := by
+  unfold contextFull
+  split
+  · rfl
+  · split <;> rfl
+
+private theorem pending_sessionEnded (s : State) : pending (sessionEnded s).1 = pending s := by
+  unfold sessionEnded
+  split
+  · split <;> rfl
+  · rfl
+
+private theorem pending_childEndPublished (s : State) :
+    pending (childEndPublished s) = pending s := by
+  unfold childEndPublished
+  split <;> rfl
+
+private theorem pending_checkpoint (s : State) (c : Int64) :
+    pending (checkpoint s c) = pending s := rfl
+
+/-- An input of an open session adds its seq to the inputs the session holds. -/
+private theorem pending_input (s : State) (q : Int64) (w : Bool) :
+    pending (input s q w).1 = pending s ++ (if w && s.session == .active then [q] else []) := by
+  by_cases h : (!w || s.session != .active) = true
+  · have hw : (w && s.session == .active) = false := by
+      simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq] at h
+      rcases h with h | h
+      · simp [h]
+      · simp [beq_eq_false_iff_ne, h]
+    simp [input, h, hw]
+  · have hw : (w && s.session == .active) = true := by
+      simp only [Bool.not_eq_true, Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false,
+        bne_iff_ne, ne_eq, Decidable.not_not] at h
+      simp [h.1, h.2]
+    by_cases hp : (s.phase != .idle) = true
+    · simp [input, h, hw, hp, pending, List.append_assoc]
+    · simp [input, h, hw, hp, pending, startTurn, List.append_assoc]
+
+/-- A `turn_ended` of the current turn leaves the inputs a reply confirmed to its record, and keeps
+the rest. -/
+private theorem pending_turnEnded (s : State) (q t : Int64) (c : TurnCode) :
+    (if s.phase != .idle && t == s.turn then endListed s c else []) ++
+        pending (turnEnded s q t c).1 = pending s := by
+  by_cases h : (s.phase != .idle && t == s.turn) = true
+  · simp only [h, if_true, turnEnded]
+    repeat' split
+    all_goals simp [pending, endedState, endSessionClosed, startTurn, List.append_assoc]
+  · simp [h, turnEnded]
+
+/-! Every `EndTurn` a branch emits lists what its code's rule lists of the state it leaves. -/
+
+private theorem endTurn_lists (s : State) (code : TurnCode) (b : String) :
+    ∀ c ins y, .endTurn c ins y ∈ (endTurn s code b).2 → ins = endListed (endTurn s code b).1 c := by
+  simp +contextual [endTurn, endListed, endWaits]
+
+@[simp] private theorem taken_endTurn (s : State) (code : TurnCode) (b : String) :
+    (endTurn s code b).1.taken = s.taken := rfl
+
+@[simp] private theorem taken_callModel (s : State) : (callModel s).1.taken = s.taken := rfl
+
+@[simp] private theorem taken_afterClose (s : State) : (afterClose s).1.taken = s.taken := by
+  unfold afterClose
+  split
+  · split
+    · simp
+    · split <;> simp
+  · rfl
+
+@[simp] private theorem taken_stopTurn (s : State) (code : TurnCode) :
+    (stopTurn s code).1.taken = s.taken := by
+  unfold stopTurn
+  split
+  · split <;> simp [stoppedState]
+  · rfl
+
+private theorem afterClose_lists (s : State) :
+    ∀ c ins y, .endTurn c ins y ∈ (afterClose s).2 → ins = endListed (afterClose s).1 c := by
+  unfold afterClose
+  split
+  · split
+    · exact endTurn_lists _ _ _
+    · split
+      · exact endTurn_lists _ _ _
+      · simp [callModel]
+  · simp
+
+private theorem stopTurn_lists (s : State) (code : TurnCode) :
+    ∀ c ins y, .endTurn c ins y ∈ (stopTurn s code).2 → ins = endListed (stopTurn s code).1 c := by
+  unfold stopTurn
+  split
+  · split
+    · intro c ins y h
+      simp only [List.cons_append, List.mem_cons, List.mem_append, List.mem_map] at h
+      rcases h with h | ⟨k, -, h⟩ | h
+      · simp at h
+      · simp at h
+      · simpa [endTurn, endListed, endWaits] using endTurn_lists (stoppedState s code) code "" c ins y h
+    · intro c ins y h
+      simp only [List.mem_cons, List.mem_map] at h
+      rcases h with h | ⟨k, -, h⟩ <;> simp at h
+  · simp
+
+private theorem seqOfFresh_lists (s : State) (q : Int64) (f : State → State × List Effect)
+    (hf : ∀ s' c ins y, .endTurn c ins y ∈ (f s').2 → ins = endListed (f s').1 c) :
+    ∀ c ins y, .endTurn c ins y ∈ (seqOfFresh s q f).2 → ins = endListed (seqOfFresh s q f).1 c := by
+  unfold seqOfFresh
+  split
+  · exact hf _
+  · simp
+
+-- The case split unfolds every branch of `step`, which takes more than the default budget.
+set_option maxHeartbeats 1000000 in
+private theorem step_lists (s : State) (e : Event) :
+    ∀ c ins y, .endTurn c ins y ∈ (step s e).2 → ins = endListed (step s e).1 c := by
+  intro c ins y h
+  unfold step at h ⊢
+  split at h
+  · simp at h
+  · cases e <;>
+      simp only [seqOfFresh, advance, input, turnStarted, reply, toolPlanned, toolStarted,
+        toolResult, cancelRequested, closeRequested, limitReached, cancelApplied, turnEnded,
+        checkpoint, sessionEnded, childEndPublished, compactFailed, contextFull, recovered,
+        stopTurn, afterClose, endSessionClosed, endListed, endWaits] at h ⊢ <;>
+      repeat' split at h
+    all_goals first
+      | (obtain ⟨id, p, hp⟩ := addCalls_mem h
+         exact absurd hp (by simp))
+      | (obtain ⟨h1, -, -⟩ := toolPlanned_mem _ _ _ _ h
+         exact absurd h1 (by simp))
+      | (rcases recoverCalls_mem _ _ _ _ h with h | ⟨k, h⟩ | ⟨id, h, -, -⟩ <;>
+         simp_all [Effect.benign])
+      | simp_all [endTurn, callModel, startTurn, replied, stoppedState, endedState]
+
+theorem noLostInput : NoLostInput step := by
+  refine ⟨?_, step_lists⟩
+  intro s e hr
+  unfold step
+  split
+  · rename_i hl
+    cases e <;> simp_all [pending, admits, listsAt, Event.isRecovered]
+  · rename_i hl
+    have hl' : s.lost = false := by simpa using hl
+    cases e with
+    | recovered l x m => simp [Event.isRecovered] at hr
+    | opened p => simp [admits, listsAt, pending]
+    | leaseLost => simp [admits, listsAt, pending]
+    | input q w =>
+      simp only [admits, listsAt, hl', Bool.not_false, Bool.and_true, List.nil_append]
+      by_cases hq : s.seq < q
+      · have h := pending_input { s with seq := q } q w
+        simp only [pending_seq] at h
+        simp only [seqOfFresh, hq, if_true, h, decide_true, Bool.and_true, Bool.true_and]
+      · simp [seqOfFresh, hq]
+    | turnEnded q t c =>
+      simp only [admits, listsAt, hl', Bool.not_false, Bool.true_and, List.append_nil]
+      by_cases hq : s.seq < q
+      · have h := pending_turnEnded { s with seq := q } q t c
+        simp only [seqOfFresh, hq, if_true, decide_true, Bool.true_and]
+        exact h.symm
+      · simp [seqOfFresh, hq]
+    | turnStarted q t =>
+      simpa [admits, listsAt] using
+        (pending_seqOfFresh s q _ fun s' => pending_turnStarted s' t).symm
+    | reply q t k cs f u =>
+      simpa [admits, listsAt] using
+        (pending_seqOfFresh s q _ fun s' => pending_reply s' q t k cs f u).symm
+    | toolPlanned q id ends =>
+      simpa [admits, listsAt] using
+        (pending_seqOfFresh s q _ fun s' => pending_toolPlanned s' id ends).symm
+    | toolStarted q id => simpa [admits, listsAt] using (pending_toolStarted (advance s q) id q).symm
+    | toolResult q id st => simpa [admits, listsAt] using (pending_toolResult (advance s q) id q).symm
+    | cancelRequested q =>
+      simpa [admits, listsAt] using
+        (pending_seqOfFresh s q _ (fun s' => by
+          simpa [cancelRequested] using pending_stopTurn s' .cancelled)).symm
+    | closeRequested q =>
+      simpa [admits, listsAt] using (pending_seqOfFresh s q _ pending_closeRequested).symm
+    | limitReached t =>
+      simp only [admits, listsAt, List.append_nil, List.nil_append, limitReached]
+      split <;> rfl
+    | cancelApplied q t c =>
+      simpa [admits, listsAt] using
+        (pending_seqOfFresh s q _ fun s' => pending_cancelApplied s' q t c).symm
+    | checkpoint q c =>
+      simpa [admits, listsAt] using
+        (pending_seqOfFresh s q _ fun s' => by simpa using pending_checkpoint s' c).symm
+    | sessionEnded q c =>
+      simpa [admits, listsAt] using (pending_seqOfFresh s q _ pending_sessionEnded).symm
+    | childEndPublished q =>
+      simpa [admits, listsAt] using
+        (pending_seqOfFresh s q _ fun s' => by simpa using pending_childEndPublished s').symm
+    | compactFailed =>
+      have hc : pending (compactFailed s).1 = pending s := by
+        unfold compactFailed
+        rw [pending_stopTurn]
+      simpa [admits, listsAt] using hc.symm
+    | contextFull m => simpa [admits, listsAt] using (pending_contextFull s m).symm
+
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
 /-- info: 'AgentSession.noSecondRun' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -1056,5 +1403,7 @@ theorem limitKillsRunning : LimitKillsRunning step := by
 #guard_msgs in #print axioms endsTurnAfterAllResults
 /-- info: 'AgentSession.limitKillsRunning' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms limitKillsRunning
+/-- info: 'AgentSession.noLostInput' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms noLostInput
 
 end AgentSession

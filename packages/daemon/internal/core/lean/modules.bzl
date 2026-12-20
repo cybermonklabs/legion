@@ -226,6 +226,9 @@ MODULES = {
     "Cores.AgentSession.Faults.AckNextSeq": [
         "Cores.AgentSession.Props",
     ],
+    "Cores.AgentSession.Faults.CancelAppliedNeedsCancel": [
+        "Cores.AgentSession.Props",
+    ],
     "Cores.AgentSession.Faults.CancelKillsNothing": [
         "Cores.AgentSession.Props",
     ],
@@ -239,6 +242,9 @@ MODULES = {
         "Cores.AgentSession.Props",
     ],
     "Cores.AgentSession.Faults.LimitKillsNothing": [
+        "Cores.AgentSession.Props",
+    ],
+    "Cores.AgentSession.Faults.ListsUnseenInput": [
         "Cores.AgentSession.Props",
     ],
     "Cores.AgentSession.Faults.NoLeaseCheck": [
@@ -1689,11 +1695,13 @@ ENTRIES = {
         "modules": [
             "Cores.AgentSession.Faults.AcceptIgnoresExpiry",
             "Cores.AgentSession.Faults.AckNextSeq",
+            "Cores.AgentSession.Faults.CancelAppliedNeedsCancel",
             "Cores.AgentSession.Faults.CancelKillsNothing",
             "Cores.AgentSession.Faults.CompactFailedEndsAtOnce",
             "Cores.AgentSession.Faults.CompactSplits",
             "Cores.AgentSession.Faults.EndsTurnIgnored",
             "Cores.AgentSession.Faults.LimitKillsNothing",
+            "Cores.AgentSession.Faults.ListsUnseenInput",
             "Cores.AgentSession.Faults.NoLeaseCheck",
             "Cores.AgentSession.Faults.OpenedAtPlanned",
             "Cores.AgentSession.Faults.RunInDoubt",

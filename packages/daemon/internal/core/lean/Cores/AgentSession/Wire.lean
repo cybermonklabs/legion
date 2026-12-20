@@ -108,7 +108,9 @@ instance : Wire State where
   put x rest := Wire.put x.seq <| Wire.put x.parent <| Wire.put x.turn <| Wire.put x.phase <|
     Wire.put x.code <| Wire.put x.endedBy <| Wire.put x.step <| Wire.put x.calling <|
     Wire.put x.cancel <|
-    Wire.put x.taken <| Wire.put x.waiting <| Wire.put x.calls <| Wire.put x.floor <|
+    Wire.put x.started <| Wire.put x.taken <| Wire.put x.joined <| Wire.put x.waiting <|
+    Wire.put x.calls <|
+    Wire.put x.floor <|
     Wire.put x.compacting <| Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <|
     Wire.put x.endCode <| Wire.put x.lost rest
   get bs := do
@@ -121,7 +123,9 @@ instance : Wire State where
     let (step, bs) ← Wire.get bs
     let (calling, bs) ← Wire.get bs
     let (cancel, bs) ← Wire.get bs
+    let (started, bs) ← Wire.get bs
     let (taken, bs) ← Wire.get bs
+    let (joined, bs) ← Wire.get bs
     let (waiting, bs) ← Wire.get bs
     let (calls, bs) ← Wire.get bs
     let (floor, bs) ← Wire.get bs
@@ -131,8 +135,8 @@ instance : Wire State where
     let (session, bs) ← Wire.get bs
     let (endCode, bs) ← Wire.get bs
     let (lost, bs) ← Wire.get bs
-    pure (⟨seq, parent, turn, phase, code, endedBy, step, calling, cancel, taken, waiting, calls,
-      floor, compacting, method, coversTo, session, endCode, lost⟩, bs)
+    pure (⟨seq, parent, turn, phase, code, endedBy, step, calling, cancel, started, taken, joined,
+      waiting, calls, floor, compacting, method, coversTo, session, endCode, lost⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- A constructor's number, written as an `Int64` in front of its fields. -/
@@ -361,10 +365,11 @@ instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.seq, Mark.mark (p + 2) x.parent, Mark.mark (p + 3) x.turn,
     Mark.mark (p + 4) x.phase, Mark.mark (p + 5) x.code, Mark.mark (p + 6) x.endedBy,
     Mark.mark (p + 7) x.step, Mark.mark (p + 8) x.calling, Mark.mark (p + 9) x.cancel,
-    Mark.mark (p + 10) x.taken, Mark.mark (p + 11) x.waiting, Mark.mark (p + 12) x.calls,
-    Mark.mark (p + 13) x.floor, Mark.mark (p + 14) x.compacting, Mark.mark (p + 15) x.method,
-    Mark.mark (p + 16) x.coversTo, Mark.mark (p + 17) x.session, Mark.mark (p + 18) x.endCode,
-    Mark.mark (p + 19) x.lost⟩
+    Mark.mark (p + 10) x.started, Mark.mark (p + 11) x.taken, Mark.mark (p + 12) x.joined,
+    Mark.mark (p + 13) x.waiting, Mark.mark (p + 14) x.calls,
+    Mark.mark (p + 15) x.floor, Mark.mark (p + 16) x.compacting, Mark.mark (p + 17) x.method,
+    Mark.mark (p + 18) x.coversTo, Mark.mark (p + 19) x.session, Mark.mark (p + 20) x.endCode,
+    Mark.mark (p + 21) x.lost⟩
 
 /-- A constructor's fields are marked as a record's: its first field at `p + 1`. -/
 instance : Mark Event where
