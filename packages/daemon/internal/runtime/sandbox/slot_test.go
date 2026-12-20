@@ -141,7 +141,7 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 	}
 	recordOf := func(slot claim.Role) string {
 		t.Helper()
-		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), earlier.dispatch.Bearer != "")
+		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), false)
 		if err != nil {
 			t.Fatal(err)
 		}
