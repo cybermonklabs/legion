@@ -50,8 +50,9 @@ Routes, each kernel-checked:
 - `ownMergeOnMain_rejoins`: GitHub's write of a waiting attester's own pull request merged to main keeps `HeadsKept`,
   and the settle rejoins it (LEGION 2026-12-19 02:28:59Z); `Faults/ProgressWaitingOnMain.lean` plants the clause the
   rule removed.
-- The review writes need no narrowing: the engine's return rejoins an attester whose own work is on main
-  (review-handler 93e053b5); `reviewOnMain_rejoins` is the control, `Faults/ReviewOnMainWaits.lean` dec3528a's witness.
+- The review writes need no narrowing: the engine's rejection of a task whose own work is on main returns nothing and
+  moves no task (#11144, bc921432); `reviewOnMain_refuses` is the control, `Faults/ReviewOnMainWaits.lean` the
+  witness of the two earlier forms (dec3528a's plain wait, and the rejoin LEGION withdrew on 2026-12-20).
 -/
 
 namespace Workflow
@@ -2448,14 +2449,6 @@ theorem tok_rejoined {a : State} {i : Nat} {T : Task} (hT : TOK a i T) (himp : i
   tok_unpassed hT rfl rfl (fun hS hp => not_pastRecord_firstAttesting ((shape_congr (v := T) rfl).1 hS) himp
       ((pastRecord_congr (v := T) rfl _).1 hp))
     (show WaitJoin ≠ WaitAttestation by decide) hs (ne_zero_of_stepAt hok)
-
-/-- The first attesting place of a line of the shape `Shape` stands on the line. -/
-theorem firstAttesting_ok' {u : Task} (hS : Shape u) : (stepAt u (firstAttesting u)).2 = true := by
-  have hN := hS.1
-  obtain ⟨j0, hj0, -⟩ := hS.2.2.2.2.1
-  rcases firstAttesting_spec u with h | ⟨j, hj, -, h⟩
-  · rw [h, (by decide : (1 : Int64) = Int64.ofNat (0 + 1)), Rows.stepAt_place u (by omega) hN]
-  · rw [h, Rows.stepAt_place u hj hN]
 
 /-- The rejoin of the task at `ti`, which has started: every caller rejoins a task passed, done, or running and
 waiting for its attestation, or standing past place 0. -/
@@ -4967,36 +4960,8 @@ theorem KpE.engineMoveOn {a x : Stepping} {ti : Nat} {row : Row} (h : KpE a x) (
 
 /-! ### `transition(TriggerReviewRejected)` -/
 
-/-- The engine's rejoin of an attester whose own work is on main (`engineRejoinAttester`, LEGION 2026-12-19
-01:28:29Z), which has started: an attester that implements nothing goes back to its first attesting place, waiting for
-its join (`SettleAttest.Rejoined`), which stands on a line of the shape `Shape`, so the wait for an attestation it
-falls back to elsewhere is not reached there. -/
-theorem KpE.engineRejoinAttester {a x : Stepping} {ti : Nat} (h : KpE a x)
-    (himp : implements (x.s.tasks.getD ti default) = false) (hs : ¬ Unstarted (x.s.tasks.getD ti default)) :
-    KpE a (engineRejoinAttester x ti) := by
-  have hTi := h.task ti
-  unfold Workflow.engineRejoinAttester
-  dsimp only
-  generalize hT : x.s.tasks.getD ti default = T at himp hTi
-  have hsT : ¬ Unstarted T := by rw [← hT]; exact hs
-  have hok : Shape T → (stepAt T (firstAttesting T)).2 = true := fun hS => firstAttesting_ok' hS
-  generalize hsa : stepAt T (firstAttesting T) = p at hok
-  obtain ⟨step, ok⟩ := p
-  dsimp only at hok ⊢
-  split
-  · rename_i hc
-    rw [himp, Bool.false_or] at hc
-    refine KpE.engineWait h (fun _ hS => absurd (hok (hT ▸ hS)) (by simpa using hc)) hs
-  · rename_i hc
-    have hok' : (stepAt T (firstAttesting T)).2 = true := by
-      rw [hsa]
-      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
-      simpa using hc.2
-    exact KpE.arrived (KpE.engineTell (KpE.put h rfl rfl rfl rfl (tok_rejoined hTi himp hsT hok')))
-
 /-- The engine's return of the failed inputs of an attester that implements nothing and has started
-(`engineReturnAttested`): it waits on its own fail where its own work is not on main, and is rejoined where it is
-(`KpE.engineRejoinAttester`); each input it returns passed, so has started. -/
+(`engineReturnAttested`): it waits on its own fail; each input it returns passed, so has started. -/
 theorem KpE.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : KpE a x)
     (himp : implements (x.s.tasks.getD ti default) = false) (hs : ¬ Unstarted (x.s.tasks.getD ti default)) :
     OptH (KpE a) (engineReturnAttested x ti row) := by
@@ -5009,11 +4974,7 @@ theorem KpE.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : Kp
     by_cases hph : (x.s.tasks.getD ti default).passedHead = ""
     · exact Or.inr ⟨himp, failHeld_of_failed (by simpa [List.isEmpty_iff] using hne)⟩
     · exact Or.inl hph
-  have h0 : KpE a (if (onMain (x.s.tasks.getD ti default) && !implements (x.s.tasks.getD ti default)) = true then x
-      else Workflow.engineWait x ti) := by
-    split
-    · exact h
-    · exact KpE.engineWait h hw hs
+  have h0 : KpE a (Workflow.engineWait x ti) := KpE.engineWait h hw hs
   refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) h0 fun id _ b hb =>
     optH_pure (KpE.keepCore (KpE.tellInputHead hb))) fun y hy => ?_
   refine optH_bind (J := KpE a) (optH_forIn _ _ _ (KpE a) hy fun id _ b hb => ?_) fun z hz => ?_
@@ -5026,11 +4987,7 @@ theorem KpE.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : Kp
       have hsP : (b.s.tasks.getD (taskIndex b.s.tasks id).1 default).state = TaskPassed := by simpa using hp
       exact optH_pure (KpE.engineEnter (KpE.arrived (KpE.put hb rfl rfl rfl rfl
         (tok_returned (hb.task _) h0' (started_of_state (by rw [hsP]; decide))))))
-  · have himpz : implements (z.s.tasks.getD ti default) = false :=
-      ((DoneOnly.implements_shape (hz.task ti).1).trans (DoneOnly.implements_shape (h.task ti).1).symm).trans himp
-    split
-    · exact optH_pure (KpE.engineRejoinAttester hz himpz (KpE.started_at h hz hs))
-    · exact optH_pure hz
+  · exact optH_pure hz
 
 /-- The place a return with no named place gives a task past place 0 is past place 0. -/
 theorem returnPlace_zero_ne {t : Task} (h0 : t.«at» ≠ 0) : returnPlace t 0 ≠ 0 := by
@@ -5074,6 +5031,23 @@ theorem HK.engineRejectionReturnsWork {x : Stepping} {t : Task} {row : Row} {fai
   obtain ⟨ht, ha, he, hr⟩ := rjr_core x t row failed other
   exact ⟨by rw [ht]; exact h.1, heads_update h.2.1 hr ht he ha, startsKept_of_tasks ht h.2.2⟩
 
+theorem ton_core (x : Stepping) (t : Task) (row : Row) (other : Nat) :
+    (engineTellOwnOnMain x t row other).2.s.tasks = x.s.tasks ∧
+    (engineTellOwnOnMain x t row other).2.s.attests = x.s.attests ∧
+    (engineTellOwnOnMain x t row other).2.s.evidence = x.s.evidence ∧
+    (engineTellOwnOnMain x t row other).2.s.rows = x.s.rows := by
+  unfold Workflow.engineTellOwnOnMain
+  simp only [Id.run_pure, Id.run_bind]
+  repeat' split
+  all_goals exact ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
+alone (`engineTellOwnOnMain`), which keeps the anchor. -/
+theorem HK.engineTellOwnOnMain {x : Stepping} {t : Task} {row : Row} {other : Nat} (h : HK x) :
+    HK (engineTellOwnOnMain x t row other).2 := by
+  obtain ⟨ht, ha, he, hr⟩ := ton_core x t row other
+  exact ⟨by rw [ht]; exact h.1, heads_update h.2.1 hr ht he ha, startsKept_of_tasks ht h.2.2⟩
+
 /-- The engine's rejection keeps the tasks and the plan (`engineRejectedAttestation`). -/
 theorem rj_frame (x : Stepping) (t : Task) (row : Row) (other : Nat) :
     (engineRejectedAttestation x t row other).2.s.tasks = x.s.tasks ∧
@@ -5081,9 +5055,9 @@ theorem rj_frame (x : Stepping) (t : Task) (row : Row) (other : Nat) :
   unfold Workflow.engineRejectedAttestation
   simp only [Id.run_pure, Id.run_bind]
   split
-  · split
-    · exact ⟨rfl, rfl⟩
-    · exact ⟨(rjr_core _ _ _ _ _).1, (rjr_core _ _ _ _ _).2.1⟩
+  · exact ⟨(ton_core _ _ _ _).1, (ton_core _ _ _ _).2.1⟩
+  split
+  · exact ⟨rfl, rfl⟩
   split
   · exact ⟨rfl, rfl⟩
   split
@@ -5108,9 +5082,9 @@ theorem HK.engineRejectedAttestation {x : Stepping} {t : Task} {row : Row} {othe
   unfold Workflow.engineRejectedAttestation
   simp only [Id.run_pure, Id.run_bind]
   split
-  · split
-    · exact h
-    · exact HK.engineRejectionReturnsWork h
+  · exact HK.engineTellOwnOnMain h
+  split
+  · exact h
   split
   · exact h
   split
@@ -5423,20 +5397,20 @@ theorem write_roundSettle {s : State} {at_ : Core.Time} {task : String} {before 
 stands at its review with no passed head, its own pull request merged to main. -/
 def onMainReviewing : State := { ReviewHandler.mergedReviewing with runningAgentsKnown := true }
 
-/-- **The route of dec3528a's handler, on the merged handler.** From `onMainReviewing` (which keeps `Inv`, `HeadsKept`
+/-- **The route of dec3528a's handler, on today's handler.** From `onMainReviewing` (which keeps `Inv`, `HeadsKept`
 and `HeadsRecorded`), the reviewer's own request for changes (`ReviewHandler.changesRequested`) is a write the contract
 admits. dec3528a's handler failed `a` and left `m`, on main by its own pull request, waiting for its attestation at no
-passed head, which broke `HeadsKept` (`Faults/ReviewOnMainWaits.lean` is its witness). The merged handler
-(review-handler 93e053b5, LEGION 2026-12-19 01:28:29Z) still fails `a` and rejoins `m` (`engineRejoinAttester`):
-running at its first attesting place, waiting for its join, so `HeadsKept` holds after the write and after the fact's
-close (`reviewFact`). -/
-theorem reviewOnMain_rejoins :
+passed head, which broke `HeadsKept` (`Faults/ReviewOnMainWaits.lean` is its witness). Today's handler (#11144,
+bc921432; the spec v131's work on main) applies no rejection of a task whose own pull request merged: no task is
+written, so `HeadsKept` holds after the write and after the fact's close (`reviewFact`). Restated 2026-12-20 (kind:
+copy change by a decided rule, LEGION's withdrawal at 10:40Z of his rule of 2026-12-19 01:28:29Z): it was
+`reviewOnMain_rejoins`, whose fifth conjunct read `m` rejoined (`SettleAttest.Rejoined`). -/
+theorem reviewOnMain_refuses :
     Inv onMainReviewing ∧ HeadsKept onMainReviewing ∧ HeadsRecorded onMainReviewing ∧
       EngineWrite onMainReviewing (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1
         (handedOff onMainReviewing
           (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1) [] ∧
-      ((Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1.tasks.getD 1 default) =
-        SettleAttest.Rejoined (onMainReviewing.tasks.getD 1 default) ∧
+      (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1.tasks = onMainReviewing.tasks ∧
       HeadsKept (Workflow.reviewHandler onMainReviewing 200 ReviewHandler.changesRequested).1 ∧
       HeadsKept (reviewFact onMainReviewing 200 ReviewHandler.changesRequested) := by
   refine ⟨by heads_inv_dec (fun x => if x = "m" then 1 else 0), by decide +kernel, by decide +kernel, ?_,
@@ -6853,8 +6827,8 @@ theorem startsKept_versionKept {s : State} {v : VersionRules.Version} (hS : Star
 
 /-- **The writes `write_headsKept` and `write_startsKept` read**, indexed by the write (`EngineWrite`): every write
 but the end of every task (`EngineWrite.endTasks`), which gives the ended state instead (`endTasks_ended`;
-`narrowed_or_endTasks` splits the two). The review writes and the settle rejoin an attester on main
-(`reviewOnMain_rejoins`, `ownMergeOnMain_rejoins`); a version keeps an attester's fail (`replan_failHeld`). -/
+`narrowed_or_endTasks` splits the two). The review writes refuse to move an attester on main and the settle rejoins
+one (`reviewOnMain_refuses`, `ownMergeOnMain_rejoins`); a version keeps an attester's fail (`replan_failHeld`). -/
 inductive HeadsNarrowed : {s s' : State} → {Q R : List (String × Int64)} → EngineWrite s s' Q R → Prop
   | readAnswer {s i inputs h1 h2 h3 h4 h5} : HeadsNarrowed (EngineWrite.readAnswer s i inputs h1 h2 h3 h4 h5)
   | joinAnswer {s i head inputs blocked h1 h2 h3} :
@@ -8551,13 +8525,9 @@ info: 'Workflow.Progress.Heads.write_roundSettle' depends on axioms: [propext, C
 -/
 #guard_msgs in #print axioms Workflow.Progress.Heads.write_roundSettle
 /--
-info: 'Workflow.Progress.Heads.reviewOnMain_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Progress.Heads.reviewOnMain_refuses' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms Workflow.Progress.Heads.reviewOnMain_rejoins
-/--
-info: 'Workflow.Progress.Heads.KpE.engineRejoinAttester' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms Workflow.Progress.Heads.KpE.engineRejoinAttester
+#guard_msgs in #print axioms Workflow.Progress.Heads.reviewOnMain_refuses
 /--
 info: 'Workflow.Progress.Heads.writeB_gitHub' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

@@ -945,6 +945,15 @@ theorem Ph.engineRejectionReturnsWork {st : Stepping} {t : Task} {row : Row} {fa
   repeat' ph_step
   all_goals (unfold Workflow.engineTell; repeat' ph_step)
 
+/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
+(`engineTellOwnOnMain`), no evidence. -/
+theorem Ph.engineTellOwnOnMain {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
+    Ph (engineTellOwnOnMain st t row other).2 := by
+  show PhP _
+  ok_unfold [Workflow.engineTellOwnOnMain]
+  repeat' ph_step
+  all_goals (unfold Workflow.engineTell; repeat' ph_step)
+
 /-- The engine's rejection writes one row, a fail (`ReviewHandler.lean`, `engineRejectedAttestation`). -/
 theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ph st) :
     Ph (engineRejectedAttestation st t row other).2 := by
@@ -954,6 +963,7 @@ theorem Ph.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {oth
   all_goals first
     | exact good_of_verdict fail_ne_pass
     | exact Ph.engineRejectionReturnsWork ‹_›
+    | exact Ph.engineTellOwnOnMain ‹_›
     | skip
 
 theorem Ph.keepCore {b x : Stepping} (h : Ph x) : Ph (keepCore b x) := h
@@ -1102,31 +1112,17 @@ theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt
   dsimp only
   opt_ph [optPh_gate]
 
-/-- The rejoin of an attester whose own work is on main writes its task and a join, no evidence
-(`engineRejoinAttester`). -/
-theorem Ph.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (engineRejoinAttester st ti) := by
-  ok_unfold [Workflow.engineRejoinAttester]
-  repeat' ph_step
-  all_goals first
-    | exact Ph.engineWait ‹_›
-    | (unfold Workflow.engineTell; repeat' ph_step)
-
 theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnAttested st ti row) := by
   unfold Workflow.engineReturnAttested
   dsimp only
   split
   · exact opt_failure_bind
-  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph ?_ fun id _ b hb =>
+  refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph (Ph.engineWait h) fun id _ b hb =>
     opt_pure (Ph.keepCore (Ph.tellInputHead hb))) fun y hy => ?_
-  · split
-    · exact h
-    · exact Ph.engineWait h
   refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_ph
-  · split
-    · exact opt_pure (Ph.engineRejoinAttester hz)
-    · exact opt_pure hz
+  · exact opt_pure hz
 
 theorem Ph.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnWork st ti row) := by

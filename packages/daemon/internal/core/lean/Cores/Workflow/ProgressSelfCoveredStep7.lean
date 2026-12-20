@@ -402,38 +402,14 @@ theorem KS.engineMoveOn {a x : Stepping} {ti : Nat} {row : Row} (hF : SelfFrame 
 
 /-! ## The engine's returns -/
 
-/-- Two steppings of one walk hold each task's line: both keep the reference's shapes. -/
-theorem KS.line_eq {a x z : Stepping} (hx : KS a x) (hz : KS a z) (i : Nat) :
-    (z.s.tasks.getD i default).line = (x.s.tasks.getD i default).line := by
-  have h : z.s.tasks.map shape = x.s.tasks.map shape := hz.shapes.trans hx.shapes.symm
-  have hs : shape (z.s.tasks.getD i default) = shape (x.s.tasks.getD i default) := by
-    have h' := congrArg (fun l => l[i]?) h
-    simp only [List.getElem?_map] at h'
-    simp only [List.getD_eq_getElem?_getD]
-    rcases hz' : z.s.tasks[i]? with _ | u <;> rcases hx' : x.s.tasks[i]? with _ | v <;> simp_all
-  exact (shape_eq hs).2.2
-
-/-- A rejoin of an attester that implements nothing moves a task that implements nothing, or waits at its place. -/
-theorem KS.engineRejoinAttester {a x : Stepping} {ti : Nat} (h : KS a x)
-    (himp : implements (x.s.tasks.getD ti default) = false) : KS a (engineRejoinAttester x ti) := by
-  unfold Workflow.engineRejoinAttester
-  dsimp only [Id.run, bind, pure]
-  split
-  · exact KS.engineWait h (MoveOK.nonImpl himp) (NoAttAfter.nonImpl himp)
-  · exact KS.arrived (KS.engineTell (KS.put h rfl rfl rfl
-      (TaskOK.nonImpl (KS.task h ti) rfl rfl himp)))
-
 theorem KS.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : KS a x)
     (himp : implements (x.s.tasks.getD ti default) = false) : PassHead.Opt (KS a) (engineReturnAttested x ti row) := by
   unfold Workflow.engineReturnAttested
   dsimp only
   split
   · exact PassHead.opt_failure_bind
-  have hinit : KS a (if (onMain (x.s.tasks.getD ti default) && !implements (x.s.tasks.getD ti default)) = true
-      then x else Workflow.engineWait x ti) := by
-    split
-    · exact h
-    · exact KS.engineWait h (MoveOK.nonImpl himp) (NoAttAfter.nonImpl himp)
+  have hinit : KS a (Workflow.engineWait x ti) :=
+    KS.engineWait h (MoveOK.nonImpl himp) (NoAttAfter.nonImpl himp)
   refine PassHead.opt_bind (J := KS a) (PassHead.opt_forIn _ _ _ (KS a) hinit fun id _ b hb =>
       PassHead.opt_pure (KS.keepCore (KS.tellInputHead hb))) fun y hy => ?_
   refine PassHead.opt_bind (J := KS a) (PassHead.opt_forIn _ _ _ (KS a) hy fun id _ b hb => ?_)
@@ -449,10 +425,7 @@ theorem KS.engineReturnAttested {a x : Stepping} {ti : Nat} {row : Row} (h : KS 
       | exact hb
       | exact KS.engineEnter (KS.arrived (KS.put hb rfl rfl rfl
           (TaskOK.atLast (KS.task hb _) rfl rfl rfl rfl (lastImpl_line rfl).symm)))
-  · split
-    · exact PassHead.opt_pure (KS.engineRejoinAttester hz
-        (by rw [implements_line (KS.line_eq h hz ti)]; exact himp))
-    · exact PassHead.opt_pure hz
+  · exact PassHead.opt_pure hz
 
 theorem KS.engineReturnWork {a x : Stepping} {ti : Nat} {row : Row} (hF : SelfFrame a.s) (h : KS a x)
     (hnp : (x.s.tasks.getD ti default).state ≠ TaskPassed) : PassHead.Opt (KS a) (engineReturnWork x ti row) := by
@@ -476,16 +449,25 @@ theorem engineRejectionReturnsWork_frame {x : Stepping} {t : Task} {row : Row} {
   repeat' split
   all_goals exact ⟨frame_congr hF rfl rfl rfl, rfl, rfl⟩
 
+/-- The engine's refusal of a rejection of a task whose own work is on main writes a told mark and a message, and no
+task or evidence (`engineTellOwnOnMain`). -/
+theorem engineTellOwnOnMain_frame {x : Stepping} {t : Task} {row : Row} {other : Nat} (hF : SelfFrame x.s) :
+    RP x (engineTellOwnOnMain x t row other) := by
+  unfold Workflow.engineTellOwnOnMain
+  dsimp only [Id.run, bind, pure]
+  repeat' split
+  all_goals exact ⟨frame_congr hF rfl rfl rfl, rfl, rfl⟩
+
 /-- **The engine's rejection keeps the frame**: it writes a told mark, a message, and at most one row of evidence, a
-fail of an attester that implements nothing (`ReviewHandler.lean:367-398`). -/
+fail of an attester that implements nothing (`engineRejectedAttestation`). -/
 theorem engineRejected_frame {x : Stepping} {t : Task} {row : Row} {other : Nat} (hF : SelfFrame x.s)
     (ht : t ∈ x.s.tasks) : RP x (engineRejectedAttestation x t row other) := by
   unfold Workflow.engineRejectedAttestation
   dsimp only [Id.run, bind, pure]
   split
-  · split
-    · exact ⟨hF, rfl, rfl⟩
-    · exact engineRejectionReturnsWork_frame hF
+  · exact engineTellOwnOnMain_frame hF
+  split
+  · exact ⟨hF, rfl, rfl⟩
   rename_i hi
   have himp : implements t = false := by simpa using hi
   split

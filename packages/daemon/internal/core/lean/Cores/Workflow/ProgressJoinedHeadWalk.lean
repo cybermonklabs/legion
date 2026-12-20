@@ -1969,12 +1969,19 @@ theorem KeepsJH.engineRejectionReturnsWork {a st : Stepping} {t : Task} {row : R
   ok_unfold [Workflow.engineRejectionReturnsWork]
   repeat' kj_step
 
+theorem KeepsJH.engineTellOwnOnMain {a st : Stepping} {t : Task} {row : Row} {other : Nat}
+    (h : KeepsJH a st) : KeepsJHP a (Workflow.engineTellOwnOnMain st t row other) := by
+  show KeepsJHP a _
+  ok_unfold [Workflow.engineTellOwnOnMain]
+  repeat' kj_step
+
 theorem KeepsJH.engineRejectedAttestation {a st : Stepping} {t : Task} {row : Row} {other : Nat}
     (h : KeepsJH a st) : KeepsJHP a (Workflow.engineRejectedAttestation st t row other) := by
   show KeepsJHP a _
   ok_unfold [Workflow.engineRejectedAttestation]
   repeat' kj_step
   all_goals first
+    | exact KeepsJH.engineTellOwnOnMain ‹_›
     | exact KeepsJH.engineRejectionReturnsWork ‹_›
     | skip
 
@@ -2064,27 +2071,6 @@ theorem KeepsJH.engineMergeAttested {a st : Stepping} {ti : Nat} (h : KeepsJH a 
   ok_unfold [Workflow.engineMergeAttested]
   repeat' kj_step
   all_goals first | exact KeepsJH.engineFinishAttested ‹_› | skip
-
-/-- The rejoin of an attester whose own work is on main writes its task running (`SettleAttest.Rejoined`) and a
-join (`engineRejoinAttester`), or, where it implements or its first attesting place is off its line, the wait for its
-attestation: the rejoin writes its task running and waiting for its join, which `JGt` admits. -/
-theorem KeepsJH.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsJH a st)
-    (hok : implements (st.s.tasks.getD ti default) = true ∨
-      (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true) :
-    KeepsJH a (Workflow.engineRejoinAttester st ti) := by
-  unfold Workflow.engineRejoinAttester
-  dsimp only [Id.run, pure, bind]
-  split
-  · rename_i hc
-    refine KeepsJH.engineWait h (Or.inl ?_)
-    rcases hok with hi | hk
-    · exact hasHead_of_implements h hi
-    · simp only [Bool.or_eq_true, Bool.not_eq_true'] at hc
-      rcases hc with hi | hk'
-      · exact hasHead_of_implements h hi
-      · rw [hk] at hk'; exact absurd hk' (by decide)
-  · refine KeepsJH.arrived (KeepsJH.engineTell (KeepsJH.put h rfl rfl ?_))
-    exact TaskJH.joinWait (KeepsJH.task h ti) rfl rfl rfl rfl rfl
 
 /-! ### The engine's moves, which may err (`Option`) -/
 
@@ -2237,30 +2223,9 @@ theorem hasHead_of_implementsAt {a x b : Stepping} (hx : KeepsJH a x) (hb : Keep
 theorem stepAt_line {u v : Task} (h : u.line = v.line) (p : Int64) : stepAt u p = stepAt v p := by
   unfold stepAt; rw [h]
 
-/-- A place at which a step stands has a line of at least one step. -/
-theorem line_pos_of_ok {t : Task} {p : Int64} (hok : (stepAt t p).2 = true) : 0 < t.line.length := by
-  obtain ⟨h1, h2⟩ := SelfCovStep.stepAt_ok hok
-  refine Classical.byContradiction fun hl => ?_
-  have h0 : t.line.length = 0 := by omega
-  rw [h0] at h2
-  apply h2
-  have := mt (Int64.lt_iff_toInt_lt.2) h1
-  have e1 : (1 : Int64).toInt = 1 := by decide
-  have e0 : (Int64.ofNat 0).toInt = 0 := by decide
-  show Int64.ofNat 0 < p
-  rw [Int64.lt_iff_toInt_lt, e0]
-  omega
-
-/-- The first attesting place of a line of at least one and fewer than `2 ^ 62` steps stands on the line. -/
-theorem firstAttesting_on {t : Task} (hpos : 0 < t.line.length) (hN : t.line.length < 2 ^ 62) :
-    (stepAt t (firstAttesting t)).2 = true := by
-  rcases Progress.Heads.firstAttesting_spec t with h | ⟨j, hj, -, h⟩
-  · rw [h, (by decide : (1 : Int64) = Int64.ofNat (0 + 1)), Rows.stepAt_place t hpos hN]
-  · rw [h, Rows.stepAt_place t hj hN]
-
 /-- The engine's return of an attester's failed inputs: each returned input implements, so the field reads none of
 them; the attester, which attests a failed input at its place, so stands at or past its first attesting place, waits
-for its attestation (`engineWait`) or is rejoined (`engineRejoinAttester`) there. -/
+for its attestation (`engineWait`) there. -/
 theorem KeepsJH.engineReturnAttested {a st : Stepping} {ti : Nat} {row : Row} (h : KeepsJH a st)
     (hLn : (st.s.tasks.getD ti default).line.length < 2 ^ 62) :
     JHWalk.Opt (KeepsJH a) (Workflow.engineReturnAttested st ti row) := by
@@ -2275,12 +2240,9 @@ theorem KeepsJH.engineReturnAttested {a st : Stepping} {ti : Nat} {row : Row} (h
   obtain ⟨id0, hid0⟩ := List.exists_mem_of_ne_nil _ hne'
   have hAtt := List.ne_nil_of_mem (failedInputs_mem _ _ _ _ id0 hid0)
   have hfa := firstAttesting_le_attested hAtt hLn
-  have hpos := line_pos_of_ok (attested_ok hAtt).1
   refine JHWalk.opt_bind (J := KeepsJH a) (JHWalk.opt_forIn _ _ _ (KeepsJH a) ?_ fun id _ b hb =>
     JHWalk.opt_pure (KeepsJH.keepCore hb (KeepsJH.tellInputHead hb))) fun y hy => ?_
-  · split
-    · exact h
-    · exact KeepsJH.engineWait h (Or.inr ⟨hfa, hAtt⟩)
+  · exact KeepsJH.engineWait h (Or.inr ⟨hfa, hAtt⟩)
   refine JHWalk.opt_bind (J := KeepsJH a)
     (JHWalk.opt_forIn _ _ _ (KeepsJH a) hy fun id hid b hb => ?_) fun z hz => ?_
   · have hH : HasHead a.s (taskIndex b.s.tasks id).1 := by
@@ -2291,13 +2253,7 @@ theorem KeepsJH.engineReturnAttested {a st : Stepping} {ti : Nat} {row : Row} (h
       · rw [getD_default_of_le (by omega)] at himp
         exact absurd himp (by decide)
     opt_kj
-  · have hl : (z.s.tasks.getD ti default).line = (st.s.tasks.getD ti default).line :=
-      (shape_eq ((hz.task ti).1.trans (h.task ti).1.symm)).2.2
-    split
-    · exact JHWalk.opt_pure (KeepsJH.engineRejoinAttester hz (Or.inr (by
-        rw [stepAt_line hl, firstAttesting_line hl]
-        exact firstAttesting_on hpos hLn)))
-    · exact JHWalk.opt_pure hz
+  · exact JHWalk.opt_pure hz
 
 /-- The review handler's gate on the task at `ti` (its contract `AttestsAnInput`): on a plan that attests, it implements
 nothing and attests an input at its place. -/
@@ -2356,6 +2312,7 @@ theorem roundOpen_ended {t : Task} (h : t.state = TaskDone ∨ t.state = TaskVer
   rcases q with ⟨st, ok⟩
   rcases h with h | h <;> rw [h] <;> simp (config := { decide := true })
 
+set_option maxHeartbeats 800000 in
 /-- The engine's settle of a review round: its rejection and approval write evidence alone, then the return or the
 move keeps the walk, of a task whose joined head the reference held, or one the gate holds of (`RevAttests`) that
 waits (no approval moves it, and its rejection returns through its attestation wait), or one that ended (no round). -/

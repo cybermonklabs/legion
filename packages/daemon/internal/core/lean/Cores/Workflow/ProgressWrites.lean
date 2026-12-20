@@ -1429,6 +1429,16 @@ theorem returnsWork_frame (st : Stepping) (t : Task) (row : Row) (failed : List 
   repeat' split
   all_goals exact ⟨by frame_rfl, rfl⟩
 
+/-- The engine's refusal of a rejection whose task's own work is on main writes a told mark and the reviewer's message
+(`engineTellOwnOnMain`): no field `Carried` reads, and no task. -/
+theorem ownOnMain_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
+    Frame st.s (engineTellOwnOnMain st t row other).2.s ∧
+      (engineTellOwnOnMain st t row other).2.s.tasks = st.s.tasks := by
+  unfold engineTellOwnOnMain engineTell
+  dsimp only [Id.run]
+  repeat' split
+  all_goals exact ⟨by frame_rfl, rfl⟩
+
 /-- The engine's rejection writes evidence, told marks and the engine's tells (`engineRejectedAttestation`): no field
 `Carried` reads, and no task. -/
 theorem rejected_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
@@ -1438,6 +1448,7 @@ theorem rejected_frame (st : Stepping) (t : Task) (row : Row) (other : Nat) :
   dsimp only [Id.run]
   repeat' (first
     | exact returnsWork_frame _ _ _ _ _
+    | exact ownOnMain_frame _ _ _ _
     | (refine bind_forIn_opt (c := (false, st)) (init := (none, ()))
         (Q := fun d : Bool × Stepping => Frame st.s d.2.s ∧ d.2.s.tasks = st.s.tasks) _ _ _ (Or.inl rfl) ?_ ?_
        · intro id b hb
@@ -1501,35 +1512,10 @@ theorem moves_return {s : State} {b : Stepping} {ii : Nat} (h : Moves s b.s)
   · rw [getD_ge (by simp; omega)]
     rfl
 
-/-- The rejoin of an attester whose own work is on main (`engineRejoinAttester`, LEGION 2026-12-19 01:28Z): where its
-first attesting place is a step of its line, the task runs there again, waiting for its join, which carries what it
-must in any state (`settled_join`); else it waits for its attestation. The join asked is an effect, and the mark of the
-move writes `movedAt`. -/
-theorem moves_engineRejoinAttester {s : State} {y : Stepping} {ti : Nat} (h : Moves s y.s)
-    (hwait : Moves s (engineWait y ti).s) : Moves s (engineRejoinAttester y ti).s := by
-  unfold engineRejoinAttester
-  dsimp only [Id.run]
-  split
-  · exact hwait
-  · rename_i hg
-    simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hg
-    obtain ⟨-, hok⟩ := hg
-    refine Moves.arrived (?_ : Moves s (engineTell _ _).s)
-    show Moves s _
-    refine h.put (by frame_rfl) rfl ⟨rfl, rfl, Or.inr (Or.inl (settled_join rfl rfl ?_))⟩
-    have hline : (SettleAttest.Rejoined (y.s.tasks.getD ti default)).line =
-      (y.s.tasks.getD ti default).line := rfl
-    show (stepAt (SettleAttest.Rejoined (y.s.tasks.getD ti default))
-      (firstAttesting (y.s.tasks.getD ti default))).2 = true
-    rw [stepAt_line hline]
-    simpa using hok
-
 /-- The engine's `returnAttested`, on the attester at `ti`, running at a step of a plan that attests, implementing
-nothing: it waits for its attestation (or, where its own work is on main, is rejoined after the returns), tells the
-failed inputs' heads, and returns each failed input that passed to its last implementation step, idle
-(`moves_return`). The rejoin after the returns reads the attester again: it stands where the wait left it, since each
-return writes the task of a failed input, which the walk took passed, at an index the attester's, running, is not
-(`return_task_ne`). -/
+nothing: it waits for its attestation, tells the failed inputs' heads, and returns each failed input that passed to its
+last implementation step, idle (`moves_return`). Each return writes the task of a failed input, which the walk took
+passed, at an index the attester's, running, is not (`return_task_ne`). -/
 theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : Row} (h : Moves s y.s)
     (hB : ∀ u ∈ s.tasks, u.line.length < 2 ^ 62) (hr : (y.s.tasks.getD ti default).state = TaskRunning)
     (hs : (stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).2 = true)
@@ -1542,18 +1528,12 @@ theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : 
   dsimp only
   split
   · exact opt_failure_bind
-  generalize hT : (if (onMain (y.s.tasks.getD ti default) && !implements (y.s.tasks.getD ti default)) = true then y
-    else engineWait y ti) = x
-  have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning ∧
-      (stepAt (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).2 = true ∧
-      x.s.attests = y.s.attests ∧
-      implements (x.s.tasks.getD ti default) = implements (y.s.tasks.getD ti default) := by
+  generalize hT : engineWait y ti = x
+  have hx : Moves s x.s ∧ (x.s.tasks.getD ti default).state = TaskRunning := by
     rw [← hT]
-    split
-    · exact ⟨h, hr, hs, rfl, rfl⟩
-    · obtain ⟨hA, hS, hL, hAt⟩ := engineWait_task y ti
-      exact ⟨hwait, hS.trans hr, by rw [hAt, stepAt_line hL]; exact hs, hA, implements_line hL⟩
-  obtain ⟨hxm, hxr, hxs, hxa, hxi⟩ := hx
+    obtain ⟨-, hS, -, -⟩ := engineWait_task y ti
+    exact ⟨hwait, hS.trans hr⟩
+  obtain ⟨hxm, hxr⟩ := hx
   refine opt_bind (J := fun z : Stepping =>
       Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
     (opt_forIn (I := fun z : Stepping => Moves s z.s ∧ z.s.tasks.getD ti default = x.s.tasks.getD ti default)
@@ -1580,16 +1560,7 @@ theorem moves_engineReturnAttested {s : State} {y : Stepping} {ti : Nat} {row : 
         exact absurd hnp (by decide)
       rw [return_task_ne hne]
       exact hb.2
-  · have hwr : (w.s.tasks.getD ti default).state = TaskRunning := by rw [hw.2]; exact hxr
-    have hws : (stepAt (w.s.tasks.getD ti default) (w.s.tasks.getD ti default).«at»).2 = true := by
-      rw [hw.2]; exact hxs
-    have hwa : w.s.attests = true := by rw [hw.1.frame.2.2.1, ← h.frame.2.2.1]; exact ha
-    have hwi : implements (w.s.tasks.getD ti default) = false := by rw [hw.2, hxi]; exact hi
-    split
-    · refine opt_pure (moves_engineRejoinAttester hw.1 (moves_engineWait hw.1 hwr hws hwa ?_))
-      intro h'
-      exact absurd (hwi.symm.trans h') (by decide)
-    · exact opt_pure hw.1
+  · exact opt_pure hw.1
 
 /-- The place a return of a task's own step sends it to is a step of its line. -/
 theorem returnPlace_step {c : Task} (hs : (stepAt c c.«at»).2 = true) : (stepAt c (returnPlace c 0)).2 = true := by

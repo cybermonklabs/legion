@@ -1155,12 +1155,19 @@ theorem KeepsPN.engineRejectionReturnsWork {a st : Stepping} {t : Task} {row : R
   ok_unfold [Workflow.engineRejectionReturnsWork]
   repeat' kp_step
 
+theorem KeepsPN.engineTellOwnOnMain {a st : Stepping} {t : Task} {row : Row} {other : Nat}
+    (h : KeepsPN a st) : KeepsPNP a (Workflow.engineTellOwnOnMain st t row other) := by
+  show KeepsPNP a _
+  ok_unfold [Workflow.engineTellOwnOnMain]
+  repeat' kp_step
+
 theorem KeepsPN.engineRejectedAttestation {a st : Stepping} {t : Task} {row : Row} {other : Nat}
     (h : KeepsPN a st) : KeepsPNP a (Workflow.engineRejectedAttestation st t row other) := by
   show KeepsPNP a _
   ok_unfold [Workflow.engineRejectedAttestation]
   repeat' kp_step
   all_goals first
+    | exact KeepsPN.engineTellOwnOnMain ‹_›
     | exact KeepsPN.engineRejectionReturnsWork ‹_›
     | skip
 
@@ -1189,13 +1196,6 @@ theorem KeepsPN.engineMergeAttested {a st : Stepping} {ti : Nat} (h : KeepsPN a 
   ok_unfold [Workflow.engineMergeAttested]
   repeat' kp_step
   all_goals first | exact KeepsPN.engineFinishAttested ‹_› | skip
-
-/-- The rejoin of an attester whose own work is on main writes its task running (`SettleAttest.Rejoined`) and a
-join (`engineRejoinAttester`), or the wait for its attestation. -/
-theorem KeepsPN.engineRejoinAttester {a st : Stepping} {ti : Nat} (h : KeepsPN a st) :
-    KeepsPN a (Workflow.engineRejoinAttester st ti) := by
-  ok_unfold [Workflow.engineRejoinAttester]
-  repeat' kp_step
 
 /-! ### The engine's moves, which may err (`Option`) -/
 
@@ -1304,15 +1304,11 @@ theorem KeepsPN.engineReturnAttested {a st : Stepping} {ti : Nat} {row : Row} (h
   · exact PassedNoMerge.opt_failure_bind
   refine PassedNoMerge.opt_bind (J := KeepsPN a) (PassedNoMerge.opt_forIn _ _ _ (KeepsPN a) ?_ fun id _ b hb =>
     PassedNoMerge.opt_pure (KeepsPN.keepCore (KeepsPN.tellInputHead hb))) fun y hy => ?_
-  · split
-    · exact h
-    · exact KeepsPN.engineWait h
+  · exact KeepsPN.engineWait h
   refine PassedNoMerge.opt_bind (J := KeepsPN a)
     (PassedNoMerge.opt_forIn _ _ _ (KeepsPN a) hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_kp
-  · split
-    · exact PassedNoMerge.opt_pure (KeepsPN.engineRejoinAttester hz)
-    · exact PassedNoMerge.opt_pure hz
+  · exact PassedNoMerge.opt_pure hz
 
 theorem KeepsPN.engineReturnWork {a st : Stepping} {ti : Nat} {row : Row} (h : KeepsPN a st) :
     PassedNoMerge.Opt (KeepsPN a) (Workflow.engineReturnWork st ti row) := by

@@ -762,12 +762,20 @@ theorem Ow.engineRejectionReturnsWork {st : Stepping} {t : Task} {row : Row} {fa
   repeat' ow_step
   all_goals (unfold Workflow.engineTell; repeat' ow_step)
 
+theorem Ow.engineTellOwnOnMain {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ow O st) :
+    Ow O (engineTellOwnOnMain st t row other).2 := by
+  show OwP O _
+  ok_unfold [Workflow.engineTellOwnOnMain]
+  repeat' ow_step
+  all_goals (unfold Workflow.engineTell; repeat' ow_step)
+
 theorem Ow.engineRejectedAttestation {st : Stepping} {t : Task} {row : Row} {other : Nat} (h : Ow O st) :
     Ow O (engineRejectedAttestation st t row other).2 := by
   show OwP O _
   ok_unfold [Workflow.engineRejectedAttestation]
   repeat' ow_step
   all_goals first
+    | exact Ow.engineTellOwnOnMain ‹_›
     | exact Ow.engineRejectionReturnsWork ‹_›
     | skip
 
@@ -876,13 +884,6 @@ theorem Ow.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :
   dsimp only
   opt_ow [owOpt_gate (O := O)]
 
-theorem Ow.engineRejoinAttester {st : Stepping} {ti : Nat} (h : Ow O st) : Ow O (engineRejoinAttester st ti) := by
-  ok_unfold [Workflow.engineRejoinAttester]
-  repeat' ow_step
-  all_goals first
-    | exact Ow.engineWait ‹_›
-    | (unfold Workflow.engineTell; repeat' ow_step)
-
 theorem Ow.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :
     OwOpt (Ow O) (engineReturnAttested st ti row) := by
   unfold Workflow.engineReturnAttested
@@ -891,14 +892,10 @@ theorem Ow.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ow O
   · exact owOpt_failure_bind
   refine owOpt_bind (J := Ow O) (owOpt_forIn _ _ _ (Ow O) ?_ fun id _ b hb =>
     owOpt_pure (Ow.keepCore (Ow.tellInputHead hb))) fun y hy => ?_
-  · split
-    · exact h
-    · exact Ow.engineWait h
+  · exact Ow.engineWait h
   refine owOpt_bind (J := Ow O) (owOpt_forIn _ _ _ (Ow O) hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_ow
-  · split
-    · exact owOpt_pure (Ow.engineRejoinAttester hz)
-    · exact owOpt_pure hz
+  · exact owOpt_pure hz
 
 theorem Ow.engineReturnWork {st : Stepping} {ti : Nat} {row : Row} (h : Ow O st) :
     OwOpt (Ow O) (engineReturnWork st ti row) := by

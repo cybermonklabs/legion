@@ -2898,7 +2898,7 @@ var progressHeads = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressH
 	"Workflow.Progress.Heads.replan_failHeld",
 	"Workflow.Progress.Heads.headsRecorded_of_inv",
 	"Workflow.Progress.Heads.headsRecorded_of_keptOrEnded",
-	"Workflow.Progress.Heads.reviewOnMain_rejoins",
+	"Workflow.Progress.Heads.reviewOnMain_refuses",
 	"Workflow.Progress.Heads.ownMergeOnMain_rejoins",
 	"Workflow.Progress.Heads.cx_engineMoveInPlace",
 	"Workflow.Progress.Heads.cx_waitAttestHeadless",
@@ -2959,8 +2959,8 @@ func TestLean_Progress_Heads_headsRecorded_of_keptOrEnded(t *testing.T) {
 	progressHeads.Check(t, "Workflow.Progress.Heads.headsRecorded_of_keptOrEnded")
 }
 
-func TestLean_Progress_Heads_reviewOnMain_rejoins(t *testing.T) {
-	progressHeads.Check(t, "Workflow.Progress.Heads.reviewOnMain_rejoins")
+func TestLean_Progress_Heads_reviewOnMain_refuses(t *testing.T) {
+	progressHeads.Check(t, "Workflow.Progress.Heads.reviewOnMain_refuses")
 }
 
 func TestLean_Progress_Heads_ownMergeOnMain_rejoins(t *testing.T) {

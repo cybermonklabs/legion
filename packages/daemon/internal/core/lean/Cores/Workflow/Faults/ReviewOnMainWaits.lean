@@ -1,31 +1,70 @@
 import Cores.Workflow.ReviewHandler
 
 /-!
-# ReviewOnMainWaits: a rejection leaves an attester whose work is on main waiting at the head ""
+# ReviewOnMainWaits: a rejection of an attester whose own work is on main returns nothing
 
-LEGION's decision of 2026-12-19 01:28:29Z, on ProgressProof's heads invariant (its probe of the review handler, branch
-`origin/infra-6532/progress-b` ba44140f): the engine's rejection (`engineRejectedAttestation`, Go's
-`workflow/attestation.go:498-558` at daemon-cutover 0d2156a2) fails an input whose own pull request has not merged, so
-that input returns; the attester, which implements nothing and whose own work is on main by its own merged pull request,
-is then left waiting for an attestation at the passed head "" — a wait no report ends, since a waiting task runs no
-step and the attester's own work needs none.
+The spec's work on main (v131, Design, 'A review round', 'Work on main'): a fail given after the task's own pull
+request merged to main returns nothing, and the step's agent is told once that the work is on main. The engine's
+rejection reads it first (`engineRejectedAttestation`, `engineTellOwnOnMain`; #11144, `infra-6532/g1-rha-main`
+bc921432, Go `workflow/attestation.go:480-492`, `:587-614` there): no input returns, no fail and no wait is written, the
+attester neither waits nor moves, and its reviewer is told once.
 
-The rule: the rejection keeps failing the input (a failed review keeps its failure; it is not refused as a whole), and
-in the same step the attester moves by LEGION's rejoin form of 2026-12-18 20:16Z (`reach-rules-for-go.md` §1): back to
-its first attesting place, running, waiting for its join, its Pass and JoinAttempt raised, its join asked, with its id,
-its own pull request's state and merge, `passedHeadOnMain` and its passed head kept (`engineRejoinAttester`).
+Two earlier forms of the engine's rejection on the same route each wrote the fail and returned the input, and each is
+refuted here:
 
-`oldReturnAttested` is the engine's return at `origin/infra-6532/review-handler` dec3528a, before the rule: the plain
-wait for every attester. `RejoinsOnMain` is the rule read on a stepping and a task index: the attester moves by the
-rejoin form. The copy keeps it (`rule`), the old return does not (`refutes`), on `ReviewHandler.mergedReviewing` as the
-rejection leaves it. `controls`: on the same state the copy's return fails and returns the input exactly as the old one
-does, and on `ReviewHandler.reviewing`, whose attester is not on main, both leave it waiting for its attestation, as
-today.
+- dec3528a (`origin/infra-6532/review-handler`, before LEGION's decision of 2026-12-19 01:28:29Z): the plain wait for
+  every attester (`oldReturnAttested`). It left the attester, which implements nothing and whose own work is on main,
+  waiting for an attestation at the passed head "", a wait no report ends (ProgressProof's heads invariant).
+- c2acaa0c (`infra-6532/progress`, LEGION's decision of 2026-12-19 01:28:29Z, withdrawn by him on 2026-12-20 at
+  10:40Z): the attester moved by the rejoin form of 2026-12-18 20:16Z after the input's return (`rejoinReturnAttested`,
+  `rejoinAttester`).
+
+Both forms ran after the same rejection (`rejectedBefore`, the engine's `rejectedAttestation` at c2acaa0c, which read no
+on-main fact of the attester). `NothingReturned` is the rule read on a rejection path from a stepping: the tasks and the
+evidence stay as they were. The copy keeps it (`rule`), with the reviewer told once; both earlier paths break it
+(`refutes`). `controls`: where the attester's own pull request is open, the copy's path and both earlier paths fail and
+return the input alike, and the attester waits for its attestation; and with the told record already written, the copy
+tells nothing.
 -/
 
 namespace Workflow.Faults.ReviewOnMainWaits
 
 open Workflow
+
+/-- The engine's `rejectedAttestation` at c2acaa0c, before the spec's work on main: no check of the attester's own
+work on main; a task that implements is refused only where its own review's failure is main's. -/
+def rejectedBefore (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
+  if implements t then
+    if other > 0 then
+      return (true, st)
+    return engineRejectionReturnsWork st t row [t.id] 0
+  let inputs := attestedInputs st.s t t.«at»
+  if inputs.length == 0 then
+    return (true, st)
+  let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
+  let decided := decisionHeld row.decision
+  let failed := failedInputs st.s t t.«at» entry.entry
+  if failed.length > 0 && decided then
+    for id in failed do
+      let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
+      let (input, _) := taskOf st.s.tasks id
+      if a.readHead != row.decision.head || a.sourceHead != input.passedHead then
+        return (false, st)
+    return engineRejectionReturnsWork st t row failed other
+  if inputs.length != 1 || !decided then
+    return (false, st)
+  let (input, _) := taskOf st.s.tasks (inputs.headD "")
+  let head := row.decision.head
+  if input.passedHead == "" ||
+      !(head == input.passedHead || t.joinedHead == head && headOf t.joinedInputs input.id == input.passedHead) then
+    return (false, st)
+  let (returns, st) := engineRejectionReturnsWork st t row [input.id] other
+  if !returns then
+    return (false, st)
+  let failedAt : Attestation := { task := input.id, attester := t.id, position := t.«at», entry := entry.entry,
+                                  attempt := t.joinAttempt, sourceHead := input.passedHead, readHead := head,
+                                  verdict := VerdictFail, report := row.record }
+  return (true, { st with s.evidence := putAttestation st.s.evidence failedAt })
 
 /-- The engine's `returnAttested` at dec3528a, before the rule: every attester waits. -/
 def oldReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
@@ -51,14 +90,72 @@ def oldReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping :
     st := engineEnter (arrived st) ii
   return st
 
-/-- The rule as a property of a return function on the stepping `st` and the attester at `ti`: the attester moves by
-the rejoin form (`SettleAttest.Rejoined`, which keeps its id, pull request, on-main facts and passed head). -/
-def RejoinsOnMain (ret : Stepping → Nat → Row → Option Stepping) (st : Stepping) (ti : Nat) (row : Row) : Prop :=
-  ((ret st ti row).map fun next => next.s.tasks.getD ti default) =
-    some (SettleAttest.Rejoined (st.s.tasks.getD ti default))
+/-- The engine's rejoin at c2acaa0c (LEGION 2026-12-19 01:28:29Z, withdrawn 2026-12-20 10:40Z): an attester that
+implements nothing goes back to its first attesting place, running, waiting for its join, its join asked. -/
+def rejoinAttester (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if implements t || !ok then
+    return engineWait st ti
+  let «from» := engineStanding t
+  let mut st := { st with s.tasks := putTask st.s.tasks ti (SettleAttest.Rejoined t) }
+  st := engineTell st { (default : Effect) with
+    kind := EffectJoin
+    join := { task := t.id, attempt := t.joinAttempt + 1, role := step.role, place, phase := step.phase, «from»,
+              reason := rejoinReason } }
+  return arrived st
+
+/-- The engine's `returnAttested` at c2acaa0c: an attester on main is rejoined in place of the wait, after the inputs
+it fails are told and returned. -/
+def rejoinReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
+  let t := st.s.tasks.getD ti default
+  let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
+  let failed := failedInputs st.s t t.«at» entry.entry
+  if failed.isEmpty then
+    failure
+  let rejoins := onMain t && !implements t
+  let mut st := if rejoins then st else engineWait st ti
+  for id in failed do
+    let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
+    st := keepCore st (tellInputHead st id a.sourceHead "failed" a.readHead)
+  for id in failed do
+    let (ii, _) := taskIndex st.s.tasks id
+    let input := st.s.tasks.getD ii default
+    if input.state != TaskPassed then
+      continue
+    let place := lastImplementation input
+    if place == 0 then
+      failure
+    let returned := { input with «at» := place, state := TaskRunning, wait := "", pass := input.pass + 1 }
+    st := { st with s.tasks := putTask st.s.tasks ii returned }
+    st := engineEnter (arrived st) ii
+  if rejoins then
+    return rejoinAttester st ti
+  return st
+
+/-- A rejection path on the attester at `ti`, as `engineSettleReview`'s rejected branch runs it on a plan that attests:
+the rejection of the round of its own pull request, and where it is applied, the return. -/
+def path (rejected : Stepping → Task → Row → Nat → Bool × Stepping)
+    (ret : Stepping → Nat → Row → Option Stepping) (st : Stepping) (ti : Nat) (row : Row) : Option Stepping :=
+  if (rejected st (st.s.tasks.getD ti default) row 0).1 then ret (rejected st (st.s.tasks.getD ti default) row 0).2 ti row
+  else some (rejected st (st.s.tasks.getD ti default) row 0).2
+
+/-- Today's path (#11144, bc921432). -/
+def todayPath : Stepping → Nat → Row → Option Stepping := path engineRejectedAttestation engineReturnWork
+
+/-- dec3528a's path: the plain wait. -/
+def waitPath : Stepping → Nat → Row → Option Stepping := path rejectedBefore oldReturnAttested
+
+/-- c2acaa0c's path: the rejoin. -/
+def rejoinPath : Stepping → Nat → Row → Option Stepping := path rejectedBefore rejoinReturnAttested
+
+/-- The rule read on a rejection path from a stepping and a task index: the tasks and the evidence stay as they were. -/
+def NothingReturned (ret : Stepping → Nat → Row → Option Stepping) (st : Stepping) (ti : Nat) (row : Row) : Prop :=
+  ((ret st ti row).map fun next => (next.s.tasks, next.s.evidence)) = some (st.s.tasks, st.s.evidence)
 
 instance (ret : Stepping → Nat → Row → Option Stepping) (st : Stepping) (ti : Nat) (row : Row) :
-    Decidable (RejoinsOnMain ret st ti row) := by unfold RejoinsOnMain; infer_instance
+    Decidable (NothingReturned ret st ti row) := by unfold NothingReturned; infer_instance
 
 /-! ## The route -/
 
@@ -71,44 +168,46 @@ def rejectedRow : Row :=
                   state := DecisionChangesRequested, head := "m1", body := "a is wrong" } }
 
 /-- The route's stepping: `ReviewHandler.mergedReviewing` (`m`'s own pull request merged as the issue's work, `a` open
-and passed at `a1`) with the decision written and `a` failed by `m`, as `engineRejectedAttestation` leaves it. -/
+and passed at `a1`) with the decision written, as the settle reads it. -/
 def rejected : Stepping :=
-  { s := { ReviewHandler.mergedReviewing with
-           rows := [rejectedRow],
-           evidence := [{ task := "a", attester := "m", position := 1, entry := 1, attempt := 1, sourceHead := "a1",
-                          readHead := "m1", verdict := VerdictFail, report := "" }] },
-    effects := [], «at» := 200 }
+  { s := { ReviewHandler.mergedReviewing with rows := [rejectedRow] }, effects := [], «at» := 200 }
 
 /-- The same with `m`'s own pull request open: its work is not on main. -/
 def rejectedOffMain : Stepping :=
   { rejected with s.tasks := [ReviewHandler.inputA, ReviewHandler.reviewer] }
 
-/-- The copy keeps the rule on the route. -/
-theorem rule : RejoinsOnMain engineReturnAttested rejected 1 rejectedRow := by
+/-- The copy keeps the rule on the route, and tells `m`'s reviewer once, under the core's told record. -/
+theorem rule :
+    NothingReturned todayPath rejected 1 rejectedRow ∧
+      ((todayPath rejected 1 rejectedRow).map fun next => next.s.told) = some [ReviewHandler.ownOnMainTold] ∧
+      ((todayPath rejected 1 rejectedRow).map fun next => next.effects.map (·.kind)) = some [EffectRoleMessage] := by
   decide +kernel
 
-/-- The return at dec3528a leaves the attester waiting at the passed head "". -/
-theorem refutes : ¬ RejoinsOnMain oldReturnAttested rejected 1 rejectedRow := by
+/-- dec3528a's path leaves `m` waiting at the passed head "", and c2acaa0c's rejoins it: each writes the fail and
+returns `a`. -/
+theorem refutes : ¬ NothingReturned waitPath rejected 1 rejectedRow ∧ ¬ NothingReturned rejoinPath rejected 1 rejectedRow := by
   decide +kernel
 
-/-- The controls: on the route the copy's return fails and sends `a` back exactly as the old one does, and the attester
-it leaves is no longer waiting at the head ""; on a state whose attester is not on main both leave it waiting for its
-attestation, running at its review, with `a` sent back. -/
+/-- The controls: on the route the two earlier paths return `a` alike, dec3528a's leaving `m` waiting at the passed
+head "" and c2acaa0c's rejoining it; where `m`'s own pull request is open, the copy's path and both earlier ones fail and
+return `a` alike and leave `m` waiting for its attestation; with the told record already written, the copy tells
+nothing on the route. -/
 theorem controls :
-    ((engineReturnAttested rejected 1 rejectedRow).map fun next => next.s.tasks.getD 0 default) =
-      ((oldReturnAttested rejected 1 rejectedRow).map fun next => next.s.tasks.getD 0 default) ∧
-    ((engineReturnAttested rejected 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).wait) =
-      some WaitJoin ∧
-    ((oldReturnAttested rejected 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).wait) =
+    ((waitPath rejected 1 rejectedRow).map fun next => next.s.tasks.getD 0 default) =
+      ((rejoinPath rejected 1 rejectedRow).map fun next => next.s.tasks.getD 0 default) ∧
+    ((waitPath rejected 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).wait) = some WaitAttestation ∧
+    ((waitPath rejected 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).passedHead) = some "" ∧
+    ((rejoinPath rejected 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).wait) = some WaitJoin ∧
+    ((todayPath rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks, next.s.evidence)) =
+      ((waitPath rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks, next.s.evidence)) ∧
+    ((todayPath rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks, next.s.evidence)) =
+      ((rejoinPath rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks, next.s.evidence)) ∧
+    ((todayPath rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).wait) =
       some WaitAttestation ∧
-    ((oldReturnAttested rejected 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).passedHead) =
-      some "" ∧
-    ((engineReturnAttested rejectedOffMain 1 rejectedRow).map fun next => next.s.tasks.getD 1 default) =
-      ((oldReturnAttested rejectedOffMain 1 rejectedRow).map fun next => next.s.tasks.getD 1 default) ∧
-    ((engineReturnAttested rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks.getD 1 default).wait) =
-      some WaitAttestation ∧
-    ((engineReturnAttested rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks.getD 0 default).state) =
-      some TaskRunning := by
+    ((todayPath rejectedOffMain 1 rejectedRow).map fun next => (next.s.tasks.getD 0 default).state) =
+      some TaskRunning ∧
+    ((todayPath { rejected with s.told := [ReviewHandler.ownOnMainTold] } 1 rejectedRow).map
+      fun next => next.effects) = some [] := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.ReviewOnMainWaits.rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/

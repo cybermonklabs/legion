@@ -6924,9 +6924,9 @@
       "test": "TestLean_Progress_Heads_headsRecorded_of_keptOrEnded"
     },
     {
-      "name": "Workflow.Progress.Heads.reviewOnMain_rejoins",
+      "name": "Workflow.Progress.Heads.reviewOnMain_refuses",
       "module": "Cores.Workflow.ProgressHeads",
-      "test": "TestLean_Progress_Heads_reviewOnMain_rejoins"
+      "test": "TestLean_Progress_Heads_reviewOnMain_refuses"
     },
     {
       "name": "Workflow.Progress.Heads.ownMergeOnMain_rejoins",

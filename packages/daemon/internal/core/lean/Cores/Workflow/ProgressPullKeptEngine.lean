@@ -123,11 +123,17 @@ theorem KeepsPQ.engineRejectionReturnsWork {t : Task} {row : Row} {failed : List
   ok_unfold [Workflow.engineRejectionReturnsWork]
   repeat' kq_step
 
+theorem KeepsPQ.engineTellOwnOnMain {t : Task} {row : Row} {other : Nat} (h : KeepsPQ a x ex) :
+    KeepsPQP a ex (Workflow.engineTellOwnOnMain x t row other) := by
+  ok_unfold [Workflow.engineTellOwnOnMain]
+  repeat' kq_step
+
 theorem KeepsPQ.engineRejectedAttestation {t : Task} {row : Row} {other : Nat} (h : KeepsPQ a x ex) :
     KeepsPQP a ex (Workflow.engineRejectedAttestation x t row other) := by
   ok_unfold [Workflow.engineRejectedAttestation]
   repeat' kq_step
   all_goals first
+    | exact KeepsPQ.engineTellOwnOnMain ‹_›
     | exact KeepsPQ.engineRejectionReturnsWork ‹_›
     | skip
 
@@ -152,24 +158,6 @@ theorem KeepsPQ.engineMergeAttested {ti : Nat} (h : KeepsPQ a x ex) :
     KeepsPQP a ex (Workflow.engineMergeAttested x ti) := by
   ok_unfold [Workflow.engineMergeAttested]
   repeat' kq_step
-
-/-- A rejoined task stands at its first attesting step, on its line. -/
-theorem phaseAt_rejoined (t : Task) :
-    phaseAt (SettleAttest.Rejoined t) = (stepAt t (firstAttesting t)).1.phase := rfl
-
-/-- The rejoin of an attester whose own work is on main writes its task running at its first attesting step, which
-is no merge (`phase_firstAttesting`), or the wait for its attestation. -/
-theorem KeepsPQ.engineRejoinAttester {ti : Nat} (h : KeepsPQ a x ex) :
-    KeepsPQ a (Workflow.engineRejoinAttester x ti) ex := by
-  have hph : phaseAt (SettleAttest.Rejoined (x.s.tasks.getD ti default)) ≠ Merging := by
-    rw [phaseAt_rejoined]; exact phase_firstAttesting (h.lineFacts ti)
-  ok_unfold [Workflow.engineRejoinAttester]
-  repeat' kq_step
-  all_goals first
-    | exact KeepsPQ.put h rfl rfl rfl (TaskPN.rejoined (h.pn.task ti)) fun _ _ => nmd_phase hph
-    | exact nmd_phase hph
-    | (intros; exact nmd_phase hph)
-    | skip
 
 end
 
@@ -261,16 +249,12 @@ theorem KeepsPQ.engineReturnAttested {ti : Nat} {row : Row} (h : KeepsPQ a x ex)
   · exact PassedNoMerge.opt_failure_bind
   refine PassedNoMerge.opt_bind (J := KeepsPQO a ex) (PassedNoMerge.opt_forIn _ _ _ (KeepsPQO a ex) ?_
     fun id _ b hb => PassedNoMerge.opt_pure (KeepsPQ.keepCore (KeepsPQ.tellInputHead hb))) fun y hy => ?_
-  · split
-    · exact h
-    · exact KeepsPQ.engineWait h
+  · exact KeepsPQ.engineWait h
   refine PassedNoMerge.opt_bind (J := KeepsPQO a ex)
     (PassedNoMerge.opt_forIn _ _ _ (KeepsPQO a ex) hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_kq
     all_goals first | rfl | skip
-  · split
-    · exact PassedNoMerge.opt_pure (KeepsPQ.engineRejoinAttester hz)
-    · exact PassedNoMerge.opt_pure hz
+  · exact PassedNoMerge.opt_pure hz
 
 theorem KeepsPQ.engineReturnWork {ti : Nat} {row : Row} (h : KeepsPQ a x ex) :
     PassedNoMerge.Opt (KeepsPQO a ex) (Workflow.engineReturnWork x ti row) := by
