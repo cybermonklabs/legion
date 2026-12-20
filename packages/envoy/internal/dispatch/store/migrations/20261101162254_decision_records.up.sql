@@ -1,3 +1,5 @@
+-- replaces: 20261101162254_decision_records.up.sql sha256:6c33bdd10e9fdd277a1f1f2a6dbe2422739dc16ad6b6a78a33f5dae67b428f51
+--
 -- Decision records on the block graph: the two tables the Decisions view writes.
 --
 -- decision_keeps is one row per decision a person agreed with: the heading block of a decision of
@@ -17,9 +19,9 @@
 -- per-agent read state are (user_issue_state, user_agent_read), and login holds the canonical
 -- lowercase email every identity names a person by (model.CanonicalLogin).
 --
--- Two new tables: the release before this one neither reads nor writes either, nothing existing is
--- read, locked or rewritten, and no stored row can violate them, which is what a rolling update
--- requires of a migration (cmd/dispatch/README.md, "Database migrations").
+-- Two new tables: the release before this one neither reads nor writes either, nothing existing
+-- is read, locked or rewritten, and no stored row can violate them, which is what a rolling
+-- update requires of a migration (`internal/dispatch/store/README.md`).
 create table decision_keeps (
   artifact_id uuid not null references artifacts(id) on delete cascade,
   block_id text not null,          -- the decision's heading block

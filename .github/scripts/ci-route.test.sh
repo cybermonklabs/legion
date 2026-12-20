@@ -649,14 +649,16 @@ def quality_kind(job, step):
     return None
 
 
-def walked_steps(document, case, name, *, failed=(), cancelled=False):
-    """Evaluate the real step conditions in order; only the named external operations fail."""
+def walked_steps(document, case, name, *, failed=(), cancelled=False, variables=None):
+    """Evaluate the real step conditions in order; only the named external operations fail.
+    variables are the repository variables (vars) the run reads; None reads every one as unset."""
     results = started(document, case, case.refusal is not None)
     if results[name] == "skipped":
         return [], False
     history, active, failure = {}, [], False
     for index, step in enumerate(document["jobs"][name].get("steps") or []):
-        evaluator = Evaluator({**case.context(document), "steps": history},
+        evaluator = Evaluator({**case.context(document), "steps": history,
+                               **({"vars": variables} if variables is not None else {})},
                               failure=failure, cancelled=cancelled)
         condition = str(step.get("if", ""))
         admitted = (evaluator.status["success"] or STATUS.search(condition)) and runs(
@@ -684,6 +686,21 @@ class QualityReport(unittest.TestCase):
 
     def trace(self, document, case, **kwargs):
         return [kind for _, kind, _ in walked_steps(document, case, "pr-title", **kwargs)[0] if kind]
+
+    def test_report_off_uploads_no_artifact_and_unset_keeps_the_upload(self):
+        # QUALITY_REPORT=off runs no report, so pr-title uploads no artifact, and
+        # quality-report-post.yaml, finding none, posts no check.
+        document = load(CI_TEXT)
+        for name in ("pull request", "draft pull request"):
+            case = next(case for case in CASES if case.name == name)
+            text = [] if case.draft else ["title"]
+            with self.subTest(case=name, variables="off"):
+                self.assertEqual(self.trace(document, case, variables={"QUALITY_REPORT": "off"}),
+                                 ["history", *text, *[kind for kind in self.REPORT if kind != "upload"]])
+            for variables in (None, {}, {"QUALITY_REPORT": "on"}):
+                with self.subTest(case=name, variables=variables):
+                    self.assertEqual(self.trace(document, case, variables=variables),
+                                     ["history", *text, *self.REPORT])
 
     def assert_placement(self, document, case):
         for name, job in document["jobs"].items():
