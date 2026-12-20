@@ -1,4 +1,4 @@
-import { describe, expect, jest, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test"
 import * as fs from "node:fs/promises"
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
@@ -18,6 +18,7 @@ import {
 import { gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
@@ -58,6 +59,10 @@ const transcriptState = useScratchState()
 const temp = temporaryDirectories("claude-live-control-")
 const TURN = "bridge-turn"
 const WITHDRAWN = "33000000-0000-4000-8000-000000000001"
+
+afterEach(() => {
+  jest.useRealTimers()
+})
 
 const interruptRequest = (turnId = TURN) =>
   ({ type: "interrupt", turnId, v: AGENT_STREAM_PROTOCOL }) as const
@@ -371,6 +376,10 @@ test("a person's Send a pane takes as a card is drawn as their tagged row, in th
   } finally {
     live.runner.stop()
     live.mod.close()
+    // The router records the Send's row in a write this row does not await, and that write makes
+    // the row's directory again where it is gone (`writeAtomicStateFile`): it settles before the
+    // directory's `afterEach` removes it.
+    await router.idle()
   }
 })
 
@@ -3111,7 +3120,14 @@ test("a row that arrives twice is read once", async () => {
   live.runner.stop()
 })
 
+// A control subscription can end while the connection stays up (the server refused it): the view
+// takes the subject again a second later (`../src/control-subscription`), and takes nothing for an
+// id it moved off, or once it stopped, while that retake waits. The retake's wait is a timer, so
+// the row holds it on the fake clock and moves the clock across it itself; the file's afterEach
+// puts the real clock back.
 test("a control subscription that ends on a live connection is taken again a second later, and not after a clear or a stop", async () => {
+  useRowGuard(15_000)
+  jest.useFakeTimers()
   const live = running()
   const subject = agentStreamControlSubject(SESSION)
   const cleared = agentStreamControlSubject(CLEARED)
@@ -3124,25 +3140,31 @@ test("a control subscription that ends on a live connection is taken again a sec
   await settle()
   expect(takes(subject)).toBe(1)
 
-  const endedAt = performance.now()
   live.nats.failSubscription(subject, refusal)
-  await waitFor(async () => takes(subject) === 2, "the control subject taken again")
-  expect(performance.now() - endedAt).toBeGreaterThanOrEqual(900)
+  await settle()
+  jest.advanceTimersByTime(999)
+  await settle()
+  expect(takes(subject)).toBe(1)
+  jest.advanceTimersByTime(1)
+  await settle()
+  expect(takes(subject)).toBe(2)
   expect(live.nats.liveSubscriptions(subject)).toBe(1)
 
   live.nats.failSubscription(subject, refusal)
-  await Bun.sleep(100)
+  await settle()
   live.mod.moveSession(CLEARED)
   await settle()
   expect(takes(cleared)).toBe(1)
-  await Bun.sleep(1_500)
+  jest.advanceTimersByTime(1_500)
+  await settle()
   expect(takes(subject)).toBe(2)
   expect(takes(cleared)).toBe(1)
 
   live.nats.failSubscription(cleared, refusal)
-  await Bun.sleep(100)
+  await settle()
   live.runner.stop()
-  await Bun.sleep(1_500)
+  jest.advanceTimersByTime(1_500)
+  await settle()
   expect(takes(cleared)).toBe(1)
   expect(live.nats.liveSubscriptions(cleared)).toBe(0)
 }, 15_000)

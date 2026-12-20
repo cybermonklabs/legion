@@ -225,10 +225,15 @@ func onStore(ctx context.Context, databaseURL string, step func(database *store.
 	return step(database)
 }
 
-// buildSearchIndexes builds the search indexes after migration, as a boot does on a small table.
+// buildSearchIndexes builds the search indexes after migration, as a boot does on a small table,
+// and drops the indexes this release retires (store.Store.RetireIndexes), as a boot does once it
+// serves: migration 0072 built the all-kind graph on this database too.
 func buildSearchIndexes(ctx context.Context, database *store.Store) error {
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		return fmt.Errorf("build the search indexes on the upgraded database: %w", err)
+	}
+	if _, err := database.RetireIndexes(ctx); err != nil {
+		return fmt.Errorf("retire the retired indexes on the upgraded database: %w", err)
 	}
 	return nil
 }

@@ -91,6 +91,9 @@ The other lists are runs-list-success.json with its run's `status` and `conclusi
 | runs-list-newer-success.hand-made.json | run-queued.json, queued and null; before it, run 48520315144 in run-success.json's state, completed and success |
 | runs-list-newer-failure.hand-made.json | run-queued.json, queued and null; before it, run 48520315144 in run-failure.json's state, completed and failure |
 
+runs-list-probes.hand-made.json lists two probes of the dispatched run's commit and no other run: run 48520315144 in run-success.json's state, completed and success, then run 48520251307 in run-in-progress.json's, in_progress and null.
+The harness writes each run's `display_title` from worker-image.yaml's own `run-name`, evaluated with workflow_expressions.py for a dispatch with `publish: false`, the second one with a made-up `request_id`, so a rewording of that title or of the script's filter fails the case.
+
 The harness builds synthetic completeness envelopes in its work directory without changing these captured files.
 
 ## The jobs of a run
