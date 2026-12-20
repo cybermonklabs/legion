@@ -84,6 +84,61 @@ func TestTheBoundHoldsEachScanToItsKey(t *testing.T) {
 	}
 }
 
+func TestEqualityOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		cond, column string
+		want         bool
+	}{
+		{"((issue = 'LEGION-7'::text) AND (project = 'legion'::text))", "issue", true},
+		{"((c.issue = $1) AND (c.project = $2))", "project", true},
+		{"(issue = ANY ($1))", "issue", true},
+		{"((project = $1) AND ((token)::text > ($2)::text))", "token", false},
+		{"(md5(session) = md5($4))", "md5(session)", true},
+		{"(md5(c.session) = '6b1a'::text)", "md5(session)", true},
+		{"(other_issue = $1)", "issue", false},
+		{"(issue >= $1)", "issue", false},
+		// record.HeldTodoWake's held read through outbox_project_todo, generic and custom, as
+		// PostgreSQL 18 writes it: the pair pins both columns.
+		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "project", true},
+		{"((ROW(project, next_at) >= ROW('LEGION'::text, '2100-01-01 00:00:00+00'::timestamp with time zone)) AND (ROW(project, next_at) <= ROW('LEGION'::text, '2100-01-01 00:00:00+00'::timestamp with time zone)))", "next_at", true},
+		{"((ROW(o.project, o.next_at) >= ROW('a(b'::text, $2)) AND (ROW(o.project, o.next_at) <= ROW('a(b'::text, $2)))", "project", true},
+		// One bound, two different rows, or another column pins nothing.
+		{"(ROW(project, next_at) >= ROW($1, $2))", "project", false},
+		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $3)))", "project", false},
+		{"((ROW(project, next_at) > ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "project", false},
+		{"((ROW(project, next_at) >= ROW($1, $2)) AND (ROW(project, next_at) <= ROW($1, $2)))", "issue", false},
+	} {
+		if got := equalityOn(c.cond, c.column); got != c.want {
+			t.Errorf("equalityOn(%q, %q) = %t, want %t", c.cond, c.column, got, c.want)
+		}
+	}
+}
+
+func TestRangeOnReadsTheConditionsPostgreSQLWrites(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		cond, column string
+		want         bool
+	}{
+		// The operator's page through claims_project, generic and custom, as PostgreSQL 18 writes it.
+		{"((project = $1) AND (token > ($2)::text))", "token", true},
+		{`((project = 'legion'::text) AND (token > ''::text COLLATE "C"))`, "token", true},
+		{"((project = $1) AND ((token)::text > ($2)::text))", "token", true},
+		{"((c.project = $1) AND (c.token >= $2))", "token", true},
+		{"(token < $1)", "token", true},
+		{"(token <= $1)", "token", true},
+		{"(project = $1)", "token", false},
+		{"(token = $1)", "token", false},
+		{"(token <> $1)", "token", false},
+		{"(other_token > $1)", "token", false},
+	} {
+		if got := rangeOn(c.cond, c.column); got != c.want {
+			t.Errorf("rangeOn(%q, %q) = %t, want %t", c.cond, c.column, got, c.want)
+		}
+	}
+}
+
 func TestOutboxBlockGrowthLimit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

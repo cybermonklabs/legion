@@ -208,3 +208,16 @@ func TestLiveV7VerdictBoundsTheKillByTheLowestReadingSinceTheLastGiveUp(t *testi
 		}
 	}
 }
+
+// A built-in scenario's verdict line names every check: each passed one where all passed, else
+// each failed one with what it read, then the passed ones.
+func TestLiveVerdictNamesEachFailedCheckAndThePassedOnes(t *testing.T) {
+	pass, fail := liveVerdict([]liveCheck{{name: "a", ok: true, detail: "x"}, {name: "b", ok: true}})
+	if pass != "checks=a,b" || fail != "" {
+		t.Errorf("liveVerdict of two passed checks = %q, %q; want %q, %q", pass, fail, "checks=a,b", "")
+	}
+	pass, fail = liveVerdict([]liveCheck{{name: "a", ok: true}, {name: "b", detail: "read 1"}, {name: "c", detail: "read 2"}})
+	if want := "failed checks: b (read 1); c (read 2); passed checks: a"; pass != "" || fail != want {
+		t.Errorf("liveVerdict of a passed and two failed checks = %q, %q; want %q, %q", pass, fail, "", want)
+	}
+}

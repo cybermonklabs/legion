@@ -3,6 +3,8 @@ package pgplan
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -291,6 +293,21 @@ func TestAWriteThatIsNotHOTAllowsItsOldVersionAndNoMore(t *testing.T) {
 	}
 }
 
+// workerPool is held by each test whose statements PostgreSQL runs with parallel workers, from
+// before its first transaction to its end: those tests take turns. Every client of the server
+// draws its workers from one pool of max_worker_processes, 8 on the test servers, less the slot
+// the logical replication launcher holds: 7, and PostgreSQL launches no worker for a statement
+// that asks while no background worker slot is free, so a parallel measurement beside others can
+// run with no worker though nothing it tests is wrong.
+var workerPool sync.Mutex
+
+// holdTheWorkerPool holds workerPool until t ends.
+func holdTheWorkerPool(t *testing.T) {
+	t.Helper()
+	workerPool.Lock()
+	t.Cleanup(workerPool.Unlock)
+}
+
 // A cached plan made invalid between its plan-only run and its measured run is planned again: a
 // read past the last token, whose new planning probes the index's end, fails the search count,
 // and a primary-key lookup, whose new planning reads no row, gives the counts of its reused plan.
@@ -329,4 +346,95 @@ func TestARunPlannedAgainFailsOnlyWhereItsPlanningReadClaims(t *testing.T) {
 			}
 		}
 	})
+}
+
+const parallelSettings = "set local parallel_setup_cost = 0; set local parallel_tuple_cost = 0; " +
+	"set local min_parallel_table_scan_size = 0; set local max_parallel_workers_per_gather = 1; " +
+	"set local enable_indexscan = off; set local enable_indexonlyscan = off; set local enable_bitmapscan = off"
+
+// A backend that connects once the first sample is read cannot read claims until the measurement
+// ends, so its read adds nothing to the counts; a backend that read claims before and is still
+// connected makes a parallel measurement fail, naming it.
+func TestAnotherBackendCannotMoveAParallelMeasurement(t *testing.T) {
+	t.Parallel()
+	template := pointTemplate(t)
+	t.Run("one that connects after the first sample", func(t *testing.T) {
+		t.Parallel()
+		dsn := Copy(t, template)
+		meter := New(t, "claims")
+		var done sync.WaitGroup
+		calls := 0
+		meter.betweenSamples = func(ctx context.Context) {
+			// The custom form is measured last, and the other backend waits for the lock until that
+			// measurement's savepoint rolls back, so no measurement's check of the connected
+			// backends sees it.
+			if calls++; calls != 2 {
+				return
+			}
+			done.Go(func() {
+				other, err := pgx.Connect(context.Background(), plainURL(t, dsn))
+				if err != nil {
+					t.Errorf("connect the other backend: %v", err)
+					return
+				}
+				defer other.Close(context.Background())
+				var n int
+				if err := other.QueryRow(context.Background(), "select count(*) from claims").Scan(&n); err != nil {
+					t.Errorf("the other backend's read: %v", err)
+				}
+			})
+		}
+		pool := onePool(t, dsn, nil)
+		holdTheWorkerPool(t)
+		inTx(t, pool, meter, func(tx pgx.Tx) {
+			exec(t, tx, parallelSettings)
+			query(t, tx, "select count(*) from claims where project = $1", "p")
+		})
+		done.Wait()
+		for _, measured := range onlyStatement(t, meter).Measured {
+			if measured.RowsRead != 20000 {
+				t.Errorf("the %s plan read %d rows, want 20,000: the other backend's read moved the counts", measured.Form, measured.RowsRead)
+			}
+		}
+	})
+	t.Run("one that read before and is still connected", func(t *testing.T) {
+		t.Parallel()
+		dsn := Copy(t, template)
+		ctx := context.Background()
+		other, err := pgx.Connect(ctx, plainURL(t, dsn))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = other.Close(context.Background()) })
+		var n int
+		if err := other.QueryRow(ctx, "select count(*) from claims").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		pid := other.PgConn().PID()
+		recorded := &recording{TB: t}
+		meter := New(recorded, "claims")
+		pool := onePool(t, dsn, nil)
+		holdTheWorkerPool(t)
+		inTx(t, pool, meter, func(tx pgx.Tx) {
+			exec(t, tx, parallelSettings)
+			query(t, tx, "select count(*) from claims where project = $1", "p")
+		})
+		if failures := recorded.all(); !strings.Contains(failures, fmt.Sprint(pid)) {
+			t.Fatalf("a parallel measurement beside a connected backend %d did not fail naming it: %q", pid, failures)
+		}
+	})
+}
+
+// plainURL is dsn, a URL Copy answers, without the pool keys pgx.Connect refuses.
+func plainURL(t *testing.T, dsn string) string {
+	t.Helper()
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the copy's URL does not parse")
+	}
+	plain, err := testdb.DatabaseURL(os.Getenv("LEGION_TEST_PG_DSN"), strings.TrimPrefix(parsed.Path, "/"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plain
 }

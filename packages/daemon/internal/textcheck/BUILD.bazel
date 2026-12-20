@@ -22,6 +22,7 @@ go_test(
         "classify_imports_test.go",
         "credential_argument_test.go",
         "joined_run_readers_test.go",
+        "test_executables_test.go",
         "transaction_boundary_test.go",
         "without_jit_test.go",
     ],
@@ -43,6 +44,7 @@ go_test(
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/record",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "@org_golang_x_tools//go/packages",
     ],
 )
