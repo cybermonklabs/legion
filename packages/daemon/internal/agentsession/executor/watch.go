@@ -1,0 +1,342 @@
+package executor
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+)
+
+const (
+	// ChunkSize is the size of each output chunk but a call's last: the log holds a call's exact
+	// output as chunks 0..n, and chunk k starts at byte k*ChunkSize.
+	ChunkSize = 64 << 10
+	// HeadTail is how much of the start and of the end of a call's output the model sees as text
+	// when the output is longer than twice it.
+	HeadTail = 16 << 10
+	// chunkBatch is how many chunks one append carries: a follower holds at most this many
+	// chunks' bytes at once, however much the tool prints.
+	chunkBatch = 16
+	// retryFirst and retryLast bound the backoff of an append the log refused, which a follower
+	// tries again until it lands or the executor closes: a result is never dropped.
+	retryFirst = 100 * time.Millisecond
+	retryLast  = 5 * time.Second
+)
+
+// follow makes sure one goroutine of this executor follows the call: it appends the call's
+// output in chunks as it grows and, once the call has ended, its result. exited, when not nil,
+// closes when this executor's own toolwrap child of the call has been reaped.
+func (e *Executor) follow(sid uuid.UUID, call string, exited <-chan struct{}) {
+	key := sid.String() + "/" + call
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.watching[key] || e.ctx.Err() != nil {
+		return
+	}
+	e.watching[key] = true
+	e.wg.Add(1)
+	go func() {
+		defer e.wg.Done()
+		defer func() {
+			e.mu.Lock()
+			delete(e.watching, key)
+			e.mu.Unlock()
+		}()
+		if err := e.followCall(sid, call, exited); err != nil && e.ctx.Err() == nil {
+			e.cfg.Logf("executor: follow %s: %v", key, err)
+		}
+	}()
+}
+
+func (e *Executor) followCall(sid uuid.UUID, call string, exited <-chan struct{}) error {
+	path := recordPath(e.cfg.Dir, sid, call)
+	out := &output{e: e, sid: sid, call: call}
+	defer out.close()
+	tick := time.NewTicker(e.cfg.Poll)
+	defer tick.Stop()
+	for {
+		rec, err := readRecord(path)
+		if err != nil || rec == nil {
+			return err
+		}
+		if rec.Reported {
+			return nil
+		}
+		out.epoch = rec.Epoch
+		if rec.State == StateExited {
+			return out.finish(rec)
+		}
+		if err := out.pump(false); err != nil {
+			return err
+		}
+		supervised := alive(rec.Supervisor, rec.SupervisorStart)
+		if !supervised && !alive(rec.PID, rec.Start) {
+			s := e.session(sid)
+			err := e.markLost(sid, call)
+			s.mu.Unlock()
+			if err != nil {
+				return err
+			}
+			continue
+		}
+		if !supervised && rec.State == StateRunning && !rec.DeadlineAt.IsZero() && !time.Now().Before(rec.DeadlineAt) {
+			if err := e.endPastDeadline(sid, call); err != nil {
+				return err
+			}
+			continue
+		}
+		select {
+		case <-e.ctx.Done():
+			return nil
+		case <-exited:
+			exited = nil
+		case <-tick.C:
+		}
+	}
+}
+
+// endPastDeadline stops the group of a running call whose toolwrap is gone once its deadline has
+// passed, as toolwrap would have, and records it exited by its deadline.
+func (e *Executor) endPastDeadline(sid uuid.UUID, call string) error {
+	s := e.session(sid)
+	defer s.mu.Unlock()
+	path := recordPath(e.cfg.Dir, sid, call)
+	rec, err := readRecord(path)
+	if err != nil || rec == nil || rec.State != StateRunning || alive(rec.Supervisor, rec.SupervisorStart) {
+		return err
+	}
+	if start, ok := startTime(rec.PID); !ok || start == rec.Start {
+		stopGroup(rec.PGID, e.cfg.Grace, killBound)
+	}
+	rec.State, rec.Ended = StateExited, EndedTimeout
+	return writeRecord(path, rec)
+}
+
+// output is a follower's read of one call's output file.
+type output struct {
+	e     *Executor
+	sid   uuid.UUID
+	call  string
+	epoch int64
+	file  *os.File
+	off   int64
+	sent  int
+	bufs  [chunkBatch][]byte
+}
+
+func (o *output) close() {
+	if o.file != nil {
+		_ = o.file.Close()
+	}
+}
+
+// open opens the output file; a call whose file is gone has no output to read.
+func (o *output) open() (bool, error) {
+	if o.file != nil {
+		return true, nil
+	}
+	f, err := os.Open(outputPath(o.e.cfg.Dir, o.sid, o.call))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	o.file = f
+	return true, nil
+}
+
+// pump appends each whole chunk the file holds past what was sent, and with final the last part
+// chunk as well. A follower that starts again sends from chunk 0: the log keeps the first copy of
+// each chunk number.
+func (o *output) pump(final bool) error {
+	if ok, err := o.open(); !ok || err != nil {
+		return err
+	}
+	var batch []event.Event
+	for {
+		buf := o.bufs[len(batch)]
+		if buf == nil {
+			buf = make([]byte, ChunkSize)
+			o.bufs[len(batch)] = buf
+		}
+		n, err := o.file.ReadAt(buf, o.off+int64(len(batch))*ChunkSize)
+		if err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+		if n == ChunkSize || final && n > 0 {
+			ev, err := event.New(event.KindOutputChunk, event.AuthorExecutor, event.OutputChunk{CallID: o.call, N: o.sent + len(batch)})
+			if err != nil {
+				return err
+			}
+			ev.Epoch, ev.Raw = o.epoch, buf[:n]
+			batch = append(batch, ev)
+		}
+		if n < ChunkSize || len(batch) == chunkBatch {
+			if len(batch) > 0 {
+				if err := o.e.append(o.sid, batch...); err != nil {
+					return err
+				}
+				o.off += int64(len(batch)-1)*ChunkSize + int64(len(batch[len(batch)-1].Raw))
+				o.sent += len(batch)
+				batch = batch[:0]
+			}
+			if n < ChunkSize {
+				return nil
+			}
+		}
+	}
+}
+
+// append appends evs to the log, and tries again after a backoff until the log takes them or the
+// executor closes. A refusal no retry can change (a session or call the log does not hold, an
+// event it does not take) is returned at once.
+func (e *Executor) append(sid uuid.UUID, evs ...event.Event) error {
+	wait := retryFirst
+	for {
+		_, err := e.cfg.Log.AppendResult(e.ctx, sid, evs...)
+		if err == nil {
+			return nil
+		}
+		if e.ctx.Err() != nil {
+			return e.ctx.Err()
+		}
+		if errors.Is(err, sessionlog.ErrNoSession) || errors.Is(err, sessionlog.ErrNotPlanned) || errors.Is(err, sessionlog.ErrWriter) {
+			return err
+		}
+		e.cfg.Logf("executor: append %d events of session %s, again in %s: %v", len(evs), sid, wait, err)
+		select {
+		case <-e.ctx.Done():
+			return e.ctx.Err()
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, retryLast)
+	}
+}
+
+// finish appends the rest of the output and the call's result, marks the record reported and
+// deletes the output file, whose bytes are in the log now.
+func (o *output) finish(rec *Record) error {
+	if err := o.pump(true); err != nil {
+		return err
+	}
+	text, err := o.text()
+	if err != nil {
+		return err
+	}
+	status, note := ending(rec)
+	result := event.ToolResult{
+		CallID:   o.call,
+		Status:   status,
+		Result:   event.CallToolResult{Content: []event.Content{{Type: "text", Text: text}}, IsError: status != event.StatusOK},
+		ExitCode: rec.ExitCode,
+	}
+	if note != "" {
+		result.Result.Content = append(result.Result.Content, event.Content{Type: "text", Text: note})
+	}
+	if o.sent > 0 {
+		result.OutputRef = &event.OutputRef{From: 0, To: o.sent}
+	}
+	ev, err := event.New(event.KindToolResult, event.AuthorExecutor, result)
+	if err != nil {
+		return err
+	}
+	ev.Epoch = rec.Epoch
+	if err := o.e.append(o.sid, ev); err != nil {
+		return err
+	}
+	s := o.e.session(o.sid)
+	defer s.mu.Unlock()
+	path := recordPath(o.e.cfg.Dir, o.sid, o.call)
+	now, err := readRecord(path)
+	if err != nil || now == nil {
+		return err
+	}
+	now.Reported = true
+	if err := writeRecord(path, now); err != nil {
+		return err
+	}
+	for _, path := range []string{outputPath(o.e.cfg.Dir, o.sid, o.call), stdinPath(o.e.cfg.Dir, o.sid, o.call)} {
+		if err := removeFile(path); err != nil {
+			return err
+		}
+	}
+	if info, err := os.Stat(logPath(o.e.cfg.Dir, o.sid, o.call)); err == nil && info.Size() == 0 {
+		_ = removeFile(logPath(o.e.cfg.Dir, o.sid, o.call))
+	}
+	return nil
+}
+
+// text is the output as the model reads it: all of it up to 2*HeadTail bytes, else its first and
+// last HeadTail bytes, each cut at a whole character, around a line that says how much was left
+// out. The result's event holds it to the text rule (event.New).
+func (o *output) text() (string, error) {
+	total := o.off
+	if total == 0 {
+		return "", nil
+	}
+	if total <= 2*HeadTail {
+		all := make([]byte, total)
+		if _, err := o.file.ReadAt(all, 0); err != nil && !errors.Is(err, io.EOF) {
+			return "", err
+		}
+		return string(all), nil
+	}
+	head := make([]byte, HeadTail)
+	if _, err := o.file.ReadAt(head, 0); err != nil {
+		return "", err
+	}
+	tail := make([]byte, HeadTail)
+	if _, err := o.file.ReadAt(tail, total-HeadTail); err != nil && !errors.Is(err, io.EOF) {
+		return "", err
+	}
+	for i := len(head) - 1; i >= 0 && i >= len(head)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(head[i]) {
+			if !utf8.FullRune(head[i:]) {
+				head = head[:i]
+			}
+			break
+		}
+	}
+	for i := range min(utf8.UTFMax, len(tail)) {
+		if utf8.RuneStart(tail[i]) {
+			tail = tail[i:]
+			break
+		}
+	}
+	left := total - int64(len(head)) - int64(len(tail))
+	return fmt.Sprintf("%s\n[%d bytes of output left out here; the whole output is in output chunks 0 to %d]\n%s",
+		head, left, o.sent-1, tail), nil
+}
+
+// ending is the result status of an exited call and, for any status but ok, the line that tells
+// the model why.
+func ending(rec *Record) (event.ResultStatus, string) {
+	switch rec.Ended {
+	case EndedCancelled:
+		return event.StatusCancelled, "cancelled"
+	case EndedTimeout:
+		return event.StatusTimeout, "timed out"
+	case EndedLost:
+		return event.StatusError, "the tool's supervisor ended before it recorded how the tool ended, so the exit status is unknown"
+	case EndedNotStarted:
+		return event.StatusError, "the tool did not run: its executor ended before it released the tool"
+	}
+	switch {
+	case rec.ExitCode == nil:
+		return event.StatusError, "the exit status is unknown"
+	case rec.Signal != "":
+		return event.StatusError, fmt.Sprintf("killed by %s", rec.Signal)
+	case *rec.ExitCode != 0:
+		return event.StatusError, fmt.Sprintf("exit status %d", *rec.ExitCode)
+	}
+	return event.StatusOK, ""
+}

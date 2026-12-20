@@ -37,6 +37,8 @@ go_library(
         "git_reader.go",
         "gitcredential.go",
         "gitcredential_fork.go",
+        "harness.go",
+        "harness_toolwrap.go",
         "intake.go",
         "jj.go",
         "jj_dryrun.go",
@@ -74,6 +76,7 @@ go_library(
     # .github/scripts embeds it in the release-flagged legion its notices check cross-builds.
     visibility = ["//.github/scripts:__pkg__"],  # keep
     deps = [
+        "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/alertline",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
@@ -211,6 +214,7 @@ go_test(
         "git_isolated_values_test.go",
         "git_test.go",
         "gitcredential_test.go",
+        "harness_toolwrap_test.go",
         "hooks_test.go",
         "intake_test.go",
         "intakelimit_test.go",
@@ -302,6 +306,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
+        "//packages/daemon/internal/agentsession/executor",
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/blockers",
@@ -381,6 +386,7 @@ go_test(
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
+        "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_spf13_cobra//:cobra",
