@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -1049,7 +1050,7 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 		// reviewer is the place of c's reviewer's step.
 		reviewer int
 		// joined says the reviewer's step runs together with the tester's, so its wait for k is
-		// its own, at its own place (record.MemberWait), and c's task waits for nothing.
+		// its own, at its own place (the workflow core's waiter there), and c's task waits for nothing.
 		joined bool
 	}{
 		{name: "a step of its own", steps: []string{"implementer", "reviewer:k"}, reviewer: 2},
@@ -1103,8 +1104,9 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 
 				// assertWait checks that c's reviewer waits for k (waiting) or does not: a step of its own
 				// waits as c's task's wait at its place, and a step of a join waits at its own place while
-				// c's task, standing at its tester, waits for nothing (gap 2: Main's ruling of
-				// 2026-12-20 01:50Z puts a joined step's wait at its own place).
+				// c's task, standing at its tester, waits for nothing (Main's ruling of 2026-12-20 01:50Z
+				// puts a joined step's wait at its own place): the state the workflow core loads holds its
+				// waiter there, of the episode that opened it.
 				assertWait := func(when string, waiting bool) {
 					t.Helper()
 					tasks := tasksOf(t, pool, engine, root.Key)
@@ -1116,14 +1118,12 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 					if !shape.joined {
 						return
 					}
-					var waits []record.MemberWait
-					seedRecord(t, pool, func(tx pgx.Tx) error {
-						var err error
-						waits, err = record.NewStore().MemberWaits(t.Context(), tx, root.Key, root.Generation)
-						return err
+					s := committedCoreState(t, pool, engine, root.Key)
+					holds := slices.ContainsFunc(s.AgentWaiters, func(w coreworkflow.AgentWaiter) bool {
+						return w.Task == "c" && w.Place == int64(shape.reviewer) && w.Episode != 0
 					})
-					if holds := slices.ContainsFunc(waits, func(w record.MemberWait) bool { return w.Task == "c" && w.Position == shape.reviewer }); holds != waiting {
-						t.Fatalf("c's joined reviewer %s keeps a wait of its own for k: %v, want %v (waits %+v)", when, holds, waiting, waits)
+					if holds != waiting {
+						t.Fatalf("c's joined reviewer %s waits for k at its own place in the loaded state: %v, want %v (waiters %+v)", when, holds, waiting, s.AgentWaiters)
 					}
 				}
 

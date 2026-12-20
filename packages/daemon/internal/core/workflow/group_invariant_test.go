@@ -118,17 +118,14 @@ func TestAGroupAtTheAttestationGateHoldsNoTakenReport(t *testing.T) {
 	attest = deliver(attest, 350, testerAgain)
 	check("after the attester's tester's report sent again while its group's return waits for attestation", attest)
 
-	// A member that attests nothing sends its report again in the same fact the group's return was
-	// decided in, before the fact's settle ends its run: the route on which the report is not
-	// refused for its attestation (returnTaken), so only the group's own rule keeps the invariant.
+	// A group whose return of an attester that attests nothing is held for attestation holds no
+	// report taken.
 	held := returnHeldGroup(t)
 	check("after the group's return was held for attestation", held)
-	held, _ = Step(held, NewReport(400, unattestedTesterPass("tester-pass-again")))
-	check("after the tester's report sent again in the same fact as its group's held return", held)
 
 	planted := with(mergingGroup(), func(s *State) {
 		s.Tasks[0].Wait = WaitAttestation
-		s.Tasks[0].GroupTaken = []TakenReport{{Place: 2}}
+		s.Tasks[0].GroupTaken = []int64{2}
 	})
 	if err := gateHoldsNoTakenReport(planted); err == nil {
 		t.Fatal("the invariant passed a task held at the gate with a member's report taken: the check cannot fail")

@@ -237,15 +237,6 @@ func TestRunSupersededInstructionGolden(t *testing.T) {
 	golden(t, "run-superseded.json", map[string]string{"code": "HANDOFF_RUN_SUPERSEDED", "instruction": coreworkflow.RunSupersededInstruction})
 }
 
-// What a worker refused HANDOFF_GROUP_DECIDED is told to do is one text in two languages, as for
-// HANDOFF_RUN_SUPERSEDED: the workflow core ends every such refusal with its
-// GroupDecidedInstruction, and the legion tool's description (GROUP_DECIDED_INSTRUCTION in
-// `packages/pi-shared/src/legion-phase-ops.ts`) carries it after the code. This golden is where the
-// two meet; `packages/pi-shared/src/legion-phase-ops.test.ts` holds the description to the file.
-func TestGroupDecidedInstructionGolden(t *testing.T) {
-	golden(t, "group-decided.json", map[string]string{"code": "HANDOFF_GROUP_DECIDED", "instruction": coreworkflow.GroupDecidedInstruction})
-}
-
 // The comparison is made only when both sides name an entry, which is what carries a daemon
 // upgraded in place: every worker live at the release has a zero on both sides, and the first
 // start each role is given stamps both at once. A row no start has stamped and a claim that has

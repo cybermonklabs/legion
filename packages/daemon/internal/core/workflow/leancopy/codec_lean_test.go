@@ -166,11 +166,7 @@ func (g *codecGen) task() workflow.Task {
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
 		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
 		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag(),
-		GroupTaken: codecList(g, (*codecGen).takenReport)}
-}
-
-func (g *codecGen) takenReport() workflow.TakenReport {
-	return workflow.TakenReport{Place: g.num(), ReturnTo: g.num()}
+		GroupTaken: codecList(g, (*codecGen).num), GroupReturnTo: g.num()}
 }
 
 func (g *codecGen) groupReport() workflow.GroupReport {

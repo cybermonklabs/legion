@@ -131,7 +131,7 @@ func TestAResentMemberReportOfAHeldGroupIsRefusedUnspent(t *testing.T) {
 
 	before := mergingGroup()
 	taken, effects := Step(before, NewReport(200, mergingTesterPass(before)))
-	if m := taken.Tasks[0]; m.At != 2 || m.Wait != "" || !slices.Equal(m.GroupTaken, []TakenReport{{Place: 3}}) {
+	if m := taken.Tasks[0]; m.At != 2 || m.Wait != "" || !slices.Equal(m.GroupTaken, []int64{3}) {
 		t.Fatalf("m after its tester's report before the group decided = %+v (effects %s), want the group to take it as its member's", m, encoded(effects))
 	}
 }

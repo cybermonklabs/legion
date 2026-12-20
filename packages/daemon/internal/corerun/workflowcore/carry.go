@@ -114,42 +114,14 @@ var carriers = map[workflow.EffectKind]carrier{
 	}},
 }
 
-// awaitAgent carries an await_agent: the wait of a step of a join at its own place is kept as that
-// step's own wait (memberAwait); the busy start the engine handed the core (Events.AwaitAgent)
+// awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
 // keeps that start on the task's row (keepAgentWait); every other await_agent is the start of a
 // move's entry, which the engine's start keeps as it finds the agent busy.
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
-	if member, err := c.memberAwait(ctx, tx, subject, f); err != nil || member {
-		return err
-	}
 	if h, ok := handedOff(ctx, subject, f.Owe); ok {
 		return c.keepAgentWait(ctx, tx, subject, f, h.begun)
 	}
 	return c.oweTask(ctx, tx, subject, f)
-}
-
-// memberAwait keeps f, the workflow core's wait of a member of a group of joined steps for its busy
-// agent (its waitMember), as that step's own wait at its own place (record.Store.KeepMemberWait):
-// the moment it began, the await's id that opened it, and the move back and the reason its start
-// keeps. The task itself waits for nothing, so its row and its other steps' runs stay as they are,
-// and no start of the engine's runs. It answers false, keeping nothing, for an await of a step that
-// stands in no group of more than one step.
-func (c Core) memberAwait(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) (bool, error) {
-	issue, err := c.issue(ctx, tx, subject)
-	if err != nil {
-		return false, err
-	}
-	stored, err := c.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return false, err
-	}
-	l, ok := lineOf(linesOf(stored), f.Owe.Task)
-	if !ok || l.groupPlaces(f.Owe.Place) == nil {
-		return false, nil
-	}
-	w := record.MemberWait{Task: f.Owe.Task, Position: l.taskPlace(f.Owe.Place).Position, Since: clockOf(f.AgentWait.Since),
-		AgentWaitEffect: int64(f.ID), StartMovedBack: f.Owe.MovedBack, StartReason: f.Owe.Reason}
-	return true, c.store.KeepMemberWait(ctx, tx, issue.Key, issue.Generation, w)
 }
 
 // queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued
@@ -259,8 +231,9 @@ func (c Core) oweTask(ctx context.Context, tx pgx.Tx, subject string, f workflow
 // naming identity, the obligation f opened and its opening generation, entering the place where
 // enters, the rest of a release where release, the start its agent wait kept where f says so
 // (Owe.FromAgentWait), and else carrying the report of the step before and the move's reason. A
-// step of a join whose own wait for its agent ended (memberAwait) kept no start on the task's row:
-// its start is composed from f, as any start is, unless the engine handed it in this apply.
+// step of a join whose own wait for its agent ended (the core's waitMember) kept no start on the
+// task's row: its start is composed from f, as any start is, unless the engine handed it in this
+// apply.
 func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect, on owed, identity owedIdentity, enters, release bool) (start, error) {
 	o := f.Owe
 	waited := o.FromAgentWait

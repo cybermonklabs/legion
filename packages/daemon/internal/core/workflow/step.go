@@ -70,9 +70,7 @@ func (st *stepping) spend(r Report) {
 }
 
 // report applies r. A report of a member of a group (reportMember) is read at the member's own
-// place (memberView), and the group takes what it came to (afterMemberReport). A report of a member
-// of a group whose decision holds its task (Wait not "") is of a group already decided: it is read
-// as far as its refusals, and refused unspent where it would apply (groupTake.decided).
+// place (memberView), and the group takes what it came to (afterMemberReport).
 func report(s State, at core.Time, r Report) (State, []Effect) {
 	ti, member := reportMember(s, r)
 	var first int64
@@ -82,7 +80,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	st := &stepping{s: s, at: at}
 	if member != 0 {
-		st.group = &groupTake{place: member, decided: s.Tasks[ti].Wait != ""}
+		st.group = &groupTake{place: member}
 	}
 	st.reportOn(s, at, r)
 	if member != 0 {
@@ -200,12 +198,6 @@ func (st *stepping) reportOn(s State, at core.Time, r Report) (State, []Effect) 
 	}
 	if !endsRetro && r.Rating != 0 {
 		return st.refuse(400, "PLAN_RATING_UNEXPECTED", ratingUnexpectedWords(completionOfWords(reported, s.Issue)))
-	}
-	// A report of a member of a group whose decision holds its task is refused here, unspent, after
-	// every refusal a report of its step meets (an attesting member's ATTESTATION_WAITING among them,
-	// as before joins): the group decided, and its held move is not the member's to make again.
-	if g := st.group; g != nil && g.decided {
-		return st.refuse(409, "HANDOFF_GROUP_DECIDED", groupDecidedWords(r.Role, g.place, t.ID, s.Issue))
 	}
 
 	before := reviewRound(s, t, row, at)

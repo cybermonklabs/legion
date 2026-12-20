@@ -49,7 +49,7 @@ func TestTheSettleAfterAMembersReportMovesATaskItReleases(t *testing.T) {
 	start := groupSettleState(LineStep{Phase: StepPhase, Role: trCritic, Claim: trClaim, Type: TypeReview})
 	after, effects := Step(start, NewReport(200, cReport(nil)))
 	yMovedOn(t, after, effects)
-	if c := after.Tasks[2]; c.State != TaskRunning || c.At != 1 || !slices.Equal(c.GroupTaken, []TakenReport{{Place: 1}}) {
+	if c := after.Tasks[2]; c.State != TaskRunning || c.At != 1 || !slices.Equal(c.GroupTaken, []int64{1}) {
 		t.Fatalf("c after its tester's pass = %+v, want it running at its group, the tester's report taken and its critic's not", c)
 	}
 }
@@ -62,7 +62,7 @@ func TestTheSettleAfterAMembersReportMovesATaskItReleases(t *testing.T) {
 func TestAReviewerMemberWithAnOpenRoundStaysRunningThroughTheSettle(t *testing.T) {
 	t.Parallel()
 	start := with(groupSettleState(LineStep{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}), func(s *State) {
-		s.Tasks[2].GroupTaken = []TakenReport{{Place: 1}}
+		s.Tasks[2].GroupTaken = []int64{1}
 		s.Rows = append(s.Rows, cRow(cReport(nil), 150))
 	})
 	review := Report{Key: "c-review", Claim: cReviewer, Role: Reviewer, Task: "c", Generation: 3, Serving: 3, Entry: 1, Commit: "c1",
@@ -70,7 +70,7 @@ func TestAReviewerMemberWithAnOpenRoundStaysRunningThroughTheSettle(t *testing.T
 		Read: AttestationRead{Task: "c", Position: 2, Entry: 1, Attempt: 1, Head: "c1", Inputs: bothInputs}}
 	after, effects := Step(start, NewReport(200, review))
 	yMovedOn(t, after, effects)
-	if c := after.Tasks[2]; c.State != TaskRunning || !slices.Equal(c.GroupTaken, []TakenReport{{Place: 1}}) {
+	if c := after.Tasks[2]; c.State != TaskRunning || !slices.Equal(c.GroupTaken, []int64{1}) {
 		t.Fatalf("c after its reviewer's completion with its round open = %+v, want its group to keep the tester's report alone", c)
 	}
 	for _, f := range effects {

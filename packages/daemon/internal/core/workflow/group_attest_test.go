@@ -27,7 +27,7 @@ func TestAJoinedMembersFailureReturnsTheInputsItFailed(t *testing.T) {
 		}
 	})
 	afterPass, effects := Step(start, NewReport(200, cReport(nil)))
-	if c := afterPass.Tasks[2]; c.State != TaskRunning || c.At != 1 || !slices.Equal(c.GroupTaken, []TakenReport{{Place: 1}}) {
+	if c := afterPass.Tasks[2]; c.State != TaskRunning || c.At != 1 || !slices.Equal(c.GroupTaken, []int64{1}) {
 		t.Fatalf("c after its tester's pass = %+v (effects %s), want it running at its group with the tester's report taken", c, encoded(effects))
 	}
 	fail := cReport(func(r *Report) {

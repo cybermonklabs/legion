@@ -1204,16 +1204,9 @@ type Store interface {
 	// task's place, and writes the step the join returns to in place of the one it kept.
 	RetractJoinedReport(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, place, returnTo int) error
 	// SetJoinReports writes the places of the steps of the join at a running task's place whose
-	// reports the join has taken, and the step each of those reports named to return to, as the
+	// reports the join has taken, and the earliest step a taken failure returns the task to, as the
 	// workflow core decides them.
-	SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported, targets []int) error
-	// KeepMemberWait writes the wait of a step of a join of a running task for its agent at the
-	// step's own place, the workflow core's wait of a member of a group of joined steps.
-	KeepMemberWait(ctx context.Context, tx pgx.Tx, issue string, generation uint64, w MemberWait) error
-	// EndMemberWaits deletes each such wait of a task whose position the kept list does not hold.
-	EndMemberWaits(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, keep []int) error
-	// MemberWaits reads each such wait of a plan, in task and position order.
-	MemberWaits(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]MemberWait, error)
+	SetJoinReports(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, reported []int, returnTo int) error
 	// KeepStartAtNoAct writes the reason and person's re-admission the next start of a task
 	// waiting at no act names, which that start reads from the task's row before moving it.
 	KeepStartAtNoAct(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task, reason string, r *Readmission) error

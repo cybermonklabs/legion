@@ -127,7 +127,7 @@ func TestAJoinedMemberWaitsForAnAgentOccupiedByItsSibling(t *testing.T) {
 	}
 	state.RunningAgents = nil
 	state.OpenRuns = []OpenRun{{Task: "a", Place: 1, Role: "tester", Claim: "tester-claim", Entry: 1, Generation: 1}}
-	state.Tasks[0].GroupTaken = []TakenReport{{Place: 1}}
+	state.Tasks[0].GroupTaken = []int64{1}
 	if busy(state) {
 		t.Fatal("a sibling whose report the group took still held the shared agent")
 	}

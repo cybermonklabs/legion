@@ -6,12 +6,8 @@ body: |-
     in the agent queue at its own place, and the task moves once, when each step has reported on
     that head — on past the join where each passed, or back once to the earliest step a failed
     report names, carrying every step's report. A report of another head runs that step again. Two
-    joined steps that name one key are one agent, which runs them in turn. Plan intake refuses a
-    join that holds a step of the type implementation; it no longer refuses a join of any other
-    roles or two joined steps that name one key. A report that arrives after its join decided is
-    refused unspent (HANDOFF_GROUP_DECIDED). Migrations 20261220023658 (each joined report's own
-    step to return to) and 20261220064856 (a joined step's own agent wait) each carry their way
-    back in their header.
+    joined steps that name one key are one agent, which runs them in turn. Plan intake no longer
+    refuses a join of any roles or two joined steps that name one key.
 time: 2026-12-20T07:19:55Z
 custom:
     Issue: INFRA-3570

@@ -564,15 +564,6 @@ const schemas: Record<string, z.ZodType> = {
     code: z.literal("HANDOFF_RUN_SUPERSEDED"),
     instruction: z.string().min(1),
   }),
-  // Nor this one: the code of a report of a joined step whose join already decided and the words
-  // that refusal tells the worker to act on (`GroupDecidedInstruction` in
-  // `internal/core/workflow/words.go`), written by `internal/api`'s
-  // TestGroupDecidedInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
-  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
-  "group-decided.json": z.strictObject({
-    code: z.literal("HANDOFF_GROUP_DECIDED"),
-    instruction: z.string().min(1),
-  }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
   // `internal/record/project.go`) and the sentence on a status the daemon has not taken yet
   // (`record.StatusNotTakenYet`), which the daemon's refusals and notices over children carry,

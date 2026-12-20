@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"reflect"
 	"slices"
 	"testing"
 )
@@ -49,7 +48,7 @@ func criticFailsA(key string) Report {
 func returnHeldGroup(t *testing.T) State {
 	t.Helper()
 	s, effects := Step(decidedGroupState(), NewReport(200, unattestedTesterPass("tester-pass")))
-	if c := s.Tasks[2]; !slices.Equal(c.GroupTaken, []TakenReport{{Place: 1}}) {
+	if c := s.Tasks[2]; !slices.Equal(c.GroupTaken, []int64{1}) {
 		t.Fatalf("c after its tester's pass = %+v (effects %s), want the tester's report taken", c, encoded(effects))
 	}
 	s, effects = Step(s, NewReport(300, criticFailsA("critic-fail")))
@@ -57,39 +56,4 @@ func returnHeldGroup(t *testing.T) State {
 		t.Fatalf("c after its critic failed a = %+v (effects %s), want its group's return held for attestation at its first member", c, encoded(effects))
 	}
 	return s
-}
-
-// A member's report that arrives in the same fact after its group decided, while the decision
-// holds the task at the gate, is refused unspent as a report of a group already decided: the group
-// takes nothing, owes no other member a start, and changes no task. The fault it catches,
-// returnTaken, is the report read as a member's report of an undecided group, under which the group
-// takes the tester's report while its task waits for attestation and owes its critic a start.
-//
-// Two controls: the attesting critic's report sent again there is refused as before joins,
-// ATTESTATION_WAITING (passRefused); and the same tester report before the group decides is taken
-// as its member's.
-func TestAMemberReportAfterItsGroupDecidedIsRefusedUnspent(t *testing.T) {
-	t.Parallel()
-	held := returnHeldGroup(t)
-	after, effects := Step(held, NewReport(400, unattestedTesterPass("tester-pass-again")))
-	refused := slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse && f.Refuse.Code == "HANDOFF_GROUP_DECIDED" })
-	if !refused || !reflect.DeepEqual(after.Tasks, held.Tasks) {
-		t.Fatalf("the tester's report sent again at the held group = effects %s, tasks %+v; want HANDOFF_GROUP_DECIDED and no task changed", encoded(effects), after.Tasks)
-	}
-	if slices.ContainsFunc(after.Applied, func(a Applied) bool { return a.Key == "tester-pass-again" }) {
-		t.Fatalf("the refused report's key was spent: %+v", after.Applied)
-	}
-	if slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask }) {
-		t.Fatalf("the refused report owed a start: %s", encoded(effects))
-	}
-
-	_, effects = Step(held, NewReport(400, criticFailsA("critic-fail-again")))
-	if !slices.ContainsFunc(effects, func(f Effect) bool { return f.Kind == EffectRefuse && f.Refuse.Code == "ATTESTATION_WAITING" }) {
-		t.Fatalf("the attesting critic's report sent again at the held group = effects %s, want ATTESTATION_WAITING, as before joins", encoded(effects))
-	}
-
-	taken, effects := Step(decidedGroupState(), NewReport(200, unattestedTesterPass("tester-pass")))
-	if c := taken.Tasks[2]; !slices.Equal(c.GroupTaken, []TakenReport{{Place: 1}}) || c.Wait != "" {
-		t.Fatalf("c after its tester's pass before the group decided = %+v (effects %s), want it taken as its member's", c, encoded(effects))
-	}
 }
