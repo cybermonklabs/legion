@@ -205,12 +205,32 @@ theorem pre_run (h : Prem s r) :
 
 /-! ## The failure's mark holds before the settle -/
 
+/-- The tasks `attestationReport` names where it refuses nothing: those named, or the one input of a failure that names
+none (`AttestRules.Names`, read off a tester's report of the same failure, whose role reads no verdict away). -/
+theorem report_names_of (task : String) (inputs failed : List String) (fails : Bool)
+    (hc : (attestationReport task inputs failed fails).2.1 = "") :
+    (attestationReport task inputs failed fails).1 =
+      if failed ≠ [] then failed else if fails = true ∧ inputs.length = 1 then inputs else [] := by
+  have hne : (Tester : String) ≠ Reviewer := by decide
+  have hP : fails = true ↔ AttestRules.Fails default default inputs default
+      { (default : Report) with role := Tester, verdict := if fails then VerdictFail else "", failedTasks := failed } := by
+    cases fails <;> simp [AttestRules.Fails, hne, VerdictFail]
+  rcases h : attestationReport task inputs failed fails with ⟨f, c, w⟩
+  rw [h] at hc
+  dsimp only at hc ⊢
+  rw [AttestRules.report_names (s := default) (t := default) (row := default)
+    (r := { (default : Report) with role := Tester, verdict := if fails then VerdictFail else "", failedTasks := failed })
+    (task := task) (inputs := inputs) h hP hc]
+  unfold AttestRules.Names
+  cases fails <;> simp [AttestRules.Fails, hne, VerdictFail]
+
 /-- What `namedFailed` names of a task with `T`'s shape and place, on a state with the input's shapes, and a row with
-the same verdict, role, failed tasks and decision: the task itself, or a task the input's failure names. -/
+the same failed tasks, where the input's failure names some task: the task itself, or a task the input's failure names.
+Whether the two failures fail may differ (a reviewer's verdict reads as none off main, and GitHub decides only off main,
+INFRA-3570 spec v135), but what either names is its named tasks, or its one input where it names none. -/
 theorem namedFailed_sub {X Y : State} {M T : Task} {R R' : Row} (ha : X.attests = Y.attests)
     (hsh : X.tasks.map DoneOnly.shape = Y.tasks.map DoneOnly.shape) (hs : DoneOnly.shape M = DoneOnly.shape T)
-    (hat : M.«at» = T.«at») (hv : R.verdict = R'.verdict) (hr : R.role = R'.role)
-    (hf : R.failedTasks = R'.failedTasks) (hd : R.decision.state = R'.decision.state) :
+    (hat : M.«at» = T.«at») (hf : R.failedTasks = R'.failedTasks) (hn : namedFailed Y T R' ≠ []) :
     ∀ id ∈ namedFailed X M R, id = M.id ∨ id ∈ namedFailed Y T R' := by
   intro id hid
   obtain ⟨hid', -, hl⟩ := DoneOnly.shape_eq hs
@@ -218,8 +238,8 @@ theorem namedFailed_sub {X Y : State} {M T : Task} {R R' : Row} (ha : X.attests 
     rw [hat]; exact DoneOnly.attestedInputs_shape ha hsh hs T.«at»
   have hstep : isStepPlace M M.«at» = isStepPlace T T.«at» := by
     unfold isStepPlace; rw [stepAt_line hl, hat]
-  unfold namedFailed at hid ⊢
-  dsimp only at hid ⊢
+  unfold namedFailed at hid hn ⊢
+  dsimp only at hid hn ⊢
   rw [hin, hstep] at hid
   split at hid
   · left
@@ -228,9 +248,29 @@ theorem namedFailed_sub {X Y : State} {M T : Task} {R R' : Row} (ha : X.attests 
     · simp at hid
   · right
     rename_i hc
-    rw [if_neg hc]
-    rw [hv, hr, hf, hd, hid'] at hid
-    exact hid
+    rw [if_neg hc] at hn ⊢
+    generalize reportFails X M (attestedInputs Y T T.«at») R.role R.verdict R.failedTasks R.decision = fM at hid
+    generalize reportFails Y T (attestedInputs Y T T.«at») R'.role R'.verdict R'.failedTasks R'.decision = fT at hn ⊢
+    rw [hf] at hid
+    by_cases hcM : (attestationReport M.id (attestedInputs Y T T.«at») R'.failedTasks fM).2.1 = ""
+    · rw [if_neg (by simp [hcM]), report_names_of _ _ _ _ hcM] at hid
+      by_cases hcT : (attestationReport T.id (attestedInputs Y T T.«at») R'.failedTasks fT).2.1 = ""
+      · rw [if_neg (by simp [hcT]), report_names_of _ _ _ _ hcT] at hn ⊢
+        by_cases hF : R'.failedTasks = []
+        · simp only [hF, ne_eq, not_true_eq_false, ↓reduceIte] at hid hn ⊢
+          split at hn
+          · rename_i hT
+            rw [if_pos hT]
+            split at hid
+            · exact hid
+            · simp at hid
+          · exact absurd rfl hn
+        · simp only [hF, ne_eq, not_false_eq_true, ↓reduceIte] at hid ⊢
+          exact hid
+      · rw [if_pos (by simpa using hcT)] at hn
+        exact absurd rfl hn
+    · rw [if_pos (by simpa using hcM)] at hid
+      simp at hid
 
 theorem taskOf_ne {β : Type} (f : Task → β) {a b : List Task} (hids : a.map (·.id) = b.map (·.id)) {k : Nat}
     (hf : ∀ j, j ≠ k → f (a.getD j default) = f (b.getD j default)) {id : String}
@@ -335,8 +375,10 @@ theorem preSettle_marked (h : Prem s r) :
   · rw [hk.2.1, hk.2.2, mid, e1]; exact hf.2.2.2.2.2.2.1
   · rw [mja]; exact hf.2.2.2.2.2.2.2.1
   · intro id hid hne
+    have hnT : namedFailed s (Case.task s r) (reportedFailureRow s r) ≠ [] := by
+      rw [← reportedFailureNames_eq (readsFailure_of h.named)]; exact h.named
     rcases namedFailed_sub (R' := reportedFailureRow s r) (pre_attests h) hsh hshape mat
-      hf.2.1 (hk.2.2.trans hrowr.symm) hf.2.2.2.2.2.2.2.2.1 hf.2.2.2.2.2.2.2.2.2 id hid with e | hn
+      hf.2.2.2.2.2.2.2.2.1 hnT id hid with e | hn
     · exact absurd e hne
     · have hname : id ∈ reportedFailureNames s r := by
         rw [reportedFailureNames_eq (readsFailure_of h.named)]; exact hn
