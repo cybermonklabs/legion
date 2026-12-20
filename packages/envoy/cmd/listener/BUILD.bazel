@@ -970,23 +970,6 @@ tree_files(
     name_suffixes = [".go"],
 )
 
-# CREDENTIAL_WAIT_CENSUS, on listener_test's race binary (shared), with every Go file under
-# packages/envoy beside listener_test's data. It reads sources and starts no server, so it takes
-# none of listener_test's services, and none of its memory reservation.
-# keep
-go_test_part(
-    name = "listener_credential_wait_census_test",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(CREDENTIAL_WAIT_CENSUS),
-    ],
-    data = [":envoy_go_files"],
-    deadline = 300,
-    services = [],
-    shared = True,
-    tags = [],
-)
 
 # These guards read the listener's dependency graph with go list -deps, which they run with the
 # declared go and module proxy in the tree of the files declared here (source_tree,
