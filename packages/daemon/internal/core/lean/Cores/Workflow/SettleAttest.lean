@@ -2048,13 +2048,14 @@ theorem DoneInv.rejoin {st x : Stepping} {n : Nat} (h : DoneInv st x) (hn : n < 
       exact h k hd hnd
     · rw [e] at hd
       have hd' : (x.s.tasks.getD k default).state = TaskDone := hd
-      rw [hp] at hd'
-      exact absurd hd' (by decide)
+      unfold holdable at hp
+      simp only [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq] at hp
+      rcases hp with hp | ⟨hp, -⟩ <;> rw [hp] at hd' <;> exact absurd hd' (by decide)
   · rw [rejoin_full x n hi hok]
     intro k hd hnd
     unfold rejoinedFrom at hd
     simp only [hv, Bool.false_eq_true, ↓reduceIte] at hd
-    dsimp only at hd
+    try dsimp only at hd
     by_cases hkn : k = n
     · subst hkn
       rw [getD_set_self hn] at hd
