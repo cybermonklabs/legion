@@ -104,7 +104,10 @@ type Readiness struct {
 //     still running, one the record holds no conclusion of, a skipped one and a cancelled one are
 //     no success (the strict-success output of delivery.windowCheckResults). A check that apps
 //     pins to an App succeeds only by a run of that App: a commit status of its name, and a run
-//     of it by another App, are no success of it, and fail it no more (spec, "Producers").
+//     of it by another App, are no success of it (spec, "Producers"). A status of its name fails
+//     it no more. A newer run of its name by another App still hides that App's run, since the CI
+//     record keeps one run per name, and so leaves the pull request out; plan task
+//     t-ci-record-app keeps one run per name and App.
 //   - In stage and land mode, its issue's design gate reads open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults). Every
 //     applicable acceptance:owner step passed at this head or one whose suffix is proved to

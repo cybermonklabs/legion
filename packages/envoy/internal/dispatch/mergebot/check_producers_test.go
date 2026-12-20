@@ -15,11 +15,11 @@ import (
 )
 
 // A required check counts only from the App that the rules name for it (spec, "Producers"). The
-// rules here pin lint to GitHub Actions, so the Actions run of lint alone decides it: a commit
-// status of that name, and a run of it by another App, count for nothing, whatever they say. A
-// required check that no rule pins to an App counts from every producer of its name, as GitHub
-// counts it: a commit status alone passes it, and each producer must succeed. The window admits
-// every head here, so the bot's own rule decides.
+// rules here pin ci-ok and lint to GitHub Actions, so the Actions run of each alone decides it: a
+// commit status of that name, and a run of it by another App, count for nothing, whatever they
+// say. A required check that no rule pins to an App counts from every producer of its name, as
+// GitHub counts it: a commit status alone passes it, and each producer must succeed. The window
+// admits every head here, so the bot's own rule decides.
 func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	t.Parallel()
 	actions := strconv.FormatInt(actionsApp, 10)
@@ -27,12 +27,15 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 	run := func(name, app, conclusion string) cistore.Check {
 		return cistore.Check{Name: name, AppID: app, Status: "completed", Conclusion: conclusion}
 	}
-	lint := func(app, conclusion string) []cistore.Check { return []cistore.Check{run("lint", app, conclusion)} }
+	// ok is the Actions run of ci-ok that passed, which each row has but those of ci-ok's own.
+	ok := run(mergebot.CIOKCheck, actions, "success")
+	lint := func(app, conclusion string) []cistore.Check { return []cistore.Check{ok, run("lint", app, conclusion)} }
 	for _, tc := range []struct {
 		name           string
 		runs           []cistore.Check // the head's check runs beside pr-title and private-names
 		context, state string          // the head's one commit status
-		unpinned       string          // a required check beside lint that no rule pins, "" for none
+		unpinned       string          // a required check beside ci-ok and lint that no rule pins, "" for none
+		lacksCIOK      bool            // the head's first record holds no run of ci-ok
 		check          string          // the check that keeps #1 out, "" where #1 is ready
 	}{
 		{name: "lint success beside pending lint status", runs: lint(actions, "success"), context: "lint", state: "pending"},
@@ -43,8 +46,13 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 		{name: "distinct pending status leaves head ready", runs: lint(actions, "success"), context: "legacy", state: "pending"},
 		{name: "distinct failed status leaves head ready", runs: lint(actions, "success"), context: "legacy", state: "failure"},
 		{name: "same-name successes remain ready", runs: lint(actions, "success"), context: "lint", state: "success"},
-		{name: "only a lint status passes", context: "lint", state: "success", check: "lint"},
+		{name: "only a lint status passes", runs: []cistore.Check{ok}, context: "lint", state: "success", check: "lint"},
 		{name: "only another App's lint run passes", runs: lint(other, "success"), context: "legacy", state: "success", check: "lint"},
+		{name: "only a ci-ok status passes", runs: []cistore.Check{run("lint", actions, "success")}, context: mergebot.CIOKCheck, state: "success",
+			lacksCIOK: true, check: mergebot.CIOKCheck},
+		{name: "only another App's ci-ok run passes", runs: []cistore.Check{run(mergebot.CIOKCheck, other, "success"), run("lint", actions, "success")},
+			context: "legacy", state: "success", check: mergebot.CIOKCheck},
+		{name: "ci-ok success from Actions beside a failed ci-ok status", runs: lint(actions, "success"), context: mergebot.CIOKCheck, state: "failure"},
 		{name: "an unpinned required check passes as a status alone", runs: lint(actions, "success"), context: "legacy", state: "success", unpinned: "legacy"},
 		{name: "an unpinned required check's run passes beside its failed status",
 			runs: append(lint(actions, "success"), run("legacy", actions, "success")), context: "legacy", state: "failure", unpinned: "legacy", check: "legacy"},
@@ -52,14 +60,18 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			requireDatabaseInCI(t)
-			w := newBotWindow(t, mergebot.ModePrint)
-			// The ruleset's checks, which the bot requires at the head, with lint from Actions alone.
-			required := []string{"lint"}
+			var lacks []string
+			if tc.lacksCIOK {
+				lacks = []string{mergebot.CIOKCheck}
+			}
+			w := newBotWindow(t, mergebot.ModePrint, lacks...)
+			// The ruleset's checks, which the bot requires at the head, ci-ok and lint from Actions alone.
+			required := []string{mergebot.CIOKCheck, "lint"}
 			if tc.unpinned != "" {
 				required = append(required, tc.unpinned)
 			}
 			w.h.Exec(`update merge_window_repositories set required_checks = $1, required_check_apps = $2::jsonb, merge_queue = false where repo = $3`,
-				required, `{"lint": [`+actions+`]}`, mergewindowtest.Repo)
+				required, `{"ci-ok": [`+actions+`], "lint": [`+actions+`]}`, mergewindowtest.Repo)
 			state, present, err := w.h.CI.Head(t.Context(), "o", "r", "1", w.head)
 			if err != nil || !present {
 				t.Fatalf("initial CI record: present=%v, err=%v", present, err)
@@ -97,9 +109,9 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 			}
 			w.h.Pass()
 			w.requireHooked(t, "mixed-producer judgement", 1)
-			if len(snapshot.PullRequests) != 1 || !slices.Equal(snapshot.RequiredChecks, required) ||
-				!slices.Equal(snapshot.Rules.CheckApps["lint"], []int64{actionsApp}) || len(snapshot.Rules.CheckApps) != 1 {
-				t.Fatalf("fixture must have one head and %v required, lint alone from Actions: %+v", required, snapshot)
+			if len(snapshot.PullRequests) != 1 || !slices.Equal(snapshot.RequiredChecks, required) || len(snapshot.Rules.CheckApps) != 2 ||
+				!slices.Equal(snapshot.Rules.CheckApps["lint"], []int64{actionsApp}) || !slices.Equal(snapshot.Rules.CheckApps[mergebot.CIOKCheck], []int64{actionsApp}) {
+				t.Fatalf("fixture must have one head and %v required, ci-ok and lint alone from Actions: %+v", required, snapshot)
 			}
 			if len(evaluation.Admissions) != 1 || evaluation.Admissions[0].Kind != mergewindow.Free {
 				t.Fatalf("the window must admit this head so the bot's strict rule is tested: %+v", evaluation.Admissions)
@@ -116,7 +128,11 @@ func TestMergeBotReadyRequiresEveryProducerOfAName(t *testing.T) {
 				}
 				return
 			}
-			requireLeftOut(t, groups[0], mergebot.LeftOut{Number: 1, Head: pr.Head, Rank: pr.Rank, Reason: mergebot.LeftOutCheckNotPassed, Check: tc.check})
+			want := mergebot.LeftOut{Number: 1, Head: pr.Head, Rank: pr.Rank, Reason: mergebot.LeftOutCheckNotPassed, Check: tc.check}
+			if tc.check == mergebot.CIOKCheck {
+				want.Reason, want.Check = mergebot.LeftOutCIOKNotPassed, ""
+			}
+			requireLeftOut(t, groups[0], want)
 		})
 	}
 }
