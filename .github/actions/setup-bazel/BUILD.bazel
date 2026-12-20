@@ -89,7 +89,11 @@ filegroup(
 # images, so a change to the rules or the daemon's settings is a new key for each such test and
 # reruns the canary of that contract (//packages/envoy/internal/dockercanary).
 exports_files(
-    ["test-docker.sh"],
+    [
+        # The merge bot runner's run_test puts it in its fixture origin and runs it as each run does.
+        "home-rc.sh",
+        "test-docker.sh",
+    ],
     visibility = ["//visibility:public"],
 )
 

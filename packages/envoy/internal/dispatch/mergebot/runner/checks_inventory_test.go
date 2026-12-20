@@ -100,6 +100,69 @@ func TestPrivateNamesIsNotNeededUntilItsDeletionLands(t *testing.T) {
 	}
 }
 
+// downloaderProblems names each group-route step that uses setup-bazel whose entry is not the
+// runner's `downloader` check, and each `downloader` entry on a step that does not use it.
+func downloaderProblems(t *testing.T, workflowText []byte) []string {
+	t.Helper()
+	workflow, err := ParseWorkflow(workflowText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]Check{}
+	for _, check := range RequiredChecks {
+		entries[check.Job+"\x00"+check.Step] = check
+	}
+	var problems []string
+	uses := 0
+	for _, job := range workflow.GroupJobs() {
+		for _, step := range job.Steps {
+			entry := entries[job.Key+"\x00"+step.Label]
+			switch {
+			case step.Uses == SetupBazel && (entry.ID != "downloader" || entry.Runner == nil):
+				problems = append(problems, fmt.Sprintf("%s: step %q uses %s, and its entry is %q, not the runner's downloader check", job.Key, step.Label, SetupBazel, entry.ID))
+			case step.Uses != SetupBazel && entry.ID == "downloader":
+				problems = append(problems, fmt.Sprintf("%s: step %q is a downloader entry and uses %q, not %s", job.Key, step.Label, step.Uses, SetupBazel))
+			}
+			if step.Uses == SetupBazel {
+				uses++
+			}
+		}
+	}
+	if uses == 0 {
+		problems = append(problems, "no group-route step uses "+SetupBazel+", so this check read nothing")
+	}
+	return problems
+}
+
+// Each group-route step that uses setup-bazel, whose home-rc.sh writes the downloader config every
+// later Bazel fetch of its job obeys, is owed as the runner's `downloader` check.
+func TestEverySetupBazelStepOwesTheDownloaderConfig(t *testing.T) {
+	text, err := os.ReadFile(ciYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if problems := downloaderProblems(t, text); len(problems) > 0 {
+		t.Fatalf("the downloader entries and ci.yaml disagree:\n%s", strings.Join(problems, "\n"))
+	}
+}
+
+// Control: a step renamed in a copy of ci.yaml that still uses setup-bazel has no downloader
+// entry, and is named.
+func TestASetupBazelStepWithoutTheDownloaderEntryIsNamed(t *testing.T) {
+	text, err := os.ReadFile(ciYAML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed := strings.Replace(string(text), "name: Set up Bazel for the graph checks", "name: Set up Bazel for the graph checks again", 1)
+	if renamed == string(text) {
+		t.Fatal(`ci.yaml has no step "Set up Bazel for the graph checks" to rename`)
+	}
+	want := `test-arm64: step "Set up Bazel for the graph checks again" uses ./.github/actions/setup-bazel, and its entry is "", not the runner's downloader check`
+	if problems := downloaderProblems(t, []byte(renamed)); !slices.Contains(problems, want) {
+		t.Fatalf("missing %q; problems:\n%s", want, strings.Join(problems, "\n"))
+	}
+}
+
 // Control: a copy of ci.yaml with a new step "Check something new" in test-arm64 fails the
 // inventory, naming the job and the step.
 func TestInventoryNamesAnAddedStep(t *testing.T) {

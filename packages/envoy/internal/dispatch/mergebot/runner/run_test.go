@@ -35,6 +35,10 @@ if [ ! -f "$ob/server/server.pid.txt" ] || [ "$(cat "$ob/server/startup")" != "$
   echo $$ > "$ob/server/server.pid.txt"
   echo "$key" > "$ob/server/startup"
 fi
+# The downloader config the home's ~/.bazelrc names, as Bazel reads it from $HOME; each command
+# records the one it read, and a fetch (the selection's) fails where a block rule holds.
+cfg=$(sed -n 's/^common --downloader_config=//p' "$HOME/.bazelrc" 2>/dev/null | tail -n 1)
+echo "$cmd ${1:-}|$cfg" >> "$rec/$arch.downloader"
 bep=; patterns=; target=; requested=; prev=
 for a; do
   case "$a" in
@@ -49,6 +53,8 @@ status() { if [ -f "$rec/fail" ] && grep -qx "$1" "$rec/fail"; then echo FAILED;
 case "$cmd:$target" in
   run://tools/bazelci/cmd/ci-executed)
     echo "ci-executed" >> "$rec/$arch.order"
+    if [ -z "$cfg" ] || [ ! -f "$cfg" ]; then echo "fake bazel: ~/.bazelrc names no downloader config" >&2; exit 2; fi
+    if grep -q '^block ' "$cfg"; then echo "ERROR: Download from https://upstream.example.com/module.tar.gz failed: the downloader config blocks it" >&2; exit 1; fi
     echo '{"Files":[],"Data":[],"Tools":[]}' ;;
   run://tools/bazelci/cmd/bazel-cache)
     echo "verdict" >> "$rec/$arch.order"
@@ -140,10 +146,11 @@ func newRunFixture(t *testing.T) runFixture {
 	}
 	o := newOrigin(t, map[string]string{
 		".github/scripts/edited-migrations-base.sh": script(t, ".github/scripts/edited-migrations-base.sh"),
-		".github/scripts/ci-targets/targets.py":     fill(fakeTargets, "targets.py"),
-		".github/scripts/leg-evidence.sh":           fill(fakeScript, "leg-evidence"),
-		".github/scripts/leg-failed-targets.sh":     fill(fakeFailedTargets, "failed-targets"),
-		".github/scripts/graph-checks.sh":           fill(fakeGraphChecks, "graph-checks"),
+		downloaderScript:                        script(t, downloaderScript),
+		".github/scripts/ci-targets/targets.py": fill(fakeTargets, "targets.py"),
+		".github/scripts/leg-evidence.sh":       fill(fakeScript, "leg-evidence"),
+		".github/scripts/leg-failed-targets.sh": fill(fakeFailedTargets, "failed-targets"),
+		".github/scripts/graph-checks.sh":       fill(fakeGraphChecks, "graph-checks"),
 	}, 3)
 	bin := t.TempDir()
 	bazel := filepath.Join(bin, "bazel")
@@ -324,6 +331,45 @@ func TestAFailedTestRunsTheEvidenceStepsInOrder(t *testing.T) {
 	untouched := filepath.Join(r.archDir("work"), "red", "untouched.json")
 	if data, err := os.ReadFile(untouched); err != nil || !strings.Contains(string(data), `"name":"Judge this leg","status":"completed"`) {
 		t.Errorf("the untouched record %s is %s (%v), want the leg's verdict step", untouched, data, err)
+	}
+}
+
+// The run's Bazel reads the downloader config that the tree's own setup-bazel home-rc.sh writes,
+// at one path from run to run: a block rule planted in that script's output fails the selection's
+// fetch, red: selection, and the same tree without it passes; every Bazel command read the config.
+func TestTheTreesDownloaderConfigHoldsTheRunsFetches(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	planted := strings.Replace(script(t, downloaderScript), "cat > \"$config\" << 'CFG'\n", "cat > \"$config\" << 'CFG'\nblock upstream.example.com\n", 1)
+	if planted == script(t, downloaderScript) {
+		t.Fatalf("%s writes no heredoc config to plant a block rule in", downloaderScript)
+	}
+	blocked := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{downloaderScript: planted})
+	result := start(t, r, testRequest("blocked", "automation/merge-bot-run", stagingA, 1, blocked, main))
+	config := filepath.Join(r.archDir("home"), "bazel-downloader.cfg")
+	detail := map[string]string{}
+	for _, c := range result.Checks {
+		detail[c.ID] = string(c.Outcome) + " " + c.Detail
+	}
+	if result.Verdict != Red || result.Reason != "selection" || !strings.Contains(detail["selection"], "the downloader config blocks it") {
+		t.Fatalf("the run with a planted block rule is %s %q (selection: %s), want red selection on the blocked fetch", result.Verdict, result.Reason, detail["selection"])
+	}
+	if detail["downloader"] != "passed "+config {
+		t.Fatalf("the downloader check is %q, want passed with %s", detail["downloader"], config)
+	}
+	open := f.origin.commit(t, "automation/merge-bot-run/"+stagingC+"/1", main, map[string]string{"a.txt": "a\n"})
+	if result := start(t, r, testRequest("open", "automation/merge-bot-run", stagingC, 1, open, main)); slices.ContainsFunc(result.Checks, func(c CheckResult) bool { return c.ID == "selection" && c.Outcome != Passed }) {
+		t.Fatalf("the same tree without the block rule failed its selection: %+v", result.Checks)
+	}
+	lines := f.read(t, "arm64.downloader")
+	if len(lines) == 0 {
+		t.Fatal("no Bazel command of the runs recorded a downloader config")
+	}
+	for _, line := range lines {
+		if _, read, _ := strings.Cut(line, "|"); read != config {
+			t.Errorf("a Bazel command read the downloader config %q, want %s: %s", read, config, line)
+		}
 	}
 }
 

@@ -12,7 +12,7 @@ import (
 // the canary on arm64 and the Postgres contract on both host architectures.
 func greenInput() verdictInput {
 	checks := map[string]Outcome{}
-	for _, id := range []string{"route", "base", "selection", "validate", "service", "tests", "evidence", "verdict", "graph-checks", "browser-rows"} {
+	for _, id := range []string{"route", "base", "downloader", "selection", "validate", "service", "tests", "evidence", "verdict", "graph-checks", "browser-rows"} {
 		checks[id] = Passed
 	}
 	return verdictInput{
