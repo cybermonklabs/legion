@@ -58,7 +58,7 @@ func replicaOf(m *Machine, cur *policy.Current) *Machine {
 		SourcePrefix: m.SourcePrefix, SecondSourcePrefix: m.SecondSourcePrefix,
 		Audience: m.Audience, EdgeAudience: m.EdgeAudience, Skew: m.Skew, Replay: m.Replay,
 		Clock: m.Clock, Log: m.Log, ServicesByAccount: m.ServicesByAccount, ServiceEnrollers: m.ServiceEnrollers,
-		PodOperators: m.PodOperators, Subjects: m.Subjects, Assignees: m.Assignees,
+		Persons: m.Persons, Subjects: m.Subjects, Assignees: m.Assignees,
 		Minters: m.Minters, GiveBacks: m.GiveBacks, AirlockProxyURL: m.AirlockProxyURL, ProxyRoots: m.ProxyRoots,
 		Judge: m.Judge, Projects: m.Projects, Exchange: m.Exchange, SignInOff: m.SignInOff,
 		GitHubAppFieldOff: m.GitHubAppFieldOff, GitHubAppFieldRequesters: m.GitHubAppFieldRequesters,
