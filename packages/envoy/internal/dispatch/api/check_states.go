@@ -132,6 +132,7 @@ type checkStatesSettler struct {
 	events   *events.Broker
 	docs     docs.API
 	evidence cievents.Reader
+	dispatch cievents.DispatchChecks
 	heads    *delivery.Attributor
 	leases   duty.Leases
 	schedule checkStatesSchedule
@@ -196,7 +197,7 @@ func (r *refusedIssues) list() []string {
 // of the lease pool. It takes from deps what a settle reads and nothing else.
 func newCheckStatesSettler(deps Deps, leases duty.Leases, schedule checkStatesSchedule, hooks checkStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
-		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), heads: deps.Attributor, leases: leases,
+		events: deps.Events, docs: deps.Docs, evidence: deps.ciEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
 		schedule: schedule, hooks: hooks, buildCommit: deps.BuildCommit,
 	}
 	if deps.Store != nil {
@@ -724,7 +725,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	derived := map[string]map[string][]displaymodel.CheckResult{} // check block id, then commit
 	for index, subject := range subjects {
-		cis, err := checkStatesCIAt(ctx, c.evidence, checkStateHead{repo: subject.repo, sha: subject.head,
+		cis, err := checkStatesCIAt(ctx, c.evidence, c.dispatch, checkStateHead{repo: subject.repo, sha: subject.head,
 			checks: reads[index].checks, pullRequests: subject.pullRequests, ciMap: ciMaps[refs.RepoKey(subject.repo)], mapFailed: mapFailed})
 		if err != nil {
 			computed.retry = true

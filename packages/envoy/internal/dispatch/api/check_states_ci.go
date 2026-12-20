@@ -69,12 +69,13 @@ type checkStateCI struct {
 //     makes each check unread for the case read_failed, and the error is that read's: the settle
 //     tries again.
 //   - Otherwise the selection decides each check (ciSelect) from the record's runs and suites, as
-//     the results routes decide one: a name a gap of the record touches reads unread for
-//     read_failed, and a head the record holds no row of reads unread at every name. A run of
-//     ci-ok's that started at or after contracts.CIOKEvidenceEnd proves nothing; of the runs of
-//     ci-ok's that started before it, the selection decides, and with none the check is absent. A
-//     failing conclusion the event's cases do not list is the case failure.
-func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, head checkStateHead) (map[string]checkStateCI, error) {
+//     the results routes decide one: a run Dispatch writes itself (dispatch) is no evidence, a name
+//     a gap of the record touches reads unread for read_failed, and a head the record holds no row
+//     of reads unread at every name. A run of ci-ok's that started at or after
+//     contracts.CIOKEvidenceEnd proves nothing; of the runs of ci-ok's that started before it, the
+//     selection decides, and with none the check is absent. A failing conclusion the event's cases
+//     do not list is the case failure.
+func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, dispatch cievents.DispatchChecks, head checkStateHead) (map[string]checkStateCI, error) {
 	type provedCheck struct {
 		check displaymodel.CheckBlock
 		name  string
@@ -127,7 +128,7 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, head checkSt
 	}
 	slices.Sort(names)
 	names = slices.Compact(names)
-	selected, byID := ciSelect(recorded, head.ciMap, names, current, at)
+	selected, byID := ciSelect(recorded, dispatch, head.ciMap, names, current, at)
 	answers := make(map[string]checkStateCI, len(proved))
 	for _, p := range proved {
 		ci, result := ciAnswerOfSelection(p.check, p.name, at, selected[p.name], byID, words, ciCaseReadFailed)
@@ -143,11 +144,12 @@ func checkStatesCIAt(ctx context.Context, evidence cievents.Reader, head checkSt
 
 // ciSelect decides names at head from recorded, Dispatch's CI record there, as the results routes,
 // the settler and the merge bot gate all do: the selection (cichecks.Select) gets the record's runs
-// and its gaps (cievents.SelectionInput), the CI checks map of the head's repository, and current,
-// whether head is an open pull request's current head. byID holds each run of the record, by id,
-// with the parts a derived result is made of (ciAnswerOfSelection).
-func ciSelect(recorded cievents.Head, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
-	input := cievents.SelectionInput(recorded)
+// but those Dispatch writes itself (dispatch) and its gaps (cievents.SelectionInput), the CI checks
+// map of the head's repository, and current, whether head is an open pull request's current head.
+// byID holds each run of the record, by id, with the parts a derived result is made of
+// (ciAnswerOfSelection).
+func ciSelect(recorded cievents.Head, dispatch cievents.DispatchChecks, ciMap cichecks.Map, names []string, current bool, head delivery.NewestHead) (map[string]cichecks.Answer, map[int64]*ciRun) {
+	input := cievents.SelectionInput(recorded, dispatch)
 	input.Map, input.OpenCurrent, input.Repo, input.Place = ciMap, current, head.Repo, ciHeadPlace(head)
 	byID := make(map[int64]*ciRun, len(recorded.Runs))
 	for _, run := range recorded.Runs {

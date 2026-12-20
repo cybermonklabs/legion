@@ -356,7 +356,7 @@ func (s *server) readCIRecordAt(ctx context.Context, reader *comparisonReader, i
 		default:
 			counts.NotWhole++
 		}
-		at.answers, at.runs = ciSelect(recorded, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
+		at.answers, at.runs = ciSelect(recorded, s.deps.DispatchChecks, ciMaps[refs.RepoKey(head.Repo)], asked, ciOpenCurrent(head, attributed), head)
 		if gate != nil {
 			at.undecided = ciCaseRecordUndecided
 			s.logRecordCannotDecide(issueKey, head, at.answers)

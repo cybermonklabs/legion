@@ -327,6 +327,10 @@ type Deps struct {
 	// It writes nothing. Nil reads the record in Store (ciEvidence), as every deployment does; a test
 	// sets it to see or fail the reads.
 	CIEvidence cievents.Reader
+	// DispatchChecks is the check runs Dispatch writes itself (cievents.NewDispatchChecks), which the
+	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). Nil
+	// counts every run, as a test that names no App does.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
@@ -560,6 +564,8 @@ type DepsInput struct {
 	OutboxPublishes bool
 	// CIEvidence is the reader of Dispatch's CI record; see Deps.CIEvidence.
 	CIEvidence cievents.Reader
+	// DispatchChecks is the check runs Dispatch writes itself; see Deps.DispatchChecks.
+	DispatchChecks cievents.DispatchChecks
 	// Metrics is the process's metrics registry; see Deps.Metrics.
 	Metrics *metrics.Registry
 	// AnswersLatency times the answers reads for the keyword fill's pause; see
@@ -698,6 +704,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		ListenerRosterUncached:   input.ListenerRosterUncached,
 		OutboxPublishes:          input.OutboxPublishes,
 		CIEvidence:               input.CIEvidence,
+		DispatchChecks:           input.DispatchChecks,
 		Metrics:                  input.Metrics,
 		AnswersLatency:           input.AnswersLatency,
 		DashboardEntry:           input.DashboardEntry,

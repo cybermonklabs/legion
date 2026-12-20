@@ -24,15 +24,25 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 	return Read(ctx, r.Queryer, repo, sha)
 }
 
-// SelectionInput is what INFRA-7388's selection (cichecks.Select) reads of h: each run the record
-// holds, with its App, suite, start, end, status, conclusion and URL; each GitHub Actions suite's
-// workflow file, event, workflow run and attempts; and, for each check-run name, the gap that
-// touches it (Head.Touched), worded. A head the record holds no row of touches every name, so
+// SelectionInput is what INFRA-7388's selection (cichecks.Select) reads of h, built here for every
+// caller of the selection (the results routes, the check states settler and the merge bot gate),
+// so nothing builds a second input: each run the record holds, with its App, suite, start, end,
+// status, conclusion and URL, but each run Dispatch writes itself (dispatch), which is no CI
+// evidence and whose name it notes instead (cichecks.Head.DispatchWrote); each GitHub Actions
+// suite's workflow file, event, workflow run and attempts; and, for each check-run name, the gap
+// that touches it (Head.Touched), worded. A head the record holds no row of touches every name, so
 // missing evidence reads unread, never absent. The caller sets the CI checks map, whether the head
 // is an open pull request's current head, and the words that name the head.
-func SelectionInput(h Head) cichecks.Head {
+func SelectionInput(h Head, dispatch DispatchChecks) cichecks.Head {
 	input := cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
 	for _, run := range h.Runs {
+		if dispatch.Holds(run.Name, run.AppID) {
+			if input.DispatchWrote == nil {
+				input.DispatchWrote = map[string]bool{}
+			}
+			input.DispatchWrote[run.Name] = true
+			continue
+		}
 		input.Runs = append(input.Runs, cichecks.Run{
 			ID: run.ID, Name: run.Name, AppID: run.AppID, AppSlug: run.AppSlug, SuiteID: run.CheckSuiteID,
 			Status: string(run.Status), Conclusion: string(run.Conclusion), StartedAt: run.StartedAt,
