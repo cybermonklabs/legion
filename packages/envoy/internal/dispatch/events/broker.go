@@ -512,11 +512,11 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // session it names already had through the synchronous listener send, an ask edit that only moved
 // the version it names, a rewrite of an already closed ask's resolution, a document version nobody
 // named, a check state stored before the process that publishes it started (the backlog a release
-// that withheld check.state_changed left), an issue update that moved only the priority the issue
-// resolves to or the issue that priority comes from: a write to another issue above it appends that
-// one, which asks nobody anything and which one write appends on every issue under it that takes
-// its priority from it, or an issue update whose cause is another issue's board move, which rewrote
-// its rank and kept its place.
+// that withheld check.state_changed left), a check's state of no result, an issue update that
+// moved only the priority the issue resolves to or the issue that priority comes from: a write to
+// another issue above it appends that one, which asks nobody anything and which one write appends
+// on every issue under it that takes its priority from it, or an issue update whose cause is
+// another issue's board move, which rewrote its rank and kept its place.
 //
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
@@ -610,7 +610,11 @@ func Quiet(e model.Event) bool {
 		// The first start of a release that appends the event publishes each state a release
 		// that withheld it stored before that start (model.CheckStateChangedEventPayload.Quiet):
 		// one event per check of every open head, none of them a change anybody made now, so no
-		// follower of the issue is shown them. A change of state is not quiet.
+		// follower of the issue is shown them. A check's state of no result tells a follower
+		// nothing to act on either: each push to a pull request gives every check of its issue
+		// that state at the new head, one event per check. A state with a result (yes, a fail,
+		// unknown) and a head's set of checks are not quiet. The Legion daemon and the event
+		// feed read every one of these events whatever Quiet says.
 		if quietCheckState(e.Payload) {
 			return true
 		}
@@ -709,19 +713,28 @@ func quietAskResolution(payload any) bool {
 	}
 }
 
-// quietCheckState reports whether a check.state_changed marks itself a backlog state
-// (model.CheckStateChangedEventPayload.Quiet), from either payload shape.
+// quietCheckState reports whether a check.state_changed tells a follower nothing, from either
+// payload shape: it marks itself a backlog state (model.CheckStateChangedEventPayload.Quiet), or
+// it names a check whose state is no for no result (model.PassStandsReasonNoResult).
 func quietCheckState(payload any) bool {
 	switch state := payload.(type) {
 	case model.CheckStateChangedEventPayload:
-		return state.Quiet
+		return state.Quiet || state.State != nil && noCheckResult(*state.State, state.Reason)
 	case map[string]any:
-		// Quiet is omitempty, so the decoded field is absent unless the settle set it.
+		// Quiet is omitempty, so the decoded field is absent unless the settle set it; the set
+		// form's state is null, which reads as "".
 		quiet, _ := state["quiet"].(bool)
-		return quiet
+		answer, _ := state["state"].(string)
+		reason, _ := state["reason"].(string)
+		return quiet || noCheckResult(answer, reason)
 	default:
 		return false
 	}
+}
+
+// noCheckResult reports whether a check's state and its reason say that no result counts.
+func noCheckResult(state, reason string) bool {
+	return state == model.PassStandsNo && reason == model.PassStandsReasonNoResult
 }
 
 // resolvedPriorityOnly reports whether an issue event's changed is not empty and names only

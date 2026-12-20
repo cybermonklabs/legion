@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A `check.state_changed` whose check's state is `no` for `no_result` is now quiet
+  (`events.Quiet`), so the outbox publishes it with `quiet: true` and no session that follows the
+  issue's topic is shown it as a card. A push to a pull request gives each check of its issue that
+  state at the new head, so each push showed the issue's followers, its owner among them, one card
+  per check, each telling them nothing to act on. A state with a result (`yes`, `no` for `fail`,
+  `unknown`) and a head's set form are shown as before. The event log, the event feed and the
+  Legion daemon still read every such event, and its payload is unchanged.
+time: 2026-12-20T04:06:59Z
+custom:
+    Issue: check-state-no-result-quiet

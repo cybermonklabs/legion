@@ -49,6 +49,11 @@ import (
 // read. Changes that land between two computes count as one change, and the event carries the
 // state the settle computed then.
 //
+// Every event of a check's state of no result is quiet on the wire (events.Quiet): a push to a pull
+// request gives each check of its issue that state at the new head, and no follower of the issue is
+// shown one card per check of it. The event log, the event feed and the Legion daemon still read
+// each such event, as they read every other.
+//
 // A row of check_states or check_state_sets whose event_seq is 0 holds a state no event carried: a
 // release that withheld check.state_changed stored it, before this release first ran, beside it
 // during a rolling deploy, or after a rollback to that release. The settler takes such a row for a

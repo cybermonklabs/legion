@@ -309,8 +309,11 @@ Dispatch appends one `check.state_changed` on an issue each time the state of on
 each state, and the first start of a release that appends it publishes one event for each of
 those stored states. None of them is a change anybody made then, so each such event carries
 `quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
-shown it. A state that changes after that start is not quiet. The stream keeps every one, so a
-reader that follows each issue's check states, such as the Legion daemon, reads them there.
+shown it. A check's state of no result (`state: no`, `reason: no_result`) is quiet too, in its
+envelope alone: each push to a pull request gives every check of its issue that state at the new
+head, and that tells a session nothing it can act on. Any other state that changes after that
+start is not quiet. The stream keeps every one, so a reader that follows each issue's check
+states, such as the Legion daemon, reads them there.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added`,
