@@ -551,9 +551,9 @@ func (s *phasesReads) ArchitectEntries(ctx context.Context, tx pgx.Tx, issues []
 // the hold's address (tellRole); a reviewer with nothing pending is given its phase's resume task,
 // which names its round; and a reviewer behind the entry its row names, which stores no task of it,
 // is sent the phase's resume task at that entry (sendOwedEntry), which names its round from that row.
-// On a stored plan the resume task writes the reports of the steps before
-// from that read too (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1
-// reported, is told that report, level with its entry and behind it alike.
+// On a stored plan the resume task writes the reports of the steps before from that read too
+// (standingPart): a reviewer on step 2 of `implementer reviewer`, whose step 1 reported, is told
+// that report, level with its entry and behind it alike.
 func TestAWorkersReadyReadsTheIssuesPhasesRowsOnce(t *testing.T) {
 	t.Parallel()
 	ready := func(t *testing.T, pool *pgxpool.Pool, role claim.Role) int {
