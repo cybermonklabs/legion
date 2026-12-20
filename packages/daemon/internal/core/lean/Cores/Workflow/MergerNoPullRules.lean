@@ -9,16 +9,17 @@ record holds no pull request for the merging task is refused, MERGE_NO_PULL_REQU
 owed to its merger, who can open or name the pull request and report again. It is no return to the implementer, which
 would redo finished work.
 
-"The record holds no pull request for the merging task" is the state's pull request with no state: the core's loader
-fills `State.pullRequest` from the pull request row of the report's task and leaves it empty where there is none
-(`corerun/workflowcore/load.go:323-330` at 0d2156a2), and the copy reads a pull request as held where its state is not
-empty (`Step.lean`'s `stuckRound`). A row's state is open, merged or closed (`record.PullRequestState`,
-`record/record_pull_request.go:424-426`), so the empty state is exactly ProgressProof's `MergeAtClosedPull` case
-(neither open, nor merged, nor closed).
+"The record holds no pull request for the merging task" is the task's own pull request with no state: the core's
+loader fills a task's `pullState` from the pull request row of that task (`corerun/workflowcore/load.go`, `task`, the
+row `Store.PullRequestRowOfTask` gives, which the engine's move into a merge reads too) and leaves it empty where there
+is none, and the copy reads a pull request as held where its state is not empty. The state's pull request is no
+witness: under several merges in one issue (LEGION 2026-12-18 03:02Z) it can be another task's. A row's state is open,
+merged or closed (`record.PullRequestState`, `record/record_pull_request.go:424-426`), so the empty state is exactly
+ProgressProof's `MergeAtClosedPull` case (neither open, nor merged, nor closed).
 
 - `MergeNoPull`: rule 16a's case. Rules 1 to 16 pass the report (`Judged`, not lingering, no return, fence,
   attestation, body or rating refusal), and `NoPullMerge` holds: the report is current, the task stands at its merge, the
-  role is the merger, and the state's pull request has no state.
+  role is the merger, and the task's own pull request has no state.
 - `merger_no_pull_refused`: `report` refuses it 409 MERGE_NO_PULL_REQUEST and changes nothing but the effect allocator
   (`Refused`): the key unspent, and the rows, runs, open runs, owed tasks, tasks and MergerOwed as they were.
 - `ReportOwed`: ProgressProof's next move M3 (`Progress.lean:66` at b66fed97), the run of the task's step at its place

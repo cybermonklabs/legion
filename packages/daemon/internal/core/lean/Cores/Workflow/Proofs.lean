@@ -9893,9 +9893,9 @@ def EndsRetro : Prop := Current s r ∧ stands s r = Retro
 def RatingMismatch : Prop := EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
 /-- Rule 16a (doc.go's rule 16, its second sentence): r is current, T stands at its merge, r.Role is the merger, and
-the record holds no pull request of T (PullRequest has no State). -/
+the record holds no pull request of T (T's PullState is empty). -/
 def NoPullMerge : Prop :=
-  Current s r ∧ stands s r = Merging ∧ r.role = Merger ∧ s.pullRequest.state = ""
+  Current s r ∧ stands s r = Merging ∧ r.role = Merger ∧ (task s r).pullState = ""
 
 /-- Rules 10 to 16a refuse r; rule 12 is no rule, since no task stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
@@ -9972,7 +9972,7 @@ theorem endsRetro_iff : EndsRetro s r ↔ Workflow.EndsRetro s r := by
 theorem ratingMismatch_iff : RatingMismatch s r ↔ Workflow.RatingMismatch s r := by
   simp only [RatingMismatch, Workflow.RatingMismatch, endsRetro_iff]
 theorem noPullMerge_iff : NoPullMerge s r ↔ Workflow.NoPullMerge s r := by
-  simp only [NoPullMerge, Workflow.NoPullMerge, current_iff, stands_eq]
+  simp only [NoPullMerge, Workflow.NoPullMerge, current_iff, stands_eq, task_eq]
 theorem refusedLater_iff : RefusedLater s r ↔ Workflow.RefusedLater s r := by
   simp only [RefusedLater, Workflow.RefusedLater, current_iff, left_iff, returnRefused_iff, forwardFenced_iff,
     attestationRefused_iff, bodyMismatch_iff, ratingMismatch_iff, noPullMerge_iff]

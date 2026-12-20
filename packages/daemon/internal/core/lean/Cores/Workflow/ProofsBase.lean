@@ -165,11 +165,12 @@ def EndsRetro : Prop :=
 def RatingMismatch : Prop :=
   EndsRetro s r ∧ r.rating = 0 ∧ r.mustRate = true ∨ ¬ EndsRetro s r ∧ r.rating ≠ 0
 
-/-- Rule 16a (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull): a current merger's report at T's merge while
-the record holds no pull request of T (the state's pull request has no state: the loader reads none where
-`pullRequestRow` finds no row, `corerun/workflowcore/load.go`). -/
+/-- Rule 16a (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull, read on the task's own pull request
+2026-12-20): a current merger's report at T's merge while the record holds no pull request of T (T's own pull request
+has no state: the loader reads none where the record holds no pull request row of T, `corerun/workflowcore/load.go`
+`task`, the row `Store.PullRequestRowOfTask` gives, which the move into a merge reads too). -/
 def NoPullMerge : Prop :=
-  Current s r ∧ Case.stands s r = Merging ∧ r.role = Merger ∧ s.pullRequest.state = ""
+  Current s r ∧ Case.stands s r = Merging ∧ r.role = Merger ∧ (Case.task s r).pullState = ""
 
 /-- Rules 10 to 16a refuse `r`. Rule 10 refuses a report that is neither current nor left its phase; rule 12 is
 no rule, since no task stops (doc.go:470-471). -/
@@ -672,7 +673,7 @@ theorem RefusedLater.bools {s : State} {r : Report} (h : ¬ RefusedLater s r) :
       r.body != "") = false ∧
     (Case.current s r && Case.stands s r == Retro && r.rating == 0 && r.mustRate) = false ∧
     (!(Case.current s r && Case.stands s r == Retro) && r.rating != 0) = false ∧
-    (Case.current s r && Case.stands s r == Merging && r.role == Merger && s.pullRequest.state == "") = false := by
+    (Case.current s r && Case.stands s r == Merging && r.role == Merger && (Case.task s r).pullState == "") = false := by
   simp only [RefusedLater, not_or] at h
   obtain ⟨-, hl, hrt, hmf, hat, hb, hrat, hnp⟩ := h
   refine ⟨by simpa only [Bool.not_eq_true] using hl, returnBool_not hrt, by simpa [ForwardFenced] using hmf,
@@ -1063,7 +1064,7 @@ theorem rating_bools_not {s : State} {r : Report} (h : ¬ RatingMismatch s r) :
     simp [hc, hs] at hx
 
 theorem noPullMerge_bool {s : State} {r : Report} (h : NoPullMerge s r) :
-    (Case.current s r && Case.stands s r == Merging && r.role == Merger && s.pullRequest.state == "") = true := by
+    (Case.current s r && Case.stands s r == Merging && r.role == Merger && (Case.task s r).pullState == "") = true := by
   obtain ⟨hc, hs, hr, hp⟩ := h
   have hc' : Case.current s r = true := hc
   rw [hc', hs, hr, hp]

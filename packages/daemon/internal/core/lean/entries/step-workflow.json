@@ -6641,11 +6641,6 @@
       "test": "TestLean_Progress_Close_Cx_closeCx_static"
     },
     {
-      "name": "Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
-      "module": "Cores.Workflow.ProgressCloseCx",
-      "test": "TestLean_Progress_Close_Cx_cx_mergeAtClosedPull"
-    },
-    {
       "name": "Workflow.Progress.Close.Cx.factKeepsProgress_false",
       "module": "Cores.Workflow.ProgressCloseCx",
       "test": "TestLean_Progress_Close_Cx_factKeepsProgress_false"
@@ -7731,11 +7726,6 @@
       "test": "TestLean_Progress_Stalls_Stalls_refutes"
     },
     {
-      "name": "Workflow.Progress.Stalls.mergeAtClosedPull_stalls",
-      "module": "Cores.Workflow.ProgressStalls",
-      "test": "TestLean_Progress_Stalls_mergeAtClosedPull_stalls"
-    },
-    {
       "name": "Workflow.Progress.Stalls.staleEvidence_stalls",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_staleEvidence_stalls"
@@ -8011,9 +8001,19 @@
       "test": "TestLean_Faults_MergeAtClosedPull_case_holds"
     },
     {
-      "name": "Workflow.Faults.MergeAtClosedPull.route_today",
+      "name": "Workflow.Faults.MergeAtClosedPull.today_stalls",
       "module": "Cores.Workflow.Faults.MergeAtClosedPull",
-      "test": "TestLean_Faults_MergeAtClosedPull_route_today"
+      "test": "TestLean_Faults_MergeAtClosedPull_today_stalls"
+    },
+    {
+      "name": "Workflow.Faults.MergeAtClosedPull.other_today_stalls",
+      "module": "Cores.Workflow.Faults.MergeAtClosedPull",
+      "test": "TestLean_Faults_MergeAtClosedPull_other_today_stalls"
+    },
+    {
+      "name": "Workflow.Faults.MergeAtClosedPull.route_other",
+      "module": "Cores.Workflow.Faults.MergeAtClosedPull",
+      "test": "TestLean_Faults_MergeAtClosedPull_route_other"
     },
     {
       "name": "Workflow.Faults.MergeAtClosedPull.route",
@@ -10303,6 +10303,16 @@
       "refutes": "Workflow.MergerNoPullRules.merger_no_pull_refused_step",
       "witness": "Workflow.Faults.MergeAtClosedPull.refutes",
       "test": "TestLean_Faults_MergeAtClosedPull_refutes",
+      "valid": "Workflow.Faults.MergeAtClosedPull.control",
+      "valid_test": "TestLean_Faults_MergeAtClosedPull_control"
+    },
+    {
+      "id": "merger-no-pull-taken-other",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.MergeAtClosedPull",
+      "refutes": "Workflow.MergerNoPullRules.merger_no_pull_refused_step",
+      "witness": "Workflow.Faults.MergeAtClosedPull.refutes_other",
+      "test": "TestLean_Faults_MergeAtClosedPull_refutes_other",
       "valid": "Workflow.Faults.MergeAtClosedPull.control",
       "valid_test": "TestLean_Faults_MergeAtClosedPull_control"
     },

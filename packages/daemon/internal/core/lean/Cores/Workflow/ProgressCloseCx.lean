@@ -11,8 +11,7 @@ named, and the issue, which wants agents, has an open task with no next move (`�
 hypotheses of the close's guarantee (`ProgressCloseWhole.lean`), so each refutes it at the branch of its
 configuration. Every state is decided by the kernel (`decide +kernel`).
 
-- `cx_mergeAtClosedPull` (the stall `MergeAtClosedPull`, its fact `Stalls.mergeAtClosedPull_stalls`) and
-  `factKeepsProgress_false : ¬ FactKeepsProgress step`.
+- `factKeepsProgress_false : ¬ FactKeepsProgress step`, by the review round's stall (`Stalls.reviewRound_stalls`).
 - `cx_finishedAttesterOnMain`: a done attester on main (the stall `FinishedAttesterUncovered`; the off-main case is
   `Stalls.finishedAttester_stalls`).
 - `cx_ownAttestationStale`: one implementing task whose own attestation went stale (the gap `SelfCovered`,
@@ -28,7 +27,9 @@ configuration. Every state is decided by the kernel (`decide +kernel`).
 Dropped from b66fed97, each a control of a SHARED fix #10082 lacks, whose state now stalls and is that stall's control
 in `ProgressStalls.lean`: `pullMoved_control` (`Stalls.pullMoved_stalls`), `approvalBehind_control`
 (`Stalls.approvalNotAtHead_stalls`), `workUnstood_control` (`Stalls.workNotStanding_stalls`) and `gate_rerun_control`
-(`Stalls.staleEvidence_stalls`). `fact_mergeAtClosedPull` is `Stalls.mergeAtClosedPull_stalls`. `closeProgress_false`
+(`Stalls.staleEvidence_stalls`). `fact_mergeAtClosedPull` and `cx_mergeAtClosedPull` are gone: rule 16a refuses the
+merger's report of a task with no pull request of its own (`Faults.MergeAtClosedPull` plants #10082's taken report and
+shows the stall it left). `closeProgress_false`
 read `ProgressWhole.CloseProgress`, which the close's guarantee no longer is (`ProgressCloseWhole.lean` states it over
 `Kept`); `factKeepsProgress_false` refutes the guarantee itself.
 -/
@@ -107,28 +108,8 @@ instance (s : State) : Decidable (HeadsRecorded s) :=
         (stepsPassed u = true ∨ u.id = t.id)) → u.passedHead ≠ "")
     ⟨fun h t ho => h t ho.1 ho, fun h t _ ho => h t ho⟩
 
-/-! ## The merge at rest on no pull request of its own (`MergeAtClosedPull`; the classification's row "Merger report
-with no pull request") -/
-
-/-- The merge at rest is a fixpoint of the close. -/
-theorem mergeAtRest_close : closeFact step mergeAtRest 300 [] [] = mergeAtRest := by decide +kernel
-
-/-- **Stall `MergeAtClosedPull`, at the close** (the `classification-2026-12-18` row "Merger report with no pull
-request", SHARED, after the cutover: `infra-6532/merger-no-pull-refused` 1921529e, `infra-6532/merge-closed-pull`
-990193e6).
-`mergeAtRest`, the state the merger's report leaves (`Stalls.mergeAtClosedPull_stalls`): `m` idle at its merge, its
-report taken, its own pull request neither open, merged nor closed. The close changes nothing and `m` has no next
-move. -/
-theorem cx_mergeAtClosedPull : CloseCx mergeAtRest 300 (fun x => ¬ NoMergeAtClosedPull x) := by
-  obtain ⟨-, -, hI, hK, -, hX⟩ := mergeAtClosedPull_stalls
-  refine closeCx_static mergeAtRest_close hI (by decide +kernel) (by decide +kernel) hK hX ?_
-  exact not_progressing_of (t := mergeTask) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel))
-
-/-- **Guarantee 1 over a fact is false over #10082's copy**: the merger's report while the merge task holds no pull
-request of its own (`Stalls.mergeAtClosedPull_stalls`). -/
-theorem factKeepsProgress_false : ¬ FactKeepsProgress step := mergeAtClosedPull_stalls.1.refutes
+/-- **Guarantee 1 over a fact is false over #10082's copy**: the review round's stall (`Stalls.reviewRound_stalls`). -/
+theorem factKeepsProgress_false : ¬ FactKeepsProgress step := reviewRound_stalls.1.refutes
 
 /-! ## A pull request that moved after the pass: E1's guard refuses the answer at the old head -/
 
@@ -361,8 +342,6 @@ theorem cx_workNotStandingMain : CloseCx mainUnstood 300 WorkNotStanding := by
 
 /-- info: 'Workflow.Progress.Close.Cx.closeCx_static' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms closeCx_static
-/-- info: 'Workflow.Progress.Close.Cx.cx_mergeAtClosedPull' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cx_mergeAtClosedPull
 /--
 info: 'Workflow.Progress.Close.Cx.factKeepsProgress_false' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

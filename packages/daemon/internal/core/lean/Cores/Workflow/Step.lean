@@ -811,10 +811,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
   if !endsRetro && r.rating != 0 then
     return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
-  -- The merger's completion of a merge while the record holds no pull request of its task: no merged event can move
-  -- the task, so taking it would leave the merge with no next move; refused unspent, the merger's report stays owed
-  -- (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull).
-  if current && stands == Merging && r.role == Merger && s.pullRequest.state == "" then
+  -- The merger's completion of a merge while the record holds no pull request of its task (its own, as the move into a
+  -- merge reads it; the state's pull request can be another task's where an issue has several merges): no merged event
+  -- can move the task, so taking it would leave the merge with no next move; refused unspent, the merger's report stays
+  -- owed (LEGION 2026-12-18 23:26Z, INFRA-6532 cx_mergeAtClosedPull).
+  if current && stands == Merging && r.role == Merger && t.pullState == "" then
     return refuse st 409 "MERGE_NO_PULL_REQUEST" (mergeNoPullRequestWords s.issue t.id)
 
   let before := reviewRound s t row «at»

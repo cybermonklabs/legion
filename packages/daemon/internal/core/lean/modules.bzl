@@ -888,6 +888,7 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.MergeAtClosedPull": [
         "Cores.Workflow.MergerNoPullRules",
+        "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.Faults.MergePullIgnored": [
         "Cores.Workflow.MergePullRules",

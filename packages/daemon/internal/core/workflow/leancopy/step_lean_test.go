@@ -4184,6 +4184,23 @@ func stepCases() []stepCase {
 			},
 		},
 		{
+			// Rule 16a reads the task's own pull request (Faults/MergeAtClosedPull.lean's mergeOwedOther): the record
+			// holds #9, another task's, open, and none of m's own. The merger's report is refused as above. A Go whose
+			// rule reads the issue's pull request takes it.
+			name:   "merger_report_other_pull_refused",
+			start:  mergeAtOtherPull(),
+			events: []workflow.Event{workflow.NewReport(200, mergeNoPullReport())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Status != 409 ||
+					effects[0][0].Refuse.Code != "MERGE_NO_PULL_REQUEST" || len(states[0].Applied) != 0 ||
+					len(states[0].Rows) != 0 {
+					t.Errorf("the merger's report with another task's pull request open answered %+v, leaving applied %+v "+
+						"and rows %+v; want one refusal 409 MERGE_NO_PULL_REQUEST, its key unspent and no row written",
+						effects[0], states[0].Applied, states[0].Rows)
+				}
+			},
+		},
+		{
 			// Rule 2 (i), the copy's MergePullRules.told_not_started and Faults/MergePullIgnored.told: m stands at its
 			// merge, its merger's run of entry 1 open, and its own pull request #60 opens: the run is given #60's work
 			// and its merger is told, and nothing starts. A Go without the rule records the pull request and does
@@ -4247,6 +4264,13 @@ func mergeAtNoPull() workflow.State {
 			Phase: workflow.Merging}},
 		OpenRuns: []workflow.OpenRun{{Generation: 3, Task: "m", Place: 1, Role: workflow.Merger, Claim: "m", Entry: 1}},
 	}
+}
+
+// mergeAtOtherPull is mergeAtNoPull while the issue's pull request is #9, open at hx, which is not m's own.
+func mergeAtOtherPull() workflow.State {
+	s := mergeAtNoPull()
+	s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "hx", Repo: "o/r", Number: 9}
+	return s
 }
 
 // mergeNoPullReport is the merger's completion of m's merge, entry 1 of generation 3, at hp.

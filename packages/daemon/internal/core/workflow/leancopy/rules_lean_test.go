@@ -2619,22 +2619,33 @@ func TestLean_MergerNoPullRules_merger_no_pull_refused_step(t *testing.T) {
 
 var faultsMergeAtClosedPull = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.MergeAtClosedPull",
 	"Workflow.Faults.MergeAtClosedPull.case_holds",
-	"Workflow.Faults.MergeAtClosedPull.route_today",
+	"Workflow.Faults.MergeAtClosedPull.today_stalls",
+	"Workflow.Faults.MergeAtClosedPull.other_today_stalls",
 	"Workflow.Faults.MergeAtClosedPull.route",
+	"Workflow.Faults.MergeAtClosedPull.route_other",
 	"Workflow.Faults.MergeAtClosedPull.control",
 	"Workflow.Faults.MergeAtClosedPull.control_again",
-	"Workflow.Faults.MergeAtClosedPull.refutes")
+	"Workflow.Faults.MergeAtClosedPull.refutes",
+	"Workflow.Faults.MergeAtClosedPull.refutes_other")
 
 func TestLean_Faults_MergeAtClosedPull_case_holds(t *testing.T) {
 	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.case_holds")
 }
 
-func TestLean_Faults_MergeAtClosedPull_route_today(t *testing.T) {
-	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.route_today")
+func TestLean_Faults_MergeAtClosedPull_today_stalls(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.today_stalls")
+}
+
+func TestLean_Faults_MergeAtClosedPull_other_today_stalls(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.other_today_stalls")
 }
 
 func TestLean_Faults_MergeAtClosedPull_route(t *testing.T) {
 	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.route")
+}
+
+func TestLean_Faults_MergeAtClosedPull_route_other(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.route_other")
 }
 
 func TestLean_Faults_MergeAtClosedPull_control(t *testing.T) {
@@ -2647,6 +2658,10 @@ func TestLean_Faults_MergeAtClosedPull_control_again(t *testing.T) {
 
 func TestLean_Faults_MergeAtClosedPull_refutes(t *testing.T) {
 	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.refutes")
+}
+
+func TestLean_Faults_MergeAtClosedPull_refutes_other(t *testing.T) {
+	faultsMergeAtClosedPull.Check(t, "Workflow.Faults.MergeAtClosedPull.refutes_other")
 }
 
 var mergePullRules = leanlink.NewTheorems("../../lean", "Cores.Workflow.MergePullRules",

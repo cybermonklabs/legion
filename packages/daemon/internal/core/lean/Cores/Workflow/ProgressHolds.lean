@@ -74,7 +74,14 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
+/-- `EventOK`'s parts, each decided apart, as `ProgressStalls.lean` decides them. -/
+instance (s : State) (e : Event) : Decidable (EventOK s e) := by
+  unfold EventOK
+  refine @instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance
+    (@instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance ?_)))
+  refine @instDecidableForall _ _ inferInstance (@instDecidableForall _ _ inferInstance
+    (@instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance ?_)))
+  exact @instDecidableForall _ _ inferInstance (@instDecidableAnd _ _ inferInstance inferInstance)
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
 instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance

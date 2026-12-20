@@ -19,7 +19,6 @@ close's sorry is the one it reaches, that the result keeps the invariant and `Ke
 
 | Stall (the plan's stall list; the predicate of `ProgressClose.lean`) | Control |
 | --- | --- |
-| A task idle at its merge whose own pull request the record does not hold, report taken (`MergeAtClosedPull`) | `mergeAtClosedPull_stalls` |
 | A non-implementing attester not on main whose own evidence for an input is stale (`StaleOwnEvidence`) | `staleEvidence_stalls` |
 | A finished attester, uncovered, every input passed (`FinishedAttesterUncovered`) | `finishedAttester_stalls` |
 | `PullMovedAfterPass` | `pullMoved_stalls` |
@@ -52,7 +51,15 @@ instance (s : State) : Decidable (OwesApart s) := by unfold OwesApart; infer_ins
 instance (s : State) : Decidable (EntriesBelow s) := by unfold EntriesBelow; infer_instance
 instance (s : State) : Decidable (RunsApart s) := by unfold RunsApart; infer_instance
 instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
-instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
+/-- `EventOK`'s parts, each decided apart: one search over the whole conjunction exceeds the instance search's
+limits since its pull request part reads the named task's own pull request. -/
+instance (s : State) (e : Event) : Decidable (EventOK s e) := by
+  unfold EventOK
+  refine @instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance
+    (@instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance ?_)))
+  refine @instDecidableForall _ _ inferInstance (@instDecidableForall _ _ inferInstance
+    (@instDecidableAnd _ _ inferInstance (@instDecidableAnd _ _ inferInstance ?_)))
+  exact @instDecidableForall _ _ inferInstance (@instDecidableAnd _ _ inferInstance inferInstance)
 instance (l : List Effect) : Decidable (IdsPositive l) := by unfold IdsPositive; infer_instance
 instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
 instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
@@ -246,57 +253,6 @@ def mergeStep : LineStep := { (default : LineStep) with phase := Merging, role :
 /-- A run of the generation's runs: task `id` ran `entry` of `role` under `claim` at `place`. -/
 def ran (id role claim : String) (place entry : Int64) : Run :=
   { (default : Run) with task := id, place := place, role := role, claim := claim, entry := entry, given := true }
-
-/-! ## The merge at rest on no pull request of its own (the `classification-2026-12-18` row "Merger report with no
-pull request", SHARED, after the cutover: `infra-6532/merger-no-pull-refused` 1921529e,
-`infra-6532/merge-closed-pull` 990193e6) -/
-
-/-- Task `m` of an issue in generation 3 stands idle at its merge, the only step of its line, and has no pull request
-of its own (`pullState` empty); the run of its merger is open at place 1 in the generation. -/
-def mergeTask : Task := { (default : Task) with id := "m", line := [mergeStep], «at» := 1, state := TaskRunning }
-
-def mergerOpenRun : OpenRun :=
-  { (default : OpenRun) with generation := 3, task := "m", place := 1, role := Merger, claim := "m", entry := 1 }
-
-/-- Before the merger reports: its row is not written, so its report is owed (M3). -/
-def mergeOwed : State :=
-  { (default : State) with
-    generation := 3, owner := "L-1/architect", tasks := [mergeTask], runningAgentsKnown := true, lastEffect := 2,
-    pullRequest := { (default : PullRequest) with head := "hp" },
-    runs := [{ ran "m" Merger "m" 1 1 with phase := Merging }], openRuns := [mergerOpenRun] }
-
-/-- The merger's completion of `m`'s merge, entry 1 of generation 3, at the issue's head. -/
-def mergerReport : Report :=
-  { (default : Report) with
-    key := "merger-1", claim := "m", role := Merger, task := "m", generation := 3, serving := 3, entry := 1,
-    commit := "hp", record := "rec", version := 1, session := "s" }
-
-/-- The fact: the merger's report at 200, then the close at 300 with no engine acts. -/
-def mergeFact : List Act := [.event (NewReport 200 mergerReport)]
-
-/-- The fact's result. -/
-def mergeAtRest : State := factOf step mergeOwed mergeFact 300 [] []
-
-/-- **Stall: a task idle at its merge whose own pull request the record does not hold, its report taken**
-(`MergeAtClosedPull` on the task's own pull request; the classification's row "Merger report with no pull request",
-ClassifyB's test `TestAMergerReportWithNoPullRequestLeavesTheMergeTaskANextMove` at
-`origin/infra-6532/classify-merge-closed-pull` e7e63fbe; p-after-cutover's "merger report with no pull request
-refused"). From `mergeOwed`, where `m`'s report is owed (M3), the merger's report meets the fact's contract; `report`
-takes it (the row completed at 200) and moves nothing: #10082's `report` has no branch for a merge
-(`Step.lean:601-766`). The close keeps the run (its task stands idle at its place) and moves nothing. No case of
-`NextMove` reads the configuration: the report is taken (M3 needs it owed), M8 needs `m`'s own pull request open, M7's
-merge notices need it merged or closed. -/
-theorem mergeAtClosedPull_stalls :
-    Stalls mergeOwed mergeFact 300 [] [] mergeTask ∧ NextMove (fun _ => True) mergeOwed mergeTask ∧
-      Inv mergeAtRest ∧ Kept mergeAtRest ∧ Close.MergeAtClosedPull mergeAtRest mergeTask ∧
-      ¬ Close.NoMergeAtClosedPull mergeAtRest := by
-  refine ⟨⟨by inv_dec (fun _ => 0), by decide +kernel, ?_, by decide +kernel, by decide +kernel, by decide +kernel,
-    fun _ => idle_merge_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-      (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩,
-    NextMove.report (by decide +kernel) (by decide +kernel), by unfold mergeAtRest; inv_dec (fun _ => 0),
-    by decide +kernel, by decide +kernel, by decide +kernel⟩
-  simp only [mergeFact, FactActs, ActsOK, CloseOK]
-  decide +kernel
 
 /-! ## An attester not on main whose own evidence went stale (row: Stale-evidence rerun) -/
 
@@ -916,10 +872,6 @@ theorem readmit_needs_noMergeWaits :
 
 /-- info: 'Workflow.Progress.Stalls.Stalls.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms Stalls.refutes
-/--
-info: 'Workflow.Progress.Stalls.mergeAtClosedPull_stalls' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms mergeAtClosedPull_stalls
 /-- info: 'Workflow.Progress.Stalls.staleEvidence_stalls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms staleEvidence_stalls
 /--

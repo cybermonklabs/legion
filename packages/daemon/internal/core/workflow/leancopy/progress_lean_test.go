@@ -248,7 +248,6 @@ func TestLean_Progress_Close_returnLacking_keeps(t *testing.T) {
 
 var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
 	"Workflow.Progress.Close.Cx.closeCx_static",
-	"Workflow.Progress.Close.Cx.cx_mergeAtClosedPull",
 	"Workflow.Progress.Close.Cx.factKeepsProgress_false",
 	"Workflow.Progress.Close.Cx.pullMoved_answer_refused",
 	"Workflow.Progress.Close.Cx.cx_finishedAttesterOnMain",
@@ -263,10 +262,6 @@ var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workf
 
 func TestLean_Progress_Close_Cx_closeCx_static(t *testing.T) {
 	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.closeCx_static")
-}
-
-func TestLean_Progress_Close_Cx_cx_mergeAtClosedPull(t *testing.T) {
-	progressModProgressCloseCx.Check(t, "Workflow.Progress.Close.Cx.cx_mergeAtClosedPull")
 }
 
 func TestLean_Progress_Close_Cx_factKeepsProgress_false(t *testing.T) {
@@ -1398,7 +1393,6 @@ func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
 
 var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",
 	"Workflow.Progress.Stalls.Stalls.refutes",
-	"Workflow.Progress.Stalls.mergeAtClosedPull_stalls",
 	"Workflow.Progress.Stalls.staleEvidence_stalls",
 	"Workflow.Progress.Stalls.finishedAttester_stalls",
 	"Workflow.Progress.Stalls.pullMoved_stalls",
@@ -1417,10 +1411,6 @@ var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workfl
 
 func TestLean_Progress_Stalls_Stalls_refutes(t *testing.T) {
 	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.Stalls.refutes")
-}
-
-func TestLean_Progress_Stalls_mergeAtClosedPull_stalls(t *testing.T) {
-	progressModProgressStalls.Check(t, "Workflow.Progress.Stalls.mergeAtClosedPull_stalls")
 }
 
 func TestLean_Progress_Stalls_staleEvidence_stalls(t *testing.T) {
