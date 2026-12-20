@@ -447,6 +447,286 @@ theorem groupOf_suffix {t : Task} {q p : Int64} (hN : t.line.length < 2 ^ 62) (h
     subst hp
     simpa [hsq'] using hz
 
+/-! ### Groups, with no bound on the line's length
+
+`stepAt` reads a place against `Int64.ofNat t.line.length`, so a step place lies between 1 and that bound's integer,
+which is at most the line's length (`ofNat_length_toInt_le`) whatever the length. The chains of `groupAfter` and
+`groupStart` keep inside it, so the facts below hold of every line. -/
+
+theorem ofNat_length_toInt_le (n : Nat) : (Int64.ofNat n).toInt ≤ n := by
+  by_cases h : n < 2 ^ 63
+  · have := Int64.toInt_ofNat_of_lt h
+    omega
+  · have := Int64.toInt_le (Int64.ofNat n)
+    have hm : Int64.maxValue.toInt = 2 ^ 63 - 1 := by decide
+    omega
+
+/-- A step place is a place between 1 and the line's bound as `stepAt` reads it. -/
+theorem isStepPlace_toInt {t : Task} {x : Int64} (h : isStepPlace t x = true) :
+    1 ≤ x.toInt ∧ x.toInt ≤ (Int64.ofNat t.line.length).toInt := by
+  have h2 := (isStepPlace_eq_true h).1
+  unfold stepAt at h2
+  split at h2
+  · exact absurd h2 (by decide)
+  · rename_i hc
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Int64.not_lt] at hc
+    rw [Int64.le_iff_toInt_le, Int64.le_iff_toInt_le] at hc
+    have h1 : (1 : Int64).toInt = 1 := by decide
+    rw [h1] at hc
+    exact ⟨by omega, by omega⟩
+
+/-- One place on from `x` is one more, or `x` is the greatest `Int64` and the next place wraps to the least. -/
+theorem toInt_add_one_cases (x : Int64) :
+    (x + 1).toInt = x.toInt + 1 ∨ (x.toInt = 2 ^ 63 - 1 ∧ (x + 1).toInt = -2 ^ 63) := by
+  rw [Int64.toInt_add, Int64.toInt_one]
+  have h1 := Int64.toInt_le x
+  have h2 := Int64.le_toInt x
+  have hmax : Int64.maxValue.toInt = 2 ^ 63 - 1 := by decide
+  have hmin : Int64.minValue.toInt = -2 ^ 63 := by decide
+  by_cases hx : x.toInt = 2 ^ 63 - 1
+  · right
+    refine ⟨hx, ?_⟩
+    rw [hx]
+    decide
+  · left
+    simp only [Int.bmod]
+    split <;> omega
+
+/-- A place that is no step place starts no chain. -/
+theorem groupAfterLoop_notStep {t : Task} {y : Int64} (h : isStepPlace t y = false) :
+    ∀ n, groupAfterLoop t n y = []
+  | 0 => rfl
+  | n + 1 => by simp [groupAfterLoop, h]
+
+/-- Where the place after `x` is a step place, it is one more than `x`. -/
+theorem next_toInt {t : Task} {x : Int64} (h : isStepPlace t (x + 1) = true) : (x + 1).toInt = x.toInt + 1 := by
+  rcases toInt_add_one_cases x with e | ⟨-, e⟩
+  · exact e
+  · have := (isStepPlace_toInt h).1
+    omega
+
+/-- A chain that holds a place starts at a step place. -/
+theorem head_of_mem_groupAfterLoop {t : Task} : ∀ {n : Nat} {x y : Int64}, y ∈ groupAfterLoop t n x →
+    isStepPlace t x = true
+  | 0, _, _, h => by simp [groupAfterLoop] at h
+  | n + 1, x, _, h => by
+    unfold groupAfterLoop at h
+    by_cases hc : (isStepPlace t x && (stepAt t x).1.together) = true
+    · exact ((Bool.and_eq_true _ _).mp hc).1
+    · rw [if_neg hc] at h
+      simp at h
+
+/-- Each place of a chain is at or after the place it starts at. -/
+theorem le_of_mem_groupAfterLoop {t : Task} : ∀ {n : Nat} {x y : Int64}, y ∈ groupAfterLoop t n x →
+    x.toInt ≤ y.toInt
+  | 0, _, _, h => by simp [groupAfterLoop] at h
+  | n + 1, x, y, h => by
+    unfold groupAfterLoop at h
+    by_cases hc : (isStepPlace t x && (stepAt t x).1.together) = true
+    · rw [if_pos hc] at h
+      rcases List.mem_cons.mp h with h | h
+      · rw [h]
+        exact Int.le_refl _
+      · have hx1 := next_toInt (head_of_mem_groupAfterLoop h)
+        have := le_of_mem_groupAfterLoop h
+        omega
+    · rw [if_neg hc] at h
+      simp at h
+
+/-- A chain that holds `x` holds the next place too, with one more turn, where that place is a step joined to the one
+before it. -/
+theorem groupAfterLoop_extend {t : Task} : ∀ (n : Nat) (y x : Int64), x ∈ groupAfterLoop t n y →
+    (isStepPlace t (x + 1) && (stepAt t (x + 1)).1.together) = true → x + 1 ∈ groupAfterLoop t (n + 1) y
+  | 0, _, _, h, _ => by simp [groupAfterLoop] at h
+  | n + 1, y, x, h, hn => by
+    have e : ∀ m, groupAfterLoop t (m + 1) y =
+        if (isStepPlace t y && (stepAt t y).1.together) = true then y :: groupAfterLoop t m (y + 1) else [] :=
+      fun _ => rfl
+    rw [e] at h
+    rw [e]
+    by_cases hc : (isStepPlace t y && (stepAt t y).1.together) = true
+    · rw [if_pos hc] at h
+      rw [if_pos hc]
+      rcases List.mem_cons.mp h with hxy | h
+      · subst hxy
+        apply List.mem_cons_of_mem
+        simp [groupAfterLoop, hn]
+      · exact List.mem_cons_of_mem _ (groupAfterLoop_extend n (y + 1) x h hn)
+    · rw [if_neg hc] at h
+      simp at h
+
+/-- The loop of `groupStart` from `f` stops at `f`, or at a step place from which the loop of `groupAfter`, with the
+same fuel, reaches `f`. -/
+theorem groupBackLoop_reaches {t : Task} : ∀ (n : Nat) (f : Int64), groupBackLoop t n f = f ∨
+    (isStepPlace t (groupBackLoop t n f) = true ∧ f ∈ groupAfterLoop t n (groupBackLoop t n f + 1))
+  | 0, _ => Or.inl rfl
+  | n + 1, f => by
+    have e : groupBackLoop t (n + 1) f =
+        if (f > 1 && isStepPlace t f && isStepPlace t (f - 1) && (stepAt t f).1.together) = true then
+          groupBackLoop t n (f - 1) else f := rfl
+    rw [e]
+    by_cases hc : (f > 1 && isStepPlace t f && isStepPlace t (f - 1) && (stepAt t f).1.together) = true
+    · rw [if_pos hc]
+      simp only [Bool.and_eq_true] at hc
+      obtain ⟨⟨⟨-, hsf⟩, hsf1⟩, htog⟩ := hc
+      have hn : (isStepPlace t (f - 1 + 1) && (stepAt t (f - 1 + 1)).1.together) = true := by
+        rw [Int64.sub_add_cancel]
+        simp [hsf, htog]
+      right
+      rcases groupBackLoop_reaches n (f - 1) with he | ⟨hs, hm⟩
+      · rw [he]
+        refine ⟨hsf1, ?_⟩
+        rw [Int64.sub_add_cancel]
+        simp [groupAfterLoop, hsf, htog]
+      · refine ⟨hs, ?_⟩
+        have := groupAfterLoop_extend n _ (f - 1) hm hn
+        rwa [Int64.sub_add_cancel] at this
+    · rw [if_neg hc]
+      exact Or.inl rfl
+
+/-- Past the bound, more fuel finds nothing more, with no bound on the line. -/
+theorem groupAfterLoop_fuel_succ' {t : Task} :
+    ∀ (n : Nat) (x : Int64), 1 ≤ x.toInt → (Int64.ofNat t.line.length).toInt + 1 - x.toInt ≤ n →
+      groupAfterLoop t (n + 1) x = groupAfterLoop t n x
+  | 0, x, h1, hb => by
+    have hx : isStepPlace t x = false := by
+      cases hs : isStepPlace t x
+      · rfl
+      · have := isStepPlace_toInt hs
+        omega
+    simp [groupAfterLoop, hx]
+  | n + 1, x, h1, hb => by
+    unfold groupAfterLoop
+    by_cases hc : (isStepPlace t x && (stepAt t x).1.together) = true
+    · rw [if_pos hc, if_pos hc]
+      cases hs : isStepPlace t (x + 1)
+      · rw [groupAfterLoop_notStep hs, groupAfterLoop_notStep hs]
+      · have hx1 := next_toInt hs
+        rw [groupAfterLoop_fuel_succ' n (x + 1) (by omega) (by omega)]
+    · rw [if_neg hc, if_neg hc]
+
+theorem groupAfterLoop_fuel_add' {t : Task} (n : Nat) (x : Int64) (h1 : 1 ≤ x.toInt)
+    (hb : (Int64.ofNat t.line.length).toInt + 1 - x.toInt ≤ n) :
+    ∀ k, groupAfterLoop t (n + k) x = groupAfterLoop t n x
+  | 0 => rfl
+  | k + 1 => by
+    rw [← Nat.add_assoc, groupAfterLoop_fuel_succ' (n + k) x h1 (by omega), groupAfterLoop_fuel_add' n x h1 hb k]
+
+/-- Two fuels above the bound find one chain, with no bound on the line. -/
+theorem groupAfterLoop_fuel' {t : Task} {a b : Nat} {x : Int64} (h1 : 1 ≤ x.toInt)
+    (ha : (Int64.ofNat t.line.length).toInt + 1 - x.toInt ≤ a)
+    (hb : (Int64.ofNat t.line.length).toInt + 1 - x.toInt ≤ b) :
+    groupAfterLoop t a x = groupAfterLoop t b x := by
+  rcases Nat.le_total a b with h | h
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le h
+    exact (groupAfterLoop_fuel_add' a x h1 ha k).symm
+  · obtain ⟨k, rfl⟩ := Nat.exists_eq_add_of_le h
+    exact groupAfterLoop_fuel_add' b x h1 hb k
+
+/-- The chain after a member of a chain lies inside the chain, with no bound on the line. -/
+theorem groupAfterLoop_suffix' {t : Task} :
+    ∀ (n : Nat) (x y : Int64), 1 ≤ x.toInt → (Int64.ofNat t.line.length).toInt + 1 - x.toInt ≤ n →
+      y ∈ groupAfterLoop t n x → ∀ z ∈ groupAfterLoop t t.line.length (y + 1), z ∈ groupAfterLoop t n x
+  | 0, _, _, _, _, hy => by simp [groupAfterLoop] at hy
+  | n + 1, x, y, h1, hb, hy => by
+    have e : groupAfterLoop t (n + 1) x =
+        if (isStepPlace t x && (stepAt t x).1.together) = true then x :: groupAfterLoop t n (x + 1) else [] := rfl
+    rw [e] at hy ⊢
+    by_cases hc : (isStepPlace t x && (stepAt t x).1.together) = true
+    · rw [if_pos hc] at hy ⊢
+      have hbx := isStepPlace_toInt ((Bool.and_eq_true _ _).mp hc).1
+      have hL := ofNat_length_toInt_le t.line.length
+      intro z hz
+      cases hs : isStepPlace t (x + 1)
+      · rw [groupAfterLoop_notStep hs] at hy
+        rcases List.mem_cons.mp hy with hyx | hy
+        · rw [hyx, groupAfterLoop_notStep hs] at hz
+          simp at hz
+        · simp at hy
+      · have hx1 := next_toInt hs
+        have hb1 : (Int64.ofNat t.line.length).toInt + 1 - (x + 1).toInt ≤ n := by omega
+        have hl1 : (Int64.ofNat t.line.length).toInt + 1 - (x + 1).toInt ≤ t.line.length := by omega
+        have h11 : 1 ≤ (x + 1).toInt := by omega
+        rcases List.mem_cons.mp hy with hyx | hy
+        · rw [hyx, groupAfterLoop_fuel' (a := t.line.length) (b := n) h11 hl1 hb1] at hz
+          exact List.mem_cons_of_mem _ hz
+        · exact List.mem_cons_of_mem _ (groupAfterLoop_suffix' n (x + 1) y h11 hb1 hy z hz)
+    · rw [if_neg hc] at hy
+      simp at hy
+
+/-- The active group from a member of the active group from `q` lies inside it, with no bound on the line. -/
+theorem groupOf_suffix' {t : Task} {q p : Int64} (hp : p ∈ groupOf { t with «at» := q }) :
+    ∀ z ∈ groupOf { t with «at» := p }, z ∈ groupOf { t with «at» := q } := by
+  have hq' : ∀ x, isStepPlace { t with «at» := q } x = isStepPlace t x := fun x =>
+    isStepPlace_congr (u := { t with «at» := q }) (t := t) rfl x
+  have hp' : ∀ x, isStepPlace { t with «at» := p } x = isStepPlace t x := fun x =>
+    isStepPlace_congr (u := { t with «at» := p }) (t := t) rfl x
+  have lq : groupAfter { t with «at» := q } q = groupAfterLoop t t.line.length (q + 1) := by
+    unfold groupAfter; exact groupAfterLoop_congr (u := { t with «at» := q }) (t := t) rfl _ _
+  have lp : groupAfter { t with «at» := p } p = groupAfterLoop t t.line.length (p + 1) := by
+    unfold groupAfter; exact groupAfterLoop_congr (u := { t with «at» := p }) (t := t) rfl _ _
+  intro z hz
+  unfold groupOf at hp hz ⊢
+  simp only [hq', hp', lq, lp] at hp hz ⊢
+  by_cases hsq : isStepPlace t q = true
+  · simp only [hsq, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hp ⊢
+    have hbq := isStepPlace_toInt hsq
+    have hL := ofNat_length_toInt_le t.line.length
+    rcases hp with rfl | hp
+    · simpa [hsq] using hz
+    · have hsp := mem_groupAfterLoop hp
+      simp only [hsp, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at hz
+      have hq1 := next_toInt (head_of_mem_groupAfterLoop hp)
+      rcases hz with rfl | hz
+      · exact Or.inr hp
+      · exact Or.inr (groupAfterLoop_suffix' t.line.length (q + 1) p (by omega) (by omega) hp z hz)
+  · have hsq' : isStepPlace t q = false := by simpa using hsq
+    simp only [hsq', Bool.not_false, ↓reduceIte, List.mem_singleton] at hp ⊢
+    subst hp
+    simpa [hsq'] using hz
+
+/-- A task's place is a member of its whole group (Go's `wholeGroupOf` from `groupStart`). -/
+theorem at_mem_wholeGroupOf (t : Task) : t.«at» ∈ wholeGroupOf t := by
+  have hb := groupBackLoop_reaches (t := t) t.line.length t.«at»
+  unfold wholeGroupOf memberView groupStart
+  generalize groupBackLoop t t.line.length t.«at» = b at hb ⊢
+  have hq' : ∀ x, isStepPlace { t with «at» := b } x = isStepPlace t x := fun x =>
+    isStepPlace_congr (u := { t with «at» := b }) (t := t) rfl x
+  have lq : groupAfter { t with «at» := b } b = groupAfterLoop t t.line.length (b + 1) := by
+    unfold groupAfter; exact groupAfterLoop_congr (u := { t with «at» := b }) (t := t) rfl _ _
+  unfold groupOf
+  simp only [hq', lq]
+  rcases hb with hb | ⟨hs, hm⟩
+  · rw [hb]
+    split <;> simp
+  · simp only [hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_cons]
+    exact Or.inr hm
+
+/-- Each member of a task's active group is a member of its whole group. -/
+theorem mem_wholeGroupOf_of_mem_groupOf {t : Task} {p : Int64} (h : p ∈ groupOf t) : p ∈ wholeGroupOf t := by
+  have ht := at_mem_wholeGroupOf t
+  unfold wholeGroupOf memberView at ht ⊢
+  exact groupOf_suffix' (q := groupStart t) (p := t.«at») ht p h
+
+/-- Each member of a task's active group stands at or after the task's place. -/
+theorem at_toInt_le_of_mem_groupOf {t : Task} {p : Int64} (h : p ∈ groupOf t) : t.«at».toInt ≤ p.toInt := by
+  unfold groupOf groupAfter at h
+  by_cases hs : isStepPlace t t.«at» = true
+  · simp only [hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte, List.mem_cons] at h
+    rcases h with h | h
+    · rw [h]
+      exact Int.le_refl _
+    · have hx1 := next_toInt (head_of_mem_groupAfterLoop h)
+      have := le_of_mem_groupAfterLoop h
+      omega
+  · have hs' : isStepPlace t t.«at» = false := by simpa using hs
+    simp only [hs', Bool.not_false, ↓reduceIte, List.mem_singleton] at h
+    rw [h]
+    exact Int.le_refl _
+
+theorem at_le_of_mem_groupOf {t : Task} {p : Int64} (h : p ∈ groupOf t) : t.«at» ≤ p :=
+  Int64.le_iff_toInt_le.mpr (at_toInt_le_of_mem_groupOf h)
+
 def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»
