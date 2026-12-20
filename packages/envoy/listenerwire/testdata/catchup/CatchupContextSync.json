@@ -4,7 +4,7 @@
   "valid": [
     {
       "name": "a sync record",
-      "value": "{\"v\":1,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"}"
+      "value": "{\"v\":2,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"}"
     }
   ],
   "refused": [
@@ -17,28 +17,28 @@
       "value": "{\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"}"
     },
     {
-      "name": "v 2",
-      "value": "{\"v\":2,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"}"
+      "name": "v 1",
+      "value": "{\"v\":1,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\"}"
     },
     {
       "name": "no nonce",
-      "value": "{\"v\":1}"
+      "value": "{\"v\":2}"
     },
     {
       "name": "a nonce of 31 characters",
-      "value": "{\"v\":1,\"nonce\":\"f8e7d6c5b4a39281706f5e4d3c2b1a0\"}"
+      "value": "{\"v\":2,\"nonce\":\"f8e7d6c5b4a39281706f5e4d3c2b1a0\"}"
     },
     {
       "name": "a nonce in upper case",
-      "value": "{\"v\":1,\"nonce\":\"9F8E7D6C5B4A39281706F5E4D3C2B1A0\"}"
+      "value": "{\"v\":2,\"nonce\":\"9F8E7D6C5B4A39281706F5E4D3C2B1A0\"}"
     },
     {
       "name": "a field the decoder does not know, which takes it past CatchupContextSyncMaxBytes",
-      "value": "{\"v\":1,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\",\"later\":1}"
+      "value": "{\"v\":2,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\",\"later\":1}"
     },
     {
       "name": "an encoding one byte past CatchupContextSyncMaxBytes",
-      "value": "{\"v\":1,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\" }"
+      "value": "{\"v\":2,\"nonce\":\"9f8e7d6c5b4a39281706f5e4d3c2b1a0\" }"
     }
   ]
 }

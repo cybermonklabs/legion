@@ -207,13 +207,16 @@ func (g *gate) putFollowing(key native.Transfer, followed []string) native.Trans
 }
 
 // register registers the context of index index of the row's session, accepting betaTopic and
-// asking start when it is not nil, and returns the context and the answer.
+// asking start when it is not nil, as a library does (contextClient.admit): a new context's
+// challenge is acknowledged before its registration commits. It returns the context and the last
+// answer.
 func (g *gate) register(index int, start *uint64) (*contextClient, registrationReply) {
 	g.t.Helper()
 	c := g.r.contextOf(1, g.sid, index)
 	request := c.registerRequest(betaTopic)
 	request.Start = start
-	return c, c.registerWith(request)
+	answer, _ := c.admit(request)
+	return c, answer
 }
 
 // ordinary fails the row unless answer admits an ordinary registration: no transfer in the answer

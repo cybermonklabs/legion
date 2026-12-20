@@ -44,6 +44,7 @@ go_test(
     # runs in the sandbox and Bazel can reuse its result.
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//packages/contracts:fixtures/envoy-native/context-records.json",  # keep
         "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
         "//packages/contracts:fixtures/envoy-native/inherited-read.json",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
@@ -93,6 +94,15 @@ filegroup(
         "testdata/fanout/*.json",
     ]),
     visibility = ["//packages/contracts:__pkg__"],
+)
+
+# The resolver's shared vectors, which internal/contextstate's tests read; no production code
+# embeds them.
+# keep
+filegroup(
+    name = "reads_contextstate",
+    srcs = ["testdata/catchup/CatchupResolutionVector.json"],
+    visibility = ["//packages/envoy/internal/contextstate:__pkg__"],
 )
 
 # The seven client packages clients_test.go inspects with the declared go's `go list -deps -export`

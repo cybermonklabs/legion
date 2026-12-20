@@ -39,7 +39,7 @@ var AllFanoutContextStatuses = []FanoutContextStatus{FanoutContextStatusRegister
 // FanoutMarkerKinds is every kind of marker fan-out writes into a session mailbox: the frame
 // contract's registration and rebuild_complete markers, and a gap marker of each session gap kind,
 // which a gap marker carries in Envoy-Gap-Kind. Generated from FANOUT_MARKER_KINDS.
-var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "retention", "stream_replaced", "repository_withheld"}
+var FanoutMarkerKinds = []string{"registration", "rebuild_complete", "retention", "stream_replaced", "repository_withheld", "context_unknown"}
 
 // The bound of each fan-out field. Generated from FANOUT_LIMITS, whose comments say what each
 // bounds. FanoutContextTopicsMax is the catch-up wire's CatchupTopicsMax, which waits on a person's
@@ -307,7 +307,7 @@ var fanoutClosedLists = map[string][]string{
 }
 
 // fanoutHolderPattern is FANOUT_HOLDER_PATTERN of src/envoy-fanout.ts.
-var fanoutHolderPattern = regexp.MustCompile("^[A-Za-z0-9._-]{1,253}$")
+var fanoutHolderPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,253}$`)
 
 // fanoutShapes is the field table of each shape, by its type's name. Generated from FANOUT_SHAPES.
 var fanoutShapes = map[string]fanoutShape{

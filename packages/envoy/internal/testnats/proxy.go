@@ -59,8 +59,10 @@ type Proxy struct {
 	conns map[net.Conn]struct{}
 	// cut is set from Cut until Restore: every connection is closed as it is accepted.
 	cut bool
-	// refusedWhileCut counts the connections closed as they were accepted because the proxy was
-	// cut: each is one dial the network refused.
+	// accepted counts the client connections the listener took (accept), and refusedWhileCut
+	// those the proxy closed because it was cut as it took them or their server's end: each is one
+	// dial the network refused. Relayed is the one less the other.
+	accepted        int
 	refusedWhileCut int
 	// gate is nil while the proxy moves bytes, and open from Freeze until Restore: every read
 	// and every write of a relayed connection waits for it to close.
@@ -612,7 +614,7 @@ func (p *Proxy) serve() {
 // join dials the server for client, the proxy's connection number, and relays the two into each
 // other, or closes client at once while the proxy is cut or when the dial fails.
 func (p *Proxy) join(client net.Conn, number int) {
-	if !p.track(client) {
+	if !p.accept(client) {
 		return
 	}
 	server, err := net.Dial("tcp", p.target)
@@ -628,11 +630,26 @@ func (p *Proxy) join(client net.Conn, number int) {
 	p.relay(c, true)
 }
 
+// accept counts client, a connection the listener took, and tracks it, under the one lock that
+// also counts its refusal while the proxy is cut, so Relayed never reads a connection accepted and
+// not yet refused.
+func (p *Proxy) accept(client net.Conn) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.accepted++
+	return p.trackLocked(client)
+}
+
 // track records conn as relayed and reports true, or closes it and reports false while the proxy
 // is cut or closed.
 func (p *Proxy) track(conn net.Conn) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	return p.trackLocked(conn)
+}
+
+// trackLocked is track for a caller that holds p.mu.
+func (p *Proxy) trackLocked(conn net.Conn) bool {
 	select {
 	case <-p.ctx.Done():
 		_ = conn.Close()
@@ -662,6 +679,15 @@ func (p *Proxy) refusedDials() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.refusedWhileCut
+}
+
+// Relayed is how many of its clients' connections the proxy has relayed: every one it accepted,
+// less each it refused while cut. A client's reconnects that a Cut refuses count none, and its
+// reconnect once restored counts one.
+func (p *Proxy) Relayed() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.accepted - p.refusedWhileCut
 }
 
 // proxyReadBuffer is the most one read of a relayed connection takes. With ProxyRate the reader

@@ -41,11 +41,13 @@ type StreamStatus struct {
 	Subjects         map[string]uint64
 }
 
-// StreamSource is one stream a stream sources, and the durable consumer it sources through, ""
-// for a source that names none.
+// StreamSource is one stream a stream sources, the durable consumer it sources through, "" for a
+// source that names none, and the external API prefix it reaches the stream's account through
+// (sources[].external.api), "" for a stream of its own account.
 type StreamSource struct {
-	Name     string
-	Consumer string
+	Name      string
+	Consumer  string
+	APIPrefix string
 }
 
 // streamStatusPage is one STREAM.INFO answer StreamStatus reads: the page of the stream's subject
@@ -62,6 +64,9 @@ type streamStatusPage struct {
 			Consumer *struct {
 				Name string `json:"name"`
 			} `json:"consumer,omitempty"`
+			External *struct {
+				API string `json:"api"`
+			} `json:"external,omitempty"`
 		} `json:"sources"`
 	} `json:"config,omitempty"`
 }
@@ -102,9 +107,12 @@ func (c *Client) StreamStatus(ctx context.Context, stream, filter string) (Strea
 	defer cancel()
 	var first *streamStatusPage
 	read := func(offset int) (subjectsPage, error) {
+		if err := c.connectionReady(ctx, conn); err != nil {
+			return subjectsPage{}, err
+		}
 		page, err := streamStatusPageAt(ctx, conn, stream, filter, offset)
 		if err != nil {
-			return subjectsPage{}, err
+			return subjectsPage{}, c.readConnectionError(err)
 		}
 		if first == nil {
 			first = &page
@@ -165,11 +173,14 @@ func streamStatusPageAt(ctx context.Context, conn *nats.Conn, stream, filter str
 func (page *streamStatusPage) status() StreamStatus {
 	var sources []StreamSource
 	for _, source := range page.Config.Sources {
-		consumer := ""
+		consumer, apiPrefix := "", ""
 		if source.Consumer != nil {
 			consumer = source.Consumer.Name
 		}
-		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer})
+		if source.External != nil {
+			apiPrefix = source.External.API
+		}
+		sources = append(sources, StreamSource{Name: source.Name, Consumer: consumer, APIPrefix: apiPrefix})
 	}
 	return StreamStatus{
 		ID:               page.Config.Metadata[StreamIDMetadataKey],
@@ -226,9 +237,12 @@ func (c *Client) ConsumerState(ctx context.Context, stream, durable string) (Con
 	}
 	ctx, cancel := c.requestBound(ctx)
 	defer cancel()
+	if err := c.connectionReady(ctx, conn); err != nil {
+		return ConsumerState{}, named(err)
+	}
 	reply, err := conn.RequestWithContext(ctx, jsAPI("CONSUMER.INFO", stream, durable), nil)
 	if err != nil {
-		return ConsumerState{}, named(Reconnecting(err))
+		return ConsumerState{}, named(c.readConnectionError(err))
 	}
 	var info struct {
 		Error *jetstream.APIError `json:"error,omitempty"`

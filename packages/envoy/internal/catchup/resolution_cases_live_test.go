@@ -1,0 +1,323 @@
+//go:build natslive
+
+package catchup_test
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contextstate"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+type resolutionCase struct {
+	name  string
+	build func(t *testing.T, r *rig) resolutionState
+}
+
+type resolutionState struct {
+	c             *contextClient
+	want          contextstate.Resolution
+	expireThrough uint64
+}
+
+func (s resolutionState) expireRecords(t *testing.T, r *rig) {
+	t.Helper()
+	config := r.streamInfo(bus.Stream).Config
+	age, duplicates := config.MaxAge, config.Duplicates
+	config.MaxAge, config.Duplicates = 150*time.Millisecond, 100*time.Millisecond
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the test-written history's records to expire", func() (error, bool) {
+		_, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, s.expireThrough)
+		return err, errors.Is(err, bus.ErrNoMessage)
+	})
+	config.MaxAge, config.Duplicates = age, duplicates
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	r.writer.Notification("notifications.github.acme.resolution.issue.1", []byte("after expiry"))
+}
+
+func resolutionWant(row uint64, outcome listenerwire.CatchupResolutionOutcome, seq uint64, stream string) contextstate.Resolution {
+	v := contextstate.Resolution{CatchupResolutionResult: listenerwire.CatchupResolutionResult{Outcome: outcome, Row: row}}
+	if outcome == listenerwire.CatchupResolutionPair {
+		v.Pair = &listenerwire.CatchupHeadPair{Seq: seq, Stream: stream}
+	}
+	return v
+}
+
+func fillResolutionThrough(t *testing.T, r *rig, seq uint64) {
+	t.Helper()
+	for r.streamInfo(bus.Stream).State.LastSeq < seq {
+		r.writer.Notification("notifications.github.acme.resolution.issue.1", []byte("retained history"))
+	}
+}
+
+func testWrittenResolution(t *testing.T, r *rig, mode string) resolutionState {
+	t.Helper()
+	wantSeq := uint64(35)
+	if mode == "24c second run" {
+		wantSeq = 30
+	}
+	fillResolutionThrough(t, r, wantSeq-2)
+	var archive testnats.StreamSnapshot
+	takeArchive := func() {
+		config := r.streamInfo(bus.Stream).Config
+		without := config
+		without.Sources = nil
+		if _, err := r.js.UpdateStream(testnats.Context(t), without); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		archive, err = testnats.SnapshotStream(testnats.Context(t), r.operator, bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if mode == "24e2 rt33" {
+		takeArchive()
+	}
+	c := r.contextOf(1, rigSession, 0)
+	_, accepted, seq := unconfirmedRegistration(t, r, c)
+	if seq != wantSeq {
+		t.Fatalf("test-written registration landed at %d, want %d", seq, wantSeq)
+	}
+	revision := accepted
+	h := *r.writer.Head(c.sid, c.ctx).Value
+	original := r.writer.NotificationsIdentity()
+	old := resolutionStream(t, original)
+	state := resolutionState{c: c, expireThrough: seq, want: resolutionWant(3, listenerwire.CatchupResolutionPair, seq, old)}
+	confirm := func(witness bool) {
+		h.Registration.Identity.Revision, h.Change.Identity.Revision = new(accepted), new(accepted)
+		h.Registration.Seq, h.Registration.Stream = new(seq), old
+		if witness {
+			h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: h.Registration.Identity, Seq: seq, Stream: old}
+		}
+		revision = r.writer.WriteHead(c.sid, c.ctx, h, revision)
+		state.expireThrough = r.writer.Landed(c.sid, c.ctx, revision)
+	}
+	restore := func(through uint64, from string) {
+		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: fmt.Sprintf("test-written-resolution-%d", through), PreviousStreamID: from, StreamID: "resolution-restored", RestoredThrough: through})
+	}
+	dropAfter33 := func() {
+		stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for n := uint64(34); n <= state.expireThrough; n++ {
+			if err := stream.DeleteMsg(testnats.Context(t), n); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	reland := func() uint64 {
+		fillResolutionThrough(t, r, 36)
+		if got := r.writer.Notification("notifications.github.acme.resolution.issue.2", []byte("new37 belongs to a sibling")); got != 37 {
+			t.Fatalf("sibling sequence=%d, want new37", got)
+		}
+		if mode == "24e1" {
+			fillResolutionThrough(t, r, 38)
+			takeArchive()
+		}
+		fillResolutionThrough(t, r, 39)
+		catchuptest.AttachHeadSource(t, r.cluster, 2, revision)
+		return testwait.Until(t, "the next source to store new40", func() (uint64, bool) {
+			for _, record := range r.writer.Records(c.sid, c.ctx) {
+				if record.Revision == revision && record.Seq > 33 {
+					return record.Seq, true
+				}
+			}
+			return 0, false
+		})
+	}
+	switch mode {
+	case "24a":
+		confirm(true)
+		state.expireRecords(t, r)
+		state.want = resolutionWant(1, listenerwire.CatchupResolutionPair, 35, old)
+	case "24c second run":
+		restore(33, original)
+	case "24d", "24d second run", "24h unknown expired above 33":
+		if mode != "24d second run" {
+			confirm(true)
+		}
+		dropAfter33()
+		restore(33, original)
+		landed := reland()
+		if landed != 40 {
+			t.Fatalf("re-landed record=%d, want new40", landed)
+		}
+		state.expireThrough = landed
+		row := uint64(4)
+		if mode == "24d second run" {
+			row = 3
+		}
+		state.want = resolutionWant(row, listenerwire.CatchupResolutionPair, 40, r.writer.RegistrationStream())
+		if mode == "24h unknown expired above 33" {
+			state.expireRecords(t, r)
+			state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
+		}
+	case "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33":
+		confirm(true)
+		if mode == "24e2 rt36" {
+			takeArchive()
+		}
+		dropAfter33()
+		restore(33, original)
+		landed := reland()
+		h.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: h.Registration.Identity, Seq: landed, Stream: r.writer.RegistrationStream()}
+		revision = r.writer.WriteHead(c.sid, c.ctx, h, revision)
+		state.expireThrough = r.writer.Landed(c.sid, c.ctx, revision)
+		if mode == "24d witness after expiry" {
+			state.want = resolutionWant(1, listenerwire.CatchupResolutionPair, landed, r.writer.RegistrationStream())
+			state.expireRecords(t, r)
+			break
+		}
+		// A restore can answer its first chunk with no responders; delete and restore again, as
+		// cmd/listener's restoreNotificationStream does.
+		for attempt := 1; ; attempt++ {
+			if err := r.js.DeleteStream(testnats.Context(t), bus.Stream); err != nil && !errors.Is(err, jetstream.ErrStreamNotFound) {
+				t.Fatal(err)
+			}
+			r.cluster.AwaitMetaApplied(t)
+			err := testnats.RestoreStream(testnats.Context(t), r.operator, bus.Stream, archive)
+			if err == nil {
+				break
+			}
+			if attempt == 5 {
+				t.Fatalf("restore %s, attempt %d: %v", bus.Stream, attempt, err)
+			}
+		}
+		r.cluster.AwaitStreamApplied(t, testnats.CatchupStoreAccount, bus.Stream)
+		admin, err := r.operator.JetStream(testnats.MaxWait(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		retirements := topology.CatchupRetirementsFixedSettings().Config
+		if _, err := admin.AddConsumer(bus.Stream, &retirements, natsgo.Context(testnats.Context(t))); err != nil {
+			t.Fatalf("make the restored stream's durable %s: %v", retirements.Durable, err)
+		}
+		through := uint64(33)
+		previous := original
+		if mode == "24e1" {
+			through = 38
+			previous = "resolution-restored"
+		}
+		if mode == "24e2 rt36" {
+			through = 36
+		}
+		r.writer.RestoreNotifications(listenerwire.CatchupRecoveryRecord{RecoveryID: "test-written-later-restore", PreviousStreamID: previous, StreamID: "resolution-later", RestoredThrough: through})
+		if mode == "24e2 rt36" {
+			state.want = resolutionWant(2, listenerwire.CatchupResolutionPair, 35, old)
+			break
+		}
+		catchuptest.AttachHeadSource(t, r.cluster, 3, revision)
+		state.expireThrough = testwait.Until(t, "the later restore's head record", func() (uint64, bool) {
+			for _, record := range r.writer.Records(c.sid, c.ctx) {
+				if record.Revision == revision {
+					return record.Seq, true
+				}
+			}
+			return 0, false
+		})
+		state.want = resolutionWant(4, listenerwire.CatchupResolutionPair, state.expireThrough, r.writer.RegistrationStream())
+	case "12 fallback":
+		state.expireRecords(t, r)
+		key := native.ContextSyncKey
+		synced := r.writer.WriteKey(key, encode(t, listenerwire.CatchupContextSync{Nonce: newChangeID()}), 0)
+		testwait.Until(t, "the read-only landing proof's sync to arrive", func() (uint64, bool) {
+			msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, native.ContextSyncSubject)
+			return msg.Sequence, err == nil && msg.Sequence != 0
+		})
+		if synced <= revision {
+			t.Fatal("the sync does not follow the registration")
+		}
+		state.want = resolutionWant(6, listenerwire.CatchupResolutionPair, r.streamInfo(bus.Stream).State.FirstSeq, old)
+	case "24h unknown excluded fallback", "24h unknown unreached fallback", "24h unknown archive of an earlier identity":
+		confirm(mode == "24h unknown archive of an earlier identity")
+		state.expireRecords(t, r)
+		from := original
+		if mode != "24h unknown excluded fallback" {
+			from = "test-written-archive"
+		}
+		restore(33, from)
+		state.want = resolutionWant(5, listenerwire.CatchupResolutionUnknown, 0, "")
+	case "24h witness of another identity":
+		confirm(true)
+		h.Registration.Witness.Identity.Revision = new(accepted + 1)
+		revision = r.writer.WriteHead(c.sid, c.ctx, h, revision)
+		r.writer.Landed(c.sid, c.ctx, revision)
+		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
+	case "24h witness and birth pair differ":
+		confirm(true)
+		h.Registration.Witness.Seq = 36
+		revision = r.writer.WriteHead(c.sid, c.ctx, h, revision)
+		r.writer.Landed(c.sid, c.ctx, revision)
+		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
+	case "24h missing identity", "24h corrupt record":
+		key, err := native.ContextHeadKey(c.sid, c.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "24h corrupt record" {
+			confirm(true)
+		}
+		revision = r.writer.WriteKey(key, []byte(`{"v":2,"status":"registered"}`), revision)
+		if mode == "24h corrupt record" {
+			corrupt := testwait.Until(t, "the corrupt sourced record to arrive", func() (uint64, bool) {
+				msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, c.contextSubject())
+				return msg.Sequence, err == nil && msg.Sequence > state.expireThrough
+			})
+			revision = r.writer.WriteHead(c.sid, c.ctx, h, revision)
+			testwait.Until(t, "the valid head after the corrupt record to land", func() (uint64, bool) {
+				msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), bus.Stream, c.contextSubject())
+				return msg.Sequence, err == nil && msg.Sequence > corrupt
+			})
+		}
+		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
+	case "24h failed history read":
+		config := r.streamInfo(bus.Stream).Config
+		config.Metadata[listenerwire.CatchupRecoveryMetadataPrefix+"invalid"] = `{"broken":true}`
+		if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+			t.Fatal(err)
+		}
+		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
+	case "24h before the re-landed record":
+		confirm(true)
+		dropAfter33()
+		restore(33, original)
+		state.want = resolutionWant(7, listenerwire.CatchupResolutionUnavailable, 0, "")
+	case "24h partial head-subject read":
+		state.want = resolutionWant(0, listenerwire.CatchupResolutionUnavailable, 0, "")
+	case "24h restore across the reads":
+		state.want = resolutionWant(7, listenerwire.CatchupResolutionUnavailable, 0, "")
+	default:
+		t.Fatalf("unlisted resolution fixture %q", mode)
+	}
+	return state
+}
+
+var resolutionCases = func() []resolutionCase {
+	names := []string{"24a", "24c second run", "24d", "24d second run", "24d witness after expiry", "24e1", "24e2 rt36", "24e2 rt33", "12 fallback", "24h missing identity", "24h witness of another identity", "24h witness and birth pair differ", "24h corrupt record", "24h failed history read", "24h partial head-subject read", "24h before the re-landed record", "24h restore across the reads", "24h unknown excluded fallback", "24h unknown unreached fallback", "24h unknown expired above 33", "24h unknown archive of an earlier identity"}
+	rows := make([]resolutionCase, 0, len(names))
+	for _, name := range names {
+		rows = append(rows, resolutionCase{name: name, build: func(t *testing.T, r *rig) resolutionState { return testWrittenResolution(t, r, name) }})
+	}
+	return rows
+}()

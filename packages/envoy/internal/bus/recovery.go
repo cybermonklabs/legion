@@ -120,16 +120,17 @@ func (c *Client) workThroughReconnects() {
 
 // onClosed is wired as the ClosedCB callback, for nc, the connection that closed, and written, the
 // channel nc's writer closes once it has written the close's lines. It reports the
-// connection event (ConnectionChanged) and launches recovery in a background goroutine so the NATS
-// library callback returns immediately, one eventWork counts (runEventWork), and then records the
-// close as handled, with written (closeHandled), so the close of a failed start waits for that
-// recovery and for those lines too (closeSettled).
+// connection event (ConnectionChanged) and, unless WithoutReconnect forbids another connection,
+// launches recovery off the NATS callback goroutine (runEventWork). It records the close with
+// written (closeHandled), so a failed start waits for its callbacks and lines too (closeSettled).
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
 	if c.closedHook != nil {
 		c.closedHook()
 	}
 	c.connectionChanged()
-	c.runEventWork(c.recover)
+	if !c.withoutReconnect {
+		c.runEventWork(c.recover)
+	}
 	c.closeHandled(nc, written)
 }
 

@@ -4,20 +4,23 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/githubevent"
 )
 
 // TestTheEdgeAndTheRelayReadAFramesFieldsAlike runs the edge's read of a frame's field
-// (exactFrameField, which edgeFrameVerdict judges a frame by) and the relay's (readRoleFrame, which
-// the session relay, a takeover pass, the kept lane's walk and the edge's role read tell a role
-// message by) over the same frames, and requires both to read the topic and the role mark the row
-// names wherever both read the frame: past one byte order mark, with a key's escapes read, past a
-// value nested deeper than encoding/json reads and past brackets and quotes inside strings. Each
+// (githubevent.ExactField, which edgeFrameVerdict judges a frame by) and the relay's (readRoleFrame,
+// which the session relay, a takeover pass, the kept lane's walk and the edge's role read tell a
+// role message by) over the same frames, and requires both to read the topic and the role mark the
+// row names wherever both read the frame: past one byte order mark, with a key's escapes read, past
+// a value nested deeper than encoding/json reads and past brackets and quotes inside strings. Each
 // row names where the two may part: the relay refuses a frame with text after its object, as
-// JSON.parse does, which the edge still reads and judges by frameIsJSON, and the edge refuses a
-// field readers disagree on (errAmbiguousFrameKey, errPrototypeFrameKey), under which it reads
-// none. Both read through one reader of a frame's top-level fields (topLevelJSONFields); a second
-// reader for either call site that splits one of these frames' fields differently makes its row
-// fail, and one that agrees with it on every row here passes them all.
+// JSON.parse does, which the edge still reads and judges by githubevent.IsJSON, and the edge
+// refuses a field readers disagree on (githubevent.ErrAmbiguousKey, githubevent.ErrPrototypeKey),
+// under which it reads none. Both read through one reader of a frame's top-level fields
+// (githubevent.TopLevelFields); a second reader for either call site that splits one of these
+// frames' fields differently makes its row fail, and one that agrees with it on every row here
+// passes them all.
 func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 	t.Parallel()
 	const bom = "\xef\xbb\xbf"
@@ -29,7 +32,7 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 		// topic and role are the fields both read, empty for one the frame does not name.
 		topic, role string
 		// withheld is the edge's answer for the frame's topic key, and for its role key when it is
-		// errPrototypeFrameKey; the edge reads no field under it.
+		// githubevent.ErrPrototypeKey; the edge reads no field under it.
 		withheld error
 		// relay is whether readRoleFrame reads the frame.
 		relay bool
@@ -49,8 +52,8 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 		{"an array", []byte(`[` + plain + `]`), "", "", nil, false},
 		{"an object with no end", []byte(`{"topic":"` + topic + `"`), "", "", nil, false},
 		{"a key with a bad escape", []byte(`{"top\x":"` + topic + `"}`), "", "", nil, false},
-		{"a repeated topic key", []byte(`{"topic":"` + topic + `","topic":"notifications.agent.ses_w"}`), "", "", errAmbiguousFrameKey, true},
-		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", errPrototypeFrameKey, true},
+		{"a repeated topic key", []byte(`{"topic":"` + topic + `","topic":"notifications.agent.ses_w"}`), "", "", githubevent.ErrAmbiguousKey, true},
+		{"a __proto__ key", []byte(`{"__proto__":{"topic":"` + topic + `"}}`), "", "", githubevent.ErrPrototypeKey, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			frame, relayErr := readRoleFrame(tc.data)
@@ -59,12 +62,12 @@ func TestTheEdgeAndTheRelayReadAFramesFieldsAlike(t *testing.T) {
 			}
 			for _, field := range []struct{ key, want string }{{"topic", tc.topic}, {"role", tc.role}} {
 				wantErr := tc.withheld
-				if field.key == "role" && !errors.Is(tc.withheld, errPrototypeFrameKey) {
+				if field.key == "role" && !errors.Is(tc.withheld, githubevent.ErrPrototypeKey) {
 					wantErr = nil
 				}
-				value, named, err := exactFrameField(tc.data, field.key)
+				value, named, err := githubevent.ExactField(tc.data, field.key)
 				if !errors.Is(err, wantErr) || (err != nil) != (wantErr != nil) {
-					t.Fatalf("exactFrameField(%s, %q) answers %v, want %v", tc.data, field.key, err, wantErr)
+					t.Fatalf("githubevent.ExactField(%s, %q) answers %v, want %v", tc.data, field.key, err, wantErr)
 				}
 				if err != nil {
 					continue

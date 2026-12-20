@@ -67,6 +67,7 @@ go_library(
         "subject_messages_since.go",
         "takeover.go",
         "testhooks.go",
+        "without_reconnect.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/bus",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -343,6 +344,7 @@ go_test(
         "window_pin_handshake_test.go",
         "window_request_life_test.go",
         "window_request_test.go",
+        "without_reconnect_live_test.go",
         "write_deadline_test.go",
     ],
     data = glob(["testdata/**"]) + [

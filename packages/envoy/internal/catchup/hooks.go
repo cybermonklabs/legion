@@ -9,9 +9,7 @@ import (
 
 // hooks are the points at which a test of this package watches a replica's work or holds it, so a
 // test makes a reader busy, a read slow or an answer late on purpose rather than by timing luck. The
-// package's own tests set them on a Config (export_test.go); in production every function is nil
-// and retentionTTL, visibilityFreshness and unansweredGrace are zero, and the service runs as if
-// none were there.
+// package's own tests set them on a Config (export_test.go); production leaves them unset.
 // Each function is called on the run's own goroutine, with the run's context, which a stop ends,
 // or with the narrower bound its point runs under; a hook that holds the run returns once that
 // context ends.
@@ -58,6 +56,10 @@ type hooks struct {
 	// stored here lands after those reads, so the service's write is refused and decides again on
 	// it.
 	recordWriting func(ctx context.Context, subject string)
+	// bucketWriting is called by writeHead and storeFenced just before their append to
+	// envoy_context_records, after every read the append is conditional on, with the key's subject:
+	// a test holds the attempt there across a writer hold and restore of the bucket.
+	bucketWriting func(ctx context.Context, subject string)
 	// noticePublishing is called once a dead-letter record that names a notice is durable, before
 	// the service publishes the notice under the nonce that record holds, with the dead-letter
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
@@ -81,6 +83,7 @@ type hooks struct {
 	// unansweredGrace takes the place of unansweredWriteGrace in the resolution of an unanswered
 	// ordinary write, so a test need not wait 30 seconds for a write it held back; zero keeps it.
 	unansweredGrace time.Duration
+	pinnedURLs      []string
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -138,6 +141,12 @@ func (h hooks) notificationHeard(ctx context.Context, subject string) bool {
 func (h hooks) recordWrites(ctx context.Context, subject string) {
 	if h.recordWriting != nil {
 		h.recordWriting(ctx, subject)
+	}
+}
+
+func (h hooks) bucketWrites(ctx context.Context, subject string) {
+	if h.bucketWriting != nil {
+		h.bucketWriting(ctx, subject)
 	}
 }
 

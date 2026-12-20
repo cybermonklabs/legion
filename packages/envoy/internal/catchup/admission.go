@@ -6,12 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -185,8 +184,8 @@ func (s *Service) readAdmission(ctx context.Context, records *contextRecords) er
 // resolveWrites decides records' awaiting writes against what the stores show now, at their
 // leaders. A write whose answer never came is decided by its read-back (readBack): found, it waits
 // for the source at its revision; refused by another write, or found by no read-back within the
-// grace after its attempt ended, it was not stored. Each write at or below the newest revision the
-// source stored in ENVOY_NOTIFICATIONS in the current epoch (sourcedThrough) is then marked stored.
+// grace after its attempt ended, it was not stored. Each write at or below the last sourced revision
+// (lastSourcedRevision) is then marked stored.
 func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) error {
 	records.resolveMu.Lock()
 	defer records.resolveMu.Unlock()
@@ -222,7 +221,7 @@ func (s *Service) resolveWrites(ctx context.Context, records *contextRecords) er
 	if !known {
 		return nil
 	}
-	through, held, err := s.sourcedThrough(ctx)
+	through, held, err := s.lastSourcedRevision(ctx, s.store)
 	if err != nil || !held {
 		return err
 	}
@@ -262,39 +261,24 @@ func (s *Service) readBack(ctx context.Context, a *awaitingWrite) (bool, error) 
 	}
 }
 
-// sourcedThrough is the newest revision of the bucket the source stored in ENVOY_NOTIFICATIONS, read
-// at the stream's leader as the newest message of the head and sync subjects, and false where that
-// message is none the current epoch's source stored. The source stores the bucket's head and sync
-// records in the bucket's order, so every one at or below that revision is stored.
-func (s *Service) sourcedThrough(ctx context.Context) (uint64, bool, error) {
-	epoch, err := s.currentHeadEpoch(ctx)
+// lastSourcedRevision is the newest revision of the bucket the source stored in ENVOY_NOTIFICATIONS
+// through an epoch's consumer that a landing counts now (headEpoch.lastSourced), and held false where
+// the newest record of the head and sync subjects is none such.
+func (s *Service) lastSourcedRevision(ctx context.Context, conn *bus.Client) (revision uint64, held bool, err error) {
+	epoch, err := s.currentHeadEpoch(ctx, conn)
 	if err != nil {
 		return 0, false, err
 	}
-	newest, err := s.store.LastBySubject(ctx, bus.Stream, native.ContextPrefix+">")
-	if errors.Is(err, bus.ErrNoMessage) {
-		return 0, false, nil
-	}
-	if err != nil {
-		return 0, false, fmt.Errorf("read the newest record of %s>: %w", native.ContextPrefix, err)
-	}
-	revision, hash, ok := sourceOrigin(newest.Header)
-	if !ok || !epoch.current(headRecord{epoch: hash}) {
-		return 0, false, nil
-	}
-	return revision, true, nil
+	return epoch.lastSourced(ctx, conn)
 }
 
 // recordCharge is the stored size in ENVOY_NOTIFICATIONS of the record the bucket's source stores on
 // subject for a write of body to the key whose subject is keySubject at revision: the body, the
 // source's one header, the subject and the record's overhead (softlimit.StoredSize). The header is
-// the one the source writes (nats-server v2.15.1 stream.go, genSourceHeader), with its two hashes
-// at their fixed length, since only their length counts.
+// the source's in its cross-account form (contextstate.ChargedSourceHeader), the longer one, since
+// the bucket can move into another account between the charge and the store.
 func recordCharge(subject, keySubject string, revision uint64, body []byte) uint64 {
-	hash := strings.Repeat("0", sourceHashBytes)
-	header := contextRecordsStream + ":C=" + hash + " " + strconv.FormatUint(revision, 10) + " " +
-		headSourceFilters + " " + headSourceDestinations + " " + keySubject + " " + hash
-	return softlimit.StoredSize(subject, map[string][]string{streamSourceHeader: {header}}, body)
+	return softlimit.StoredSize(subject, map[string][]string{streamSourceHeader: {contextstate.ChargedSourceHeader(keySubject, revision)}}, body)
 }
 
 // headCharge is recordCharge of a write of body to context cid of session sid's head key.
