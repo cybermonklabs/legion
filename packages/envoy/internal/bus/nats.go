@@ -273,9 +273,11 @@ func WithAfterPublishTransport(after func(topic string, jetStream bool)) Connect
 // keeper after it (keepStream). Neither ever lowers a deployed limit, so an operator's raise of a
 // full stream stands and programs with different limits leave the largest; lowering one is an
 // operator step once every program's setting is lowered. A full stream refuses a new publish
-// (ErrStreamFull) and keeps every stored message, which leaves only by age, so the limit must sit
-// above what the stream takes in its age. 0, the default, sets none: the stream is created with no
-// byte limit, and a deployed stream keeps the limit it has.
+// (ErrStreamFull) and drops no stored message to make room: under limits retention a message
+// leaves only by age, and under interest retention a GitHub CI copy can also leave once every
+// consumer that covers it acknowledged it, so the limit must sit above what the stream keeps in its
+// age. 0, the default, sets none: the stream is created with no byte limit, and a deployed stream
+// keeps the limit it has.
 func WithStreamMaxBytes(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
 }
@@ -1578,8 +1580,20 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 func (c *Client) holdRetentionLogged(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) {
 	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
 	defer cancel()
-	if _, err := c.holdRetention(withReadLimit(ctx), conn, js, c.streamConfig, at == atStart); err != nil {
+	if err := c.holdRetention(withReadLimit(ctx), conn, js, c.streamConfig, at == atStart); err != nil {
 		c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),
+			slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+	}
+}
+
+// createRetentionDurableFirstLogged is createRetentionDurableFirst with the stream's own hang guard
+// and read limit, before an ensure writes the stream. Its failure is logged at WARN and returned to
+// no one: holdRetention makes the durable again after the ensure.
+func (c *Client) createRetentionDurableFirstLogged(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext) {
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
+	defer cancel()
+	if err := c.createRetentionDurableFirst(withReadLimit(ctx), conn, js, c.streamConfig); err != nil {
+		c.log().Warn("envoy nats retention durable not created before the stream's ensure", slog.String("name", c.name),
 			slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
 	}
 }
@@ -1622,6 +1636,7 @@ func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nat
 		return err
 	}
 	js = c.readsOwnRefusals(conn, js)
+	c.createRetentionDurableFirstLogged(ctx, conn, js)
 	if err := c.ensureStream(ctx, js, defaultsAnUnsetCap, at); err != nil {
 		return err
 	}

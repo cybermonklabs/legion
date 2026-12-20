@@ -1080,12 +1080,15 @@ func versionNumber(field string) int {
 // (WithReplicas) and byte limit (WithStreamMaxBytes). Its age equals the duplicate window by
 // construction: the dashboard promises a same-mode retry cannot deliver twice for exactly as long
 // as the stream can still recognise the repeat, and a deployment where the two differed would break
-// that promise. The stream recognises a repeat by its record of message ids, which keeps each id
-// for the whole window whether or not the message is still stored (nats-server v2.15.4
-// server/stream.go, purgeMsgIds).
+// that promise. The stream recognises a repeat by its record of message ids. While a server runs,
+// that record keeps each id for the whole window, also after interest retention removed the
+// message (nats-server v2.15.4 server/stream.go, purgeMsgIds); a server that starts again rebuilds
+// it from the stored messages only (rebuildDedupe), so a GitHub CI copy removed before the restart
+// is no longer recognised as a repeat: a reader of CI copies must dedupe them by delivery id.
 //
-// A stream starts with limits retention. WithInterestRetention switches it only after the unread
-// durable covers the non-CI subjects. A full stream refuses new messages (DiscardNew).
+// A stream starts with limits retention. WithInterestRetention switches it only after this
+// generation's retention durable (RetentionDurable) covers every non-CI subject. A full stream
+// refuses new messages (DiscardNew).
 //
 // It carries the consumer cap (streamMaxConsumers) as well, which a create takes on every
 // nats-server; an update that changes a deployed stream's cap needs streamMaxConsumersFloor or

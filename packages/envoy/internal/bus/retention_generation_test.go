@@ -4,20 +4,31 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// interestStreamOfGeneration creates the stream at one copy, stamped with generation, publishes one
-// message on each non-CI subject, and switches the stream to interest retention once each durable
-// of durables exists, so those messages are held only by those durables.
-func interestStreamOfGeneration(t *testing.T, js nats.JetStreamContext, generation int, durables ...nats.ConsumerConfig) []uint64 {
+// interestStream is the stream interestStreamOfGeneration creates: stamped with generation, at
+// replicas copies, carrying subjects.
+type interestStream struct {
+	generation, replicas int
+	subjects             []string
+}
+
+// interestStreamOfGeneration creates the stream as settings says, publishes one message on each of
+// four non-CI subjects, and switches the stream to interest retention once each durable of
+// durables exists, so those messages are held only by those durables.
+func interestStreamOfGeneration(t *testing.T, js nats.JetStreamContext, settings interestStream, durables ...nats.ConsumerConfig) []uint64 {
 	t.Helper()
 	cfg := *streamCfg
-	cfg.Replicas = 1
-	cfg.Metadata = map[string]string{streamGenerationKey: fmt.Sprint(generation)}
+	cfg.Replicas = settings.replicas
+	cfg.Subjects = settings.subjects
+	cfg.Metadata = map[string]string{streamGenerationKey: fmt.Sprint(settings.generation)}
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +57,9 @@ func interestStreamOfGeneration(t *testing.T, js nats.JetStreamContext, generati
 	requireStored(t, js, stored)
 	return stored
 }
+
+// thisGeneration is a stream this build stamped, at one copy.
+var thisGeneration = interestStream{generation: streamConfigGeneration, replicas: 1, subjects: streamCarriedSubjects}
 
 func requireStored(t *testing.T, js nats.JetStreamContext, stored []uint64) {
 	t.Helper()
@@ -76,20 +90,78 @@ func lowerRetentionDurable() nats.ConsumerConfig {
 }
 
 // A start creates its generation's durable, then deletes the lower generation's, and every message
-// the lower one held stays stored.
+// the lower one held stays stored, on a stream of one copy and of three.
 func TestAStartCreatesItsRetentionDurableBeforeItDeletesTheLower(t *testing.T) {
 	t.Parallel()
+	for _, replicas := range []int{1, 3} {
+		t.Run(fmt.Sprintf("%d copies", replicas), func(t *testing.T) {
+			t.Parallel()
+			cluster, js := startClusterJetStream(t)
+			settings := thisGeneration
+			settings.replicas = replicas
+			stored := interestStreamOfGeneration(t, js, settings, lowerRetentionDurable())
+			startOnCluster(t, cluster, answered(t, WithReplicas(replicas), WithInterestRetention(true))...)
+			own := fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
+			if _, err := js.ConsumerInfo(Stream, own); err != nil {
+				t.Fatalf("this generation's retention durable %s: %v", own, err)
+			}
+			if _, err := js.ConsumerInfo(Stream, lowerRetentionDurable().Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
+				t.Fatalf("the lower retention durable after the start: %v; want it deleted", err)
+			}
+			requireStored(t, js, stored)
+		})
+	}
+}
+
+// A start on an interest stream a lower generation stamped creates its retention durable before
+// it writes the stream, so no message on a subject the write adds arrives while no durable covers
+// it. The row reads the order of the start's JetStream requests off the hub, and stores a message
+// on the added subject after the start.
+func TestAStartCreatesItsRetentionDurableBeforeItWritesTheStream(t *testing.T) {
+	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	stored := interestStreamOfGeneration(t, js, streamConfigGeneration, lowerRetentionDurable())
+	const added = "notifications.whatsapp.>"
+	older := interestStream{
+		generation: streamConfigGeneration - 1,
+		replicas:   1,
+		subjects:   slices.DeleteFunc(slices.Clone(streamCarriedSubjects), func(s string) bool { return s == added }),
+	}
+	stored := interestStreamOfGeneration(t, js, older, lowerRetentionDurable())
+	sniffer := testnats.Connect(t, cluster.URLs()[0])
+	requests := make(chan *nats.Msg, 256)
+	for _, subject := range []string{"$JS.API.STREAM.UPDATE." + Stream, "$JS.API.CONSUMER.CREATE." + Stream + ".>"} {
+		if _, err := sniffer.ChanSubscribe(subject, requests); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := sniffer.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
 	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
-	own := fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
-	if _, err := js.ConsumerInfo(Stream, own); err != nil {
-		t.Fatalf("this generation's retention durable %s: %v", own, err)
+	createDurable := "$JS.API.CONSUMER.CREATE." + Stream + "." + RetentionDurable
+	var order []string
+	testwait.Until(t, "the start's durable create and stream update on the hub", func() ([]string, bool) {
+		for {
+			select {
+			case msg := <-requests:
+				order = append(order, msg.Subject)
+				continue
+			default:
+			}
+			break
+		}
+		return order, slices.Contains(order, createDurable) && slices.ContainsFunc(order, func(s string) bool { return strings.HasPrefix(s, "$JS.API.STREAM.UPDATE.") })
+	})
+	created := slices.Index(order, createDurable)
+	updated := slices.IndexFunc(order, func(s string) bool { return strings.HasPrefix(s, "$JS.API.STREAM.UPDATE.") })
+	if created > updated {
+		t.Fatalf("requests %v: the stream was written before %s was created", order, RetentionDurable)
 	}
-	if _, err := js.ConsumerInfo(Stream, lowerRetentionDurable().Durable); !errors.Is(err, nats.ErrConsumerNotFound) {
-		t.Fatalf("the lower retention durable after the start: %v; want it deleted", err)
+	ack, err := js.Publish("notifications.whatsapp.chat.message", []byte("added"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	requireStored(t, js, stored)
+	requireStored(t, js, append(stored, ack.Sequence))
 }
 
 // An older pod that creates its lower durable again during a roll changes no stored message, and
@@ -97,7 +169,7 @@ func TestAStartCreatesItsRetentionDurableBeforeItDeletesTheLower(t *testing.T) {
 func TestALowerRetentionDurableMadeAgainIsDeletedAtTheNextStart(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
-	stored := interestStreamOfGeneration(t, js, streamConfigGeneration, RetentionDurableConfig())
+	stored := interestStreamOfGeneration(t, js, thisGeneration, RetentionDurableConfig())
 	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
 	lower := lowerRetentionDurable()
 	if _, err := js.AddConsumer(Stream, &lower); err != nil {
@@ -117,7 +189,7 @@ func TestALowerRetentionDurableThatKeepsMoreIsLeftWithAWarning(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	lower := lowerRetentionDurable()
 	lower.FilterSubjects = append(lower.FilterSubjects, "notifications.github.*.*.ci.>")
-	stored := interestStreamOfGeneration(t, js, streamConfigGeneration, lower)
+	stored := interestStreamOfGeneration(t, js, thisGeneration, lower)
 	logs := captureLogs()
 	startOnCluster(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
 	if _, err := js.ConsumerInfo(Stream, lower.Durable); err != nil {
@@ -138,7 +210,9 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	newer := RetentionDurableConfig()
 	newer.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration+1)
 	newer.FilterSubjects = append(newer.FilterSubjects, "notifications.envoy.future.>")
-	stored := interestStreamOfGeneration(t, js, streamConfigGeneration+1, newer)
+	settings := thisGeneration
+	settings.generation = streamConfigGeneration + 1
+	stored := interestStreamOfGeneration(t, js, settings, newer)
 	startOnCluster(t, cluster, answered(t, WithInterestRetention(true))...)
 	info, err := js.ConsumerInfo(Stream, newer.Durable)
 	if err != nil {
@@ -153,7 +227,8 @@ func TestAnOlderBuildBesideANewerChangesNothingTheNewerHolds(t *testing.T) {
 	requireStored(t, js, stored)
 }
 
-// Two starts of one build that create the durable together both succeed.
+// Two starts of one build that create the durable together both succeed, and neither takes the
+// other's durable for one of another configuration.
 func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -163,6 +238,7 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
+	logs := captureLogs()
 	var wg sync.WaitGroup
 	gate := make(chan struct{})
 	clients := make(chan *Client, 2)
@@ -170,7 +246,7 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	for range 2 {
 		wg.Go(func() {
 			<-gate
-			client, err := ConnectOwningStream(cluster.URLs(), answered(t)...)
+			client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithLogger(logs.logger))...)
 			if err != nil {
 				failures <- err
 				return
@@ -194,10 +270,13 @@ func TestTwoStartsOfOneBuildBothCreateItsRetentionDurable(t *testing.T) {
 	if _, err := js.ConsumerInfo(Stream, fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)); err != nil {
 		t.Fatalf("this generation's retention durable: %v", err)
 	}
+	if records := logs.recordsWithMsg(t, "envoy nats retention durable differs from this build; the stream's retention is left as it is"); len(records) != 0 {
+		t.Fatalf("records = %v; want no start to take the durable for another configuration", records)
+	}
 }
 
 // A durable of this build's name with other filters is neither updated nor taken for this build's:
-// the stream stays at limits retention and the start logs it at ERROR.
+// the stream stays at limits retention, and the start logs it once at ERROR.
 func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) {
 	t.Parallel()
 	cluster, js := startClusterJetStream(t)
@@ -207,15 +286,15 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 	if _, err := js.AddStream(&cfg); err != nil {
 		t.Fatal(err)
 	}
-	keeper := RetentionDurableConfig()
-	keeper.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
-	keeper.FilterSubjects = slices.DeleteFunc(keeper.FilterSubjects, func(s string) bool { return s == "notifications.dispatch.>" })
-	if _, err := js.AddConsumer(Stream, &keeper); err != nil {
+	durable := RetentionDurableConfig()
+	durable.Durable = fmt.Sprintf("keep-to-max-age-g%d", streamConfigGeneration)
+	durable.FilterSubjects = slices.DeleteFunc(durable.FilterSubjects, func(s string) bool { return s == "notifications.dispatch.>" })
+	if _, err := js.AddConsumer(Stream, &durable); err != nil {
 		t.Fatal(err)
 	}
 	logs := captureLogs()
 	startOnCluster(t, cluster, answered(t, WithInterestRetention(true), WithLogger(logs.logger))...)
-	info, err := js.ConsumerInfo(Stream, keeper.Durable)
+	info, err := js.ConsumerInfo(Stream, durable.Durable)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +305,7 @@ func TestADifferingRetentionDurableIsNotUpdatedAndBlocksTheSwitch(t *testing.T) 
 		t.Fatalf("retention = %s; want limits while the durable differs", got)
 	}
 	records := logs.recordsWithMsg(t, "envoy nats retention durable differs from this build; the stream's retention is left as it is")
-	if len(records) == 0 || records[0]["level"] != "ERROR" {
-		t.Fatalf("records = %v; want an ERROR", records)
+	if len(records) != 1 || records[0]["level"] != "ERROR" {
+		t.Fatalf("records = %v; want one ERROR", records)
 	}
 }

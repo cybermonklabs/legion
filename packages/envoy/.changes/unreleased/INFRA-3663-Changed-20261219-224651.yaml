@@ -1,5 +1,5 @@
 kind: Changed
-body: The listener can opt into interest retention for notification CI copies after all consumers support it, while retaining other notifications for up to 72 hours.
+body: With `ENVOY_NOTIFICATIONS_RETENTION=interest`, the listener creates the durable `keep-to-max-age-g<stream generation>` over every stream subject except `notifications.github.*.*.ci.>`, then switches `ENVOY_NOTIFICATIONS` to interest retention, so a GitHub CI copy leaves once every consumer that covers it acknowledges it and every other message stays up to 72 hours as before. The default stays limits retention.
 time: 2026-12-19T22:46:51Z
 custom:
   Issue: INFRA-3663

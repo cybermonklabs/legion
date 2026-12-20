@@ -162,8 +162,7 @@ func (c *Client) keepPass(cfg *nats.StreamConfig, buckets []string) {
 	}
 	if err == nil {
 		err = c.keeperStep(ctx, func(ctx context.Context) error {
-			_, err := c.holdRetention(ctx, c.Connection(), js, cfg, false)
-			return err
+			return c.holdRetention(ctx, c.Connection(), js, cfg, false)
 		})
 		if err != nil && !c.stopped() {
 			c.log().Warn("envoy nats stream retention not switched; the keeper tries again", slog.String("name", c.name),

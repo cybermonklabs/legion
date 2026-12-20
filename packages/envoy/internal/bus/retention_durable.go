@@ -69,10 +69,12 @@ func RetentionDurableConfig() nats.ConsumerConfig {
 	}
 }
 
-// retentionHold remembers a grant's refusal of the retention durable, after which the client asks
-// no more.
+// retentionHold is what the owning client's retention steps remember: a grant's refusal of the
+// retention durable, after which they ask no more, and whether a durable of this build's name with
+// another configuration was already logged, so the keeper's passes log it once.
 type retentionHold struct {
-	refused atomic.Bool
+	refused       atomic.Bool
+	differsLogged atomic.Bool
 }
 
 var errRetentionDurableDiffers = errors.New("exists with filters or settings this build does not declare")
@@ -152,46 +154,85 @@ func retireOlderRetentionDurables(ctx context.Context, logger *slog.Logger, js n
 	return nil
 }
 
-// holdRetention creates this build's retention durable on nc, at a start (retire) deletes the
+// ensureRetentionDurableLogged ensures this build's retention durable (ensureRetentionDurable) on
+// the stream info read. It reports whether the durable is this build's. A grant that refuses the
+// durable is remembered and logged once, at WARN only when cfg asks for interest retention the
+// stream does not have yet. A durable of this build's name with another configuration is logged
+// once at ERROR. Neither is returned as an error, so a keeper pass does not log them again.
+func (c *Client) ensureRetentionDurableLogged(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, info *nats.StreamInfo, cfg *nats.StreamConfig) (bool, error) {
+	err := c.ensureRetentionDurable(ctx, nc, js)
+	switch {
+	case err == nil:
+		return true, nil
+	case grantRefused(err) || errors.Is(err, ErrPublishDenied):
+		c.retention.refused.Store(true)
+		level := slog.LevelInfo
+		if cfg.Retention == nats.InterestPolicy && info.Config.Retention != nats.InterestPolicy {
+			level = slog.LevelWarn
+		}
+		c.log().Log(ctx, level, "envoy nats stream retention left as it is: this user's grant does not reach its retention durable",
+			slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("retention", info.Config.Retention.String()), slog.String("error", err.Error()))
+		return false, nil
+	case errors.Is(err, errRetentionDurableDiffers):
+		if !c.retention.differsLogged.Swap(true) {
+			c.log().Error("envoy nats retention durable differs from this build; the stream's retention is left as it is",
+				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
+		}
+		return false, nil
+	}
+	return false, err
+}
+
+// createRetentionDurableFirst creates this build's retention durable before a start or a
+// reconnect writes the stream, when the stream exists and no newer generation stamped it. A
+// stream that runs interest retention would otherwise drop each message on a subject that write
+// adds until the durable exists. nats-server takes a filter on a subject the stream does not
+// carry yet. A stream that does not exist yet is created at limits retention (ensureStreamWithConfig),
+// and holdRetention makes the durable after it.
+func (c *Client) createRetentionDurableFirst(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, cfg *nats.StreamConfig) error {
+	if c.retention.refused.Load() {
+		return nil
+	}
+	info, err := readAgain(ctx, c.log(), Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) > streamConfigGeneration {
+		return nil
+	}
+	_, err = c.ensureRetentionDurableLogged(ctx, nc, js, info, cfg)
+	return err
+}
+
+// holdRetention ensures this build's retention durable on nc, at a start (retire) deletes the
 // lower generations' durables it covers, and then, when cfg asks for interest retention, switches
 // the stream to it. The durable exists before the switch, so the switch removes no non-CI message.
 // A build leaves the durables and the retention alone on a stream another generation stamped.
-func (c *Client) holdRetention(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, cfg *nats.StreamConfig, retire bool) (bool, error) {
+func (c *Client) holdRetention(ctx context.Context, nc *nats.Conn, js nats.JetStreamContext, cfg *nats.StreamConfig, retire bool) error {
 	if c.retention.refused.Load() {
-		return false, nil
+		return nil
 	}
 	logger := c.log()
 	info, err := readAgain(ctx, logger, Stream+" STREAM.INFO", readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
 	if err != nil {
-		return false, err
+		return err
 	}
 	if MetadataGeneration(info.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
-		return false, nil
+		return nil
 	}
-	if err := c.ensureRetentionDurable(ctx, nc, js); err != nil {
-		if grantRefused(err) || errors.Is(err, ErrPublishDenied) {
-			c.retention.refused.Store(true)
-			level := slog.LevelInfo
-			if info.Config.Retention != cfg.Retention {
-				level = slog.LevelWarn
-			}
-			logger.Log(ctx, level, "envoy nats stream retention left as it is: this user's grant does not reach its retention durable",
-				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("retention", info.Config.Retention.String()), slog.String("error", err.Error()))
-			return false, nil
-		}
-		if errors.Is(err, errRetentionDurableDiffers) {
-			logger.Error("envoy nats retention durable differs from this build; the stream's retention is left as it is",
-				slog.String("stream", Stream), slog.String("durable", RetentionDurable), slog.String("error", err.Error()))
-		}
-		return false, err
+	if ours, err := c.ensureRetentionDurableLogged(ctx, nc, js, info, cfg); !ours || err != nil {
+		return err
 	}
 	if retire {
 		if err := retireOlderRetentionDurables(ctx, logger, js); err != nil {
-			return false, err
+			return err
 		}
 	}
 	if cfg.Retention != nats.InterestPolicy || info.Config.Retention == cfg.Retention {
-		return false, nil
+		return nil
 	}
 	retained := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
 		if MetadataGeneration(current.Config.Metadata, streamGenerationKey) != streamConfigGeneration {
@@ -206,12 +247,12 @@ func (c *Client) holdRetention(ctx context.Context, nc *nats.Conn, js nats.JetSt
 	})
 	switch {
 	case err != nil:
-		return false, refusedSettings(err, &update.from.Config, &update.sent)
+		return refusedSettings(err, &update.from.Config, &update.sent)
 	case update.declined:
-		return false, nil
+		return nil
 	}
 	logger.Info("envoy nats stream retention switched; the retention durable keeps every non-CI message to the stream's age",
 		slog.String("stream", Stream), slog.String("from", update.from.Config.Retention.String()), slog.String("to", cfg.Retention.String()),
 		slog.String("durable", RetentionDurable), slog.Any("filters", compiledRetentionFilters))
-	return true, nil
+	return nil
 }
