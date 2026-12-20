@@ -969,7 +969,7 @@ func (r *liveRig) runtimeOptions(address string, ln *stream.Listener) Options {
 		providerKeys[liveAnthropicKeyVariable] = liveAnthropicKeyVariable
 	}
 	opts := Options{
-		Namespace: r.env.namespace, Project: r.env.project, Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
+		Namespace: r.env.namespace, Project: r.env.project, DispatchProject: r.env.project, Image: r.env.image, StorageClass: r.env.storageClass, IssueVolume: liveIssueVolume,
 		Resources: r.liveResources(),
 		StreamURL: address,
 		Tools: Tools{

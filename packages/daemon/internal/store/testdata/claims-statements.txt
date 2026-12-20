@@ -94,7 +94,7 @@ internal/store Store.IssuesClaimsTx 1 issues
 internal/store Store.LeftPodTurned 1 issue
 internal/store Store.LeftPods 1 issue-probe
 internal/store Store.LiveClaimsTx 1 live
-internal/store Store.LongClaimIssues 1 project
+internal/store Store.LongClaimIssues 1 shown
 internal/store Store.MergedHeads 1 issue
 internal/store Store.OwedLaunchesWithNoIssueRecord 1 token
 internal/store Store.PausePodHoldOf 1 issue
