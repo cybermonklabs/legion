@@ -467,7 +467,7 @@ func (c *actorRowCase) buildIssueDesignGatesV1() identifierBuiltRequest {
 			"gates": []map[string]any{{"step": "spec", "artifact_id": issue.PrimaryArtifactID}},
 			"actor": c.actorMap(),
 		},
-		sources: actorRowIssueSources,
+		sources: actorRowDesignGateSources,
 		stored:  c.storedCount(`SELECT count(*) FROM design_gates WHERE issue = $1 AND step = 'spec'`, issue.Key),
 	})
 }

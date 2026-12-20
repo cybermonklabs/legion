@@ -27,7 +27,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -787,6 +789,7 @@ var actorRowOwnedBy = map[string]string{
 	"definitions":                `id::text = ANY($4)`,
 	"issue_role_holders":         `issue_key IN ` + actorRowCaseIssues,
 	"issue_role_session_holders": `issue_key IN ` + actorRowCaseIssues,
+	"design_gate_publications":   `issue IN ` + actorRowCaseIssues,
 	"asks":                       `id IN ` + actorRowCaseAsks,
 	"ask_followers":              `ask_id IN ` + actorRowCaseAsks,
 	"comments":                   `id IN ` + actorRowCaseComments,
@@ -952,6 +955,13 @@ var (
 	actorRowIssueSources = actorRowJoin(
 		[]actorRowSource{actorRowID("artifacts", "id")},
 		actorRowTimes("issues", "created_at", "updated_at", "claimed_at"),
+	)
+	// A design gate publish answers the published_at of the publication row it writes, the
+	// clock_timestamp() of that row's insert (writeDesignGates, api/issue_design_gates.go:310-311 at
+	// B 7e7470c1, :312-313 at H); W writes no such row and answers no such member.
+	actorRowDesignGateSources = actorRowJoin(
+		actorRowIssueSources,
+		actorRowTimes("design_gate_publications", "published_at"),
 	)
 	actorRowRoleHolderSources = actorRowJoin(
 		actorRowIssueSources,
@@ -1261,6 +1271,24 @@ func (c *actorRowCase) seedIssue() actorRowIssue {
 	c.recordSeed("issues.key", out.Key)
 	c.recordSeed("artifacts.id", out.PrimaryArtifactID)
 	return out
+}
+
+// awaitProjectTermStats waits, failing the case by the project's name once r4WindowSettleBound
+// passes, until the related-terms refresh that the seeded issue's related check started for the
+// case's new project has committed (identifierAwaitTermStatsRefresh). That refresh runs on its own
+// goroutine from the check's pick (ensureSearchTermStats, api/related_terms.go:729 and :434-450 at
+// B 7e7470c1 and H, :727 and :434-450 at W) and drops every search_term_queue row of the project its
+// statement's snapshot sees (searchTermStatsRebuild, :276-279 at W, B and H), so a queue row a later
+// seed writes stands at the request on each build only where that seed follows the commit.
+func (c *actorRowCase) awaitProjectTermStats() {
+	c.t.Helper()
+	served, err := c.stack.servingSince()
+	if err != nil {
+		c.t.Fatalf("%s %s/%s: read when the serving process registered: %v", c.stack.Role, c.entry.ID, c.form, err)
+	}
+	if err := identifierAwaitTermStatsRefresh(context.Background(), c.stack.Pool, served, c.project, r4WindowSettleBound); err != nil {
+		c.t.Fatalf("%s %s/%s: %v", c.stack.Role, c.entry.ID, c.form, err)
+	}
 }
 
 // recordIssueSearchSeeds records the ids the seeded issue's keyword and coverage rows name: its
@@ -2211,4 +2239,96 @@ func TestActorRowSingletonTimesBindTheirOwnRequestsRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestActorRowDesignGatePublishedAtBindsItsOwnPublication holds the published_at a design gate
+// publish answers to the publication row of the case's own issue on each side's own database,
+// written after that side's seeds and held to that side's own window, and the Content-Length the
+// time's text lengthens to the bodies the binding makes equal. The issue's sources without the
+// publication's, another case's publication time, the other side's time and a time of the case's
+// own row outside its side's window each leave $.published_at a difference.
+func TestActorRowDesignGatePublishedAtBindsItsOwnPublication(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	start := time.Date(2026, 12, 19, 23, 23, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(-4 * time.Second), End: start.Add(-2 * time.Second)}
+	// Go writes the left time with five digits of fraction and the right with six, so the two bodies
+	// differ in length by the time's text alone.
+	lAt, rAt := lWin.Start.Add(634570*time.Microsecond), rWin.Start.Add(491547*time.Microsecond)
+	type side struct {
+		stack *identifierRoleStack
+		rec   *actorRowRecord
+		other time.Time
+	}
+	open := func(role string, win identifierTimeWindow, at time.Time) side {
+		t.Helper()
+		database := storetest.Open(t)
+		pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(pool.Close)
+		other := at.Add(-time.Second)
+		for _, statement := range []string{
+			`insert into projects (key, name, default_assignee) values ('ARDG', 'ARDG', 'alice'), ('ARDH', 'ARDH', 'alice')`,
+			`insert into issues (key, project_key, number, title, created_by, rank) values
+				('ARDG-1', 'ARDG', 1, 'Gated', '{"kind":"session","id":"s"}', 'U'),
+				('ARDH-1', 'ARDH', 1, 'Another case''s', '{"kind":"session","id":"s"}', 'V')`,
+		} {
+			if _, err := pool.Exec(ctx, statement); err != nil {
+				t.Fatalf("%s: seed the issues: %v", role, err)
+			}
+		}
+		if _, err := pool.Exec(ctx, `insert into design_gate_publications (issue, published_at) values ('ARDG-1', $1), ('ARDH-1', $2)`, at, other); err != nil {
+			t.Fatalf("%s: seed the publications: %v", role, err)
+		}
+		return side{
+			stack: &identifierRoleStack{Role: role, Pool: pool},
+			rec:   &actorRowRecord{project: "ARDG", tag: "ardg", seededAt: win.Start.Add(-time.Second)},
+			other: other,
+		}
+	}
+	left, right := open("B", lWin, lAt), open("H", rWin, rAt)
+	compare := func(t *testing.T, sources []actorRowSource, lSent, rSent time.Time) identifierComparisonResult {
+		t.Helper()
+		body := func(at time.Time) []byte {
+			return []byte(`{"issue":"ARDG-1","gates":[{"step":"spec","artifact_id":"0195d1a0-3242-7000-8000-0000000000d1","holds":null}],"open":null,"published_at":"` +
+				at.Format(time.RFC3339Nano) + `"}` + "\n")
+		}
+		lBody, rBody := body(lSent), body(rSent)
+		built := identifierBuiltRequest{Method: http.MethodPut, IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}}
+		binder := newIdentifierIDBinder()
+		actorRowBindDifferences(t, &built, left.stack, right.stack, left.rec, right.rec,
+			httpAnswer{status: http.StatusOK, body: lBody}, httpAnswer{status: http.StatusOK, body: rBody}, binder, sources)
+		length := func(b []byte) http.Header { return http.Header{"Content-Length": {strconv.Itoa(len(b))}} }
+		return compareIdentifierAnswersUnrecorded(actRowEffectAnswer(lBody, length(lBody), lWin, nil, nil), actRowEffectAnswer(rBody, length(rBody), rWin, nil, nil),
+			identifierComparisonConfig{Mode: compareBToH, IDBinder: binder, IDPaths: built.IDPaths, TimestampPaths: built.TimestampPaths})
+	}
+	bound := func(res identifierComparisonResult, path, kind string) bool {
+		return slices.ContainsFunc(res.Bindings, func(b identifierBindingRecord) bool { return b.Path == path && b.Kind == kind })
+	}
+	t.Run("each-side's-own-publication-binds", func(t *testing.T) {
+		res := compare(t, actorRowDesignGateSources, lAt, rAt)
+		if !res.Equal || !bound(res, "$.published_at", "timestamp") || !bound(res, "header:Content-Length", "derived-content-length") {
+			t.Fatalf("each side's own publication time must bind $.published_at to its window and derive Content-Length: %v (bindings %v)", res.Differences, res.Bindings)
+		}
+	})
+	unbound := func(t *testing.T, res identifierComparisonResult) {
+		t.Helper()
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, "$.published_at ") }) {
+			t.Fatalf("$.published_at must stay a difference: %v", res.Differences)
+		}
+		t.Logf("differences: %v", res.Differences)
+	}
+	t.Run("the-issue's-sources-alone-fail", func(t *testing.T) { unbound(t, compare(t, actorRowIssueSources, lAt, rAt)) })
+	t.Run("another-case's-publication-fails", func(t *testing.T) { unbound(t, compare(t, actorRowDesignGateSources, lAt, right.other)) })
+	t.Run("the-other-side's-time-fails", func(t *testing.T) { unbound(t, compare(t, actorRowDesignGateSources, rAt, lAt)) })
+	t.Run("a-time-outside-its-window-fails", func(t *testing.T) {
+		late := lWin.End.Add(time.Minute)
+		if _, err := left.stack.Pool.Exec(ctx, `update design_gate_publications set published_at = $1 where issue = 'ARDG-1'`, late); err != nil {
+			t.Fatal(err)
+		}
+		unbound(t, compare(t, actorRowDesignGateSources, late, rAt))
+	})
 }
