@@ -377,15 +377,16 @@ func TestMergedStandsTable(t *testing.T) {
 			also: msDefects(Defect{Task: "m", Role: Reviewer, Head: "m1", Why: "Step 2 (reviewer) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-rev): review"})},
 		// Row 8 (a): c's own request for changes fails a, whose own pull request merged, and c's reviewer
-		// completes naming nothing. A request for changes decides nothing of work on main: no defect is
-		// recorded, c's reviewer is told once, and c's round waits as a round of work not on main does.
+		// completes naming nothing. a's work is on main, so GitHub does not decide c's step and c's report
+		// does (LEGION 2026-12-20 18:41Z): the request records no defect and is told c's reviewer once, and
+		// c's pass attests a and moves c on, waiting at its merge's gate for the read of its own head.
 		{name: "row8_a_own_rejection_a_merged",
 			start: msIntegration(PullRequestMerged, msDecision(DecisionChangesRequested, "c1"), nil),
 			event: NewReport(200, msReviewerReport("c", "c1", "rev-1")),
 			want: []string{"task a: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0",
-				"task c: at=1 state=running wait= pass=0 pull=open joinAttempt=1", "evidence a<-c read",
+				"task c: at=1 state=running wait=attestation pass=0 pull=open joinAttempt=1", "evidence a<-c pass",
 				"told attestation-failure-on-main L-7:3:c:1:1:task c's pull request:c1",
-				"effect " + msRequestOnMainC1, msRoundC},
+				"effect " + msRequestOnMainC1, "effect read_attestations", "effect end_step task=c result=passed returnedTo=0"},
 			also: msDefects()},
 		// The same completion naming a: the reviewer's fail of a stands, a's defect is recorded, and c
 		// goes on as after a pass, waiting at its merge's gate for the read of its own head.
