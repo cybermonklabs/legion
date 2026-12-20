@@ -305,10 +305,11 @@ def recoverCalls (s : State) (found : List String) : List Call → List Call × 
   | c :: cs => ((recoverCall s found c).1 :: (recoverCalls s found cs).1,
       (recoverCall s found c).2 ++ (recoverCalls s found cs).2)
 
-/-- A Compact not yet confirmed is still owed: its boundary is above the newest checkpoint and
-splits no call. -/
+/-- A Compact not yet confirmed is still owed: its boundary is above the newest checkpoint, covers
+no input of the open model call, and splits no call. -/
 def keepCompact (s : State) : Bool :=
   s.compacting && decide (s.floor < s.coversTo) && decide (s.coversTo ≤ s.seq) &&
+    (unanswered s == 0 || decide (s.coversTo < unanswered s)) &&
     validBoundary s.calls s.coversTo
 
 def recovered (s : State) (live exited : List String) : State × List Effect :=
