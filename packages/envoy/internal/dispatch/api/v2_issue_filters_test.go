@@ -4067,3 +4067,120 @@ func unkeyedChildReads(t *testing.T, plan json.RawMessage, planned map[string]bo
 	}
 	return unkeyed
 }
+
+// TestAUnionThatKeepsEveryIssueAnswersAsNoFilter holds the two unions the list reads as no filter
+// (answerIssueListV2) to keeping every issue their reader may read, over AccessTree with one issue
+// that resolves no priority, for a reader who sees both projects (Member) and one who may not read
+// the private one (Outsider), on both routes: the lists of each value of the union, read alone,
+// hold each issue of the list with no filter exactly once and no other issue, so
+// advances=none&advances=any and priority= of every level with none keep them all; and the union
+// itself answers the list with no filter, the same keys in the same order and the same total,
+// without continuation=true and through every page of its continuation. It runs over a database
+// whose fills of priority_members and issue_resolved read done, so the lists of each value read the
+// stored membership, and over one whose fills do not, so they walk the parent chain. Its control
+// reads priority= of every level without none, which the list does not read as no filter, and
+// requires it to answer fewer issues, so the partition and the comparison can fail.
+//
+// Base verdict: passes at the base commit, which tests each issue against each union's filter;
+// the base verdict of the union's index form is TestAPlainContinuedFirstPagePinsItsKeyStatementAlone's.
+func TestAUnionThatKeepsEveryIssueAnswersAsNoFilter(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	listenerURL := newFakeListenerServer(t, &fakeRoster{})
+	const limit = 100
+	for _, filled := range []bool{false, true} {
+		database := storetest.Open(t)
+		corpus, err := issuelistseed.Seed(ctx, database.Pool, issuelistseed.AccessTree)
+		if err != nil {
+			t.Fatalf("seed AccessTree: %v", err)
+		}
+		// AccessTree resolves a priority for every issue: a parentless issue of the public project
+		// with none of its own resolves none, so priority=none keeps an issue on both routes.
+		if tag, err := database.Pool.Exec(ctx, `update issues set priority = null
+			where key = (select key from issues where parent_key is null and project_key = $1 order by key limit 1)`, corpus.PublicProject); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("clear the priority of a parentless issue of %s: %v (%d rows)", corpus.PublicProject, err, tag.RowsAffected())
+		}
+		recordV2ChainFills(t, database, filled)
+		rig := newContinuationRig(t, database, listenerURL)
+		t.Run(fmt.Sprintf("fills done %t", filled), func(t *testing.T) {
+			requireUnionsAnswerAsNoFilter(t, rig, corpus, limit)
+		})
+	}
+}
+
+// requireUnionsAnswerAsNoFilter is TestAUnionThatKeepsEveryIssueAnswersAsNoFilter's check over one
+// rig, reading each list in pages of limit.
+func requireUnionsAnswerAsNoFilter(t *testing.T, rig *continuationRig, corpus issuelistseed.Corpus, limit int) {
+	t.Helper()
+	read := func(t *testing.T, reader, target string) ([]string, int) {
+		t.Helper()
+		items, total := fetchAllV2IssuePages(t, func(target string) *httptest.ResponseRecorder { return rig.serve(t, reader, target) }, target, limit)
+		return v2ItemKeys(items), total
+	}
+	readContinued := func(t *testing.T, reader, target string) ([]string, int) {
+		t.Helper()
+		var keys []string
+		total := -1
+		next := withQuery(target, "continuation=true&limit="+strconv.Itoa(limit))
+		for next != "" {
+			resp := rig.serve(t, reader, next)
+			if resp.Code != http.StatusOK {
+				t.Fatalf("GET %s: status=%d body=%s", next, resp.Code, resp.Body.String())
+			}
+			page := decodeV2IssueListPage(t, resp)
+			if page.Total == nil || (total >= 0 && *page.Total != total) {
+				t.Fatalf("GET %s: total %v, want %d on every page", next, page.Total, total)
+			}
+			total = *page.Total
+			keys = append(keys, pageKeys(page)...)
+			next = ""
+			if hasNextLink(resp) {
+				next, _ = nextTargetOf(t, resp)
+			}
+		}
+		return keys, total
+	}
+	unions := []struct {
+		name   string
+		values []string
+	}{
+		{"advances", []string{"advances=none", "advances=any"}},
+		{"priority", []string{"priority=0", "priority=1", "priority=2", "priority=3", "priority=none"}},
+	}
+	for _, reader := range []string{corpus.Member, corpus.Outsider} {
+		for _, path := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.PublicProject + "/issues"} {
+			t.Run(reader+" on "+path, func(t *testing.T) {
+				every, total := read(t, reader, path)
+				for _, union := range unions {
+					held := map[string]int{}
+					for _, value := range union.values {
+						keys, _ := read(t, reader, withQuery(path, value))
+						for _, key := range keys {
+							held[key]++
+						}
+					}
+					for _, key := range every {
+						if held[key] != 1 {
+							t.Errorf("%s: %s is in %d of the lists %v, want exactly one", union.name, key, held[key], union.values)
+						}
+						delete(held, key)
+					}
+					if len(held) > 0 {
+						t.Errorf("%s: the lists %v hold %d issues the list with no filter does not: %v", union.name, union.values, len(held), slices.Sorted(maps.Keys(held)))
+					}
+					query := strings.Join(union.values, "&")
+					if keys, got := read(t, reader, withQuery(path, query)); got != total || !slices.Equal(keys, every) {
+						t.Errorf("%s answers %d keys of total %d, want the %d of the list with no filter, in its order", query, len(keys), got, total)
+					}
+					if keys, got := readContinued(t, reader, withQuery(path, query)); got != total || !slices.Equal(keys, every) {
+						t.Errorf("%s with continuation=true answers %d keys of total %d through its pages, want the %d of the list with no filter, in its order", query, len(keys), got, total)
+					}
+				}
+				levels := "priority=0&priority=1&priority=2&priority=3"
+				if _, got := read(t, reader, withQuery(path, levels)); got >= total {
+					t.Errorf("control: %s answers %d of the list's %d issues, want fewer, so the partition and the comparison can fail", levels, got, total)
+				}
+			})
+		}
+	}
+}

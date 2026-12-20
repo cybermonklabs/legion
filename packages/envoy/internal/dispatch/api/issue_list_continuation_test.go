@@ -733,17 +733,16 @@ func requireKeyStatementTerms(t testing.TB, name, text string) {
 const asynchronousCommitText = `select set_config('synchronous_commit', 'off', true)`
 
 // aroundKeyStatement is the key statement named name between the settings a first page sends it
-// under (keyStatementSettings): the plan pins around the index form and a form filtered by a time
-// window (windowed), work_mem around any other key statement of the plain list, and none under
-// ancestor= or key=.
-func aroundKeyStatement(texts map[string]string, name string, windowed bool) []string {
+// under (keyStatementSettings): the plan pins around the index form, the planner's settings around
+// any other key statement of the plain list, and none under ancestor= or key=.
+func aroundKeyStatement(texts map[string]string, name string) []string {
 	switch {
 	case !strings.HasPrefix(name, "plain"):
 		return []string{texts[name]}
-	case strings.Contains(name, "_index_") || windowed:
+	case strings.Contains(name, "_index_"):
 		return []string{issueKeyStatementPinsStatement, texts[name], issueKeyStatementPinsRestoreStatement}
 	default:
-		return []string{issueKeyStatementWorkMemStatement, texts[name], issueKeyStatementWorkMemRestoreStatement}
+		return []string{issueKeyStatementPlannerStatement, texts[name], issueKeyStatementPlannerRestoreStatement}
 	}
 }
 
@@ -1125,7 +1124,7 @@ func TestEveryFirstPageReadPathKeepsItsWholeListAsAContinuation(t *testing.T) {
 				t.Errorf("the list of %d issues wrote %d chunk, want at least two so the row crosses a chunk boundary", len(want), len(stored.chunks))
 			}
 
-			inTransaction := aroundKeyStatement(texts, r.name, false)
+			inTransaction := aroundKeyStatement(texts, r.name)
 			if r.routeStatus {
 				inTransaction = append(inTransaction, texts["route_status_continued"])
 			}
@@ -1367,7 +1366,7 @@ func TestAFirstPageThatNeedsNoContinuationKeepsNothingAndSendsNoMoreStatements(t
 						prefix = "plain_project"
 					}
 					name := keyStatementName(prefix, false, false, false, false, routeStatus)
-					inTransaction := aroundKeyStatement(texts, name, false)
+					inTransaction := aroundKeyStatement(texts, name)
 					if len(decodeV2IssueListPage(t, opted.resp).Items) > 0 {
 						inTransaction = append(inTransaction, texts["key_paged"])
 					}
@@ -1635,7 +1634,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		if !committed.Load() {
 			t.Fatalf("the close of %s was never committed before a read by key", closed)
 		}
-		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_project_continued", false), byKeyText), closed, issues[closed].Status)
+		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_project_continued"), byKeyText), closed, issues[closed].Status)
 		if after := loadStoredIssues(t, database)[closed]; after.ClosedAt == nil {
 			t.Fatalf("%s is still open after its close committed", closed)
 		}
@@ -1661,7 +1660,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 		if !committed.Load() {
 			t.Fatalf("the unpin of %s was never committed before a read by key", unpinned)
 		}
-		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_pinned_continued", false), byKeyText), unpinned, issues[unpinned].Status)
+		requireSnapshot(t, answer, want, append(aroundKeyStatement(texts, "plain_pinned_continued"), byKeyText), unpinned, issues[unpinned].Status)
 	})
 
 	t.Run("route_status reads the roster once, before the transaction", func(t *testing.T) {
@@ -1693,7 +1692,7 @@ func TestAFirstPageReadsItsKeysInOneSnapshotWithItsPage(t *testing.T) {
 			t.Errorf("the first page called the listener %d times, want once", calls)
 		}
 		requireOneRead(t, "route_status=live", statements,
-			append(aroundKeyStatement(texts, "plain_routes_continued", false), texts["route_status_continued"], byKeyText), true)
+			append(aroundKeyStatement(texts, "plain_routes_continued"), texts["route_status_continued"], byKeyText), true)
 		requireSnapshot(t, continuationAnswer{resp: resp, statements: statements}, want, nil, "", "")
 	})
 }
@@ -3212,7 +3211,7 @@ func TestAContinuedFirstPageCommitsOnlyItsContinuationAsynchronously(t *testing.
 	const readerToken = "a-reader-token-reading-a-continued-list-asynchronously"
 	rig.broker.Says(readerToken, readOnlyToken(reader.jkt))
 	texts := builtV2IssueListTexts(rig.served)
-	want := append(aroundKeyStatement(texts, "plain_project_index_continued", false), texts["key_paged"])
+	want := append(aroundKeyStatement(texts, "plain_project_index_continued"), texts["key_paged"])
 
 	byPersonalToken := httptest.NewRequest(http.MethodGet, first, nil)
 	byPersonalToken.Header.Set("Authorization", "Bearer "+personal)
@@ -3383,12 +3382,14 @@ func TestAContinuedFirstPageKeepsItsAsynchronousCommitInsideItsTransaction(t *te
 }
 
 // planSettings are the settings a continued first page sets for its key statement alone
-// (keyStatementSettings): the three planner settings the plan pins turn off, and work_mem.
+// (keyStatementSettings): the three planner settings the plan pins turn off, work_mem and
+// random_page_cost.
 type planSettings struct {
-	seqScan    string
-	bitmapScan string
-	sort       string
-	workMem    string
+	seqScan        string
+	bitmapScan     string
+	sort           string
+	workMem        string
+	randomPageCost string
 }
 
 // observedPlanSettings is one statement a request sent on a connection together with the settings
@@ -3398,14 +3399,15 @@ type observedPlanSettings struct {
 	settings planSettings
 }
 
-// readPlanSettings reads enable_seqscan, enable_bitmapscan, enable_sort and work_mem on connection
+// readPlanSettings reads enable_seqscan, enable_bitmapscan, enable_sort, work_mem and
+// random_page_cost on connection
 // using a context without countedRead, so the probe itself runs no trace hook and adds no
 // statement to speedTrace.
 func readPlanSettings(t testing.TB, ctx context.Context, connection *pgx.Conn) planSettings {
 	t.Helper()
 	var got planSettings
-	if err := connection.QueryRow(ctx, `select current_setting('enable_seqscan'), current_setting('enable_bitmapscan'), current_setting('enable_sort'), current_setting('work_mem')`).Scan(
-		&got.seqScan, &got.bitmapScan, &got.sort, &got.workMem,
+	if err := connection.QueryRow(ctx, `select current_setting('enable_seqscan'), current_setting('enable_bitmapscan'), current_setting('enable_sort'), current_setting('work_mem'), current_setting('random_page_cost')`).Scan(
+		&got.seqScan, &got.bitmapScan, &got.sort, &got.workMem, &got.randomPageCost,
 	); err != nil {
 		t.Fatalf("read planner settings: %v", err)
 	}
@@ -3456,9 +3458,10 @@ func requirePlanPins(t testing.TB, label string, observed []observedPlanSettings
 
 // TestAPlainContinuedFirstPagePinsItsKeyStatementAlone holds the settings of a first page with
 // continuation=true to dispatch://INFRA-7641/spec ("The first page's statements"): the index form,
-// on both routes, and a list filtered by a time window, with or without route_status, send the plan
-// pins and their restore around the key statement; a list filtered otherwise, such as open=true or
-// route_status alone, sends work_mem and its restore; an ancestor= first page sends neither. Each
+// on both routes, and a union that keeps every issue, which reads as no filter, send the plan pins
+// and their restore around the key statement; any other list of the plain set, filtered by a time
+// window, open=true or route_status, sends the planner's settings (work_mem and random_page_cost)
+// and their restore; an ancestor= first page sends neither. Each
 // sends them in the batch that opens with the asynchronous commit, and every statement of the
 // request, its read by key among them, runs with the values the connection held before the
 // transaction (requirePlanPins). Its negative control runs a scratch hook that turns enable_seqscan
@@ -3514,7 +3517,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 
 	const window = "&updated_from=2000-01-01T00:00:00Z"
 	pins := [2]string{issueKeyStatementPinsStatement, issueKeyStatementPinsRestoreStatement}
-	workMem := [2]string{issueKeyStatementWorkMemStatement, issueKeyStatementWorkMemRestoreStatement}
+	planner := [2]string{issueKeyStatementPlannerStatement, issueKeyStatementPlannerRestoreStatement}
 	project := "/api/v2/projects/" + corpus.PublicProject + "/issues"
 	for _, row := range []struct {
 		name, target, keyName string
@@ -3522,11 +3525,13 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 	}{
 		{"plain index on /api/v2/issues", "/api/v2/issues?continuation=true&limit=5", "plain_index_continued", pins},
 		{"plain index on project route", project + "?continuation=true&limit=5", "plain_project_index_continued", pins},
-		{"a time window keeps the pins", "/api/v2/issues?continuation=true&limit=5" + window, "plain_continued", pins},
-		{"a time window keeps the pins under route_status", "/api/v2/issues?continuation=true&limit=5&route_status=" + model.RouteLive + window, "plain_routes_continued", pins},
-		{"open=true takes work_mem", "/api/v2/issues?continuation=true&limit=5&open=true", "plain_continued", workMem},
-		{"plain routes on /api/v2/issues take work_mem", "/api/v2/issues?continuation=true&limit=5&route_status=" + model.RouteLive, "plain_routes_continued", workMem},
-		{"plain routes on project route take work_mem", project + "?continuation=true&limit=5&route_status=" + model.RouteLive, "plain_project_routes_continued", workMem},
+		{"advances=none&advances=any reads as no filter", "/api/v2/issues?continuation=true&limit=5&advances=none&advances=any", "plain_index_continued", pins},
+		{"every priority level with none reads as no filter", project + "?continuation=true&limit=5&priority=0&priority=1&priority=2&priority=3&priority=none", "plain_project_index_continued", pins},
+		{"a time window takes the planner's settings", "/api/v2/issues?continuation=true&limit=5" + window, "plain_continued", planner},
+		{"a time window under route_status takes the planner's settings", "/api/v2/issues?continuation=true&limit=5&route_status=" + model.RouteLive + window, "plain_routes_continued", planner},
+		{"open=true takes the planner's settings", "/api/v2/issues?continuation=true&limit=5&open=true", "plain_continued", planner},
+		{"plain routes on /api/v2/issues take the planner's settings", "/api/v2/issues?continuation=true&limit=5&route_status=" + model.RouteLive, "plain_routes_continued", planner},
+		{"plain routes on project route take the planner's settings", project + "?continuation=true&limit=5&route_status=" + model.RouteLive, "plain_project_routes_continued", planner},
 		{"ancestor key statement takes neither", "/api/v2/issues?continuation=true&limit=5&ancestor=" + corpus.Root, "ancestor_continued", [2]string{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -3535,7 +3540,7 @@ func TestAPlainContinuedFirstPagePinsItsKeyStatementAlone(t *testing.T) {
 				t.Fatalf("builder wrote no key statement %q", row.keyName)
 			}
 			observed, sent, baseline := observe(t, row.target, nil)
-			if baseline != (planSettings{seqScan: "on", bitmapScan: "on", sort: "on", workMem: "4MB"}) {
+			if baseline != (planSettings{seqScan: "on", bitmapScan: "on", sort: "on", workMem: "4MB", randomPageCost: "4"}) {
 				t.Fatalf("connection baseline settings %+v, want the defaults", baseline)
 			}
 			requirePlanPins(t, row.name, observed, sent, keyText, row.settings[0], row.settings[1], baseline)
@@ -3593,8 +3598,9 @@ func requireSettingsPutBack(t testing.TB, ctx context.Context, connection *pgx.C
 }
 
 // TestTheKeyStatementSettingsPutBackTheirEarlierValues runs each pair of keyStatementSettings's
-// statements, the plan pins and work_mem, in a transaction on a connection whose session holds
-// values other than the defaults (enable_seqscan off and work_mem 5MB): after the set the key
+// statements, the plan pins and the planner's settings, in a transaction on a connection whose
+// session holds values other than the defaults (enable_seqscan off, work_mem 5MB and
+// random_page_cost 2): after the set the key
 // statement's settings hold, and after the restore, which takes the earlier values from the
 // placeholder settings the set wrote, every setting holds the session's value again. Its negative
 // control restores with a statement that sets nothing and requires the check to fail.
@@ -3610,15 +3616,17 @@ func TestTheKeyStatementSettingsPutBackTheirEarlierValues(t *testing.T) {
 		t.Fatalf("acquire a connection: %v", err)
 	}
 	defer connection.Release()
-	if _, err := connection.Exec(ctx, `set enable_seqscan = off; set work_mem = '5MB'`); err != nil {
+	if _, err := connection.Exec(ctx, `set enable_seqscan = off; set work_mem = '5MB'; set random_page_cost = 2`); err != nil {
 		t.Fatalf("set the session's values: %v", err)
 	}
-	defer func() { _, _ = connection.Exec(context.WithoutCancel(ctx), `reset enable_seqscan; reset work_mem`) }()
-	session := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: "5MB"}
-	pinned := planSettings{seqScan: "off", bitmapScan: "off", sort: "off", workMem: "5MB"}
-	raised := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: issueKeyStatementWorkMem}
+	defer func() {
+		_, _ = connection.Exec(context.WithoutCancel(ctx), `reset enable_seqscan; reset work_mem; reset random_page_cost`)
+	}()
+	session := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: "5MB", randomPageCost: "2"}
+	pinned := planSettings{seqScan: "off", bitmapScan: "off", sort: "off", workMem: "5MB", randomPageCost: "2"}
+	planner := planSettings{seqScan: "off", bitmapScan: "on", sort: "on", workMem: issueKeyStatementWorkMem, randomPageCost: issueKeyStatementRandomPageCost}
 	requireSettingsPutBack(t, ctx, connection.Conn(), "the plan pins", issueKeyStatementPinsStatement, issueKeyStatementPinsRestoreStatement, session, pinned)
-	requireSettingsPutBack(t, ctx, connection.Conn(), "work_mem", issueKeyStatementWorkMemStatement, issueKeyStatementWorkMemRestoreStatement, session, raised)
+	requireSettingsPutBack(t, ctx, connection.Conn(), "the planner's settings", issueKeyStatementPlannerStatement, issueKeyStatementPlannerRestoreStatement, session, planner)
 
 	failures := &collectedFailures{TB: t}
 	requireSettingsPutBack(failures, ctx, connection.Conn(), "the control", issueKeyStatementPinsStatement, `select 1`, session, pinned)
