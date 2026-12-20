@@ -1,0 +1,12 @@
+# event-on-first-read: the first CONFLICTING read decides the event, with no second read a minute later; violates toldOnlyConfirmed.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -205,7 +205,7 @@
+         pending: if (x.told.contains(a.head)) x.pending else a.head, standing: a.head,
+         reached: x.history.filter(pair => pair._1 == a.head).map(pair => pair._2) }
+     else if (x.first.head == a.head) { ...x, owed: owed, ladder: false }
+-    else { ...x, owed: owed, ladder: false, first: { head: a.head, age: 0 } }
++    else { ...x, owed: owed, ladder: false, first: noFirst, told: x.told.union(Set(a.head)), pending: a.head }
+   }
+ 
+   // ---------------------------------------------------------------------------------------------
