@@ -1,4 +1,5 @@
-import { REMEMBERED, type Work } from "./agent-work-remembered";
+import { REMEMBERED } from "./agent-work-remembered";
+import type { Work } from "./agent-work-state";
 
 /** Whether work is the process serving the session's own, which it saw start: `ids` are the
  *  children whose own records started it, root first, with its own id for a child, and

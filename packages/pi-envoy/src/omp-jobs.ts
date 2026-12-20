@@ -1,6 +1,7 @@
-// Oh My Pi's records of the work a session's calls start, mapped to the lifecycle events of
-// `AgentWork` by one function (`noteWork`) for the session's own entries and for each subagent's
-// session file alike.
+// Oh My Pi's records of the work a session's calls start, this process's own events of its
+// subagents' runs and the host's list of jobs at a take-up, mapped to the lifecycle events of
+// `AgentWork`: one function (`noteWork`) for the session's own entries and each subagent's session
+// file alike, one (`noteRuns`) for a subagent's runs, and the calls a branch holds (`BranchCalls`).
 import {
   type AgentStreamSubagentState,
   type AgentStreamToolStatus,
@@ -414,9 +415,8 @@ export function noteRuns<T>(
       }
     }
     if (run.end !== undefined && (fresh || !noted.ended || (noted.stopped && !run.stopped))) {
-      if (run.stopped) work.processGone(run.end, id);
-      else work.ended(id, { at: run.end, state: run.state ?? "completed" });
-      if (run.first) work.processGone(run.end, id);
+      if (!run.stopped) work.ended(id, { at: run.end, state: run.state ?? "completed" });
+      if (run.stopped || run.first) work.processGone(run.end, id);
     }
     if (run === last && !run.stopped && run.state !== undefined && run.state !== "completed") {
       work.endJudged(id, run.state, run.end);

@@ -8,9 +8,10 @@
 // subagent only within the agent session that runs it (one output manager each, `sdk.ts:3199`,
 // `task/output-manager.ts:43`, `:139-146`), so two root sessions of this process can each have a
 // subagent of one name.
+
+import path from "node:path";
 import type { AgentWorkEnd, AgentWorkOwned } from "@legion/pi-shared/agent-work";
 import { rememberBounded, rememberBoundedEntry } from "@legion/pi-shared/bounded-set";
-import path from "node:path";
 import { type CallResult, callResult, type OmpLiveRun } from "./omp-jobs";
 import { fields, text } from "./omp-tool-kinds";
 
@@ -94,6 +95,8 @@ interface Agent {
   entries?: () => readonly unknown[] | undefined;
   /** When its own session's header was written, read off its binding's session manager. */
   openedAt?: () => number | undefined;
+  /** Any entry of its own session by its id, read off its binding's session manager. */
+  entry?: (entryId: string) => unknown;
   /** The results of its calls its binding heard end that a read of its branch has not found there
    *  yet, by call id (`messageEnded`, `OmpLiveSource.confirmed`). */
   readonly results: Map<string, CallResult>;
@@ -117,30 +120,43 @@ interface Serving {
   takenUp?: { readonly at: number; readonly lastAt?: number };
 }
 
+/** The session a move left with a cancel of every job it owns, and when the move's first hook
+ *  came, the cut of that session's work. */
+export interface OmpLiveLeft {
+  readonly left: string;
+  readonly at: number;
+}
+
 /** The events of one binding of the extension, each hook's own entry: the agent its context
  *  names, the session id the hook reads, and the hook's event. */
 export interface OmpLiveBinding {
-  /** Its `session_start`; a subagent's binding passes the active branch of its own session, and
-   *  when that session's header was written, as the session was made for its first run. */
+  /** Its `session_start`; a subagent's binding passes the active branch of its own session, when
+   *  that session's header was written, as the session was made for its first run, and the read
+   *  of any of its entries by id. */
   sessionStarted(
     agent: OmpLiveAgent | undefined,
     session: string,
     subagent: boolean,
     entries?: () => readonly unknown[] | undefined,
-    openedAt?: () => number | undefined
+    openedAt?: () => number | undefined,
+    entry?: (entryId: string) => unknown
   ): void;
   /** Its `session_before_switch`, or its `session_before_branch` where `branch` says so, from
-   *  `session`, which comes before the release's awaits of the move
+   *  `session` at `at`, which comes before the release's awaits of the move
    *  (`session/agent-session.ts:20084-20200`, `:20717-20770`). */
-  beforeSwitch(agent: OmpLiveAgent | undefined, session: string, branch: boolean): void;
+  beforeSwitch(agent: OmpLiveAgent | undefined, session: string, branch: boolean, at: number): void;
   /** Its `session_switch` to `session` for `reason`: a new serving begins, but for a reload of the
    *  session it serves. The session left, where the release cancelled every job it owns first
-   *  (`/new`, `/resume`). */
-  switched(agent: OmpLiveAgent | undefined, session: string, reason: unknown): string | undefined;
+   *  (`/new`, `/resume`), and when the move's first hook came. */
+  switched(
+    agent: OmpLiveAgent | undefined,
+    session: string,
+    reason: unknown
+  ): OmpLiveLeft | undefined;
   /** Its `session_branch` to `session`: a new serving begins. The session left, whose every job
    *  the release cancelled as the branch made the new session (`session/agent-session.ts:20790`,
-   *  `:20935`). */
-  branched(agent: OmpLiveAgent | undefined, session: string): string | undefined;
+   *  `:20935`), and when the move's first hook came. */
+  branched(agent: OmpLiveAgent | undefined, session: string): OmpLiveLeft | undefined;
   /** Its pass found the host serving `session`, with no event: a heal of the id. */
   served(agent: OmpLiveAgent | undefined, session: string): void;
   toolStarted(
@@ -208,6 +224,11 @@ export interface OmpLiveSource {
   /** The active branch of the child `id`'s own session, read off its binding in this process;
    *  undefined where none reports it. */
   readonly entries: (id: string) => readonly unknown[] | undefined;
+  /** Any entry of the child `id`'s own session by its id, one off its branch included, read off
+   *  its binding's session manager (`getEntry`); undefined where no binding reports the session.
+   *  It throws where the release refuses the read (an entry behind the newest compaction's
+   *  cut). */
+  readonly entry: (id: string, entryId: string) => unknown;
   /** When the child `id`'s own session's header was written, read off its binding in this
    *  process; undefined where none reports it. */
   readonly openedAt: (id: string) => number | undefined;
@@ -322,18 +343,20 @@ export class OmpLiveRuns {
     let sub: { readonly id: string; readonly serving: Serving } | undefined;
     /** The read of its own session's branch this binding handed the record (`sessionStarted`). */
     let ownEntries: (() => readonly unknown[] | undefined) | undefined;
-    /** The session a switch or a branch is leaving, from its `session_before_switch` or
-     *  `session_before_branch` to its own event, and the id a pass since then found the host on
-     *  and moved the session's serving to as a heal does. The move's event, which comes after the
-     *  host took its new id (`session/agent-session.ts:20190-20309`), moves that serving back
-     *  under the session left. A move another extension cancelled sends no event (`:20092-20094`,
-     *  `:20725-20727`), so a heal after it stands. The next `agent_start` of the top-level agent
-     *  ends a switch, since a run starts only once a switch returned and a switch sends its event
-     *  before it returns (`:20309-20313`, `:20473`), but no branch, since a turn may start while a
-     *  branch's hook awaits (`:20729`): a cancelled branch is under way until the next move. */
-    let leaving: string | undefined;
-    let healedTo: string | undefined;
-    let branching = false;
+    /** The move under way, from its `session_before_switch` or `session_before_branch` to its own
+     *  event: the session it leaves (`from`), whether it is a branch, when its first hook came,
+     *  and the id a pass since then found the host on and moved the session's serving to as a heal
+     *  does (`healedTo`). The move's event, which comes after the host took its new id
+     *  (`session/agent-session.ts:20190-20309`), moves that serving back under the session left.
+     *  A move another extension cancelled sends no event (`:20092-20094`, `:20725-20727`), so a
+     *  heal after it stands. An `agent_start` of the top-level agent while the host's id is still
+     *  the session left ends a switch, since a run starts only once a switch returned and a switch
+     *  sends its event before it returns (`:20309-20313`, `:20473`), but no branch, since a turn
+     *  may start while a branch's hook awaits (`:20729`): a cancelled branch is under way until
+     *  the next move. */
+    let move:
+      | { readonly from: string; readonly branch: boolean; readonly at: number; healedTo?: string }
+      | undefined;
     /** Whose binding this is, once its `session_start` came: frames before it are of no run this
      *  binding can place. */
     let role: "main" | "sub" | undefined;
@@ -342,6 +365,13 @@ export class OmpLiveRuns {
     /** The subagent that spawned the one this binding runs; none for the session's own. */
     let subSpawner: string | undefined;
     let ownOpenedAt: (() => number | undefined) | undefined;
+    let ownEntry: ((entryId: string) => unknown) | undefined;
+    /** Hands `facts` this binding's reads of its own session. */
+    const ownReads = (facts: Agent): void => {
+      facts.entries = ownEntries;
+      if (ownOpenedAt !== undefined) facts.openedAt = ownOpenedAt;
+      facts.entry = ownEntry;
+    };
     this.#listeners.add(changed);
     /** The subagent with the id its session is served under now, while it is served. A later
      *  serving of that session, the host back on it, holds the subagent from then: the release
@@ -354,8 +384,7 @@ export class OmpLiveRuns {
       if (now !== sub.serving) {
         const facts = this.#agent(now.key, sub.id, subSpawner);
         if (facts === undefined) return undefined;
-        facts.entries = ownEntries;
-        if (ownOpenedAt !== undefined) facts.openedAt = ownOpenedAt;
+        ownReads(facts);
         sub = { id: sub.id, serving: now };
       }
       return { id: sub.id, session: sub.serving.key };
@@ -365,28 +394,26 @@ export class OmpLiveRuns {
     /** The host moved its top-level agent to `session`, which a new serving begins, but for a
      *  reload, a switch to the session it serves (`reload`, `session/agent-session.ts:
      *  20025-20029`), whose serving goes on with every subagent bound to it. The session left,
-     *  where the move cancelled every job it owns (`cancels`). */
+     *  where the move cancelled every job it owns (`cancels`), with the move's cut. */
     const moved = (
       agent: OmpLiveAgent | undefined,
       session: string,
       cancels: boolean
-    ): string | undefined => {
+    ): OmpLiveLeft | undefined => {
       const main = mainOf(agent);
       if (main === undefined) return undefined;
-      const left = leaving || this.#mains.get(main);
-      const healed = healedTo;
-      leaving = undefined;
-      healedTo = undefined;
-      const kept = healed === session ? this.#sessions.get(session) : undefined;
+      const ended = move;
+      move = undefined;
+      const left = ended?.from || this.#mains.get(main);
+      const kept = ended?.healedTo === session ? this.#sessions.get(session) : undefined;
       if (left !== undefined && left !== session && kept !== undefined) {
-        this.#sessions.delete(session);
-        kept.key = left;
-        this.#sessions.set(left, kept);
+        this.#rekey(kept, left);
         for (const id of kept.agents.keys()) this.#notify(left, id);
       }
       if (left === session && this.#sessions.has(session)) return undefined;
       this.#begin(session, main, owner);
-      return left !== undefined && left !== session && cancels ? left : undefined;
+      if (left === undefined || left === session || !cancels) return undefined;
+      return { at: ended?.at ?? Date.now(), left };
     };
     /** The serving a hook of the top-level agent `main` names by the host's id `session`: while a
      *  move is under way, that of the session it leaves, wherever a pass moved it, since the host
@@ -394,7 +421,7 @@ export class OmpLiveRuns {
      *  `:18063-18069`) and a background job of the session left goes on reporting; else that of
      *  `session`, healing the id where `heal` says so (`#serving`). */
     const mainServing = (session: string, main: string, heal: boolean): Serving | undefined => {
-      if (leaving !== undefined) return this.#sessions.get(healedTo ?? leaving);
+      if (move !== undefined) return this.#sessions.get(move.healedTo ?? move.from);
       return heal ? this.#serving(session, main, owner) : this.#sessions.get(session);
     };
     return {
@@ -411,11 +438,8 @@ export class OmpLiveRuns {
         const main = mainOf(agent);
         const own = served();
         if (main !== undefined) {
-          if (!branching) leaving = undefined;
-          if (leaving === undefined) {
-            healedTo = undefined;
-            this.#serving(session, main, owner);
-          }
+          if (move === undefined) this.#serving(session, main, owner);
+          else if (!move.branch && session === move.from) move = undefined;
         } else if (own !== undefined) {
           this.#started(own.session, own.id, Date.now());
         }
@@ -424,11 +448,8 @@ export class OmpLiveRuns {
         const facts = mainOf(agent) === undefined ? subFacts() : undefined;
         if (facts !== undefined) facts.reason = text(event.reason);
       },
-      beforeSwitch: (agent, session, branch) => {
-        if (mainOf(agent) === undefined) return;
-        leaving = session;
-        healedTo = undefined;
-        branching = branch;
+      beforeSwitch: (agent, session, branch, at) => {
+        if (mainOf(agent) !== undefined) move = { at, branch, from: session };
       },
       branched: (agent, session) => moved(agent, session, true),
       frame: (data, at, hostFile) => {
@@ -459,13 +480,11 @@ export class OmpLiveRuns {
       served: (agent, session) => {
         const main = mainOf(agent);
         if (main === undefined) return;
-        const before = this.#mains.get(main);
-        const serving = before === undefined ? undefined : this.#sessions.get(before);
+        const healed = this.#heal(session, main);
         this.#serving(session, main, owner);
-        const healed = before !== session && serving?.key === session;
-        if (leaving !== undefined && healed) healedTo = session;
+        if (move !== undefined && healed) move.healedTo = session;
       },
-      sessionStarted: (agent, session, subagent, entries, openedAt) => {
+      sessionStarted: (agent, session, subagent, entries, openedAt, entry) => {
         role = subagent ? "sub" : "main";
         if (!subagent) {
           const main = mainOf(agent);
@@ -476,7 +495,8 @@ export class OmpLiveRuns {
         if (agent?.kind !== "sub" || agent.id === undefined) return;
         ownEntries = entries;
         ownOpenedAt = openedAt;
-        sub = this.#bound(agent.id, agent.parentId, entries, openedAt);
+        ownEntry = entry;
+        sub = this.#bound(agent.id, agent.parentId, ownReads);
         subSpawner = sub === undefined ? undefined : this.#spawnerOf(sub);
       },
       stop: () => {
@@ -489,6 +509,7 @@ export class OmpLiveRuns {
         const facts = subFacts();
         if (own !== undefined && facts !== undefined && facts.entries === ownEntries) {
           facts.entries = undefined;
+          facts.entry = undefined;
           facts.results.clear();
           const open = sub === undefined ? undefined : this.#open(facts, sub.serving);
           if (open !== undefined) {
@@ -564,6 +585,7 @@ export class OmpLiveRuns {
     return {
       confirmed: (id, toolCallId) => facts(id)?.results.delete(toolCallId),
       entries: (id) => facts(id)?.entries?.(),
+      entry: (id, entryId) => facts(id)?.entry?.(entryId),
       openedAt: (id) => facts(id)?.openedAt?.(),
       forgotten: (id) => {
         const serving = this.#sessions.get(session);
@@ -674,24 +696,35 @@ export class OmpLiveRuns {
     return served;
   }
 
-  /** The serving of `session` by `main`. With none, the serving `main` had goes on under this id,
-   *  its calls and subagents with it: the release moves a running session to a new id when
-   *  another process takes its file (`session/session-manager.ts:3088`, `:3879-3925`;
-   *  `session/agent-session.ts:4670-4675`) and no event reports it. A session no serving went
-   *  before, a fresh terminal's whose id comes after its `session_start`, begins one. */
+  /** The serving of `session` by `main`, after a heal of its id (`#heal`); a session no serving
+   *  went before, a fresh terminal's whose id comes after its `session_start`, begins one. */
   #serving(session: string, main: string, owner: object): Serving | undefined {
     if (session === "") return undefined;
-    const previous = this.#mains.get(main);
-    const moved = previous === undefined ? undefined : this.#sessions.get(previous);
-    if (!this.#sessions.has(session) && previous !== session && moved !== undefined) {
-      this.#sessions.delete(previous ?? "");
-      this.#sessions.set(session, moved);
-      moved.key = session;
-      this.#servedBy(moved.owner).add(session);
-    }
+    this.#heal(session, main);
     const serving = this.#sessions.get(session) ?? this.#begin(session, main, owner);
     this.#mains.set(main, session);
     return serving;
+  }
+
+  /** Where no serving of `session` is kept, the serving `main` had goes on under this id, its
+   *  calls and subagents with it: the release moves a running session to a new id when another
+   *  process takes its file (`session/session-manager.ts:3088`, `:3879-3925`;
+   *  `session/agent-session.ts:4670-4675`) and no event reports it. Whether it moved one. */
+  #heal(session: string, main: string): boolean {
+    const previous = this.#mains.get(main);
+    const moved = previous === undefined ? undefined : this.#sessions.get(previous);
+    if (session === "" || this.#sessions.has(session) || previous === session) return false;
+    if (moved === undefined) return false;
+    this.#rekey(moved, session);
+    return true;
+  }
+
+  /** Keeps `serving` under the id `key` from now on. */
+  #rekey(serving: Serving, key: string): void {
+    this.#sessions.delete(serving.key);
+    serving.key = key;
+    this.#sessions.set(key, serving);
+    this.#servedBy(serving.owner).add(key);
   }
 
   /** The subagent `id`, spawned by `parentId`, bound its own session: the session it belongs to,
@@ -699,8 +732,7 @@ export class OmpLiveRuns {
   #bound(
     id: string,
     parentId: string | undefined,
-    entries: (() => readonly unknown[] | undefined) | undefined,
-    openedAt: (() => number | undefined) | undefined
+    reads: (facts: Agent) => void
   ): { readonly id: string; readonly serving: Serving } | undefined {
     if (parentId === undefined) return undefined;
     let session = this.#mains.get(parentId);
@@ -717,8 +749,7 @@ export class OmpLiveRuns {
     if (session === undefined || serving === undefined) return undefined;
     const facts = this.#agent(session, id, spawner);
     if (facts === undefined) return undefined;
-    if (entries !== undefined) facts.entries = entries;
-    if (openedAt !== undefined) facts.openedAt = openedAt;
+    reads(facts);
     this.#notify(session, id);
     return { id, serving };
   }

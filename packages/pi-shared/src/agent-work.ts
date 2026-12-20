@@ -5,26 +5,28 @@ import {
   agentStreamSubagentEnded,
   agentStreamSubagentToEvict,
 } from "@legion/contracts/agent-stream-tools";
-import { type AgentWorkOwned, ProcessEnds } from "./agent-work-ends";
+import { type AgentWorkOwned, type ProcessBoundary, ProcessEnds } from "./agent-work-ends";
+import {
+  OmittedByScope,
+  REMEMBERED,
+  RememberedWork,
+  readableScopes,
+} from "./agent-work-remembered";
 import {
   type AgentWorkEnd,
   type AgentWorkState,
   ends,
   keepLater,
-  OmittedByScope,
   older,
   openCount,
   ownedEnd,
-  REMEMBERED,
-  RememberedWork,
-  readableScopes,
   stateOf,
   type Work,
-} from "./agent-work-remembered";
+} from "./agent-work-state";
 import { rememberBounded } from "./bounded-set";
 
 export type { AgentWorkOwned } from "./agent-work-ends";
-export type { AgentWorkEnd, AgentWorkState } from "./agent-work-remembered";
+export type { AgentWorkEnd, AgentWorkState } from "./agent-work-state";
 
 /** The status a call's result goes out with, and its end where it has a known one. */
 export interface AgentWorkResult {
@@ -470,7 +472,7 @@ export class AgentWork<T> {
   processGone(at?: number, scope?: string): boolean {
     if (scope === undefined) {
       if (at !== undefined) this.#ends.sessionGone(at);
-      const changed = this.#endRan(at, () => true, []);
+      const changed = this.#endRan("session", at, () => true);
       this.#report();
       return changed;
     }
@@ -501,18 +503,13 @@ export class AgentWork<T> {
     );
     const ran = new Set(gone);
     const children = new Set(gone.filter((work) => work.child).map((work) => work.id));
-    const ended: Work[] = [];
     this.#endRan(
+      "takeUp",
       at,
       (path, work) =>
         (work !== undefined && ran.has(work)) || path.some((scope) => children.has(scope)),
-      [...children],
-      (work) => {
-        ended.push(work);
-        return this.#ends.takenUpEnd(work.stateAt);
-      }
+      [...children]
     );
-    for (const work of ended) work.takenUp = true;
     this.#report();
   }
 
@@ -534,13 +531,7 @@ export class AgentWork<T> {
   processExited(at: number): boolean {
     this.#ends.sessionGone(at, true);
     const moved = this.#moveTakenUpEnds(() => at);
-    const changed = this.#endRan(
-      at,
-      () => true,
-      [],
-      () => at,
-      true
-    );
+    const changed = this.#endRan("exit", at, () => true);
     this.#report();
     return changed || moved;
   }
@@ -784,43 +775,31 @@ export class AgentWork<T> {
     const own =
       child?.child === true && !agentStreamSubagentEnded(child.state) && !older(child, at);
     if (own && !this.#endWithReply(child, at ?? Number.POSITIVE_INFINITY)) {
-      this.#endByProcess(child, at);
-      child.goneAt = at ?? Number.POSITIVE_INFINITY;
+      this.#endBy(child, "child", at, undefined);
     }
-    const changed = this.#endRan(
-      at,
-      (path) => path.includes(id),
-      [id],
-      () => at,
-      true
-    );
+    const changed = this.#endRan("child", at, (path) => path.includes(id), [id]);
     return own || changed;
   }
 
   /**
-   * Ends what processes that ended at `at` ran: each child and job with no end, kept or
-   * forgotten, that `ran` names by its scope or itself, at the time `endedAt` gives it, and each
-   * call's work the module no longer knows by id whose scope `ran` names. With `at`, keeps the end
-   * of each child of `scopes`, whose process this is, so a record of it read later ends what it
-   * starts; an undated end keeps none, so it ends nothing that runs after it. An end that
-   * `byProcess` says is dated by the process's end (`#endByProcess`). Whether any work had no end.
+   * Ends what a process that ended at `at` ran, as `by` says it ended (`#endBy`): each child and
+   * job with no end, kept or forgotten, that `ran` names by its scope or itself, and each call's
+   * work the module no longer knows by id whose scope `ran` names. With `at`, keeps the end of each
+   * child of `scopes`, whose process this is, so a record of it read later ends what it starts; an
+   * undated end keeps none, so it ends nothing that runs after it. Whether any work had no end.
    */
   #endRan(
+    by: ProcessBoundary["by"],
     at: number | undefined,
     ran: (scope: readonly string[], work?: Work) => boolean,
-    scopes: readonly string[],
-    endedAt: (work: Work) => number | undefined = () => undefined,
-    byProcess = false
+    scopes: readonly string[] = []
   ): boolean {
     if (at !== undefined) for (const scope of scopes) this.#ends.scopeGone(scope, at);
-    const goneAt = at ?? Number.POSITIVE_INFINITY;
     let changed = false;
     for (const work of this.#known()) {
       if (agentStreamSubagentEnded(work.state) || !ran(work.scope, work)) continue;
-      if (!this.#endWithReply(work, goneAt)) {
-        if (byProcess) this.#endByProcess(work, endedAt(work));
-        else this.#end(work, "incomplete", endedAt(work), undefined, false);
-        work.goneAt = goneAt;
+      if (!this.#endWithReply(work, at ?? Number.POSITIVE_INFINITY)) {
+        this.#endBy(work, by, at, work.stateAt);
       }
       changed = true;
     }
@@ -967,30 +946,36 @@ export class AgentWork<T> {
   }
 
   /** Ends `work`, which a record dated `at` started, where that record is of a process that has
-   *  ended: dated at or before the newest dated end of the process. Where the take-up is that end,
-   *  the work ends as the take-up ends it, its newest record being `at` (`takenUpEnd`); where a
-   *  child's process or a recorded exit of the session's is, at that end, as `processGone` ends
-   *  the work that process ran. */
+   *  ended: dated at or before the newest dated end of the process, as that end ends what the
+   *  process ran (`#endBy`), its newest record being `at`. */
   #endIfGone(work: Work, at: number | undefined): void {
     const boundary = this.#ends.boundary(work);
     if (boundary === undefined || at === undefined || at > boundary.at) return;
-    const byProcess = boundary.by === "child" || boundary.by === "exit";
-    const endedAt =
-      boundary.by === "takeUp" ? this.#ends.takenUpEnd(at) : byProcess ? boundary.at : undefined;
-    if (byProcess) this.#endByProcess(work, endedAt);
-    else this.#end(work, "incomplete", endedAt, undefined, false);
-    work.goneAt = boundary.at;
-    work.takenUp = boundary.by === "takeUp";
+    this.#endBy(work, boundary.by, boundary.at, at);
     if (work.child) this.#ends.scopeGone(work.id, boundary.at);
   }
 
-  /** Ends `work` `incomplete` at `at`, the end of a child's process that ran it, which no record
-   *  says how it went: a record of its own end dated before then is no older news than it, since
-   *  the work may have ended first. */
-  #endByProcess(work: Work, at: number | undefined): void {
+  /**
+   * Ends `work` `incomplete` with no record of how, as the end of a process at `at` that ran it
+   * ends it (`by`), and no record of that process, nor an undated one, runs it again (`goneAt`): a
+   * take-up at the later of `newest`, the work's newest record, and that process's newest record
+   * (`takenUpEnd`); a child's process or the session's recorded exit at that end, which a record
+   * of the work's own end dated before then is no older news than, since the work may have ended
+   * first; the session's process with no exit at no known time.
+   */
+  #endBy(
+    work: Work,
+    by: ProcessBoundary["by"],
+    at: number | undefined,
+    newest: number | undefined
+  ): void {
     const stateAt = work.stateAt;
-    this.#end(work, "incomplete", at, undefined, false);
-    work.stateAt = stateAt;
+    const byProcess = by === "child" || by === "exit";
+    const endedAt = by === "takeUp" ? this.#ends.takenUpEnd(newest) : byProcess ? at : undefined;
+    this.#end(work, "incomplete", endedAt, undefined, false);
+    if (byProcess) work.stateAt = stateAt;
+    work.takenUp = by === "takeUp";
+    work.goneAt = at ?? Number.POSITIVE_INFINITY;
   }
 
   /** Ends the child `work` at its own session's last reply, where that is its last record
@@ -1018,10 +1003,7 @@ export class AgentWork<T> {
    *  it (`#unsettledBelow`). */
   #reapAt(id: string, at: number): void {
     this.#ends.scopeGone(id, at);
-    for (const below of this.#unsettledBelow(id)) {
-      this.#endByProcess(below, at);
-      below.goneAt = at;
-    }
+    for (const below of this.#unsettledBelow(id)) this.#endBy(below, "child", at, undefined);
   }
 
   /** The work the child `id`'s own records started that no end of its own ended: work with no

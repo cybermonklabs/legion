@@ -2449,6 +2449,43 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
     expect(held?.agents.filter((agent) => agent.startsWith("ses_lc_lf2:"))).toEqual([]);
   });
 
+  // A wake turn's start frame names the call that first spawned the subagent
+  // (`task/executor.ts:3612-3626`), which a later serving of the session never saw start, and the
+  // subagent's own file, beside the session's.
+  test("a worker child's wake frame in a later serving of its session starts a later run of it", async () => {
+    const host = await omp("wake-later", "ses_lc_wl1");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await spawn(host, "T", ["W"]);
+      lifecycle(host, "W", "completed", "T");
+      await host.main.jobsEnded([deliveredTask("W", "completed", 1)]);
+      await host.main.hook("session_before_switch", { reason: "new" });
+      host.current = "ses_lc_wl2";
+      host.live = "ses_lc_wl2";
+      await host.main.hook("session_switch", {
+        previousSessionFile: host.fileOf("ses_lc_wl1"),
+        reason: "new",
+      });
+      await host.main.hook("session_before_switch", {
+        reason: "resume",
+        targetSessionFile: host.fileOf("ses_lc_wl1"),
+      });
+      host.current = "ses_lc_wl1";
+      host.live = "ses_lc_wl1";
+      await host.main.hook("session_switch", {
+        previousSessionFile: host.fileOf("ses_lc_wl2"),
+        reason: "resume",
+      });
+      const back = await view(host);
+      lifecycle(host, "W", "started", "T");
+      seen = [stateOf(back, "W"), stateOf(await view(host), "W")];
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toEqual(["completed", "running"]);
+  });
+
   test("a run whose last reply stopped normally, and whose end frame says it failed, reads failed on its card and its call", async () => {
     const host = await omp("failed-frame", "ses_lc_failed");
     let seen: unknown;
@@ -2777,6 +2814,38 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       });
       await settle();
       seen = statusOf(viewOf(published("ses_lc_sh1")), "b1");
+    } finally {
+      await stop(host);
+    }
+    expect(seen).toBe("incomplete");
+  });
+
+  // A run starts only once a switch returned (`session/agent-session.ts:20309-20313`, `:20473`),
+  // so a top-level `agent_start` ends a switch only while the host's id is still the session the
+  // switch leaves.
+  test("an agent_start that comes with the host's id already moved ends no switch: a pass then moves the session's facts as a heal does, and the switch's event still cancels the jobs of the session it left", async () => {
+    const host = await omp("switch-turn", "ses_lc_st1");
+    let seen: unknown;
+    try {
+      await host.main.hook("session_start");
+      await replay(host);
+      host.jobs.running.push(bashJob("bg_1", "Main"));
+      await host.main.background("b1", "bg_1");
+      await host.main.hook("session_before_switch", { reason: "new" });
+      host.jobs.running.length = 0;
+      host.current = "ses_lc_st2";
+      host.live = "ses_lc_st2";
+      await host.main.hook("agent_start");
+      host.intervals[0]?.();
+      await until("the new session's control subject", () =>
+        natsState.controls.has(agentStreamControlSubject("ses_lc_st2"))
+      );
+      await host.main.hook("session_switch", {
+        previousSessionFile: host.fileOf("ses_lc_st1"),
+        reason: "new",
+      });
+      await settle();
+      seen = statusOf(viewOf(published("ses_lc_st1")), "b1");
     } finally {
       await stop(host);
     }

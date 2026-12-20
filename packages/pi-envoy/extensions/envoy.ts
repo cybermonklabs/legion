@@ -305,7 +305,7 @@ import {
   replaySnapshot,
 } from "../src/missed-messages";
 import { entryTime } from "../src/omp-jobs";
-import { OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
+import { type OmpLiveLeft, OmpLiveRuns, TASK_SUBAGENT_LIFECYCLE } from "../src/omp-live-runs";
 import { watchChildSession } from "../src/omp-session-file";
 import { opensAsk } from "../src/opens-ask";
 import {
@@ -349,8 +349,8 @@ import {
   nativeRuntimeContext,
   nativeUserTurn,
   ordinaryStreamMessage,
-  retriedReplyEvents,
   RUNTIME_CONTEXT_ENTRY,
+  retriedReplyEvents,
   runtimeTranscriptOrder,
   type TranscriptBranchPosition,
   type TranscriptBranchRebuild,
@@ -5723,11 +5723,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     const tools = agentStreamTools.get(ring);
     return tools === undefined ? undefined : { ring, session: host, tools };
   };
-  /** The host left `session` with `/new`, `/resume` or a branch, which cancels every job the
-   *  session owns (`OmpAgentStreamTools.cancelled`). */
-  const cancelSessionWork = (session: string): void => {
-    const at = leaveCut?.session === session ? leaveCut.at : Date.now();
-    leaveCut = undefined;
+  /** The host left `session` with `/new`, `/resume` or a branch, whose first hook came at `at`,
+   *  which cancels every job the session owns (`OmpAgentStreamTools.cancelled`). */
+  const cancelSessionWork = ({ at, left: session }: OmpLiveLeft): void => {
     const snapshot = activeSessionContext?.getAsyncJobSnapshot?.();
     if (snapshot != null) {
       liveFacts.cut(session, at, [...snapshot.running, ...snapshot.recent]);
@@ -7464,7 +7462,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         () => context.sessionManager.getBranch?.(),
         // The header the release made the session with (`ReadonlySessionManager.getHeader`,
         // `session/session-manager.ts:11286`), dated as a stored read's first line is.
-        () => entryTime(context.sessionManager.getHeader?.())
+        () => entryTime(context.sessionManager.getHeader?.()),
+        (entryId: string) => context.sessionManager.getEntry?.(entryId)
       );
       return;
     }
@@ -7651,24 +7650,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (from === "" || sessionID === "") return;
     announced = { from, reason };
   };
-  /** When the move the host is about to make arrived, in the session it leaves: a `/new`, a
-   *  `/resume` of another session or a branch, whose cancel then ends that session's jobs. */
-  let leaveCut: { readonly session: string; readonly at: number } | undefined;
-  const markLeave = (context: SessionContext, cancels: boolean): void => {
-    leaveCut = undefined;
-    if (!cancels || shuttingDown || context.agent?.kind === "sub") return;
-    leaveCut = { at: Date.now(), session: context.sessionManager.getSessionId() };
-  };
   pi.on("session_before_switch", async (event, context) => {
-    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), false);
-    const target = "targetSessionFile" in event ? event.targetSessionFile : undefined;
-    const reload = target !== undefined && target === context.sessionManager.getSessionFile();
-    markLeave(context, (event.reason === "new" || event.reason === "resume") && !reload);
+    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), false, Date.now());
     announce(event.reason, context);
   });
   pi.on("session_before_branch", async (_event, context) => {
-    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), true);
-    markLeave(context, true);
+    liveFacts.beforeSwitch(context.agent, context.sessionManager.getSessionId(), true, Date.now());
     announce(undefined, context);
   });
 
