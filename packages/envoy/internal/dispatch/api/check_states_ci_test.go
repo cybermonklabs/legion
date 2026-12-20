@@ -1829,9 +1829,10 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig, standIn, client := publishedWebhookYes(t)
 		// Ordered before #70 by repository, each with a deadline an hour off: none is due.
 		rig.exec(t, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, ci_record_expires_at)
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, ci_record_expires_at,
+				attribution_whole_read_at)
 			select 'example-org/healthy', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open',
-				now() - interval '1 hour', now(), now() + interval '1 hour'
+				now() - interval '1 hour', now(), now() + interval '1 hour', clock_timestamp()
 			from generate_series(1001, 1500) as n`)
 		rig.expireRecord(t, ciJobRepository, 70, settledH6)
 		asked := standIn.requestCount()
@@ -1886,8 +1887,9 @@ func TestTheSettlerTakesCIResultsFromTheListenersRecordAlone(t *testing.T) {
 		rig.startIntake(t, rig.issue)
 		const first, count = 1001, 500
 		rig.exec(t, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at)
-			select 'example-org/refreshed', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open', now() - interval '1 hour', now()
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, checked_at, attribution_whole_read_at)
+			select 'example-org/refreshed', n, lpad(to_hex(n), 40, '0'), 'legion/work', 'main', 'open', now() - interval '1 hour', now(),
+				clock_timestamp()
 			from generate_series($1::int, $2::int) as n`, first, first+count-1)
 		claims := make(map[int]cistore.State, count)
 		for n := first; n < first+count; n++ {

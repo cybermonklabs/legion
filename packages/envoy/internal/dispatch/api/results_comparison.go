@@ -291,6 +291,10 @@ const noCommitNamed = ""
 // ci is set on one check's copy alone (answer), for a check CI proves: its read at each head, by
 // the head's repository and commit, which the subject of that repository at that commit carries
 // (subjectState).
+//
+// unproven is the bases of a `before_merge` check compared with heads whose credit no whole read
+// proved and the read's own read of them did not prove either (results_unproven.go): each stays a
+// basis, a result at it and the subject it is read unknown for read_failed.
 type comparison struct {
 	bases        []model.CheckBasis
 	merges       []mergeAnswer
@@ -302,6 +306,7 @@ type comparison struct {
 	unordered    bool
 	headReadErr  error
 	ci           map[ciHeadKey]*model.CheckCI
+	unproven     map[basisKey]bool
 	live         bool
 	program      string
 	deploy       *displaymodel.CheckDeploy
@@ -747,6 +752,9 @@ func (c *comparisonReader) nothingReason(ctx context.Context, issueKey string) s
 //
 // A reader that named a commit asks GitHub nothing at all, and learns nothing here.
 //
+// Before any read-through it reads again each head and merge of the checks' issues whose credit no
+// whole read proved (resolveUnproven), so the bases it plans and walks by are the corrected ones.
+//
 // Only a `before_merge` check reaches GitHub this way, since a check compared with branches
 // is compared with no head. The memo is readThroughKey's: a result read through once in this read
 // is never read through again, whichever check holds it and whenever it was recorded, while a
@@ -758,6 +766,7 @@ func (c *comparisonReader) learn(ctx context.Context, checks []displaymodel.Chec
 		return
 	}
 	c.learnPartBranches(checks)
+	c.resolveUnproven(ctx, checks)
 	reads := c.prefetchCommitPulls(ctx, checks)
 	if c.server.resultsPrefetched != nil {
 		c.server.resultsPrefetched()
@@ -970,7 +979,9 @@ func (c *comparisonReader) answeredElsewhereHolds(repo, sha string) bool {
 // another commit, or not known with the reason. It says nothing about the check's words, which
 // answer carries beside it.
 //
-// A commit one of the bases names is the whole answer, whatever Dispatch can read now. A result a
+// A commit one of the bases names is the whole answer, whatever Dispatch can read now, but for a
+// head whose credit no whole read proved, which reads unknown for read_failed (comparison.unproven,
+// results_unproven.go). A result a
 // head's check run derived stands at that head's basis (derivedAt), so where two repositories are
 // open at one commit, each one's derived result names its own pull request. Where the check
 // named no basis, the reason it named none decides: nothing to compare with leaves the commit at
@@ -1045,6 +1056,9 @@ func (c *comparisonReader) commitStands(
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
+		if compared.unprovenAt(*basis) {
+			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+		}
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
 	if compared.unread == "" && compared.mergeUnread == "" {

@@ -585,7 +585,8 @@ func TestHeadsAttributedToKeepsSameNumberAndCommitInDifferentRepositories(t *tes
 		}
 	}
 	assertHeads()
-	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1 where repo = 'acme/gadgets' and number = $2`, issue, number); err != nil {
+	if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = $1, attribution_whole_read_at = clock_timestamp()
+		where repo = 'acme/gadgets' and number = $2`, issue, number); err != nil {
 		t.Fatal(err)
 	}
 	assertHeads()
@@ -678,14 +679,14 @@ func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	writeHead(909, newerMerged, "merged", issue)
 	writeHead(912, closed, "closed", issue)
 	writeHead(920, othersOpen, "open", other)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged, Proven: true}) {
 		t.Fatalf("NewestPullRequestHead(%s) with no open pull request = %+v, %v; want the merged #909 at %s",
 			issue, head, found, newerMerged)
 	}
 
 	writeHead(903, olderOpen, "open", issue)
 	writeHead(907, newerOpen, "open", issue)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen, Proven: true}) {
 		t.Fatalf("NewestPullRequestHead(%s) = %+v, %v; want the open #907 at %s over the merged #909 and the closed #912",
 			issue, head, found, newerOpen)
 	}
@@ -1827,8 +1828,8 @@ func collidingSpellings(t *testing.T, ctx context.Context, pool *store.Pool, num
 	spellings := []string{gadgetsRepo, "Acme/Gadgets"}
 	for _, repo := range spellings {
 		if _, err := pool.Exec(ctx, `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at)
-			values ($1, $2, $3, 'legion/work', 'main', 'open', $4)
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, event_at, attribution_whole_read_at)
+			values ($1, $2, $3, 'legion/work', 'main', 'open', $4, clock_timestamp())
 		`, repo, number, formerH1, at); err != nil {
 			t.Fatalf("store %s#%d: %v", repo, number, err)
 		}
@@ -2828,8 +2829,9 @@ func TestAHoldNothingStandsForIsDroppedAsItIsRead(t *testing.T) {
 func storeAttributedHead(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, sha, issue string, at time.Time) {
 	t.Helper()
 	if _, err := pool.Exec(ctx, `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5)`, repo, number, sha, issue, at); err != nil {
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+			attribution_whole_read_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, clock_timestamp())`, repo, number, sha, issue, at); err != nil {
 		t.Fatalf("store %s#%d at %.7s: %v", repo, number, sha, err)
 	}
 }

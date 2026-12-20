@@ -42,7 +42,8 @@ type pullRequestHead struct {
 	mergedAt *time.Time
 }
 
-// writePullRequestHeads stores each head as its own row.
+// writePullRequestHeads stores each head as its own row, with the whole-read marker this build
+// writes beside a complete attribution.
 func writePullRequestHeads(t *testing.T, database *store.Store, heads ...pullRequestHead) {
 	t.Helper()
 	for _, head := range heads {
@@ -51,8 +52,9 @@ func writePullRequestHeads(t *testing.T, database *store.Store, heads ...pullReq
 			attributed = &head.issue
 		}
 		if _, err := database.Pool.Exec(context.Background(), `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, url, event_at, merged_at)
-			values ($1, $2, $3, 'legion/work', 'main', $4, $5, $6, $7, $8)
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, url, event_at, merged_at,
+				attribution_whole_read_at)
+			values ($1, $2, $3, 'legion/work', 'main', $4, $5, $6, $7, $8, clock_timestamp())
 		`, head.repo, head.number, fmt.Sprintf("%040d", head.number), head.state, attributed, head.url, head.eventAt, head.mergedAt); err != nil {
 			t.Fatalf("store the head of %s#%d: %v", head.repo, head.number, err)
 		}

@@ -224,6 +224,7 @@ go_test(
         "pull_request_heads_edited_test.go",
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
+        "pull_request_whole_read_test.go",
         "push_closed_heads_test.go",
         "read_only_fold_test.go",
         "reconcile_backfill_test.go",

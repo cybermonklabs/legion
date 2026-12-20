@@ -278,8 +278,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", string(verification), http.StatusCreated)
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now())
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+			attribution_whole_read_at)
+		values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now(), clock_timestamp())
 	`, fmt.Sprintf("%040d", 3), issue.Key); err != nil {
 		t.Fatalf("store the head of the issue's pull request: %v", err)
 	}
@@ -312,8 +313,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		t.Fatalf("decode the merge bot's Verification document %s: %v", created, err)
 	}
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ('acme/results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now())
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+			attribution_whole_read_at)
+		values ('acme/results', 4, $1, 'legion/bot-work', 'main', 'open', $2, now(), now(), clock_timestamp())
 	`, botHead, botIssue.Key); err != nil {
 		t.Fatalf("store the head of the merge bot's pull request: %v", err)
 	}

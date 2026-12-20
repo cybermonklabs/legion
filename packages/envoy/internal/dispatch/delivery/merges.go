@@ -27,7 +27,11 @@ import (
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
 // rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads).
+// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). Proven is whether
+// its credit is one to trust for the issue it credits (AttributedHead.Proven): MergeOfIssue reads
+// the issue's merges by that credit, so the issue's default read reads an unproven merge's history
+// again, or reads it not known; MergeIn, LandingOf and MergedPullRequestOf find rows by a link, a
+// branch or a number, and their readers ignore it.
 type MergedPullRequest struct {
 	Repo            string
 	Number          int
@@ -36,6 +40,7 @@ type MergedPullRequest struct {
 	MergeCommitSHA  string
 	MergedAt        *time.Time
 	AttributionRule int
+	Proven          bool
 }
 
 // MergeTime is pull's row as a read orders merged pull requests by when each merged
@@ -44,8 +49,14 @@ func (pull MergedPullRequest) MergeTime() MergeTime {
 	return MergeTime{Repo: pull.Repo, Number: pull.Number, MergedAt: pull.MergedAt, AttributionRule: pull.AttributionRule}
 }
 
-// mergedColumns are the columns every read of merged rows here takes, in readMerged's order.
+// mergedColumns are the columns every read of merged rows here takes, in readMerged's order, but
+// the last, whether the row is proven, which mergedRow adds over the relation itself and a read
+// that finds rows by a link answers true (mergeInQuery).
 const mergedColumns = `repo, number, base_ref, head_sha, merge_commit_sha, merged_at, attribution_rule`
+
+// mergedRow is mergedColumns and the row's proven flag (headProven), over the relation
+// pull_request_heads.
+var mergedRow = mergedColumns + `, ` + headProven("pull_request_heads")
 
 // NewestMergeFirst orders merged rows by merge time, latest first, with missing times last.
 // A higher pull request number breaks a time tie, then the repository breaks a number tie,
@@ -66,7 +77,7 @@ func readMerged(ctx context.Context, q store.Queryer, answers HeadAnswers, what 
 	for rows.Next() {
 		var pull MergedPullRequest
 		if err := rows.Scan(&pull.Repo, &pull.Number, &pull.BaseRef, &pull.HeadSHA, &pull.MergeCommitSHA,
-			&pull.MergedAt, &pull.AttributionRule); err != nil {
+			&pull.MergedAt, &pull.AttributionRule, &pull.Proven); err != nil {
 			return nil, fmt.Errorf("read %s: %w", what, err)
 		}
 		merged = append(merged, pull)
@@ -86,7 +97,7 @@ func (a *Attributor) MergeOfIssue(ctx context.Context, q store.Queryer, issueKey
 }
 
 var mergeOfIssueQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
+	select ` + mergedRow + ` from pull_request_heads
 	where issue_key = $1 and state = 'merged'
 	order by ` + NewestMergeFirst
 
@@ -113,7 +124,7 @@ func LandingOf(ctx context.Context, q store.Queryer, repo, branch string, answer
 }
 
 var landingQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
+	select ` + mergedRow + ` from pull_request_heads
 	where lower(repo) = lower($1) and head_ref = $2 and state = 'merged'
 	order by ` + NewestMergeFirst
 
@@ -134,33 +145,36 @@ func MergedPullRequestOf(ctx context.Context, q store.Queryer, repo string, numb
 }
 
 var mergedPullRequestOfQuery = `
-	select ` + mergedColumns + ` from pull_request_heads
+	select ` + mergedRow + ` from pull_request_heads
 	where lower(repo) = lower($1) and number = $2 and state = 'merged'`
 
 var mergedPullRequestRead = newHeadsStatement("", mergedPullRequestOfQuery, 2, "")
 
 // headForRefresh is the current request's row that a writer's unreadable refresh would stamp.
 // It uses the same head relation as every comparison, including earlier local learning. The row
-// carries its completeness (attribution_complete), so the stamp a read-only caller lays of it
-// keeps the completeness, as the writer's stamp (MarkPullRequestHeadChecked) leaves it.
+// carries its attribution, its completeness and its proof (attribution_complete, stampedProof), so
+// the stamp a read-only caller lays of it keeps them, as the writer's stamp
+// (MarkPullRequestHeadChecked) leaves them.
 func headForRefresh(ctx context.Context, q store.Queryer, repo string, number int, answers HeadAnswers) (PullRequestHead, bool, error) {
 	query, args := headForRefreshRead.query(answers, repo, number)
 	var head PullRequestHead
+	var proof stampedProof
 	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef,
-		&head.BaseRef, &head.State, &head.IssueKey, &head.EventAt, &head.MergeCommitSHA, &head.MergedAt,
-		&head.AttributionComplete)
+		&head.BaseRef, &head.State, &head.IssueKey, &head.AttributionSource, &head.EventAt, &head.MergeCommitSHA,
+		&head.MergedAt, &head.AttributionComplete, &proof.wholeRead, &proof.historyDecided)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return PullRequestHead{}, false, nil
 	}
 	if err != nil {
 		return PullRequestHead{}, false, fmt.Errorf("read the current pull request head a refresh would stamp: %w", err)
 	}
+	head.stamp = &proof
 	return head, true, nil
 }
 
 var headForRefreshQuery = `
-	select repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at,
-		merge_commit_sha, merged_at, attribution_complete
+	select repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, event_at,
+		merge_commit_sha, merged_at, attribution_complete, ` + headProofColumns + `
 	from pull_request_heads where repo = $1 and number = $2`
 
 var headForRefreshRead = newHeadsStatement("", headForRefreshQuery, 2, "")

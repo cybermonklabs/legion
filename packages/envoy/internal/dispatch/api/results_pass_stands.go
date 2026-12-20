@@ -222,11 +222,16 @@ func unreadReason(ci *model.CheckCI) string {
 // whatever the order of the subjects, and a no takes no reason: a subject's read_failed is the
 // subject's alone. A failed discovery of the check's heads (comparison.unread) leaves every
 // answer but that pass and fail unknown for model.PassStandsReasonReadFailed, a yes and a no
-// alike, since it may have missed a subject; each subject keeps its own state.
+// alike, since it may have missed a subject; each subject keeps its own state. A subject whose
+// credit no whole read proved (comparison.unproven) is unknown for
+// model.PassSubjectReasonReadFailed, with no result named: it may be no head of the issue at all.
 func eachSubjectStands(check displaymodel.CheckBlock, compared comparison, conflicted map[string]bool) displaymodel.CheckPassStands {
 	stands := displaymodel.CheckPassStands{Answer: model.PassStandsYes, Subjects: make([]model.PassStandsSubject, 0, len(compared.subjects))}
 	for _, head := range compared.subjects {
 		subject := subjectState(check, head.basis, conflicted, compared.ci[ciHeadKeyOf(head.repo, head.basis.Commit)])
+		if compared.unprovenAt(head.basis) {
+			subject = model.PassStandsSubject{Basis: head.basis, Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed, CI: subject.CI}
+		}
 		stands.Subjects = append(stands.Subjects, subject)
 		switch {
 		case subject.Answer == model.PassStandsNo:

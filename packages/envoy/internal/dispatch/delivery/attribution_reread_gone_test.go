@@ -55,15 +55,16 @@ func (row storedAttribution) String() string {
 }
 
 // TestAPullRequestGoneFromGitHubKeepsTheInputsItHas: the backfill reads again a delivery row whose
-// inputs are stored but unread — its trailer keys were never read (pull request 503), or an edit
-// after the merge asked for a fresh read (pull request 504). When GitHub answers that the pull
-// request is gone, neither row is marked unfetchable: each is complete, the timeline's metrics read
-// it, and nothing clears that mark. Nor does either lose the inputs it has. The read of 503 ends:
-// it keeps every input, its sessions and its issue exactly, its null trailer columns becoming
-// empty, and the backfill does not list it again. The inputs of 504 are the text from before the
-// edit, so it keeps them and its stale mark (StoreGoneAttributionInputs), and the walk judges
-// nothing of it until a read of GitHub answers; the gone answer backs it off
-// (attributionGoneBackOff), so the backfill does not list it again before its retry time either.
+// inputs are stored but unread — its trailer keys were never read (pull request 503), so no whole
+// read stored them (attribution_whole_read_at null), or an edit after the merge asked for a fresh
+// read (pull request 504). When GitHub answers that the pull request is gone, neither row is marked
+// unfetchable: each is complete, the timeline's metrics read it, and nothing clears that mark. Nor
+// does either lose the inputs it has. Neither is stored back (StoreGoneAttributionInputs): the
+// inputs of 503 are of no whole read, so storing them back would have the walk judge them as read,
+// and those of 504 are the text from before the edit. So each keeps its inputs, its sessions and
+// its issue exactly, 503 its null trailer columns and 504 its stale mark, and the walk judges
+// nothing of either until a read of GitHub answers; the gone answer backs each off
+// (attributionGoneBackOff), so the backfill does not list either again before its retry time.
 //
 // The pull request names something in every input, so an input written over with an empty array,
 // or with another read's, differs from the one stored, and the check before the read fails the
@@ -96,6 +97,7 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 		}
 	}
 	eraseFirstSourceTrailerKeys(t, ctx, pool, 503)
+	erased := readStoredAttribution(t, ctx, pool, 503)
 	if err := ForgetAttributionInputs(ctx, pool, "acme/gadgets", 504); err != nil {
 		t.Fatalf("forget #504's inputs, as an edit after the merge does: %v", err)
 	}
@@ -104,9 +106,7 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 	if err := reconcile.reconcileAttributionInputs(ctx); err != nil {
 		t.Fatalf("read the unread attribution inputs: %v", err)
 	}
-	withEmptyTrailers := stored
-	withEmptyTrailers.bodyTrailerKeys, withEmptyTrailers.commitTrailerKeys = []string{}, []string{}
-	for number, want := range map[int]storedAttribution{503: withEmptyTrailers, 504: stored} {
+	for number, want := range map[int]storedAttribution{503: erased, 504: stored} {
 		var unfetchable bool
 		if err := pool.QueryRow(ctx, `select unfetchable_at is not null from delivery_pull_requests where repo = 'acme/gadgets' and number = $1`,
 			number).Scan(&unfetchable); err != nil {
@@ -124,15 +124,17 @@ func TestAPullRequestGoneFromGitHubKeepsTheInputsItHas(t *testing.T) {
 		t.Fatalf("list the unread rows: %v", err)
 	}
 	if len(listed) != 0 {
-		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: #503 is read once, and #504 is backed off", len(listed))
+		t.Errorf("the backfill still lists %d rows after GitHub answered both gone, want none: each is backed off", len(listed))
 	}
-	var stale, backedOff bool
-	if err := pool.QueryRow(ctx, `
-		select attribution_inputs_stale, attribution_retry_after > now() from delivery_pull_requests where repo = 'acme/gadgets' and number = 504
-	`).Scan(&stale, &backedOff); err != nil {
-		t.Fatalf("read #504: %v", err)
-	}
-	if !stale || !backedOff {
-		t.Errorf("after GitHub answered #504 gone it holds stale %v and a retry time ahead %v, want both: its inputs are older than the edit", stale, backedOff)
+	for number, wantStale := range map[int]bool{503: false, 504: true} {
+		var stale, backedOff bool
+		if err := pool.QueryRow(ctx, `
+			select attribution_inputs_stale, attribution_retry_after > now() from delivery_pull_requests where repo = 'acme/gadgets' and number = $1
+		`, number).Scan(&stale, &backedOff); err != nil {
+			t.Fatalf("read #%d: %v", number, err)
+		}
+		if stale != wantStale || !backedOff {
+			t.Errorf("after GitHub answered #%d gone it holds stale %v and a retry time ahead %v, want stale %v and a retry time ahead", number, stale, backedOff, wantStale)
+		}
 	}
 }

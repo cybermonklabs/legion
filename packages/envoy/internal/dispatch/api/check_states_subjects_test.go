@@ -14,12 +14,14 @@ import (
 )
 
 // storeHead stores one pull request's head row with plain SQL, its event and read times at, as a
-// writer's row holds them; an empty issue is a pull request no issue is attributed.
+// writer's row holds them, with the whole-read marker this build writes beside a complete
+// attribution; an empty issue is a pull request no issue is attributed.
 func storeHead(t *testing.T, database *store.Store, repo string, number int, sha, state, issue string, at time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ($1, $2, $3, 'legion/work', 'main', $4, nullif($5, ''), $6, $6)`, repo, number, sha, state, issue, at); err != nil {
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+			attribution_whole_read_at)
+		values ($1, $2, $3, 'legion/work', 'main', $4, nullif($5, ''), $6, $6, clock_timestamp())`, repo, number, sha, state, issue, at); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", repo, number, err)
 	}
 }

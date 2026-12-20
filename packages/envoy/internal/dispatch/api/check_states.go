@@ -708,11 +708,14 @@ type checkStateExpiry struct {
 // checkStateSubject is one head the settler computes states at: a commit (head) of a repository
 // (repo, lower-cased, so two spellings of one repository that differ in case alone are one
 // subject), with each open pull request of the issue at it now (isFormer false) or that was at it
-// (isFormer true), in number order. current is whether an open pull request is at it now.
+// (isFormer true), in number order. current is whether an open pull request is at it now, and
+// unproven whether one of those pull requests is one whose credit no whole read proved
+// (delivery.AttributedHead.Proven).
 type checkStateSubject struct {
 	repo, head   string
 	pullRequests []checkStatePullRequest
 	current      bool
+	unproven     bool
 }
 
 // compute reads what the states of issue are computed from and computes them, reading nothing of
@@ -743,7 +746,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	}
 	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
 	for _, head := range heads {
-		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
+		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA, unproven: !head.Proven})
 	}
 
 	// Each subject's CI is read once, for the checks CI proves there. The result a run derived at
@@ -805,7 +808,10 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // (proved), and the result its run derived counting at the subject's commit. A pass and a fail
 // meet at the commit (passAndFailCommits) over every result that stands there, the results each
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
-// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it.
+// unknown for pass_and_fail naming the newest of each, whichever subject's run derived it. A
+// subject whose credit no whole read proved (checkStateSubject.unproven) is unknown for
+// read_failed, as the results route reads it (eachSubjectStands), until a read proves the row:
+// the settler reads nothing of GitHub, and the flip that took the row's trust owed this settle.
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
@@ -824,6 +830,9 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	number := subject.pullRequests[0].number
 	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
 	state := subjectState(own, basis, conflicted, ci)
+	if subject.unproven {
+		state = model.PassStandsSubject{Answer: model.PassStandsUnknown, Reason: model.PassSubjectReasonReadFailed}
+	}
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
 		roles: nonNilStrings(state.Roles), results: nonNilStrings(state.Results),
@@ -946,7 +955,12 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 // subjects are in order of repository and commit.
 func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
+	type pullKey struct {
+		repo   string
+		number int
+	}
 	grouped := map[subjectKey]*checkStateSubject{}
+	unproven := map[pullKey]bool{}
 	var order []subjectKey
 	add := func(repo, head string, number int, isFormer bool) {
 		key := subjectKey{strings.ToLower(repo), head}
@@ -956,6 +970,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 			grouped[key] = subject
 			order = append(order, key)
 		}
+		subject.unproven = subject.unproven || unproven[pullKey{strings.ToLower(repo), number}]
 		if slices.ContainsFunc(subject.pullRequests, func(pr checkStatePullRequest) bool { return pr.number == number }) {
 			return
 		}
@@ -966,6 +981,7 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
+			unproven[pullKey{strings.ToLower(head.Repo), head.Number}] = !head.Proven
 			add(head.Repo, head.HeadSHA, head.Number, false)
 			repos, numbers = append(repos, head.Repo), append(numbers, head.Number)
 		}
@@ -1019,9 +1035,11 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 }
 
 // checkStateBasis is one stored open or merged pull request head of an issue as a placement
-// basis: its repository, lower-cased, and its commit.
+// basis: its repository, lower-cased, its commit, and whether its credit is unproven
+// (delivery.AttributedHead.Proven), which places a result there unknown for read_failed.
 type checkStateBasis struct {
 	repo, head string
+	unproven   bool
 }
 
 // checkStatesPlacement places an issue's results by stored data alone, in two steps, as the
@@ -1065,16 +1083,21 @@ func (p checkStatesPlacement) place(checks []displaymodel.CheckBlock, former *ch
 		for index := range results {
 			result := &results[index]
 			moved := checkWordsMoved(&check, result)
-			stands := model.CommitOtherCommit
+			stands := model.ResultCommitStands{Answer: model.CommitOtherCommit}
 			switch {
 			case former != nil:
 				if p.at(*result, former.repo, former.head) {
-					stands = model.CommitAtBasis
+					stands.Answer = model.CommitAtBasis
 				}
 			case slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool { return p.at(*result, basis.repo, basis.head) }):
-				stands = model.CommitAtBasis
+				stands.Answer = model.CommitAtBasis
+				if !slices.ContainsFunc(p.bases, func(basis checkStateBasis) bool {
+					return !basis.unproven && p.at(*result, basis.repo, basis.head)
+				}) {
+					stands = model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+				}
 			}
-			result.CheckWordsMoved, result.CommitStands = &moved, &model.ResultCommitStands{Answer: stands}
+			result.CheckWordsMoved, result.CommitStands = &moved, &stands
 		}
 		check.Results = results
 		placed[check.BlockID] = check

@@ -232,6 +232,10 @@ func writeHead(t *testing.T, database *store.Store, repo string, number int, sha
 // this build judges by (delivery.AttributionRuleVersion), so a read that orders merged rows has
 // no row to ask GitHub about. A row that is not merged holds no time of merge, and its rule is
 // the column's default or the one it held.
+//
+// Every write is trusted as this build's complete writes are: it writes a fresh whole-read marker
+// (attribution_whole_read_at), so the read takes the row's credit and reads none of it again
+// (api's results_unproven.go), and, since it may move the head or the base, no commit keys.
 func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number int, sha, state, issueKey, baseRef string) {
 	t.Helper()
 	var attributed *string
@@ -246,12 +250,15 @@ func writeHeadOnBase(t *testing.T, database *store.Store, repo string, number in
 	}
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
-			merged_at, attribution_rule)
-		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8)
+			merged_at, attribution_rule, attribution_whole_read_at)
+		values ($1, $2, $3, 'legion/work', $4, $5, $6, now(), now(), $7, $8, clock_timestamp())
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
 			state = excluded.state, issue_key = excluded.issue_key, merged_at = excluded.merged_at,
 			attribution_rule = case when excluded.state = 'merged'
-				then excluded.attribution_rule else pull_request_heads.attribution_rule end
+				then excluded.attribution_rule else pull_request_heads.attribution_rule end,
+			attribution_whole_read_at = greatest(clock_timestamp(), pull_request_heads.attribution_whole_read_at + interval '1 microsecond'),
+			attribution_commit_trailer_keys = null, attribution_commit_keys = null, attribution_commit_keys_head = null,
+			attribution_history_decided = null
 	`, repo, number, sha, baseRef, state, attributed, mergedAt, rule); err != nil {
 		t.Fatalf("store the head of %s#%d on %s: %v", repo, number, baseRef, err)
 	}

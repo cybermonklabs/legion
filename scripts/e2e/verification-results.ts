@@ -98,7 +98,7 @@ const pollMs = 250;
 
 /** Mirrors delivery.AttributionRuleVersion in packages/envoy/internal/dispatch/delivery/attribution.go.
  *  Raise this version when that constant increases. */
-const attributionRuleVersion = 14;
+const attributionRuleVersion = 15;
 
 const person = "alice";
 const session = "verification-results-e2e";
@@ -2002,10 +2002,10 @@ await runCase("k-attribution-what-decides-a-pull-request-issue", async () => {
       databaseUrl,
       `insert into pull_request_heads
          (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-          title, url, attribution_rule)
+          title, url, attribution_rule, attribution_whole_read_at)
        values ('${repo}', ${row.number}, '${row.head}', 'legion/${child}', 'main', '${row.state}',
           '${parent}', 'title_body', 'the stored pull request #${row.number}',
-          'https://github.com/${repo}/pull/${row.number}', 1)`
+          'https://github.com/${repo}/pull/${row.number}', 1, clock_timestamp())`
     );
     note(`#${row.number} is stored ${row.state}, credited to ${parent} by title_body under rule 1`);
   }
@@ -2697,7 +2697,10 @@ await runCase("k-attribution-move-explains-text", async () => {
             // Change only the stored copy's SHA. The real fixed head is now absent in SQL,
             // so neither POST's HeadAttributedTo nor GET's headStoredAt can skip the read.
             await sql(
-              `update pull_request_heads set head_sha = '${proofSHA(number, 1)}' where repo = ${sqlText(repo)} and number = ${number}`
+              `update pull_request_heads set head_sha = '${proofSHA(number, 1)}', attribution_whole_read_at = clock_timestamp(),
+                 attribution_commit_trailer_keys = null, attribution_commit_keys = null, attribution_commit_keys_head = null,
+                 attribution_history_decided = null
+               where repo = ${sqlText(repo)} and number = ${number}`
             );
             if (path === "post-result-read-through") {
               await recordProof(b, "trigger", initial.head_sha);
@@ -2744,9 +2747,11 @@ await runCase("k-attribution-move-explains-text", async () => {
               where repo = ${sqlText(repo)} and number = ${number}`);
             if (path === "get-merged-time-refresh") {
               await sql(`insert into pull_request_heads
-                (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, attribution_rule, checked_at)
+                (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url, attribution_rule, checked_at,
+                  attribution_whole_read_at)
                 values (${sqlText(repo)}, ${companionNumber}, '${companion.head_sha}', 'work/neutral', 'main', 'merged',
-                  '${a}', 'title_body', 'The companion merge', 'https://github.com/${repo}/pull/${companionNumber}', 1, now())`);
+                  '${a}', 'title_body', 'The companion merge', 'https://github.com/${repo}/pull/${companionNumber}', 1, now(),
+                  clock_timestamp())`);
             }
             note(`triggering merged API results ${JSON.stringify(await checksOf(a))}`);
             const reads = await githubReads();

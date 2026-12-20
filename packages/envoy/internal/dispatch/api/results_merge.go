@@ -202,7 +202,11 @@ func mergeRepoKey(repo string, linked bool) string {
 // mergesIn is the merged pull requests of issueKey in repo, read once per read of the results: for
 // the repository the issue resolves to, the ones attributed to it
 // (delivery.Attributor.MergeOfIssue), and for a linked one, the ones its external links name there
-// (delivery.Attributor.MergeIn), each set ordered by when each merged (inMergeOrder).
+// (delivery.Attributor.MergeIn), each set ordered by when each merged (inMergeOrder). In a read that
+// names no commit, a merge attributed to the issue whose credit no whole read proved, and which the
+// read's own read of it did not prove either (results_unproven.go), leaves the set unread: it may
+// be the issue's newest merge or no merge of the issue at all, so no branch, merge requirement or
+// order taken from the set stands.
 func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, linked bool) mergeSet {
 	key := [2]string{issueKey, mergeRepoKey(repo, linked)}
 	if set, memoized := c.mergeSets[key]; memoized {
@@ -215,10 +219,12 @@ func (c *comparisonReader) mergesIn(ctx context.Context, issueKey, repo string, 
 	} else {
 		pulls, err = c.server.deps.Attributor.MergeOfIssue(ctx, c.server.deps.Store.Pool, issueKey, c.answers)
 	}
-	set := mergeSet{read: err == nil}
-	if err != nil {
+	unproven := c.at == noCommitNamed && slices.ContainsFunc(pulls, func(pull delivery.MergedPullRequest) bool { return !pull.Proven })
+	set := mergeSet{read: err == nil && !unproven}
+	switch {
+	case err != nil:
 		slog.Warn("dispatch: read the merges of a result's issue", "issue", issueKey, "repo", repo, "error", err)
-	} else {
+	case !unproven:
 		set.pulls = pulls
 		set.ordered = c.inMergeOrder(ctx, set.pulls)
 	}

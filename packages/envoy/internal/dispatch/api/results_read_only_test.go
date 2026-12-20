@@ -784,9 +784,9 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		pair.each(func(stack *parityStack) {
 			if _, err := stack.rig.database.Pool.Exec(context.Background(), `
 				insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
-					event_at, checked_at, merge_commit_sha, merged_at, attribution_rule, attribution_complete)
-				values ($1, 51, $2, 'legion/work', 'main', 'merged', $3, $5, $5, $6, null, $7, false),
-					($1, 52, $4, 'legion/more', 'main', 'merged', $3, $5, $5, $6, $5, $8, true)
+					event_at, checked_at, merge_commit_sha, merged_at, attribution_rule, attribution_complete, attribution_whole_read_at)
+				values ($1, 51, $2, 'legion/work', 'main', 'merged', $3, $5, $5, $6, null, $7, false, null),
+					($1, 52, $4, 'legion/more', 'main', 'merged', $3, $5, $5, $6, $5, $8, true, clock_timestamp())
 			`, parityRepo, headCommit, issue, newHeadCommit, learned, mergeCommit,
 				delivery.AttributionRuleVersion-1, delivery.AttributionRuleVersion); err != nil {
 				t.Fatalf("store the merged heads on the stack of %s: %v", stack.who, err)
@@ -1956,12 +1956,14 @@ func standsAtBranch(t *testing.T, read issueResults, check, resultID, branch str
 
 // storeParityHead stores the open pull request number of parityRepo with its head at sha,
 // attributed to issueKey and learned at learned, as the intake's write of a `pull_request`
-// envelope would leave it.
+// envelope would leave it: complete, with the whole-read marker this build writes beside a
+// complete attribution.
 func storeParityHead(t *testing.T, database *store.Store, number int, sha, issueKey string, learned time.Time) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5)
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+			attribution_whole_read_at)
+		values ($1, $2, $3, 'legion/work', 'main', 'open', $4, $5, $5, clock_timestamp())
 	`, parityRepo, number, sha, issueKey, learned); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
 	}

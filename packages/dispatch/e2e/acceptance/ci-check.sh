@@ -298,18 +298,23 @@ fake_pull() {
 # stage_head SECTION ISSUE NUMBER SHA STATE: pull request NUMBER of ISSUE is STATE (open or
 # merged) at SHA, in the fake and in Dispatch's own head record, as a `pull_request` event would
 # have stored it. attribution_rule mirrors delivery.AttributionRuleVersion (raise it when that
-# constant increases), so the reconcile has no merged row to judge again either; were it to, it
-# reads the same pull request from the fake.
+# constant increases), and the row holds the whole-read marker a complete write of that build
+# holds, so the reconcile has no merged row to judge again and the results read reads no row's
+# history again; were the reconcile to judge one, it reads the same pull request from the fake.
 stage_head() {
   fake_pull "$@"
   sql "$1" "stage pull request $3 of $2" -v repo="$driven_repo" -v number="$3" -v sha="$4" \
     -v state="$5" -v issue="$2" -v title="$2 the ci-check acceptance run" <<'SQL'
 insert into pull_request_heads
-  (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at)
-values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 14, now())
+  (repo, number, head_sha, state, issue_key, attribution_source, title, attribution_rule, checked_at,
+   attribution_whole_read_at)
+values (:'repo', :'number', :'sha', :'state', :'issue', 'title_body', :'title', 15, now(), clock_timestamp())
 on conflict (repo, number) do update set
   head_sha = excluded.head_sha, state = excluded.state, issue_key = excluded.issue_key,
-  title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at;
+  title = excluded.title, attribution_rule = excluded.attribution_rule, checked_at = excluded.checked_at,
+  attribution_whole_read_at = greatest(clock_timestamp(), pull_request_heads.attribution_whole_read_at + interval '1 microsecond'),
+  attribution_commit_trailer_keys = null, attribution_commit_keys = null, attribution_commit_keys_head = null,
+  attribution_history_decided = null;
 SQL
   pass "$1" "staged pull request $3 of $2, $5 at $4"
 }

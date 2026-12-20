@@ -302,8 +302,9 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 			t.Fatalf("write the Verification document of %s: %s", key, written)
 		}
 		server.exec(t, "the head of "+key+"'s pull request", `
-			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
-			values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now())
+			insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at,
+				attribution_whole_read_at)
+			values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now(), clock_timestamp())
 		`, countsHeadSHA, key)
 	})
 
@@ -439,7 +440,7 @@ func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
 			insert into projects (key, name, default_assignee, default_repo) values ('COV', 'Covered repositories', $1, $2)
 		`, e2ePerson, coveredDefaultRepo)
 		server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
-			insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
+			insert into pull_request_heads (repo, number, head_sha, state, attribution_whole_read_at) values ($1, 7, $2, 'merged', clock_timestamp())
 		`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
 	})
 
@@ -480,7 +481,7 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 	rig := newE2ERig(t)
 	server := rig.start(t, rig.dispatchBin, rig.settings(rig.atCanonical))
 	server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
-		insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
+		insert into pull_request_heads (repo, number, head_sha, state, attribution_whole_read_at) values ($1, 7, $2, 'merged', clock_timestamp())
 	`, coveredHeadRepo, fmt.Sprintf("%040d", 7))
 	// personal is the personal token the person minted with their session cookie.
 	var personal string

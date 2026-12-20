@@ -61,7 +61,10 @@ func (c *comparisonReader) attributedHeads(ctx context.Context, issueKey string)
 // and so a subject, or a head on its branches, so the comparison is unread for
 // model.ReasonReadFailed: beside the bases where there are any, each keeping its state, and beside
 // the reason where there are none, since a head the discovery missed would have been one. An open
-// part among the heads it did read still makes a whole-issue check not yet due.
+// part among the heads it did read still makes a whole-issue check not yet due. A head whose
+// credit no whole read proved, which the read's own read of it did not prove either
+// (results_unproven.go), stays a basis, and its results and its subject read not known
+// (comparison.unproven).
 func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.CheckBlock, scope string) comparison {
 	issueKey := check.IssueKey
 	heads, err := c.attributedHeads(ctx, issueKey)
@@ -110,7 +113,7 @@ func (c *comparisonReader) headBases(ctx context.Context, check displaymodel.Che
 	if len(bases) == 0 {
 		return c.noHeadBases(ctx, issueKey, unread)
 	}
-	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered}
+	return comparison{bases: bases, unread: unread, subjects: subjects, unordered: !ordered, unproven: c.unprovenBases(heads)}
 }
 
 // noHeadBases is the comparison of a check that compares with no pull request head: unread for

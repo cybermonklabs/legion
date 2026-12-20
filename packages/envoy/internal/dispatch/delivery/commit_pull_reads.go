@@ -318,15 +318,20 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 // or CommitPullSettledFor past the claim), and the writer records it once its store has returned,
 // so a read that finds the row finds the stored rows too. A row already holding the pair keeps the
 // later of its moment and notBefore, as a settle outlasts a claim's span in the process's own map.
-// A separate statement then drops every row whose moment had passed at now, which refuses nothing,
-// so the table holds no more than the pairs read within the last CommitPullSettledFor. The answer
-// commits before that sweep takes any other row's lock, so concurrent recordings of expired pairs
-// cannot each delete the other's row and wait for their own upsert.
+// It writes the answer's marker (answered_whole_at), a moment past the row's own: the answer read
+// each pull request's whole history, and the trigger commit_pull_reads_whole_answer takes the
+// marker away on any write that names none, such as the release before's record of an answer read
+// from cut lists. A separate statement then drops every row whose moment had passed at now, which
+// refuses nothing, so the table holds no more than the pairs read within the last
+// CommitPullSettledFor. The answer commits before that sweep takes any other row's lock, so
+// concurrent recordings of expired pairs cannot each delete the other's row and wait for their
+// own upsert.
 func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time) error {
 	if _, err := pool.Exec(ctx, `
-		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
+		insert into commit_pull_reads (repo, sha, not_before, answered, answered_whole_at) values ($1, $2, $3, true, clock_timestamp())
 		on conflict (repo, sha) do update
-			set not_before = greatest(commit_pull_reads.not_before, excluded.not_before), answered = true
+			set not_before = greatest(commit_pull_reads.not_before, excluded.not_before), answered = true,
+				answered_whole_at = greatest(clock_timestamp(), commit_pull_reads.answered_whole_at + interval '1 microsecond')
 	`, repoFull, sha, notBefore); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
@@ -337,13 +342,16 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 }
 
 // AnsweredCommitPulls is each pair, at one of shas, whose commit_pull_reads row holds a stored
-// answer of GitHub's that still stands at now (RecordCommitPullAnswered), by its repository
-// lowercased and its commit: GitHub compares a repository's name without case, and a process
-// records the pair under the spelling its own read resolved. A results read reads it before it
-// reads any bases, so every store such a row stands for is already in those bases.
+// answer of GitHub's that this build recorded (answered_whole_at) and that still stands at now
+// (RecordCommitPullAnswered), by its repository lowercased and its commit: GitHub compares a
+// repository's name without case, and a process records the pair under the spelling its own read
+// resolved. A results read reads it before it reads any bases, so every store such a row stands
+// for is already in those bases. An answer the release before recorded counts for nothing: it
+// read cut lists, so its settle holds no read off GitHub.
 func AnsweredCommitPulls(ctx context.Context, q store.Queryer, shas []string, now time.Time) (map[[2]string]bool, error) {
 	rows, err := q.Query(ctx, `
-		select repo, sha from commit_pull_reads where answered and not_before > $1 and sha = any($2)
+		select repo, sha from commit_pull_reads
+		where answered and answered_whole_at is not null and not_before > $1 and sha = any($2)
 	`, now, shas)
 	answered := map[[2]string]bool{}
 	var repo, sha string

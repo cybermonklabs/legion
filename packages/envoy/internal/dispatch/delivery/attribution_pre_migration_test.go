@@ -197,16 +197,15 @@ func TestTheFirstPassAfterTheDeployKeepsTheMoveTheOldPassMade(t *testing.T) {
 }
 
 // TestAGoneRowStoredBeforeTheMigrationIsReadOnce: a row with no head repository whose pull
-// request GitHub answers gone (no installation for its repository) stores its inputs back with a
-// head repository, so the backfill does not list it again at every pass. Which one its head row
-// decides, since no read can name the head again: a head row that credits an issue was credited
-// by a read that found its head in its own repository, or holds an issue an earlier writer gave
-// it, so the row stores that repository and the walk judges it by its stored inputs; one that
-// credits nobody may be a fork's, whatever write left it, so the row stores none (an empty string)
-// and the walk keeps it with nobody, with no event. An envelope that names no head repository
-// leaves such a head row incomplete (recordPullRequestHead), and it is the case that lets a fork's
-// title credit it. Without a stored value the row would stay unread, and the backfill, newest
-// merge first, would spend its calls on it at every pass for good.
+// request GitHub answers gone (no installation for its repository) is read once a retry time, not
+// at every pass. Stored before 20261215043907, its inputs are of no whole read (no
+// attribution_whole_read_at), so the gone answer stores nothing back (StoreGoneAttributionInputs
+// stores back only a row a whole read stored): the row keeps no head repository and backs off
+// (attributionGoneBackOff), so the backfill does not list it again before its retry time. Its
+// head row decides nothing either, a head row a full read credited to nobody or one an incomplete
+// write left alike. The walk judges nothing of a row no whole read stored, so two whole passes
+// leave each row where it is, with no event, and a later link of the GitHub issue the body cites
+// moves nothing while the row waits for a read of GitHub.
 func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -238,20 +237,17 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 	before := m.moves()
 
 	m.backfill()
-	if got := m.storedHeadRepo(number); got != "acme/gadgets" {
-		t.Fatalf("after a read GitHub answered gone #%d, whose head row credits %s, stores head repository %q, want acme/gadgets",
-			number, m.issues.bystander, got)
-	}
+	rows := map[string]int{"the row whose head row credits an issue": number}
 	for name, fork := range forks {
-		if got := m.storedHeadRepo(fork); got != "" {
-			t.Fatalf("after a read GitHub answered gone the fork's #%d, %s, stores head repository %q, want none", fork, name, got)
-		}
-		if m.unread(fork) {
-			t.Fatalf("after a read GitHub answered gone the backfill still lists #%d, %s", fork, name)
-		}
+		rows["the fork's row, "+name] = fork
 	}
-	if m.unread(number) {
-		t.Fatalf("after a read GitHub answered gone the backfill still lists #%d", number)
+	for name, pull := range rows {
+		if got := m.storedHeadRepo(pull); got != "null" {
+			t.Fatalf("after a read GitHub answered gone #%d, %s, stores head repository %q, want none stored: no whole read stored its inputs", pull, name, got)
+		}
+		if m.unread(pull) {
+			t.Fatalf("after a read GitHub answered gone the backfill still lists #%d, %s, before its retry time", pull, name)
+		}
 	}
 	m.pass()
 	m.pass()
@@ -264,19 +260,20 @@ func TestAGoneRowStoredBeforeTheMigrationIsReadOnce(t *testing.T) {
 
 	m.link(m.issues.own, cited)
 	m.stored()
-	m.credited(number, "a link of the cited issue after the gone read", m.issues.own)
-	m.moved("a link of the cited issue after the gone read", number, m.issues.bystander, m.issues.own, sourceGitHubIssueLink,
-		map[string]int{m.issues.bystander: 2, m.issues.own: 1})
+	m.credited(number, "a link of the cited issue after the gone read", m.issues.bystander)
+	if got := m.moves(); !sameCounts(got, before) {
+		t.Fatalf("a link of the cited issue after the gone read appended moves: the issues carry %v, carried %v", got, before)
+	}
 }
 
 // TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead: a pull request whose head is in its own
 // repository, stored before the migration, whose head row an incomplete write left crediting
 // nobody, is answered gone (the App's installation removed): its row stores no head repository,
-// since the head may be a fork's. Once the App is installed again, the next full read of the head
-// row credits the issue the title names, and its copy to the delivery row marks the stored inputs
-// stale, so the backfill reads them again and stores the head's own repository. Two whole passes
-// then leave the head row at that issue, with the read's event alone; a stored empty repository
-// would have the walk move it back to nobody at every later read.
+// since no whole read stored its inputs, and backs off (StoreGoneAttributionInputs,
+// attributionGoneBackOff). Once the App is installed again, the next full read of the head row
+// credits the issue the title names, and its copy to the delivery row marks the stored inputs
+// stale and ends the back-off, so the backfill reads them again whole and stores the head's own
+// repository. Two whole passes then leave the head row at that issue, with the read's event alone.
 func TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead(t *testing.T) {
 	t.Parallel()
 	m := newEveryMove(t)
@@ -296,8 +293,8 @@ func TestAGoneRowsEmptyHeadRepositoryEndsAtTheNextFullRead(t *testing.T) {
 	m.storeHeadRepo(number, nil)
 	m.fake.answerInstallation("acme/gadgets", http.StatusNotFound)
 	m.backfill()
-	if got := m.storedHeadRepo(number); got != "" {
-		t.Fatalf("after the gone read #%d stores head repository %q, want none", number, got)
+	if got := m.storedHeadRepo(number); got != "null" || m.unread(number) {
+		t.Fatalf("after the gone read #%d stores head repository %q and is listed %v, want none stored and the row backed off", number, got, m.unread(number))
 	}
 	before := m.moves()
 

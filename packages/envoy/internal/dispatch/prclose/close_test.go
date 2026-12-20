@@ -442,7 +442,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.github.amendPull(1, func(p *rulesPull) { p.headRepo = "contributor/widgets" })
 		r.pass()
 		// A head refresh can put an attributed row back in the candidate list.
-		r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, key, testRepo)
+		r.exec(`update pull_request_heads set issue_key = $1, attribution_whole_read_at = clock_timestamp() where repo = $2 and number = 1`, key, testRepo)
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet)
 		r.assertCloseCounts(1, key, 1, 0, 0)
@@ -543,7 +543,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertCloseCounts(1, first, 1, 0, 0)
 
 		r.github.amendPull(1, func(p *rulesPull) { p.key = second })
-		r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, second, testRepo)
+		r.exec(`update pull_request_heads set issue_key = $1, attribution_whole_read_at = clock_timestamp() where repo = $2 and number = 1`, second, testRepo)
 		r.pass()
 		r.pass()
 		r.assertGitHubState(1, "closed")
@@ -992,7 +992,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 			attributed := key
 			if tc.reattribute {
 				attributed = r.issue("ACME", 2, nil, nil)
-				r.exec(`update pull_request_heads set issue_key = $1 where repo = $2 and number = 1`, attributed, testRepo)
+				r.exec(`update pull_request_heads set issue_key = $1, attribution_whole_read_at = clock_timestamp() where repo = $2 and number = 1`, attributed, testRepo)
 			}
 			r.github.amendPull(1, func(p *rulesPull) {
 				p.updated, p.baseArchived, p.key = r.now, tc.archive, attributed

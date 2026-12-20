@@ -446,7 +446,58 @@ func foldHistories() []foldHistory {
 			answered(timed(foldHead("Acme/Gadgets", 70, sha("1")), at(3), read(10))),
 			answered(timed(foldHead(gadgetsRepo, 70, sha("2")), at(5), read(20))),
 		}},
+		// A delivery's write that read the whole history at sha 1 on main, whose commit trailer
+		// decided the credit; the request's read at that head and base fails to read the history.
+		// The writer keeps the row's credit, completeness and proof and leaves it unread
+		// (headLaidRules' keep), and so must the read-only laying.
+		{"an incomplete answer at the same head and base over a row a history read decided", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(incomplete(head(5, sha("1"))), at(6), nil)),
+		}},
+		// The same, but a link decided the credit after the whole read: the keys stay, the credit is
+		// no history's, and the incomplete answer applies.
+		{"an incomplete answer over a row whose keys were kept while a link decided it", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			delivered(timed(sourced(credited(head(5, sha("1")), foldIssue), "external_link"), at(6), read(11))),
+			answered(timed(incomplete(head(5, sha("1"))), at(7), nil)),
+		}},
+		// The same, but a body trailer at the same head and base decided the credit after the whole
+		// read: the keys stay, history_decided is false, and the incomplete answer applies.
+		{"an incomplete answer over a row whose keys stayed while a body trailer decided it", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			delivered(timed(sourced(credited(head(5, sha("1")), foldIssue), "title_body"), at(6), read(11))),
+			answered(timed(incomplete(head(5, sha("1"))), at(7), nil)),
+		}},
+		// A row a history read decided on main; the request's incomplete read is at the same head
+		// on another base branch, so the base moved and the answer applies.
+		{"an incomplete answer at the same head on another base over a row a history read decided", []foldStep{
+			delivered(timed(historyRead(credited(head(5, sha("1")), foldIssue), true), at(5), read(10))),
+			answered(timed(based(incomplete(head(5, sha("1"))), "release"), at(6), nil)),
+		}},
 	}
+}
+
+// historyRead is head written from a whole history read, whose keys name its issue where it has
+// one, decided by that history where decided says so.
+func historyRead(head PullRequestHead, decided bool) PullRequestHead {
+	keys := &commitKeys{trailers: []string{}, mentions: []string{}}
+	if head.IssueKey != nil {
+		keys.trailers, keys.mentions = []string{*head.IssueKey}, []string{*head.IssueKey}
+	}
+	head.historyKeys, head.historyDecided = keys, decided
+	return head
+}
+
+// sourced is head credited by source, a source decided before the commits, so no history decided it.
+func sourced(head PullRequestHead, source string) PullRequestHead {
+	head.AttributionSource, head.historyKeys, head.historyDecided = source, nil, false
+	return head
+}
+
+// based is head on the base branch base.
+func based(head PullRequestHead, base string) PullRequestHead {
+	head.BaseRef = base
+	return head
 }
 
 // manyAnswers is a request whose read-throughs name gadgetsRepo's pull request 9 again and
@@ -759,8 +810,10 @@ func foldAnswerRuns(steps []foldStep) int {
 		}
 		for _, head := range step.pulls.Heads {
 			pull := fmt.Sprintf("%s#%d", strings.ToLower(head.Repo), head.Number)
-			answer := fmt.Sprintf("%s %s %s %s %s %t %s", head.Repo, head.HeadSHA, head.BaseRef, head.State,
-				foldColumn(head.IssueKey), head.AttributionComplete, foldColumn(head.EventAt))
+			wholeRead, historyRead, historyDecided := head.laidProof()
+			answer := fmt.Sprintf("%s %s %s %s %s %s %t %s %t %t %t", head.Repo, head.HeadSHA, head.BaseRef, head.State,
+				foldColumn(head.IssueKey), head.AttributionSource, head.AttributionComplete, foldColumn(head.EventAt),
+				wholeRead, historyRead, historyDecided)
 			current, known := runs[pull]
 			switch {
 			case !known || current.answer != answer:
@@ -829,7 +882,10 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 			return "", err
 		}
 		value, err := json.Marshal(head)
-		return fmt.Sprintf("%s, %t", value, found), err
+		if err != nil || !found {
+			return fmt.Sprintf("%s, %t", value, found), err
+		}
+		return fmt.Sprintf("%s, %t, proof %+v", value, found, *head.stamp), nil
 	}
 	return "", fmt.Errorf("no read answers %s", question.read)
 }
@@ -839,8 +895,8 @@ func foldRead(ctx context.Context, q store.Queryer, attributor *Attributor, answ
 func describeAttributedHeads(heads []AttributedHead) string {
 	described := make([]string, 0, len(heads))
 	for _, head := range heads {
-		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q",
-			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo))
+		described = append(described, fmt.Sprintf("#%d from %q at %.7s read %s updated %s linked %q proven %t",
+			head.Number, head.HeadRef, head.HeadSHA, describeFoldTime(head.CheckedAt), describeFoldTime(head.EventAt), head.LinkedRepo, head.Proven))
 	}
 	return "[" + strings.Join(described, "; ") + "]"
 }
@@ -850,7 +906,7 @@ func describeNewestHead(head NewestHead, found bool) string {
 	if !found {
 		return "no head"
 	}
-	return fmt.Sprintf("%s#%d at %.7s", head.Repo, head.Number, head.HeadSHA)
+	return fmt.Sprintf("%s#%d at %.7s proven %t", head.Repo, head.Number, head.HeadSHA, head.Proven)
 }
 
 // describeFoldTime is a stored time in UTC, and "-" for none.

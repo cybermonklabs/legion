@@ -876,7 +876,7 @@ func TestADropBesideAnotherOwnerLockerDoesNotDeadlock(t *testing.T) {
 			if tc.swap {
 				left, writes = writes, left
 			}
-			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set issue_key = $3 where repo = $1 and number = $2`,
+			if _, err := m.pool.Exec(m.ctx, `update pull_request_heads set issue_key = $3, attribution_whole_read_at = clock_timestamp() where repo = $1 and number = $2`,
 				dropped, tc.number, left); err != nil {
 				t.Fatalf("credit the legacy head row to %s: %v", left, err)
 			}

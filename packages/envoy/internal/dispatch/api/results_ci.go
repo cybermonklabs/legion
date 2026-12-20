@@ -161,7 +161,9 @@ type ciRun struct {
 // head, its ci is the case no_head, and that of a check naming a repository names it as its repo.
 // A pass or fail at a head adds a derived result to the check's results, newest first. The
 // returned reads are keyed by block ID, then repository and commit, so each subject gets its
-// own read and a pass in one repository cannot hide a fail at the same commit in another.
+// own read and a pass in one repository cannot hide a fail at the same commit in another. In a
+// read that names no commit, a head whose credit no whole read proved (results_unproven.go) is
+// unread for read_failed, whatever its runs say: it may be no head of the issue at all.
 func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, issueKey string, checks []displaymodel.CheckBlock, snapshot *ciSnapshotEvidence) (map[string]map[ciHeadKey]*model.CheckCI, int, error) {
 	if githubrate.CallerOf(ctx) == GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, resultsCaller)
@@ -235,6 +237,7 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 		reads = s.readCIHeads(ctx, heads, names)
 	}
 	answers := make(map[string]map[ciHeadKey]*model.CheckCI, len(active))
+	unproven := reader.unprovenCIHeads(ctx, issueKey)
 	for _, p := range active {
 		if p.unordered {
 			detail := fmt.Sprintf("Dispatch holds no time of merge for a merged pull request of %s, so it cannot tell which of them merged last, and read no head.", ciIssueIn(issueKey, p.repo))
@@ -260,6 +263,10 @@ func (s *server) deriveCIResults(ctx context.Context, reader *comparisonReader, 
 			read := reads[headIndex[key]]
 			switch detail, unread := read.unread[p.name]; {
 			case read.skipped:
+				continue
+			case unproven[key]:
+				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseReadFailed,
+					fmt.Sprintf("Dispatch could not read the whole history of %s#%d, so it cannot tell whether it is %s's.", head.Repo, head.Number, issueKey), words)
 				continue
 			case read.err != nil:
 				atHead[key] = ciUnconcluded(*p.check, p.name, &head, model.CIStateUnread, ciCaseUnreadable,

@@ -105,6 +105,11 @@ import (
 // not 11, because cybermonklabs/legion#4230 numbers its own rule 11.
 // 14 is the rule of 12 with commit trailers above title and body mentions: quoted evidence in a
 // body must not outrank a commit's own statement of its issue.
+// 15 is the rule of 14 with a pull request's whole history read where GitHub cuts its commit list
+// at 250 (fetchCommitMessagesWithToken): a row a write of 14 stored complete from a cut list holds
+// no whole-read marker, so migration 20261220230601 takes its trust, and the rule arm offers it to a
+// read of 15. The commit keys a row stores (attribution_commit_keys, UpsertPullRequestHead) are read
+// under 15, so a later raise that changes how commit keys are read clears them in its migration.
 //
 // Raising this is how a later change to the attribution, or to what a merged row stores, reaches
 // the rows already stored. Nothing else revisits every one — the reconcile reads an open or merged
@@ -120,7 +125,7 @@ import (
 // (attributionInputsUnread). Without that, the head pass reads the head row under the new rule and
 // moves it, with its events, and the walk then judges the old stored keys and moves it back, with
 // its own; the head row now carries the new rule, so nothing reads it again.
-const AttributionRuleVersion = 14
+const AttributionRuleVersion = 15
 
 // attributionSource names the source a pull request's issue came from.
 type attributionSource string

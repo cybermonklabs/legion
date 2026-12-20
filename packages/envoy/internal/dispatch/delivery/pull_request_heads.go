@@ -116,6 +116,28 @@ type PullRequestHead struct {
 	// windowAttributionPending fences incomplete refreshes without changing checked_at's
 	// delivery reconcile semantics.
 	windowAttributionPending bool
+	// historyKeys is the keys of the whole history the write's attribution read (attributeHead),
+	// nil where it read no history. The row stores them with the head they were read at, the
+	// proof a later write at the same head and base reads (UpsertPullRequestHead).
+	historyKeys *commitKeys
+	// historyDecided is whether the history decided the credit: the deciding rank is a commit
+	// trailer or below, or no source named an issue (historyDecided). The row stores it only beside
+	// keys read at the head it ends with (upsertHeadQuery).
+	historyDecided bool
+	// stamp is what a read-only caller's stamp carries of the row it stamps (headForRefresh), so the
+	// stamp lays the row's proof as the writer's stamp leaves it; nil for every write.
+	stamp *stampedProof
+}
+
+// commitKeys is the keys a whole history names, as attributionInputsFrom takes them: the commits'
+// trailer keys and every key they mention, each in commit order.
+type commitKeys struct {
+	trailers, mentions []string
+}
+
+// stampedProof is the proof a row holds as a read-only caller's stamp of it carries it.
+type stampedProof struct {
+	wholeRead, historyDecided bool
 }
 
 type headAttributionCheck struct {
@@ -833,16 +855,53 @@ func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
 
 // headLaidColumns is the columns of a pull_request_heads row that the reads of the results path
 // read besides its key, (repo, number), in the order headLaidRules writes them.
-const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete`
+const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, attribution_source`
+
+// headProofColumns is what the reads of the results path read of a row's proof besides
+// headLaidColumns, two booleans no table column holds as they are: attribution_whole_read, that a
+// write which read every source whole stored the row's complete attribution (the marker), and
+// attribution_history_decided, that a whole history read decided it, which holds only beside the
+// marker. storedHeadsRelation derives both from the row; answeredHeadsRelation lays them.
+const headProofColumns = `attribution_whole_read, attribution_history_decided`
+
+// storedProof is headProofColumns over a stored row of pull_request_heads.
+const storedProof = `attribution_complete and attribution_whole_read_at is not null,
+	coalesce(attribution_history_decided, false) and attribution_complete and attribution_whole_read_at is not null`
+
+// safeSources is the sources whose credit no history read can change, the SQL list: a row of any
+// other source, a value no build names included, is proven only by its marker.
+const safeSources = `('branch', 'external_link', 'github_issue_link')`
+
+// headProven is the SQL, over the results path's relation pull_request_heads aliased as alias, that
+// the row's credit is one to trust for its own issue: a whole read stored it, or its source is one
+// no history can change. A row that is not is unproven: its issue's default reads read it again or
+// read it not known (api's comparison reader), and every other issue reads it unattributed, as it
+// reads any incomplete row.
+func headProven(alias string) string {
+	return "(" + alias + ".attribution_whole_read or " + alias + ".attribution_source in " + safeSources + ")"
+}
 
 // headComparisons is how a caller of headLaidRules compares a write with the row it lands on, over
-// its own columns, given once: headColumn and stateColumn are the columns both sides hold the head
-// and the state in, never null, and merged is the state column's value for a merged pull request.
-// The writer compares its own columns (upsertHeadQuery); the read-only caller, which carries its
-// text columns by place, compares the codes it carries for the head and the state
-// (answeredHeadsRelation, headStateCode).
+// its own columns, given once: headColumn, baseColumn and stateColumn are the columns both sides
+// hold the head, the base branch and the state in, never null, and merged is the state column's
+// value for a merged pull request. wholeRead, historyRead and historyDecided are the SQL over the
+// stored row that it holds a complete attribution with its marker, keys read at its own head, and
+// a credit that history decided. The writer compares its own columns (upsertHeadQuery); the
+// read-only caller, which carries its text columns by place, compares the codes it carries for the
+// head, the base and the state, and the booleans it carries for the proof (answeredHeadsRelation,
+// headStateCode).
 type headComparisons struct {
-	headColumn, stateColumn, merged string
+	headColumn, baseColumn, stateColumn, merged string
+	wholeRead, historyRead, historyDecided      string
+}
+
+// headLaying is headLaidRules' answer: rules, one for each of headLaidColumns, the guard, and the
+// SQL each caller's own proof columns are written by: keep, that the write is an incomplete one at
+// the head and base a whole history read decided the row's credit at, which leaves the row's
+// attribution and proof as they stand; and unmoved, that the row ends at the head and base it held.
+type headLaying struct {
+	rules                []string
+	guard, keep, unmoved string
 }
 
 // headLaidRules is upsertHeadRow's rule for each of headLaidColumns, one expression a column, in
@@ -894,7 +953,12 @@ type headComparisons struct {
 // back the head the push replaced. The state and read-time rules above stand for it unchanged,
 // so it still leaves the row unread where its head or state differs. replacedHead is "" for a
 // caller that stores no push's `before`, the read-only caller's, whose rules stay as above.
-func headLaidRules(complete, hasMerge, fromEvent, replacedHead string, compare headComparisons) (rules []string, guard string) {
+//
+// An incomplete write at the head and base of a row whose credit a whole history read decided
+// (keep: complete, with the marker, keys read at its head and attribution_history_decided) leaves
+// the row's completeness as it stands, as it leaves its issue and source: that read saw the history
+// this write failed to read. Its read time is the write's own, as any incomplete write's.
+func headLaidRules(complete, hasMerge, fromEvent, replacedHead string, compare headComparisons) headLaying {
 	rowState, writeState := "stored."+compare.stateColumn, "excluded."+compare.stateColumn
 	headDiffers := "excluded." + compare.headColumn + " <> stored." + compare.headColumn
 	stateDiffers := writeState + " <> " + rowState
@@ -904,7 +968,12 @@ func headLaidRules(complete, hasMerge, fromEvent, replacedHead string, compare h
 		isRead = "not " + fromEvent
 	}
 	readConflict := headReadConflict(isRead, writeMerged, headDiffers, stateDiffers)
-	guard = headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged)
+	laying := headLaying{guard: headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged)}
+	sameHeadAndBase := "excluded." + compare.headColumn + " = stored." + compare.headColumn + " and excluded." +
+		compare.baseColumn + " = stored." + compare.baseColumn
+	laying.keep = "(not " + complete + " and " + compare.wholeRead + " and " + compare.historyRead + " and " +
+		compare.historyDecided + " and " + sameHeadAndBase + ")"
+	laying.unmoved = "(" + sameHeadAndBase + ")"
 	state := "excluded.state"
 	checked := "case when " + readConflict + " then null else excluded.checked_at end"
 	rule := "case when excluded.checked_at is null then stored.attribution_rule else excluded.attribution_rule end"
@@ -921,9 +990,10 @@ func headLaidRules(complete, hasMerge, fromEvent, replacedHead string, compare h
 			headSHA = "case when " + replaced + " then stored.head_sha else excluded.head_sha end"
 			baseRef = "case when " + replaced + " then stored.base_ref else excluded.base_ref end"
 			headRef = "case when " + replaced + " then stored.head_ref else excluded.head_ref end"
+			laying.unmoved = "(" + replaced + " or " + sameHeadAndBase + ")"
 		}
 	}
-	return []string{
+	laying.rules = []string{
 		headSHA, baseRef, state,
 		"case when " + complete + " then excluded.issue_key else stored.issue_key end",
 		"coalesce(excluded.event_at, stored.event_at)",
@@ -932,8 +1002,10 @@ func headLaidRules(complete, hasMerge, fromEvent, replacedHead string, compare h
 		"case when " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end",
 		"coalesce(excluded.merged_at, stored.merged_at)",
 		rule,
-		complete,
-	}, guard
+		"(" + complete + " or " + laying.keep + ")",
+		"case when " + complete + " then excluded.attribution_source else stored.attribution_source end",
+	}
+	return laying
 }
 
 // headCopyOfReplaced is the SQL, over stored and excluded as headLaidRules names them, that a write
@@ -983,13 +1055,26 @@ func headWriteKeepsMerge(storedMerged, excludedMerged string) string {
 // keeps the row as it stands where it is false (answeredHeadsRelation).
 const headWriteApplies = `(excluded.event_at is null or stored.event_at is null or excluded.event_at >= stored.event_at)`
 
-// upsertHeadRules and upsertHeadGuard are headLaidRules over the writer's own columns, for
-// upsertHeadQuery, with head_before_sha as the head the row's push replaced; upsertHeadReplaced
-// is the copy of that head, which keeps head_before_sha too.
-var upsertHeadRules, upsertHeadGuard = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "$17::boolean",
-	"stored.head_before_sha", headComparisons{headColumn: "head_sha", stateColumn: "state", merged: "'merged'"})
+// upsertHeadLaying is headLaidRules over the writer's own columns, for upsertHeadQuery, with
+// head_before_sha as the head the row's push replaced; upsertHeadReplaced is the copy of that head,
+// which keeps head_before_sha and the row's commit keys too.
+var upsertHeadLaying = headLaidRules("$13::boolean", "excluded.merge_commit_sha <> ''", "$17::boolean",
+	"stored.head_before_sha", headComparisons{
+		headColumn: "head_sha", baseColumn: "base_ref", stateColumn: "state", merged: "'merged'",
+		wholeRead:      "(stored.attribution_complete and stored.attribution_whole_read_at is not null)",
+		historyRead:    "coalesce(stored.attribution_commit_keys_head = stored.head_sha, false)",
+		historyDecided: "coalesce(stored.attribution_history_decided, false)",
+	})
 
 var upsertHeadReplaced = headCopyOfReplaced("$17::boolean", "stored.head_before_sha", "head_sha")
+
+// upsertHeadKeys is the rule of one of the row's three commit key columns: the write's where it read
+// the whole history at the head it writes, the row's where the row keeps its head and base, and
+// none where either moves, since the keys are of the history at one head and base.
+func upsertHeadKeys(column string) string {
+	return "case when $21::boolean and not " + upsertHeadReplaced + " then excluded." + column +
+		" when " + upsertHeadLaying.unmoved + " then stored." + column + " end"
+}
 
 const insertHeadForAttribution = `
 	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state,
@@ -1023,10 +1108,12 @@ const unparkLinkedRead = `
 
 // upsertHeadQuery is upsertHeadRow's statement: its parameters are the head's columns in the
 // order of the insert, then $13 the attribution's completeness, $14 AttributionRuleVersion, $15
-// and $16 the merge commit and time, $17 whether the state is an event's copy (FromEvent), and
-// $18 the `before` of a `synchronize` push, "" for every other write (PullRequestHead.Before).
-// The row stores $13 itself as attribution_complete, the write's own under the guard
-// (headLaidRules), beside the issue and the source that $13 decides.
+// and $16 the merge commit and time, $17 whether the state is an event's copy (FromEvent),
+// $18 the `before` of a `synchronize` push, "" for every other write (PullRequestHead.Before), $19
+// and $20 the trailer keys and the mentioned keys of the whole history the write read, $21 whether
+// it read one (PullRequestHead.historyKeys), and $22 whether that history decided the credit
+// (PullRequestHead.historyDecided). The row stores $13 itself as attribution_complete, the write's
+// own under the guard (headLaidRules), beside the issue and the source that $13 decides.
 //
 // Besides the event-time guard, it refuses any write that says a merged row is not merged. A merge
 // is final and every later event and read says merged, so such a write is from before the merge:
@@ -1043,23 +1130,45 @@ const unparkLinkedRead = `
 // pull_request_heads_ci_record_expiry (migration 20261206090013) clears it on a write that moves
 // head_sha to another commit, since that time is of the head the row no longer holds, whichever
 // release writes the head, and every other write keeps it.
+//
+// The proof (migration 20261220230601): a complete write stores a fresh marker,
+// attribution_whole_read_at, a moment past the row's own, as ForgetAttributionInputs moves
+// updated_at, so the trigger pull_request_heads_whole_read sees the write name it; an incomplete
+// one stores none. The commit keys follow the head the row ends with (upsertHeadKeys), so the check
+// constraint never refuses a write. attribution_history_decided is true only where a complete write
+// says its history decided the credit and the row ends with keys read at its head, the condition
+// computed from the keys' own rule, since a write of one second may move the head under a write
+// decided from stored keys; a copy of the head a push replaced was judged at that head, so it is
+// never history decided. An incomplete write at the head and base of a row whose credit a whole
+// history read decided leaves the marker, the keys and attribution_history_decided as they stand
+// (headLaidRules' keep).
 var upsertHeadQuery = `
 	with written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
-		attribution_complete
+		attribution_complete, attribution_whole_read_at, attribution_commit_trailer_keys, attribution_commit_keys,
+		attribution_commit_keys_head, attribution_history_decided
 	)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $14, $15, $16, nullif($18::text, ''), $13,
+		case when $13::boolean then clock_timestamp() end,
+		case when $21::boolean then $19::text[] end, case when $21::boolean then $20::text[] end,
+		case when $21::boolean then $3 end, $13::boolean and $21::boolean and $22::boolean)
 	on conflict (repo, number) do update set
-		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
-		attribution_source = case when $13::boolean
-			then excluded.attribution_source else stored.attribution_source end,
+		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadLaying.rules, ", ") + `),
 		title = excluded.title,
 		url = excluded.url,
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
-			else stored.head_before_sha end
-	where ` + upsertHeadGuard + `
+			else stored.head_before_sha end,
+		attribution_whole_read_at = case when ` + upsertHeadLaying.keep + ` then stored.attribution_whole_read_at
+			when $13::boolean then greatest(clock_timestamp(), stored.attribution_whole_read_at + interval '1 microsecond') end,
+		attribution_commit_trailer_keys = ` + upsertHeadKeys("attribution_commit_trailer_keys") + `,
+		attribution_commit_keys = ` + upsertHeadKeys("attribution_commit_keys") + `,
+		attribution_commit_keys_head = ` + upsertHeadKeys("attribution_commit_keys_head") + `,
+		attribution_history_decided = case when ` + upsertHeadLaying.keep + ` then stored.attribution_history_decided
+			else $13::boolean and $22::boolean and not ` + upsertHeadReplaced + `
+				and (` + upsertHeadKeys("attribution_commit_keys_head") + `) is not null end
+	where ` + upsertHeadLaying.guard + `
 	returning 1)
 	select exists (select from written)`
 
@@ -1082,11 +1191,16 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 	if head.State == "merged" {
 		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
 	}
+	var trailers, mentions []string
+	if head.historyKeys != nil {
+		trailers, mentions = nonNil(head.historyKeys.trailers), nonNil(head.historyKeys.mentions)
+	}
 	var applied bool
 	err := db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, AttributionRuleVersion, mergeCommit, mergedAt, head.FromEvent, head.Before,
+		trailers, mentions, head.historyKeys != nil, head.historyDecided,
 	).Scan(&applied)
 	if err != nil {
 		return false, fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
@@ -1218,6 +1332,11 @@ type AttributedHead struct {
 	LinkedRepo      string
 	MergedAt        *time.Time
 	AttributionRule int
+	// Proven is whether the row's credit is one to trust for the issue it credits (headProven):
+	// written by a whole read, of a source no history changes, or the issue's by its link. The
+	// default read of the issue reads an unproven head's history again, or reads it not known
+	// (api's comparison reader); a read that names a commit, and the record path, ignore it.
+	Proven bool
 	// MergeRank is the SQL merge order within the issue (NewestMergeFirst), not a second Go
 	// ordering rule. The lowest rank in any subset identifies its newest merged head: among the
 	// issue's merged rows, among one repository's, its name compared without case, which the
@@ -1292,8 +1411,8 @@ func (s headsStatement) query(answers HeadAnswers, args ...any) (string, []any) 
 // the table alone, named with its schema since the relation takes its name. `not materialized`
 // inlines it at each reference, so the statement's own predicates reach the table's indexes as
 // they would were the table read by name.
-const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + ` from public.pull_request_heads)`
+const storedHeadsRelation = `pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + storedProof + ` from public.pull_request_heads)`
 
 // answeredHeadsRelation is the relation a read-only caller's read of the results path reads its
 // heads from: the stored rows with each answer of its request laid on (HeadAnswers), the arrays of
@@ -1371,18 +1490,21 @@ func answeredHeadsRelation(first int, keeps string) string {
 	// laid row gives it to the read (laid): a text column by place, beside the stored row's value
 	// (stored, carried), and every other by value.
 	columns := strings.Split(headLaidColumns, ", ")
-	rules, guard := headLaidRules("excluded.attribution_complete", "excluded.has_merge_commit", "", "", headComparisons{
-		headColumn: "head_code", stateColumn: "state_code", merged: strconv.Itoa(int(headStateCode("merged"))),
+	read := headLaidRules("excluded.attribution_complete", "excluded.has_merge_commit", "", "", headComparisons{
+		headColumn: "head_code", baseColumn: "base_code", stateColumn: "state_code", merged: strconv.Itoa(int(headStateCode("merged"))),
+		wholeRead: "stored.whole_read", historyRead: "stored.history_read", historyDecided: "stored.history_decided",
 	})
-	applies := "(" + guard + ")"
-	// lay is one column of a step's row: the answer's where no row is stored, rule where the guard
-	// holds, and the row's as it stands where it does not.
-	lay := func(column, rule string) string {
-		return fmt.Sprintf("case when not stored.found then excluded.%s when %s then %s else stored.%s end",
-			column, applies, rule, column)
+	rules := read.rules
+	applies := "(" + read.guard + ")"
+	// layAs is one column of a step's row: inserted where no row is stored, rule where the guard
+	// holds, and the row's as it stands where it does not; lay inserts the answer's own value.
+	layAs := func(column, inserted, rule string) string {
+		return fmt.Sprintf("case when not stored.found then %s when %s then %s else stored.%s end",
+			inserted, applies, rule, column)
 	}
+	lay := func(column, rule string) string { return layAs(column, "excluded."+column, rule) }
 	started := make([]string, len(columns))
-	excluded := make([]string, len(columns), len(columns)+3)
+	excluded := make([]string, len(columns), len(columns)+7)
 	laying := make([]string, len(columns))
 	laid := make([]string, len(columns))
 	var storedNames, stored, carried []string
@@ -1402,18 +1524,36 @@ func answeredHeadsRelation(first int, keeps string) string {
 		excluded[index] = arrayOf[column].at("stored.next_place") + " as " + column
 		laid[index] = "laid." + column
 	}
-	excluded = append(excluded,
-		arrayOf["has_merge_commit"].at("stored.next_place")+" as has_merge_commit",
-		arrayOf["head_code"].at("stored.next_place")+" as head_code",
-		arrayOf["state_code"].at("stored.next_place")+" as state_code")
-	startedCodes := "coalesce((select code.head_code from unnest(" + arrayOf["head_sha"].sql() + ", " +
-		arrayOf["head_code"].sql() + ") as code (head_sha, head_code) where code.head_sha = stored.head_sha limit 1), 0), " +
-		storedStateCode("stored.state")
-	// A code is laid by its column's rule, which for a read is the write's own value.
-	if rules[slices.Index(columns, "head_sha")] != "excluded.head_sha" || rules[slices.Index(columns, "state")] != "excluded.state" {
-		panic("answeredHeadsRelation: a read's head or state rule is no longer the write's own value, so head_code and state_code no longer follow it")
+	for _, column := range []string{"has_merge_commit", "head_code", "base_code", "state_code", "whole_read", "history_read", "history_decided"} {
+		excluded = append(excluded, arrayOf[column].at("stored.next_place")+" as "+column)
 	}
-	layingCodes := lay("head_code", "excluded.head_code") + ", " + lay("state_code", "excluded.state_code")
+	codeOf := func(textColumn, codeColumn string) string {
+		return "coalesce((select code." + codeColumn + " from unnest(" + arrayOf[textColumn].sql() + ", " +
+			arrayOf[codeColumn].sql() + ") as code (" + textColumn + ", " + codeColumn + ") where code." + textColumn +
+			" = stored." + textColumn + " limit 1), 0)"
+	}
+	startedCodes := codeOf("head_sha", "head_code") + ", " + codeOf("base_ref", "base_code") + ", " + storedStateCode("stored.state")
+	// The stored row's proof as the writer's statement reads it (upsertHeadLaying's comparisons),
+	// attribution_history_decided only beside the marker, as storedProof answers it.
+	startedProof := "stored.attribution_complete and stored.attribution_whole_read_at is not null, " +
+		"coalesce(stored.attribution_commit_keys_head = stored.head_sha, false), " +
+		"coalesce(stored.attribution_history_decided, false) and stored.attribution_complete and stored.attribution_whole_read_at is not null"
+	// A code is laid by its column's rule, which for a read is the write's own value.
+	if rules[slices.Index(columns, "head_sha")] != "excluded.head_sha" || rules[slices.Index(columns, "base_ref")] != "excluded.base_ref" ||
+		rules[slices.Index(columns, "state")] != "excluded.state" {
+		panic("answeredHeadsRelation: a read's head, base or state rule is no longer the write's own value, so head_code, base_code and state_code no longer follow it")
+	}
+	layingCodes := lay("head_code", "excluded.head_code") + ", " + lay("base_code", "excluded.base_code") + ", " +
+		lay("state_code", "excluded.state_code")
+	// The proof is laid by the rules upsertHeadQuery writes it by: the marker is the write's where it
+	// is complete and the row's where the write keeps it; the keys are the answer's where it read the
+	// whole history, and the row's where its head and base stay; and the history decided the credit
+	// only beside the marker and keys at the row's head.
+	historyRead := "(excluded.history_read or (" + read.unmoved + " and stored.history_read))"
+	layingProof := lay("whole_read", "("+read.keep+" or excluded.whole_read)") + ", " +
+		lay("history_read", historyRead) + ", " +
+		layAs("history_decided", "(excluded.whole_read and excluded.history_read and excluded.history_decided)",
+			"case when "+read.keep+" then stored.history_decided else excluded.whole_read and excluded.history_decided and "+historyRead+" end")
 	// unnest is the answers as rows, with only the columns names lists, and their places.
 	unnest := func(names ...string) string {
 		arrays := make([]string, len(names))
@@ -1447,9 +1587,9 @@ func answeredHeadsRelation(first int, keeps string) string {
 	` + keptPulls + `answer_places as materialized (
 		select array_agg(answer.next_place order by answer.place) as next_places from answered_heads answer
 	),
-	laid_heads (repo, number, next_place, found, head_code, state_code, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
+	laid_heads (repo, number, next_place, found, head_code, base_code, state_code, whole_read, history_read, history_decided, ` + headLaidColumns + `, ` + strings.Join(storedNames, ", ") + `) as (
 		select coalesce(stored.repo, answer.repo),
-			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `,
+			answer.number, answer.place, stored.repo is not null, ` + startedCodes + `, ` + startedProof + `,
 			` + strings.Join(started, ", ") + `,
 			` + strings.Join(stored, ", ") + `
 		from answered_heads answer
@@ -1462,20 +1602,20 @@ func answeredHeadsRelation(first int, keeps string) string {
 		where answer.step = 1 and ` + kept + `
 		union all
 		select stored.repo, stored.number, (select places.next_places from answer_places places)[stored.next_place],
-			true, ` + layingCodes + `,
+			true, ` + layingCodes + `, ` + layingProof + `,
 			` + strings.Join(laying, ",\n\t\t\t") + `,
 			` + strings.Join(carried, ", ") + `
 		from laid_heads stored
 		cross join lateral (select ` + strings.Join(excluded, ", ") + `) excluded
 		where stored.next_place <> 0
 	),
-	pull_request_heads (repo, number, ` + headLaidColumns + `) as not materialized (
-		select repo, number, ` + headLaidColumns + ` from (
-			select repo, number, ` + headLaidColumns + `, false as laid from public.pull_request_heads
+	pull_request_heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `) as not materialized (
+		select repo, number, ` + headLaidColumns + `, ` + headProofColumns + ` from (
+			select repo, number, ` + headLaidColumns + `, ` + storedProof + `, false as laid from public.pull_request_heads
 			union all
-			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, true from laid_heads laid
+			select laid.repo, laid.number, ` + strings.Join(laid, ", ") + `, laid.whole_read, laid.history_decided, true from laid_heads laid
 			where laid.next_place = 0
-		) heads
+		) heads (repo, number, ` + headLaidColumns + `, ` + headProofColumns + `, laid)
 		where heads.laid or (heads.repo, heads.number) not in (
 			select laid.repo, laid.number from laid_heads laid where laid.next_place = 0
 			union all
@@ -1496,8 +1636,9 @@ type HeadAnswers struct {
 	merges  []PullRequestHead
 	// runs is each pull request's heldRun (Add).
 	runs map[pullRequestKey]heldRun
-	// headCodes is the code of each head the answers name, 1 for the first named (Add).
-	headCodes map[string]int32
+	// headCodes is the code of each head the answers name, 1 for the first named, and baseCodes of
+	// each base branch (Add).
+	headCodes, baseCodes map[string]int32
 }
 
 // pullRequestKey is one pull request as one row of pull_request_heads holds it: the repository in
@@ -1517,13 +1658,16 @@ type heldRun struct {
 // answerColumns is the answers column by column, in the order the request read them, as
 // answeredHeadsRelation unnests them: the head's own columns, as the row its answer would write
 // (ReadCommitPulls). eventAt and checkedAt are times an answer may carry none of, each held as
-// moments, so that their arrays hold no null (answerArray.present).
+// moments, so that their arrays hold no null (answerArray.present). wholeRead, historyRead and
+// historyDecided are the answer's proof as booleans, which a per-answer time would make no two
+// answers equal by: that it writes a complete attribution with a fresh marker, that it read the
+// whole history, and that the history decided its credit (upsertHeadQuery's $13, $21 and $22).
 type answerColumns struct {
-	repo, headSHA, baseRef, state, headRef, mergeCommit []string
-	number, attributionRule, headCode, stateCode        []int32
-	issueKey                                            []*string
-	complete, hasMerge                                  []bool
-	eventAt, checkedAt, mergedAt                        moments
+	repo, headSHA, baseRef, state, headRef, mergeCommit, source []string
+	number, attributionRule, headCode, baseCode, stateCode      []int32
+	issueKey                                                    []*string
+	complete, hasMerge, wholeRead, historyRead, historyDecided  []bool
+	eventAt, checkedAt, mergedAt                                moments
 }
 
 // answerArray is one array HeadAnswers.args answers: its name, which answeredHeadsRelation gives
@@ -1547,6 +1691,8 @@ var answerArrays = [...]answerArray{
 	{"merged_at", "timestamptz", "has_merged_at"}, {"has_merged_at", "boolean", ""},
 	{"attribution_rule", "integer", ""}, {"has_merge_commit", "boolean", ""},
 	{"head_code", "integer", ""}, {"state_code", "integer", ""},
+	{"attribution_source", "text", ""}, {"base_code", "integer", ""},
+	{"whole_read", "boolean", ""}, {"history_read", "boolean", ""}, {"history_decided", "boolean", ""},
 }
 
 // headStates is each state a head row stores, its code its place plus one: the state codes
@@ -1607,9 +1753,9 @@ func (a answerArray) at(place string) string {
 // which every result commit behind one pull request's head makes, is so laid on as at most three,
 // and the cost of laying a request's answers grows with its distinct answers alone (plan D33). The
 // merge of each head is kept all the same, as a writer's store of it writes its branch answer.
-// Each answer carries the code of its head, one code for each head the request's answers name, and
-// of its state (headStateCode), which answeredHeadsRelation compares where a step carries the head
-// and the state by place.
+// Each answer carries the code of its head, one code for each head the request's answers name, of
+// its base branch alike, and of its state (headStateCode), which answeredHeadsRelation compares
+// where a step carries the head, the base and the state by place, and its proof (laidProof).
 func (a *HeadAnswers) Add(pulls CommitPulls) {
 	c := &a.columns
 	for _, head := range pulls.Heads {
@@ -1631,7 +1777,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 			held = run.held + 1
 		}
 		if a.runs == nil {
-			a.runs, a.headCodes = map[pullRequestKey]heldRun{}, map[string]int32{}
+			a.runs, a.headCodes, a.baseCodes = map[pullRequestKey]heldRun{}, map[string]int32{}, map[string]int32{}
 		}
 		a.runs[pull] = heldRun{place: len(c.repo), held: held}
 		headCode, coded := a.headCodes[head.HeadSHA]
@@ -1639,6 +1785,12 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 			headCode = int32(len(a.headCodes) + 1)
 			a.headCodes[head.HeadSHA] = headCode
 		}
+		baseCode, coded := a.baseCodes[head.BaseRef]
+		if !coded {
+			baseCode = int32(len(a.baseCodes) + 1)
+			a.baseCodes[head.BaseRef] = baseCode
+		}
+		wholeRead, historyRead, historyDecided := head.laidProof()
 		c.repo = append(c.repo, head.Repo)
 		c.number = append(c.number, int32(head.Number))
 		c.headSHA = append(c.headSHA, head.HeadSHA)
@@ -1655,20 +1807,38 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		c.hasMerge = append(c.hasMerge, head.MergeCommitSHA != "")
 		c.headCode = append(c.headCode, headCode)
 		c.stateCode = append(c.stateCode, headStateCode(head.State))
+		c.source = append(c.source, head.AttributionSource)
+		c.baseCode = append(c.baseCode, baseCode)
+		c.wholeRead = append(c.wholeRead, wholeRead)
+		c.historyRead = append(c.historyRead, historyRead)
+		c.historyDecided = append(c.historyDecided, historyDecided)
 	}
 }
 
 // equalsButCheckedAt is whether the answer at place of c equals head in every column
 // answeredHeadsRelation reads but checked_at: the repository as written, which names the row its
 // write drops where it lands on another spelling, the commit, the base branch, the state, the
-// issue, whether the attribution was complete and the event time. The pull request itself, its
-// repository in lower case and its number, is the caller's to match.
+// issue and its source, whether the attribution was complete, the event time and the proof. The
+// pull request itself, its repository in lower case and its number, is the caller's to match.
 func (c *answerColumns) equalsButCheckedAt(place int, head PullRequestHead) bool {
+	wholeRead, historyRead, historyDecided := head.laidProof()
 	return c.repo[place] == head.Repo && c.headSHA[place] == head.HeadSHA && c.baseRef[place] == head.BaseRef &&
 		c.state[place] == head.State && c.headRef[place] == head.HeadRef && c.mergeCommit[place] == head.MergeCommitSHA &&
-		sameText(c.issueKey[place], head.IssueKey) && c.complete[place] == head.AttributionComplete &&
+		sameText(c.issueKey[place], head.IssueKey) && c.source[place] == head.AttributionSource &&
+		c.complete[place] == head.AttributionComplete &&
 		sameMoment(c.mergedAt.at(place), head.MergedAt) &&
-		sameMoment(c.eventAt.at(place), head.EventAt)
+		sameMoment(c.eventAt.at(place), head.EventAt) &&
+		c.wholeRead[place] == wholeRead && c.historyRead[place] == historyRead && c.historyDecided[place] == historyDecided
+}
+
+// laidProof is the proof head's answer lays (answerColumns): a write's own, as upsertHeadQuery
+// writes it from AttributionComplete, historyKeys and historyDecided, and a read-only caller's
+// stamp's the row's, which the writer's stamp leaves as it stands (headForRefresh).
+func (head PullRequestHead) laidProof() (wholeRead, historyRead, historyDecided bool) {
+	if head.stamp != nil {
+		return head.stamp.wholeRead, false, head.stamp.historyDecided
+	}
+	return head.AttributionComplete, head.historyKeys != nil, head.historyDecided
 }
 
 // sameText is whether two nullable text columns hold one value, null equal to null.
@@ -1734,6 +1904,7 @@ func (a HeadAnswers) args() []any {
 		c.eventAt.present, c.checkedAt.present,
 		c.headRef, c.mergeCommit, c.mergedAt.times, c.mergedAt.present, c.attributionRule, c.hasMerge,
 		c.headCode, c.stateCode,
+		c.source, c.baseCode, c.wholeRead, c.historyRead, c.historyDecided,
 	}
 }
 
@@ -1748,19 +1919,22 @@ func (a HeadAnswers) args() []any {
 // Of the rows of one pull request under several case spellings of its repository, each arm keeps
 // only the one that wins (headWinsItsSpellings), so a second spelling never answers beside the row
 // the pull request's writes keep current.
+//
+// Each row answers whether its credit is proven (headProven); a row an issue's link names is the
+// issue's by the link, whatever wrote its attribution, so the linked arm answers it proven.
 var headsAttributedQuery = `
-	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
+	select repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule, proven,
 		row_number() over (partition by is_open order by ` + NewestMergeFirst + `) as merge_rank from (
 		select distinct on (lower(repo), number, head_sha, checked_at, event_at)
-			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
+			repo, number, head_sha, head_ref, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule, proven
 		from (
 			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open' as is_open, h.checked_at, h.event_at,
-				'' as linked_repo, h.merged_at, h.attribution_rule
+				'' as linked_repo, h.merged_at, h.attribution_rule, ` + headProven("h") + ` as proven
 			from pull_request_heads h
 			where h.issue_key = $1 and h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
 			union all
 			select h.repo, h.number, h.head_sha, h.head_ref, h.state = 'open', h.checked_at, h.event_at, l.repo,
-				h.merged_at, h.attribution_rule
+				h.merged_at, h.attribution_rule, true
 			from linked_pulls l
 			` + linkedHeadJoin + `
 			where h.state in ('open', 'merged') and ` + headWinsItsSpellings + `
@@ -1822,7 +1996,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.HeadRef, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.MergeRank); err != nil {
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.Proven, &head.MergeRank); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)
@@ -1834,11 +2008,13 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, iss
 }
 
 // NewestHead is the one pull request head the results read derives a check CI proves at: the
-// repository the row is stored under, the pull request's number and its head commit.
+// repository the row is stored under, the pull request's number and its head commit, and whether
+// its credit is proven (headProven), which the read's caller acts on (AttributedHead.Proven).
 type NewestHead struct {
 	Repo    string
 	Number  int
 	HeadSHA string
+	Proven  bool
 }
 
 // NewestPullRequestHead is the head of the open pull request of the highest number attributed
@@ -1857,7 +2033,7 @@ type NewestHead struct {
 func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers) (NewestHead, bool, error) {
 	query, args := newestPullRequestHeadRead.query(answers, issueKey)
 	var head NewestHead
-	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.Number, &head.HeadSHA)
+	err := q.QueryRow(ctx, query, args...).Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.Proven)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return NewestHead{}, false, nil
 	}
@@ -1869,7 +2045,7 @@ func NewestPullRequestHead(ctx context.Context, q store.Queryer, issueKey string
 
 // newestPullRequestHeadQuery is NewestPullRequestHead's statement after its WITH list.
 var newestPullRequestHeadQuery = `
-	select repo, number, head_sha from pull_request_heads
+	select repo, number, head_sha, ` + headProven("pull_request_heads") + ` from pull_request_heads
 	where issue_key = $1 and state in ('open', 'merged')
 	order by state = 'open' desc, ` + NewestMergeFirst + `
 	limit 1`
@@ -2058,9 +2234,13 @@ const PullRequestHeadBatch = 200
 // rows per pass, not calls per pass. At most one pass runs in each 4.5-minute period of the
 // reconcile's lease; that row bound alone does not reserve API calls for live reads. It applies
 // to the sum of the two selects, so a pass never offers more than limit rows. The rule half
-// offers open rows before merged ones within that same bound: an open row's head decides a live
-// result and was stamped recently by its own events, so read-time order alone would leave it
-// behind the merged backlog.
+// offers incomplete rows first, then open rows before merged ones, within that same bound: an
+// incomplete row is one whose credit no whole read proved, every row 20261220230601 took trust from
+// among them, which its issue's default reads read again or read not known until a pass proves it;
+// and an open row's head decides a live result and was stamped recently by its own events, so
+// read-time order alone would leave it behind the merged backlog. That migration stamps the rows
+// of the sources no history decides at rule 15, so the rule half offers the rows of 14's at-risk
+// sources alone, and a write of the release before, which stamps 14, only offers a row again.
 func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int) ([]PullRequestHead, error) {
 	heads, err := listStaleHeads(ctx, pool, `
 		select repo, number from pull_request_heads
@@ -2080,7 +2260,7 @@ func ListStalePullRequestHeads(ctx context.Context, pool *store.Pool, limit int)
 		select repo, number from pull_request_heads
 		where (state = 'open' and attribution_rule < $1 and checked_at is not null)
 		   or (state = 'merged' and attribution_rule < $1 and checked_at is not null)
-		order by state <> 'open', checked_at, repo, number
+		order by attribution_complete, state <> 'open', checked_at, repo, number
 		limit $2
 	`, AttributionRuleVersion, rejudge)
 	if err != nil {
@@ -2441,6 +2621,19 @@ func (r *headAttributionResult) refuseCommitRead() {
 	r.commitReadRefused = true
 }
 
+// history is what a write stores of the history the attempt read (PullRequestHead.historyKeys and
+// historyDecided): the keys of the whole history it read, nil where it read none, and whether that
+// history decided the credit, a complete attempt whose deciding rank is a commit trailer or below,
+// or that no source named an issue in. A complete attempt that read no history and names none (a
+// fork's head) says so too; the write stores it only beside keys (upsertHeadQuery).
+func (r headAttributionResult) history() (*commitKeys, bool) {
+	var keys *commitKeys
+	if r.messages != nil {
+		keys = &commitKeys{trailers: commitTrailerKeys(r.messages), mentions: uniqueKeys(r.messages...)}
+	}
+	return keys, r.complete && (!r.named || r.rank >= rankCommitTrailer)
+}
+
 // commitReadRefusedForGood reports whether err, a failed read of a pull request's history, is
 // GitHub's lasting answer, which the same read meets again: a *githubapp.StatusError
 // CheckResponse made of a page whose status is no outage (httpoutage.Is counts a 5xx, a 408 and a
@@ -2623,7 +2816,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 // a merge is read from whichever of the two GitHub sent; merged_at is also the time the row
 // stores for the merge, so the reconcile's refresh of a merged row fills it (upsertHeadRow).
 func headRow(repoFull string, payload pullRequestPayload, attributed headAttributionResult, checkedAt *time.Time) PullRequestHead {
-	return PullRequestHead{
+	head := PullRequestHead{
 		Repo: repoFull, Number: payload.Number, HeadSHA: payload.Head.SHA, HeadRef: payload.Head.Ref,
 		BaseRef: payload.Base.Ref, State: PullRequestHeadState(payload.State, payload.Merged || payload.MergedAt != nil),
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
@@ -2631,6 +2824,8 @@ func headRow(repoFull string, payload pullRequestPayload, attributed headAttribu
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
 		MergedAt: payload.MergedAt,
 	}
+	head.historyKeys, head.historyDecided = attributed.history()
+	return head
 }
 
 // headRepositoryOf is the repository a pull request's head branch lives in, as the attribution
@@ -3231,7 +3426,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		check = &headAttributionCheck{attributor: in.attributor, facts: facts, headRepo: headRepo}
 	}
 	before, reopened := envelopeHeadMove(payload)
-	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, PullRequestHead{
+	head := PullRequestHead{
 		Repo: repoFull, Number: number, HeadSHA: payload["head_sha"], HeadRef: payload["head_ref"],
 		BaseRef: payload["base_ref"], State: state,
 		IssueKey: attributed.issueKey, AttributionSource: attributed.source, AttributionReason: attributed.reason,
@@ -3239,7 +3434,9 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check,
-	})
+	}
+	head.historyKeys, head.historyDecided = attributed.history()
+	return attributed.messages, UpsertPullRequestHead(ctx, in.pool, in.events, head)
 }
 
 // envelopeTime reads an envelope's RFC3339 timestamp; an absent or malformed one is no time,

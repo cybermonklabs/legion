@@ -709,7 +709,8 @@ func testWindowHeadRepairReasons(t *testing.T) {
 		ctx := t.Context()
 		// A refused repair of a row with no issue owes the row the read of an issue link
 		// (stampRefusedWindowHead), which the next pass makes in place of the repair.
-		if _, err := r.pool.Exec(ctx, `update pull_request_heads set issue_key = null where lower(repo) = 'acme/widgets' and number = 44`); err != nil {
+		if _, err := r.pool.Exec(ctx, `update pull_request_heads set issue_key = null, attribution_whole_read_at = clock_timestamp()
+			where lower(repo) = 'acme/widgets' and number = 44`); err != nil {
 			t.Fatal(err)
 		}
 		for pass := 1; pass <= 2; pass++ {
