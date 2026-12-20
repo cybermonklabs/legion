@@ -738,6 +738,64 @@ test("the client refuses before any upload, with the command that builds and upl
   }
 });
 
+test("the client refuses before any upload where the tree the Job tests holds another install-strace than its checkout", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const script = join(repo, ".github/actions/install-strace/install.sh");
+  const recipe = readFileSync(script, "utf8");
+  writeFileSync(script, `${recipe}# another recipe\n`);
+  const gitEnv = {
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_"))),
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+  const patch = join(dir, "recipe.patch");
+  writeFileSync(
+    patch,
+    Bun.spawnSync(["git", "diff"], { cwd: repo, env: gitEnv, stdout: "pipe" }).stdout
+  );
+  // First the checkout holds the edit and the Job tests HEAD; then the checkout is HEAD and the patch holds the edit.
+  const cases: [string, string[]][] = [
+    ["checkout", []],
+    ["patch", ["--patch", patch]],
+  ];
+  for (const [name, extra] of cases) {
+    if (name === "patch") writeFileSync(script, recipe);
+    const calls = join(dir, `calls-${name}`);
+    writeFileSync(join(bin, "gcloud"), `#!/bin/bash\necho "$*" >> "$CALLS"\n${straceAnswers}`, {
+      mode: 0o755,
+    });
+    const result = client(
+      repo,
+      [
+        "--ref",
+        "HEAD",
+        "--step",
+        "packages/daemon:./internal/intake:TestExample",
+        ...extra,
+        "--session",
+        "abc",
+        "--session-title",
+        "fixture",
+        "--out",
+        join(dir, `out-${name}`),
+      ],
+      {
+        LEGION_BUILD_JOB_SETTINGS: validSettings(dir),
+        CALLS: calls,
+        PATH: `${bin}:${process.env.PATH}`,
+      }
+    );
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr.toString()).toContain(
+      "holds another .github/actions/install-strace than this checkout"
+    );
+    expect(existsSync(calls)).toBe(false);
+  }
+});
+
 test("the client copies the recorder of install-strace's inputs into the run's input and names it, with the digest kept beside it, in the Job's configuration", () => {
   const dir = scratch();
   const repo = checkout(dir);

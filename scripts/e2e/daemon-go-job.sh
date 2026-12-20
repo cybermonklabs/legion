@@ -139,6 +139,12 @@ for pair in "${envs[@]}"; do env_json=$(jq -cn --argjson env "$env_json" --arg k
 # install.sh or a patch, and the client copies it into this run's input.
 prepush_strace=null
 if [ "$dry" = false ]; then
+  # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
+  # the patch) must hold the same one.
+  GIT_INDEX_FILE="$work/strace.index" git -C "$root" read-tree "$ref"
+  [ -z "$patch" ] || GIT_INDEX_FILE="$work/strace.index" git -C "$root" apply --cached "$patch"
+  GIT_INDEX_FILE="$work/strace.index" git -C "$root" diff --quiet -- .github/actions/install-strace ||
+    refuse "the tree the Job tests (--ref with --patch) holds another .github/actions/install-strace than this checkout, whose build the Job would use; run the client from a checkout that holds the tested tree's install-strace"
   strace_identity=$(bash "$root/.github/actions/install-strace/install.sh" --identity) || refuse 'install-strace --identity failed'
   strace_inputs=$(sed -n 's/^inputs=//p' <<<"$strace_identity")
   [[ $strace_inputs =~ ^[0-9a-f]{64}$ ]] || refuse "install-strace --identity printed no inputs hash: $strace_identity"

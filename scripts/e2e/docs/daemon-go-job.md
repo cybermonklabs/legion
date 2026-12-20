@@ -12,6 +12,7 @@ The worker image has no `make`, so the Job does not build it.
 The bucket keeps one build under `out/builds/<project>/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
 That directory holds the binary as `strace` and the `install-identity.json` that `install.sh` wrote beside it, which records the inputs hash and the binary's SHA-256.
 The client reads that file, refuses the run when no build of the current inputs is there, copies the binary into the run's input and records its object, generation, SHA-256 and inputs hash as `prepush_strace` in `config.json`.
+The client's checkout must hold the same `.github/actions/install-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
 The runner sets the variable only after the copy it fetched matches that SHA-256; on a mismatch it stops before any step.
 `--dry-run` copies no recorder, and its `config.json` has `"prepush_strace": null`.
 When the client refuses, it prints the command that builds a recorder and uploads it.
