@@ -294,18 +294,20 @@
 //     left, the report's Summary and Verdict, Why), in place of the move's phase-finished. None opens
 //     an obligation.
 //   - await_agent: Owe names the start a step's busy agent holds (Claim, Role, Task, Place, Phase,
-//     MovedBack, Report, Reason and Failed, Entry 0), at a move's entry or at an AwaitAgent's
-//     hand-off. AgentWait keeps its Generation, Since, logical Agent and actual ClaimAgent even if
-//     the task row later disappears or clears its wait. The runner keeps the original start,
-//     including its pull selection and readmission, and the core opens a bounded start obligation.
-//     A later owe_task with FromAgentWait starts that same kept work, not a reconstruction of it.
+//     MovedBack, Report, Reason, Failed and GroupReports, Entry 0), at a move's entry or at an
+//     AwaitAgent's hand-off. AgentWait keeps its Generation, Since, logical Agent and actual
+//     ClaimAgent even if the task row later disappears or clears its wait. The runner keeps the
+//     original start, including its pull selection and readmission, and the core opens a bounded
+//     start obligation. A later owe_task with FromAgentWait starts that same kept work, not a
+//     reconstruction of it.
 //   - await_children: Owe names the start a wait on open children holds in place of owing it: Claim,
-//     Role, Task, Place, Phase, MovedBack and Report, Entry 0, since no entry is raised. The runner
-//     writes the issue's wait (record.Issue.SetChildrenWait) from ChildrenWait, with the task that
-//     start would give, composed from Owe as owe_task's is and undecorated, that start's pull request
-//     and the fact's re-admission; the issue's status where its tasks then put it; the cancel of the
-//     pod's backstops where the issue stands in awaiting_children; and the drop of the merge forward
-//     on the task's pull requests, telling the role it was asked of where it was the open ask.
+//     Role, Task, Place, Phase, MovedBack, Report, Reason and GroupReports, Entry 0, since no entry
+//     is raised. The runner writes the issue's wait (record.Issue.SetChildrenWait) from
+//     ChildrenWait, with the task that start would give, composed from Owe as owe_task's is and
+//     undecorated, that start's pull request and the fact's re-admission; the issue's status where
+//     its tasks then put it; the cancel of the pod's backstops where the issue stands in
+//     awaiting_children; and the drop of the merge forward on the task's pull requests, telling the
+//     role it was asked of where it was the open ask.
 //   - post: Message.Body is posted on the issue (record.MessagePost).
 //   - role_message: Message.Body is sent to the claim Message.To (record.RoleMessage).
 //   - round: asks for the obligation of a review round that answered nothing, sending nothing at
