@@ -67,6 +67,7 @@ func newBlockSpeller(block *Node, first bool) *blockSpeller {
 	w := spellWalk{origin: map[*Node]*Node{}, shapes: map[*Node][]string{}}
 	spelled := w.block(block, blockContext{topLevel: true, first: first})
 	b := &blockSpeller{written: block, spelled: spelled, first: first, deleted: w.deleted, nodes: ladderNodes(spelled, &w)}
+	startShared(b.nodes)
 	b.build()
 	return b
 }
@@ -828,11 +829,16 @@ func (b *blockSpeller) innocent(verdict blockVerdict) bool {
 }
 
 // stepNodes steps each node of indexes one rung, and where none of them has a rung left, every
-// other node; it reports whether a node stepped.
+// other node; it reports whether a node stepped. A node a parse started at its own spelling
+// (startAt) that misreads there is read at its first choice next, and then steps on from it.
 func (b *blockSpeller) stepNodes(indexes []int) bool {
 	stepped := false
 	for _, index := range indexes {
-		if n := b.nodes[index]; n.at < len(n.ladder)-1 {
+		switch n := b.nodes[index]; {
+		case n.first > 0 && n.at == n.first:
+			n.at, n.first = 0, 0
+			stepped = true
+		case n.at < len(n.ladder)-1:
 			n.at++
 			stepped = true
 		}

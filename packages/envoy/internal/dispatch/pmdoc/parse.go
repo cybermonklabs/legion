@@ -1567,7 +1567,7 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 		Title: title,
 	}}}
 	if holdsLineFeed(title.Value()) {
-		node.source.title = titleSourceRung(image.Title)
+		node.source.title = titleSourceRung(source, image, title.Value())
 	}
 	return node, nil
 }
@@ -1600,10 +1600,15 @@ func linkedImage(link *ast.Link, href string, source []byte, footnotes map[int]s
 	core.Link = Some(href)
 	if title, titled := titleOrNil(link.Title).Get(); titled {
 		core.LinkTitle = Some(title)
-		// The image's one title ladder writes both titles at one rung, their references only where
-		// neither writes a line feed raw, so an image title writing one raw keeps its first choice.
-		if holdsLineFeed(title) && (node.source.title == rungReferences || !holdsLineFeed(core.Title.Value())) {
-			node.source.title = titleSourceRung(link.Title)
+		// The image's one title ladder writes both titles at one rung, so it starts at their
+		// references only where each title's bytes are that rung's.
+		imageTitle := core.Title.Value()
+		if holdsLineFeed(title) || holdsLineFeed(imageTitle) {
+			node.source.title = rungAsWritten
+			if titleSourceRung(source, link, title) == rungReferences &&
+				(imageTitle == "" || titleSourceRung(source, image, imageTitle) == rungReferences) {
+				node.source.title = rungReferences
+			}
 		}
 	}
 	node.Attrs.Core = core
@@ -1728,7 +1733,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 				return nil, nil, err
 			}
 			if holdsLineFeed(title.Value()) {
-				read := titleSourceRung(current.Title)
+				read := titleSourceRung(source, current, title.Value())
 				for _, node := range content {
 					if node.Type == "text" {
 						node.source.title = read
@@ -1917,24 +1922,61 @@ func titleOrNil(title []byte) Attr[string] {
 	return Some(decodeMarkdownText(title))
 }
 
-// titleSourceRung is the rung a title ladder (inlineLadders) starts a title holding a line feed at,
-// read from source, the title as its markdown writes it: its references where source writes no
-// line feed raw, and its first choice where it writes one.
-func titleSourceRung(source []byte) rung {
-	raw := bytes.IndexByte(source, '\n')
-	spellScanWork.Add(indexByteWork(len(source), raw))
-	if raw >= 0 {
+// titleSourceRung is the rung a title ladder (inlineLadders) starts title, the title of link, a link
+// or an image, at: its references where the markdown of link ends in the bytes that rung writes for
+// it (oneLineTitle), its delimiters included, then only white space and the closing parenthesis,
+// and its first choice otherwise, as for a title a reference definition gives or a title written
+// another way.
+func titleSourceRung(source []byte, link ast.Node, title string) rung {
+	value, _ := link.Attribute(sourceEndAttr)
+	end, recorded := value.(int)
+	if !recorded || end < 1 || end > len(source) || source[end-1] != ')' {
 		return rungAsWritten
 	}
-	return rungReferences
+	end--
+	for end > 0 && (source[end-1] == ' ' || source[end-1] == '\t' || source[end-1] == '\n') {
+		end--
+	}
+	spelled := oneLineTitle(title, inTableCell(link))[1:]
+	spellScanWork.Add(uint64(len(spelled)))
+	if end >= len(spelled) && string(source[end-len(spelled):end]) == spelled {
+		return rungReferences
+	}
+	return rungAsWritten
+}
+
+// inTableCell reports whether node, an inline node, stands in a table cell.
+func inTableCell(node ast.Node) bool {
+	block := node.Parent()
+	for block != nil && block.Type() != ast.TypeBlock {
+		block = block.Parent()
+	}
+	_, cell := block.(*extensionast.TableCell)
+	return cell
 }
 
 // readCodeRung sets nodes, what span reads as, at the rung its markdown writes it at
-// (codeSourceRung) where they are one node, as one span's text is; a span holding no text has none.
+// (codeSourceRung) where they are one node, as one span's text is, padded as the renderer pads it
+// (codePaddedAsWritten); a span holding no text has none.
 func readCodeRung(span *ast.CodeSpan, source []byte, nodes []*Node) {
-	if len(nodes) == 1 {
+	if len(nodes) == 1 && codePaddedAsWritten(span, source, nodes[0].Text) {
 		nodes[0].source.code = codeSourceRung(nodes[0].Text, codeSpanFence(span, source), inSetextHeading(span, source))
 	}
+}
+
+// codePaddedAsWritten reports whether span's markdown pads text as every rung writes it: a space
+// inside each fence where inlineCodePadding writes one, and nothing where it writes none.
+func codePaddedAsWritten(span *ast.CodeSpan, source []byte, text string) bool {
+	first, _ := span.FirstChild().(*ast.Text)
+	last, _ := span.LastChild().(*ast.Text)
+	if first == nil || last == nil {
+		return false
+	}
+	padded := first.Segment.Start > 0 && source[first.Segment.Start-1] != '`'
+	if padded != inlineCodePadding(text) {
+		return false
+	}
+	return !padded || source[first.Segment.Start-1] == ' ' && last.Segment.Stop < len(source) && source[last.Segment.Stop] == ' '
 }
 
 // codeSpanFence is how many backticks open and close span, counted on its closer in source, since
@@ -1967,14 +2009,16 @@ func codeSpanFence(span *ast.CodeSpan, source []byte) int {
 	return end - at
 }
 
-// inSetextHeading reports whether inline node stands in a heading its markdown writes setext: one
-// whose first line opens no ATX heading (opensATXHeading).
+// inSetextHeading reports whether inline node stands in a heading its markdown writes setext as
+// every rung writes one (setextHeading): its first line opens no ATX heading (opensATXHeading), and
+// the line after its last is `===` at level one or `---` at level two, after its containers' prefix.
 func inSetextHeading(node ast.Node, source []byte) bool {
 	block := node.Parent()
 	for block != nil && block.Type() != ast.TypeBlock {
 		block = block.Parent()
 	}
-	if _, heading := block.(*ast.Heading); !heading {
+	heading, isHeading := block.(*ast.Heading)
+	if !isHeading || heading.Level > 2 || heading.Lines().Len() == 0 {
 		return false
 	}
 	start := sourceStart(block)
@@ -1982,7 +2026,25 @@ func inSetextHeading(node ast.Node, source []byte) bool {
 		return false
 	}
 	spellScanWork.Add(uint64(min(len(source)-start, len("###### "))))
-	return !opensATXHeading(source[start:])
+	if opensATXHeading(source[start:]) {
+		return false
+	}
+	at := heading.Lines().At(heading.Lines().Len() - 1).Stop
+	if at > 0 && source[at-1] != '\n' {
+		next := bytes.IndexByte(source[at:], '\n')
+		spellScanWork.Add(indexByteWork(len(source)-at, next))
+		if next < 0 {
+			return false
+		}
+		at += next + 1
+	}
+	end := bytes.IndexByte(source[at:], '\n')
+	spellScanWork.Add(indexByteWork(len(source)-at, end))
+	if end < 0 {
+		end = len(source) - at
+	}
+	underline := strings.TrimLeft(string(source[at:at+end]), " \t>")
+	return underline == "===" && heading.Level == 1 || underline == "---" && heading.Level == 2
 }
 
 func parseAnchorMark(value string) (Mark, bool) {

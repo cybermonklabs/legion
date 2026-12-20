@@ -32,11 +32,12 @@ const (
 	rungSpace
 )
 
-// sourceRungs is the rung the markdown a parse read writes a node at, for each ladder the node can
-// stand on: a code span's (code), and a link's or an image's titles' (title). Spell starts the node
-// there (ladderNode.startAt), so an upload of a document's stored bytes spells each node as those
-// bytes stand and its read-back judges that spelling. Its zero value is every ladder's first
-// choice, where a node no markdown wrote starts: a room's edit's, a JSON write's.
+// sourceRungs is the rung the markdown a parse read writes a node at, where the node's bytes there
+// are exactly that rung's, for each ladder the node can stand on: a code span's (code), and a
+// link's or an image's titles' (title). Spell starts the node there (ladderNode.startAt), so an
+// upload of a document's stored bytes spells each node as those bytes stand and its read-back
+// judges that spelling. Its zero value is every ladder's first choice, where a node no markdown
+// wrote, or one whose bytes no rung writes, starts: a room's edit's, a JSON write's.
 type sourceRungs struct {
 	code, title rung
 }
@@ -116,6 +117,45 @@ type ladderNode struct {
 func (n *ladderNode) startAt(r rung) {
 	if at := slices.Index(n.ladder, r); at > 0 {
 		n.at, n.first = at, at
+	}
+}
+
+// startShared starts at its first choice each node a parse started past it (startAt) whose title
+// or code span's text another node of its block starts at another rung: a render reads one rung for
+// each such text of a block (spellRungs), so neither keeps the spelling its markdown wrote.
+func startShared(nodes []*ladderNode) {
+	keys := func(n *ladderNode) []string {
+		var keys []string
+		switch {
+		case n.untried:
+		case n.kind == ladderLinkTitle || n.kind == ladderImageTitle:
+			for _, title := range n.titles() {
+				if title != "" {
+					keys = append(keys, `"`+title)
+				}
+			}
+		case n.kind == ladderCode:
+			keys = append(keys, "`"+n.codeKey(false))
+		}
+		return keys
+	}
+	starts := map[string]rung{}
+	shared := map[string]bool{}
+	for _, n := range nodes {
+		for _, key := range keys(n) {
+			if at, seen := starts[key]; seen && at != n.rung() {
+				shared[key] = true
+			}
+			starts[key] = n.rung()
+		}
+	}
+	if len(shared) == 0 {
+		return
+	}
+	for _, n := range nodes {
+		if n.first > 0 && slices.ContainsFunc(keys(n), func(key string) bool { return shared[key] }) {
+			n.at, n.first = 0, 0
+		}
 	}
 }
 

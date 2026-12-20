@@ -349,17 +349,8 @@ func writeDocumentDeciding(doc *Node, spanCells int, recordLayout bool, mode ren
 	return r, nil
 }
 
-// renderBlocks is renderBlocksWith in mode, at the rungs that mode reads: for a tree as given, the
-// rungs Spell writes its faithful nodes at (asGivenRungs).
 func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode) *renderer {
-	var rungs *spellRungs
-	if mode == renderAsGiven {
-		var err error
-		if rungs, err = asGivenRungs(doc, spanCells); err != nil {
-			return &renderer{err: err}
-		}
-	}
-	return renderBlocksWith(doc, labels, breakLineHTML, bareEmptyCode, spanCells, recordLayout, mode, rungs)
+	return renderBlocksWith(doc, labels, breakLineHTML, bareEmptyCode, spanCells, recordLayout, mode, nil)
 }
 
 func renderBlocksWith(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool, mode renderMode, rungs *spellRungs) *renderer {
@@ -1251,11 +1242,13 @@ func (r *renderer) writeTitle(title string, context inlineContext) {
 	written, held := r.memo.spelledTitle(key)
 	switch {
 	case held:
-	case !oneLine && r.titleLinesReadOn(lineSoFar, title, escapePipes):
+	case oneLine:
+		written = oneLineTitle(title, escapePipes)
+	case r.titleLinesReadOn(lineSoFar, title, escapePipes):
 		written = quotedTitle(title, '"', escapePipes)
 	default:
 		for _, delimiter := range []byte{'"', '\'', '('} {
-			if spelled := r.spelledTitle(lineSoFar, title, delimiter, escapePipes, oneLine); written == "" || len(spelled) < len(written) {
+			if spelled := r.spelledTitle(lineSoFar, title, delimiter, escapePipes); written == "" || len(spelled) < len(written) {
 				written = spelled
 			}
 		}
@@ -1394,25 +1387,35 @@ func (r *renderer) titleLineReadsOn(before, line string) bool {
 	return !paragraphLineOpens(func() string { return before }, line, len(r.scopes) > 0)
 }
 
+// oneLineTitle is title on one line, each line feed its reference, `&#10;`, in the delimiter that
+// makes it shortest, `"` on a tie: how a heading's or a table cell's title is written, and every
+// title at its references rung.
+func oneLineTitle(title string, escapePipes bool) string {
+	var written string
+	for _, delimiter := range []byte{'"', '\'', '('} {
+		lines := titleLines(title, delimiter, escapePipes)
+		spelled := " " + string(delimiter) + strings.Join(lines, numericEntity('\n')) + string(titleCloser(delimiter))
+		spellCopyWork.Add(uint64(2*len(spelled) - 3))
+		if written == "" || len(spelled) < len(written) {
+			written = spelled
+		}
+	}
+	return written
+}
+
 // spelledTitle is title's shortest faithful spelling in delimiter, written after lineSoFar
-// (titleLine). In a heading's one line or a table cell's (oneLine) each line feed is its
-// reference, `&#10;`. Elsewhere each line feed in turn
-// takes its cheapest spelling that reads back after the line before it as written: raw, a byte,
-// where the line it opens reads on as the title's (titleLineReadsOn); raw with one backslash
-// before that line's first punctuation, two bytes, where that reads on (titleBackslashed); and
-// `&#10;`, five bytes, otherwise, which joins the line to the one before. A raw line feed opening an
+// (titleLine), outside a heading and a table cell. Each line feed in turn takes its cheapest
+// spelling that reads back after the line before it as written: raw, a byte, where the line it
+// opens reads on as the title's (titleLineReadsOn); raw with one backslash before that line's first
+// punctuation, two bytes, where that reads on (titleBackslashed); and `&#10;`, five bytes,
+// otherwise, which joins the line to the one before. A raw line feed opening an
 // empty line makes the next one a reference, since a raw one would write a blank line, which ends
 // the paragraph; a reference in its place costs no less with the line feed after it and leaves the
 // one after those no freer, so the cheapest spelling at each line feed writes the fewest bytes, and
 // the first line feeds are raw where two spellings cost the same: `a\n\nb` is `a\n&#10;b`.
-func (r *renderer) spelledTitle(lineSoFar, title string, delimiter byte, escapePipes, oneLine bool) string {
+func (r *renderer) spelledTitle(lineSoFar, title string, delimiter byte, escapePipes bool) string {
 	lines := titleLines(title, delimiter, escapePipes)
 	closer := string(titleCloser(delimiter))
-	if oneLine {
-		spelled := " " + string(delimiter) + strings.Join(lines, numericEntity('\n')) + closer
-		spellCopyWork.Add(uint64(2*len(spelled) - 3))
-		return spelled
-	}
 	var written strings.Builder
 	written.WriteString(" " + string(delimiter) + lines[0])
 	// before is the line of markdown the next line feed ends, as written: empty only where a raw

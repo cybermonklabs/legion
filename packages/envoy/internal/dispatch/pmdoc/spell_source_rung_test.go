@@ -69,6 +69,51 @@ func TestEachWriterIsSpelledAgainAtTheRungItsMarkdownWrites(t *testing.T) {
 	}
 }
 
+// Nodes of one block holding the same title or code span text take one rung (spellRungs), so where
+// their markdown writes them at two, both are spelled from their first choice, and where it writes
+// them at one, both keep it.
+func TestNodesOfOneTextInABlockTakeOneRung(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, uploaded, stored string }{
+		{"two code spans at two rungs", "a `x``y` b ```x``y``` c\n", "a ```x``y``` b ```x``y``` c\n"},
+		{"two code spans at one rung", "a `x``y` b `x``y` c\n", "a `x``y` b `x``y` c\n"},
+		{"two titles at two rungs", "[a](u \"p&#10;q\") [b](u \"p\nq\")\n", "[a](u \"p\nq\") [b](u \"p\nq\")\n"},
+		{"two titles at one rung", "[a](u \"p&#10;q\") [b](u \"p&#10;q\")\n", "[a](u \"p&#10;q\") [b](u \"p&#10;q\")\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			parsed, err := ParseForWrite(row.uploaded, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if spelling := spelledLossless(t, parsed); spelling.Markdown != row.stored {
+				t.Fatalf("Spell(ParseForWrite(%q)) writes %q, want %q", row.uploaded, spelling.Markdown, row.stored)
+			}
+		})
+	}
+}
+
+// A node a parse started at its own spelling that misreads there is read at its first choice next,
+// and then steps on from it.
+func TestASeededNodeThatMisreadsIsReadAtItsFirstChoiceNext(t *testing.T) {
+	t.Parallel()
+	parsed, err := ParseForWrite("a `x``y` b\n", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := newBlockSpeller(parsed.Children[0], true)
+	n := b.nodes[0]
+	for _, want := range []rung{rungDelimiter, rungAsWritten, rungDelimiter} {
+		if n.rung() != want {
+			t.Fatalf("the code span stands at %v, want %v", n.rung(), want)
+		}
+		b.stepNodes([]int{0})
+	}
+	if n.first != 0 {
+		t.Fatalf("the code span starts at %d after its seeded rung misread, want its first choice", n.first)
+	}
+}
+
 // spelledLossless is Spell of tree with no room, which must lose nothing.
 func spelledLossless(t *testing.T, tree *Node) DocumentSpelling {
 	t.Helper()
@@ -79,11 +124,11 @@ func spelledLossless(t *testing.T, tree *Node) DocumentSpelling {
 	return spelling
 }
 
-// Each reader takes the rung a node's own markdown writes it at, and its first choice where those
-// bytes write it at no rung of its ladder: a code span's fence, counted on its closer, against its
-// first choice's and shortDelimiter's, and setext behind the first choice's in a level-one or
-// level-two heading; a title holding a line feed written with no raw line feed at its references;
-// and an image's two titles at their references only where neither writes one raw.
+// Each reader takes the rung a node's own markdown writes it at, where the node's bytes there,
+// delimiters and padding included, are exactly that rung's, and its first choice otherwise: a code
+// span's fence, counted on its closer, against its first choice's and shortDelimiter's, and setext
+// behind the first choice's in a level-one or level-two heading; a title holding a line feed at its
+// references; and an image's two titles at their references only where both are written there.
 func TestEachReaderReadsTheRungItsNodesMarkdownWrites(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -92,15 +137,20 @@ func TestEachReaderReadsTheRungItsNodesMarkdownWrites(t *testing.T) {
 	}{
 		{"a code span behind the short delimiter", "x `a``b` y\n", sourceRungs{code: rungDelimiter}},
 		{"a code span behind its first choice", "x ```a``b``` y\n", sourceRungs{}},
+		{"a code span padded where no rung pads it", "x ` a``b ` y\n", sourceRungs{}},
 		{"a code span behind a fence no rung writes", "x ``a\nb`` y\n", sourceRungs{}},
 		{"a code span opening after an escaped backtick", "\\``a``b`\n", sourceRungs{code: rungDelimiter}},
 		{"a code span padded over two lines", "` &\n`` `\n", sourceRungs{code: rungDelimiter}},
 		{"a code span closed alone on a quote's next line", "> x ``a`b```c\n> ``\n", sourceRungs{code: rungDelimiter}},
 		{"a level-two heading written setext", "h ```a``b```\n---\n", sourceRungs{code: rungHeadingForm}},
+		{"a level-two heading written setext with a longer underline", "h ```a``b```\n-----\n", sourceRungs{}},
+		{"a level-two heading written setext in a quote", "> h ```a``b```\n> ---\n", sourceRungs{code: rungHeadingForm}},
 		{"a level-one heading written setext behind the short delimiter", "h `a``b`\n===\n", sourceRungs{code: rungDelimiter}},
 		{"a level-two heading written ATX", "## h ```a``b```\n", sourceRungs{}},
 		{"a link title written with its references", "[x](https://u.test \"a&#10;b\")\n", sourceRungs{title: rungReferences}},
 		{"a link title written raw", "[x](https://u.test \"a\nb\")\n", sourceRungs{}},
+		{"a link title written with its references in another delimiter", "[x](https://u.test 'a&#10;b')\n", sourceRungs{}},
+		{"a link title written with its references and a backslash no rung writes", "[x](https://u.test \"a&#10;\\b\")\n", sourceRungs{}},
 		{"a link title holding a carriage return alone", "[x](https://u.test \"a&#13;b\")\n", sourceRungs{}},
 		{"a code span in a link whose title is written with its references", "[`a``b`](https://u.test \"p&#10;q\")\n", sourceRungs{code: rungDelimiter, title: rungReferences}},
 		{"an image title written with its references", "![x](i.png \"a&#10;b\")\n", sourceRungs{title: rungReferences}},

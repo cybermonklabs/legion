@@ -596,6 +596,41 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 			requireStored(t, service, artifactID, markdown, parsed(t, markdown))
 			requireLossLines(t, logs, "seed", "")
 		})
+		// A parsed node starts at the rung its own bytes are (pmdoc's sourceRungs), so an upload whose
+		// faithful spelling of a node is no rung of its ladder starts that node at its first choice:
+		// here a title of double quotes and a raw line feed, in single quotes, whose first choice is
+		// the release before's double quotes, two bytes longer. The release before takes the upload,
+		// since it writes the two titles after it a byte shorter each, as they misread, and near the
+		// bound those two titles lose their line breaks, though the upload fit and read back.
+		t.Run("an upload spelled at no rung loses near the bound", func(t *testing.T) {
+			t.Parallel()
+			service, artifactID, logs := roundTripService(t)
+			heading := titled("a\n\\# b")
+			spelled := "see [x](https://u.test 'say \"hi\"\nthere')\n\n" + heading + "\n" + heading
+			filler := plain(pmdoc.MaxDocumentBytes - len(spelled))
+			if len(filler+spelled) != pmdoc.MaxDocumentBytes {
+				t.Fatalf("the upload is %d bytes, want exactly the bound", len(filler+spelled))
+			}
+			if back := parsed(t, filler+spelled); !holdsTitle(back, "say \"hi\"\nthere") || !holdsTitle(back, "a\n# b") {
+				t.Fatal("the upload does not read back as written")
+			}
+			seedRoom(t, service, artifactID, "Start.\n", nil)
+			var answer string
+			if err := joinedWrite(service, func(ctx context.Context) (err error) {
+				answer, err = service.ReplaceText(ctx, artifactID, filler+spelled, alice, nil)
+				return err
+			}); err != nil {
+				t.Fatalf("replace: %v", err)
+			}
+			spaced := titled("a # b")
+			want := filler + "see [x](https://u.test \"say \\\"hi\\\"\nthere\")\n\n" + spaced + "\n" + spaced
+			if answer != want {
+				t.Fatalf("the upload answers %d bytes ending %q, want %d bytes, the last two titles' line breaks spaces", len(answer), answer[max(0, len(answer)-120):], len(want))
+			}
+			settleBrowserWrite(t, service, artifactID)
+			requireStored(t, service, artifactID, want, nil)
+			requireLossLines(t, logs, "replace", "bound", "writer=title shape=line-break", "writer=title shape=line-break")
+		})
 		t.Run("front matter x", func(t *testing.T) {
 			t.Parallel()
 			service, artifactID, logs := roundTripService(t)
