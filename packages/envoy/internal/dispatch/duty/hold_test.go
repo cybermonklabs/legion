@@ -222,7 +222,9 @@ func TestAStandbyTakesALapsedHoldAtItsFirstTryOnTheDatabasesClock(t *testing.T) 
 	}
 
 	standby := uuid.New()
-	standbyOpts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second}
+	// stampedHolds sends a statement inside the take's transaction before the take, so the take
+	// sits idle between statements this row does not time: the long test bound (takeIdleTestOff).
+	standbyOpts := duty.HoldOptions{TTL: testwait.PastTheRun, Renew: 500 * time.Millisecond, Margin: time.Second, TakeIdle: takeIdleTestOff}
 
 	// Fact 1: a standby try whose statement runs before the lapse (at s0) is refused.
 	if refused, err := duty.TryHold(ctx, inTransaction{early}, holdName, standby, standbyOpts); err != nil {

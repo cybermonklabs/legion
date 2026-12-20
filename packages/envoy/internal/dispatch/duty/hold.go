@@ -226,7 +226,8 @@ func takeBoundsQuery(idle time.Duration) string {
 }
 
 // takeIdleExpired is PostgreSQL ending this transaction before its commit because the client
-// remained idle past takeBounds. PostgreSQL rolls that transaction back, so no take can land.
+// remained idle past the bound takeBoundsQuery sets. PostgreSQL rolls that transaction back, so no
+// take can land.
 func takeIdleExpired(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "25P03"
