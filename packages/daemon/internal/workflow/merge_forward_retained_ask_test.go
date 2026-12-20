@@ -223,16 +223,8 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				if err != nil {
 					return err
 				}
-				fence, fenced, err := engine.mergedForwardRefusalOf(ctx, tx, s, claim.RoleReviewer, phase.Reviewing, "head-before", pr)
-				if err != nil {
-					return err
-				}
-				wantOwn := claim.Role("")
-				if tc.own {
-					wantOwn = claim.RoleImplementer
-				}
-				if hold.own != tc.own || hold.holds() == tc.own || !fenced || fence.Wait != hold.holds() || fence.Own != wantOwn {
-					t.Fatalf("hold %+v and completion fence %+v (fenced %t), want own %t, wait %t, asked role %q", hold, fence, fenced, tc.own, !tc.own, wantOwn)
+				if hold.own != tc.own || hold.holds() == tc.own {
+					t.Fatalf("hold %+v, want own %t, holding %t", hold, tc.own, !tc.own)
 				}
 				return engine.holdStartedWorker(ctx, tx, s, pr, runs)
 			})

@@ -1,0 +1,85 @@
+# Legion's event store reader: Redpanda Connect 4.123.0. It reads the bus through the two
+# JetStream durables the listener and the CI lane declare, bound to them as they are (it creates
+# and changes no stream and no durable), and inserts each message into events.bus_in, whose view
+# writes it into events.bus with the store's own clock (REFERENCE.md). It acknowledges a message
+# only once the insert, with every view under it, has returned, so the bus delivers again what a
+# failed or unanswered insert did not store.
+#
+# It reads these environment variables; each is required, and only the HTTP address has a default:
+#   LEGION_READER_NATS_URLS             the NATS servers, comma-separated (nats://host:4222,...)
+#   LEGION_READER_NATS_USER             the NATS user it reads the durables as
+#   LEGION_READER_NATS_PASSWORD         that user's password (the hub takes the issuer-signed JWT)
+#   LEGION_READER_CLICKHOUSE_ADDRESS    ClickHouse's native interface, host:port
+#   LEGION_READER_CLICKHOUSE_USER       a ClickHouse user of the role legion_bus_writer
+#   LEGION_READER_CLICKHOUSE_PASSWORD   that user's password, URL-safe: it goes into a DSN as it is
+#   LEGION_READER_HTTP_ADDRESS          where it answers /ping, /ready and /metrics (0.0.0.0:4195)
+#
+# A durable that does not exist yet, such as clickhouse-ci before a deployment switches its CI lane
+# on, fails that input's connect, which Redpanda Connect tries again at a pause that doubles from
+# 100 ms to at most 1 s, with no end (benthos v4.86.0, the version connect v4.123.0's go.mod pins:
+# internal/component/input/async_reader.go lines 50-53), logging "Failed to connect to ..." at
+# each try (line 139); the other input reads on, and the stream is read with no restart once the
+# durable appears.
+input:
+  broker:
+    inputs:
+      - label: clickhouse_notifications
+        nats_jetstream:
+          urls: [ "${LEGION_READER_NATS_URLS}" ]
+          max_reconnects: -1
+          stream: ENVOY_NOTIFICATIONS
+          durable: clickhouse-notifications
+          bind: true
+          auth:
+            user: "${LEGION_READER_NATS_USER}"
+            password: "${LEGION_READER_NATS_PASSWORD}"
+        processors:
+          - mapping: 'meta legion_stream = "ENVOY_NOTIFICATIONS"'
+      - label: clickhouse_ci
+        nats_jetstream:
+          urls: [ "${LEGION_READER_NATS_URLS}" ]
+          max_reconnects: -1
+          stream: ENVOY_CI_EVENTS
+          durable: clickhouse-ci
+          bind: true
+          auth:
+            user: "${LEGION_READER_NATS_USER}"
+            password: "${LEGION_READER_NATS_PASSWORD}"
+        processors:
+          - mapping: 'meta legion_stream = "ENVOY_CI_EVENTS"'
+
+# One insert at a time, of at most 100 messages or 100 ms of them, into events.bus_in. The table
+# is a Null table the role legion_bus_writer may insert into and select from, not events.bus:
+# sql_insert's clickhouse driver selects the columns from its table, LIMIT 0, when it connects
+# (connect v4.123.0 internal/impl/sql/output_sql_insert.go lines 218-219, util.go lines 164-166),
+# and a login that may not read the table never connects.
+#
+# read_timeout bounds each insert: the insert runs in a transaction with no deadline
+# (output_sql_insert.go line 248, s.db.Begin()), and clickhouse-go, v2.49.0 by connect's go.mod,
+# sets the connection's read deadline to read_timeout once it starts to read the server's answer
+# (conn_process.go line 61, conn.go lines 472-473; the DSN parameter at clickhouse_options.go
+# lines 297-302, 300 s when unset at lines 445-446). The server answers only once every view under
+# events.bus_in has run, and a test holds one insert 2.5 s on purpose (telemetrytest's HoldAcks),
+# so 60 s is a server that stopped answering: the batch fails, and the bus delivers it again.
+output:
+  sql_insert:
+    driver: clickhouse
+    dsn: "clickhouse://${LEGION_READER_CLICKHOUSE_USER}:${LEGION_READER_CLICKHOUSE_PASSWORD}@${LEGION_READER_CLICKHOUSE_ADDRESS}/events?read_timeout=60s"
+    table: events.bus_in
+    columns: [ stream, subject, body ]
+    args_mapping: 'root = [ @legion_stream, @nats_subject, content().string() ]'
+    max_in_flight: 1
+    batching:
+      count: 100
+      period: 100ms
+
+logger:
+  level: INFO
+  format: logfmt
+  add_timestamp: true
+
+http:
+  enabled: true
+  address: "${LEGION_READER_HTTP_ADDRESS:0.0.0.0:4195}"
+
+shutdown_timeout: 30s
