@@ -138,7 +138,10 @@
       "Cores.Workflow.ProgressWhole",
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
-      "Cores.Workflow.Witnesses.ReachMergeMissing"
+      "Cores.Workflow.Witnesses.ReachMergeMissing",
+      "Cores.Workflow.Faults.HeldGroupReport",
+      "Cores.Workflow.Faults.MemberRunEnd",
+      "Cores.Workflow.GroupLoops"
     ],
     "archive": "Cores.Workflow.Link"
   },

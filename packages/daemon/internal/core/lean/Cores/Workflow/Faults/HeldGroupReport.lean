@@ -16,8 +16,9 @@ keeps it, on the copy, from a state the decision step leaves before the fact's s
 - `passRefused`, the control: where the held member attests inputs (a pass held at the merge's gate, the tester last),
   the same report is refused (`ATTESTATION_WAITING`) and the record stays empty.
 
-So term (1) is not kept by every step; whether it holds at fact boundaries depends on whether one fact can carry the
-decision and a later report before its settle.
+So term (1) is not kept by every step. It holds at fact boundaries: the fact's settle runs in the fact's own
+transaction (Go's `workflowcore.Events.Settle`) and ends the members' runs, so no report comes between the decision and
+the settle, and a member's report sent after it serves no run (`HANDOFF_NO_RUN`).
 -/
 
 namespace Workflow.Faults.HeldGroupReport
@@ -84,7 +85,7 @@ theorem returnTaken :
       (returnHeld.tasks.getD 0 default).groupTaken = [] ∧
       (reportMember returnHeld resent).2 = 3 ∧
       (returnAfter.1.tasks.getD 0 default).wait = WaitAttestation ∧
-      (returnAfter.1.tasks.getD 0 default).groupTaken.map (·.place) = [3] ∧
+      (returnAfter.1.tasks.getD 0 default).groupTaken = [3] ∧
       returnAfter.2.map (·.kind) = [EffectOweTask, EffectOpen] ∧
       returnAfter.2.map (·.owe.place) = [2, 0] := by
   decide +kernel

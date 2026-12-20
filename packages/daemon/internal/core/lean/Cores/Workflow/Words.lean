@@ -78,12 +78,6 @@ def failedTasksUnexpectedWords : String := "this completion attests no current i
 def reportRequiredWords (role : String) (reported : Phase) (issue word : String) : String :=
   s!"the {role}'s completion of phase {reported} of {issue} carries no report: phase {reported} of {issue} ends with its {word} handoff, so the completion carries its {word} handoff report as one JSON object in report; nothing was recorded"
 
-/-- Go's `groupDecidedWords`: refuses the report of `role`'s step at `place` of `task`, a member of a group of joined
-steps whose decision already holds the task: the group moves once, on its members' reports of one round, and this one
-comes after that round decided. -/
-def groupDecidedWords (role : String) (place : Int64) (task issue : String) : String :=
-  s!"the {role}'s report of step {place} of task {task} of {issue} comes after the steps it runs together with decided: their move waits for attestation, and this report is of no round that is still open; nothing was recorded; end this turn without completing"
-
 def reportUnexpectedWords (role : String) (reported : Phase) (issue : String) : String :=
   s!"the {role}'s completion of phase {reported} of {issue} carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"
 

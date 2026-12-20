@@ -855,6 +855,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeldForever": [
         "Cores.Workflow.HeldCompletion",
     ],
+    "Cores.Workflow.Faults.HeldGroupReport": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
     ],
@@ -881,6 +884,9 @@ MODULES = {
     ],
     "Cores.Workflow.Faults.LegacyWaitUnconverted": [
         "Cores.Workflow.LegacyWaitsTable",
+    ],
+    "Cores.Workflow.Faults.MemberRunEnd": [
+        "Cores.Workflow.SettleRules",
     ],
     "Cores.Workflow.Faults.MergeTakenOffMain": [
         "Cores.Workflow.MergeDoneStep",
@@ -1113,6 +1119,9 @@ MODULES = {
     ],
     "Cores.Workflow.GoText": [
         "Cores.Workflow.Types",
+    ],
+    "Cores.Workflow.GroupLoops": [
+        "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Held": [
         "Cores.Workflow.Stepping",
@@ -1759,7 +1768,9 @@ ENTRIES = {
             "Cores.Workflow.Faults.DropsTasks",
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
+            "Cores.Workflow.Faults.HeldGroupReport",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.MemberRunEnd",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",
@@ -1775,6 +1786,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.StaleEntryReowes",
             "Cores.Workflow.Faults.StartAlwaysWaits",
             "Cores.Workflow.Faults.StartWhileBusy",
+            "Cores.Workflow.GroupLoops",
             "Cores.Workflow.HeldRelease",
             "Cores.Workflow.MergeDoneStep",
             "Cores.Workflow.MergedNeverBackStep",

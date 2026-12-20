@@ -238,9 +238,9 @@ theorem report_takenAt {s : State} {t : Core.Time} {r : Report} (hG : grouped (C
   · exact reportOn_takenAt_left h hC
 
 set_option maxHeartbeats 1000000 in
-/-- `reportOn_takenAt_current` under the take of a group that has not decided: the settle is owed to the take. -/
+/-- `reportOn_takenAt_current` under the take of a group: the settle is owed to the take. -/
 theorem reportOn_takenAtUnder_current {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
-    (hd : g.decided = false) (h : Taken s r) (hC : Current s r) :
+    (h : Taken s r) (hC : Current s r) :
     FinishesAtUnder s t r (reportOn { s, effects := [], «at» := t, group := some g } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
@@ -257,7 +257,7 @@ theorem reportOn_takenAtUnder_current {s : State} {t : Core.Time} {r : Report} (
   simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
     Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
     Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-    Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6,
+    Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6,
     l7, l8, fwk]
   repeat' (with_reducible apply finishesAtUnder_ite)
   all_goals first | with_reducible apply finishesAtUnder_owed | with_reducible apply finishesAtUnder_owed'
@@ -265,9 +265,9 @@ theorem reportOn_takenAtUnder_current {s : State} {t : Core.Time} {r : Report} (
   all_goals (apply Pre.base'; rfl)
 
 set_option maxHeartbeats 1000000 in
-/-- `reportOn_takenAt_left` under the take of a group that has not decided: the settle is owed to the take. -/
+/-- `reportOn_takenAt_left` under the take of a group: the settle is owed to the take. -/
 theorem reportOn_takenAtUnder_left {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
-    (hd : g.decided = false) (h : Taken s r) (hC : ¬ Current s r) :
+    (h : Taken s r) (hC : ¬ Current s r) :
     FinishesAtUnder s t r (reportOn { s, effects := [], «at» := t, group := some g } r).out := by
   obtain ⟨hJ, hR⟩ := h
   have f0 := Fresh.bools hJ.1.1.1.1
@@ -285,21 +285,20 @@ theorem reportOn_takenAtUnder_left {s : State} {t : Core.Time} {r : Report} (g :
   simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
     Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
     Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-    Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6,
+    Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6,
     l7, l8, fwk, hlf]
   repeat' (with_reducible apply finishesAtUnder_ite)
   all_goals first | with_reducible apply finishesAtUnder_owed | with_reducible apply finishesAtUnder_owed'
   all_goals repeat' reach_at_step
   all_goals (apply Pre.base'; rfl)
 
-/-- A taken report read under the take of a group that has not decided: a `ReachAt` stepping, the settle owed to the
-take. -/
-theorem reportOn_takenAtUnder {s : State} {t : Core.Time} {r : Report} (g : GroupTake) (hd : g.decided = false)
+/-- A taken report read under the take of a group: a `ReachAt` stepping, the settle owed to the take. -/
+theorem reportOn_takenAtUnder {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
     (h : Taken s r) :
     FinishesAtUnder s t r (reportOn { s, effects := [], «at» := t, group := some g } r).out := by
   by_cases hC : Current s r
-  · exact reportOn_takenAtUnder_current g hd h hC
-  · exact reportOn_takenAtUnder_left g hd h hC
+  · exact reportOn_takenAtUnder_current g h hC
+  · exact reportOn_takenAtUnder_left g h hC
 
 /-! ## A `Pre` stepping moves no task -/
 

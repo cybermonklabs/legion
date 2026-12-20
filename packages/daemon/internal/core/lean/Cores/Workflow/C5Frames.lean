@@ -225,13 +225,13 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
 starts its members (a report, its own pull request's event, a hand-off of its first member's start, an agent-available
 fact, a settle) enters it at a member of the group it stands at (a rerun or a start), past the group's last member (a
 pass), or at the place a return of a member reaches (`returnPlace` of the step the report or the group's record named,
-or of none). -/
+`groupReturnTo`, or of none). -/
 def GroupTarget (s : State) (e : Event) (t : Task) (q : Int64) : Prop :=
   grouped t = true ∧
     (e.kind = EventReport ∨ e.kind = EventPullRequest ∨ e.kind = EventAwaitAgent ∨ e.kind = EventAgentAvailable ∨
       e.kind = EventSettle) ∧
     (q ∈ groupOf t ∨ q = (groupOf t).getLastD t.«at» + 1 ∨
-      ∃ p ∈ groupOf t, ∃ x, (x = e.report.returnTo ∨ x = takenReturnTo t p ∨ x = 0) ∧
+      ∃ p ∈ groupOf t, ∃ x, (x = e.report.returnTo ∨ x = t.groupReturnTo ∨ x = 0) ∧
         q = returnPlace (memberView t p) x)
 
 /-- An event enters a task at each active member of the group of joined steps it enters (CHECK's ruling of 2026-12-20

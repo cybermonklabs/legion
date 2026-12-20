@@ -25,8 +25,10 @@ theorem enterMembers_keeps {t : Task} {mb : Bool} {c : Handoff} {reason : String
 
 /-- A group's entry keeps `K` where its write of the task and each member's entry do. -/
 theorem enterGroup_keeps {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {ended : Notice}
-    (hput : K { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [] } })
-    (h : ∀ st p told, K st → K (enterMember st { t with groupTaken := [] } p mb c reason told false default)) :
+    (hput : K { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1
+      { t with groupTaken := [], groupReturnTo := 0 } })
+    (h : ∀ st p told, K st →
+      K (enterMember st { t with groupTaken := [], groupReturnTo := 0 } p mb c reason told false default)) :
     K (enterGroup st t mb c reason ended) := by
   unfold enterGroup
   exact enterMembers_keeps K h _ _ _ hput
@@ -53,23 +55,24 @@ theorem handGroup_keeps {st : Stepping} {ti : Nat} {start : Owe}
   unfold handGroup
   exact hcarry _ _ (handMembers_keeps K h _ _ (hcarry _ _ hk))
 
-theorem rerunEach_keeps {ti : Nat} {head reason : String}
-    (h : ∀ st (p : Int64), K st →
+theorem rerunEach_keeps {ti : Nat}
+    (h : ∀ st (p : Int64) (reason : String), K st →
       K (enterMember st (st.s.tasks.getD ti default) p false default reason default false default)) :
-    ∀ (ms : List MemberReport) (st : Stepping), K st → K (rerunEach st ti head reason ms)
+    ∀ (ms : List (MemberReport × String)) (st : Stepping), K st → K (rerunEach st ti ms)
   | [], _, hk => hk
-  | m :: ms, st, hk => by
+  | (m, reason) :: ms, st, hk => by
     simp only [rerunEach]
-    exact rerunEach_keeps h ms _ (h st m.place hk)
+    exact rerunEach_keeps h ms _ (h st m.place reason hk)
 
 /-- A rerun of a group's stale members keeps `K` where its write of the task and each member's entry do. -/
 theorem rerunMembers_keeps {st : Stepping} {ti : Nat} {reports stale : List MemberReport} {head : String}
-    (hput : K st → K { st with s.tasks := putTask st.s.tasks ti (stale.foldl rerunTaken (st.s.tasks.getD ti default)) })
+    (hput : ∀ rs c, K st →
+      K { st with s.tasks := putTask st.s.tasks ti (rerunTask (st.s.tasks.getD ti default) rs c) })
     (h : ∀ st (p : Int64) (reason : String), K st →
       K (enterMember st (st.s.tasks.getD ti default) p false default reason default false default))
     (hk : K st) : K (rerunMembers st ti reports stale head) := by
   unfold rerunMembers
-  exact rerunEach_keeps K (fun st p => h st p _) _ _ (hput hk)
+  exact rerunEach_keeps K h _ _ (hput _ _ hk)
 
 theorem endGroupRunsLoop_keeps {t : Task} {carried : MemberReport} {target : Int64}
     (htell : ∀ st n, K st → K (tellEnded st n)) (hemit : ∀ st f, K st → K (emit st f).2) :
@@ -113,7 +116,8 @@ theorem endMembersHeld_keeps {t : Task} (hemit : ∀ st f, K st → K (emit st f
 run's end do. -/
 theorem returnGroupAttested_keeps {st : Stepping} {ti : Nat} {reports : List MemberReport}
     (hret : ∀ st p c, K st → K (returnAttestedAt st ti p c).2)
-    (hput : ∀ st, K st → K { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with groupTaken := [] } })
+    (hput : ∀ st, K st → K { st with s.tasks := putTask st.s.tasks ti
+      { st.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 } })
     (hemit : ∀ st f, K st → K (emit st f).2) (hk : K st) : K (returnGroupAttested st ti reports).2 := by
   unfold returnGroupAttested
   split
@@ -127,9 +131,10 @@ theorem returnGroupAttested_keeps {st : Stepping} {ti : Nat} {reports : List Mem
 task do. -/
 theorem returnGroup_keeps {st : Stepping} {ti : Nat} {reports : List MemberReport}
     (hret : ∀ st p c, K st → K (returnAttestedAt st ti p c).2)
-    (hputT : ∀ st, K st → K { st with s.tasks := putTask st.s.tasks ti { st.s.tasks.getD ti default with groupTaken := [] } })
+    (hputT : ∀ st, K st → K { st with s.tasks := putTask st.s.tasks ti
+      { st.s.tasks.getD ti default with groupTaken := [], groupReturnTo := 0 } })
     (hput : ∀ st' (t : Task), K st' → t = st.s.tasks.getD ti default →
-      K { st' with s.tasks := putTask st'.s.tasks ti { t with groupTaken := [] } })
+      K { st' with s.tasks := putTask st'.s.tasks ti { t with groupTaken := [], groupReturnTo := 0 } })
     (hemit : ∀ st f, K st → K (emit st f).2) (htell : ∀ st n, K st → K (tellEnded st n))
     (hcarry : ∀ st c, K st → K { st with carry := c })
     (hwork : ∀ st rt c reason n w, K st → K (returnWork st ti rt c reason n w)) (hk : K st) :
@@ -145,7 +150,8 @@ theorem returnGroup_keeps {st : Stepping} {ti : Nat} {reports : List MemberRepor
 /-- A group's pass keeps `K` where its runs' ends, its write of the task, the carry and the move do. -/
 theorem passGroup_keeps {st : Stepping} {ti : Nat} {reports : List MemberReport}
     (hput : ∀ st' (t : Task), K st' → t = st.s.tasks.getD ti default →
-      K { st' with s.tasks := putTask st'.s.tasks ti { t with groupTaken := [], «at» := (reports.getLastD default).place } })
+      K { st' with s.tasks := putTask st'.s.tasks ti
+        { t with groupTaken := [], groupReturnTo := 0, «at» := (reports.getLastD default).place } })
     (hemit : ∀ st f, K st → K (emit st f).2) (htell : ∀ st n, K st → K (tellEnded st n))
     (hcarry : ∀ st c, K st → K { st with carry := c })
     (hmove : ∀ st c n w, K st → K (moveOn st ti c n w)) (hk : K st) :

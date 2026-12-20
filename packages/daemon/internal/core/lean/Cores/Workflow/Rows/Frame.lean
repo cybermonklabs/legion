@@ -418,12 +418,12 @@ theorem handMembers_tasks (ti : Nat) (start : Owe) :
 theorem enterGroup_tasks (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (ht : isStepPlace t t.«at» = true) :
     (enterGroup st t mb c reason ended).s.tasks =
-      putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [] } := by
+      putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with groupTaken := [], groupReturnTo := 0 } := by
   unfold enterGroup
   dsimp only
   rw [enterMembers_tasks]
   intro p hp
-  exact mem_groupOf_isStepPlace (t := { t with groupTaken := [] }) ht hp
+  exact mem_groupOf_isStepPlace (t := { t with groupTaken := [], groupReturnTo := 0 }) ht hp
 
 /-- `enter` writes at most the task at its id's index, keeping its key. -/
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)

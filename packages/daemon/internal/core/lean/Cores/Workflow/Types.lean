@@ -218,13 +218,6 @@ structure GroupReport where
   summary : String := ""
   deriving DecidableEq, Repr, Inhabited
 
-/-- Go's `TakenReport`: a member's report a group has taken: the member's place and the step its failure named to
-return to, 0 for none. -/
-structure TakenReport where
-  place : Int64
-  returnTo : Int64 := 0
-  deriving DecidableEq, Repr, Inhabited
-
 structure Task where
   id : String
   line : List LineStep
@@ -267,10 +260,13 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's). -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
-  /-- Each member of the group the task stands at whose report the group has taken, in place order: its place and the
-  step its failure named to return to, 0 for none or for a pass (`record.PlanTask.JoinReported` and
-  `JoinReturnTargets`). A move or a stop clears it. -/
-  groupTaken : List TakenReport := []
+  /-- The place of each member of the group the task stands at whose report the group has taken, in place order
+  (`record.PlanTask.JoinReported`). A move or a stop clears it. -/
+  groupTaken : List Int64 := []
+  /-- The earliest step a taken failure of a member that is no reviewer returns the task to: the step it named, or for
+  one that named none the step such a failure returns to (`returnPlace`), 0 for none (`JoinReturnTo`). A move or a
+  stop clears it. -/
+  groupReturnTo : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where

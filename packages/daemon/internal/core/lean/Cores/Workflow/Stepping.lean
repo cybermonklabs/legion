@@ -62,18 +62,9 @@ def putRun (runs : List Run) (run : Run) : List Run :=
     (compare x.task y.task).then <| (compare x.place y.place).then <|
       (compare x.role y.role).then (compare x.entry y.entry)
 
-/-- Go's `putTaken`: `taken` in `reports`, in place order, in place of any report of its place. -/
-def putTaken (reports : List TakenReport) (taken : TakenReport) : List TakenReport :=
-  put reports taken fun x y => compare x.place y.place
-
 /-- Go's `tookReport`: `t`'s group took the report of its member at `place`. -/
 def tookReport (t : Task) (place : Int64) : Bool :=
-  t.groupTaken.any (·.place == place)
-
-/-- Go's `takenReturnTo`: the step the report `t`'s group took of its member at `place` named to return to, 0 for
-none. -/
-def takenReturnTo (t : Task) (place : Int64) : Int64 :=
-  ((t.groupTaken.find? (·.place == place)).map (·.returnTo)).getD 0
+  t.groupTaken.contains place
 
 /-! ## Lookups -/
 
@@ -616,9 +607,8 @@ def subjectOf (issue task : String) (place : Int64) (role : String) (entry : Int
 
 /-- Go's `groupTake`: what a member's report came to under the report's group: whether it reported at all (a pass or
 a fail, which `moveOn` and `returnWork` take in place of moving), whether it failed, the step it named to return to and
-its reason, whether the report reached a settle of the attestations (`settle`), which the report owes once the
-group took it (`afterMemberReport`), so no settle runs while a group is set; and whether the group had already decided
-when the report came (`decided`: its task waits), which refuses the report unspent (`reportOn`). -/
+its reason, and whether the report reached a settle of the attestations (`settle`), which the report owes once the
+group took it (`afterMemberReport`), so no settle runs while a group is set. -/
 structure GroupTake where
   place : Int64
   reported : Bool := false
@@ -626,7 +616,6 @@ structure GroupTake where
   returnTo : Int64 := 0
   reason : String := ""
   settle : Bool := false
-  decided : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `stepping`: the state the step writes, the effects it emitted in emission order, and the

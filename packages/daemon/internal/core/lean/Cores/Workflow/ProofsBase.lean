@@ -924,9 +924,8 @@ theorem finishesUnder_owed' {s : State} {t : Core.Time} {r : Report} {st : Stepp
 
 -- As `reportOn_taken`, the second unfolding needs the room.
 set_option maxHeartbeats 1000000 in
-/-- A taken report read under the take of a group that has not decided: some stepping rule 17 reaches, the settle owed
-to the take. -/
-theorem reportOn_takenUnder {s : State} {t : Core.Time} {r : Report} (g : GroupTake) (hd : g.decided = false)
+/-- A taken report read under the take of a group: some stepping rule 17 reaches, the settle owed to the take. -/
+theorem reportOn_takenUnder {s : State} {t : Core.Time} {r : Report} (g : GroupTake)
     (h : Taken s r) :
     FinishesUnder s t r (reportOn { s, effects := [], «at» := t, group := some g } r).out := by
   obtain ⟨hJ, hR⟩ := h
@@ -945,7 +944,7 @@ theorem reportOn_takenUnder {s : State} {t : Core.Time} {r : Report} (g : GroupT
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, f0, g1, g2, g3, fc, l1, l3, l4, l5,
+      Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, f0, g1, g2, g3, fc, l1, l3, l4, l5,
       l6, l7, l8, fwk]
     repeat' (with_reducible apply finishesUnder_ite)
     all_goals first | with_reducible apply finishesUnder_owed | with_reducible apply finishesUnder_owed'
@@ -960,57 +959,18 @@ theorem reportOn_takenUnder {s : State} {t : Core.Time} {r : Report} (g : GroupT
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, f0, g1, g2, g3, fc, l1, l3, l4, l5,
+      Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, f0, g1, g2, g3, fc, l1, l3, l4, l5,
       l6, l7, l8, fwk, hlf]
     repeat' (with_reducible apply finishesUnder_ite)
     all_goals first | with_reducible apply finishesUnder_owed | with_reducible apply finishesUnder_owed'
     all_goals repeat' reach_step
     all_goals (apply Reach.base'; rfl)
 
-set_option maxHeartbeats 1000000 in
-/-- A report rule 17 would take, read under the take of a group that has decided (its task waits), is refused
-`HANDOFF_GROUP_DECIDED`, unspent, with no other effect. -/
-theorem reportOn_decided {s : State} {t : Core.Time} {r : Report} (g : GroupTake) (hd : g.decided = true)
-    (h : Taken s r) :
-    ∃ w, (reportOn { s, effects := [], «at» := t, group := some g } r).out =
-      refuse { s, effects := [], «at» := t, group := some g } 409 "HANDOFF_GROUP_DECIDED" w := by
-  obtain ⟨hJ, hR⟩ := h
-  have f0 := Fresh.bools hJ.1.1.1.1
-  obtain ⟨g1, g2, g3⟩ := OfTask.bools hJ.1.1
-  obtain ⟨fw1, fw2⟩ := hJ.1.bools
-  have fwk := OfTheWorker.bool hJ.1
-  simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
-  by_cases hC : Current s r
-  · have fc : Case.current s r = true := hC
-    have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, Id.run_pure, out_fin, f0, g1, g2,
-      g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
-    exact ⟨_, rfl⟩
-  · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
-    have hlf := RefusedLater.left hR hC
-    have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
-    rw [hsite] at l2
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
-    simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, reportOn]
-    simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
-      Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
-      Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Option.isSome_some, Option.any_some, hd, Id.run_pure, out_fin, f0, g1, g2,
-      g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk, hlf]
-    exact ⟨_, rfl⟩
-
 /-- The stepping a report of the member at `m` of the task at `ti` is read from (`report`'s member branch): the task
-read at the member's place, under the group's take, decided where the task waits. -/
+read at the member's place, under the group's take. -/
 def memberStart (s : State) (t : Core.Time) (ti : Nat) (m : Int64) : Stepping :=
   { s := { s with tasks := putTask s.tasks ti (memberView (s.tasks.getD ti default) m) }, effects := [], «at» := t,
-    group := some { place := m, decided := (s.tasks.getD ti default).wait != "" } }
+    group := some { place := m } }
 
 /-- The member branch of `report`, as it reads: the task stands at its group's first active member again, the report is
 read at the member's place under the group's take, and the group takes what it came to. -/

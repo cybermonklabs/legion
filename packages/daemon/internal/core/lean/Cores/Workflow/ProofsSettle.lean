@@ -811,7 +811,7 @@ theorem frame_enterGroup (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (r
   unfold enterGroup
   dsimp only
   rw [hti]
-  have h1 := frame_set st j { t with groupTaken := [] } hid
+  have h1 := frame_set st j { t with groupTaken := [], groupReturnTo := 0 } hid
   exact h1.trans (frame_enterMembers _ mb c reason j _ _ _ (by rw [taskIndex_of_map h1.1.2.2.1]; exact hti))
 
 set_option maxHeartbeats 1000000 in
