@@ -228,6 +228,46 @@ func TestLean_Faults_ApprovalAfterRejoin_control_iv(t *testing.T) {
 	approvalAfterRejoin.Check(t, "Workflow.Faults.ApprovalAfterRejoin.control_iv")
 }
 
+// The engine's review handler (Engine.review, workflow/review.go): the route the exclusion WorkNotStanding names, and
+// each case beside it against review.go.
+var reviewHandler = leanlink.NewTheorems("../../lean", "Cores.Workflow.ReviewHandler",
+	"Workflow.ReviewHandler.handler_leaves_unstood", "Workflow.ReviewHandler.handler_cases")
+
+// The engine's rejoin of an attester whose own work is on main clears the round it enters, as the core's rejoin does;
+// the plant keeps that round.
+var engineRejoinRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.EngineRejoinRound",
+	"Workflow.EngineRejoinRound.engineRejoin_clears")
+
+var engineRejoinKeepsRound = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.EngineRejoinKeepsRound",
+	"Workflow.Faults.EngineRejoinKeepsRound.preRejoin_rejoins", "Workflow.Faults.EngineRejoinKeepsRound.fires_row",
+	"Workflow.Faults.EngineRejoinKeepsRound.fires", "Workflow.Faults.EngineRejoinKeepsRound.refutes",
+	"Workflow.Faults.EngineRejoinKeepsRound.control")
+
+func TestLean_ReviewHandler_handler_leaves_unstood(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_leaves_unstood")
+}
+func TestLean_ReviewHandler_handler_cases(t *testing.T) {
+	reviewHandler.Check(t, "Workflow.ReviewHandler.handler_cases")
+}
+func TestLean_EngineRejoinRound_engineRejoin_clears(t *testing.T) {
+	engineRejoinRound.Check(t, "Workflow.EngineRejoinRound.engineRejoin_clears")
+}
+func TestLean_Faults_EngineRejoinKeepsRound_preRejoin_rejoins(t *testing.T) {
+	engineRejoinKeepsRound.Check(t, "Workflow.Faults.EngineRejoinKeepsRound.preRejoin_rejoins")
+}
+func TestLean_Faults_EngineRejoinKeepsRound_fires_row(t *testing.T) {
+	engineRejoinKeepsRound.Check(t, "Workflow.Faults.EngineRejoinKeepsRound.fires_row")
+}
+func TestLean_Faults_EngineRejoinKeepsRound_fires(t *testing.T) {
+	engineRejoinKeepsRound.Check(t, "Workflow.Faults.EngineRejoinKeepsRound.fires")
+}
+func TestLean_Faults_EngineRejoinKeepsRound_refutes(t *testing.T) {
+	engineRejoinKeepsRound.Check(t, "Workflow.Faults.EngineRejoinKeepsRound.refutes")
+}
+func TestLean_Faults_EngineRejoinKeepsRound_control(t *testing.T) {
+	engineRejoinKeepsRound.Check(t, "Workflow.Faults.EngineRejoinKeepsRound.control")
+}
+
 func TestLean_start_point_coverage(t *testing.T) { proofs.Check(t, "Workflow.start_point_coverage") }
 func TestLean_stale_reads_the_first_task(t *testing.T) {
 	proofs.Check(t, "Workflow.stale_reads_the_first_task")
