@@ -494,16 +494,68 @@ theorem Carried.mergeHeld {s : State} {t : Task} (h : Carried s t) (hr : t.rerun
   · exact Or.inr h1
   · exact absurd hr h1
 
+/-- `Carried` with its merge-rerun clause read only at the places whose start is not in progress in `P` (task and
+place): the fact's `SettleStart` before a start (`pendAfter`, `Fact.lean`) ends the run it restarts there, and the
+engine's `StartRun` right after it opens the new one (`EngineWrite.startRun`, which takes the pair out of `P`). Its
+other clauses are `Carried`'s, word for word; outside `P`'s pairs of `t` it is `Carried` (`CarriedEx.carried`). -/
+def CarriedEx (P : List (String × Int64)) (s : State) (t : Task) : Prop :=
+  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
+    (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
+    (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
+    (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
+    (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
+    (t.wait = WaitAttestation → implements t = true → merges t = true) ∧
+    (Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true ∨ t.reruns ≠ []) ∧
+    (Idle t → IdleCarried s t) ∧
+    (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
+    (∀ p, MergeRerunAt t p → (t.id, p) ∉ P → MergeRerunCarried s t p)
+
+theorem Carried.ex {P : List (String × Int64)} {s : State} {t : Task} (h : Carried s t) : CarriedEx P s t := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, fun p hp _ => h10 p hp⟩
+
+/-- Where no start of `t` at a stale step it runs again is in progress, `CarriedEx` is `Carried`. -/
+theorem CarriedEx.carried {P : List (String × Int64)} {s : State} {t : Task} (h : CarriedEx P s t)
+    (hP : ∀ p, MergeRerunAt t p → (t.id, p) ∉ P) : Carried s t := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, fun p hp => h10 p hp (hP p hp)⟩
+
+/-- More starts in progress exempt more. -/
+theorem CarriedEx.mono {P Q : List (String × Int64)} {s : State} {t : Task} (h : CarriedEx P s t)
+    (hPQ : ∀ p, (t.id, p) ∈ P → (t.id, p) ∈ Q) : CarriedEx Q s t := by
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, fun p hp hq => h10 p hp fun hm => hq (hPQ p hm)⟩
+
+/-- `CarriedEx`'s merge clause in its form before S3, where the task owes no rerun. -/
+theorem CarriedEx.mergeHeld {P : List (String × Int64)} {s : State} {t : Task} (h : CarriedEx P s t)
+    (hr : t.reruns = []) :
+    Idle t → phaseAt t = Merging → t.pullState = PullRequestMerged →
+      t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true := by
+  intro hi hm hp
+  rcases h.2.2.2.2.2.2.1 hi hm hp with h1 | h1 | h1
+  · exact Or.inl h1
+  · exact Or.inr h1
+  · exact absurd hr h1
+
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
 start is owed (an owed start is a running task's, and a running task passes only at its line's end, `moveOn`). A task
 the fact still owes keeps its held start: the classification's row "Hand-off ends the wait" says #10082 reaches no
 hand-off of a task waiting for its agent with no held start of the generation, and `Carried` gives that held start
-only outside `P`. -/
+only outside `P`. Restated for S3 (old form: `(t.id, t.at) ∉ P → Carried s t`): a task at its merge whose stale step's
+start is in progress at `p` (`(t.id, p) ∈ P`, the `SettleStart` before its `StartRun`) is not read at `p`
+(`CarriedEx`); every other clause, and the stale step at every other place, is read as before. -/
 def Ledger (P : List (String × Int64)) (s : State) : Prop :=
   ∀ t ∈ s.tasks, (t.state = TaskPassed → Int64.ofNat t.line.length < t.«at» + 1 ∧ 0 < t.line.length) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i) ∧
-    ((t.id, t.«at») ∉ P → Carried s t)
+    ((t.id, t.«at») ∉ P → CarriedEx P s t)
+
+/-- **The exemption hides no stall**: a task the ledger reads, at its merge with a stale step to run again at `p` whose
+start is not in progress (`(t.id, p) ∉ P`), carries that step. -/
+theorem Ledger.rerun {P : List (String × Int64)} {s : State} (h : Ledger P s) {t : Task} (ht : t ∈ s.tasks)
+    (hP : (t.id, t.«at») ∉ P) {p : Int64} (hra : MergeRerunAt t p) (hp : (t.id, p) ∉ P) : MergeRerunCarried s t p :=
+  ((h t ht).2.2 hP).2.2.2.2.2.2.2.2.2 p hra hp
 
 /-- Each occupant of the running steps names a task of the state that runs at a step and waits for nothing, or for a
 join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leaves the occupant). A task that has not

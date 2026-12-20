@@ -73,7 +73,8 @@ theorem apart0_ledger : Ledger [] apart0 := by
   simp only [apart0, base, List.mem_cons, List.not_mem_nil, or_false] at ht
   subst ht
   refine ⟨by kdecide, fun _ hw => absurd hw (by kdecide), fun _ => ?_⟩
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ hw => absurd hw (by kdecide)⟩ <;> kdecide
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun _ hw => absurd hw (by kdecide),
+    fun _ hra => absurd hra.2.1 (by kdecide)⟩ <;> kdecide
 
 theorem apart0_inv : Inv apart0 :=
   ⟨⟨by kdecide, rfl, by kdecide, ⟨fun _ => 0, by kdecide⟩, by kdecide,
@@ -140,6 +141,10 @@ theorem apart_no_progress (reaches : Notice → Prop) :
   | mergeQueued hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
   | needsWait hu _ _ _ _ => exact absurd hu.2.2 (by kdecide)
   | startReady _ hu _ => exact absurd hu.2.2 (by kdecide)
+  | rerunOwed hm _ => exact absurd (hph.symm.trans hm.2.1) (by decide)
+  | rerunReport hm _ => exact absurd (hph.symm.trans hm.2.1) (by decide)
+  | rerunHeld _ hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
+  | rerunSettle hm _ => exact absurd (hph.symm.trans hm.2.1) (by decide)
 
 /-- **The `OwesApart` split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; the SHARED row
 "Re-admission carrying open runs (OwesApart)"): `apart0` meets the statement's premises (`InvL`, `Kept`: no evidence),

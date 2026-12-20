@@ -77,17 +77,19 @@ theorem control_settle : (step rerunOpen (NewSettle 500)).1.openRuns = [rerunRun
 theorem control_left : runOver leftOpen leftRun none = true := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.RerunRunEnds.fires' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunEnds.fires' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms fires
-/-- info: 'Workflow.Faults.RerunRunEnds.refutes' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunEnds.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 /-- info: 'Workflow.Faults.RerunRunEnds.control' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control
-/-- info: 'Workflow.Faults.RerunRunEnds.control_here' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunEnds.control_here' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_here
-/-- info: 'Workflow.Faults.RerunRunEnds.control_settle' depends on axioms: [propext] -/
+/--
+info: 'Workflow.Faults.RerunRunEnds.control_settle' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
 #guard_msgs in #print axioms control_settle
-/-- info: 'Workflow.Faults.RerunRunEnds.control_left' depends on axioms: [propext] -/
+/-- info: 'Workflow.Faults.RerunRunEnds.control_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms control_left
 
 end Workflow.Faults.RerunRunEnds

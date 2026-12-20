@@ -133,7 +133,7 @@ def Waits (s : State) (t : Task) : Prop := t.state = TaskRunning → t.wait = Wa
 
 theorem ledger_iff {P : List (String × Int64)} {s : State} :
     Ledger P s ↔ (∀ t ∈ s.tasks, Always t) ∧ (∀ t ∈ s.tasks, Waits s t) ∧
-      ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → Carried s t := by
+      ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → CarriedEx P s t := by
   unfold Ledger Always Waits
   exact ⟨fun h => ⟨fun t ht => (h t ht).1, fun t ht => (h t ht).2.1, fun t ht => (h t ht).2.2⟩,
     fun h t ht => ⟨h.1 t ht, h.2.1 t ht, h.2.2 t ht⟩⟩
@@ -145,16 +145,17 @@ theorem Ledger.waits {P : List (String × Int64)} {s : State} (h : Ledger P s) :
   (ledger_iff.mp h).2.1
 
 theorem Ledger.carried {P : List (String × Int64)} {s : State} (h : Ledger P s) :
-    ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → Carried s t := (ledger_iff.mp h).2.2
+    ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → CarriedEx P s t := (ledger_iff.mp h).2.2
 
 /-- A carried task keeps its held start. -/
-theorem waits_of_carried {s : State} {t : Task} (h : Carried s t) : Waits s t := h.2.2.2.2.2.2.2.2.1
+theorem waits_of_carried {P : List (String × Int64)} {s : State} {t : Task} (h : CarriedEx P s t) : Waits s t :=
+  h.2.2.2.2.2.2.2.2.1
 
 /-- `Ledger` from what every task carries, the held start of each exempt task, and what each other task carries (whose
 held start `Carried` holds). -/
 theorem ledger_mk {P : List (String × Int64)} {s : State} (ha : ∀ t ∈ s.tasks, Always t)
     (hw : ∀ t ∈ s.tasks, (t.id, t.«at») ∈ P → Waits s t)
-    (hc : ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → Carried s t) : Ledger P s := by
+    (hc : ∀ t ∈ s.tasks, (t.id, t.«at») ∉ P → CarriedEx P s t) : Ledger P s := by
   refine ledger_iff.mpr ⟨ha, fun t ht => ?_, hc⟩
   by_cases hp : (t.id, t.«at») ∈ P
   · exact hw t ht hp
@@ -163,7 +164,7 @@ theorem ledger_mk {P : List (String × Int64)} {s : State} (ha : ∀ t ∈ s.tas
 theorem ledger_mono {P Q : List (String × Int64)} {s : State} (h : Ledger P s) (hPQ : ∀ x ∈ P, x ∈ Q) :
     Ledger Q s :=
   ledger_mk (Ledger.always h) (fun t ht _ => Ledger.waits h t ht) fun t ht hq =>
-    Ledger.carried h t ht fun hp => hq (hPQ _ hp)
+    (Ledger.carried h t ht fun hp => hq (hPQ _ hp)).mono fun p hp => hPQ _ hp
 
 theorem Keeps.mono {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) (hPQ : ∀ x ∈ P, x ∈ Q) :
     Keeps Q st := by
@@ -348,14 +349,16 @@ theorem rerunCarried_waiters {a : State} {ws : List AgentWaiter} {t : Task} {p :
 
 /-- `Carried` in `b` of a task of `t`'s view, from `t`'s in `a`: the clauses that read only the task (its own pull
 request and its reruns among them), the plan's attesting and the close's hold carry over; the idle history, the held
-start and what the task carries while a stale step runs again at its merge are given. -/
-theorem carried_of {a b : State} {t u : Task} (h : Carried a t) (hv : view u = view t)
+start and what the task carries while a stale step runs again at its merge are given. Read outside the same starts in
+progress `P` (`CarriedEx`; a strong `Carried` is `CarriedEx` of any `P`, `Carried.ex`). -/
+theorem carried_of {P : List (String × Int64)} {a b : State} {t u : Task} (h : CarriedEx P a t)
+    (hv : view u = view t)
     (hat : b.attests = a.attests) (hch : b.closeHeld = a.closeHeld)
     (hic : Idle t → IdleCarried a t → IdleCarried b u)
     (hhs : t.state = TaskRunning → t.wait = WaitAgent → (∃ i, HeldStart a t i) → ∃ i, HeldStart b u i)
     (hrc : ∀ p, MergeRerunAt t p → MergeRerunCarried a t p → MergeRerunCarried b u p) :
-    Carried b u := by
-  obtain ⟨-, hl, -, hpl, hst, hw, -, -, hps, hpb, hrr⟩ := view_eq hv
+    CarriedEx P b u := by
+  obtain ⟨hid, hl, -, hpl, hst, hw, -, -, hps, hpb, hrr⟩ := view_eq hv
   have hstep : ∀ p, stepAt u p = stepAt t p := Rows.stepAt_congr hl
   have hph : phaseAt u = phaseAt t := by unfold phaseAt; rw [hstep, hpl]
   have hidle : Idle u ↔ Idle t := by unfold Idle; rw [hst, hw]
@@ -364,7 +367,8 @@ theorem carried_of {a b : State} {t u : Task} (h : Carried a t) (hv : view u = v
   have hmer : merges u = merges t := by unfold merges; rw [hl]
   have hra : ∀ p, MergeRerunAt u p → MergeRerunAt t p := fun p ⟨h1, h2, h3⟩ => ⟨hidle.mp h1, hph ▸ h2, hrr ▸ h3⟩
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩ := h
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun p hp => hrc p (hra p hp) (h10 p (hra p hp))⟩
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, fun p hp hq =>
+    hrc p (hra p hp) (h10 p (hra p hp) (by rw [← hid]; exact hq))⟩
   -- the clauses that read only the task and the state's attesting and close's hold
   all_goals try (simp only [hst, hw, hpl, hlen, hstep, hph, hat, hps, hpb, hch, himp, hmer, hidle, hrr]; assumption)
   · intro hi
@@ -505,8 +509,8 @@ theorem Same.l {a b : State} (h : Same a b) : SameL a b :=
     h.runs⟩
 
 /-- A task carries in `b` what a task of the same view carries in `a`, where `b` agrees with `a`. -/
-theorem carried_same {a b : State} (hS : SameL a b) {t u : Task} (hv : view u = view t) (h : Carried a t) :
-    Carried b u :=
+theorem carried_same {P : List (String × Int64)} {a b : State} (hS : SameL a b) {t u : Task}
+    (hv : view u = view t) (h : CarriedEx P a t) : CarriedEx P b u :=
   carried_of h hv hS.attests hS.closeHeld
     (fun _ hi => idleCarried_of hi hv hS.closeHeld
       (fun ho => Or.inl (startOwed_of ho hv fun o hm _ _ => hS.owed ▸ hm))
@@ -1607,14 +1611,15 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
     · rcases hcases v hv with rfl | ⟨hva, hne⟩
       · rcases hc with hc | hc
         · exact hc.2
-        · exact waits_of_carried hc
+        · exact waits_of_carried (Carried.ex (P := Q) hc)
       · exact fun hr hwa => hwv v hva hne (Ledger.waits h.ledger v hva hr hwa)
     rcases hcases v hv with rfl | ⟨hva, hne⟩
     · rcases hc with hc | hc
       · exact absurd hc.1 hq
-      · exact hc
+      · exact hc.ex
     · have hp : (v.id, v.«at») ∉ P := fun hp => hq (hPQ _ hp hne)
-      refine carried_of (Ledger.carried h.ledger v hva hp) rfl hS.attests hS.closeHeld ?_ ?_ ?_
+      refine carried_of ((Ledger.carried h.ledger v hva hp).mono fun p hm => hPQ _ hm hne) rfl hS.attests hS.closeHeld
+        ?_ ?_ ?_
       · intro _ hic
         exact idleCarried_of hic rfl hS.closeHeld
           (fun ho => Or.inl (startOwed_of ho rfl fun o hm _ _ => hS.owed ▸ hm))
@@ -1825,8 +1830,8 @@ theorem core_discharge {P Q : List (String × Int64)} {s : State} (h : Core P s)
     fun v hv hq => ?_, h.occupants⟩
   by_cases hid : v.id = t.id
   · rw [C5Frames.eq_of_ids_nodup h.contract.nodup hv ht hid]
-    exact hc
-  · exact Ledger.carried h.ledger v hv fun hp => hq (hPQ _ hp hid)
+    exact hc.ex
+  · exact (Ledger.carried h.ledger v hv fun hp => hq (hPQ _ hp hid)).mono fun p hm => hPQ _ hm hid
 
 theorem Keeps.discharge {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {t : Task}
     (ht : t ∈ st.s.tasks) (hc : InvAt P st.s → Carried st.s t) (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) : Keeps Q st :=
@@ -1842,8 +1847,8 @@ theorem core_dischargeOr {P Q : List (String × Int64)} {s : State} (h : Core P 
     subst hvt
     rcases hc with hc | hc
     · exact absurd hc hq
-    · exact hc
-  · exact Ledger.carried h.ledger v hv fun hp => hq (hPQ _ hp hid)
+    · exact hc.ex
+  · exact (Ledger.carried h.ledger v hv fun hp => hq (hPQ _ hp hid)).mono fun p hm => hPQ _ hm hid
 
 theorem Keeps.dischargeOr {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {t : Task}
     (ht : t ∈ st.s.tasks) (hc : InvAt P st.s → (t.id, t.«at») ∈ Q ∨ Carried st.s t)

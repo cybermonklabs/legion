@@ -10134,6 +10134,16 @@
       "test": "TestLean_ProgressSettle_eventKeeps_settle_of"
     },
     {
+      "name": "Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed",
+      "module": "Cores.Workflow.ProgressSettle",
+      "test": "TestLean_ProgressSettle_SettleStartExemptCx_exempt_needed"
+    },
+    {
+      "name": "Workflow.ProgressSettle.SettleStartExemptCx.exempt_control",
+      "module": "Cores.Workflow.ProgressSettle",
+      "test": "TestLean_ProgressSettle_SettleStartExemptCx_exempt_control"
+    },
+    {
       "name": "Workflow.Progress.Stalls.Stalls.refutes",
       "module": "Cores.Workflow.ProgressStalls",
       "test": "TestLean_Progress_Stalls_Stalls_refutes"

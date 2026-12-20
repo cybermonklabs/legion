@@ -1394,7 +1394,9 @@ var progressModProgressSettle = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.ProgressSettle.endOverRuns_keeps",
 	"Workflow.ProgressSettle.joinCarried_keeps",
 	"Workflow.ProgressSettle.releaseHeldRetro_inv",
-	"Workflow.ProgressSettle.eventKeeps_settle_of")
+	"Workflow.ProgressSettle.eventKeeps_settle_of",
+	"Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed",
+	"Workflow.ProgressSettle.SettleStartExemptCx.exempt_control")
 
 func TestLean_ProgressSettle_eventKeeps_settleStart(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.eventKeeps_settleStart")
@@ -1414,6 +1416,14 @@ func TestLean_ProgressSettle_releaseHeldRetro_inv(t *testing.T) {
 
 func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.eventKeeps_settle_of")
+}
+
+func TestLean_ProgressSettle_SettleStartExemptCx_exempt_needed(t *testing.T) {
+	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.SettleStartExemptCx.exempt_needed")
+}
+
+func TestLean_ProgressSettle_SettleStartExemptCx_exempt_control(t *testing.T) {
+	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.SettleStartExemptCx.exempt_control")
 }
 
 var progressModProgressStalls = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressStalls",
