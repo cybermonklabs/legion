@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -30,7 +35,7 @@ func TestVerdictTimeFromFile(t *testing.T) {
 		{"unreadable-source", 3, "issue events of #12"},
 		{"label-missing", 1, "#12 changed to free"},
 		{"label-other-app", 1, "#12 changed to free"},
-		{"fork-push-missing", 1, "no journal row for github push of #14"},
+		{"fork-push-missing", 1, "no journal row for github push of #14 at h14b (2026-12-07T13:00:00Z)"},
 		{"missing-changes-requested", 1, "no journal row for github changes_requested of #14"},
 		{"missing-plan-write", 1, "no journal row for dispatch result of #12 at h12b (2026-12-07T16:45:00.5Z)"},
 		{"missing-step-write", 1, "no journal row for dispatch result of #12 at h12b (2026-12-07T15:30:00.25Z)"},
@@ -74,11 +79,23 @@ func TestVerdictTimeHelpNamesItsEvidenceBeforeItsFlags(t *testing.T) {
 	}
 }
 
+// standInShape is how verdictTimeStandIn answers beside the fixture's facts.
+type standInShape struct {
+	// failSecondPage refuses the second page of the repository's activity.
+	failSecondPage bool
+	// eventsWithoutList answers the event log with no items list.
+	eventsWithoutList bool
+	// pagedEvents puts a full page of other events above the day's, so the day's events are on the
+	// event log's second page.
+	pagedEvents bool
+}
+
 // verdictTimeStandIn serves a fixture's facts as GitHub and Dispatch answer them. The repository
-// activity comes in two cursor pages, the second refused when failSecondPage is set; a fork's
-// activity comes in one page. An issue's pull request is a member of GET /api/v1/issues/{key}
-// alone, as Dispatch answers it: GET /api/v2/issues/{key} (IssueReadV2) carries none.
-func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage bool, byEnded *atomic.Int64) *httptest.Server {
+// activity comes in two cursor pages; a fork's activity comes in one page. The journal answers
+// each day's rows alone. The event log answers newest first, at most limit events below before. An
+// issue's pull request is a member of GET /api/v1/issues/{key} alone, as Dispatch answers it: GET
+// /api/v2/issues/{key} (IssueReadV2) carries none.
+func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape, byEnded *atomic.Int64) *httptest.Server {
 	t.Helper()
 	activity := fixture["activity"].([]any)
 	pulls := fixture["pull_requests"].([]any)
@@ -98,7 +115,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage boo
 		path, query := r.URL.Path, r.URL.Query()
 		switch {
 		case path == "/api/v2/merge-window/decisions":
-			write(map[string]any{"events": fixture["decisions"]})
+			rows := []any{}
+			for _, row := range fixture["decisions"].([]any) {
+				if strings.HasPrefix(row.(map[string]any)["event_at"].(string), query.Get("day")) {
+					rows = append(rows, row)
+				}
+			}
+			write(map[string]any{"events": rows})
 		case path == "/api/v2/merge-window/labels":
 			write(map[string]any{"writes": fixture["label_writes"]})
 		case path == "/api/v2/design-gate-changes":
@@ -116,7 +139,11 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage boo
 			if query.Get("sort") != "-id" {
 				t.Errorf("the event log is read with sort=%q, want -id", query.Get("sort"))
 			}
-			write(map[string]any{"items": fixture["events"], "total": nil, "limit": 1000, "offset": 0})
+			if shape.eventsWithoutList {
+				write(map[string]any{"total": nil})
+				return
+			}
+			write(map[string]any{"items": eventLogPage(t, fixture["events"].([]any), shape.pagedEvents, query), "total": nil, "limit": 1000, "offset": 0})
 		case strings.HasPrefix(path, "/api/v2/issues/"):
 			write(map[string]any{"key": strings.TrimPrefix(path, "/api/v2/issues/")})
 		case strings.HasPrefix(path, "/api/v1/issues/"):
@@ -141,7 +168,7 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage boo
 			if query.Get("after") == "" {
 				w.Header().Set("Link", fmt.Sprintf(`<%s/repos/acme/widgets/activity?after=cursor-2&per_page=100>; rel="next"`, server.URL))
 				write(activity[:2])
-			} else if failSecondPage {
+			} else if shape.failSecondPage {
 				http.Error(w, "unavailable", http.StatusBadGateway)
 			} else {
 				write(activity[2:])
@@ -188,22 +215,86 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, failSecondPage boo
 	return server
 }
 
+// eventLogPage is the page of the event log that query asks for: the log's events newest first,
+// those below before where it names one, at most limit of them. With padded set, a thousand events
+// of no issue, all later than the day's, stand above them.
+func eventLogPage(t *testing.T, events []any, padded bool, query url.Values) []any {
+	t.Helper()
+	log := slices.Clone(events)
+	if padded {
+		for i := range 1000 {
+			log = append(log, map[string]any{"id": float64(1_000_000 + i), "issue_key": nil, "type": "comment.created",
+				"created_at": "2026-12-07T23:00:00Z", "payload": map[string]any{}})
+		}
+	}
+	id := func(event any) int64 { return int64(event.(map[string]any)["id"].(float64)) }
+	slices.SortFunc(log, func(a, b any) int { return cmp.Compare(id(b), id(a)) })
+	limit, err := strconv.Atoi(query.Get("limit"))
+	if err != nil {
+		t.Fatalf("the event log is read with limit %q", query.Get("limit"))
+	}
+	before := int64(math.MaxInt64)
+	if query.Has("before") {
+		if before, err = strconv.ParseInt(query.Get("before"), 10, 64); err != nil {
+			t.Fatalf("the event log is read with before %q", query.Get("before"))
+		}
+	}
+	page := []any{}
+	for _, event := range log {
+		if id(event) < before && len(page) < limit {
+			page = append(page, event)
+		}
+	}
+	return page
+}
+
+// withMidnightRows adds two events of the day near its midnights whose journal rows fall on the
+// days either side: a label of #12 just after the day begins, journalled a moment before it, and
+// #13's ready_for_review just before the day ends, journalled a moment after it.
+func withMidnightRows(fixture map[string]any) {
+	for _, p := range fixture["pull_requests"].([]any) {
+		pull := p.(map[string]any)
+		switch pull["number"].(float64) {
+		case 12:
+			pull["issue_events"] = append(pull["issue_events"].([]any), map[string]any{"id": float64(6005), "event": "labeled",
+				"created_at": "2026-12-07T00:00:01Z", "label": map[string]any{"name": "triage"}})
+		case 13:
+			pull["issue_events"] = append(pull["issue_events"].([]any), map[string]any{"id": float64(6102), "event": "ready_for_review",
+				"created_at": "2026-12-07T23:59:59Z"})
+		}
+	}
+	row := func(number float64, head, kind, eventAt, decidedAt string) map[string]any {
+		return map[string]any{"number": number, "head": head, "kind": kind, "source": "github", "source_id": "", "event_at": eventAt,
+			"decided_at": decidedAt, "verdict": "free", "changed": false, "mergeable": "MERGEABLE", "holders": []any{}}
+	}
+	fixture["decisions"] = append(fixture["decisions"].([]any),
+		row(12, "h12a", "labeled", "2026-12-06T23:59:59.5Z", "2026-12-07T00:00:02Z"),
+		row(13, "h13a", "ready_for_review", "2026-12-08T00:00:01Z", "2026-12-08T00:00:02Z"))
+}
+
 func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		fixture        string
-		failSecondPage bool
-		code           int
-		message        string
+		name    string
+		fixture string
+		shape   standInShape
+		edit    func(map[string]any)
+		code    int
+		message string
 	}{
-		{"complete", "pass", false, 0, "PASS"},
-		{"second activity page unreadable", "pass", true, 3, "activity"},
-		{"a plan write with no journal row", "missing-plan-write", false, 1, "no journal row for dispatch result of #12"},
+		{"complete", "pass", standInShape{}, nil, 0, "PASS"},
+		{"second activity page unreadable", "pass", standInShape{failSecondPage: true}, nil, 3, "activity"},
+		{"a plan write with no journal row", "missing-plan-write", standInShape{}, nil, 1, "no journal row for dispatch result of #12"},
+		{"an event log answer with no list", "pass", standInShape{eventsWithoutList: true}, nil, 3, "Dispatch events: the answer holds no items list"},
+		{"a rank row on GitHub's clock on the event log's second page", "rank-on-github-clock", standInShape{pagedEvents: true}, nil, 1, "dispatch rank row of #12"},
+		{"rows journalled on the days either side of the day's midnights", "pass", standInShape{}, withMidnightRows, 0, "PASS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
+			if tc.edit != nil {
+				tc.edit(fixture)
+			}
 			var byEnded atomic.Int64
-			server := verdictTimeStandIn(t, fixture, tc.failSecondPage, &byEnded)
+			server := verdictTimeStandIn(t, fixture, tc.shape, &byEnded)
 			t.Setenv("DISPATCH_URL", server.URL)
 			record := filepath.Join(t.TempDir(), "verdict-time.json")
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -248,4 +339,57 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestVerdictTimeBounds holds each time bound of the check at its value and one step past it.
+func TestVerdictTimeBounds(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	end := day.AddDate(0, 0, 1)
+	opened, closed := day.Add(9*time.Hour), day.Add(17*time.Hour)
+	pull := dayPull{CreatedAt: opened, ClosedAt: &closed, IssueEvents: []issueEvent{
+		labelEvent("labeled", day.Add(10*time.Hour+4*time.Second), labelWriterAppID),
+		labelEvent("unlabeled", day.Add(12*time.Hour+4*time.Second), labelWriterAppID+1),
+	}}
+	decided := day.Add(10*time.Hour + 4*time.Second + 600*time.Millisecond)
+	rank := sourceEvent{source: "dispatch", at: day.Add(14 * time.Hour)}
+	write := sourceEvent{source: "dispatch", at: day.Add(16 * time.Hour), lag: workflowWriteLag}
+	for _, tc := range []struct {
+		name      string
+		got, want bool
+	}{
+		{"the day's start is in the day", within(day, day, end), true},
+		{"the next midnight is not", within(end, day, end), false},
+		{"a nanosecond before the next midnight is", within(end.Add(-time.Nanosecond), day, end), true},
+		{"a pull request is open when it opens", pull.open(opened), true},
+		{"a pull request is not open when it closes", pull.open(closed), false},
+		{"a pull request is open a nanosecond before it closes", pull.open(closed.Add(-time.Nanosecond)), true},
+		{"a 95th percentile of 30s is within the bound", overLimit(30 * time.Second), false},
+		{"a 95th percentile a nanosecond over 30s is over it", overLimit(30*time.Second + time.Nanosecond), true},
+		{"a label write in the decision's second follows it", pull.labelWriteFollows("labeled", decided), true},
+		{"a label write in the second before does not", pull.labelWriteFollows("labeled", decided.Add(time.Second)), false},
+		{"another App's label write does not", pull.labelWriteFollows("unlabeled", day.Add(12*time.Hour)), false},
+		{"a rank row at its event's time is Dispatch's", timedByDispatch(rank, rank.at), true},
+		{"a rank row a nanosecond later is not", timedByDispatch(rank, rank.at.Add(time.Nanosecond)), false},
+		{"a workflow row 2s after its write is Dispatch's", timedByDispatch(write, write.at.Add(2*time.Second)), true},
+		{"a workflow row a nanosecond past 2s is not", timedByDispatch(write, write.at.Add(2*time.Second+time.Nanosecond)), false},
+		{"a workflow row an hour after its write is not", timedByDispatch(write, write.at.Add(time.Hour)), false},
+		{"a workflow row before its write is not", timedByDispatch(write, write.at.Add(-time.Nanosecond)), false},
+	} {
+		if tc.got != tc.want {
+			t.Errorf("%s: got %t, want %t", tc.name, tc.got, tc.want)
+		}
+	}
+}
+
+// labelEvent is a write of heldLabel by app at at.
+func labelEvent(kind string, at time.Time, app int64) issueEvent {
+	e := issueEvent{Event: kind, CreatedAt: at}
+	e.Label = &struct {
+		Name string `json:"name"`
+	}{heldLabel}
+	e.App = &struct {
+		ID int64 `json:"id"`
+	}{app}
+	return e
 }
