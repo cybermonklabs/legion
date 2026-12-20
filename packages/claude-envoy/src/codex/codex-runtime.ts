@@ -117,30 +117,36 @@ async function place(
   }
 }
 
-/** The copy this process holds, whose lease it renews. */
+/** The copy this process holds, which it records itself in again every `LEASE_RENEW_MS`. */
 let held: string | undefined
 let renewal: ReturnType<typeof setInterval> | undefined
+
+/** Records this process in the copy at `root` and renews its lease. Rejects with ENOENT when the
+ *  copy is gone. */
+async function record(root: string): Promise<void> {
+  await mkdir(join(root, USERS)).catch((error: unknown) => {
+    if (!hasErrnoCode(error, "EEXIST")) throw error
+  })
+  await writeFile(join(root, USERS, String(process.pid)), processStarted(process.pid) ?? "")
+  const now = new Date()
+  await utimes(root, now, now)
+}
 
 /**
  * Holds the copy at `root` for the rest of this process's life: records this process in it, which
  * keeps every server from deleting it while this process runs, removes the records of processes
- * that no longer run, and renews its lease now and every `LEASE_RENEW_MS`. Rejects with ENOENT
- * when the copy is gone.
+ * that no longer run, and renews its lease. It records itself again every `LEASE_RENEW_MS`, also
+ * in a copy another server made again at `root` after a deletion moved this one away (see
+ * `removeUnused`). Rejects with ENOENT when the copy is gone.
  */
 export async function holdCodexRuntime(root: string): Promise<void> {
-  const users = join(root, USERS)
-  await mkdir(users).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "EEXIST")) throw error
-  })
-  await writeFile(join(users, String(process.pid)), processStarted(process.pid) ?? "")
-  const now = new Date()
-  await utimes(root, now, now)
+  await record(root)
   held = root
   renewal ??= setInterval(() => {
-    const at = new Date()
-    if (held !== undefined) void utimes(held, at, at).catch(() => undefined)
+    if (held !== undefined) void record(held).catch(() => undefined)
   }, LEASE_RENEW_MS)
   renewal.unref()
+  const users = join(root, USERS)
   for (const name of await readdir(users)) {
     if (name !== String(process.pid) && !(await runs(join(users, name)))) {
       await rm(join(users, name), { force: true })
@@ -169,7 +175,9 @@ async function unused(path: string): Promise<boolean> {
 /**
  * Deletes each copy and staging directory in `runtimes` but `keep` that is unused. Each is first
  * moved away whole, so a server never sees part of a copy, and then looked at again: a server that
- * held it in the meantime renewed its lease, and it goes back.
+ * held it in the meantime renewed its lease, and it goes back. When another server made the copy
+ * again at its path meanwhile, the moved one stays where it is, since the server that held it may
+ * work in it, and a later look deletes it once it is unused.
  */
 async function removeUnused(runtimes: string, keep: string): Promise<void> {
   for (const name of await readdir(runtimes)) {
@@ -183,15 +191,8 @@ async function removeUnused(runtimes: string, keep: string): Promise<void> {
       ))
     )
       continue
-    if (
-      !(await unused(moved)) &&
-      (await rename(moved, path).then(
-        () => true,
-        () => false,
-      ))
-    ) {
-      continue
-    }
-    await rm(moved, { force: true, recursive: true }).catch(() => undefined)
+    if (await unused(moved))
+      await rm(moved, { force: true, recursive: true }).catch(() => undefined)
+    else await rename(moved, path).catch(() => undefined)
   }
 }

@@ -83,7 +83,7 @@ describe("codexRuntime", () => {
     expect(readFileSync(join(first, "dist", "dispatch.js"), "utf8")).toBe("dispatch")
   })
 
-  test("makes one whole copy when two processes make it at once", async () => {
+  test("makes one whole copy when two starts race to place it at once", async () => {
     const { root, state } = scratch()
     const installRoot = install(root, "10.4.0", DIST)
     const [one, two] = await Promise.all([
