@@ -81,10 +81,11 @@
 // a context the same bound, and GiveUpAt names its moment for a call that takes a deadline or a
 // span instead (a socket's SetDeadline, a client's timeout option). InHelper waits until a
 // condition holds, as Eventually does, under the bound of every other wait, for a helper whose
-// callers hand it no t, such as clocktest's fake: it takes its deadline from the -timeout flag and
-// the process's start, names that helper where a test's wait names the test, and returns an error
-// where the others fail the test; ReceiveInHelper is Receive for such a helper, and MainGiveUpAt
-// names their moment, as GiveUpAt names a test's. A wait inside a
+// callers hand it no t, such as storetest's wait for a template build's sessions to end: it takes
+// its deadline from the -timeout flag and the process's start, names that helper where a test's
+// wait names the test, and returns an error where the others fail the test; ReceiveInHelper is
+// Receive for such a helper, such as clocktest's fake, and MainGiveUpAt names their moment, as
+// GiveUpAt names a test's. A wait inside a
 // testing/synctest bubble takes the t Bubble hands its function, since the bubble's own t refuses
 // to name a deadline: Bubble names what was left of the test's deadline as the bubble began, past
 // the bubble's start on its clock.
@@ -469,11 +470,11 @@ func InHelper(helper, what string, holds func() bool) error {
 	return errors.New(announce(helper, what, beforeTheDeadline, nil))
 }
 
-// ReceiveInHelper is Receive for a helper that has no t because its callers hand it none, as
-// InHelper is Eventually for one: it waits for one receive from ch and returns what it received and
-// nil. Its bound is InHelper's. Once the margin has passed it
-// takes a value that came beside the timer, or writes "testwait: <helper>: gave up waiting for
-// <what> …" to stderr and returns the zero value and an error with the same text.
+// ReceiveInHelper is Receive for a helper that has no t because its callers hand it none: it waits
+// for one receive from ch and returns what it received and nil. Its bound is InHelper's. Once the
+// margin has passed it takes a value that came beside the timer, or writes "testwait: <helper>:
+// gave up waiting for <what> …" to stderr and returns the zero value and an error with the same
+// text.
 func ReceiveInHelper[T any](helper, what string, ch <-chan T) (T, error) {
 	expired, stop := expiryAt(MainGiveUpAt())
 	defer stop()

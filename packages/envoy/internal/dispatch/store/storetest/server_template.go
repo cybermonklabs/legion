@@ -53,7 +53,8 @@ var openScheme = scheme{
 }
 
 // openSet is what Open's template is made of: its scheme, the function that answers the digest
-// that names it, and the migrate that brings a build of it to its schema.
+// that names it, and the migrate that brings a build of it to its schema. It is a variable so that
+// a test binary can put its own scheme, digest and migrate in their place before Main.
 var openSet = struct {
 	scheme  scheme
 	digest  func() (string, error)

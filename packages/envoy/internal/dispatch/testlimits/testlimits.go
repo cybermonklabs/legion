@@ -34,15 +34,15 @@ const RequiredConnections = MaxProcessesAtOnce * store.ConnectionsPerProcess
 
 // SuiteHeadroom is the connections a test suite opens outside any Dispatch process: each
 // package's own pool and the harness's reads. Of these, storetest's harness keeps at most 7 open at
-// once in each test binary, and 7 more in each copy of the binary that a test starts, besides the
-// store pools that a template's build opens and closes (throughStore, fillThroughStore): 4 in its
-// admin pool (openAdmin's MaxConns); 1 template connection for its whole run, on which it keeps its
-// hold on the server's template (templateConn); 1 owner connection for its whole run, on which it
-// holds its run's lock (claimRun); and 1 sweep connection from its admin pool's opening until its
-// sweep of the databases that ended runs left ends (startSweep). In a binary that starts no such
-// copy, the other 13 are an allowance for those build pools and the package's own pools and reads,
-// which nothing counts at run time. A lane whose Postgres log shows a 53300 refusal that no guard
-// refused first needs more.
+// once in each test binary, and 7 more in each copy of the binary that a test starts: 4 in its admin
+// pool (openAdmin's MaxConns); 1 template connection for its whole run, on which it keeps its hold
+// on the server's template (templateConn); 1 owner connection for its whole run, on which it holds
+// its run's lock (claimRun); and 1 sweep connection from its admin pool's opening until its sweep of
+// the databases that ended runs left ends (startSweep). The store pools that a template's build
+// opens and closes (throughStore, fillThroughStore) come on top of those 7. In a binary that starts
+// no such copy, the other 13 are an allowance for those build pools and the package's own pools and
+// reads, which nothing counts at run time. A lane whose Postgres log shows a 53300 refusal that no
+// guard refused first needs more.
 const SuiteHeadroom = 20
 
 // ServerConnections is RequiredConnections beside SuiteHeadroom, the test hooks' listeners left
