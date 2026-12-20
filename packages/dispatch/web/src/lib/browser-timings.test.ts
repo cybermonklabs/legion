@@ -7,7 +7,7 @@ import {
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
 
-import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
+import { elementPaint, mockFirstScreen, spyOnTimingMarks } from "../__tests__/first-screen-timing";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
@@ -129,7 +129,7 @@ test("the RUM callback drops errors whole and strips credentials, queries and fr
 
 test("an off-page answer keeps the Send press route, but retries and docked Sends give no time", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const url = location.href;
@@ -220,7 +220,7 @@ test("an off-page answer keeps the Send press route, but retries and docked Send
 
 test("named Send keeps a visible saved turn across navigation and needs a fresh server timing ID or a replay that says so", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -431,7 +431,7 @@ test("named Send keeps a visible saved turn across navigation and needs a fresh 
 
 test("a live Send's own row, which keeps its id after storage, is saved once it names its stored message and is not held", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -601,7 +601,7 @@ test.each(["unique", "ambiguous", "identity change"] as const)(
     // Each case needs its own page-lifetime observer and pending press state.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?event-${outcome}`);
     const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const mark = spyOnTimingMarks();
     const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
     const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
     const observer = Object.getOwnPropertyDescriptor(globalThis, "PerformanceObserver");
@@ -705,7 +705,7 @@ test.each(["unique", "ambiguous", "identity change"] as const)(
 
 test("only an issue Conversation answer marks its own visible completion", async () => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -796,7 +796,7 @@ test.each([
   "new completion after editing an answer",
 ])("a named answer joins only the fresh completion (%s)", async (other) => {
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const mark = spyOnTimingMarks();
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
   const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
@@ -1081,7 +1081,7 @@ test.each([
   "the %s pane's Send and %s reply are timed only in their own visible session",
   async (pane, nativeId, renderedId) => {
     const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const mark = spyOnTimingMarks();
     const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
     const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
     const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
