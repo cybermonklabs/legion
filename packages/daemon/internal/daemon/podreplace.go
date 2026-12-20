@@ -523,26 +523,31 @@ type standingRecords struct {
 type actReading int
 
 const (
-	// handOn is the walk's: it stops at the first such record, and hands it and every later one
-	// to a finish.
-	handOn actReading = iota
-	// unread is the walk's for an issue a finish marked: the record stands unread.
-	unread
+	// unread is the walk's: the record stands unread, and the walk hands it and every later record
+	// to a finish (handOn).
+	unread actReading = iota
 	// readActs is the finish's: the runtime reads the act, and the record is finished, forgotten
 	// or left standing as that read says.
 	readActs
 )
 
+// handOn is what the walk's pass of decideStanding (unread) leaves a finish: every record from the
+// first that needs a read of its act on, what the loop had decided of the issue's targets before
+// that record, and whether a record that takes the pod of the open round needs a read.
+type handOn struct {
+	records  []standingRecord
+	decided  map[actKey]targetDecided
+	roundPod bool
+}
+
 // standingWalk is what the walk takes from the standing records (standingReplacements): the
 // issues it decides nothing of at this walk (held), each issue's records it hands to a finish
-// (finishing), the issues whose finish starts only once the walk has decided the issue and made
-// no replacement of it (afterDecision), and the finishes' marks it read (marked), which it takes
-// where it commits (beginPodOperations).
+// (finishing), and the finishes' marks it read (marked), which it takes where it commits
+// (beginPodOperations).
 type standingWalk struct {
-	held          map[string]bool
-	finishing     map[string]standingRecords
-	afterDecision map[string]bool
-	marked        map[string]bool
+	held      map[string]bool
+	finishing map[string]standingRecords
+	marked    map[string]bool
 }
 
 // standingReplacements reads, under the walk's turn and before its issues (walkPodUpdates), every
@@ -555,18 +560,20 @@ type standingWalk struct {
 // that goroutine active before it gives up its turn, so no walk decides the issue and the
 // controller's request opens no round over its pod until the finish returns.
 //
-// Where the issue records a round open and no record that takes the round's pod needs a read, the
-// walk decides the issue before that finish starts: the records of other targets hold nothing of
-// the round (decideStanding's rule), and their reads, a minute each at most, may not delay its
-// decision past two minutes after its bound (dispatch://INFRA-8862 R2). A record that takes the
-// round's pod is finished before the round is decided: where that act was made, by a launch's
+// Where the issue records a round open, no record that takes the round's pod needs a read, and no
+// record holds the round, the walk decides the issue before that finish starts: the records of
+// other targets hold nothing of the round (decideStanding's rule), and their reads may not delay
+// its decision past two minutes after its bound (dispatch://INFRA-8862 R2). A record that takes
+// the round's pod is finished before the round is decided: where that act was made, by a launch's
 // delete of the issue's Sandbox over its live pod say, the finish ends the round as that act, with
-// that act's one notice (sweepOrder).
+// that act's one notice (sweepOrder). An issue with no round open is decided only once its
+// records' finish has returned, so no round opens over a pod an act may have taken.
 //
 // An issue that a finish marked since the last walk (endPodOperation) is decided with its records
 // unread, as the walk decided an issue right after finishing its records itself, and the walk
-// after hands them on again, so a record that stands is read again about once a sweep. claims is
-// the sweep's snapshot.
+// after hands them on again. So the first record that needs a read is read again about once a
+// sweep; while a round is open, a later record that needs a read may wait for it until the round
+// is over (decideStanding's budget). claims is the sweep's snapshot.
 func (s *supervision) standingReplacements(ctx context.Context, claims []supervise.Claim) (standingWalk, error) {
 	// Take this snapshot before reading records. An operation can finish and post its end beside
 	// this pass; an issue active at this read stays excluded for the whole pass, even if its
@@ -576,35 +583,21 @@ func (s *supervision) standingReplacements(ctx context.Context, claims []supervi
 	if err != nil {
 		return standingWalk{}, err
 	}
-	walk := standingWalk{held: maps.Clone(active), finishing: map[string]standingRecords{}, afterDecision: map[string]bool{}, marked: marked}
+	walk := standingWalk{held: maps.Clone(active), finishing: map[string]standingRecords{}, marked: marked}
 	for _, f := range s.issueStanding(standing, claims) {
 		if active[f.issue] {
 			continue
 		}
-		if marked[f.issue] {
-			if _, holds := s.decideStanding(ctx, f, unread); holds {
-				walk.held[f.issue] = true
-			}
-			continue
-		}
-		rest, holds := s.decideStanding(ctx, f, handOn)
-		if len(rest) == 0 {
+		h, holds := s.decideStanding(ctx, f, unread)
+		if marked[f.issue] || len(h.records) == 0 {
 			if holds {
 				walk.held[f.issue] = true
 			}
 			continue
 		}
-		decideFirst := f.roundPod != "" && !rest[0].takes(f.roundPod)
-		if decideFirst && !holds {
-			ahead := f
-			ahead.records, ahead.decided = rest, maps.Clone(f.decided)
-			_, holds = s.decideStanding(ctx, ahead, unread)
-		}
-		f.records = rest
+		f.records, f.decided = h.records, h.decided
 		walk.finishing[f.issue] = f
-		if decideFirst && !holds {
-			walk.afterDecision[f.issue] = true
-		} else {
+		if holds || h.roundPod || f.roundPod == "" {
 			walk.held[f.issue] = true
 		}
 	}
@@ -661,15 +654,15 @@ func (s *supervision) openRoundPod(issue string, group []supervise.Claim) string
 }
 
 // decideStanding is the one loop over an issue's standing records (f.records, in their order):
-// the walk runs it with no read of an act, handing on (handOn) or leaving unread (unread) each
-// record that needs one, and the finish runs it reading each act (readActs). It answers the
-// records it hands on, and whether a record holds the issue's round, by the one rule of what
-// holds: a record holds where it stands or stands unread, records a round, is not the walk's, and
-// that round is not over over the walk's claims (roundOver). A record of no round, of a round that
-// is over, or that this daemon cannot read holds nothing, and neither does a record the walk ends
-// itself with no read: a round's record that a launch made as the round's own (viaLaunch) while
-// this daemon remembers that launch (launchReplaced, endRoundALaunchReplaced), and a later record
-// of a target the walk owns so.
+// the walk runs it with no read of an act, leaving unread each record that needs one and answering
+// what it hands a finish (unread, handOn), and the finish runs it reading each act (readActs). It
+// answers whether a record holds the issue's round, by the one rule of what holds: a record holds
+// where it stands or stands unread, records a round, is not the walk's, and that round is not over
+// over the walk's claims (roundOver). A record of no round, of a round that is over, or that this
+// daemon cannot read holds nothing, and neither does a record the walk ends itself with no read: a
+// round's record that a launch made as the round's own (viaLaunch) while this daemon remembers that
+// launch (launchReplaced, endRoundALaunchReplaced), and a later record of a target the walk owns
+// so.
 //
 // The runtime reads each act under the pod's launch turn, from the cluster's API (GPT-6.1 Sol's
 // point 2 on #5285 at fa9deb04, the Legion reviewer's point A). Every act a record names is made
@@ -692,8 +685,9 @@ func (s *supervision) openRoundPod(issue string, group []supervise.Claim) string
 //     (roundReplaced), with the members that had not answered named, and the architect is told
 //     what it took. A launch's record tells the architect in the launch's words. Each tells from
 //     the read that tells most of the records its finish takes (below). A store that refuses the
-//     finish leaves the record standing; a finish that finds the record taken by another act's
-//     finish leaves nothing standing.
+//     finish leaves the record standing, and so does a finish that finds the record taken by
+//     another act's finish, for this pass: that finish ends the round as its act, and until it has
+//     posted that end the walk must not decide the round.
 //
 // The loop decides each target once (the Legion reviewer's Important 3 on #5285 at acda4d1e), and
 // every record of a launch's delete of the issue's Sandbox over a live pod of it comes first
@@ -726,19 +720,29 @@ func (s *supervision) openRoundPod(issue string, group []supervise.Claim) string
 // alone, and so is a record whose deciding record's act was not made. A runtime that reads no act
 // leaves every record standing; such a runtime replaces no pod.
 //
-// Where the issue records a round open, the finish reads every record that takes the round's pod,
-// and a record of another target only where it read none of the round's pod, and then one: the
-// round's decision waits for the finish, and each read may take a minute (standingReplacements).
-// Every other record that needs a read stands unread, and a later walk hands it on.
-func (s *supervision) decideStanding(ctx context.Context, f standingRecords, reading actReading) ([]standingRecord, bool) {
+// Where the issue records a round open, the round's decision waits for the finish, and each read
+// may take a minute (standingReplacements), so the finish spends a budget: it reads each record
+// that takes the round's pod whose act it has not read yet, and a record of another target only
+// where it read nothing before it, and then one. Every other record that needs a read stands
+// unread, and a later walk hands it on. So before the decision the finish reads the pod's own act
+// once, which delays the decision only where no record of the open round stands, since that
+// record's hold would delay it anyway, and the act of a launch's delete of the issue's Sandbox over
+// the pod once; one Sandbox runs the pod, so in practice that is one read of up to a minute that
+// holds nothing (dispatch://INFRA-8862 R2). A later record of an act already read is left unread
+// safely: a read that left the first record standing or finished it decides that act's target for
+// the later one (decidedOf), and a read that found the act not made found it so under the pod's
+// launch turn, so the later record's act, the same one, was not made either when it was read.
+func (s *supervision) decideStanding(ctx context.Context, f standingRecords, reading actReading) (handOn, bool) {
 	holds := false
+	var h handOn
 	// went is every record a finish of this loop took, by operation; a launch's finish ended the
 	// round of each round's record it took (endTakenRounds).
 	went := map[string]bool{}
-	podRead, otherRead := false, false
+	// read is each act this finish has read.
+	read := map[runtime.RecordedAct]bool{}
 	for i, r := range f.records {
 		if ctx.Err() != nil {
-			return nil, true
+			return handOn{}, true
 		}
 		attrs := []any{"issue", r.Issue, "pod", r.PodUID, "operation", r.Operation, "round", r.rec.Round}
 		if went[r.Operation] {
@@ -763,24 +767,28 @@ func (s *supervision) decideStanding(ctx context.Context, f standingRecords, rea
 				continue
 			}
 		}
-		if reading == handOn {
-			return f.records[i:], holds
-		}
-		otherTarget := f.roundPod != "" && !r.takes(f.roundPod)
-		if reading == unread || otherTarget && (podRead || otherRead) {
-			if reading == readActs {
+		roundPod := f.roundPod != "" && r.takes(f.roundPod)
+		spent := f.roundPod != "" && (read[r.Act] || !roundPod && len(read) > 0)
+		if reading == unread || spent {
+			if reading == unread {
+				if h.records == nil {
+					h.records, h.decided = f.records[i:], maps.Clone(f.decided)
+				}
+				h.roundPod = h.roundPod || roundPod
+			} else {
 				s.log.Info("supervise: this finish has read the acts it may read before the issue's update round is decided; this record of a replacement of the issue's pod stands for a later walk", attrs...)
 			}
 			decide(f.decided, keys, targetDecided{})
 			holds = holds || s.holdsRound(f, r)
 			continue
 		}
-		podRead, otherRead = podRead || f.roundPod != "" && !otherTarget, otherRead || otherTarget
+		read[r.Act] = true
+		ofRound := s.holdsRound(f, r)
 		if s.finishRecord(ctx, f, r, keys, went, attrs) {
-			holds = holds || s.holdsRound(f, r)
+			holds = holds || ofRound
 		}
 	}
-	return nil, holds
+	return h, holds
 }
 
 // finishRecord is decideStanding's read of r's act, and what that read decides of r and of each
@@ -803,15 +811,17 @@ func (s *supervision) finishRecord(ctx context.Context, f standingRecords, r sta
 	case r.rec.Round == "":
 		taken := r.rec.taken(r.PodReplacement)
 		finish, err := s.finishReplacement(ctx, r.Operation, r.Issue, r.PodUID, false, launchMessage(taken), "claim", taken.Claim, "why", taken.Why)
-		decideFinish(f.decided, went, keys, targetDecided{finished: err == nil}, finish)
+		finished := err == nil && finish.Found
+		decideFinish(f.decided, went, keys, targetDecided{finished: finished}, finish)
 		s.endTakenRounds(ctx, r.Issue, finish.Took)
-		return err != nil
+		return !finished
 	default:
 		s.log.Info("supervise: a recorded replacement of the issue's pod took it: its call did not answer so, its daemon stopped, or the store refused the architect's workspace-taken notice; its round, where it is not over, ends as that replacement, from the read made before it",
 			attrs...)
 		finish, err := s.endRecordedRound(ctx, s.noticeGroup(f.claims), r.PodReplacement, r.rec)
-		decideFinish(f.decided, went, keys, targetDecided{finished: err == nil}, finish)
-		return err != nil
+		finished := err == nil && finish.Found
+		decideFinish(f.decided, went, keys, targetDecided{finished: finished}, finish)
+		return !finished
 	}
 	decide(f.decided, keys, targetDecided{})
 	return true

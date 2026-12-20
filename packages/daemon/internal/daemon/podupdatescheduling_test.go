@@ -376,6 +376,72 @@ func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.
 	}
 }
 
+// sideBySideReads holds a connection of the store's pool, under the context the scheduler gave the
+// operation of holder's issue, while it reads that issue's act, and reads the other issue's act only
+// once that connection is held, as two operations of one walk take connections side by side. Each
+// act reads not made, so each read forgets its record through the store under its own operation's
+// context.
+type sideBySideReads struct {
+	*fake.Runtime
+	pool      *pg.Pool
+	holder    string
+	held      chan struct{}
+	otherDone chan struct{}
+}
+
+func (r *sideBySideReads) ReadAct(ctx context.Context, issue string, _ runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	if issue != r.holder {
+		defer close(r.otherDone)
+		select {
+		case <-r.held:
+		case <-time.After(time.Minute):
+			return errors.New("the other operation's read held no connection within a minute")
+		}
+		return decide(ctx, runtime.ActNotMade)
+	}
+	conn, release, err := r.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	close(r.held)
+	select {
+	case <-r.otherDone:
+	case <-time.After(time.Minute):
+	}
+	conn.Release()
+	release()
+	return decide(ctx, runtime.ActNotMade)
+}
+
+// Two operations of one walk take connections of the store's pool side by side: while one
+// operation's read holds a connection, the other's read forgets its record through the store.
+// The negative control is one guard mark shared by every operation of the walk: the pool then
+// refuses the second connection as a nested acquire, and that record stands.
+func TestPodUpdateOperationsOfOneWalkTakeConnectionsSideBySide(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	const other = "LEGION-485"
+	for _, issue := range []string{podUpdateIssue, other} {
+		recorded, err := launchRecordOf(runtime.TakenPod{Operation: "launch-" + issue, Claim: rig.tokens[claim.RoleImplementer], Issue: issue,
+			Why: "the launch replaces what the issue's Sandbox holds", Act: runtime.VolumeAct("uid-sandbox-" + issue), Work: roundUnpushed})
+		writeStanding(t, rig, recorded, err)
+	}
+	rig.s.runtime = &sideBySideReads{Runtime: rig.rt, pool: rig.s.supervisor.store.PG(), holder: podUpdateIssue,
+		held: make(chan struct{}), otherDone: make(chan struct{})}
+	var operations sync.WaitGroup
+	rig.s.walkAndStart(rig.ctx, rig.snapshot(), make(chan struct{}, 1), func(op func()) {
+		operations.Add(1)
+		go func() {
+			defer operations.Done()
+			op()
+		}()
+	})
+	operations.Wait()
+	if records := rig.replacementRecords(); records != 0 {
+		t.Fatalf("%d records stand after both operations, want none: each read forgot its record", records)
+	}
+}
+
 // A finish that leaves no record of its issue standing has the scheduler walk again at once,
 // outside its alternation, so a round whose failed call took nothing is tried again right after
 // the finish, as when the walk finished its issues' records itself, not at the walk a sweep later.

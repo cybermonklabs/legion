@@ -284,21 +284,23 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 }
 
 // tick is one orphan sweep over every claim the store holds, which is what the daemon's own tick
-// puts to the round. The claims of an issue podless says records no pod are read with none, as
-// every sweep between an operator's suspension and the next launch reads them (supervise's
-// letGo).
+// puts to the round, read again for each walk a finish asks for. The claims of an issue podless
+// says records no pod are read with none, as every sweep between an operator's suspension and the
+// next launch reads them (supervise's letGo).
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.EveryClaimOfProject(r.ctx)
-	if err != nil {
-		r.t.Fatalf("read the claims for the sweep: %v", err)
-	}
-	for i := range claims {
-		if r.noPod[claims[i].Issue] {
-			claims[i].Locator = nil
+	r.s.walkFrom(r.ctx, func() []supervise.Claim {
+		claims, err := r.sup.EveryClaimOfProject(r.ctx)
+		if err != nil {
+			r.t.Fatalf("read the claims for the sweep: %v", err)
 		}
-	}
-	r.s.walkNow(r.ctx, claims)
+		for i := range claims {
+			if r.noPod[claims[i].Issue] {
+				claims[i].Locator = nil
+			}
+		}
+		return claims
+	})
 }
 
 // worker is the context of a goroutine a test starts beside the rig's own calls — a machine's

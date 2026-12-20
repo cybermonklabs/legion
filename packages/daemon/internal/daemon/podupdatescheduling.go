@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -96,16 +97,17 @@ func (s *supervision) passClaims(ctx context.Context) ([]supervise.Claim, bool) 
 // walkAndStart is the walk pass's work over claims: the walk (walkPodUpdates), then the start of
 // each operation it registered under its turn (runPodOperation) through start, which the scheduler
 // gives a supervised goroutine (goSupervised). Every registered operation starts, even once ctx
-// has ended, since only its operation ends its registration. It answers how long the walk and the
-// starts took.
+// has ended, since only its operation ends its registration. Each operation takes its connections
+// under a guard mark of its own (pg.Worker): operations run side by side, and under one shared mark
+// the pool would refuse an operation's connection while another held one. It answers how long the
+// walk and the starts took.
 func (s *supervision) walkAndStart(ctx context.Context, claims []supervise.Claim, rewalk chan<- struct{}, start func(func())) (walkSeconds, dispatchSeconds float64) {
 	step := time.Now()
 	operations := s.walkPodUpdates(ctx, claims)
 	walkSeconds = time.Since(step).Seconds()
 	step = time.Now()
-	worker := pg.Worker(ctx, pg.ClassSupervise)
 	for _, op := range operations {
-		start(func() { s.runPodOperation(worker, op, rewalk) })
+		start(func() { s.runPodOperation(pg.Worker(ctx, pg.ClassSupervise), op, rewalk) })
 	}
 	return walkSeconds, time.Since(step).Seconds()
 }
@@ -125,6 +127,29 @@ type podOperation struct {
 	issue   string
 	finish  *standingRecords
 	replace *podReplacement
+}
+
+// podOperationsOf is the operations a walk leaves the scheduler (walkPodUpdates): each issue's
+// finish of its standing records, in issue order, and each replacement the walk decided. An issue
+// holds one operation at a time, so the walk's replacement of an issue it decided before its
+// records' finish (standingReplacements) goes first, and those records wait for a later walk.
+func podOperationsOf(standing standingWalk, replacements []podReplacement) []podOperation {
+	replaced := make(map[string]bool, len(replacements))
+	for _, replace := range replacements {
+		replaced[replace.issue] = true
+	}
+	operations := make([]podOperation, 0, len(standing.finishing)+len(replacements))
+	for _, issue := range slices.Sorted(maps.Keys(standing.finishing)) {
+		if replaced[issue] {
+			continue
+		}
+		f := standing.finishing[issue]
+		operations = append(operations, podOperation{issue: issue, finish: &f})
+	}
+	for _, replace := range replacements {
+		operations = append(operations, podOperation{issue: replace.issue, replace: &replace})
+	}
+	return operations
 }
 
 // runPodOperation makes op, which the walk registered active (beginPodOperations), and ends that

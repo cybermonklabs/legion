@@ -277,29 +277,6 @@ func (s *supervision) walkPodUpdates(ctx context.Context, claims []supervise.Cla
 	return s.beginPodOperations(podOperationsOf(standing, replacements), standing.marked)
 }
 
-// podOperationsOf is the operations a walk leaves the scheduler (walkPodUpdates): each issue's
-// finish of its standing records, in issue order, but a finish that waits for the walk's decision
-// of its issue (standingWalk.afterDecision) where that decision is a replacement, which the
-// issue's records then wait for, and each replacement.
-func podOperationsOf(standing standingWalk, replacements []podReplacement) []podOperation {
-	replaced := make(map[string]bool, len(replacements))
-	for _, replace := range replacements {
-		replaced[replace.issue] = true
-	}
-	operations := make([]podOperation, 0, len(standing.finishing)+len(replacements))
-	for _, issue := range slices.Sorted(maps.Keys(standing.finishing)) {
-		if standing.afterDecision[issue] && replaced[issue] {
-			continue
-		}
-		f := standing.finishing[issue]
-		operations = append(operations, podOperation{issue: issue, finish: &f})
-	}
-	for _, replace := range replacements {
-		operations = append(operations, podOperation{issue: replace.issue, replace: &replace})
-	}
-	return operations
-}
-
 // podUpdateWalkTurn is the walk's turn (podUpdateWalk), a one-slot semaphore made at its first
 // use: a send takes the turn, and a receive gives it back. The walk holds it from before its read
 // of the pause holds to its record, all of it store reads and writes and none of it a read of the

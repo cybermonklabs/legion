@@ -14,12 +14,14 @@ body: |-
   record it left standing holds its issue has the scheduler walk again at once, so a round whose
   failed call took nothing is retried, and told to the controller past its bound, without waiting
   a sweep. Where a round is open and no record of its pod needs a read, the walk decides the
-  issue before it hands the records of other targets on. Active operations keep their durable
-  records protected from recovery through completion and round-end posts. Existing holds, pause
-  clocks, opening limits and runtime last-word checks remain in force. Structured enqueue,
-  decision, completed-pass step, replacement-operation and standing-records finish logs
-  distinguish the two-minute enqueue and effective-bound decision deadlines from later replacement
-  completion; a replacement that ends in a keep logs its duration too.
+  issue before it hands the records of other targets on, and before the decision a finish reads
+  each act of the round's pod records once and at most one record of another target. Active
+  operations keep their durable records protected from recovery through completion and round-end
+  posts. Existing holds, pause clocks, opening limits and runtime last-word checks remain in
+  force. Structured enqueue, decision, completed-pass step, replacement-operation and
+  standing-records finish logs distinguish the two-minute enqueue and effective-bound decision
+  deadlines from later replacement completion; a replacement that ends in a keep logs its
+  duration too.
 time: 2026-12-11T10:09:28Z
 custom:
     Issue: pr8914

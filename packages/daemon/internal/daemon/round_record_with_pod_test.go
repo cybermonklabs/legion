@@ -365,7 +365,7 @@ func TestTheSweepDecidesARecordOfATargetItDecidedByWhatThatRecordDid(t *testing.
 			rig := tc.rig(t)
 			tc.write(rig)
 			if !tc.open {
-				rig.awaitSwept(claim.RoleImplementer, "its round to end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
+				rig.awaitSweptWithin(claim.RoleImplementer, "its round to end", time.Minute, func(c supervise.Claim) bool { return c.UpdateRound == "" })
 			}
 			for range roundSweeps {
 				rig.tick()

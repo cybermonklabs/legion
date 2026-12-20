@@ -30,17 +30,23 @@ const (
 // runtime answers a Suspended Sandbox's volume act (uncertain), an API server that refuses the read
 // (fails), a turn another holds (busy), a target still in use (not made) and a target gone (made);
 // every other read is the fake's. delay runs before each read it answers, so a test can make each
-// read take time on the rig's clock.
+// read take time on the rig's clock, and first runs before the first read it answers, so a test can
+// have another act's finish take records while that read is under way.
 type actReads struct {
 	*fake.Runtime
 	answers map[string]actAnswer
 	delay   func()
+	first   func()
 }
 
 func (r *actReads) ReadAct(ctx context.Context, issue string, act runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
 	answer, ok := r.answers[act.Target]
 	if !ok {
 		return r.Runtime.ReadAct(ctx, issue, act, decide)
+	}
+	if r.first != nil {
+		r.first()
+		r.first = nil
 	}
 	if r.delay != nil {
 		r.delay()
@@ -58,12 +64,13 @@ func (r *actReads) ReadAct(ctx context.Context, issue string, act runtime.Record
 	return decide(ctx, runtime.ActMade)
 }
 
-// The targets the records of the table take: the round's pod, another pod of the issue, and two
+// The targets the records of the table take: the round's pod, another pod of the issue, and three
 // Sandboxes' volumes.
 const (
 	standingOtherPod = "7c1e9d2a-55b0-4f6e-a0d4-3b8f2c6e9a11"
 	standingVolume   = "uid-sandbox-standing"
 	standingVolume2  = "uid-sandbox-standing-2"
+	standingVolume3  = "uid-sandbox-standing-3"
 )
 
 // standingFixture writes one standing record of a replacement of the issue's pod, and answers it.
@@ -107,14 +114,30 @@ func overRecord(t *testing.T, rig *podUpdateRig) store.PodReplacement {
 // launchRecord is a launch's own record of no round, of an act on act's target; withPod is a
 // delete of the issue's Sandbox and its volume over the live round's pod.
 func launchRecord(act runtime.RecordedAct, withPod bool) standingFixture {
+	return launchRecordAs(fmt.Sprintf("launch-%s-%t", act.Target, withPod), act, withPod)
+}
+
+// launchRecordAs is launchRecord under operation, so two launches can record one act.
+func launchRecordAs(operation string, act runtime.RecordedAct, withPod bool) standingFixture {
 	return func(t *testing.T, rig *podUpdateRig) store.PodReplacement {
-		taken := runtime.TakenPod{Operation: fmt.Sprintf("launch-%s-%t", act.Target, withPod), Claim: rig.tokens[claim.RoleImplementer],
+		taken := runtime.TakenPod{Operation: operation, Claim: rig.tokens[claim.RoleImplementer],
 			Issue: podUpdateIssue, Why: "the launch replaces what the issue's Sandbox holds", Act: act, Work: roundUnpushed}
 		if withPod {
 			taken.PodUID, taken.WithPod = podUpdatePod, true
 		}
 		recorded, err := launchRecordOf(taken)
 		return writeStanding(t, rig, recorded, err)
+	}
+}
+
+// takenByLaunch records a launch's act on act's target and finishes its record as that launch's
+// own finish does (store.Store.FinishPodReplacement), taking every record of what the act takes,
+// and posts no round's end: another act's finish that has not posted its end yet.
+func takenByLaunch(t *testing.T, rig *podUpdateRig, act runtime.RecordedAct) {
+	t.Helper()
+	recorded := launchRecordAs("launch-taking-"+act.Target, act, false)(t, rig)
+	if _, err := rig.s.supervisor.store.FinishPodReplacement(rig.ctx, podUpdateProject, podUpdateIssue, recorded.Operation, nil, nil, nil); err != nil {
+		t.Fatalf("finish the taking launch's record: %v", err)
 	}
 }
 
@@ -154,12 +177,15 @@ type standingWant struct {
 // standingRow is one case of the loop: the records that stand, written oldest first, how the
 // runtime answers each act's read, and what the loop decides, for that order and for the reverse
 // one (reversed, where it differs). afterFinish is written after the finish and before the walk it
-// asks for, as a launch can record its act between the two.
+// asks for, as a launch can record its act between the two. taken, where it names a target, is a
+// launch's act whose finish takes records while the finish's first read is under way
+// (takenByLaunch).
 type standingRow struct {
 	name        string
 	noRound     bool
 	records     []standingFixture
 	afterFinish []standingFixture
+	taken       runtime.RecordedAct
 	answers     map[string]actAnswer
 	refuse      bool
 	want        standingWant
@@ -167,17 +193,18 @@ type standingRow struct {
 }
 
 // TestTheStandingRecordsLoop drives the one loop over an issue's standing records through the
-// walk's read (standingReplacements, which hands on or leaves unread), the scheduler's finish of
-// what it hands on (beginPodOperations, runPodOperation, which reads each act), and the walk that
-// finish asks for, and holds each row to what the sweep decided when it finished the records
-// itself before its issues: a record holds its issue's round while it stands only where it is the
-// record of that open round and not the walk's.
+// walk's read (standingReplacements, which leaves unread and hands on), the walk and the finish it
+// starts (walkAndStart, runPodOperation, which reads each act), and the walk that finish asks for,
+// and holds each row to what the sweep decided when it finished the records itself before its
+// issues: a record holds its issue's round while it stands only where it is the record of that
+// open round and not the walk's.
 func TestTheStandingRecordsLoop(t *testing.T) {
 	t.Parallel()
 	byIssue, viaLaunchRecord := ownRecord(viaIssue), ownRecord(viaLaunch)
 	podLaunch, volumeLaunch, volumeLaunch2 := launchRecord(runtime.PodAct(podUpdatePod), false), launchRecord(runtime.VolumeAct(standingVolume), false),
 		launchRecord(runtime.VolumeAct(standingVolume2), false)
-	withPodLaunch := launchRecord(runtime.VolumeAct(standingVolume), true)
+	podLaunch2 := launchRecordAs("launch-of-the-pod-2", runtime.PodAct(podUpdatePod), false)
+	withPodLaunch, withPodLaunch2 := launchRecord(runtime.VolumeAct(standingVolume), true), launchRecord(runtime.VolumeAct(standingVolume2), true)
 	held := standingWant{walk: walkHeld, holds: true, recordsAfter: 1}
 	freed := standingWant{walk: walkDecidesFirst, recordsAfter: 1}
 	rows := []standingRow{
@@ -217,6 +244,15 @@ func TestTheStandingRecordsLoop(t *testing.T) {
 		{name: "a launch's delete over the round's pod read uncertain, then the remembered launch's replacement of that pod", records: []standingFixture{withPodLaunch},
 			afterFinish: []standingFixture{viaLaunchRecord}, answers: map[string]actAnswer{standingVolume: readUncertain},
 			want: standingWant{walk: walkHeld, markedHeld: true, recordsAfter: 2}},
+		{name: "two launch records of the round's pod's own act, the first read not made: the second stands unread", records: []standingFixture{podLaunch, podLaunch2},
+			answers: map[string]actAnswer{podUpdatePod: readNotMade}, want: standingWant{walk: walkHeld, recordsAfter: 1}},
+		{name: "two launches' deletes over the round's pod of two volumes, the first read not made and the second made", records: []standingFixture{withPodLaunch, withPodLaunch2},
+			answers: map[string]actAnswer{standingVolume: readNotMade, standingVolume2: readMade}, want: standingWant{walk: walkHeld}},
+		{name: "the open round's own record that another act's finish takes while it is read", records: []standingFixture{byIssue}, taken: runtime.PodAct(podUpdatePod),
+			answers: map[string]actAnswer{podUpdatePod: readMade}, want: standingWant{walk: walkHeld, holds: true}},
+		{name: "a launch's delete over the pod that another act's finish takes while it is read, beside a launch record of its volume", noRound: true,
+			records: []standingFixture{withPodLaunch, volumeLaunch}, taken: runtime.PodAct(podUpdatePod), answers: map[string]actAnswer{standingVolume: readMade},
+			want: standingWant{walk: walkHeld, recordsAfter: 1}},
 	}
 	for _, row := range rows {
 		orders := [][]standingFixture{row.records}
@@ -242,7 +278,11 @@ func TestTheStandingRecordsLoop(t *testing.T) {
 				for _, stand := range records {
 					stand(t, rig)
 				}
-				rig.s.runtime = &actReads{Runtime: rig.rt, answers: row.answers}
+				reads := &actReads{Runtime: rig.rt, answers: row.answers}
+				if row.taken.Target != "" {
+					reads.first = func() { takenByLaunch(t, rig, row.taken) }
+				}
+				rig.s.runtime = reads
 				rig.loopDecides(t, want, !row.noRound, func() {
 					for _, stand := range row.afterFinish {
 						stand(t, rig)
@@ -268,31 +308,30 @@ func standingRig(t *testing.T, noRound bool) *podUpdateRig {
 
 // loopDecides holds the three modes of the loop over the rig's standing records to want; open is
 // whether the rig's issue records a round, and afterFinish writes what the row writes between the
-// finish and the walk it asks for.
+// finish and the walk it asks for. The walk's read of the records (standingReplacements) changes
+// nothing; the walk and the finish it starts then run as the scheduler runs them (walkAndStart).
 func (r *podUpdateRig) loopDecides(t *testing.T, want standingWant, open bool, afterFinish func()) {
 	t.Helper()
 	standing, err := r.s.standingReplacements(r.ctx, r.snapshot())
 	if err != nil {
 		t.Fatalf("read the standing records: %v", err)
 	}
-	f, handed := standing.finishing[podUpdateIssue]
+	_, handed := standing.finishing[podUpdateIssue]
 	got := walkFree
 	switch {
 	case standing.held[podUpdateIssue] && handed:
 		got = walkHeld
-	case standing.afterDecision[podUpdateIssue] && handed:
+	case handed:
 		got = walkDecidesFirst
-	case standing.held[podUpdateIssue] || handed:
-		t.Fatalf("the walk held the issue %t and handed on %+v", standing.held[podUpdateIssue], f)
+	case standing.held[podUpdateIssue]:
+		t.Fatalf("the walk held the issue and handed nothing on")
 	}
 	if got != want.walk {
 		t.Fatalf("the walk %s the issue, want %s", got, want.walk)
 	}
 	if handed {
 		rewalk := make(chan struct{}, 1)
-		for _, op := range r.s.beginPodOperations(podOperationsOf(standing, nil), standing.marked) {
-			r.s.runPodOperation(r.worker(), op, rewalk)
-		}
+		r.s.walkAndStart(r.ctx, r.snapshot(), rewalk, func(op func()) { op() })
 		select {
 		case <-rewalk:
 			if want.holds {
@@ -351,18 +390,28 @@ func TestADueRoundsPodTakenByALaunchEndsAsTheLaunchsAct(t *testing.T) {
 	}
 }
 
-// Records of other targets, of no round, whose reads each take 55 seconds, do not delay the
-// decision of a round past its bound: the walk that comes 55 seconds after the bound decides the
-// round, within two minutes of its bound (dispatch://INFRA-8862 R2).
+// Records of other targets, of no round, whose reads each take a minute, delay the decision of a
+// round past its bound by one read at most: the walk five seconds before the bound decides the
+// round, not due yet, and hands the records on; their finish reads one of them across the bound and
+// leaves the others for a later walk; and the walk it asks for decides the round within two minutes
+// of its bound (dispatch://INFRA-8862 R2).
 func TestADueRoundIsDecidedBesideSlowReadsOfOtherTargets(t *testing.T) {
 	t.Parallel()
 	rig := standingRig(t, false)
-	launchRecord(runtime.VolumeAct(standingVolume), false)(t, rig)
-	launchRecord(runtime.VolumeAct(standingVolume2), false)(t, rig)
-	rig.s.runtime = &actReads{Runtime: rig.rt, answers: map[string]actAnswer{standingVolume: readUncertain, standingVolume2: readUncertain},
-		delay: func() { rig.clock.advance(55 * time.Second) }}
-	rig.clockAt(podUpdateBound.Add(55 * time.Second))
+	for _, volume := range []string{standingVolume, standingVolume2, standingVolume3} {
+		launchRecord(runtime.VolumeAct(volume), false)(t, rig)
+	}
+	reads := 0
+	rig.s.runtime = &actReads{Runtime: rig.rt, answers: map[string]actAnswer{standingVolume: readUncertain, standingVolume2: readUncertain, standingVolume3: readUncertain},
+		delay: func() {
+			reads++
+			rig.clock.advance(time.Minute)
+		}}
+	rig.clockAt(podUpdateBound.Add(-5 * time.Second))
 	rig.tick()
+	if reads != 1 {
+		t.Fatalf("the finish read %d acts before the round's decision, want one", reads)
+	}
 	decided := loggedLines(t, rig.logs.String(), "supervise: pod update replacement decided")
 	if len(decided) == 0 {
 		t.Fatal("no replacement of the round's pod was decided")
