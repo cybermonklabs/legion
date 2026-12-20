@@ -213,25 +213,36 @@ func (st *stepping) enterMember(t Task, p int64, movedBack bool, carried Handoff
 
 // waitMember holds start, the start of the member of t's group at place, on a wait for its busy
 // agent from since, as waitAgent holds the start of a step of its own: an await_agent of the
-// member's start at its place, its start obligation, and its place in the agent queue, which shows
-// it (pods' steps column, the record's agent waiters). Only that member's earlier wait is withdrawn
-// (mootAgentMember); the task itself waits for nothing and stands where it stood, beside its other
-// members' runs.
+// member's start at its place, its start obligation, and its place in the agent queue. The waiter is
+// the one the await_agent opens (WaiterOfAwait), which the runner keeps until its start obligation
+// closes or is withdrawn, so a reload gives it back whole. Only that member's earlier wait is
+// withdrawn (mootAgentMember); the task itself waits for nothing and stands where it stood, beside
+// its other members' runs.
 func (st *stepping) waitMember(t Task, place int64, step LineStep, start Owe, since core.Time) {
 	st.mootAgentMember(t.ID, place, core.EntrySuperseded)
 	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: place, Phase: step.Phase,
 		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed, GroupReports: start.GroupReports}
 	a := agentOfStep(step, claim)
-	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
-	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
-	w := AgentWaiter{Generation: identity.Generation, Task: t.ID, Place: place, Role: step.Role, Claim: claim,
-		Agent: identity.Agent, ClaimAgent: identity.ClaimAgent, Since: identity.Since, Episode: id, Start: o}
+	f := Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned,
+		ClaimAgent: a.claim}}
+	f.ID = st.emit(f)
+	w := WaiterOfAwait(f)
 	st.s.AgentWaiters = put(st.s.AgentWaiters, w, func(a, b AgentWaiter) int {
 		return cmp.Or(cmp.Compare(a.Since, b.Since), cmp.Compare(a.Task, b.Task), cmp.Compare(a.Episode, b.Episode))
 	})
 	st.emit(Effect{Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
-		Episode: int64(id), Owner: st.s.Owner, WorkLimit: core.StartBound}})
+		Episode: int64(f.ID), Owner: st.s.Owner, WorkLimit: core.StartBound}})
+}
+
+// WaiterOfAwait is the held start the await_agent f opens, read from f alone: its wait's generation,
+// moment and agents, its task, place, role and claim, its id as the episode, and its start whole.
+// The runner keeps f until its start obligation closes or is withdrawn (workflowcore's Effect), and
+// the loader reads a member's wait back from it, so the waiter a reload gives is the one the core
+// held (waitMember).
+func WaiterOfAwait(f Effect) AgentWaiter {
+	return AgentWaiter{Generation: f.AgentWait.Generation, Task: f.Owe.Task, Place: f.Owe.Place, Role: f.Owe.Role, Claim: f.Owe.Claim,
+		Agent: f.AgentWait.Agent, ClaimAgent: f.AgentWait.ClaimAgent, Since: f.AgentWait.Since, Episode: f.ID, Start: f.Owe}
 }
 
 // startMemberWait starts the member whose wait is the agent queue's at i, a member of the group of

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -1104,9 +1105,11 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 
 				// assertWait checks that c's reviewer waits for k (waiting) or does not: a step of its own
 				// waits as c's task's wait at its place, and a step of a join waits at its own place while
-				// c's task, standing at its tester, waits for nothing (Main's ruling of 2026-12-20 01:50Z
-				// puts a joined step's wait at its own place): the state the workflow core loads holds its
-				// waiter there, of the episode that opened it.
+				// c's task, standing at its tester, waits for nothing (R25: "a step whose agent does
+				// another step starts at that head when its agent is free"). A joined step's wait is the
+				// workflow core's own: the state the core loads holds its waiter there, the one the
+				// await_agent the runner keeps opens (coreworkflow.WaiterOfAwait), so its place, its
+				// moment and its start, report included, survive the load.
 				assertWait := func(when string, waiting bool) {
 					t.Helper()
 					tasks := tasksOf(t, pool, engine, root.Key)
@@ -1119,11 +1122,21 @@ func TestAReviewAppReviewDecidesNothingForAStepThatWaitsForItsAgent(t *testing.T
 						return
 					}
 					s := committedCoreState(t, pool, engine, root.Key)
-					holds := slices.ContainsFunc(s.AgentWaiters, func(w coreworkflow.AgentWaiter) bool {
+					i := slices.IndexFunc(s.AgentWaiters, func(w coreworkflow.AgentWaiter) bool {
 						return w.Task == "c" && w.Place == int64(shape.reviewer) && w.Episode != 0
 					})
-					if holds != waiting {
-						t.Fatalf("c's joined reviewer %s waits for k at its own place in the loaded state: %v, want %v (waiters %+v)", when, holds, waiting, s.AgentWaiters)
+					if (i >= 0) != waiting {
+						t.Fatalf("c's joined reviewer %s waits for k at its own place in the loaded state: %v, want %v (waiters %+v)", when, i >= 0, waiting, s.AgentWaiters)
+					}
+					if !waiting {
+						return
+					}
+					w := s.AgentWaiters[i]
+					f, kept := keptWorkflowEffect(t, pool, root.Key, w.Episode)
+					if !kept || f.Kind != coreworkflow.EffectAwaitAgent || !reflect.DeepEqual(coreworkflow.WaiterOfAwait(f), w) || w.Since == 0 ||
+						w.Start.Phase != coreworkflow.Reviewing {
+						t.Fatalf("c's joined reviewer's waiter %s, as loaded, = %+v; want the one the await_agent the runner keeps opens (kept %v: %+v), with its moment and its start whole",
+							when, w, kept, f)
 					}
 				}
 
