@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -21,12 +24,15 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -5225,6 +5231,232 @@ func r4AwaitTextTreeFill(t *testing.T, s *identifierRoleStack) (release func()) 
 	return release
 }
 
+// r4CommentListWarmSource is the comment-list warm-up a starting Dispatch process runs
+// (warmCommentLists, started at startup_late_background.go:74), in a build that has one: B 7e7470c1
+// and H hold it, W 6cece6d2 does not.
+const r4CommentListWarmSource = "packages/envoy/internal/dispatch/api/comment_list_warm.go"
+
+// r4CommentListWarmEnd is the message warmCommentLists logs as it ends (comment_list_warm.go:92 at
+// B and H).
+const r4CommentListWarmEnd = "dispatch: warmed comment lists"
+
+// r4BuildWarmsCommentLists is whether the build of tree runs the comment-list warm-up, read from its
+// verified source. A warm-up that logs no r4CommentListWarmEnd is refused: no reading could see it
+// end.
+func r4BuildWarmsCommentLists(tree identifierSourceTree) (bool, error) {
+	// readFile's own check wraps the directory read's error, which is fs.ErrNotExist for a missing
+	// directory, and that must not read as a build without the warm-up.
+	if err := tree.verify(); err != nil {
+		return false, fmt.Errorf("read whether the build runs the comment-list warm-up: %w", err)
+	}
+	source, err := tree.readFile(r4CommentListWarmSource)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the build's comment-list warm-up: %w", err)
+	}
+	if !bytes.Contains(source, []byte(strconv.Quote(r4CommentListWarmEnd))) {
+		return false, fmt.Errorf("the build's %s logs no %q, the end of its warm-up", r4CommentListWarmSource, r4CommentListWarmEnd)
+	}
+	return true, nil
+}
+
+// r4CommentListWarmPending is empty once s's serving Dispatch process has logged
+// r4CommentListWarmEnd as a message of its own and no statement on its database names text_trees,
+// and otherwise names what is still owed. The warm-up hands each list's trees to a store of their
+// own as it builds the list (storeTreesDetached), so that store can outlast the end line.
+func r4CommentListWarmPending(ctx context.Context, s *identifierRoleStack) (string, error) {
+	logged, err := s.servingLines(r4CommentListWarmEnd)
+	if err != nil {
+		return "", err
+	}
+	ended := false
+	for line := range strings.Lines(logged) {
+		if parts := identifierProcessLogLine.FindStringSubmatch(strings.TrimRight(line, "\n")); parts != nil && parts[2] == r4CommentListWarmEnd {
+			ended = true
+			break
+		}
+	}
+	if !ended {
+		return fmt.Sprintf("%s's serving Dispatch process has not logged %q", s.Role, r4CommentListWarmEnd), nil
+	}
+	var active int
+	if err := s.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
+		where datname = current_database() and pid <> pg_backend_pid() and state <> 'idle' and query ilike '%text_trees%'`).Scan(&active); err != nil {
+		return "", fmt.Errorf("read the running display tree stores: %w", err)
+	}
+	reason, _ := identifierDisplayTreeStoreBusy(active)
+	return reason, nil
+}
+
+// r4AwaitCommentListWarmEnd reads r4CommentListWarmPending every poll until it is empty, and fails
+// naming it once bound has passed.
+func r4AwaitCommentListWarmEnd(s *identifierRoleStack, bound, poll time.Duration) error {
+	var pending string
+	var err error
+	testwait.Holds(bound, poll, func() bool {
+		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+		defer cancel()
+		pending, err = r4CommentListWarmPending(ctx, s)
+		return err != nil || pending == ""
+	})
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the end of the comment-list warm-up: %w", err)
+	case pending != "":
+		return fmt.Errorf("the comment-list warm-up did not end within %s: %s", bound, pending)
+	}
+	return nil
+}
+
+// r4AwaitCommentListWarm waits, on a stack whose build runs the comment-list warm-up, until its
+// serving process has ended it, and holds each window on its database to that end until release
+// (r4RequireAtWindows). The warm-up starts up to 30 s after its process (comment_list_warm.go:49)
+// and stores the display tree of each comment of the lists it builds, keeping a stored one
+// (texttrees.Table.StoreModeTrees). So the first build at a display tree version to read comments
+// whose trees are not stored at it writes them in whichever window is open then, and a later build
+// on the database writes none.
+func r4AwaitCommentListWarm(t *testing.T, s *identifierRoleStack) (release func()) {
+	t.Helper()
+	warms, err := r4BuildWarmsCommentLists(s.Input.SourceTree)
+	if err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+	if !warms {
+		t.Logf("comment-list-warm: role=%s none: its build has no %s", s.Role, r4CommentListWarmSource)
+		return func() {}
+	}
+	began := time.Now()
+	if err := r4AwaitCommentListWarmEnd(s, r4PreparedWait, 200*time.Millisecond); err != nil {
+		t.Fatalf("%s: %v", s.Role, err)
+	}
+	t.Logf("comment-list-warm: role=%s ended waited=%s", s.Role, time.Since(began).Round(time.Millisecond))
+	return r4RequireAtWindows(t, s.Pool, "the comment-list warm-up ends", func(ctx context.Context) (string, error) {
+		return r4CommentListWarmPending(ctx, s)
+	})
+}
+
+// TestR4CommentListWarmWaitNamesWhatTheWarmUpOwes holds the wait for a serving process's
+// comment-list warm-up (r4AwaitCommentListWarmEnd) to that process's own end line and to the
+// display tree stores it may leave running: an output that holds a list the warm-up could not build
+// and a line that quotes the end line in an attribute, but no end line, fails the wait at its bound
+// naming the role and the line; with the end line, a text_trees insert held behind a lock fails it
+// naming the running store; once that insert commits, the wait ends. A stack with no serving process
+// is refused.
+func TestR4CommentListWarmWaitNamesWhatTheWarmUpOwes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	pool, err := pgxpool.New(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	output := &cmdtest.LockedBuffer{}
+	s := &identifierRoleStack{Role: "B-control", Pool: pool, Process: &dispatchProcess{Process: &cmdtest.Process{Output: output}}}
+	for _, line := range []string{
+		`time=2026-12-20T03:52:49.512Z level=INFO msg="dispatch: registered this server process" process=0195d1a0-3242-7000-8000-00000000c0de`,
+		`time=2026-12-20T03:53:13.795Z level=WARN msg="dispatch: a comment list was not warmed" issue=IDRF-3 error="context deadline exceeded"`,
+		`time=2026-12-20T03:53:14.001Z level=INFO msg="dispatch: request" note="dispatch: warmed comment lists"`,
+	} {
+		fmt.Fprintln(output, line)
+	}
+	err = r4AwaitCommentListWarmEnd(s, 300*time.Millisecond, 50*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "did not end within 300ms") ||
+		!strings.Contains(err.Error(), `B-control's serving Dispatch process has not logged "dispatch: warmed comment lists"`) {
+		t.Errorf("an output with no end line must fail the wait at its bound naming the role and the line, got %v", err)
+	}
+	t.Logf("an output with no end line fails the wait: %v", err)
+	fmt.Fprintln(output, `time=2026-12-20T03:53:14.897Z level=INFO msg="dispatch: warmed comment lists" lists=31 counted=31 elapsed_ms=1102`)
+
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if _, err := holder.Exec(ctx, `lock table text_trees in access exclusive mode`); err != nil {
+		t.Fatalf("hold text_trees: %v", err)
+	}
+	inserter, err := pgx.Connect(ctx, pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer inserter.Close(ctx)
+	stored := make(chan error, 1)
+	go func() {
+		_, err := inserter.Exec(ctx, `insert into text_trees (sum, mode, version, tree) values (sha256('r4-comment-list-warm'::bytea), 2, 10, '\x7b7d'::bytea) on conflict do nothing`)
+		stored <- err
+	}()
+	testwait.Until(t, "the display tree store to wait behind the lock", func() (string, bool) {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'Lock')`, inserter.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("waiting=%t", waiting), waiting
+	})
+	err = r4AwaitCommentListWarmEnd(s, 300*time.Millisecond, 50*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "did not end within 300ms") || !strings.Contains(err.Error(), "display tree store active queries:") {
+		t.Errorf("an ended warm-up whose display tree store still runs must fail the wait naming the store, got %v", err)
+	}
+	t.Logf("an ended warm-up with a running display tree store fails the wait: %v", err)
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the display tree store to commit", stored); err != nil {
+		t.Fatalf("the held display tree store: %v", err)
+	}
+	if err := r4AwaitCommentListWarmEnd(s, time.Minute, 50*time.Millisecond); err != nil {
+		t.Errorf("an ended warm-up whose stores have committed must end the wait, got %v", err)
+	}
+	if _, err := r4CommentListWarmPending(ctx, &identifierRoleStack{Role: "B-none"}); err == nil {
+		t.Error("a stack with no serving Dispatch process must refuse the reading")
+	}
+}
+
+// TestR4BuildWarmsCommentListsReadsItsOwnSource holds the choice of the builds whose comment-list
+// warm-up a case waits for (r4BuildWarmsCommentLists) to each build's verified source: a source
+// without the warm-up has none, one whose warm-up logs its end line has one, one whose warm-up logs
+// no end line is refused, and a source that cannot be read is refused rather than read as one
+// without the warm-up.
+func TestR4BuildWarmsCommentListsReadsItsOwnSource(t *testing.T) {
+	t.Parallel()
+	source := func(warm string) identifierSourceTree {
+		dir := t.TempDir()
+		files := map[string]string{"README.md": "source\n"}
+		if warm != "" {
+			files[r4CommentListWarmSource] = warm
+		}
+		for name, text := range files {
+			file := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(file, []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		id, err := identifierGitTreeID(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return identifierSourceTree{Dir: dir, TreeID: id}
+	}
+	if warms, err := r4BuildWarmsCommentLists(source("")); err != nil || warms {
+		t.Errorf("a source without the warm-up reads warms=%t (%v), want none", warms, err)
+	}
+	if warms, err := r4BuildWarmsCommentLists(source(`slog.Info("dispatch: warmed comment lists", "lists", warmed)`)); err != nil || !warms {
+		t.Errorf("a source whose warm-up logs its end line reads warms=%t (%v), want the warm-up", warms, err)
+	}
+	if _, err := r4BuildWarmsCommentLists(source(`slog.Info("dispatch: built comment lists")`)); err == nil || !strings.Contains(err.Error(), `logs no "dispatch: warmed comment lists"`) {
+		t.Errorf("a warm-up that logs no end line must be refused naming the line, got %v", err)
+	}
+	absent := identifierSourceTree{Dir: filepath.Join(t.TempDir(), "absent"), TreeID: strings.Repeat("0", 40)}
+	if warms, err := r4BuildWarmsCommentLists(absent); err == nil {
+		t.Errorf("a source that cannot be read reads warms=%t with no error, want a refusal", warms)
+	}
+}
+
 func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness) {
 	const (
 		leftTok    = "AMBDELAA"
@@ -5459,9 +5691,11 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 		return out
 	}
 	restartWriter("the compared read")
+	warmed := r4AwaitCommentListWarm(t, ws)
 	release := r4AwaitTextTreeFill(t, ws)
 	writerOut := observe(ws)
 	release()
+	warmed()
 	t.Logf("App entry group r4/d38-ambiguous role=%s elapsed=%s window=%s next=stop", ws.Role, time.Since(ws.githubWindowStart).Round(time.Millisecond), appWindow)
 	writer.stop(t)
 	readOn := func(role string, input identifierRoleInput) ambiguousOut {
@@ -5469,6 +5703,8 @@ func r4NativeCaseIDAmbiguousDeletedBy(t *testing.T, h *identifierRefusalsHarness
 			Role: role + "-d38-ambiguous", Input: input, Rig: h.Rig, DatabaseURL: db, SkipSeedProject: true,
 		})
 		defer eph.stop(t)
+		warmed := r4AwaitCommentListWarm(t, eph.Stack)
+		defer warmed()
 		release := r4AwaitTextTreeFill(t, eph.Stack)
 		defer release()
 		return observe(eph.Stack)
