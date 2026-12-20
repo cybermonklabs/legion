@@ -986,7 +986,8 @@ theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying s
   ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`. -/
+/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, or, while a
+task verifies, holds them (`waitVerifying`). -/
 theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -994,8 +995,10 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
   · refine ph_run (ph_forIn h fun t _ y hy => phStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Ph.returnInput hy
+    · split
+      · exact Ph.waitVerifying hy
+      · rw [← returnInput_moved]
+        exact Ph.returnInput hy
     · split
       · exact Ph.rejoinAttester hy
       · exact hy
@@ -1047,7 +1050,8 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
+  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns
+    (Ph.settleAttestations (Ph.releaseVerifying (ph_init s at_ h))))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=

@@ -242,7 +242,9 @@ theorem carried_passedTask (s : State) (u : Task) (hs : u.state = TaskPassed) (h
   refine ⟨Or.inr (Or.inl hs), Or.inl hw, fun h => ?_, fun _ => hatt, fun _ => ⟨hend, hlen⟩, fun h => ?_,
     fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
-  · exact absurd (hw.symm.trans h) (by decide)
+  · rcases h with h | ⟨h, -⟩
+    · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hs.symm.trans h) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h.1) (by decide)
   · exact absurd (hs.symm.trans h) (by decide)

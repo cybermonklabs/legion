@@ -532,7 +532,8 @@ theorem ledger_startRun {P : List (String × Int64)} {s : State} {r : OpenRun} (
       fun _ => Or.inr (Or.inl ⟨r, List.mem_append_right _ (List.mem_singleton_self _), he.1.symm, he.2.symm, hg⟩),
       fun _ ha => absurd ha hna⟩
     unfold Local
-    simp [hs, hw, hstep, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
+    simp [hs, hw, hstep, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation,
+      WaitVerifying]
   · have hn : (u.id, u.«at») ∉ P := by
       intro hp
       apply hnot
@@ -622,7 +623,7 @@ theorem carried_done {s : State} {t : Task} (hd : isDone t = true) (hw : t.wait 
   refine (carried_iff s t).2 ⟨?_, fun h => absurd h.1 hr, fun h => absurd h.1 hr, fun h => absurd h hr⟩
   unfold Local
   rcases hst with h | h <;>
-    simp [h, hw, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
+    simp [h, hw, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation, WaitVerifying]
 
 theorem running_not_finished {t : Task} (h : t.state = TaskRunning) : Finished t = false := by
   unfold Finished inputDone isDone standsOnMain stepsPassed
@@ -826,7 +827,8 @@ theorem carried_unstarted {s : State} {t : Task} (h : Unstarted t) : Carried s t
   refine (carried_iff s t).2 ⟨?_, fun _ hm => absurd hm hph,
     fun _ => Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h0)))), fun _ ha => absurd ha hna⟩
   unfold Local
-  simp [hs, hw, h0, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
+  simp [hs, hw, h0, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation,
+    WaitVerifying]
 
 /-- A state whose every task has not started keeps every task's history, whatever starts the fact still owes: each task
 carries what it must (`carried_unstarted`), none passed, and none waits for its agent. -/
@@ -877,12 +879,16 @@ theorem carried_joinWaiting {s : State} {t : Task} (hu : Unstarted t) (hs : (ste
   have hni : ¬ Idle (joinWaiting t) := fun h => absurd (h.2.symm.trans hw) (by decide)
   refine (carried_iff s _).2 ⟨?_, fun h => absurd h hni, fun h => absurd h hni,
     fun _ h => absurd (h.symm.trans hw) (by decide)⟩
-  refine ⟨Or.inl hr, Or.inr ⟨hr, Or.inr (Or.inl hw)⟩, fun _ => Or.inl hs, fun h => ?_, fun h => ?_, fun h => ?_⟩
-  · rcases h with h | h
+  refine ⟨Or.inl hr, Or.inr (Or.inl ⟨hr, Or.inr (Or.inl hw)⟩), fun _ => Or.inl hs, fun h => ?_, fun h => ?_,
+    fun h => ?_⟩
+  · rcases h with h | h | h
     · exact absurd (hr.symm.trans h) (by decide)
     · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hw.symm.trans h) (by decide)
   · exact absurd (hr.symm.trans h) (by decide)
-  · exact absurd (hw.symm.trans h) (by decide)
+  · rcases h with h | ⟨-, h⟩
+    · exact absurd (hw.symm.trans h) (by decide)
+    · exact absurd (hw.symm.trans h) (by decide)
 
 /-- The start of a ready task that waits for its join keeps every task's history: the task carries its wait for the
 join (`carried_joinWaiting`), and every other task stands as it stood. -/
