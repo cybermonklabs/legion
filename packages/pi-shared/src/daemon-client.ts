@@ -58,6 +58,8 @@ import {
   LegionReleaseRecordsRequest,
   LegionReleaseRecordsResponse,
   LegionReviewAssignRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSignOffRequest,
   LegionStallStoppedRequest,
@@ -240,6 +242,14 @@ export interface LegionDaemonClient {
     input: z.input<typeof LegionHandoffCompleteRequest>,
     options?: DaemonRequestOptions
   ) => Promise<z.output<typeof LegionHandoffCompleteResponse>>;
+  /** `submit_review` (the review-submission entry): the daemon posts the review as the review App
+   * on the pull request of the grant's task, or the one `pullRequest` names. A supplied `head`
+   * must still match the record. The answer is GitHub's review id and the reviewed head.
+   * A retry recovers a unique exact review, or waits two minutes before another create when an
+   * unknown attempt has no visible match. This is a best-effort policy, not strict at-most-once. */
+  readonly reviewSubmit: (
+    input: z.input<typeof LegionReviewSubmitRequest>
+  ) => Promise<z.output<typeof LegionReviewSubmitResponse>>;
   readonly issueStatus: (
     input: z.input<typeof LegionIssueStatusRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
@@ -1284,6 +1294,13 @@ export function createLegionDaemonClient(
         LegionHandoffCompleteResponse,
         input,
         options?.signal
+      ),
+    reviewSubmit: (input) =>
+      post(
+        "/legion/v1/reviews/submit",
+        LegionReviewSubmitRequest,
+        LegionReviewSubmitResponse,
+        input
       ),
     issueStatus: (input) =>
       post("/legion/v1/issues/status", LegionIssueStatusRequest, LegionEmptyResponse, input),

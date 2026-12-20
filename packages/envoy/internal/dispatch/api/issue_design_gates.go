@@ -37,7 +37,9 @@ import (
 // The write appends no issue event and publishes nothing, whether the set changed or not. The
 // record is the daemon's own fact about its own gate, so an event would feed the daemon's intake
 // with facts it caused, and it would move the activity feed of every gated issue each time a
-// daemon republished what Dispatch already holds.
+// daemon republished what Dispatch already holds. A change of the record is kept in
+// design_gate_changes instead (writeDesignGates), which only the merge window's journal and GET
+// /api/v2/design-gate-changes read.
 
 // issueDesignGate is one step of an issue's gate: the step word, the document that step records,
 // and Holds, whether the deployment's gate holds the issue's tree on that step. The step is one
@@ -237,10 +239,21 @@ type designGatePublication struct {
 // what was published and nothing older survives beside it. It records the publication too, with
 // its writer, and answers the stored publication's time and open. Both versions' writes of the
 // set call it, PUT /api/v1/issues/{key}/design-gates and PATCH /api/v2/issues/{key}, whose body
-// carries no open. It runs two statements, the delete and one insert of the publication that also
-// upserts the named gates and returns the stored publication, so the transaction holds its id for
-// the delete, that statement and the commit alone (TestXidWindowRouteTable).
+// carries no open. Where the record it leaves (designGateRecord) differs from the one it found, it
+// appends one design_gate_changes row. It reads the record it found first, which takes no
+// transaction id, and then runs two statements, the delete and one insert of the publication that
+// also upserts the named gates, appends the change and returns the stored publication, so the
+// transaction holds its id for the delete, that statement and the commit alone
+// (TestXidWindowRouteTable).
 func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issueDesignGate, publication designGatePublication) (*time.Time, *bool, error) {
+	found, err := readDesignGateRecord(ctx, tx, issue)
+	if err != nil {
+		return nil, nil, err
+	}
+	left := designGateRecord{gates: gates, open: found.open, openPresent: found.openPresent}
+	if publication.daemon {
+		left.open, left.openPresent = publication.open, publication.openPresent
+	}
 	steps := make([]string, len(gates))
 	documents := make([]string, len(gates))
 	holds := make([]*bool, len(gates))
@@ -259,7 +272,7 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 		return nil, nil, err
 	}
 	args := []any{issue}
-	upsert := ""
+	var writes []string
 	// The delete above stands for the publish that names no gate — the one that clears a record,
 	// and the one the daemon sends for every issue a generation clear empties — so the gates'
 	// insert is in the statement only when there is a row to write: an insert selecting from
@@ -268,14 +281,22 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 	// carries no answer replaces the one an earlier publish gave rather than leaving it standing
 	// beside a document it may not have been given for.
 	if len(gates) > 0 {
-		upsert = `with gates as (
+		writes = append(writes, `gates as (
 			insert into design_gates (issue, step, artifact_id, holds)
 			select $1::text, published.step, published.artifact_id, published.holds
 			from unnest($2::text[], $3::text[], $4::boolean[]) as published(step, artifact_id, holds)
 			on conflict (issue, step) do update set artifact_id = excluded.artifact_id, holds = excluded.holds
-		)
-		`
+		)`)
 		args = append(args, steps, documents, holds)
+	}
+	// A daemon republishes what Dispatch already holds, so a change is a record its readers read
+	// differently, and a republish of the same record appends nothing.
+	if !left.equal(found) {
+		writes = append(writes, `changed as (insert into design_gate_changes (issue) values ($1::text))`)
+	}
+	with := ""
+	if len(writes) > 0 {
+		with = "with " + strings.Join(writes, ", ") + "\n\t\t"
 	}
 	at := func(offset int) string { return fmt.Sprintf("$%d", len(args)+offset) }
 	// The merge bot admits a head by the stored open (mergebotstore.DesignGate), and the verdict is
@@ -286,13 +307,13 @@ func writeDesignGates(ctx context.Context, tx pgx.Tx, issue string, gates []issu
 	// an insert, so its result shows the write, as the gates' upsert inside it writes.
 	var statement string
 	if publication.daemon {
-		statement = upsert + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
+		statement = with + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
 		values($1,clock_timestamp(),` + at(1) + `::boolean,` + at(2) + `::boolean,` + at(3) + `)
 		on conflict(issue) do update set published_at=excluded.published_at,open=excluded.open,open_present=excluded.open_present,published_by=excluded.published_by
 		returning published_at, open`
 		args = append(args, publication.open, publication.openPresent, by)
 	} else {
-		statement = upsert + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
+		statement = with + `insert into design_gate_publications(issue,published_at,open,open_present,published_by)
 		values($1,clock_timestamp(),null,false,` + at(1) + `)
 		on conflict(issue) do update set issue=design_gate_publications.issue
 		returning published_at, open`

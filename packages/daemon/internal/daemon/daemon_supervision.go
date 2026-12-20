@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/apihealth"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -69,6 +68,10 @@ type supervision struct {
 	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
 	// and the pod-update walk for a start that waits on its pod or a claim on it
 	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
+	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
+	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
+	// and the pod-update walk for a start that waits in a slot of another name (readPodPlanRoles);
+	// nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
@@ -379,8 +382,8 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Store:                     pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                     launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
 		Identity:                  adoptIdentity(p.identity, p.repository),
-		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		IssueInTurn:               sup.claimInTurn,
+		RoleCommits:               roleCommits(cfg.Deployment(), planRole),
 		ReviewHead:                p.reviewHead,
 		FirstMessageKeepEnds:      p.firstMessageKeepEnds,
 		IssueBackgroundWork:       sup.claimBackgroundWork,
@@ -388,7 +391,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		AdoptionBackgroundStalled: p.adoptionBackgroundStalled,
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
-		ControllerOnlyExchange:    cfg.ControllerOnlyExchange,
 		StepStands:                p.stepStands,
 		WaitHolds:                 p.waitHolds,
 		WaitTaskCurrent:           p.waitTaskCurrent,
