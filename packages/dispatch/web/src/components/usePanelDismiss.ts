@@ -16,9 +16,9 @@ export interface PanelDismissOptions {
 }
 
 /**
- * How a small popover panel - the context ring's and the message box's question mark, and a phone
- * reading view's More - is dismissed: Escape closes it wherever the focus is and puts the focus
- * back on its trigger, and a pointer press outside both the panel and its trigger closes it too.
+ * How a small popover panel - the context ring's and a phone reading view's More - is dismissed:
+ * Escape closes it wherever the focus is and puts the focus back on its trigger, and a pointer
+ * press outside both the panel and its trigger closes it too.
  * While the panel stands open Escape is the panel's, not the view's behind it, so the handler
  * stops the event there.
  *
@@ -55,8 +55,8 @@ export function usePanelDismiss({
     },
     [inner]
   );
-  // The host's newest close, read when a dialog opens: a host that passes a new callback each
-  // render (`AgentConversationPage`'s context ring) would otherwise count the panel again at each.
+  // Read the host's newest close when a dialog opens without registering the panel again
+  // whenever the host supplies a new callback.
   const close = useRef(onOpenChange);
   close.current = onOpenChange;
   // A dialog that opens while the panel is open closes it unless it is the panel's own, heard in
