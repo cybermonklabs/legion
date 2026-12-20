@@ -91,7 +91,11 @@ func (ts *testServer) decideOnThePage(t *testing.T, machine *requests.Machine, r
 	t.Helper()
 	secret := "decides " + t.Name()
 	ts.pageSession(t, testApprover, secret, &store.IssuerSubject{Issuer: "https://accounts.google.com", Subject: "sub-" + testApprover})
-	_, err := machine.ApplyPageDecision(context.Background(), recordID, approve, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: testApprover})
+	_, digest, err := machine.RecordScope(t.Context(), recordID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = machine.ApplyPageDecision(context.Background(), recordID, approve, store.BrowserSessionRef{Hash: sha256.Sum256([]byte(secret)), Login: testApprover}, digest)
 	return err
 }
 

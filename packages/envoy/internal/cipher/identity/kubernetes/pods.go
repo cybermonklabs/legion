@@ -2,6 +2,7 @@ package kubernetes
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -151,19 +152,26 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 // It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon), and IssueCreate
 // for an account entry marked by BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS (entry.IssueCreate), which
 // never fixes a session and keeps its pod uid as Instance.
-func (p *Provider) pod(token map[string]any, session string, projects []string) (exchange.Claims, error) {
+//
+// An account no entry lists is a person's pod's where the broker's decision says so (personPod):
+// ctx is the request's and raw the token as the request carried it, which that decision has the
+// pod's cluster review.
+func (p *Provider) pod(ctx context.Context, raw string, token map[string]any, session string, projects []string) (exchange.Claims, error) {
 	account, err := exchange.ClaimString(token, "sub")
 	if err != nil {
 		return exchange.Claims{}, err
 	}
 	uid := podUID(token)
 	listing, err := p.podEntry(account, uid)
+	if errors.Is(err, exchange.ErrNoEntry) {
+		return p.personPod(ctx, raw, token, account, uid, session, projects, err)
+	}
 	if err != nil {
 		return exchange.Claims{}, err
 	}
 	issuer, taken := p.tradeIssuer(token)
-	if issuers := listing.issuers(); !taken || !oidc.NamesIssuer(issuers, issuer) {
-		return exchange.Claims{}, fmt.Errorf("%w: the entry of %s names the issuers %q, and its token is of %q", exchange.ErrIssuerNotNamed, account, issuers, issuer)
+	if err := listing.namesIssuer(account, issuer, taken); err != nil {
+		return exchange.Claims{}, err
 	}
 	name, err := exchange.ResolveSession(listing.fixed(), session, account)
 	if err != nil {
@@ -187,6 +195,51 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 		claims.Instance = uid
 	}
 	return claims, nil
+}
+
+// personPod answers the trade of a pod that no entry lists, unlisted being podEntry's refusal of
+// it, where the broker's decision of whom a person's pod acts for (Config.PersonPods) calls its
+// account, of the issuer that signed its token, a person's pod's: a role namespace's shared
+// account that no setting names. The token acts as the person the pod's cluster says the pod acts
+// for (PersonOfPod: a review of the very token traded, a read of the pod it is bound to, its owner
+// label and its namespace's roster group), as a token of the person's own machine login does: the
+// person scope, the projects the trade names, none or more, which the exchange holds to what
+// Dispatch says the person sees, and the session the trade names. That name is held under the
+// person's own principal (exchange.PersonPrincipal), which holds the person's machine logins'
+// names too, and needs no registration (no Instance). Envoy reads the token as the person's own
+// (person:<email>), the principal it reads the person's dev box token as. So a session resumed in
+// another of the person's pods, or moved from the person's dev box into a pod, keeps its Dispatch
+// name and its Envoy principal, and with it the listener's message handover and Dispatch's
+// routing of its replies, which compare that principal; no other principal's name is taken. The
+// claims are marked PersonPod, for which the exchange asks Dispatch the person's member kind and
+// refuses a restricted member's, whose token never acts as its person.
+//
+// podEntry has already refused a token bound to no pod. A token of an issuer the exchange does not
+// take, and an account the decision calls no person's pod's, are refused as podEntry refused them.
+// A trade naming no session is refused naming the account as a person's pod's, since no entry
+// lists it, and a session that is not one is refused as a machine login's is; neither asks the
+// cluster. The decision's own refusal is the trade's.
+func (p *Provider) personPod(ctx context.Context, raw string, token map[string]any, account, uid, session string, projects []string, unlisted error) (exchange.Claims, error) {
+	issuer, taken := p.tradeIssuer(token)
+	if !taken || p.config.PersonPods == nil || !p.config.PersonPods.Rostered(issuer, account) {
+		return exchange.Claims{}, unlisted
+	}
+	if session == "" {
+		return exchange.Claims{}, fmt.Errorf("%w: %s is the account of a person's pod, whose token writes under the session its trade names, and this trade names none",
+			exchange.ErrSessionRequired, account)
+	}
+	name, err := exchange.ResolveSession("", session, account)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	person, err := p.config.PersonPods.PersonOfPod(ctx, raw, identity.PodClaims{Subject: account, PodUID: uid, Issuer: issuer})
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	return exchange.Claims{
+		Session: name, Person: person, Scope: exchange.ProjectScopePerson, Projects: slices.Clone(projects),
+		Principal: exchange.PersonPrincipal(person), PersonPod: true,
+	}, nil
 }
 
 // tradeIssuer is the name of the exchange's issuer that signed token, a subject token the exchange
@@ -244,16 +297,52 @@ func (l podListing) issuers() []string {
 	return l.account.Issuers
 }
 
+// namesIssuer refuses, as exchange.ErrIssuerNotNamed, a token of the issuer named issuer that the
+// listing's entry does not take (oidc.NamesIssuer), and a token of no issuer the broker takes
+// (taken false, issuer then being the URL it names): the same account name in another cluster is
+// another ServiceAccount. pod and IssuerNamed share it, so a delegation holds a registered pod to
+// the rule its own trade is held to.
+func (l podListing) namesIssuer(account, issuer string, taken bool) error {
+	if issuers := l.issuers(); !taken || !oidc.NamesIssuer(issuers, issuer) {
+		return fmt.Errorf("%w: the entry of %s names the issuers %q, and its token is of %q", exchange.ErrIssuerNotNamed, account, issuers, issuer)
+	}
+	return nil
+}
+
+// IssuerNamed refuses a pod of account whose token the issuer at the URL issuer signed, as pod
+// refuses that pod's own token for its issuer (namesIssuer): an account no entry lists
+// (exchange.ErrNoEntry), and an issuer the entry does not name (exchange.ErrIssuerNotNamed),
+// which an issuer BROKER_K8S_OIDC_ISSUER no longer holds never is. issuer is the URL a
+// registration recorded of the token it verified (oauthstore.PodEvidence), read as that issuer's
+// current name (oidc.IssuerName), so a renamed issuer keeps the registrations it proved and a
+// name moved to another URL takes none of them.
+func (p *Provider) IssuerNamed(account, issuer string) error {
+	listing, err := p.listing(account)
+	if err != nil {
+		return err
+	}
+	name, held := oidc.IssuerName(p.config.Issuers, &issuer)
+	if !held {
+		name = issuer
+	}
+	return listing.namesIssuer(account, name, held)
+}
+
 // podEntry is the reading of a pod's identity that pod and Registration both begin with: the
 // pod uid the token must carry, refused first because a token bound to no pod proves only that
-// the account exists, and then the entry that lists the account, an account entry or a read
-// entry. Both refuse in this order, in these words, because they are this one helper: a
-// registrar and the exchange that reads its row refuse the same pods for the same reasons, which
-// Registration's doc promises.
+// the account exists, and then the entry that lists the account (listing). Both refuse in this
+// order, in these words, because they are this one helper: a registrar and the exchange that
+// reads its row refuse the same pods for the same reasons, which Registration's doc promises.
 func (p *Provider) podEntry(account, uid string) (podListing, error) {
 	if uid == "" {
 		return podListing{}, fmt.Errorf("%w: %s presented a token bound to no pod, which proves only that the account exists", exchange.ErrNoPodBinding, account)
 	}
+	return p.listing(account)
+}
+
+// listing is the entry that lists account, an account entry or a read entry, and
+// exchange.ErrNoEntry where none does.
+func (p *Provider) listing(account string) (podListing, error) {
 	if entry, listed := p.accounts[account]; listed {
 		return podListing{account: entry}, nil
 	}
@@ -271,8 +360,8 @@ func (p *Provider) podEntry(account, uid string) (podListing, error) {
 // pod's identity the exchange's decision makes too, so a registrar and the exchange that reads
 // its row refuse the same pods for the same reasons. What it does not decide is whether the name
 // belongs to the account, which only the claim on the name answers (oauthstore.Store.BindSession),
-// and whether the entry names the issuer of the token the pod exchanges, which pod decides on that
-// token.
+// and whether the entry names the issuer of a token: pod decides that on the token the pod
+// exchanges, and IssuerNamed on the registered token's issuer when a daemon delegates for it.
 func (p *Provider) Registration(account, podUID, session string) error {
 	listing, err := p.podEntry(account, podUID)
 	if err != nil {
@@ -286,6 +375,9 @@ func (p *Provider) Registration(account, podUID, session string) error {
 	}
 	if exchange.DaemonNamed(session) {
 		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.DaemonSessionRule)
+	}
+	if exchange.PersonPodNamed(session) {
+		return fmt.Errorf("%w: the registration of %s names a session %s", exchange.ErrSessionInvalid, account, exchange.PersonPodSessionRule)
 	}
 	return nil
 }

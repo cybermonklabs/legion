@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for workflow_paths.py's YAML loader; .github/ci-notes/README.md describes the scope.
+# Tests for workflow_paths.py's YAML loader.
 # Run from anywhere: .github/scripts/workflow_paths.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
@@ -13,8 +13,9 @@ source "$script_dir/test-lib.sh"
 
 ln -s "$script_dir/workflow_paths.py" "$work/workflow_paths.py"
 
+# The target's declared PyYAML is on the caller's PYTHONPATH (bazel/tools/defs.bzl), which stays.
 unique_load() {
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work" python3 -c 'import sys, json, yaml
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$work${PYTHONPATH:+:$PYTHONPATH}" python3 -c 'import sys, json, yaml
 import workflow_paths as wp
 try:
     print(json.dumps(yaml.load(sys.argv[1], Loader=wp.UniqueKeyLoader), sort_keys=True))

@@ -7,6 +7,7 @@ import (
 	"iter"
 	"maps"
 	"slices"
+	"strings"
 	"sync/atomic"
 )
 
@@ -296,6 +297,20 @@ func TypeWaitsOnPerson(typeName string) bool {
 // Callers must not modify the returned slice.
 func WaitingTypes() []string {
 	return active.Load().waitingOrder
+}
+
+// WaitingOpenerMark is the part of a typed block's opening line that names its type: the last
+// colon of the fence, the type's name and the opening brace of its attributes. The colon keeps a
+// name from matching the end of another name.
+func WaitingOpenerMark(typeName string) string { return ":" + typeName + "{" }
+
+// HoldsWaitingOpener reports whether markdown might hold the opening line of a block of a type
+// that waits on a person (WaitingTypes). A match elsewhere, such as in a code block or a sentence,
+// counts too: a caller that must know reads the markdown through the parser.
+func HoldsWaitingOpener(markdown string) bool {
+	return slices.ContainsFunc(WaitingTypes(), func(name string) bool {
+		return strings.Contains(markdown, WaitingOpenerMark(name))
+	})
 }
 
 // EmbeddedWaitingTypes returns the waiting types this build's migrations will flag on

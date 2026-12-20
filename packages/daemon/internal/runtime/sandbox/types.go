@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Scheduling is the placement the operator gives Legion's pods, which share the cluster's general
@@ -428,8 +429,8 @@ type Options struct {
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
 	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
-	// same working copy.
+	// the start of a next change's working copy at its branch, and the read of whether the
+	// workspace holds work that origin does not hold. Each snapshots the same working copy.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -454,12 +455,12 @@ type Options struct {
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
 	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
-	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
-	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
-	// every configured rename alias, and one more under the owner of repo for each other
-	// repository that owner serves, less every directory the mints of roles' own Apps found
-	// GitHub refuses a lease for, which no bundle of those Apps holds and so no pod of them
-	// projects (appauth.LeftOut). A
+	// GitHubDirs are the directories a gh bundle built now would hold for repo alone
+	// (appauth.GitHubDirs), sorted: the directory repo routes to and any configured rename
+	// alias, or, for the controller's zero repo, one per owner of the project's live
+	// repositories, less every directory the mints of roles' own Apps found GitHub refuses a
+	// lease for, which no bundle of those Apps holds and so no pod of them projects
+	// (appauth.LeftOut). A
 	// running pod's projection is fixed at the directories of its
 	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
 	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
@@ -517,6 +518,13 @@ type Options struct {
 	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
 	GitBaseURL string
 	GitCA      []byte
+	// OriginTips reads what origin holds of a repository now, every commit its branches and tags
+	// name (workspace.NewOriginTips): the daemon's reads origin under GitBaseURL and GitCA with the
+	// implement App's lease of the repository, the token Tokens mints. A workspace read that lists
+	// work is weighed against it (leaveOutOriginHeld), since the pod's clone counts as work each
+	// commit its own last fetch of origin did not bring. nil weighs no read against origin, as a
+	// daemon with no Apps, which can mint no lease, and a test that reads no origin.
+	OriginTips workspace.OriginTips
 	// KeptPodStart is a role's start in a pod whose Sandbox owns the issue's kept volume
 	// (runtime.KeptPodStart): it records the pod with its volume for the issue's update round. At
 	// each role start in a pod of such a Sandbox the runtime asks it before the start is sent
@@ -574,7 +582,9 @@ type Options struct {
 	// LaunchTakes is the daemon's record of a launch's own replacement of an issue pod
 	// (runtime.LaunchTakes, R7 of #5285): relaunch hands it what LaunchTook will be
 	// handed, before the replacement takes anything, and a record that cannot be written fails
-	// the launch, which then takes nothing. nil records nothing.
+	// the launch, which then takes nothing. A record refused because a stop of a project's pause
+	// covers the pod (runtime.ErrPauseStopCovers) keeps the pod, and the launch waits for its
+	// update round (pauseStopAtRecord). nil records nothing.
 	LaunchTakes runtime.LaunchTakes
 	// LaunchTook is the daemon's word of a launch's own replacement of an issue pod
 	// (runtime.LaunchTook, R7 of #5285): relaunch hands it the pod, why the launch
@@ -591,6 +601,34 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
+	// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a
+	// role of an issue (runtime.PauseStopCovers): what they say of a pod of the issue that a
+	// claim's launch would end. relaunch asks it under the pod's launch turn of a pod a round
+	// covers that the launch would replace for a reason of its own (took, launchReplacement), and
+	// ensureSandbox of the pod of a Running Sandbox it would suspend to relabel it for the issue's
+	// new tree: the Sandbox's live pod, or a pod of its own that is not live and not already being
+	// deleted. Where a stop covers the pod, a launcher of a live pod reads every head of its disk
+	// first, and a pod that is not live is a read that cannot be made (pauseStopRead): a read that
+	// finds work that origin lacks, or that cannot be made, keeps the pod, and the launch touches
+	// nothing and waits for the pod's update round (runtime.AwaitingPodRound); a clean read lets
+	// the act go on. Where the daemon keeps the pod now (runtime.PauseStopKeepNow), the launch
+	// keeps it in the same way with no read (pauseStopKeptNow). In relaunch an answer that no stop
+	// covers a live pod is asked again after the launch's own ordinary read (launchTaken): a stop
+	// that covers the pod then keeps it the same way, since no read of every head was made, the
+	// stop came during the read (pauseStopRecheck), and a keep now keeps it too. The relabel makes
+	// no read of its own and asks once. An error fails the launch before anything of the pod is
+	// touched. The daemon builds the runtime before its supervision opens, so it binds this
+	// through the holder RoundPodEnds goes through (internal/daemon's launchRounds).
+	// nil covers no pod.
+	PauseStopCovers runtime.PauseStopCovers
+	// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
+	// covers, over the launcher's read of every head of its disk that found work origin lacks or
+	// could not be made (runtime.PauseStopKept): pauseStopRead hands it the pod, the moment the
+	// read began and what the read found, under the pod's launch turn, so the daemon's next answer
+	// to PauseStopCovers keeps the pod with no read while nothing has happened that can change what
+	// the read finds. It is bound through the same holder as PauseStopCovers. nil records nothing,
+	// and each launch then reads the disk again.
+	PauseStopKept runtime.PauseStopKept
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello
 	// (shimwire.LauncherHello.LeakCheckTag), which the runtime pushes to that launcher before it
 	// starts any role of it (launchers.serveLeakCheck): the launcher installs the check once for

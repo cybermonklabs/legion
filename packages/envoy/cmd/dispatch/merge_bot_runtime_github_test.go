@@ -156,14 +156,12 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 // first listing after its push, with the scenario's scripted CI of its push: failed on the
 // staging's first push, cancelled or failed fast, re-run, or listed on another branch.
 func (h *mergeBotRuntime) startPushRuns() {
-	command := exec.Command("git", "--git-dir="+h.bare, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/")
-	command.Env = h.origin.Environment()
-	out, err := command.Output()
+	out, err := h.bareGit("for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/")
 	if err != nil {
 		h.t.Errorf("list the origin's branches: %v", err)
 		return
 	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		branch, sha, ok := strings.Cut(line, " ")
 		if !ok || !h.pushTriggers(branch) || h.pushed[branch] == sha {
 			continue
@@ -538,7 +536,9 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 }
 
 // bareGit runs git on the stand-in's origin, committing as the stand-in, and answers its output
-// trimmed.
+// trimmed. It is its own runner, not testbaseline.Git, because each caller turns a git failure
+// into the API's answer (404, 405 "not mergeable" or 500), so it returns the error and never ends
+// the test, and it runs with --git-dir on the bare origin and the fixture's h.origin.Environment().
 func (h *mergeBotRuntime) bareGit(args ...string) (string, error) {
 	if h.bare == "" {
 		return "", errors.New("the stand-in has no origin")
@@ -750,7 +750,7 @@ func TestMergeBotRuntimeGitHubPullCommitPagesAndUnknownSubpaths(t *testing.T) {
 	head := origin.Commit(t, work, first, "ACME-1: second fixture change", map[string]string{"second.go": "second\n"})
 	h := &mergeBotRuntime{
 		t: t, origin: origin, base: base,
-		bare:  filepath.Join(strings.TrimPrefix(origin.URL(), "file://"), "o", "r.git"),
+		bare:  origin.Repository(),
 		pulls: []runtimePull{{Number: 1, Head: head, BaseRef: "main"}},
 	}
 	type commitRow struct {
@@ -804,7 +804,7 @@ func newRuntimeMergeRig(t *testing.T, files map[string]string, pulls func(origin
 	origin := mergewindowtest.NewOrigin(t)
 	work := origin.Clone(t)
 	base := origin.Commit(t, work, origin.SHA("main"), "runtime base", files)
-	bare := filepath.Join(strings.TrimPrefix(origin.URL(), "file://"), "o", "r.git")
+	bare := origin.Repository()
 	origin.Git(t, bare, "update-ref", "refs/heads/main", base)
 	opened := pulls(origin, work, base)
 	return runtimeMergeRig{t: t, base: base, h: &mergeBotRuntime{t: t, origin: origin, base: base, bare: bare, pulls: opened, visible: len(opened), nextCheck: 5000}}
