@@ -783,9 +783,10 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
   by_cases hwa : (s.tasks.getD k default).wait = WaitAgent
   · -- it waited for its agent: now idle at that step, which is no merge
     have hr : (s.tasks.getD k default).state = TaskRunning := by
-      rcases ((carried_iff s _).1 hC).1.2.1 with h0 | ⟨hr, -⟩
+      rcases ((carried_iff s _).1 hC).1.2.1 with h0 | ⟨hr, -⟩ | ⟨-, hv⟩
       · rw [hwa] at h0; exact absurd h0 (by decide)
       · exact hr
+      · rw [hwa] at hv; exact absurd hv (by decide)
     obtain ⟨i, hi⟩ := (Ledger.held hL (getD_mem hkl)) hr hwa
     have hr' : (s'.tasks.getD k default).state = TaskRunning := hstt.trans hr
     have hw' : (s'.tasks.getD k default).wait = "" := by rw [hw, hwa, carriedWait_agent]
@@ -795,11 +796,14 @@ theorem ledger_readmit {P : List (String × Int64)} {s s' : State} (hN : (s.task
       unfold phaseAt; rw [stepAt_line hl, hpl]; exact heldStart_phase hN (getD_mem hkl) hM hi
     refine (carried_iff s' _).2 ⟨⟨Or.inl hr', Or.inl hw', fun _ => Or.inl hs', fun h => ?_, fun h => ?_, fun h => ?_⟩,
       fun _ hm' => absurd hm' hph, fun hi' => hidleC _ hu hi' hs', fun _ ha => absurd ha (by rw [hw']; decide)⟩
-    · rcases h with h | h
+    · rcases h with h | h | h
       · rw [hr'] at h; exact absurd h (by decide)
       · rw [hw'] at h; exact absurd h (by decide)
+      · rw [hw'] at h; exact absurd h (by decide)
     · rw [hr'] at h; exact absurd h (by decide)
-    · rw [hw'] at h; exact absurd h (by decide)
+    · rcases h with h | ⟨-, h⟩
+      · rw [hw'] at h; exact absurd h (by decide)
+      · rw [hw'] at h; exact absurd h (by decide)
   have hS : Same (s'.tasks.getD k default) (s.tasks.getD k default) :=
     ⟨hid, hl, hpl, hstt, hw.trans (carriedWait_of_ne hwa), hor⟩
   have hLoc : Local s.attests (s'.tasks.getD k default) := ((carried_iff s _).1 hC).1.frame hS
