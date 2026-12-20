@@ -1056,9 +1056,9 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "merge_bot_merges.confirmed_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a confirmed merge (mergebot/mergebotstore/landing.go:93)"},
 	{Column: "merge_bot_queue_reads.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:391)"},
 	{Column: "merge_window_queues.read_at", Kind: identifierTreeGeneratedTime, Source: "the queue read's start (delivery/window_queue.go:342)"},
-	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the repository read's start (delivery/window_reconcile.go:851)"},
-	{Column: "merge_window_reconcile_attempts.attempted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a repository's read attempt (delivery/window_reconcile.go:716)"},
-	{Column: "merge_window_reconcile_attempts.first_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the attempt on a pass's first repository (delivery/window_reconcile.go:716)"},
+	{Column: "merge_window_repositories.read_at", Kind: identifierTreeGeneratedTime, Source: "the repository read's start (delivery/window_reconcile.go:873)"},
+	{Column: "merge_window_reconcile_attempts.attempted_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a repository's read attempt (delivery/window_reconcile.go:737)"},
+	{Column: "merge_window_reconcile_attempts.first_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the attempt on a pass's first repository (delivery/window_reconcile.go:737)"},
 	{Column: "merge_bot_staging_claims.claimed_at", Kind: identifierTreeGeneratedTime, Source: "now() of the staging claim (mergebot/mergebotstore/staging.go:329)"},
 	{Column: "merge_bot_staging_pushes.sent_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's send (mergebot/mergebotstore/staging.go:250)"},
 	{Column: "merge_bot_staging_pushes.completed_at", Kind: identifierTreeGeneratedTime, Source: "now() of a staging push's completion (mergebot/mergebotstore/staging_completion.go:18)"},
@@ -1066,8 +1066,8 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "merge_bot_stagings.ended_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's end (mergebot/mergebotstore/discard.go:35, landing.go)"},
 	{Column: "merge_bot_stagings.discarded_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a staging's discard (mergebot/mergebotstore/discard.go:47)"},
 	{Column: "merge_window_code_owners.read_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of the code-owners read (delivery/window_code_owners.go:73)"},
-	{Column: "pull_request_window_files.read_at", Kind: identifierTreeGeneratedTime, Source: "the change list's read (delivery/window_code_owners.go:395)"},
-	{Column: "merge_window_file_failures.failed_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a failed change list read (delivery/window_code_owners.go:352)"},
+	{Column: "pull_request_window_files.read_at", Kind: identifierTreeGeneratedTime, Source: "the change list's read (delivery/window_code_owners.go:416)"},
+	{Column: "merge_window_file_failures.failed_at", Kind: identifierTreeGeneratedTime, Source: "clock_timestamp() of a failed change list read (delivery/window_code_owners.go:373)"},
 	{Column: "merge_window_events.event_at", Kind: identifierTreeGeneratedTime, Source: "the journaled event's own time (store/migrations/20261217165232_merge_window_events.up.sql)"},
 	{Column: "pull_request_heads.checked_at", Kind: identifierTreeGeneratedTime, Source: "the head batch's moment (delivery/pull_request_heads.go:2120)"},
 	{Column: "pull_request_window_facts.mergeable_read_at", Kind: identifierTreeGeneratedTime, Source: "the mergeability read's moment (delivery/window_mergeable.go:26)"},
@@ -1076,7 +1076,7 @@ var identifierTreeOwnerGenerated = []identifierTreeGenerated{
 	{Column: "pull_request_window_facts.queue_retry_at", Kind: identifierTreeGeneratedTime, Offsets: []time.Duration{delivery.WindowReconcileInterval},
 		Source: "clock_timestamp() plus WindowReconcileInterval after a refused queue read (delivery/window_queue.go:77,87)"},
 	{Column: "pull_request_link_reads.due_at", Kind: identifierTreeGeneratedTime, Offsets: []time.Duration{0, time.Minute},
-		Source: "clock_timestamp(), or plus windowLinkRetryAfter (a minute) after a refused head repair (delivery/pull_request_heads.go:2147,2275; window_reconcile.go:306)"},
+		Source: "clock_timestamp(), or plus windowLinkRetryAfter (a minute) after a refused head repair (delivery/pull_request_heads.go:2147,2275; window_reconcile.go:327)"},
 }
 
 // identifierTreeOwnerReferences are columns that copy the ids another column mints with no
@@ -1164,7 +1164,7 @@ func identifierTreeSearchInputs(left, right any, binder *identifierIDBinder, win
 
 // The window head repair rows whose stored cause differs from GitHub's new one only in a lone CR
 // against a line feed, where the window's guard compares the stored cause with
-// windowStoredCause(new) (delivery/window_reconcile.go:1990), which converts on H alone. In the
+// windowStoredCause(new) (delivery/window_reconcile.go:2012), which converts on H alone. In the
 // (e) row H writes #44's stored cause again with its lone CR a line feed, where B finds GitHub's
 // text equal to what it stored and writes nothing. In the guard row B writes GitHub's lone CR over
 // the line feed stored, notifies and starts a judgement, where H finds the two equal once
@@ -1212,7 +1212,7 @@ func identifierTreeGuardWrite(extra int, b, h identifierTreeSide) func(table str
 			}
 			keys, err := identifierTreeGuardRows(more[i], role, state[extra], causes[extra])
 			if err == nil {
-				return [2][]string{keys, nil}[extra], [2][]string{nil, keys}[extra], role + "'s one extra write of #44's facts, the window guard's difference: it compares the stored cause with windowStoredCause of GitHub's (delivery/window_reconcile.go:1990)", nil
+				return [2][]string{keys, nil}[extra], [2][]string{nil, keys}[extra], role + "'s one extra write of #44's facts, the window guard's difference: it compares the stored cause with windowStoredCause of GitHub's (delivery/window_reconcile.go:2012)", nil
 			}
 			if refused == nil {
 				refused = err
