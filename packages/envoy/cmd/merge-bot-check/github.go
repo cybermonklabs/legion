@@ -163,10 +163,14 @@ func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, er
 }
 
 type artifact struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Expired   bool   `json:"expired"`
-	CreatedAt string `json:"created_at"`
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	Expired     bool   `json:"expired"`
+	CreatedAt   string `json:"created_at"`
+	WorkflowRun struct {
+		ID      int64  `json:"id"`
+		HeadSHA string `json:"head_sha"`
+	} `json:"workflow_run"`
 }
 
 func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]artifact, error) {

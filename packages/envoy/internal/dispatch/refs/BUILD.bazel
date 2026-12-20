@@ -18,6 +18,7 @@ go_library(
         "decision_nodes.go",
         "decisions_document.go",
         "documents.go",
+        "event_post_marks.go",
         "excerpts.go",
         "external_ref.go",
         "graph.go",
@@ -99,6 +100,8 @@ go_test(
         "decisions_document_test.go",
         "derived_test.go",
         "document_windows_owed_test.go",
+        "edges_block_ref_probe_test.go",
+        "edges_six_readers_test.go",
         "excerpt_marking_test.go",
         "excerpt_oracle_classes_test.go",
         "excerpt_oracle_test.go",
@@ -121,6 +124,7 @@ go_test(
         "item_windows_owed_test.go",
         "moment_seams_test.go",
         "one_hop_fixture_test.go",
+        "outgoing_rows_test.go",
         "owner_lock_test.go",
         "parallel_rule_test.go",
         "prefix_test.go",
@@ -150,8 +154,7 @@ go_test(
         "visibility_comparison_test.go",
         "windows_owed_backfill_test.go",
     ],
-    data = [
-        "//packages/envoy/internal/dispatch:tree",  # keep
+    data = glob(["testdata/**"]) + [
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
     embed = [":refs"],
