@@ -6,7 +6,7 @@ It must fail TestAHeadKeyThatAnswersNoMessageIsAbsentOnlyByItsStreamsInformation
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -98,2 +98,6 @@
+@@ -99,2 +99,6 @@
  	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
 +	// Control head-key-no-message-absent: a "no message" answer is the key absent.
 +	if errors.Is(err, bus.ErrNoMessage) {

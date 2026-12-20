@@ -15,7 +15,7 @@ It must fail TestEveryHeadOfARestoreIntoTheStoreAccountIsARecordOfItsEpoch:
  	"sync"
  	"time"
  
-@@ -227,6 +228,11 @@
+@@ -228,6 +229,11 @@
  	if !ok || origin.ConsumerHash == "" {
  		return SourcedHead{}, false, nil
  	}

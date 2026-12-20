@@ -86,13 +86,14 @@ type LeaderBucket struct {
 	Log *slog.Logger
 }
 
-// Value reads key's newest message at ContextRecordsStream's leader. A "no message" answer is no
-// proof of absence: a deposed leader's older store or a failed load gives it too. So after one, the
-// stream's information with the key's subject as its filter decides. Where it counts a message of
-// the key, the key is read once more, and a second "no message" is ErrKeyUnavailable, logged as an
-// error. Where it counts none, the key is absent only where its last sequence, which a stale server
-// gives only older, reaches revision; otherwise the read is an error, and the head waits for a read
-// that decides it.
+// Value reads key's newest message at ContextRecordsStream's leader: a delete or purge marker
+// (KV-Operation DEL or PURGE) is the key absent. A "no message" answer is no proof of absence: a
+// deposed leader's older store or a failed load gives it too. So after one, the stream's
+// information with the key's subject as its filter decides. Where it counts a message of the key,
+// the subject's newest message is read once more: a marker there is the key absent, with no alert,
+// and a second "no message" is ErrKeyUnavailable, logged as an error. Where it counts none, the key
+// is absent only where its last sequence, which a stale server gives only older, reaches revision;
+// otherwise the read is an error, and the head waits for a read that decides it.
 func (b LeaderBucket) Value(ctx context.Context, key string, revision uint64) ([]byte, bool, error) {
 	subject := "$KV." + native.ContextRecordsBucket + "." + key
 	msg, err := b.Client.LastBySubject(ctx, ContextRecordsStream, subject)
@@ -293,10 +294,13 @@ func (h *HeadRecords) Record(ctx context.Context, src protocol.Source, known *pr
 		digests = append(digests, touch.T)
 	}
 	rec.Texts = make(map[string]string, len(digests))
+	// The follows, the accepted topics and the change can each name one digest; it is read once.
+	tried := make(map[string]bool, len(digests))
 	for _, digest := range digests {
-		if _, done := rec.Texts[digest]; done {
+		if tried[digest] {
 			continue
 		}
+		tried[digest] = true
 		if text, ok := texts[digest]; ok {
 			rec.Texts[digest] = text
 			continue

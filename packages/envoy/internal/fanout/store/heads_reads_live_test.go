@@ -276,3 +276,73 @@ func TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAnswersNoMe
 		})
 	}
 }
+
+// R6's head-key read of a key the bucket deleted or purged: the read answers no message once, the
+// stream's information filtered to the key lists its marker, and the subject's newest message, read
+// once more, is the delete or purge marker. The key is absent, decided at that read, with no
+// further read and no alert: the record of the lost and kept mark holds no text or no scope from
+// the key, and the source before the mark is counted context_lost.
+func TestAHeadKeyWhoseStreamListsItsDeleteOrPurgeMarkerIsAbsentWithNoAlert(t *testing.T) {
+	r := newKeyReads(t)
+	bucket := r.w.bucket(t, native.ContextRecordsBucket)
+	firstPart := func(listenerwire.CatchupContextHead) uint64 { return 0 }
+	for i, row := range []struct {
+		name  string
+		key   func(*testing.T, protocol.ContextKey, listenerwire.CatchupContextHead) string
+		purge bool
+	}{
+		{name: "a followed topic's deleted text", key: topicKey(backfillTopic)},
+		{name: "a followed topic's purged text", key: topicKey(backfillTopic), purge: true},
+		{name: "a deleted authority part", key: partKey(firstPart)},
+		{name: "a purged authority part", key: partKey(firstPart), purge: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			l := r.lostContext(t, fmt.Sprintf("ses_marked_%d", i), backfillTopic, nil)
+			key := row.key(t, l.key, l.marked)
+			subject := "$KV." + native.ContextRecordsBucket + "." + key
+			original, err := r.client.LastBySubject(testnats.Context(t), store.ContextRecordsStream, subject)
+			if err != nil {
+				t.Fatalf("read %s before its removal: %v", key, err)
+			}
+			remove := bucket.Delete
+			if row.purge {
+				remove = bucket.Purge
+			}
+			if err := remove(testnats.Context(t), key); err != nil {
+				t.Fatalf("remove %s: %v", key, err)
+			}
+			status, err := r.client.StreamStatus(testnats.Context(t), store.ContextRecordsStream, subject)
+			if err != nil || status.Subjects[subject] != 1 {
+				t.Fatalf("the stream's information under %s counts %v, %v; want its marker listed", subject, status.Subjects, err)
+			}
+
+			once := fanouttest.NoMessageForKey(t, r.proxy, key, 1)
+			rec, err := r.adapter.Record(testnats.Context(t), l.mark, nil)
+			if err != nil || rec == nil {
+				t.Fatalf("the head at revision %d whose %s the stream lists by its marker read as %+v, %v; want it decided with the key absent", l.revision, key, rec, err)
+			}
+			testwait.Receive(t, "the proxy to answer the first read of "+key+" with no message", once.Replaced())
+			if n := once.Requests(); n != 2 {
+				t.Fatalf("the adapter read %s %d times, want the read and one read of the subject's newest message", key, n)
+			}
+			if alerts := fanouttest.KeyUnavailable(r.logs.Records(), key); len(alerts) != 0 {
+				t.Fatalf("the adapter reported %s unavailable %d times, want no alert for a key its marker shows absent", key, len(alerts))
+			}
+			if copied, lost := l.decideAt(t, rec); copied || !lost {
+				t.Fatalf("with %s absent, the source at %d is copied: %t, counted context_lost: %t; want it counted", key, l.source.Seq, copied, lost)
+			}
+			once.Release()
+
+			if _, err := bucket.Put(testnats.Context(t), key, original.Data); err != nil {
+				t.Fatalf("restore %s: %v", key, err)
+			}
+			rec, err = r.adapter.Record(testnats.Context(t), l.mark, nil)
+			if err != nil || rec == nil {
+				t.Fatalf("read the head again after %s was restored: %+v, %v", key, rec, err)
+			}
+			if copied, lost := l.decideAt(t, rec); !copied || lost {
+				t.Fatalf("after %s was restored, the source at %d is copied: %t, counted context_lost: %t; want it copied and not counted", key, l.source.Seq, copied, lost)
+			}
+		})
+	}
+}

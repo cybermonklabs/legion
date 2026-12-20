@@ -6,7 +6,7 @@ It must fail TestAHeadKeyItsStreamListsIsReadAgainAndIsUnavailableWhenItStillAns
 
 --- a/packages/envoy/internal/fanout/store/heads.go
 +++ b/packages/envoy/internal/fanout/store/heads.go
-@@ -109,2 +109,4 @@
+@@ -110,2 +110,4 @@
  		}
 +		// Control head-key-one-not-found-absent: one "no message" of a listed key is the key absent.
 +		return nil, false, nil
