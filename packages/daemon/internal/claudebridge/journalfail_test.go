@@ -215,7 +215,7 @@ func TestAnUnwritableJournalAnswersTheFramesQueuedBeforeIt(t *testing.T) {
 					// which the clock has passed.
 					switch {
 					case kind.marked && kind.person:
-						got, answered := inbox.answerWithin(5 * time.Second)
+						got, answered := inbox.answerWithin(dueWait)
 						if !answered || got.ID != "send" || got.OK || got.Code != codeFrameUnrecorded || !strings.HasSuffix(got.Error, "; it was not handed over") {
 							t.Fatalf("the queued Send got %+v (answered %t), want refused %s, saying it was not handed over", got, answered, codeFrameUnrecorded)
 						}

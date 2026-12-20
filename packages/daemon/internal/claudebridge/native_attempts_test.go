@@ -43,21 +43,26 @@ func (c *inboxClient) attemptLine(id, uuid, legacy, content string) {
 	c.writeLine(line)
 }
 
+// refuses is whether a refuses delivery id with code and a reason.
+func (a stopWireAnswer) refuses(id, code string) bool {
+	return a.ID == id && !a.OK && a.Code == code && a.Error != "" && a.Outcome == "" && a.Withdrawn == nil
+}
+
 // refusedAs reads the inbox's next answer, which must refuse delivery id with code and a reason.
 func (c *inboxClient) refusedAs(id, code string) {
 	c.t.Helper()
 	var got stopWireAnswer
 	c.readLine(&got)
-	if got.ID != id || got.OK || got.Code != code || got.Error == "" || got.Outcome != "" || got.Withdrawn != nil {
+	if !got.refuses(id, code) {
 		c.t.Fatalf("delivery answer %+v, want %s refused with code %q and a reason", got, id, code)
 	}
 }
 
-// refusedWithin is refusedAs for a refusal that is due, waiting within's few seconds for it.
+// refusedWithin is refusedAs for a refusal that is due, waiting dueWait for it.
 func (c *inboxClient) refusedWithin(id, code string) {
 	c.t.Helper()
-	got, answered := c.answerWithin(5 * time.Second)
-	if !answered || got.ID != id || got.OK || got.Code != code || got.Error == "" || got.Outcome != "" || got.Withdrawn != nil {
+	got, answered := c.answerWithin(dueWait)
+	if !answered || !got.refuses(id, code) {
 		c.t.Fatalf("delivery answer %+v (answered %t), want %s refused with code %q and a reason", got, answered, id, code)
 	}
 }

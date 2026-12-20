@@ -806,12 +806,15 @@ func TestARestartDoesNotHandOverAFrameAStopTargeted(t *testing.T) {
 	}
 }
 
-// within fails t unless holds comes true within five seconds, a bound far past the milliseconds
-// the bridge takes, so a bridge that never does it fails at once rather than at the binary's deadline.
+// dueWait bounds a wait for a step the bridge owes now: five seconds, far past the milliseconds the
+// bridge takes, so a bridge that never does it fails at once rather than at the binary's deadline.
+const dueWait = 5 * time.Second
+
+// within fails t unless holds comes true within dueWait.
 func within(t *testing.T, r *rig, what string, holds func() bool) {
 	t.Helper()
-	if !testwait.Holds(5*time.Second, 5*time.Millisecond, holds) {
-		t.Fatalf("waited 5s for %s; the bridge logged:\n%s\nClaude Code read:\n%s", what, r.log, claudeRead(r.recorded()))
+	if !testwait.Holds(dueWait, 5*time.Millisecond, holds) {
+		t.Fatalf("waited %s for %s; the bridge logged:\n%s\nClaude Code read:\n%s", dueWait, what, r.log, claudeRead(r.recorded()))
 	}
 }
 

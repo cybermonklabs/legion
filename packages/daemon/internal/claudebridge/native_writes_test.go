@@ -1111,14 +1111,14 @@ func (r *rig) readFails(path string, n int) {
 	r.failRead(path, r.transcriptRead(path), n)
 }
 
-// readFailsWithin is readFails for a read the rig's clock has made due: it waits within's few
-// seconds for the bridge to open the transcript, so a bridge that never reads again fails at once
-// rather than at the binary's deadline.
+// readFailsWithin is readFails for a read the rig's clock has made due: it waits dueWait for the
+// bridge to open the transcript, so a bridge that never reads again fails at once rather than at
+// the binary's deadline.
 func (r *rig) readFailsWithin(path string, n int) {
 	r.t.Helper()
-	reading, opened := r.transcriptOpened(path, 5*time.Second)
+	reading, opened := r.transcriptOpened(path, dueWait)
 	if !opened {
-		r.t.Fatalf("waited 5s for the bridge to open the native transcript for the read due on its clock; the bridge logged:\n%s\nClaude Code recorded:\n%s", r.log, r.recorded())
+		r.t.Fatalf("waited %s for the bridge to open the native transcript for the read due on its clock; the bridge logged:\n%s\nClaude Code recorded:\n%s", dueWait, r.log, r.recorded())
 	}
 	r.failRead(path, reading, n)
 }
