@@ -184,7 +184,7 @@ func burstableLiveRuntime(ctx context.Context, cfg config.Config, rc *rest.Confi
 	if cfg.LeakCheck, err = liveLeakCheckSetting(); err != nil {
 		return nil, sandbox.Options{}, err
 	}
-	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), log)
+	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
 		return nil, sandbox.Options{}, fmt.Errorf("sandboxOptions: %w", err)
 	}
@@ -243,7 +243,7 @@ func serveLiveLeakCheck(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, setting.Repository.Owner(), []string{"legion"})
+	lease, err := outboxTokens{}.ReadToken(context.Background(), appauth.Implement, setting.Repository.Owner())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +309,7 @@ func liveProvidersSecret(cfg config.Config, log *slog.Logger) (*corev1.Secret, e
 	if err != nil {
 		return nil, err
 	}
-	opts, err := sandboxOptions(cfg, k, project, sandbox.DispatchCredential{Bearer: "placeholder-dispatch-token"}, lookup(nil), log)
+	opts, err := rigSandboxOptions(cfg, k, project, lookup(nil), log)
 	if err != nil {
 		return nil, fmt.Errorf("sandboxOptions: %w", err)
 	}
@@ -459,8 +459,20 @@ func (firstLaunchStore) IssuesClaims(context.Context, string, []string) ([]super
 func (firstLaunchStore) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
 	return supervise.Claim{}, false, nil
 }
+func (firstLaunchStore) LongClaimIssues(context.Context, string, int) ([]string, error) {
+	return nil, nil
+}
 func (firstLaunchStore) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
+}
+func (firstLaunchStore) GatewayClass(context.Context, string, string) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
+}
+func (firstLaunchStore) GatewayClasses(context.Context, string) (map[string]runtime.GatewayClass, error) {
+	return nil, nil
+}
+func (firstLaunchStore) RaiseGatewayClass(context.Context, string, string, int64, bool) (runtime.GatewayClass, error) {
+	return runtime.GatewayClass{}, nil
 }
 
 // publicCloneTokens is the provisioning token for a public repository, which GitHub never asks

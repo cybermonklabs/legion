@@ -24,6 +24,18 @@ The arm64 legs restore go-daemon, then go-envoy-test, and the elan home before t
 All legs use setup-bazel's shared repository cache and R2 remote cache, with no Bazel disk cache or disk-cache fill.
 The actual repository-cache and remote-cache behavior is described in [the cache notes](ci-caches.md#the-bazel-caches).
 
+## The build graph for the tests that read it
+
+A test that reads the build graph names `GRAPH_TEST_ENV` of `bazel/staged_graph.bzl` in its `env_inherit`, and its own leg makes the graph.
+After Bazel is set up, "Read whether this leg runs a test that reads the build graph" reads the leg's entry in `selection.json` and writes its `graph` output as `true` where `env_inherit` holds `CI_SIZE_GRAPH`, else `false`.
+"Write the build graph for this leg's tests that read it" runs only under `if: steps.graph-tests.outputs.graph == 'true'`.
+It runs `.github/scripts/ci-graph.sh /tmp/ci-graph.jsonl` and appends what `ci-graph.sh --env /tmp/ci-graph.jsonl` prints to `$GITHUB_ENV`: `CI_SIZE_GRAPH`, `CI_SIZE_TREE_DIGEST` and `CI_SIZE_INPUT_DIGEST`, which the script's header describes.
+Every other leg makes no graph, and no job uploads or downloads one.
+The path is the same literal on a host runner and in test-browser's container, since each such test inherits it, so it is in the test's key.
+The test's harness calls `staged_graph()` of `bazel/staged_graph.py` first: it refuses an unset graph or digest, a digest other than what `ci-graph.sh --env` gives in the test's checkout, and a graph whose tree record names another tree, so a cached result stands only for the tree, the modes and the graph it read.
+The query asks for no target's dependencies, so Bazel fetches only the rule repositories that BUILD files load.
+A failed graph fails the step before the leg's tests, and the merge bot reads that as a setup failure (`stagingSetupSteps` in `packages/envoy/internal/dispatch/mergebot/staging_recovery.go`), as it reads a failed "Set up Bazel".
+
 ## Restore ordering
 
 An extracting cache restore runs before every step that can write a path it restores, including a test or script that starts host Go.
@@ -52,6 +64,7 @@ Both ordinary and fresh execution use this same frozen configuration.
 `ordinary` runs `bazel --bazelrc=$RUNNER_TEMP/runtime.bazelrc test --config=ci` over the exact part.
 A dispatch with `fresh: true` adds `--nocache_test_results` without changing selection.
 The script records Bazel's exit status and continues so evidence can be kept and the verdict can judge the BEP.
+`--config=ci` gives Bazel `--keep_going` (`.bazelrc`), so a failed build stops no other target of the part (a failing test never did: `--test_keep_going` is Bazel's default): the targets it does not reach still run, and those it reaches are FAILED TO BUILD. One run reports every failing test, and the verdict still fails the leg on each; a crash or an interrupt still ends the run.
 
 `evidence`, under `!cancelled()`, copies each result's test.log, test.xml and test.outputs beside `ordinary/bep.json` before another invocation can overwrite bazel-testlogs.
 It writes test-results.jsonl with executed, locally reused or remotely reused provenance.
@@ -113,8 +126,9 @@ That writes the leg's failed-target file, in the format `packages/envoy/internal
 The step uploads it alone as `bazel-failed-<check run id>`.
 A file that cannot show every failed target and the files it reads says so (`complete: false`, with the reason), and no reader admits the leg on it.
 A failed target whose files did not all read (its query missing, a path the checkout does not hold, the tools' query unreadable) is left out of the file: the bot removes a member that a failed target names alone, and what did not read could hold a second member's change.
-So is a target the verdict does not show failing: a test that never ran (`bazel test` stops a leg's other tests at a build failure) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
-The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), or gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
+So is a target the verdict does not show failing: a test that never ran (a run cut or crashed before it) or a pass whose evidence is incomplete names nothing a member broke, so the file leaves it out and is not complete, and the bot names no member from a target whose status is not a failed one (`FailedStatuses`).
+Under `--keep_going` a failed build leaves every other target a result, so a run whose only failures are FAILED TO BUILD can give a complete file: each target that failed to build names the members whose change reaches it, and a build failure no member reaches is one the group did not cause.
+The format is version 2 (`FailedTargetsVersion`): the file is also not complete where a failed test can fail from a state no input shows, by a tag or attribute that runs it outside Bazel's sandbox (`no-sandbox`, `local`, `local = True`), lets it reach the network (`requires-network`), gives it a server the job's tests share (`job-service=<service>`, `bazel/go/services.bzl`), or marks its result as one its inputs do not decide (`external`, which `service_test_tags` keeps on a service owner whose sandbox exits it takes away, since its tests still read the checkout and the host's tools). `leg-failed-targets.sh` reads those from one more query, of the failed targets' own rules. Such a target stays in the file, so a member whose change reaches it still leaves. The bot reads a version-1 file as incomplete.
 The file is compact JSON within the bot's 32 MiB (`FailedTargetsLimit`); past it the writer keeps the failed targets whose entries are smallest that fit and marks the file not complete, so the bot still reads it, and lands no group on it, instead of retrying a read error. A target it keeps still names a member whose change reaches it alone.
 
 ci-ok reads these files to tell a failure the group did not cause from one it did ([a failure the group did not cause](ci-job-targets.md#a-failure-the-group-did-not-cause)); the merge bot reads the same artifact. Only a merge group lands on that pass: the bot still splits a staging group whose run concluded failure.
@@ -133,6 +147,7 @@ The largest actions now reserve what they were measured to use:
 - The tests whose own binaries were measured largest reserve it with a `resources:memory:<MB>` tag: `//packages/envoy/internal/dispatch/api:api_test` (7.1 GB) and `//packages/envoy/cmd/listener:listener_test` (4.7 GB).
 - The darwin vets of the envoy and daemon modules, whose `go vet` compiles several of their packages at once, run alone (`exclusive`), as the infra module's already did.
 - A test that runs the host go compiles inside the one slot its own test holds, so Bazel's accounting does not see those compiles: in run 49293949881 two of them reached 7.2 and 4.6 GB and the leg swapped until it lost its runner. `.bazelrc#build:ci --local_resources=memory=8000` leaves half the runner's memory for them, and an action whose own reservation is larger still runs, alone. The legs also restore the go-envoy-race cache, so the race builds the forced-order tests make are not compiled from nothing.
+- bazel-remote, the job's remote cache server (`.github/actions/setup-bazel/remote-cache.sh`), runs outside Bazel's accounting as well. It keeps buffers for each blob read in flight (a read buffer of up to 2 MiB, gRPC's send buffer and a zstd decoder), and Bazel asks for every input a local action lacks at once, with up to 10,000 calls in flight by default. On 2026-12-17 five legs swapped and lost their runner after bazel-remote peaked at 7.1 to 10.0 GiB, with the swap full and under 1.8 GiB available at their last machine line (runs 49992365042, 49992367099, 50059635922, 50061574830 and 50078260347); the Bazel server (1.4 to 2.2 GiB), host-go compiles (up to 2.5 GiB) and links (up to 3.6 GiB) ran beside it. The start lets each Bazel command hold at most 100 calls to the cache at once (`--remote_max_connections=1` and `--remote_max_concurrency_per_connection=100`, [How many actions Bazel runs at once](ci-caches.md#how-many-actions-bazel-runs-at-once)).
 
 Each ordinary run logs a machine line every 15 s, with each large process's Bazel test (`TEST_TARGET`, read from it or its nearest ancestor) and, for a Go compiler, its package, so the next run that comes near the runner's memory names what held it.
 

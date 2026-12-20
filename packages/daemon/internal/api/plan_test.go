@@ -992,8 +992,7 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 			statuses.givePlan(planDoc, 4, taskBlock("a", "implementer reviewer"))
 			recorder := registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 4)
 			if tc.refusal.Reasons != nil {
-				assertPlanRefused(t, recorder, PlanReason{Task: "a", Reason: "task a is running, so a later version can change only its text. " +
-					"Stop it with stop_task before you change any other part of it or remove it."})
+				assertPlanRefused(t, recorder, PlanReason{Task: "a", Reason: "task a is running, so a later version can change only its text."})
 				return
 			}
 			refusedSaying(t, recorder, tc.refusal.Status, tc.refusal.Code, tc.refusal.Message)
@@ -1054,8 +1053,11 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 // A plan names the owner that gave it: the architect of tree LEGION-208 gives a plan for
 // LEGION-209 before releasing it, and the fact names that architect. Once LEGION-209 is admitted
 // again as a root of its own, the plan is its new architect's to give: that architect's plan is
-// recorded at the issue's run, naming it, and the first architect, whose tree the issue has left,
-// is refused.
+// recorded at the issue's run, naming it. Dispatch still puts LEGION-209 under LEGION-208, so the
+// first architect's next give reaches the workflow at generation 0, naming LEGION-208 as the tree
+// whose release would have to take the issue (intake.PlanGiven.Adopting). The workflow refuses it
+// for a root handed over as a root of its own (workflow's releasedToFirstStep, AdoptionRefusal),
+// which TestAPlanGivenBeforeAParkedTreesMembersReleaseIsTheOneItsFirstStepRuns holds on the engine.
 //
 // This is the route's half: that the first step of the re-admitted root
 // takes no plan of an earlier owner — the default steps or its own owner's plan, the log line and
@@ -1080,12 +1082,16 @@ func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
 	if recorder := registerPlan(h, owner.grant(t), "LEGION-209", childDoc, 2); recorder.Code != http.StatusOK {
 		t.Fatalf("the new owner's plan = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	refusedSaying(t, registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3), http.StatusForbidden, "ISSUE_OUTSIDE_TREE",
-		"issue is outside the architect tree")
+	if recorder := registerPlan(h, earlier.grant(t), "LEGION-209", childDoc, 3); recorder.Code != http.StatusOK {
+		t.Fatalf("the first owner's give after the issue left its tree = %d %s, want it handed to the workflow", recorder.Code, recorder.Body)
+	}
 
+	adopting := givenPlan("LEGION-209", 0, earlier.token, childDoc, 3, implementerReviewer...)
+	adopting.Adopting = "LEGION-208"
 	want := []intake.Fact{
 		givenPlan("LEGION-209", 0, earlier.token, childDoc, 1, implementerReviewer...),
 		givenPlan("LEGION-209", 1, owner.token, childDoc, 2, implementerReviewer...),
+		adopting,
 	}
 	if got := facts.recorded(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("facts = %#v, want %#v: each plan naming the owner that gave it", got, want)

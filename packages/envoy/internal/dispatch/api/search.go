@@ -21,9 +21,10 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -69,11 +70,12 @@ const (
 	// found by its spec alone, and a hit at the floor (0.10) beside the weakest keyword hit
 	// there is, so meaning fills what the words miss without displacing an exact match.
 	searchMeaningWeight = 0.4
-	// searchOwnKeyLead is what q.own_key is worth: an issue whose key is the whole query leads
-	// the page, since ts_rank_cd scores its own key no higher than the title of another issue
-	// citing it (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every score the legs can
-	// reach together, (searchKeywordWeight + searchMeaningWeight) / (searchFusionK + 1), about
-	// 0.023, so the lead is absolute rather than one more term to be outweighed.
+	// searchOwnKeyLead is what q.own_key is worth: an issue the query names by key
+	// (searchOwnIssueKeys) leads the page, since ts_rank_cd scores its own key no higher than the
+	// title of another issue citing it (TestSearchListsAnIssueFirstForItsOwnKey). 1 is above every
+	// score the legs can reach together, (searchKeywordWeight + searchMeaningWeight) /
+	// (searchFusionK + 1), about 0.023, so the lead is absolute rather than one more term to be
+	// outweighed.
 	searchOwnKeyLead = 1.0
 	// searchAuthorMax bounds the author filter's value, in UTF-16 units as every other cap on
 	// this route counts: 320 is the longest address RFC 5321 allows, and an author is a person's
@@ -83,6 +85,27 @@ const (
 	// Past it, or any other embedder failure, search answers keyword-only and says so (LEGION-549)
 	// rather than making every search wait indefinitely on a degraded embedder.
 	searchEmbedTimeout = 3 * time.Second
+	// searchEmbedWaitReserve is the part of a search's bound that the wait for its query embedding
+	// leaves the page statement (queryEmbedding.collect): a search of the present collects the
+	// embedding in its open transaction, after its read and capped count, and the page statement
+	// runs in that transaction after it. An embedding that has not answered when only this much of
+	// the bound is left is ended, and the search answers by keywords from its read. With
+	// production's 15 s bound the embedding's own 3 s bound (searchEmbedTimeout) ends it first,
+	// so the reserve binds only a bound under about 4.7 s; what holds production's transaction to
+	// its bound is the page statement's timeout after the wait (runMeaningSearch). 1.7 s is the
+	// cold meaning page statement after the candidate walk of #8323, which is not merged yet, on
+	// #8323's recipe fixture at production's 0.687 ms per cold read (dispatch://LINUX-2878); the
+	// statement this code runs reads 14.7 to 17.2 s cold there, which no reserve within the bound
+	// leaves room for, and 0.30 to 0.44 s warm.
+	searchEmbedWaitReserve = 1700 * time.Millisecond
+	// searchEmbedBudget bounds how long an interactive search waits for its query embedding,
+	// measured from the embedding's start. If the keyword read and capped count finish later, the
+	// search also accepts an embedding that answered before they finished. Otherwise it cancels
+	// the embedding and returns the keyword result (queryEmbedding.collect). The two query calls
+	// are hedged; production records must establish their same-query latency and loss rates.
+	// Answer runs (waitForMeaning) do not use this budget: their embedding is bounded by its own
+	// timeout and the run's deadline.
+	searchEmbedBudget = 900 * time.Millisecond
 	// searchMeaningFloor is the lowest cosine similarity a meaning-leg row may score to reach legs
 	// at all: below it, a row is noise, not a weak match, and letting it through would put a row
 	// the query means nothing to on the page, where every row is read as an answer, and give it
@@ -104,8 +127,9 @@ const (
 	// long document holds hundreds of them, and at a candidate depth of SearchKindDepth its
 	// windows alone fill the arm, which then yields that one document and every other document
 	// the query matches is lost. Ten times the depth leaves room for a thousand windows, which
-	// is the one document's hundreds and the rest of the page's items beside them, and the arm
-	// still reads them through embeddings_cosine, nearest first.
+	// is the one document's hundreds and the rest of the page's items beside them. No statement of
+	// this build runs a document or comment window arm (searchMeaningUnindexedKinds), so none reads
+	// embeddings_cosine, which this release drops (store.RetiredIndexes).
 	searchWindowCandidates = 10 * contracts.SearchKindDepth
 )
 
@@ -666,10 +690,10 @@ const (
 	searchMeaningSeenParamUntil = searchMeaningSeenParam + 1
 )
 
-// searchQOpener opens search's statements with the query's tsquery, first term, own keys,
-// filters, the caller's viewer and the project it names. base is the first of its four
-// parameters. Meaning statements inline q so a custom plan can fold inactive filters before
-// costing vector walks.
+// searchQOpener opens search's statements with the query's tsquery (websearch_to_tsquery of the
+// query as searchWebsearchText gives it), first term, own keys, filters, the caller's viewer and
+// the project it names. base is the first of its four parameters. Meaning statements inline q so a
+// custom plan can fold inactive filters before costing vector walks.
 func searchQOpener(base int, inline bool) string {
 	return searchQOpenerIn(base, searchSince, inline, searchOneProject)
 }
@@ -690,11 +714,11 @@ func searchQOpenerIn(base int, window searchWindow, inline bool, projects search
 		materialization = "not materialized "
 	}
 	return fmt.Sprintf(`
-with q as %[6]s(select websearch_to_tsquery('english', $1) as tsq,
+with q as %[6]s(select websearch_to_tsquery('english', %[8]s) as tsq,
          $4::text as term, $%[1]d::text[] as own_keys,
          $%[2]d::text as status_filter, $%[3]d::text as author_filter, $%[4]d::timestamptz as updated_since%[5]s,
-         $%[7]d::jsonb as viewer, %[8]s as projects),
-`, base, base+1, base+2, base+3, until, materialization, viewer, projects.parameter())
+         $%[7]d::jsonb as viewer, %[9]s as projects),
+`, base, base+1, base+2, base+3, until, materialization, viewer, searchWebsearchText, projects.parameter())
 }
 
 // searchViewer is the caller's viewer as an arm reads it: q's own column, read once for the
@@ -1062,10 +1086,10 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.keywordUntil = keyword(searchOneProject, searchUntil, searchSeenParamUntil)
 	pair.keywordSeveralUntil = keyword(searchSeveralProjects, searchUntil, searchSeenParamUntil)
 	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25RescoreDepth)
-		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25RescoreDepth)
+		pair.bm25Read[path], pair.bm25ReadNames[path] = searchBM25ReadSQL(searchOneProject, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveral[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchSince, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadUntil[path], _ = searchBM25ReadSQL(searchOneProject, searchUntil, k, missing, path, searchBM25ProductionDepths)
+		pair.bm25ReadSeveralUntil[path], _ = searchBM25ReadSQL(searchSeveralProjects, searchUntil, k, missing, path, searchBM25ProductionDepths)
 	}
 	count := func(projects searchProjectScope, window searchWindow) string {
 		if missing.Has(searchBM25CountIndex) {
@@ -1294,8 +1318,7 @@ var searchClientConnectionCheck = `set local client_connection_check_interval = 
 // error - pgx answers that with the context's error - so a caller that tells a timeout from a
 // failure has to read the error as well as its context (relatedMeaningStage, searchFailed).
 func searchStatementEnded(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "57014"
+	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled)
 }
 
 // errSearchTimedOut is what runSearch answers, wrapped around Postgres's own error, when Postgres
@@ -1344,13 +1367,14 @@ func searchEndedAt(err error, bound time.Duration) error {
 // handler answers it as it answers every request whose client closed it. Any other error is
 // answered as it came.
 func searchFailed(ctx context.Context, err error) error {
-	if !searchStatementEnded(err) {
+	switch store.ReadCancellation(ctx, err) {
+	case store.TimedOut:
+		return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
+	case store.CallerLeft:
+		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
+	default:
 		return err
 	}
-	if ctx.Err() != nil {
-		return fmt.Errorf("dispatch search: %w: %w", ctx.Err(), err)
-	}
-	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
 // beginMeaningScan opens a related-item check's bounded meaning transaction: searchMeaningScan
@@ -1397,8 +1421,9 @@ func (p searchParameters) countScan() []string {
 // project or several runs at (countBM25, which says why the count alone runs at it), so its bitmap
 // of the GIN index (searchBM25CountSQL) of every project's rows that hold a word of the query stays
 // exact: lossy, it makes the count test the words again on every row of each lossy block.
-// cmd/dispatch/README.md's keyword search section holds the measurement, the choice of 16 MB, why a
-// search of every project keeps the default and the memory it can take.
+// The "Ranking and paging" section of docs/site/src/content/docs/dispatch/server/search.md holds
+// the measurement, the choice of 16 MB, why a search of every project keeps the default and the
+// memory it can take.
 const searchCountWorkMemSize = "16MB"
 
 // searchCountWorkMem and searchCountWorkMemReset set the count's work_mem and set it back (countBM25).
@@ -1481,8 +1506,9 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 // `order by embedding <=> $9 limit n`, which pgvector's HNSW index serves directly
 // (TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan), rather than joining meaning rows into
 // one shared window spanning every kind, which would force a sequential scan of embeddings once
-// per leg. The document and comment arms walk embeddings_cosine, which holds every kind's vectors
-// and most of them theirs. The issue, ask and message arms each have the HNSW index of its own
+// per leg. The document and comment arms are written for embeddings_cosine, which held every kind's
+// vectors; no statement of this build runs them (searchMeaningUnindexedKinds), and this release
+// drops that graph (store.RetiredIndexes). The issue, ask and message arms each have the HNSW index of its own
 // kind's vectors alone (migrations 20261206023335 to 20261206023337) to walk, because in the
 // shared graph such a kind is a small share - 0.6%, 0.75% and 2.2% of production's 3,471,625
 // vectors on 2026-12-06 - and the planner sorted every vector of it exactly instead: about 1.14
@@ -2243,10 +2269,12 @@ func searchMeaningIssueArmJoined(scope meaningProjectScope, window searchWindow,
 //
 // This arm is written apart from the three window arms beside it because its order differs
 // from theirs and that order is the whole of it: it takes the nearest comment windows through
-// the index first - under `embedding is not null`, which is embeddings_cosine's own partial
+// the index first - under `embedding is not null`, which was embeddings_cosine's own partial
 // predicate, and the kind, model and project filters, which the scan applies as it walks, so
 // the ordering stays the index's to serve - and joins comments, issues, artifacts and projects
-// above that limit, for the row's own fields alone.
+// above that limit, for the row's own fields alone. No statement of this build runs it
+// (searchMeaningUnindexedKinds), and this release drops embeddings_cosine (store.RetiredIndexes):
+// the test that keeps checking its join order builds the graph again in its own clone.
 //
 // That join is a filter as well as a read: `join comments` drops a window whose comment row is
 // gone, and above the limit it drops it after the window has taken a place in the candidate set,
@@ -2396,11 +2424,13 @@ const searchMeaningCommentJoinedProjection = `meaning_comment as (
 // documents or both, answered by keywords while every meaning slot is held (runSearch);
 // keyword-degraded is that statement because no embedder answered; and the three meaning shapes
 // name meaningStatementFor's three statements.
-// A search at a cut names the same two keyword shapes for the keyword statement at the cut
-// (searchAsOfQuery), and for meaningStatementAtACut's two statements, which it runs in place of
-// meaningStatementFor's three, meaning-as-of for searchAsOfMeaningQuery and meaning-as-of-scoped for
-// searchAsOfMeaningScopedQuery. A query of stop words alone, which runs no statement, names
-// searchShapeNone.
+// A search at a cut names keyword, keyword-degraded and keyword-busy (below) for the keyword
+// statement at the cut (searchAsOfQuery), and keyword for searchAsOfKeywordQuery, which a search at
+// a cut whose kinds are comments, documents or both alone runs with no meaning slot and no
+// embedding call; for meaningStatementAtACut's two statements, which it runs in place of
+// meaningStatementFor's three, it names meaning-as-of for searchAsOfMeaningQuery and
+// meaning-as-of-scoped for searchAsOfMeaningScopedQuery. A query of stop words alone, which runs
+// no statement, names searchShapeNone.
 //
 // keyword-busy is the keyword statement an interactive search runs because every meaning slot
 // stayed held through its wait for one (runKeywordBusy), whether that answered hits or 503
@@ -2616,9 +2646,9 @@ func searchTextProblem(searchText string) *apiError {
 // is too complex" by the release that renamed it. The query is the person's to shorten, so search
 // answers 400 rather than a failure of its own (searchAnswer).
 func searchQueryTooComplex(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) &&
-		(pgErr.Code == "XX000" && pgErr.Message == "tsquery stack too small" || pgErr.Code == "54000" && pgErr.Message == "tsquery is too complex")
+	s := store.ReadSQLState(err)
+	return s.Is(pgerrcode.InternalError) && s.PgError().Message == "tsquery stack too small" ||
+		s.Is(pgerrcode.ProgramLimitExceeded) && s.PgError().Message == "tsquery is too complex"
 }
 
 // searchAnswer is what both versions of the search route answer for parameters, once each has
@@ -2720,11 +2750,14 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 // stopword-only or operator-only query never pays for an embedding it would throw away. At a cut the
 // numnode round trip also reads whether any plain word gives a lexeme (stopWordsOnly), which chooses
 // the post pipeline (ranksFirstAtACut). At the present, the engine reading supplies numnode.
-// A query naming an issue by key answers it even when no lexeme matches, so the numnode check is
-// skipped: the key forms need no statement at all (searchOwnIssueKeys), and typing a key is what
-// the bar does on every keystroke. Nor does such a query need the lexeme read: the
-// plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
-// tries meaning search first when an embedder is configured. It falls back to keywords if the
+// A query that is wholly a key naming an issue answers it even when no lexeme matches, so the
+// numnode check is skipped: the key forms need no statement at all (searchOwnIssueKeys), and
+// typing a key is what the bar does on every keystroke. Nor does such a query need the lexeme
+// read: the plain word that holds its key's number gives a lexeme, so its words alone choose
+// rightly. A longer query that names keys among its words takes both reads as any query does, so
+// its key words never make a query of no lexeme answer.
+//
+// It tries meaning search first when an embedder is configured. It falls back to keywords if the
 // embedding fails, if every meaning slot stays held through an interactive search's wait for one
 // (runKeywordBusy), or if PostgreSQL times out the meaning statement and a bounded keyword read
 // finds results; at a cut the two statements share the bound (searchBoundsAtACut). An empty or
@@ -2799,14 +2832,14 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}
 	}
 	step := trace.start(searchStepKeys)
-	keys, err := s.searchOwnIssueKeys(ctx, parameters.text, parameters.numberScope())
+	keys, readWords, err := s.searchOwnIssueKeys(ctx, parameters)
 	step.endWith(ctx, err)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
 	parameters.ownKeys = keys
-	if len(keys) == 0 {
-		const nodesSQL = "select numnode(websearch_to_tsquery('english', $1))"
+	if readWords {
+		const nodesSQL = "select numnode(websearch_to_tsquery('english', " + searchWebsearchText + "))"
 		var nodes int
 		step := trace.start(searchStepNumnode)
 		if parameters.versions == nil {
@@ -2887,7 +2920,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 				// run collects the vector once the read, and the capped count after it, have
 				// answered; one whose embedding fails answers by keywords from that read
 				// (runMeaningSearch).
-				embedding = s.startQueryEmbedding(ctx, parameters.text)
+				embedding = s.startQueryEmbedding(ctx, parameters)
 				defer embedding.finish()
 			} else if vector, err := s.embedQuery(ctx, parameters.text); err != nil {
 				slog.Warn(searchEmbeddingUnavailableLine, "error", err)
@@ -3378,7 +3411,11 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	degraded := ""
 	var arguments []any
-	if vector, err := embedding.collect(); err != nil {
+	// The embedding is collected in this open transaction, since the page statement must read the
+	// read's snapshot, so the wait is held to the search's bound less what the page statement needs
+	// (collect, searchEmbedWaitReserve).
+	vector, waited, err := embedding.collect(read.deadline.Add(-searchEmbedWaitReserve))
+	if err != nil {
 		slog.Warn(searchEmbeddingUnavailableLine, "error", err)
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
@@ -3386,6 +3423,14 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
+	}
+	if waited {
+		// countBM25 bounded the page statement to what the bound left when the count ended; the
+		// wait since spent part of it, so the page statement takes only what is left, and the read,
+		// the wait and the page statement together stay within the one bound.
+		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
 	}
 	if parameters.versions == nil {
 		// The page's keyword arms trust the read's access and delete filters (searchBM25Legs), so
@@ -3521,14 +3566,16 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // failure is logged rather than swallowed: a progress row this process cannot read is a fact
 // about the deployment, not about this request.
 //
-// The read runs inside a savepoint of its own (pgx opens one per nested Begin) because a
+// The read runs inside a savepoint of its own (embeddingProjectKeysFilledSavepoint) because a
 // failure the server raises aborts the transaction it is raised in, and that is the
 // transaction the meaning statement is about to run on: without the savepoint the promise
 // above is not kept, and the search answers 500 rather than the joined statement's page. Both
 // failures were measured that way at this change's head (INFRA-988) - the progress table
 // missing, and a value this process cannot scan, whose first search on each pooled connection
 // met `cached plan must not change result type` (SQLSTATE 0A000), which pgx does not retry
-// inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was.
+// inside a transaction. Rolling back to the savepoint leaves the transaction exactly as it was,
+// and releasing it then hands the caller the transaction itself, not a subtransaction of it
+// (endEmbeddingProjectKeysFilledRead).
 //
 // A missing table is not a binary newer than its database: the boot migrates before it serves
 // (cmd/dispatch/startup_database.go), so a process that serves a search has applied every migration it
@@ -3543,15 +3590,16 @@ func meaningStatementAtACut(parameters searchParameters, filled bool) (statement
 // seconds before it degraded - 15,002 ms measured at this change's head, against 202 ms with
 // the setting below (INFRA-988). A search that is going to answer from the joined statement
 // anyway must not spend a quarter of a minute learning that, so the savepoint sets
-// embeddingProjectKeysFilledLockWait before the read and the deferred rollback takes it back
-// off the transaction the meaning statement then runs on.
+// embeddingProjectKeysFilledLockWait before the read and the rollback to it takes it back off
+// the transaction the meaning statement then runs on.
 //
 // What it costs is three round trips on a connection the caller already holds - the savepoint,
-// the lock bound and the rollback - for every search that reads it: a project-scoped meaning
-// search narrowing by none of q's filters, a project-scoped meaning search at a cut, filtered or
-// not (meaningStatementAtACut), and the related-item check of one project, which
-// narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
-// before beginSearchScan opens the transaction at all, which costs no savepoint
+// the lock bound, and the rollback to the savepoint sent together with its release, which go
+// apart at a cut for a fourth (endEmbeddingProjectKeysFilledRead) - for every search that reads
+// it: a project-scoped meaning search narrowing by none of q's filters, a project-scoped meaning
+// search at a cut, filtered or not (meaningStatementAtACut), and the related-item check of one
+// project, which narrows by none of them ever (relatedMeaningSearch). The other way out was to
+// read the row before beginSearchScan opens the transaction at all, which costs no savepoint
 // but a second acquisition from the pool per search, and the pool is the resource a deployment
 // under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
 // backends holding it full). This way also keeps the read where both callers already make it,
@@ -3563,25 +3611,64 @@ func (s *server) embeddingProjectKeysFilled(ctx context.Context, tx pgx.Tx) bool
 			"error", err)
 		return false
 	}
-	read, err := tx.Begin(ctx)
-	if err != nil {
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledSavepoint); err != nil {
 		return degraded(err)
 	}
-	// Rolled back whether the read answered or failed: it wrote nothing either way, and the
-	// rollback is what hands the transaction back usable when it failed.
-	defer func() { _ = read.Rollback(ctx) }()
-	// Inside the savepoint, so the rollback above restores whatever the transaction had: a
-	// `set local` is undone by a rollback to the savepoint it was made in, exactly as the read's
-	// own failure is.
-	if _, err := read.Exec(ctx, embeddingProjectKeysFilledLockWait); err != nil {
+	// Ended whether the read answered or failed: it wrote nothing either way, and the rollback
+	// is what hands the transaction back usable when it failed.
+	defer endEmbeddingProjectKeysFilledRead(ctx, tx)
+	// Inside the savepoint, so the rollback restores whatever the transaction had: a `set local`
+	// is undone by a rollback to the savepoint it was made in, exactly as the read's own failure
+	// is.
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledLockWait); err != nil {
 		return degraded(err)
 	}
 	var done bool
-	if err := read.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
+	if err := tx.QueryRow(ctx, embeddingProjectKeysFilledQuery).Scan(&done); err != nil {
 		return degraded(err)
 	}
 	return done
 }
+
+// endEmbeddingProjectKeysFilledRead ends the progress read's savepoint on every path the read
+// takes: it rolls back to the savepoint, which undoes the read's lock bound and, where the read
+// failed, the failure, and then releases it, so what the caller runs next - a search's keyword
+// read and its meaning statement - runs in the transaction itself. A savepoint only rolled back
+// to stays open, and every statement after it runs in a subtransaction, in which Postgres refuses
+// pg_export_snapshot (SQLSTATE 25001). pgx's nested transaction ends a savepoint one way and not
+// both: its Rollback sends ROLLBACK TO SAVEPOINT alone, and its Commit RELEASE SAVEPOINT alone,
+// which keeps the `set local` lock bound for the statements after the read and which Postgres
+// refuses once the read has failed (SQLSTATE 25P02). So the savepoint is one this read names.
+//
+// It sends the two in one Exec: they carry no argument, so pgx sends them as one list over the
+// simple protocol, as beginSearchScan sends its settings. A transaction at a cut runs through
+// the store's cutTx, which binds each statement to the cut and refuses a list (asof.Bind, a
+// *asof.RefusedError) before it sends anything, so there the two go in an Exec each. The refusal
+// is the transaction's own answer, not ctx's: whether the end runs one Exec or two follows the
+// transaction the read ran in, so a caller that opened the transaction under one context and
+// passed another here cannot send a cutTx a list it refuses. Any other error from the list leaves
+// the end there: a transaction that cannot end the savepoint fails the caller's next statement,
+// whose error is the one the caller reports.
+func endEmbeddingProjectKeysFilledRead(ctx context.Context, tx pgx.Tx) {
+	var refused *asof.RefusedError
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo+"; "+embeddingProjectKeysFilledRelease); !errors.As(err, &refused) {
+		return
+	}
+	if _, err := tx.Exec(ctx, embeddingProjectKeysFilledUndo); err == nil {
+		_, _ = tx.Exec(ctx, embeddingProjectKeysFilledRelease)
+	}
+}
+
+// embeddingProjectKeysFilledSavepoint opens the savepoint the progress read runs in
+// (embeddingProjectKeysFilled), and embeddingProjectKeysFilledUndo and
+// embeddingProjectKeysFilledRelease end it (endEmbeddingProjectKeysFilledRead). Postgres takes a
+// savepoint's name to mean the latest savepoint of that name, so a caller's own of the same name
+// is not the one these end.
+const (
+	embeddingProjectKeysFilledSavepoint = `savepoint embedding_project_keys_filled`
+	embeddingProjectKeysFilledUndo      = `rollback to savepoint embedding_project_keys_filled`
+	embeddingProjectKeysFilledRelease   = `release savepoint embedding_project_keys_filled`
+)
 
 // embeddingProjectKeysFilledLockWait bounds the progress read's wait for the one lock it can
 // queue behind, set inside the savepoint that read runs in (embeddingProjectKeysFilled). 200 ms
@@ -3738,6 +3825,10 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 // which answers by keywords instead.
 const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavailable, answering keyword-only"
 
+// hedgeCallFailedLine is the WARN line of a query embedding's call to the hedge deployment that
+// failed (queryHedge).
+const hedgeCallFailedLine = "dispatch: a query embedding's call to the hedge deployment failed"
+
 // embedQuery embeds q for meaning search (embed.InputQuery - Cohere's embed-v4 asymmetric mode
 // embeds a query differently from a stored document), bounded by searchEmbedTimeout so one
 // degraded request never holds the whole search handler open on a slow or wedged model service.
@@ -3745,23 +3836,28 @@ const searchEmbeddingUnavailableLine = "dispatch search: query embedding unavail
 // beside its BM25 read instead (startQueryEmbedding).
 //
 // For a search, whose context carries its trace, the embedding is a step of the search's record,
-// and an embedding that failed names why the search fell back, read from ctx and the bounded
-// context (searchFallbackReason) before the bound is let go. The related-item check embeds through
-// here too, on a context that carries no trace, and records nothing.
+// which lists each call the embedding sent (searchTrace.embedCalls), and an embedding that failed
+// names why the search fell back, read from ctx and the bounded context (searchFallbackReason)
+// before the bound is let go. The related-item check embeds through here too, on a context that
+// carries no trace, and records nothing.
 func (s *server) embedQuery(ctx context.Context, q string) ([]float32, error) {
-	step := searchTraceOf(ctx).start(searchStepEmbed)
-	vector, reason, err := s.embedQueryBounded(ctx, q)
-	step.endEmbedding(reason)
+	trace := searchTraceOf(ctx)
+	step := trace.start(searchStepEmbed)
+	calls := trace.embedCalls()
+	vector, reason, err := s.embedQueryBounded(embed.WithCallLog(ctx, calls), q)
+	step.endEmbedding(reason, calls)
 	return vector, err
 }
 
-// embedQueryBounded is embedQuery's embedding with nothing recorded: q's vector under
-// searchEmbedTimeout, and the fallback reason a failure names (searchFallbackReason), read from
-// ctx and the bounded context before the bound is let go.
+// embedQueryBounded is embedQuery's embedding with nothing recorded but the calls listed in the
+// embed.CallLog ctx carries: q's vector under searchEmbedTimeout, and the fallback reason a failure
+// names (searchFallbackReason), read from ctx and the bounded context before the bound is let go.
+// It sends one call to each of queryEmbedders at once and takes the first that answers
+// (embed.FirstOf).
 func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, string, error) {
 	bounded, cancel := s.clock().WithTimeout(ctx, searchEmbedTimeout)
 	defer cancel()
-	vectors, err := s.deps.Embedder.Embed(bounded, []string{q}, embed.InputQuery)
+	vectors, err := embed.FirstOf(s.queryEmbedders()...).Embed(bounded, []string{q}, embed.InputQuery)
 	if err == nil && len(vectors) != 1 {
 		// Not a timeout: the Embedder interface promises one vector per input text, and this is
 		// a contract violation by whatever implementation answered, never something an actual
@@ -3777,6 +3873,44 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 	return vectors[0], reason, nil
 }
 
+// queryEmbedders are the embedders a query embedding sends its call to at once, taking the first
+// that answers (embed.FirstOf): the primary, Deps.Embedder, whose identity names the vector set
+// either answer is compared in, and the hedge target, Deps.HedgeEmbedder (through queryHedge),
+// another deployment of the same model and version (DISPATCH_AZURE_EMBED_HEDGE_DEPLOYMENT), or the
+// primary again where none is configured. A historical sample of distinct searches begun within
+// 200 ms suggests that taking the faster embedding can reduce slow answers, but does not measure
+// the joint latency of two calls for the same query. Each query costs a second call.
+func (s *server) queryEmbedders() []embed.Embedder {
+	if s.deps.HedgeEmbedder == nil {
+		return []embed.Embedder{s.deps.Embedder, s.deps.Embedder}
+	}
+	return []embed.Embedder{s.deps.Embedder, queryHedge{s}}
+}
+
+// queryHedge is Deps.HedgeEmbedder as a query embedding's second call reaches it
+// (queryEmbedders). A call of it that fails while its embedding still waits for it, not one that
+// the primary's answer or the embedding's end cut short, is logged at WARN (hedgeCallFailedLine),
+// once until a call of it answers again (serverSearchState.hedgeFailing), as a keep-warm call that
+// fails is logged: the primary's call answers such a query alone, so the failure is in no search's
+// answer, and a line for each failure would be one for each query embedding while the hedge
+// deployment is down.
+type queryHedge struct{ s *server }
+
+func (h queryHedge) Embed(ctx context.Context, texts []string, inputType embed.InputType) ([][]float32, error) {
+	hedge := h.s.deps.HedgeEmbedder
+	vectors, err := hedge.Embed(ctx, texts, inputType)
+	switch {
+	case err == nil:
+		h.s.hedgeFailing.Store(false)
+	case ctx.Err() == nil && h.s.hedgeFailing.CompareAndSwap(false, true):
+		h.s.log().Warn(hedgeCallFailedLine, "identity", hedge.Identity(), "error", err)
+	}
+	return vectors, err
+}
+
+func (h queryHedge) Identity() string     { return h.s.deps.HedgeEmbedder.Identity() }
+func (h queryHedge) Limits() embed.Limits { return h.s.deps.HedgeEmbedder.Limits() }
+
 // queryEmbedding is a search's query embedding. A search of the present makes it on a goroutine
 // of its own beside its BM25 read (startQueryEmbedding), so the embedder's time and the read's
 // overlap rather than add. A search at a cut, which makes no read, embeds first and hands its
@@ -3789,12 +3923,21 @@ func (s *server) embedQueryBounded(ctx context.Context, q string) ([]float32, st
 // collecting it (finish).
 type queryEmbedding struct {
 	trace *searchTrace
-	// step is the place of the embedding's step on trace (reserveEmbedding).
+	// step is the place of the embedding's step on trace (reserveEmbedding), and calls the log of
+	// the calls the embedding sends (embedCalls), which record lists in the step once the
+	// embedding's goroutine has ended.
 	step   int
+	calls  *embed.CallLog
 	cancel context.CancelFunc
 	// search is the search's own context, under which the embedding's runs: finish reads whether it
 	// ended, which tells an embedding the search abandoned from one finish cut short.
 	search context.Context
+	// clock is the server's, and started when the embedding began on it: collect waits for the
+	// embedding no later than budget after started. budget is the server's queryEmbedBudget for a
+	// search a caller waits on, and 0, no budget, for an answer run's search (startQueryEmbedding).
+	clock   clock.Clock
+	started time.Time
+	budget  time.Duration
 	// done closes once the embedding's goroutine has written vector, reason, err and us.
 	done   chan struct{}
 	vector []float32
@@ -3809,20 +3952,36 @@ type queryEmbedding struct {
 	panicked any
 }
 
-// startQueryEmbedding starts embedding q beside the rest of the search ctx carries, on a context
-// of its own under ctx that finish ends.
-func (s *server) startQueryEmbedding(ctx context.Context, q string) *queryEmbedding {
+// startQueryEmbedding starts embedding parameters' text beside the rest of the search ctx carries,
+// on a context of its own under ctx that finish ends, which carries the log of the calls the
+// embedding sends (embedCalls). A search a caller waits on waits for it at most queryEmbedBudget
+// after it began (collect); an answer run's search (waitForMeaning) waits for it within the
+// embedding's own bound and its run's deadline alone, as searchEmbedBudget says why.
+func (s *server) startQueryEmbedding(ctx context.Context, parameters searchParameters) *queryEmbedding {
 	trace := searchTraceOf(ctx)
-	embedding := &queryEmbedding{trace: trace, step: trace.reserveEmbedding(), done: make(chan struct{}), search: ctx}
-	ctx, embedding.cancel = context.WithCancel(ctx)
+	embedding := &queryEmbedding{
+		trace: trace, step: trace.reserveEmbedding(), calls: trace.embedCalls(), done: make(chan struct{}), search: ctx,
+		clock: s.clock(), started: s.clock().Now(),
+	}
+	if !parameters.waitForMeaning {
+		embedding.budget = s.queryEmbedBudget()
+	}
+	ctx, embedding.cancel = context.WithCancel(embed.WithCallLog(ctx, embedding.calls))
 	started := time.Now()
 	go func() {
 		defer close(embedding.done)
 		defer func() { embedding.panicked = recover() }()
-		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, q)
+		embedding.vector, embedding.reason, embedding.err = s.embedQueryBounded(ctx, parameters.text)
 		embedding.us = time.Since(started).Microseconds()
 	}()
 	return embedding
+}
+
+// queryEmbedBudget is how long a search a caller waits on waits for its query embedding on s:
+// searchEmbedBudget on every server the deployment builds, since register sets no embedBudget, and
+// whatever a test set on its own server otherwise.
+func (s *server) queryEmbedBudget() time.Duration {
+	return cmp.Or(s.embedBudget, searchEmbedBudget)
 }
 
 // readyEmbedding is a vector the search embedded before its statement (embedQuery), whose step
@@ -3831,24 +3990,72 @@ func readyEmbedding(vector []float32) *queryEmbedding {
 	return &queryEmbedding{vector: vector, recorded: true}
 }
 
-// collect answers the query's vector, or why it has none, once the embedding has answered. For an
-// embedding made beside the read, it records the wait as an embed_wait step, takes the wait out of
-// the open statement step (outsideStatement), so the statement step is the statement's own time,
-// writes the embedding's own step (record), and records it as one the search waited for: its time
-// as embed_us and its failure's reason as the search's fallback reason (noteEmbedding). Its wait is
-// the embedding's own bound (searchEmbedTimeout), or the end of the search's context, which ends
-// the embedding's.
-func (e *queryEmbedding) collect() ([]float32, error) {
+// collect answers the query's vector, or why it has none, once the embedding has answered or its
+// time has run out, whichever comes first, and whether it waited for it. For an embedding made
+// beside the read, it records the wait as an embed_wait step, takes the wait out of the open
+// statement step (outsideStatement), so the statement step is the statement's own time, writes the
+// embedding's own step (record), and records it as one the search waited for: its time as embed_us
+// and its failure's reason as the search's fallback reason (noteEmbedding).
+//
+// An embedding that answered before collect is taken, however long it took. Otherwise collect
+// waits until the first of: the embedding's answer; the embedding's own bound (searchEmbedTimeout)
+// or the end of the search's context, either of which ends the embedding; for a search a caller
+// waits on, its budget (queryEmbedBudget, searchEmbedBudget on every deployed server) after the
+// embedding began, on the server's clock, which may already have passed while the read ran, so
+// INFRA-6722's R2 second keeps the page statement's share; and deadline, which keeps the wait
+// within the search's bound with room left for the page statement (searchEmbedWaitReserve), since
+// runMeaningSearch waits in its open transaction. At either of the last two it ends the
+// embedding, which answers embed_timeout, as one its own bound ends does, and its embed_wait step
+// ends timed_out.
+func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited bool, err error) {
 	if e.recorded {
-		return e.vector, e.err
+		return e.vector, false, e.err
 	}
 	wait := e.trace.start(searchStepEmbedWait)
-	<-e.done
+	outcome := searchOutcomeOK
+	select {
+	case <-e.done:
+	default:
+		waited = true
+		bound := time.NewTimer(time.Until(deadline))
+		var budget clock.Timer
+		var budgetEnded <-chan time.Time
+		if e.budget > 0 {
+			budget = e.clock.NewTimerAt(e.started.Add(e.budget))
+			budgetEnded = budget.C()
+		}
+		var ran string
+		select {
+		case <-e.done:
+		case <-bound.C:
+			ran = fmt.Sprintf("before %s of the search's bound was left", searchEmbedWaitReserve)
+		case <-budgetEnded:
+			ran = fmt.Sprintf("within the search's %s for it", e.budget)
+		}
+		bound.Stop()
+		if budget != nil {
+			budget.Stop()
+		}
+		select {
+		case <-e.done:
+			// It answered, or failed on its own, as its time ran out.
+		default:
+			e.cancel()
+			<-e.done
+			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
+				// The embedding saw its context cancelled (embed_cancelled), but the search lives:
+				// the time it had for the embedding ran out, as its own bound running out does. An
+				// embedder's own error, or the search's context ending, keeps its own reason.
+				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
+				e.err = fmt.Errorf("embedding did not answer %s: %w", ran, e.err)
+			}
+		}
+	}
 	e.cancel()
-	e.trace.outsideStatement(wait.end(searchOutcomeOK))
+	e.trace.outsideStatement(wait.end(outcome))
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
-	return e.vector, e.err
+	return e.vector, waited, e.err
 }
 
 // unavailable is whether the search collected the embedding and it had failed, so the statement
@@ -3884,15 +4091,16 @@ func (e *queryEmbedding) finish() {
 	}
 }
 
-// record writes the embedding's step in its place (fillEmbedding), once the embedding's goroutine
-// has ended, and raises again on the search's goroutine a panic that goroutine recovered. It marks
-// the embedding recorded first, so the deferred finish of a search the panic unwinds writes nothing.
+// record writes the embedding's step in its place (fillEmbedding), with the calls it sent, once
+// the embedding's goroutine has ended, and raises again on the search's goroutine a panic that
+// goroutine recovered. It marks the embedding recorded first, so the deferred finish of a search
+// the panic unwinds writes nothing.
 func (e *queryEmbedding) record() {
 	e.recorded = true
 	if e.panicked != nil {
 		panic(e.panicked)
 	}
-	e.trace.fillEmbedding(e.step, e.us, e.reason)
+	e.trace.fillEmbedding(e.step, e.us, e.reason, e.calls)
 }
 
 // firstTerm is the first plain word of a query text, the operators a person wrote around it

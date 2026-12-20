@@ -5,16 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/token"
-	"go/types"
 	"maps"
 	"math"
 	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -24,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
@@ -421,9 +418,16 @@ var (
 )
 
 // embeddingSignals is embeddingHangs that first says on entered that the embedding has started.
+// Each of a query embedding's queryEmbeddingCalls calls says so, so entered needs room for that
+// many; a call that finds no room waits for it only until its context ends, since embed.FirstOf
+// returns only once every call it sent has returned.
 func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float32, error) {
 	return func(ctx context.Context) ([][]float32, error) {
-		entered <- struct{}{}
+		select {
+		case entered <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -443,8 +447,8 @@ func renameMessages(t *testing.T, database *store.Store) {
 // searchEntryPoints is each function of this package that calls runSearch, with the source of each
 // search that reaches runSearch through it: the three routes searchAnswer answers, and the answerer
 // goingSearch searches for. TestEverySearchEntryPointWritesOneRecord drives a search of each source,
-// and TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives holds the list to the package's
-// source, so each new caller of runSearch is a search the record test must drive.
+// and the code-rule analyzer searchcallers (internal/lint/searchcallers) holds the list to the
+// package's source, so each new caller of runSearch is a search the record test must drive.
 var searchEntryPoints = map[string][]string{
 	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
 	"goingSearch":  {searchorigin.AnswererSource},
@@ -529,121 +533,11 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 	}
 }
 
-// runSearchCallerProblems is what is wrong with searchEntryPoints against sources, this package's
-// non-test files by name: each function that names runSearch (a call or a method value) that the
-// list does not hold, and each the list holds that names it nowhere.
-func runSearchCallerProblems(t *testing.T, sources map[string][]byte) []string {
-	t.Helper()
-	positions := token.NewFileSet()
-	callers := map[string]string{}
-	for _, file := range parseSources(t, positions, sources) {
-		for _, declaration := range file.Decls {
-			name := "a package-level declaration"
-			if function, ok := declaration.(*ast.FuncDecl); ok {
-				name = function.Name.Name
-			}
-			ast.Inspect(declaration, func(node ast.Node) bool {
-				selector, ok := node.(*ast.SelectorExpr)
-				if ok && selector.Sel.Name == "runSearch" {
-					if _, seen := callers[name]; !seen {
-						callers[name] = positions.Position(selector.Pos()).String()
-					}
-				}
-				return true
-			})
-		}
-	}
-	if len(callers) == 0 {
-		t.Fatal("the package's source names runSearch nowhere: the check read nothing")
-	}
-	var problems []string
-	for name, at := range callers {
-		if _, listed := searchEntryPoints[name]; !listed {
-			problems = append(problems, fmt.Sprintf("%s calls runSearch (%s) and searchEntryPoints does not name it, so no record test drives its searches", name, at))
-		}
-	}
-	for name := range searchEntryPoints {
-		if _, calls := callers[name]; !calls {
-			problems = append(problems, fmt.Sprintf("searchEntryPoints names %s, which calls runSearch nowhere", name))
-		}
-	}
-	slices.Sort(problems)
-	return problems
-}
-
-// packageSources is this package's non-test files, by name.
-func packageSources(t *testing.T) map[string][]byte {
-	t.Helper()
-	sources := map[string][]byte{}
-	for _, name := range goFilesOfThisPackage(t) {
-		source, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		sources[name] = source
-	}
-	return sources
-}
-
-// Every function of the package that calls runSearch is one searchEntryPoints names, which
-// TestEverySearchEntryPointWritesOneRecord drives, and each it names calls runSearch. The control
-// plants a method that calls runSearch and must be named.
-func TestEveryCallerOfRunSearchIsAnEntryPointTheRecordTestDrives(t *testing.T) {
-	t.Parallel()
-	sources := packageSources(t)
-	if problems := runSearchCallerProblems(t, sources); len(problems) != 0 {
-		t.Fatalf("the callers of runSearch and searchEntryPoints differ:\n%s", strings.Join(problems, "\n"))
-	}
-	planted := maps.Clone(sources)
-	planted["planted_search.go"] = []byte("package api\n\nimport \"context\"\n\nfunc (s *server) plantedSearch(ctx context.Context) {\n\t_, _ = s.runSearch(ctx, directSearchOrigin(), searchParameters{})\n}\n")
-	found := runSearchCallerProblems(t, planted)
-	if len(found) != 1 || !strings.HasPrefix(found[0], "plantedSearch calls runSearch") {
-		t.Fatalf("control: with a planted caller of runSearch the check reports %q, want it named", found)
-	}
-}
-
-// plantedTypeErrors type-checks this package's non-test files with one file more, planted, under
-// the name file, each import an empty stub as lockSiteProblems checks them (lockSiteImporter), and
-// answers every error the checker reports in that file.
-func plantedTypeErrors(t *testing.T, file, planted string) []types.Error {
-	t.Helper()
-	sources := packageSources(t)
-	sources[file] = []byte(planted)
-	positions := token.NewFileSet()
-	var reported []types.Error
-	config := types.Config{Importer: lockSiteImporter{}, Error: func(err error) {
-		var typed types.Error
-		if errors.As(err, &typed) && typed.Fset.Position(typed.Pos).Filename == file {
-			reported = append(reported, typed)
-		}
-	}}
-	_, _ = config.Check("github.com/sjawhar/envoy/internal/dispatch/api", positions, parseSources(t, positions, sources), nil)
-	return reported
-}
-
 // runSearch takes the search's origin as a parameter of its own, so a call that leaves it out does
-// not build: the package's files type-checked with one more that calls s.runSearch(ctx,
-// searchParameters{}) are refused at that call, not enough arguments. The control plants the same
-// call naming an origin, which draws no count error.
-func TestRunSearchWithoutAnOriginDoesNotTypeCheck(t *testing.T) {
-	t.Parallel()
-	const without = "package api\n\nimport \"context\"\n\nfunc plantedSearch(s *server, ctx context.Context) {\n" +
-		"\t_, _ = s.runSearch(ctx, searchParameters{})\n}\n"
-	refused := plantedTypeErrors(t, "planted_search.go", without)
-	if !slices.ContainsFunc(refused, func(err types.Error) bool {
-		return err.Fset.Position(err.Pos).Line == 6 && strings.Contains(err.Msg, "not enough arguments in call to s.runSearch")
-	}) {
-		t.Fatalf("a call of runSearch with no origin type-checks: the checker reports %v at it, want not enough arguments", refused)
-	}
-	const with = "package api\n\nimport (\n\t\"context\"\n\n\t\"github.com/sjawhar/envoy/internal/dispatch/searchorigin\"\n)\n\n" +
-		"func plantedSearch(s *server, ctx context.Context, origin searchorigin.Origin) {\n" +
-		"\t_, _ = s.runSearch(ctx, origin, searchParameters{})\n}\n"
-	for _, err := range plantedTypeErrors(t, "planted_search.go", with) {
-		if strings.Contains(err.Msg, "arguments in call to s.runSearch") {
-			t.Fatalf("control: a call of runSearch naming an origin is refused as %q", err.Msg)
-		}
-	}
-}
+// not build. The declaration below builds only while runSearch's second parameter is a
+// searchorigin.Origin: where runSearch would take a call with no origin, the package's test build
+// fails.
+var _ func(*server, context.Context, searchorigin.Origin, searchParameters) (displaymodel.SearchResponse, error) = (*server).runSearch
 
 // The zero origin names no source, and runSearch refuses it before any statement, storing no
 // record: called directly, and through a route whose request carries the zero origin as a run's
@@ -846,15 +740,41 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.take(origin, parameters)
 	// Every other column at the largest value it takes, though no one search reaches all of them at
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
-	// longest fallback reason and its time, the candidate read's with the longer path name, the
-	// longest shape, a vector set beside it, a route's status and the whole time.
+	// longest fallback reason and its time, and each call a query embedding sends (queryEmbedders)
+	// at its largest: a deployment name at the most a call keeps of one (embed.CallDeploymentMax),
+	// the longest outcome, the largest times, every header a call
+	// keeps (embed.CallHeaders) at the most it keeps of one, and the most names of other headers it
+	// keeps, embed.CallOtherHeadersMax names sharing embed.CallOtherHeaderBytes, all random printable
+	// ASCII; the candidate read's with the longer path name, the longest shape, a vector set beside
+	// it, a route's status and the whole time.
+	printable := func(count int) string {
+		var text strings.Builder
+		for range count {
+			text.WriteByte(byte(0x21 + random.IntN(0x7F-0x21)))
+		}
+		return text.String()
+	}
+	worstCalls := make([]searchEmbedCall, len(served.queryEmbedders()))
+	for index := range worstCalls {
+		headers := make(map[string]string, len(embed.CallHeaders))
+		for _, name := range embed.CallHeaders {
+			headers[name] = printable(embed.CallHeaderMax)
+		}
+		others := make([]string, embed.CallOtherHeadersMax)
+		for name := range others {
+			others[name] = printable(embed.CallOtherHeaderBytes / embed.CallOtherHeadersMax)
+		}
+		worstCalls[index] = searchEmbedCall{Deployment: printable(embed.CallDeploymentMax), US: math.MaxInt64, Outcome: searchOutcomeTimedOut, Taken: true,
+			IdleUS: new(int64(math.MaxInt64)), Headers: headers, OtherHeaders: others}
+	}
 	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepBM25Read, searchStepEmbedWait, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
 		switch step {
 		case searchStepIndexes:
 			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
 		case searchStepEmbed:
-			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
+			trace.start(step).endEmbedding(searchFallbackEmbedCancelled, trace.embedCalls())
+			trace.steps[len(trace.steps)-1].Calls = worstCalls
 		case searchStepBM25Read:
 			trace.start(step).end(searchOutcomeTimedOut)
 			trace.steps[len(trace.steps)-1].Path = searchBM25Narrow.String()
@@ -886,6 +806,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 		!slices.Equal(exactRecord.Filters.Projects, projects[:10]) || exactRecord.Filters.Author != author || len(exactRecord.Filters.Kinds) != 4 {
 		t.Errorf("the exact worst record holds %d results, the caller kind %s and the filters %+v, want every field of the worst case",
 			len(exactRecord.ResultIDs), exactRecord.CallerKind, exactRecord.Filters)
+	}
+	if at := slices.IndexFunc(exactRecord.Steps, func(step searchStep) bool { return step.Name == searchStepEmbed }); at < 0 || len(exactRecord.Steps[at].Calls) != len(worstCalls) {
+		t.Errorf("the exact worst record lists the steps %+v, want an embed step with its %d calls", exactRecord.Steps, len(worstCalls))
 	}
 	if err := database.Pool.QueryRow(context.Background(),
 		`select pg_column_size(t.*), t::text from search_records t where t.id = $1::uuid`, exactRecord.ID).Scan(&size, &row); err != nil {
@@ -1216,9 +1139,11 @@ func TestASearchRecordHoldsAnOffsetAndARankPastThe32BitIntegers(t *testing.T) {
 
 // A search's record names why its meaning half fell back to keywords, with one reason, whatever
 // the search's status: no_embedder where none is configured; embed_failed where the embedder
-// errs; embed_timeout where it answers only after the 3 s bound (searchEmbedTimeout, in real
-// time); embed_cancelled, status canceled, where the test cancels the request while the embedder
-// runs, and where an answer run's deadline passes while it runs; and embed_failed, status failed,
+// errs; embed_timeout where it has not answered when the search's budget for it ends
+// (searchEmbedBudget, 900 ms after the embedding began, in real time), well before the
+// embedding's own 3 s bound (searchEmbedTimeout); embed_cancelled, status canceled, where the
+// test cancels the request while the embedder runs, and where an answer run's deadline passes
+// while it runs, an answer run's search having no such budget; and embed_failed, status failed,
 // where the embedder errs and the keyword statement then fails.
 func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 	t.Parallel()
@@ -1240,7 +1165,8 @@ func TestASearchRecordNamesWhyItFellBack(t *testing.T) {
 		requireSearchRecordFields(t, "a search with no embedder", record, want, before, after)
 	})
 	const question = "when is the lighthouse lit?"
-	cancelled, overdue := make(chan struct{}, 1), make(chan struct{}, 1)
+	// Each of the query embedding's queryEmbeddingCalls calls signals; the case reads one.
+	cancelled, overdue := make(chan struct{}, queryEmbeddingCalls), make(chan struct{}, queryEmbeddingCalls)
 	deadline := newHeldDeadline()
 	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){
 		"lighthouse refused":   embeddingFails,
@@ -1494,7 +1420,7 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		for index, step := range record.Steps {
 			listed[index] = searchStep{Name: step.Name, Outcome: step.Outcome}
 		}
-		if !slices.Equal(listed, steps) {
+		if !slices.EqualFunc(listed, steps, func(a, b searchStep) bool { return a.Name == b.Name && a.Outcome == b.Outcome }) {
 			t.Errorf("the search of %q lists the steps %+v, want %+v", record.Words, listed, steps)
 		}
 		requireStepsWithinTotal(t, record.Words, record)
@@ -1555,7 +1481,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		testcleanup.Add(t, cancel)
 		return ctx
 	}
-	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: "57014", Message: "canceling statement due to statement timeout"})
+	statementEnded := fmt.Errorf("read the keyword hits: %w", &pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: "canceling statement due to statement timeout"})
 	for _, row := range []struct {
 		name   string
 		search func() context.Context
@@ -1568,7 +1494,7 @@ func TestTheKeywordFallbacksOutcomeReadsTheContexts(t *testing.T) {
 		{"its statement_timeout", live, bounded, statementEnded, searchOutcomeTimedOut},
 		{"its bound's deadline", live, ended, context.DeadlineExceeded, searchOutcomeTimedOut},
 		{"the search's client gone", cancelled, bounded, context.Canceled, searchOutcomeCanceled},
-		{"a 57014 after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
+		{"a " + pgerrcode.QueryCanceled + " after the search's client went", cancelled, bounded, statementEnded, searchOutcomeCanceled},
 		{"the answer run's deadline", func() context.Context { return ended(context.Background()) }, bounded, context.DeadlineExceeded, searchOutcomeCanceled},
 		{"a statement that failed", live, bounded, errors.New(`relation "messages" does not exist`), searchOutcomeFailed},
 	} {
