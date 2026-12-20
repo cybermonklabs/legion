@@ -86,7 +86,7 @@ theorem finishAttested_pull (st : Stepping) (j : Nat) :
     ((finishAttested st).s.tasks.getD j default).id = (st.s.tasks.getD j default).id ∧
     onMainByOwnPullRequest ((finishAttested st).s.tasks.getD j default) =
       onMainByOwnPullRequest (st.s.tasks.getD j default) := by
-  rcases (finishAttested_tasks st).2.2 j with h | h <;> rw [h] <;> exact ⟨rfl, rfl⟩
+  rcases (finishAttested_tasks st).2.2 j with h | ⟨-, h⟩ <;> rw [h] <;> exact ⟨rfl, rfl⟩
 
 /-- A task done or standing as on main before the finish is so after it: the finish makes tasks done and changes no
 other task. -/
@@ -100,7 +100,7 @@ theorem finishAttested_others (st : Stepping) (id : String)
   have hget : (finishAttested st).s.tasks[i] = (finishAttested st).s.tasks.getD i default := by
     simp [List.getD_eq_getElem?_getD, hi]
   rw [hget] at hne ⊢
-  rcases (finishAttested_tasks st).2.2 i with h | h
+  rcases (finishAttested_tasks st).2.2 i with h | ⟨-, h⟩
   · rw [h] at hne ⊢
     exact ho _ (getD_mem hi') hne
   · rw [h]

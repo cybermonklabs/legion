@@ -170,18 +170,26 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 // contract on the tasks that merge that a stored row can break (the copy's MergeContract, which the
 // core's guarantee that a task that merges is made verifying or done only once its work is on main
 // reads): a task whose line holds the merge stored passed, or a task stored waiting for attestation
-// at its merge. Neither main's engine nor the core writes either row: each makes a task that merges
-// done past its line, never passed, and sets the attestation wait only where the task stands at a
-// step, which every move of the task ends (record.Store.MoveTask). The contract's other two parts,
-// that a merge ends its line and attests nothing, hold of every line linesOf and lineSteps build,
-// whatever the record holds.
+// or for a verifying at its merge. Neither main's engine nor the core writes any such row: each
+// makes a task that merges done past its line, never passed, sets the attestation wait only where
+// the task stands at a step, which every move of the task ends (record.Store.MoveTask), and holds
+// for a verifying only a passed task, which does not merge, or one that waits for its attestation,
+// whose release gives that wait back (the core's waitVerifying, releaseVerifying). The
+// contract's other two parts, that a merge ends its line and attests nothing, hold of every line
+// linesOf and lineSteps build, whatever the record holds.
 func mergeContract(tasks []workflow.Task) error {
 	for _, t := range tasks {
 		if t.State == workflow.TaskPassed && workflow.Merges(t) {
 			return fmt.Errorf("task %s merges and is stored passed", t.ID)
 		}
-		if t.Wait == workflow.WaitAttestation && t.At >= 1 && t.At <= int64(len(t.Line)) && t.Line[t.At-1].Phase == workflow.Merging {
+		if t.At < 1 || t.At > int64(len(t.Line)) || t.Line[t.At-1].Phase != workflow.Merging {
+			continue
+		}
+		switch t.Wait {
+		case workflow.WaitAttestation:
 			return fmt.Errorf("task %s is stored waiting for attestation at its merge", t.ID)
+		case workflow.WaitVerifying:
+			return fmt.Errorf("task %s is stored waiting for a verifying at its merge", t.ID)
 		}
 	}
 	return nil

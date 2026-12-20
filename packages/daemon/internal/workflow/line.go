@@ -442,6 +442,30 @@ func tasksPhaseBesides(tasks []Walk, besides int) (phase.Phase, *record.Hold, bo
 	return phase.Done, nil, false
 }
 
+// heldForVerifying says whether w's task runs and its step waits for the verifying of its issue's
+// merge (record.StepWaitVerifying): the settle's guard held its rejoin or its return while a task
+// verified (core's waitVerifying), and the settle that finds none verifying gives it its
+// attestation wait back (releaseVerifying).
+func heldForVerifying(w Walk) bool {
+	return w.State == record.TaskRunning && w.Wait == record.StepWaitVerifying
+}
+
+// heldForVerifyingAsPassed is tasks with each task heldForVerifying read as passed, for the
+// derivation of an issue whose own state is verifying (derivedStanding): such a task runs no step
+// and waits on no prerequisite, as a passed one does. It answers tasks itself where none is held.
+func heldForVerifyingAsPassed(tasks []Walk) []Walk {
+	if !slices.ContainsFunc(tasks, heldForVerifying) {
+		return tasks
+	}
+	read := slices.Clone(tasks)
+	for i := range read {
+		if heldForVerifying(read[i]) {
+			read[i].State = record.TaskPassed
+		}
+	}
+	return read
+}
+
 // orderRank is where p stands in today's order (phase.Order), from 1, for issuePhaseOfTasks's rule:
 // a step of a role the deployment defines at the place of implementing, and 0 for a phase before
 // that order, the admitted of a task at no act, and for the no phase of a hold whose origin is

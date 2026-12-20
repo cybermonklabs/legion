@@ -323,9 +323,10 @@ func (e *Engine) FactOpen(ctx context.Context) bool {
 	return ok
 }
 
-// PutTaskStanding writes issue where its tasks put it once the core moved task (putScope): the copy
-// of its phase and hold, and, where that phase is another than the copy names, the phase's
-// Dispatch status, its write queued, and the run's mark, as a move's write of the issue does.
+// PutTaskStanding writes issue where its tasks put it once the core moved task, or held it for a
+// verifying or released it (putScope): the copy of its phase and hold, and, where that phase is
+// another than the copy names, the phase's Dispatch status, its write queued, and the run's mark, as
+// a move's write of the issue does.
 func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {

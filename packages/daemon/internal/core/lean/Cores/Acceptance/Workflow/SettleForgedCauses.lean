@@ -86,8 +86,10 @@ theorem heldReleased_unique {B C1 C2 : Stepping} (h1 : HeldReleased B C1) (h2 : 
 kind `Settle`, whatever its other fields: it is the copy's. -/
 theorem settle_fixed {f : StepFn} (hf : SettlePassesAt f) (s : State) (e : Event) (he : e.kind = EventSettle)
     (hN : (s.tasks.map (·.id)).Nodup) : f s e = step s e := by
-  obtain ⟨A, B, C, D, hA, hB, hC, hD, hfo⟩ := hf s e he hN
-  obtain ⟨A', B', C', D', hA', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
+  obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hfo⟩ := hf s e he hN
+  obtain ⟨R', A', B', C', D', hR0', hA', hB', hC', hD', hso⟩ := settle_passes_step s e he hN
+  rw [show R = releaseVerifying { s, effects := [], «at» := e.«at» } from hR0] at hA
+  rw [show R' = releaseVerifying { s, effects := [], «at» := e.«at» } from hR0'] at hA'
   have hAA : A' = A := settled_determines hA' hA
   subst hAA
   have hB1 : B = _ := hB
