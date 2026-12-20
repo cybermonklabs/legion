@@ -5,7 +5,6 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
-import { askSnoozeQuery, askThreadQuery } from "../../api/queries";
 import type { IssueAskRow, IssueDetails } from "../../api/types";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
@@ -78,11 +77,8 @@ function PagedList({
  *  control of the page and the control that opens Details (`DETAILS_ATTRIBUTE`). `redraw` draws
  *  the list again with other items, and with `names` where it is given, under the same
  *  providers. */
-function drawList(
-  items: readonly WaitingItem[],
-  page: DashboardPage,
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-) {
+function drawList(items: readonly WaitingItem[], page: DashboardPage) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const list = (shown: readonly WaitingItem[], names: DashboardNames) => (
     <MemoryRouter>
       <AppProviders client={client}>
@@ -221,69 +217,6 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
     expect(screen.getByTestId("focused-probe").textContent).toBe("");
   } finally {
     view.unmount();
-  }
-});
-
-test("a waiting ask draws its issue and priority in one card head on both pages", () => {
-  const ask = { ...(asksOpenBody[0] as unknown as IssueAskRow), issue_key: ISSUE.key };
-  const item: WaitingItem = { ask, at: ask.created_at, id: ask.id, kind: "question" };
-  for (const page of ["today", "new"] as const) {
-    const view = drawList([item], page);
-    try {
-      const row = screen.getByTestId(`dashboard-item-question-${ask.id}`);
-      const heads = row.querySelectorAll("[data-ask-card-head]");
-      expect(heads).toHaveLength(1);
-      expect(heads[0]?.textContent).toContain("ACME-1");
-      expect(heads[0]?.textContent).toContain("Dashboard on today's issue page");
-      expect(heads[0]?.querySelector("[data-ask-head-priority]")).not.toBeNull();
-      expect(row.querySelector("[data-ask-answer]")).not.toBeNull();
-    } finally {
-      view.unmount();
-    }
-  }
-});
-
-test("an approval on either Dashboard names its requested document and version in the card", () => {
-  const ask = asksOpenBody.find((row) => row.kind === "approval") as unknown as IssueAskRow;
-  if (ask.approval === undefined) throw new Error("the fixture has no approval request");
-  const artifact = ISSUE.artifacts?.find((document) => document.id === ask.approval?.artifact_id);
-  if (artifact === undefined) throw new Error("the fixture has no requested document");
-  const item: WaitingItem = {
-    ask,
-    at: ask.created_at,
-    documents: ask.approval.documents ?? [],
-    id: ask.id,
-    kind: "approval",
-  };
-  for (const page of ["today", "new"] as const) {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
-    client.setQueryData(["artifact", artifact.id], artifact);
-    client.setQueryData(askSnoozeQuery(ask.id).queryKey, null);
-    client.setQueryData(askThreadQuery(ask.id).queryKey, {
-      ask,
-      answers: [],
-      claimant: null,
-      edits: [],
-      followers: [],
-      replies: [],
-      route: null,
-      route_holder: null,
-      route_status: null,
-      route_status_reason: null,
-    });
-    const view = drawList([item], page, client);
-    try {
-      const row = screen.getByTestId(`dashboard-item-approval-${ask.id}`);
-      const state = row.querySelector("[data-approval-state]");
-      expect(state).not.toBeNull();
-      expect(state?.textContent).toContain("spec.md");
-      expect(state?.textContent).toContain("v2");
-    } finally {
-      view.unmount();
-      client.clear();
-    }
   }
 });
 

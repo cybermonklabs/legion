@@ -2,9 +2,13 @@ import { type FocusEvent, type ReactNode, useMemo } from "react";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { DecisionEntry, DisplayTree, IssueAskRow, IssueDetails } from "../../api/types";
-import { dsGhostControlStart } from "../../components/design-controls";
 import { pageHairBorder } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import {
+  pageInkText,
+  pageLineBorder,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { cardPaths, fromEntry, withStatementTexts } from "../decision-card/adapters";
 import { decisionDocumentId } from "../decision-card/change-anchor";
 import {
@@ -16,10 +20,6 @@ import {
 import { useTextBelowHeading } from "../decision-card/useTextBelowHeading";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { useApprovalCardState } from "../inbox/ApprovalRequestReview";
-import { AskCard } from "../inbox/AskCard";
-import { AskAssignWritesProvider } from "../inbox/AssignToMe";
-import { AskSnoozeWritesProvider } from "../inbox/useAskSnooze";
 import { decisionTextSource } from "../issue/decision-entries";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
@@ -32,12 +32,10 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
-import { CachedNaming } from "../refs/agent-registry";
-import { buildIssuePath } from "../refs/page-routes";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
-import { DashboardPartHeading } from "./DashboardPartHeading";
-import { rowText, textMarks } from "./row-text";
+import { DashboardAskBody } from "./DashboardAskBody";
+import { textMarks } from "./row-text";
 import { ThreadItem } from "./ThreadItem";
 import type { DashboardNames } from "./useDashboardNames";
 import type { WaitingItem } from "./useWaitingItems";
@@ -54,56 +52,21 @@ const PALETTES: Readonly<Record<DashboardPage, CardPalette>> = { new: "page", to
 /** How many items the list draws at a time (R4). */
 export const WAITING_STEP = 5;
 
-/** A question or approval answered in its shared card. On the new page, focus inside it
- *  selects the ask for Details; today's page draws no Details panel. */
+/** A question or an approval request, by the ask body, answered in place (`DashboardAskBody`),
+ *  in the page's palette on the new page. On the new page, the focus going inside the item sets
+ *  the page's focused node to the ask, so Details draws that ask's facts where it draws a focused
+ *  node's (dispatch://INFRA-5702/spec#b-r-reads); today's page draws no Details panel. */
 function AskItem({
   ask,
-  issue,
+  issueKey,
   page,
-  viewer,
 }: {
   ask: IssueAskRow;
-  issue: IssueDetails;
+  issueKey: string;
   page: DashboardPage;
-  viewer: string | undefined;
 }): ReactNode {
   const setFocusedNode = useSetFocusedNode();
-  const { approvalAwaits, approvalState } = useApprovalCardState(ask);
-  const body = (
-    <div {...authorText}>
-      <CachedNaming.Provider value={true}>
-        <AskAssignWritesProvider>
-          <AskSnoozeWritesProvider>
-            <AskCard
-              agentNames="cache"
-              approvalAwaits={approvalAwaits}
-              approvalState={approvalState}
-              ask={ask}
-              head={{
-                issue: { key: issue.key, status: issue.status, title: issue.title },
-                priority: {
-                  priority: issue.priority,
-                  priority_from: issue.priority_from,
-                  resolved_priority: issue.resolved_priority,
-                  urgentMark: page === "new" ? "bars" : "square",
-                },
-                actions: {
-                  assigns: true,
-                  openPage: buildIssuePath({ id: ask.id, key: issue.key, kind: "ask" }),
-                  snoozes: true,
-                  unassigned: issue.assignee === null,
-                  viewer,
-                },
-              }}
-              marks={textMarks}
-              palette={PALETTES[page]}
-              renderText={rowText}
-            />
-          </AskSnoozeWritesProvider>
-        </AskAssignWritesProvider>
-      </CachedNaming.Provider>
-    </div>
-  );
+  const body = <DashboardAskBody ask={ask} palette={PALETTES[page]} />;
   if (page === "today") return body;
   // The ask as the page's focused node reads it: the ask by its own id, its address, its words,
   // who asked it and how it stands, which is open for every ask the list holds.
@@ -112,8 +75,8 @@ function AskItem({
       author: ask.author,
       id: ask.id,
       item: { id: ask.id, kind: "ask" },
-      reference: buildDispatchReference({ id: ask.id, key: issue.key, kind: "ask" }),
-      source: textSourceOf("ask", ask.id, issue.key, ask.question_document),
+      reference: buildDispatchReference({ id: ask.id, key: issueKey, kind: "ask" }),
+      source: textSourceOf("ask", ask.id, issueKey, ask.question_document),
       state: NODE_STATE_WORDS.ask.open,
       text: ask.question,
       ...(ask.question_tree === undefined ? {} : { tree: ask.question_tree }),
@@ -282,7 +245,7 @@ function ItemBody({
   switch (item.kind) {
     case "question":
     case "approval":
-      return <AskItem ask={item.ask} issue={issue} page={page} viewer={viewer} />;
+      return <AskItem ask={item.ask} issueKey={issue.key} page={page} />;
     case "stale":
       return <StaleItem document={item.document} issue={issue} />;
     case "decision":
@@ -298,7 +261,6 @@ function ItemBody({
       return (
         <ThreadItem
           closed={issue.closed_at !== null}
-          issue={issue}
           issueKey={issue.key}
           palette={PALETTES[page]}
           row={item.row}
@@ -342,8 +304,7 @@ export function WaitingList({
       <div className="flex items-baseline gap-3">
         {items === undefined ? null : (
           <p
-            className={`text-xl leading-none font-semibold tabular-nums ${pageInkText}`}
-            data-dashboard-heading=""
+            className={`text-3xl leading-none font-semibold tabular-nums ${pageInkText}`}
             data-testid="dashboard-waiting-count"
             {...{ elementtiming: "issue-page-content" }}
             {...authorText}
@@ -351,9 +312,9 @@ export function WaitingList({
             {items.length}
           </p>
         )}
-        <DashboardPartHeading className={`text-xl font-semibold ${pageInkText}`}>
+        <h2 className={`text-base font-semibold ${pageInkText}`} {...pageChrome}>
           {DASHBOARD_WORDS.parts.waiting}
-        </DashboardPartHeading>
+        </h2>
       </div>
       {items === undefined || issue === undefined ? null : items.length === 0 ? (
         <p className={`text-sm ${pageMutedText}`} {...pageChrome}>
@@ -363,13 +324,7 @@ export function WaitingList({
         <ol className="space-y-3">
           {shown.map((item) => (
             <li
-              className={
-                item.kind === "question" ||
-                item.kind === "approval" ||
-                (item.kind === "thread" && item.row.kind === "ask")
-                  ? "min-w-0"
-                  : `rounded-xl border p-3 ${pageHairBorder}`
-              }
+              className={`rounded-xl border p-3 ${pageHairBorder}`}
               data-testid={`dashboard-item-${item.kind}-${item.id}`}
               key={`${item.kind}-${item.id}`}
             >
@@ -380,13 +335,13 @@ export function WaitingList({
       )}
       {left > 0 ? (
         <button
-          className={`${dsGhostControlStart} ${pageMutedText}`}
+          className={`rounded-lg border px-3 py-1 text-sm font-medium ${pageLineBorder} ${pageMutedText}`}
           onClick={onMore}
           type="button"
           {...pageChrome}
         >
           {DASHBOARD_WORDS.next_five}
-          <span className={`whitespace-pre ${pageQuietText}`}>
+          <span className={pageQuietText}>
             {" · "}
             <span {...authorText}>{left}</span>
             {` ${DASHBOARD_WORDS.left}`}

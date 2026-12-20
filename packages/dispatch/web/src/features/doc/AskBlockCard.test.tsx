@@ -30,7 +30,6 @@ import type {
   CreateCommentInput,
   TextAsk,
 } from "../../api/types";
-import { issue, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReadTogether } from "../refs/reference-reads-together";
 import type { DocumentOwner } from "../refs/routes";
@@ -241,34 +240,13 @@ function renderCard({
   getAsk.mockResolvedValue(thread);
   const section = document.createElement("section");
   const header = document.createElement("div");
-  const question = document.createElement("div");
-  question.dataset.proofBlockContent = "";
-  question.textContent = node.firstChild?.textContent ?? "";
   const footer = document.createElement("div");
-  section.append(header, question, footer);
+  section.append(header, footer);
   document.body.append(section);
   const host: AskBlockHost = { footer, header, key: 1, node };
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  queryClient.setQueryDefaults(["issue", issue.key], { staleTime: Number.POSITIVE_INFINITY });
-  queryClient.setQueryData(["issue", issue.key], {
-    ...issue,
-    priority: 1,
-    resolved_priority: 1,
-  });
-  if (owner !== undefined) {
-    queryClient.setQueryDefaults(["artifact-ref", `${owner.project}/${owner.slug}`], {
-      staleTime: Number.POSITIVE_INFINITY,
-    });
-    queryClient.setQueryData(["artifact-ref", `${owner.project}/${owner.slug}`], {
-      ...specArtifact,
-      issue_key: null,
-      primary: false,
-      project: owner.project,
-      slug: owner.slug,
-    });
-  }
   const user = userEvent.setup();
   const card = (
     <AskBlockCard
@@ -367,21 +345,17 @@ test.each([
   async (urgency, label) => {
     const card = renderCard({ ask: askedThreeMinutesAgo({ urgency }), node: askNode({ urgency }) });
     try {
-      const head = card.section.querySelector<HTMLElement>("[data-ask-card-head]");
-      expect(head).not.toBeNull();
-      expect(card.section.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
-      expect(
-        within(head as HTMLElement).getByRole("link", { name: "CORE-1 Review the spec" })
-      ).toBeDefined();
-      expect(
-        within(head as HTMLElement).getByRole("button", { name: /Priority of CORE-1/ })
-      ).toBeDefined();
-      expect(head?.querySelector("[data-ask-head-urgency]")).toHaveTextContent(label);
+      const pill = card.section.querySelector("[data-dispatch-ask-pill]");
+      expect(pill?.textContent).toBe(label);
+      expect(pill?.getAttribute("data-dispatch-ask-pill")).toBe(urgency);
       expect(card.header.getByText("Decision")).toBeDefined();
-      expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
+      // The card, not the header, says who asked and when — once, not twice.
+      expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
-      const asker = await card.header.findByRole("button", { name: "Architect for CORE-1" });
+      // The asker's button holds its name, its attribution follows, and its live link sits beside
+      // the button rather than inside it (`AskHeader` in the hosted card).
+      const asker = await within(hosted).findByRole("button", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
       const live = within(agent as HTMLElement).getByRole("link", {
@@ -389,86 +363,18 @@ test.each([
       });
       expect(asker.contains(live)).toBe(false);
       await waitFor(() =>
-        expect(card.header.getByText("3 minutes ago", { exact: false })).toBeDefined()
+        expect(within(hosted).getByText("3 minutes ago", { exact: false })).toBeDefined()
       );
-      const byline = card.section.querySelector("[data-ask-byline]");
-      const question = card.section.querySelector("[data-proof-block-content]");
-      expect(byline).not.toBeNull();
-      expect(question).not.toBeNull();
-      expect(
-        (byline as Element).compareDocumentPosition(question as Node) &
-          Node.DOCUMENT_POSITION_FOLLOWING
-      ).toBeTruthy();
-      expect(card.section.querySelectorAll("[data-proof-block-content]")).toHaveLength(1);
+      // The editor's content is the question; the card does not repeat it.
       expect(within(hosted).queryByText("Should we ship?")).not.toBeInTheDocument();
-      await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
-      expect(card.header.getByRole("button", { name: /^Copy reference / })).toBeDefined();
-      expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+      // The reference copy control lives in the hosted card's header, once.
+      expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
+      expect(within(hosted).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
     } finally {
       card.unmount();
     }
   }
 );
-
-test.each([false, true])(
-  "a block's More menu copies its reference and session handles (readOnly=%s)",
-  async (readOnly) => {
-    const sessionAsk: Ask = {
-      ...ask,
-      author: {
-        id: "session-123",
-        kind: "session",
-        origin: { session_title: "Release planner", tmux: "dev:4.7" },
-        owner: "sjawhar",
-      },
-    };
-    const card = renderCard({ ask: sessionAsk, node: askNode({}), readOnly });
-    const clipboard = navigator.clipboard;
-    const copied: string[] = [];
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (text: string) => void copied.push(text) },
-    });
-    try {
-      await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
-      expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
-      expect(card.section.querySelectorAll("[data-copy-ref]")).toHaveLength(1);
-      expect(card.section.querySelector("[data-ask-copy]")?.getAttribute("data-ask-copy")).toBe(
-        "dispatch://CORE-1/ask/ask-1"
-      );
-      for (const [name, value] of [
-        ["Copy reference dispatch://CORE-1/ask/ask-1", "dispatch://CORE-1/ask/ask-1"],
-        ["Copy session ID session-123", "session-123"],
-        ["Copy session title Release planner", "Release planner"],
-        ["Copy tmux target dev:4.7", "dev:4.7"],
-      ] as const) {
-        await card.user.click(card.header.getByRole("button", { name }));
-        await waitFor(() => expect(copied.at(-1)).toBe(value));
-      }
-    } finally {
-      Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
-      card.unmount();
-    }
-  }
-);
-
-test("a project document block names its document without inventing an issue or priority", () => {
-  const card = renderCard({
-    ask: { ...ask, issue_key: null },
-    node: askNode({}),
-    owner: { project: "CORE", slug: "spec" },
-  });
-  try {
-    const head = card.section.querySelector<HTMLElement>("[data-ask-card-head]");
-    expect(head).not.toBeNull();
-    expect(head).toHaveTextContent("CORE");
-    expect(head).toHaveTextContent("spec.md");
-    expect(head).toHaveTextContent("Project document");
-    expect(head?.querySelector("[data-ask-head-priority]")).toBeNull();
-  } finally {
-    card.unmount();
-  }
-});
 
 test.each([
   ["open", "open there"],
@@ -1076,8 +982,7 @@ test("an answered decision hosts the shared record: who answered and when, the c
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.section.querySelector("[data-dispatch-ask-answered]")).toBeNull();
-    const record = card.section.querySelector<HTMLElement>("[data-ask-record]");
-    expect(record).not.toBeNull();
+    const record = card.footer.getByTestId("ask-ask-1");
     expect(record).toHaveTextContent("Answered by bob");
     await waitFor(() =>
       expect(card.recordRows()).toEqual([
@@ -1086,16 +991,13 @@ test("an answered decision hosts the shared record: who answered and when, the c
       ])
     );
     await waitFor(() =>
-      expect(within(record as HTMLElement).getByText("Ship it after the fix lands.")).toBeDefined()
+      expect(within(record).getByText("Ship it after the fix lands.")).toBeDefined()
     );
     expect(await card.footer.findByText("Ship where?")).toBeDefined();
-    expect(card.section.querySelectorAll("[data-ask-card-head]")).toHaveLength(1);
-    expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
-    expect(card.section.querySelector("[data-ask-block-byline] [data-ask-byline]")).not.toBeNull();
-    expect(card.header.getByText("Answered")).toBeDefined();
-    await card.user.click(await card.header.findByRole("button", { name: /^More for / }));
-    expect(card.header.getByRole("button", { name: /^Copy reference / })).toBeDefined();
-    expect(card.section.querySelectorAll("[data-ask-more]")).toHaveLength(1);
+    // The record draws the ask's own header, reference copy control and all, so the block's
+    // header leaves it there rather than offering a second one.
+    expect(within(record).getByRole("button", { name: /^Copy reference/ })).toBeDefined();
+    expect(card.header.queryByRole("button", { name: /^Copy reference/ })).toBeNull();
   } finally {
     card.unmount();
   }
@@ -1107,7 +1009,8 @@ test("a hosted block whose ask has no recorded author says when it was asked, wi
     node: askNode({ urgency: "high" }),
   });
   try {
-    const meta = (await card.header.findByText("asked")).closest("[data-ask-byline]") as HTMLElement;
+    const hosted = card.footer.getByRole("article", { name: "Urgency: High" });
+    const meta = (await within(hosted).findByText("asked")).parentElement as HTMLElement;
     await waitFor(() => expect(meta).toHaveTextContent("3 minutes ago"));
     expect(meta.textContent?.startsWith("asked")).toBe(true);
   } finally {
@@ -1153,9 +1056,7 @@ test("a resolved decision hosts the shared resolution record, with Write a reply
   const card = renderCard({ ask: resolved, node: askNode({ state: "resolved" }) });
   try {
     expect(card.section.querySelector("form")).toBeNull();
-    expect(card.header.getByText("Resolved")).toBeDefined();
-    expect(card.section.querySelectorAll("[data-ask-byline]")).toHaveLength(1);
-    expect(card.section.querySelector("[data-ask-block-byline] [data-ask-byline]")).not.toBeNull();
+    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Resolved");
     expect(card.footer.getByRole("button", { name: "Write a reply" })).toBeInTheDocument();
   } finally {
     card.unmount();
@@ -1278,18 +1179,13 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.footer.queryByRole("radio")).not.toBeInTheDocument();
-    expect(card.header.getByText("Resolved")).toBeDefined();
+    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Withdrawn");
     // The daemon is an `AgentName`, its whole id in a link inside the sentence.
     expect(card.section).toHaveTextContent("Withdrawn when legion-daemon:CORE closed the issue");
     expect(card.section.textContent).not.toContain("Withdrawn by the close");
-    const provenance = card.section.querySelectorAll("[data-dispatch-ask-asked]");
-    expect(provenance).toHaveLength(1);
-    const question = card.section.querySelector("[data-proof-block-content]");
-    expect(question).not.toBeNull();
-    expect(
-      provenance[0].compareDocumentPosition(question as Node) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
-    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
+    // The record names who asked and how it ended, so the header does not repeat either.
+    expect(card.header.queryByText("Resolved")).not.toBeInTheDocument();
+    expect(card.section.querySelector("[data-dispatch-ask-asked]")).toBeNull();
     expect(getAsk).not.toHaveBeenCalled();
   } finally {
     card.unmount();

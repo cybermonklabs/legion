@@ -9,7 +9,7 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import { pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
@@ -141,7 +141,10 @@ export default function DashboardTab({ issueKey, page }: DashboardTabProps): Rea
     <CachedNaming.Provider value={true}>
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
-          <div className={`space-y-6 ${pagePaperBg} ${pageInkText}`} ref={walkRoot}>
+          <div
+            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            ref={walkRoot}
+          >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />
             <WaitingList
               drawn={drawn}

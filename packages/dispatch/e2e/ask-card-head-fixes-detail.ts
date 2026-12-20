@@ -6,13 +6,10 @@ import {
   createAsk,
   createComment,
   createIssue,
-  createIssueArtifact,
   createProject,
   getAsk,
   patchIssue,
 } from "./api";
-import { recordClipboard } from "./clipboard";
-import { indexedBlockAsk } from "./editor";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { inboxPane, readingView, selectRow } from "./inbox-pane";
 import {
@@ -23,10 +20,8 @@ import {
   seedCommentThread,
   THREAD_SESSION,
 } from "./inbox-threads";
-import { nodeRow, nodeRows } from "./issue-page-g";
 import { sessionIds } from "./session-ids";
 import { stubbed } from "./stub/stub-test";
-import { test as realTest } from "./test";
 
 const writer = { actor: { id: "head-detail-writer", kind: "session" as const }, as: "agent" as const };
 const options = [{ label: "Buy the commitment now" }, { label: "Hold until offers settle" }];
@@ -217,8 +212,8 @@ async function readDecisionCard(
   }
 }
 
-// Control: restore the cut Decisions row in place of the card. Writes are exercised on the real stack.
-decisionsTest("c-fixes 21: Decisions and Inbox draw the same complete question cards @phone", async ({ page, scene }) => {
+// Controls: clip the question, an option, a reply, or the recorded answer.
+decisionsTest("c-fixes 21: Inbox draws complete question cards @phone", async ({ page, scene }) => {
   await holdReadMarks(page);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -230,24 +225,6 @@ decisionsTest("c-fixes 21: Decisions and Inbox draw the same complete question c
       const pane = await openInbox(page, item.row);
       await readDecisionCard(pane, item.id, scene.issue, item.question, item.state);
     }
-    await page.goto(`/issues/${scene.issue}/decisions?issue_page=new`);
-    await expect(nodeRows(page).first()).toBeVisible();
-    for (const item of [
-      { id: scene.open, question: openQuestion, state: "open" },
-      { id: scene.answered, question: answeredQuestion, state: "answered" },
-      { id: scene.long, question: longQuestion, state: "long" },
-    ] as const) {
-      const row = nodeRow(page, item.id).first();
-      await expect(row).toBeVisible();
-      await readDecisionCard(row, item.id, scene.issue, item.question, item.state);
-    }
-    const open = card(nodeRow(page, scene.open), scene.open);
-    await open.locator("[data-ask-option]").first().click();
-    await expect(open.getByRole("button", { name: "Answer", exact: true })).toBeVisible();
-    const answered = card(nodeRow(page, scene.answered), scene.answered);
-    await answered.getByRole("button", { name: "Change answer", exact: true }).click();
-    await expect(answered.locator("textarea[data-ask-answer]").first()).toHaveValue("The first floor holds.");
-    await expect(answered.getByRole("button", { name: "Save answer", exact: true })).toBeVisible();
   }
 });
 
@@ -414,18 +391,8 @@ namedTest("c-fixes 25: long agent names stay whole in bylines and Asked of stays
   const drawerRow = drawer(page).locator(`[data-inbox-row="${scene.askedBack}"]`).first();
   await drawerRow.locator("time").first().click();
   readings.push(await readNames(card(drawerRow, scene.askedBack), scene.askedBack, names.askedBack, names.open));
-  await page.goto(`/issues/${scene.issue}/threads/${scene.askedBack}?issue_page=new`);
-  readings.push(await readNames(card(page.locator("[data-thread-record]"), scene.askedBack), scene.askedBack, names.askedBack, names.open));
-  await page.goto(`/issues/${scene.issue}/conversation`);
-  for (const [id, name, turn] of [[scene.askedBack, names.askedBack, names.open], [scene.open, names.open, undefined]] as const) {
-    const row = page.locator(`[data-turn="ask:${id}"]`);
-    readings.push(await readNames(card(row, id), id, name, turn));
-  }
   expect(readings.some((reading) => reading.wrapped), "the seed exercises a wrapped asker name").toBe(true);
   expect(readings.some((reading) => reading.cut), "the seed exercises a cut agent turn").toBe(true);
-  await page.goto(`/issues/${scene.issue}/dashboard`);
-  readings.push(await readNames(card(page.getByTestId(`dashboard-item-question-${scene.open}`), scene.open), scene.open, names.open));
-  readings.push(await readNames(card(page.getByTestId(`dashboard-item-question-${scene.askedBack}`), scene.askedBack), scene.askedBack, names.askedBack, names.open));
 });
 
 const drawerTest = stubbed(async () => {
@@ -504,108 +471,5 @@ phoneIssueTest("triage 4: the phone reading view names its issue @phone", async 
   await expect(issue).toContainText(scene.title);
   await expect(issue).toHaveAccessibleName(new RegExp(`${scene.key}.*${scene.title}`));
   await expect(card(inboxPane(page), scene.id).locator("[data-issue-unit]")).toHaveCount(0);
-});
-}
-
-async function seedBlockHandles() {
-  const issue = await projectIssue("Test machines boot from one image");
-  const blockId = "boot-image";
-  const session = { id: "detail-block-session", title: "Release planner for the boot image", tmux: "dev:4.7" };
-  const author = { actor: { id: session.id, kind: "session" as const, origin: { session_title: session.title, tmux: session.tmux } }, as: "agent" as const };
-  const document = await createIssueArtifact(issue.key, {
-    name: "boot-test-envs.md",
-    content: `# Boot test environments\n\n:::ask{#${blockId} urgency="med" multiple="false" state="open"}\nWhich image do the test machines boot from?\n\n- Shared image: Rebuilt each night.\n- Own image: Each machine keeps its image.\n:::\n`,
-  }, author);
-  const ask = await indexedBlockAsk(issue.key, blockId);
-  await expect.poll(async () => (await getAsk(ask.id)).ask.author, {
-    message: "the indexed block ask keeps the writing session's copy handles",
-  }).toMatchObject({
-    id: session.id,
-    kind: "session",
-    origin: { session_title: session.title, tmux: session.tmux },
-  });
-  return { issue: issue.key, slug: document.artifact.slug, blockId, ask: ask.id, session };
-}
-
-export function registerCardHeadDetailRealTests(): void {
-realTest.use({ screenshot: "off" });
-// Control: remove the session copy handles from the block's More menu.
-realTest("triage 26: a document block ask keeps its session copy handles @phone", async ({ page }) => {
-  const scene = await seedBlockHandles();
-  const copied = await recordClipboard(page);
-  for (const width of [1440, 1024, 390]) {
-    await page.setViewportSize({ width, height: 900 });
-    await page.goto(`/issues/${scene.issue}/artifacts/${scene.slug}`);
-    const block = page.locator(`[data-dispatch-ask-block="${scene.blockId}"]`).first();
-    await expect(block).toBeVisible();
-    const more = block.locator("[data-ask-more]").first();
-    await expect(more).toBeVisible();
-    await more.click();
-    await expect(block.locator("[data-ask-more-menu]")).toBeVisible();
-    const reference = block.locator("[data-ask-more-menu] [data-copy-ref] button");
-    await expect(reference).toBeVisible();
-    await reference.click();
-    expect((await copied()).at(-1), `Copy reference at ${width}`).toBe(`dispatch://${scene.issue}/ask/${scene.ask}`);
-    for (const [what, value] of [["session ID", scene.session.id], ["session title", scene.session.title], ["tmux target", scene.session.tmux]] as const) {
-      const button = block.getByRole("button", { name: `Copy ${what} ${value}`, exact: true });
-      await expect(button).toBeVisible();
-      await button.click();
-      expect((await copied()).at(-1), `Copy ${what} writes its own value at ${width}`).toBe(value);
-    }
-  }
-});
-
-realTest("c-fixes 21: Answer and Change answer in Decisions write to Dispatch @phone", async ({ page }) => {
-  realTest.slow();
-  const issue = await projectIssue("The ledger's decisions write their answers");
-  const pairs = [];
-  for (const width of [1440, 390]) {
-    const open = await createAsk(issue.key, {
-      options,
-      question: `Which new floor should the mirror take at ${width}?`,
-      urgency: "high",
-    }, writer);
-    const answered = await createAsk(issue.key, {
-      options,
-      question: `Which recorded floor should change at ${width}?`,
-      urgency: "med",
-    }, writer);
-    await answerAsk(answered.id, {
-      expected_edited_at: null,
-      selected: ["Buy the commitment now"],
-      text: "The original floor holds.",
-    });
-    pairs.push({ width, open: open.id, answered: answered.id });
-  }
-  for (const pair of pairs) {
-    await page.setViewportSize({ width: pair.width, height: 900 });
-    await page.goto(`/issues/${issue.key}/decisions?issue_page=new`);
-    await expect(nodeRows(page).first()).toBeVisible();
-    const openRow = nodeRow(page, pair.open).first();
-    await expect(openRow, `the open question is a Decisions row at ${pair.width}`).toBeVisible();
-    const openCard = card(openRow, pair.open);
-    await expect(openCard).toBeVisible();
-    await openCard.getByText("Hold until offers settle", { exact: true }).first().click();
-    const answer = `The new floor holds at ${pair.width}.`;
-    await openCard.locator("textarea[data-ask-answer]").first().fill(answer);
-    await openCard.getByRole("button", { name: "Answer", exact: true }).click();
-    await expect.poll(async () => (await getAsk(pair.open)).ask.answer?.text).toBe(answer);
-    expect((await getAsk(pair.open)).ask.answer?.selected).toEqual(["Hold until offers settle"]);
-    await expect(openRow).toContainText(answer);
-
-    const answeredRow = nodeRow(page, pair.answered).first();
-    await expect(answeredRow, `the answered question is a Decisions row at ${pair.width}`).toBeVisible();
-    const answeredCard = card(answeredRow, pair.answered);
-    await answeredCard.getByRole("button", { name: "Change answer", exact: true }).click();
-    const field = answeredCard.locator("textarea[data-ask-answer]").first();
-    await expect(field).toHaveValue("The original floor holds.");
-    await answeredCard.getByText("Hold until offers settle", { exact: true }).first().click();
-    const changed = `The changed floor holds at ${pair.width}.`;
-    await field.fill(changed);
-    await answeredCard.getByRole("button", { name: "Save answer", exact: true }).click();
-    await expect.poll(async () => (await getAsk(pair.answered)).ask.answer?.text).toBe(changed);
-    expect((await getAsk(pair.answered)).ask.answer?.selected).toEqual(["Hold until offers settle"]);
-    await expect(answeredRow).toContainText(changed);
-  }
 });
 }

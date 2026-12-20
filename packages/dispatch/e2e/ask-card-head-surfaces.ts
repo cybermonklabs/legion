@@ -8,8 +8,7 @@ import { inboxPane, readingView, selectRow } from "./inbox-pane";
 
 export const HEAD_WIDTHS = [1440, 1024, 390] as const;
 export type HeadSurface = "inbox" | "drawer" | "conversation" | "dashboard" | "threads" | "decisions" | "margin" | "block";
-export const STUB_HEAD_SURFACES: readonly HeadSurface[] = ["inbox", "drawer", "conversation", "dashboard", "threads", "decisions"];
-export const DOCUMENT_HEAD_SURFACES: readonly HeadSurface[] = ["margin", "block"];
+export const STUB_HEAD_SURFACES: readonly HeadSurface[] = ["inbox", "drawer"];
 export type HeadScene = { block: Seeded; margin: Seeded; question: Seeded };
 
 export async function seedCardHeads(): Promise<HeadScene> {

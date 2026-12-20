@@ -26,7 +26,7 @@ import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { calloutSuccessBg, dsCardFrame, pageHairBorder, pagePaperBg } from "../../../theme/classes";
+import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
 import {
   borderDefault,
   inputClasses,
@@ -120,38 +120,6 @@ beforeAll(async () => {
 
 afterEach(() => {
   jest.useRealTimers();
-});
-
-test("an opened question uses one card without an issue line and keeps its reply controls", async () => {
-  if (SETTLED === undefined || SETTLED.thread.replies.length === 0) {
-    throw new Error("The captured settled question needs a reply.");
-  }
-  const window = stubWindow(1440);
-  answerThreads();
-  const user = userEvent.setup();
-  const drawn = drawThreads(threadsAt(SETTLED.id));
-  const reply = SETTLED.thread.replies[0];
-  if (reply === undefined) throw new Error("The captured settled question needs a reply.");
-  try {
-    const card = await waitFor(() => {
-      const found = opened()?.querySelector<HTMLElement>(`[data-ask-card="${SETTLED.id}"]`);
-      expect(found).toBeTruthy();
-      return found as HTMLElement;
-    });
-    expect(card.querySelector("[data-ask-card-head]")).not.toBeNull();
-    expect(card.querySelector("[data-ask-head-issue]")).toBeNull();
-    expect(card.textContent?.split(SETTLED.question)).toHaveLength(2);
-    const replyEntry = await waitFor(() => {
-      const found = card.querySelector<HTMLElement>(`[data-thread-entry="${reply.id}"]`);
-      expect(found).toBeTruthy();
-      return found as HTMLElement;
-    });
-    await user.click(within(replyEntry).getByRole("button", { name: CONTROL_LABELS.reply }));
-    expect(replyField(reply.id)).toBeVisible();
-  } finally {
-    drawn.done();
-    window.restore();
-  }
 });
 
 describe("the read mark (R9)", () => {
@@ -927,16 +895,16 @@ describe("the new page's palette (R9, root R42)", () => {
     try {
       const record = await waitFor(() => {
         const found = entry(SETTLED?.id ?? "")?.querySelector<HTMLElement>(
-          `[data-ask-record="${SETTLED?.id}"]`
+          `[data-testid="ask-${SETTLED?.id}"]`
         );
         expect(found, "the settled ask draws no record").toBeTruthy();
         return found as HTMLElement;
       });
-      // The shared frame replaces the old separate pane-grey record, while its words keep the
-      // page's ink and the success-callout background stays absent.
-      expect(record, "the settled ask loses the page's ink").toHaveClass(pageInkText);
-      expect(record.closest("[data-ask-card]"), "the record has no shared frame").toHaveClass(
-        ...dsCardFrame.split(" ")
+      // The answered record is the page's pane grey inside its hairline, where `main`'s palette
+      // draws the success callout (`AskCompletionCard`'s `TONES`).
+      expect(record, "the settled ask draws no record of the new page").toHaveClass(
+        pageHairBorder,
+        pagePaneBg
       );
       expect(record, "the settled ask draws main's success callout").not.toHaveClass(
         calloutSuccessBg
