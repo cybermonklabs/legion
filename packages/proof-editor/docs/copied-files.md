@@ -336,7 +336,15 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
     `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
 
-89. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
+91. `src/lib.css` imports `./nesting-room.css`, legion's own, after `./outliner.css` (67).
+    Its rules stop a list item's and a quote's indent where the box that holds the level leaves less than that indent and twenty zeros of the widest font a text block inside the level is drawn in (92), so a level past that point starts its content where the level that holds it starts its content, and a document nested deeper than its column is wide keeps its text inside the column.
+
+92. `src/lib.ts` installs `nestingRoomPlugin` from `./nesting-room`, legion's own, after `cellLineWidthsPlugin` (79), with a comment naming `./nesting-room.ts`.
+    It reads the fonts off the drawing, and gives a list item, a quote or a typed block the width of twenty zeros in the widest font of the text blocks it holds, its nested levels' included, as the custom property `--proof-nesting-room` of a node decoration, which the rules of 91 read in place of `20ch`.
+    A level whose widest text is in its own font keeps `20ch`.
+    A level is given its room only where the level around it, whose room it inherits, keeps another.
+
+93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
 
 ## The two micromark copies
 

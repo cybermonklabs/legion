@@ -166,6 +166,7 @@ import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
+import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
 import { outlinerControlsPlugin } from "./outliner-controls";
 import { outlinerFoldsPlugin, revealFoldsAt } from "./outliner-folds";
@@ -976,6 +977,8 @@ async function theConstruction(
     .use(tableMenuPlugin)
     // Each table cell's one-line width, for the host's table rules (./cell-line-widths.ts)
     .use(cellLineWidthsPlugin)
+    // Each list item, quote and typed block's room for the widest text it holds (./nesting-room.ts)
+    .use(nestingRoomPlugin)
     .use(insertMenuPlugin)
     .use(linkBoxPlugin(opts.blockSchema))
     .use(fileIntakePlugin)

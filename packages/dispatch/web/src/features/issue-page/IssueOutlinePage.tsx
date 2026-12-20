@@ -11,6 +11,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { IssueLoadError } from "./IssueLoadError";
+import { useIssuePageDrawn } from "./issue-page-drawn";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
@@ -22,8 +23,10 @@ import { ViewRowSlot } from "./slots/view-row";
 
 /** The new issue page's root, drawn at an issue's address for a reader who chose it. Everything
  *  it draws, a refused address included, is inside the element that carries `data-issue-page`,
- *  so a row can tell from the first frame which page drew a state. */
+ *  so a row can tell from the first frame which page drew a state; the document element carries
+ *  `data-issue-page-drawn` for as long (`issue-page-drawn.ts`). */
 export function IssueOutlinePage(): ReactNode {
+  useIssuePageDrawn();
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   return (

@@ -8,6 +8,7 @@
 package appops
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -168,7 +169,7 @@ var operations = map[string]operation{
 			if body.DeliveryID < 1 {
 				return Call{}, fmt.Errorf("%w: redeliverHookDelivery needs a delivery_id from 1", ErrInvalid)
 			}
-			return Call{Request: secrets.AppRequest{Method: http.MethodPost, Path: "/app/hook/deliveries/" + strconv.FormatInt(body.DeliveryID, 10) + "/attempts"}}, nil
+			return Call{Request: secrets.AppRequest{Method: http.MethodPost, Path: "/app/hook/deliveries/" + strconv.FormatInt(body.DeliveryID, 10) + "/attempts", Once: true}}, nil
 		},
 	},
 }
@@ -239,8 +240,9 @@ func callOf(table map[string]operation, body wire.AppOperationRequest) (Call, er
 	return call, nil
 }
 
-// Binding is one entry of BROKER_GITHUB_APP_OPERATIONS: the stored github-app secret a caller's
-// operations are made as, by its policy name, and the App id that secret must name.
+// Binding is one entry of BROKER_GITHUB_APP_OPERATIONS: the stored github-app or github-app-kms
+// secret a caller's operations are made as, by its policy name, and the App id that secret must
+// name.
 type Binding struct {
 	Source string
 	AppID  string
@@ -259,13 +261,14 @@ type Answer struct {
 const OperationMessage = "broker: GitHub answered a GitHub App operation"
 
 // The failures of an operation before or after GitHub's answer that are the broker's own, each
-// wrapping its cause where it has one. The failures of an operation GitHub did not answer are
-// secrets.ErrAppNotBound, secrets.ErrAppUnsigned and secrets.ErrAppUnanswered.
+// wrapping its cause where it has one. Cloud KMS's failure to sign is secrets.ErrKMSUnsigned, and
+// the failures of an operation GitHub did not answer are secrets.ErrAppNotBound,
+// secrets.ErrAppUnsigned and secrets.ErrAppUnanswered.
 var (
 	// ErrUnbound is a caller BROKER_GITHUB_APP_OPERATIONS binds to no App.
 	ErrUnbound = errors.New("no App is bound to this caller's operations")
-	// ErrSourceUnserved is a binding whose source the live policy serves as no github-app secret:
-	// absent, refused, or of another type.
+	// ErrSourceUnserved is a binding whose source the live policy serves as no github-app or
+	// github-app-kms secret: absent, refused, or of another type.
 	ErrSourceUnserved = errors.New("the policy serves the binding's source as no GitHub App")
 	// ErrSourceUnreadable is a binding whose source's value the store did not answer.
 	ErrSourceUnreadable = errors.New("the binding's source could not be read")
@@ -347,7 +350,7 @@ func (e *Executor) Unresolved(ctx context.Context, set *policy.Set, listed []str
 		entry := fmt.Sprintf("%s=%s:%s", caller, binding.Source, binding.AppID)
 		secretType, storeSource, served := servedApp(set, binding.Source)
 		if !served {
-			lines = append(lines, fmt.Sprintf("%s: the policy serves %s as no github-app secret", entry, binding.Source))
+			lines = append(lines, fmt.Sprintf("%s: the policy serves %s as no github-app or github-app-kms secret", entry, binding.Source))
 			continue
 		}
 		value, err := e.Store.Read(ctx, storeSource, secretstore.ReadOptions{})
@@ -363,17 +366,17 @@ func (e *Executor) Unresolved(ctx context.Context, set *policy.Set, listed []str
 	return lines
 }
 
-// appIDOf is the App id value, a github-app secret's, names.
+// appIDOf is the App id value, a github-app or github-app-kms secret's, names.
 func appIDOf(secretType, value string) (string, error) {
 	parsed, err := secrets.ParseValue(secretType, value)
 	if err != nil {
 		return "", err
 	}
-	return parsed.GitHubApp.AppID, nil
+	return cmp.Or(parsed.GitHubApp.AppID, parsed.GitHubAppKMS.AppID), nil
 }
 
-// servedApp is the type and store source of name, a github-app secret, as set serves it, and
-// whether it does. Such a secret is served through its profiles and access words alone
+// servedApp is the type and store source of name, a github-app or github-app-kms secret, as set
+// serves it, and whether it does. Such a secret is served through its profiles and access words alone
 // (policy.ReasonGitHubAppByName), each of which carries its source's type and store source, so it
 // is read from the first of them set serves: name's own profile, else one of another name. A
 // source all of whose profiles set refuses, or whose value it refused, is served by none.
@@ -384,7 +387,7 @@ func servedApp(set *policy.Set, name string) (secretType, storeSource string, se
 			continue
 		}
 		secretType, storeSource, minted, err := policy.ParseTypeSource(secret.Source)
-		if err == nil && minted && secretType == policy.TypeGitHubApp {
+		if err == nil && minted && policy.ActsAsGitHubApp(secretType) {
 			return secretType, storeSource, true
 		}
 	}
