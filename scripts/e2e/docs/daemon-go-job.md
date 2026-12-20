@@ -55,7 +55,7 @@ The Go module cache comes from the bucket too: a tar of a module download cache 
 It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
 The Job keeps the default `GOPROXY`, so a test that builds another revision on purpose fetches the modules that revision needs and the cache lacks from the module proxy.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
-The client runs on x86_64 Linux, as the build nodes do, and needs `go`.
+The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
 Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
 Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
 Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run named Go tests in a build Job with its own PostgreSQL and NATS.
-# Needs git, jq, python3, gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
+# Needs git, jq, python3 (with PyYAML unless --no-nats), gcc, go, kubectl, gcloud, a manager kubeconfig and the build bucket in LEGION_BUILD_JOB_SETTINGS.
 set -euo pipefail
 ref='' out='' patch='' image=''
 timeout=60m deadline=7200 cpu=8 memory=32Gi race=false nats=true dry=false
@@ -198,6 +198,9 @@ if [ "$dry" = false ]; then
   # boundary, so a shallow checkout would send a history whose walk fails in the Job.
   [ "$(git -C "$root" rev-parse --is-shallow-repository)" = false ] ||
     refuse "this checkout is shallow, and the Job needs its whole history: run 'git fetch --unshallow origin' first"
+  # ci-tools.sh reads the nats-server row of .github/ci-tools.yaml with PyYAML.
+  [ "$nats" = false ] || python3 -c 'import yaml' 2>/dev/null ||
+    refuse 'reading the nats-server row of .github/ci-tools.yaml needs python3 with PyYAML (python3-yaml); install it, or pass --no-nats'
   # The recorder is the build of this checkout's install-strace, so the tree the Job tests (REF, with
   # the patch) must hold the same one.
   GIT_INDEX_FILE="$work/tree.index" git -C "$root" read-tree "$ref"

@@ -803,6 +803,33 @@ ${straceAnswers}
   expect(config.nats_server.object).toEndWith(`/nats-server/${digest}/nats-server`);
 });
 
+test("the client refuses a NATS run before any bucket call where python3 has no PyYAML", () => {
+  const dir = scratch();
+  const repo = checkout(dir);
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  const python = Bun.which("python3");
+  if (!python) throw new Error("python3 is required");
+  writeFileSync(
+    join(bin, "python3"),
+    `#!/bin/bash\n[ "$*" = "-c import yaml" ] && { echo "ModuleNotFoundError: No module named 'yaml'" >&2; exit 1; }\nexec ${JSON.stringify(python)} "$@"\n`,
+    { mode: 0o755 }
+  );
+  const calls = join(dir, "calls");
+  writeFileSync(join(bin, "gcloud"), `#!/bin/bash\nprintf '%s\\n' "$*" >> "$CALLS"\n${straceAnswers}\nexit 1\n`, { mode: 0o755 });
+  const result = client(
+    repo,
+    [
+      "--ref", "HEAD", "--step", "packages/daemon:./internal/intake:TestExample",
+      "--session", "abc", "--session-title", "fixture", "--out", join(dir, "out"),
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: validSettings(dir), CALLS: calls, PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(result.exitCode).toBe(2);
+  expect(result.stderr.toString()).toContain("needs python3 with PyYAML");
+  expect(existsSync(calls)).toBe(false);
+});
+
 function runSharedCopy(regionalContents: string, clientContents: string) {
   const dir = scratch();
   const bin = join(dir, "bin");
