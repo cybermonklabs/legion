@@ -459,9 +459,7 @@ func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accou
 }
 
 // githubNames is names each held once, in the order they were first read, with the set of those
-// held, so a name already held is found in one look, however many came before it. A look through
-// every name held for each name read made a mebibyte body of tens of thousands of accounts cost
-// the broker about 23 s of CPU on a dev box (2026-12-20).
+// held, so a name already held is found in one look, however many came before it.
 type githubNames struct {
 	list []githubName
 	held map[githubNameKey]bool
