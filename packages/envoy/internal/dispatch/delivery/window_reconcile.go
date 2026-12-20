@@ -706,6 +706,8 @@ func (r *WindowReconcile) Pass(ctx context.Context) error {
 		var repoAged []windowOldFiles
 		if err := r.repository(ctx, full, &cost, &repoAged); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: %w", full, err))
+			// A repository whose read failed supplies no rows to the old rows' listing.
+			repoAged = nil
 		}
 		aged = append(aged, repoAged...)
 	}
@@ -741,8 +743,9 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 
 // repository reads one repository completely, and records the read in
 // merge_window_repositories only once every step of it has succeeded. It adds to aged the rows
-// older than windowFilesMaxAge its read of the changed files answered (readCodeOwners), which the
-// pass lists after every repository's read (listOldFiles).
+// whose files answer for their head rows that its read of the changed files answered
+// (readCodeOwners), with when the read began, which the pass keeps only where the whole read
+// succeeded and lists the old ones of after every repository's read (listOldFiles).
 func (r *WindowReconcile) repository(ctx context.Context, full string, cost *windowPassCost, aged *[]windowOldFiles) (err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
@@ -806,7 +809,7 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 		return errors.Join(err, retainedErr)
 	}
 	stage = "code owners and changed files"
-	old, err := r.readCodeOwners(ctx, repo, queue.base, rules, cost)
+	old, err := r.readCodeOwners(ctx, repo, queue.base, queue.started, rules, cost)
 	if err != nil {
 		return err
 	}

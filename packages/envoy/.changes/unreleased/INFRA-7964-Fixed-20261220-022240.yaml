@@ -1,16 +1,20 @@
 kind: Fixed
 body: |-
   A complete pass of the merge window lists again the changed files of at most ten pull requests,
-  across all its repositories, whose recorded list is more than six hours old, the oldest first,
-  after every repository's read is recorded and with the time the pass has left; a deadline or a
-  failure there fails neither the pass nor any repository's read, and a listing that fails waits an
-  hour before its row is tried again. So a merge base that moved under an unchanged head, by a
-  forced push to the base or an ordinary merge into it, no longer leaves code owners stale until the
-  head moves: six hours makes a row a candidate, and the row answers until a slot reaches it, some
-  four and a half hours for a backlog of 530. The approval refresh lists no row for its age. Reading
-  the move from GitHub's push events is left to the merge window's event consumer; neither the base
-  branch's head commit, some 80 to 120 commits a day on main, nor GitHub's counts of the change, 4 to
-  7 s more for each page of 100 pull requests on the list read, key the list.
+  across all its repositories whose reads succeeded, whose stored list was read more than six hours
+  before, the oldest first, after every repository's read is recorded and with the time the pass
+  has left. The age is measured against the start of each repository's read, so the required read
+  asks the database's clock nothing for it; a deadline or a failure in the listing fails neither the
+  pass nor any repository's read, and a listing that fails waits an hour before its row is tried
+  again. So a merge base that moved under an unchanged head, by a forced push to the base or an
+  ordinary merge into it, no longer leaves code owners stale until the head moves: six hours from
+  the list's read makes a row a candidate, and the row answers until a slot reaches it, at least
+  some four and a half hours for a backlog of 530. Known limits: a listing the deadline cuts short
+  goes first again on the next pass, the listing does not give way to a further mergeability repair
+  batch, and its wake of the evaluator is best effort. The approval refresh lists no row for its
+  age. Reading the move from GitHub's push events is left to the merge window's event consumer;
+  neither the base branch's head commit, some 80 to 120 commits a day on main, nor GitHub's counts
+  of the change, 4 to 7 s more for each page of 100 pull requests on the list read, key the list.
 time: 2026-12-20T02:22:40Z
 custom:
   Issue: INFRA-7964

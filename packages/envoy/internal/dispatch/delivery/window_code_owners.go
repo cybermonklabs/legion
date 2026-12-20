@@ -31,27 +31,29 @@ var windowCodeOwnersPaths = [3]string{".github/CODEOWNERS", "CODEOWNERS", "docs/
 // a later pass, or the refresh that confirms its approval, reads them.
 const windowFileReads = 100
 
-// windowFilesMaxAge is how old a pull request's recorded files get before a complete pass may list
-// them again while its head and base branch stand (listOldFiles). It is the age at which a row
-// becomes a candidate, not a bound on how stale a row gets: a row waits past it until one of the
-// pass's windowAgedFileReads slots reaches it. GitHub lists the files against the merge base of the
-// head and the base branch, which moves under an unchanged head when the base is force-pushed (a
-// stacked base rebased) or takes in the head's commits by an ordinary merge; the row, keyed by head
-// and base branch, stays the window's answer until it is listed again. Reading that move from
-// GitHub's events is the merge window's event consumer's work (INFRA-3663, section 5.1), not this
-// read's. The base branch's head commit is no key: some 80 to 120 commits a day on
+// windowFilesMaxAge is how old a pull request's recorded files get, from the time the stored list
+// was read (pull_request_window_files.read_at), before a complete pass may list them again while
+// its head and base branch stand (listOldFiles). It is the age at which a row becomes a candidate,
+// not a bound on how stale a row gets, nor a time from the move of the base: a row waits past it
+// until one of the pass's windowAgedFileReads slots reaches it. GitHub lists the files against the
+// merge base of the head and the base branch, which moves under an unchanged head when the base is
+// force-pushed (a stacked base rebased) or takes in the head's commits by an ordinary merge; the
+// row, keyed by head and base branch, stays the window's answer until it is listed again. Reading
+// that move from GitHub's events is the merge window's event consumer's work (INFRA-3663, section
+// 5.1), not this read's. The base branch's head commit is no key: some 80 to 120 commits a day on
 // cybermonklabs/legion's main would list some 500 rows again several times an hour. Neither are
 // GitHub's counts of the change on the window's list read, which cost 4 to 7 s more for each page
 // of 100 pull requests GitHub has not computed them for.
 const windowFilesMaxAge = 6 * time.Hour
 
 // windowAgedFileReads bounds the rows older than windowFilesMaxAge one complete pass lists again,
-// across all its repositories (listOldFiles). The pass's time is the limit: complete passes ran
+// across all its repositories (listOldFiles); each repository's read lists at most windowFileReads
+// of its own missing and stale rows besides. The pass's time is the limit: complete passes ran
 // 3m38s to 3m58s of their four minutes on 2026-12-20, and a listing takes some 0.6 s, so ten add
-// some 6 s. Ten a pass, a pass every five minutes, list legion's 530 or so rows again within about
-// windowFilesMaxAge in the steady state, which needs some 7.4 a pass; a backlog of 530 rows that
-// become candidates together, as after a deploy, takes 53 passes, some four and a half hours, so
-// the last of them is listed again some ten and a half hours after it was last read.
+// some 6 s. Ten a pass, a pass every five minutes, cover the some 7.4 a pass legion's 530 or so
+// rows need to be listed again about every windowFilesMaxAge in the steady state; a backlog of 530
+// rows that become candidates together, as after a deploy, takes at least 53 passes, some four and
+// a half hours, and more where a listing fails or the pass runs out of time.
 const windowAgedFileReads = 10
 
 // windowAgedRetryAfter is how long a row whose listing as an old row failed, for any reason but a
@@ -60,13 +62,15 @@ const windowAgedFileReads = 10
 // the rows behind it.
 const windowAgedRetryAfter = time.Hour
 
-// windowOldFiles is a pull request whose recorded files are older than windowFilesMaxAge, a
-// candidate of listOldFiles: its repository, its head row, and when its files were recorded, by
-// the database's clock (pull_request_window_files.read_at).
+// windowOldFiles is a pull request whose recorded files answer for its head row, a candidate of
+// listOldFiles: its repository, its head row, when its files were recorded, by the database's
+// clock (pull_request_window_files.read_at), and started, the database's clock when its
+// repository's read of this pass began (its queue read's), which listOldFiles measures the row's
+// age against.
 type windowOldFiles struct {
-	repo   windowRepo
-	head   PullRequestHead
-	readAt time.Time
+	repo            windowRepo
+	head            PullRequestHead
+	readAt, started time.Time
 }
 
 // windowOldFilesKey is the row a listing of an old row failed for: its repository, number, head and
@@ -88,12 +92,13 @@ type WindowCodeOwners struct {
 // a failed read keeps a whole read recorded at the same base, since the file there has not changed.
 // Then it reads the changed files of each pull request the window reads (ReadWindow) that has none
 // recorded at its head and base (readPullFiles), at most windowFileReads of them, and answers each
-// whose recorded files are older than windowFilesMaxAge by the database's clock, which the pass
-// lists after every repository's read (listOldFiles); such a row answers for its head row until it
-// is listed again. A rate limit, or the pass's deadline, ends the repository's read; any other
-// failure leaves what it could not read unread and goes on. It first forgets the files of each
-// pull request that is no longer open, whatever the rules.
-func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, rules windowRulesRead, cost *windowPassCost) ([]windowOldFiles, error) {
+// whose recorded files answer for its head row, with when they were recorded and started, when the
+// repository's read began by the database's clock, for the pass's listing of the old rows after
+// every repository's read (listOldFiles); it asks nothing more of the clock, so the old rows cost
+// the required read no query that could fail it. A rate limit, or the pass's deadline, ends the
+// repository's read; any other failure leaves what it could not read unread and goes on. It first
+// forgets the files of each pull request that is no longer open, whatever the rules.
+func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, base string, started time.Time, rules windowRulesRead, cost *windowPassCost) ([]windowOldFiles, error) {
 	if _, err := r.pool.Exec(ctx, `
 		delete from pull_request_window_files f where f.repo = $1
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
@@ -124,19 +129,14 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 	if err != nil {
 		return nil, err
 	}
-	now, err := r.windowClock(ctx)
-	if err != nil {
-		return nil, err
-	}
 	var unread []PullRequestHead
-	var aged []windowOldFiles
+	var current []windowOldFiles
 	for _, p := range read.PullRequests {
-		switch {
-		case !p.filesRead:
+		if !p.filesRead {
 			unread = append(unread, p.Head)
-		case p.filesReadAt.Before(now.Add(-windowFilesMaxAge)):
-			aged = append(aged, windowOldFiles{repo: repo, head: p.Head, readAt: p.filesReadAt})
+			continue
 		}
+		current = append(current, windowOldFiles{repo: repo, head: p.Head, readAt: p.filesReadAt, started: started})
 	}
 	for _, head := range unread[:min(len(unread), windowFileReads)] {
 		if err := r.readPullFiles(ctx, repo, head); windowReadEnds(ctx, err) {
@@ -145,27 +145,38 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 			r.logger.Warn("dispatch: merge window: read a pull request's files", "repo", repo.full, "number", head.Number, "head", head.HeadSHA, "error", err)
 		}
 	}
-	return aged, nil
+	return current, nil
 }
 
 // listOldFiles lists again, after every repository's complete read of a pass and with the time the
-// pass has left, at most windowAgedFileReads of aged, the rows older than windowFilesMaxAge that
-// the repositories' reads answered (readCodeOwners), the oldest first across all of them, skipping
-// each whose listing as an old row failed less than windowAgedRetryAfter before on this process,
-// and wakes the evaluator for each repository it recorded a row of, since the files table notifies
-// nobody. It runs after the mergeability repair, which repairs an answer a verdict may hold wrong
-// now, where an old row is a list that is most likely still right. A rate limit or the pass's
-// deadline ends it; nothing it meets fails the pass or any repository's read, whose records are
-// written already, and it logs its own line. The failed listings it remembers live on this
-// process alone: a process that takes the lease over tries such a row once more before it waits,
-// which costs at most windowAgedFileReads listings a handoff.
-func (r *WindowReconcile) listOldFiles(ctx context.Context, aged []windowOldFiles, cost *windowPassCost) {
+// pass has left, at most windowAgedFileReads of the rows older than windowFilesMaxAge among
+// current, the rows whose files answer for their head rows that the repositories whose reads
+// succeeded answered (readCodeOwners), the oldest first across all of them, skipping each whose
+// listing as an old row failed less than windowAgedRetryAfter before on this process, and wakes
+// the evaluator for each repository it recorded a row of, since the files table notifies nobody.
+// A row's age is measured against the time its repository's read began, by the database's clock
+// that read_at is stamped by: a time the read already holds, at most a pass old, so the stage asks
+// the clock nothing, and a row becomes a candidate at most a pass later than against a fresh
+// reading, against six hours. It runs after the mergeability repair, which repairs an answer a
+// verdict may hold wrong now, where an old row is a list that is most likely still right. A rate
+// limit or the pass's deadline ends it; nothing it meets fails the pass or any repository's read,
+// whose records are written already, and it logs its own line. The failed listings it remembers
+// live on this process alone: a process that takes the lease over tries such a row once more
+// before it waits, which costs at most windowAgedFileReads listings a handoff.
+//
+// Three limits are known. A listing the deadline cuts short records no failure, so that row goes
+// first again at the next pass. The stage does not give way when the repair has another batch
+// ready (mergeableMore): that batch waits for the next attempt, after this stage. The wake is best
+// effort: it is sent after the rows commit, with a second of its own past the deadline, and a
+// wake that fails leaves those rows to the evaluator's next wake or timed pass.
+func (r *WindowReconcile) listOldFiles(ctx context.Context, current []windowOldFiles, cost *windowPassCost) {
 	begin := r.clock.Now()
 	for key, failed := range r.oldFilesFailed {
 		if begin.Sub(failed) >= windowAgedRetryAfter {
 			delete(r.oldFilesFailed, key)
 		}
 	}
+	aged := slices.DeleteFunc(current, func(old windowOldFiles) bool { return !old.readAt.Before(old.started.Add(-windowFilesMaxAge)) })
 	slices.SortStableFunc(aged, func(a, b windowOldFiles) int { return a.readAt.Compare(b.readAt) })
 	listed, recorded, waiting := 0, 0, 0
 	wake := map[string]bool{}

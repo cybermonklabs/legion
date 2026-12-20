@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -924,5 +926,135 @@ func TestAFailedOldFilesListingWaitsAnHour(t *testing.T) {
 	codeOwnersPass(t, r)
 	if got := codeOwnersListed(g); !slices.Equal(got, ten) {
 		t.Fatalf("an hour later a pass listed the files of %v; want the ten again, %v", got, ten)
+	}
+}
+
+// statementFault is a pgx tracer (storetest.Traced) that runs each statement fail answers true for
+// on a context already cancelled, so the statement fails as one the database could not serve does,
+// and counts them.
+type statementFault struct {
+	mu     sync.Mutex
+	fail   func(sql string, args []any) bool
+	failed int
+}
+
+func (f *statementFault) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fail == nil || !f.fail(data.SQL, data.Args) {
+		return ctx
+	}
+	f.failed++
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	return cancelled
+}
+
+func (*statementFault) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// windowRepositoriesReadAt is, for each of repos, the time merge_window_repositories records its
+// last complete read at.
+func windowRepositoriesReadAt(t *testing.T, r *WindowReconcile, repos ...string) map[string]time.Time {
+	t.Helper()
+	rows, err := r.pool.Query(t.Context(), `select repo, read_at from merge_window_repositories where repo = any($1)`, repos)
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := map[string]time.Time{}
+	var repo string
+	var at time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&repo, &at}, func() error { read[repo] = at; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	return read
+}
+
+// The age of a recorded list is no part of a repository's required read: the read sends no query
+// for it, and the old rows' stage measures each row's age against the database time its
+// repository's read already holds. Here the first query for the database's clock after each
+// repository's read of its changed files (ReadWindow) fails, as a database that cannot serve it
+// would, and both repositories' complete reads are still recorded, the pass fails nothing, and the
+// four old rows are listed again. Fails at the commit before this change, whose read of the
+// changed files asked the database's clock for the rows' age and failed the repository's read with
+// it.
+func TestAPassRecordsEveryRepositoryWithNoClockReadForTheOldRows(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/widgets", "acme/other"}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files: map[int][]any{7: {file("docs/7.md", "")}, 8: {file("docs/8.md", "")}}}
+	r := newCodeOwnersReconcileOf(t, g, repos...)
+	codeOwnersPass(t, r)
+	codeOwnersListed(g)
+	before := windowRepositoriesReadAt(t, r, repos...)
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_files set read_at = now() - interval '7 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	// Armed by the read of the recorded files, which ReadWindow follows with its reads of the
+	// merge groups and the queue; any other statement disarms it.
+	armed := false
+	fault := &statementFault{fail: func(sql string, _ []any) bool {
+		switch {
+		case strings.Contains(sql, "select f.number, f.files, f.unread, f.read_at from pull_request_window_files f"):
+			armed = true
+		case armed && strings.TrimSpace(sql) == "select clock_timestamp()":
+			armed = false
+			return true
+		case strings.Contains(sql, "merge_window_merge_groups") || strings.Contains(sql, "merge_window_queues"):
+		default:
+			armed = false
+		}
+		return false
+	}}
+	r.pool = storetest.Traced(t, r.pool, fault, nil)
+	var logs logtest.Buffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatalf("the pass failed: %v", err)
+	}
+	after := windowRepositoriesReadAt(t, r, repos...)
+	for _, repo := range repos {
+		if !after[repo].After(before[repo]) {
+			t.Errorf("%s's complete read is recorded at %v, as before the pass (%v); want this pass's read recorded", repo, after[repo], before[repo])
+		}
+	}
+	if read := windowReviewsRead(t, r, repos...); !read["acme/widgets"] || !read["acme/other"] {
+		t.Errorf("after the pass reviews_read = %v; want both repositories read", read)
+	}
+	var logged struct {
+		Failed int `json:"failed"`
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(logs.Lines("dispatch: merge window reconcile pass"))), &logged); err != nil || logged.Failed != 0 {
+		t.Errorf("the pass logged %d failed (%v); want 0", logged.Failed, err)
+	}
+	if got := codeOwnersListed(g); len(got) != 4 {
+		t.Errorf("the pass listed the files of %v; want the four old rows", got)
+	}
+}
+
+// A repository whose read fails supplies no old rows to the pass's listing: here acme/other's
+// read fails at its last step before its record, the pruning of the checks of heads no open pull
+// request holds, and of the four old rows only acme/widgets' two are listed. Fails at the commit
+// before this change, which listed acme/other's old rows too.
+func TestARepositoryWhoseReadFailsListsNoOldRows(t *testing.T) {
+	t.Parallel()
+	repos := []string{"acme/widgets", "acme/other"}
+	g := &codeOwnersGitHub{rules: []any{windowCodeOwnersRule}, codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"},
+		files: map[int][]any{7: {file("docs/7.md", "")}, 8: {file("docs/8.md", "")}}}
+	r := newCodeOwnersReconcileOf(t, g, repos...)
+	codeOwnersPass(t, r)
+	codeOwnersListed(g)
+	if _, err := r.pool.Exec(t.Context(), `update pull_request_window_files set read_at = now() - interval '7 hours'`); err != nil {
+		t.Fatal(err)
+	}
+	r.pool = storetest.Traced(t, r.pool, &statementFault{fail: func(sql string, args []any) bool {
+		return strings.Contains(sql, "delete from pull_request_window_checks c") && len(args) > 0 && args[0] == "acme/other"
+	}}, nil)
+	if err := r.Pass(t.Context()); err == nil || !strings.Contains(err.Error(), "acme/other") {
+		t.Fatalf("the pass answered %v; want acme/other's read failed", err)
+	}
+	got := codeOwnersListed(g)
+	slices.Sort(got)
+	if want := listedIn("acme/widgets", 7, 8); !slices.Equal(got, want) {
+		t.Fatalf("the pass listed the files of %v; want %v, acme/widgets' old rows alone", got, want)
 	}
 }
