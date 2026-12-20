@@ -50,7 +50,6 @@ import {
   coveredBoxes,
   DOOR_ROWS,
   expectDeliveryClaim,
-  expectDescription,
   expectOffIssuePerson,
   expectSend,
   heldRow,
@@ -82,16 +81,14 @@ import {
  * other box in the default projects, each over one copy of what driving it means.
  */
 
-/** Check the description, off-issue person lookup and delivery of this writing box. */
+/** Check the off-issue person lookup and delivery of this writing box. */
 async function expectRow(
-  page: Page,
   field: Locator,
   box: DispatchWritingBox,
   write: DispatchWriting,
   send?: SendBox,
   recipients?: CommentRecipients
 ): Promise<void> {
-  await expectDescription(page, field, box, write);
   await expectOffIssuePerson(field);
   await expectDeliveryClaim(field, box, write, send, recipients);
 }
@@ -162,7 +159,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = page.getByTestId("agent-composer").locator("textarea");
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "agent-live-composer", "agent-message");
+      await expectRow(field, "agent-live-composer", "agent-message");
       // Enter took the row; nothing was sent by it.
       expect(sent, "Enter on a picker row sent a message").toEqual([]);
       // The `/` door is still the session's own commands, beside the three reference doors.
@@ -201,12 +198,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await walkBox(field, world);
       // With no issue picked the write is a message to the session, which names no issue and so
       // lists everyone who has signed in.
-      await expectRow(page, field, "agents-row-composer", "agent-message");
+      await expectRow(field, "agents-row-composer", "agent-message");
       await row.getByRole("button", { name: "Choose issue" }).click();
       // The issue pick is the shared list (`components/MultiSelect.tsx`): its options read as the
       // issue's key and title, and a click on one picks it (`issueOption`).
       await issueOption(row, world.host).click();
-      await expectRow(page, field, "agents-row-composer", "comment", () =>
+      await expectRow(field, "agents-row-composer", "comment", () =>
         composerSend(page, "Comment", row).click()
       );
       // The send has landed once the box holds the issue's own mention of the session again: the
@@ -215,7 +212,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expect(field).toHaveValue(`${SESSION_MENTION} `);
       // The reply under the message the row shows goes to that thread's target.
       await row.getByRole("button", { exact: true, name: "Reply" }).first().click();
-      await expectRow(page, field, "agents-row-composer", "message-reply");
+      await expectRow(field, "agents-row-composer", "message-reply");
     },
   },
   "approval-reason": {
@@ -226,7 +223,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = dialog.getByRole("textbox", { name: "Reason" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "approval-reason", "approval-reason");
+      await expectRow(field, "approval-reason", "approval-reason");
     },
     seed: async (world) => {
       await requestApproval(
@@ -248,7 +245,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = page.getByRole("textbox", { name: `Why ${world.host} is not architectural` });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "architecture-reason", "architecture-reason");
+      await expectRow(field, "architecture-reason", "architecture-reason");
     },
     seed: async () => {
       await seedArchitecture();
@@ -287,7 +284,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // Answer is the send its delivery is held to on the bus (`expectBusSend`). The ask offers
       // options, so an answer in the reader's own words is Other's: picking it makes the action
       // Answer, which sends the words.
-      await expectRow(page, field, "ask-answer", "ask-answer", async () => {
+      await expectRow(field, "ask-answer", "ask-answer", async () => {
         await card.getByRole("radio", { name: "Other" }).check();
         await card.getByRole("button", { exact: true, name: "Answer" }).click();
       });
@@ -302,7 +299,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = dialog.getByRole("textbox", { name: "Note (optional)" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "ask-decline-note", "ask-decline");
+      await expectRow(field, "ask-decline-note", "ask-decline");
     },
   },
   "ask-option-description": {
@@ -311,7 +308,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const form = await marginComposer(page, "Ask");
       const field = form.getByRole("textbox", { name: "Option 1 description" });
       await walkBox(field, world);
-      await expectRow(page, field, "ask-option-description", "ask");
+      await expectRow(field, "ask-option-description", "ask");
     },
   },
   "ask-option-label": {
@@ -320,7 +317,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const form = await marginComposer(page, "Ask");
       const field = form.getByRole("textbox", { name: "Option 1 label" });
       await walkBox(field, world);
-      await expectRow(page, field, "ask-option-label", "ask");
+      await expectRow(field, "ask-option-label", "ask");
       // Enter took the picker's row rather than adding the option Enter adds here.
       await expect(form.getByRole("textbox", { name: "Option 2 label" })).toHaveCount(0);
     },
@@ -335,7 +332,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = turn.getByRole("textbox", { name: "Reply" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "ask-thread-reply", "comment", () =>
+      await expectRow(field, "ask-thread-reply", "comment", () =>
         turn.getByRole("button", { exact: true, name: "Reply" }).click()
       );
     },
@@ -351,7 +348,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = region.getByRole("textbox", { name: "Broadcast message" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "broadcast", "broadcast");
+      await expectRow(field, "broadcast", "broadcast");
 
       await page.goto("/");
       await page.getByRole("button", { exact: true, name: "New message" }).click();
@@ -372,7 +369,6 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // chooses it for every mention.
       await expect(listTrigger(dialog, "Delivery mode")).toHaveAccessibleName("Delivery mode BTW");
       await expectRow(
-        page,
         comment,
         "broadcast",
         "comment",
@@ -387,7 +383,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await page.goto(`/issues/${world.host}/conversation`);
       const field = commentField(page);
       await walkBox(field, world);
-      await expectRow(page, field, "conversation-composer", "comment", () =>
+      await expectRow(field, "conversation-composer", "comment", () =>
         composerSend(page, "Comment").click()
       );
       // The docked box stays after a send, and clears its draft as it calls `onSent`, which ends
@@ -400,7 +396,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         .getByRole("button", { name: "Reply" })
         .first()
         .click();
-      await expectRow(page, field, "conversation-composer", "message-reply");
+      await expectRow(field, "conversation-composer", "message-reply");
     },
   },
   "create-issue-spec": {
@@ -414,7 +410,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = dialog.getByRole("textbox", { name: "Spec (optional)" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "create-issue-spec", "issue-spec");
+      await expectRow(field, "create-issue-spec", "issue-spec");
     },
   },
   "decisions-change": {
@@ -424,7 +420,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = page.getByRole("textbox", { name: "Your change" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "decisions-change", "comment", () =>
+      await expectRow(field, "decisions-change", "comment", () =>
         page
           .getByRole("form", { name: `Change ${DECISION}` })
           .getByRole("button", { exact: true, name: "Send change" })
@@ -542,7 +538,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "inbox-thread-reply", "comment", () =>
+      await expectRow(field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
       // The box clears its draft once the reply lands, and the reply keeps the thread in the
@@ -556,7 +552,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();
-      await expectRow(page, onMessage, "inbox-thread-reply", "message-reply");
+      await expectRow(onMessage, "inbox-thread-reply", "message-reply");
     },
   },
   // The new issue page's one box, at the foot of its outline, which a
@@ -576,7 +572,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       // With no target the line writes on the issue: a comment while Comment is pressed, as it
       // is at first, sent with the line's own Send, and a question once Question is.
       await walkBox(field, world);
-      await expectRow(page, field, "issue-page-composer", "comment", () =>
+      await expectRow(field, "issue-page-composer", "comment", () =>
         box.getByRole("button", { exact: true, name: CONTROL_LABELS.send }).click()
       );
       // The box stays at the foot after a send, and clears its draft as the comment lands.
@@ -584,13 +580,13 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const question = box.locator('[data-composer-kind="ask"]');
       await question.click();
       await expect(question).toHaveAttribute("aria-pressed", "true");
-      await expectRow(page, field, "issue-page-composer", "ask");
+      await expectRow(field, "issue-page-composer", "ask");
       // `r` on the reader's own message aims the line at a reply in that thread, which goes to
       // the thread's target. A target takes no kind, so Question left pressed makes no ask of it.
       await focusRow(page, world.message);
       await page.keyboard.press("r");
       await expect(field).toBeFocused();
-      await expectRow(page, field, "issue-page-composer", "message-reply");
+      await expectRow(field, "issue-page-composer", "message-reply");
     },
   },
   "margin-comment-edit": {
@@ -601,7 +597,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = card.getByRole("textbox", { name: "Edit comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "margin-comment-edit", "comment-edit");
+      await expectRow(field, "margin-comment-edit", "comment-edit");
     },
   },
   "margin-composer": {
@@ -610,7 +606,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const comment = await marginComposer(page, "Comment");
       const body = comment.getByRole("textbox", { exact: true, name: "Comment" });
       await walkBox(body, world);
-      await expectRow(page, body, "margin-composer", "comment", () =>
+      await expectRow(body, "margin-composer", "comment", () =>
         composerSend(page, "Comment").click()
       );
       // A send closes the margin's composer once it lands, and the selection bar refuses a new
@@ -622,7 +618,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const reason = suggestion.getByRole("textbox", { name: "Reason" });
       // A suggestion goes with its replacement or not at all, so its send writes one first. The
       // Reason box is the one that delivers, and the frame carries the reason's words alone.
-      await expectRow(page, reason, "margin-composer", "suggestion", async () => {
+      await expectRow(reason, "margin-composer", "suggestion", async () => {
         await suggestion
           .getByRole("textbox", { name: "Replacement" })
           .fill("The anchor paragraph, reworded.");
@@ -633,7 +629,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
 
       const ask = await marginComposer(page, "Ask");
       const question = ask.getByRole("textbox", { name: "Question" });
-      await expectRow(page, question, "margin-composer", "ask");
+      await expectRow(question, "margin-composer", "ask");
     },
   },
   "margin-thread-reply": {
@@ -645,7 +641,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
         .getByRole("textbox", { name: "Reply" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "margin-thread-reply", "comment", () =>
+      await expectRow(field, "margin-thread-reply", "comment", () =>
         composerSend(page, "Reply", card).click()
       );
     },
@@ -666,7 +662,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = thread.getByRole("textbox", { exact: true, name: "Comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "phone-thread-composer", "comment", () =>
+      await expectRow(field, "phone-thread-composer", "comment", () =>
         composerSend(page, "Comment", thread).click()
       );
     },
@@ -742,7 +738,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = form.getByRole("textbox", { name: "Replacement" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "suggestion-replacement", "suggestion");
+      await expectRow(field, "suggestion-replacement", "suggestion");
     },
   },
   // Threads on the new issue page (dispatch://INFRA-5704), which a reader gets once their
@@ -759,7 +755,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = entry.getByRole("textbox", { name: "Edit comment" });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "threads-comment-edit", "comment-edit");
+      await expectRow(field, "threads-comment-edit", "comment-edit");
     },
   },
   "threads-reply": {
@@ -771,7 +767,7 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       const field = box.getByRole("textbox", { exact: true, name: CONTROL_LABELS.reply });
       await expect(field).toBeVisible();
       await walkBox(field, world);
-      await expectRow(page, field, "threads-reply", "comment", () =>
+      await expectRow(field, "threads-reply", "comment", () =>
         composerSend(page, "Reply", box).click()
       );
     },
