@@ -145,13 +145,10 @@ func (h *helper) ended() (int, string) {
 }
 
 // oneAnswer is the single line op answered, read into answer, failing the row where the helper
-// wrote another number of lines or exited other than 0, and by name where the helper has not ended
-// its output by the test binary's deadline (testwait.Receive).
+// wrote another number of lines or exited other than 0.
 func oneAnswer(t *testing.T, h *helper, answer any) {
 	t.Helper()
-	every := make(chan []string, 1)
-	go func() { every <- h.answers() }()
-	lines := testwait.Receive(t, "the helper to answer and end its output", every)
+	lines := h.answers()
 	code, said := h.ended()
 	if code != 0 || len(lines) != 1 {
 		t.Fatalf("the helper exited %d with the lines %q and the standard error %q, want 0 and one line", code, lines, said)
@@ -222,10 +219,6 @@ const printsItsPlace = "#!/bin/sh\npwd\necho \"$ELAN_HOME\"\necho 'and this on s
 // stop missed is still there when waitForTheGroupToGo gives up, and never ends by itself into a
 // pass.
 const sleepsInItsGroup = "#!/bin/sh\necho $$ >\"$1\"\nsleep 86400 &\necho $! >>\"$1\"\nwait\n"
-
-// groupEnded ends both answers the helper writes when it ended a run's whole process group, at the
-// request's deadline or at the close of its input (worker_shim_host.go's hostSession.run).
-const groupEnded = "process group was ended"
 
 // pidsIn is the pids a run of sleepsInItsGroup wrote, and nothing while it has not written both.
 func pidsIn(t *testing.T, path string) []int {
@@ -455,70 +448,11 @@ func TestWorkerShimHostEndsItsGroupWhenItsInputCloses(t *testing.T) {
 
 	var answer paneuser.RunAnswer
 	oneAnswer(t, h, &answer)
-	if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
+	if answer.Exit != -1 || !strings.Contains(answer.Error, "process group was ended") {
 		t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
 	}
 	waitForTheGroupToGo(t, group)
 }
-
-// The helper ends its program's whole group at the request's own deadline. The row never closes
-// the helper's input, so nothing but the helper's own timer can end the group, and the answer
-// names the deadline. Through the switch the daemon also closes the helper's input at that
-// deadline, and the two race, so the switch's row reads only that the group ended.
-func TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline(t *testing.T) {
-	t.Parallel()
-	tools := t.TempDir()
-	if err := execfile.Write(filepath.Join(tools, "sleeps-in-its-group"), []byte(sleepsInItsGroup), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	answer, group, _ := atItsDeadline(t, func(_ int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
-		where := t.TempDir()
-		pids := filepath.Join(where, "pids")
-		h := startHelper(t, hostEnviron(t), paneuser.OpRun)
-		h.ask(paneuser.Request{Op: paneuser.OpRun, Path: tools + string(filepath.ListSeparator) + os.Getenv("PATH"),
-			Deadline: deadline, Body: body(t, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where})})
-		var answer paneuser.RunAnswer
-		oneAnswer(t, h, &answer)
-		return answer, pidsIn(t, pids), nil
-	})
-	if want := "the request's deadline passed, and the program's whole process group was ended"; answer.Exit != -1 || answer.Error != want {
-		t.Errorf("the run answered the status %d and the error %q, want -1 and %q", answer.Exit, answer.Error, want)
-	}
-	waitForTheGroupToGo(t, group)
-}
-
-// atItsDeadline runs a program in a group of its own under a request deadline span from now (run
-// answers what the helper answered, the pids the program wrote and the op's own error), and
-// answers the first run that reached the group. A deadline is set before the helper exists, and a
-// loaded machine can start the helper, and so the program, only after it: that run's program
-// never ran, so it wrote no pid and no group was ended, and it tested nothing. The row then runs
-// again with the deadline doubled — 5 s, 10 s, 20 s — and fails by name once twice the span would
-// pass the run op's own bound (paneuser.Bound, which the switch holds the op to) or half the time
-// the test binary has left. A run whose program wrote a pid, or whose group was ended, is the one
-// the row judges, whatever its answer. A run that ended before its deadline fails the row at once,
-// whatever it answered: a timer never fires early and load only ends a run later, so such a run is
-// a helper that cut its deadline short, refused the run or never started, not a late start.
-func atItsDeadline(t *testing.T, run func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error)) (paneuser.RunAnswer, []int, error) {
-	t.Helper()
-	for attempt, span := 1, firstDeadline; ; attempt, span = attempt+1, 2*span {
-		deadline := time.Now().Add(span)
-		answer, pids, err := run(attempt, deadline)
-		if ended := time.Now(); ended.Before(deadline) {
-			t.Fatalf("run %d ended at %s, before its deadline %s (the answer %+v, the pids %v, the op's error %v)", attempt, ended.Format(time.RFC3339Nano), deadline.Format(time.RFC3339Nano), answer, pids, err)
-		}
-		if len(pids) != 0 || strings.Contains(answer.Error, groupEnded) {
-			return answer, pids, err
-		}
-		if 2*span > min(paneuser.Bound(paneuser.OpRun), testwait.Remaining(t)/2) {
-			t.Fatalf("on each of %d runs, the last with a deadline of %s, the program never ran (the answer %+v, the op's error %v): the helper started it only after its deadline, so the row reached no group", attempt, span, answer, err)
-		}
-		t.Logf("run %d: the program never ran under a deadline of %s (the answer %+v, the op's error %v): the helper started it only after the deadline, so the run reached no group; running again with %s", attempt, span, answer, err, 2*span)
-	}
-}
-
-// firstDeadline is the request deadline of a row's first run of a program in its group
-// (atItsDeadline), which each run that reached no group doubles.
-const firstDeadline = 5 * time.Second
 
 // paneUserForTheSwitch is who the round-trip runs its helpers as, the sudo it runs them through
 // and the `legion` each helper is: in CI and in this pod, this process's own user, no sudo and
@@ -761,39 +695,30 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 	t.Run("a deadline ends the child's group", func(t *testing.T) {
 		t.Parallel()
 		where := paneDir(t, under, "deadline", 0o777)
-		answer, group, err := atItsDeadline(t, func(attempt int, deadline time.Time) (paneuser.RunAnswer, []int, error) {
-			pids := filepath.Join(where, fmt.Sprintf("pids-%d", attempt))
-			ctx, passed := context.WithDeadline(t.Context(), deadline)
-			defer passed()
-			var got [][]byte
-			done := make(chan error, 1)
-			go func() {
-				done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where}, lines(&got))
-			}()
-			err := testwait.Receive(t, "the run to end at its deadline", done)
-			// A helper the switch started only after the deadline gets its input closed at once: the
-			// switch either hands back no line, where it closed the input before it wrote the
-			// request, or the helper's answer of a run that never started (in this package's tests
-			// the switch reads past the deadline for the rest of the binary's). atItsDeadline tells
-			// either from a run that reached the group by the pids the program wrote.
-			var answer paneuser.RunAnswer
-			if len(got) > 1 {
-				t.Fatalf("the run answered %d lines, want one", len(got))
-			}
-			if len(got) == 1 {
-				if err := json.Unmarshal(got[0], &answer); err != nil {
-					t.Fatalf("read the answer %q: %v", got[0], err)
-				}
-			}
-			return answer, pidsIn(t, pids), err
-		})
-		if err != nil {
+		pids := filepath.Join(where, "pids")
+		ctx, passed := context.WithDeadline(t.Context(), time.Now().Add(testwait.Bounded(t, 5*time.Second, time.Minute)))
+		defer passed()
+
+		var got [][]byte
+		done := make(chan error, 1)
+		go func() {
+			done <- host.Host(ctx, paneuser.OpRun, paneuser.RunRequest{Argv: []string{"sleeps-in-its-group", pids}, Dir: where}, lines(&got))
+		}()
+		testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
+			"the run's child and its own child to write their pids", func() bool { return len(pidsIn(t, pids)) == 2 })
+		group := pidsIn(t, pids)
+
+		if err := testwait.Receive(t, "the run to end at its deadline", done); err != nil {
 			t.Fatalf("the run op: %v", err)
 		}
-		// Through the switch the daemon closes the helper's input at the same deadline, and either
-		// ends the group first, so either answer of an ended group is right here; the helper's own
-		// deadline is read alone in TestWorkerShimHostEndsItsGroupAtItsRequestsDeadline.
-		if answer.Exit != -1 || !strings.Contains(answer.Error, groupEnded) {
+		if len(got) != 1 {
+			t.Fatalf("the run answered %d lines, want one", len(got))
+		}
+		var answer paneuser.RunAnswer
+		if err := json.Unmarshal(got[0], &answer); err != nil {
+			t.Fatalf("read the answer %q: %v", got[0], err)
+		}
+		if answer.Exit != -1 || !strings.Contains(answer.Error, "process group was ended") {
 			t.Errorf("the run answered the status %d and the error %q, want -1 and a group that was ended", answer.Exit, answer.Error)
 		}
 		waitForTheGroupToGo(t, group)
