@@ -210,6 +210,9 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 		if read && armed.IsZero() {
 			armed = time.Now()
 		}
+		if read {
+			return 20 * time.Millisecond
+		}
 		return roomQueryWait
 	}
 	_, err := applyEditPastDecodeCap(service, artifactID, nil)
