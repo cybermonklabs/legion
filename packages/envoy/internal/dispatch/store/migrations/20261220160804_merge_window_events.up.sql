@@ -28,7 +28,10 @@
 -- is when the window's state was last found current. repair_passes counts the repair passes since
 -- that complete read, by which the slow reconcile comes due at the period an hour after it.
 -- base_moved_at is when a push event last moved the recorded base: a complete read after it reads
--- every open pull request's mergeable at the new base. code_owners_owed is whether the CODEOWNERS
+-- every open pull request's mergeable at the new base. mergeable_unknown_reads counts the complete
+-- reads in a row that left an open pull request with no mergeable answer, because GitHub was still
+-- computing it after the base moved; while it is between 1 and the retries allowed, the next pass
+-- reads the repository whole again. code_owners_owed is whether the CODEOWNERS
 -- file waits for a read: a push to the base that touched it, or one that says too little to tell,
 -- owes one.
 --
@@ -68,6 +71,7 @@ alter table merge_window_repositories
     add column complete_read_at timestamptz,
     add column repair_passes bigint not null default 0,
     add column base_moved_at timestamptz,
+    add column mergeable_unknown_reads bigint not null default 0,
     add column code_owners_owed boolean not null default true;
 
 alter table pull_request_window_facts

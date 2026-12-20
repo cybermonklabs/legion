@@ -720,21 +720,6 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// repositoriesByAttempt orders repositories by their shared last first-turn time, with those
-// never first in configuration order. The reconcile lease covers the read and attempt writes,
-// so a later replica continues the rotation.
-func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, error) {
-	rows, err := r.pool.Query(ctx, `
-		select configured.repo
-		from unnest($1::text[]) with ordinality as configured(repo, position)
-		left join merge_window_reconcile_attempts attempts on attempts.repo = configured.repo
-		order by attempts.first_at nulls first, configured.position`, r.repos)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
-}
-
 // readRepository reads one repository and records the read in merge_window_repositories. Both of
 // its kinds read the merge queue (readQueue), which also answers the default branch, that branch's
 // head and the repository's name as GitHub spells it; the default branch's rules (readRules, a
@@ -846,6 +831,21 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 		full); err != nil {
 		return err
 	}
+	// A complete read soon after a base move finds GitHub still computing the merges: it records
+	// UNKNOWN, which keeps no answer, so the repository owes another complete read, up to
+	// windowUnknownReads of them (windowColdStartOwed). One measurement on agent-infra: 87 of 100
+	// open pull requests read UNKNOWN 12 s after a push to main, none 78 s after it.
+	unknown := false
+	if complete {
+		stage = "unanswered mergeability"
+		if err := r.pool.QueryRow(ctx, `
+			select exists (select from pull_request_heads h
+				join pull_request_window_facts f on f.repo = $1 and f.number = h.number
+				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha = h.head_sha
+					and f.mergeable_head is distinct from f.head_sha and f.conflicting_head is distinct from f.head_sha)`, full).Scan(&unknown); err != nil {
+			return err
+		}
+	}
 	var readAt *time.Time
 	switch {
 	case complete:
@@ -876,10 +876,12 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, compl
 			required_reviewers = excluded.required_reviewers, reviews_read = true,
 			complete_read_at = coalesce(excluded.complete_read_at, merge_window_repositories.complete_read_at),
 			repair_passes = case when $15 then 0 else merge_window_repositories.repair_passes + 1 end,
+			mergeable_unknown_reads = case when not $15 then merge_window_repositories.mergeable_unknown_reads
+				when $17 then merge_window_repositories.mergeable_unknown_reads + 1 else 0 end,
 			code_owners_owed = case when $14 and merge_window_repositories.base_sha = $6 then false else merge_window_repositories.code_owners_owed end`,
 		full, queue.branch, queue.base, rules.required, readAt, prior, apps, rules.mergeQueue,
 		reviews.Approvals, reviews.CodeOwners, reviews.LastPushApproval, reviews.ThreadResolution, reviews.RequiredReviewers, codeOwnersRead,
-		complete, queue.started)
+		complete, queue.started, unknown)
 	return err
 }
 

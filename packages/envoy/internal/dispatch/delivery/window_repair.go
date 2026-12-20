@@ -63,11 +63,14 @@ type WindowStream struct {
 }
 
 // WindowConsumer is the delivery durable, which carries the window's events, as one read of it
-// answers: whether a holder is bound to it, and its acknowledgement floor, the stream sequence below
-// which every message its filters take has been acknowledged, so its window write committed.
+// answers: whether a holder is bound to it, its acknowledgement floor, the stream sequence below
+// which every message its filters take has been acknowledged, so its window write committed, and
+// how many messages the stream holds for it undelivered (Pending) and delivered unacknowledged
+// (AckPending).
 type WindowConsumer struct {
-	Bound    bool
-	AckFloor uint64
+	Bound               bool
+	AckFloor            uint64
+	Pending, AckPending int
 }
 
 // WindowEventFeed reads the notification stream (WindowStream) and the delivery durable
@@ -99,7 +102,8 @@ func (f natsWindowFeed) Consumer(ctx context.Context) (WindowConsumer, error) {
 	if err != nil {
 		return WindowConsumer{}, fmt.Errorf("read the delivery durable: %w", err)
 	}
-	return WindowConsumer{Bound: info.PushBound, AckFloor: bus.AckFloor(consumerPosition(info))}, nil
+	return WindowConsumer{Bound: info.PushBound, AckFloor: bus.AckFloor(consumerPosition(info)),
+		Pending: int(info.NumPending), AckPending: info.NumAckPending}, nil
 }
 
 // caughtUpWindowFeed is the WindowEventFeed of a test's window: a stream of one message that the
@@ -138,8 +142,15 @@ type windowEventsThrough struct {
 	seq uint64
 }
 
-// caughtUp is whether the delivery durable is bound and has acknowledged every message the stream
-// held at the pass's start: nil, or a durable that cannot be read, is not. It reads the durable once.
+// caughtUp is whether the delivery durable is bound and holds no window event the window has not
+// applied: its acknowledgement floor has reached the stream's last sequence at the pass's start,
+// or the stream holds nothing for it now, undelivered or unacknowledged. The floor moves only when
+// a message the durable's filters take arrives, and the stream carries the agent, Dispatch, Slack
+// and CI subjects its filters leave out, so a durable that has applied every window event sits
+// below the stream's last sequence whenever a message of another lane came last (measured on the
+// build cluster: after one notifications.dispatch.* message, LastSeq 2, AckFloor 1, nothing
+// pending). Either reading proves every event published before the pass began is applied: nil, or
+// a durable that cannot be read, proves neither. It reads the durable once.
 func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThrough) bool {
 	if through == nil || r.events == nil {
 		return false
@@ -149,7 +160,7 @@ func (r *WindowReconcile) caughtUp(ctx context.Context, through *windowEventsThr
 		r.logger.Warn("dispatch: merge window: read the delivery durable", "error", err)
 		return false
 	}
-	return consumer.Bound && consumer.AckFloor >= through.seq
+	return consumer.Bound && (consumer.AckFloor >= through.seq || consumer.Pending == 0 && consumer.AckPending == 0)
 }
 
 // Repair is one repair pass over the repositories (sweep): each repository's cold start or slow
@@ -264,22 +275,33 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) error {
 	return errors.Join(errs...)
 }
 
+// windowUnknownReads bounds the complete reads in a row a repository gets because its last one
+// left an open pull request with no mergeable answer, GitHub still computing the merges after a
+// base move: each costs the repository's list again, one query per 100 open pull requests, so
+// three bound one base move at four complete reads in the 15 minutes after it, where the answers
+// took longer than one pass to come.
+const windowUnknownReads = 3
+
 // windowColdStartOwed is whether full owes a complete read: no complete read of it is recorded, a
 // gap of the window's stream was recorded after its last complete read began, a push event moved
-// its base since (base_moved_at), so each mergeable answer it holds is the old base's, or the slow
-// reconcile is due, windowColdReadPeriods periods (its repair passes,
-// merge_window_repositories.repair_passes) or windowColdReadAge by the database's clock after its
-// last complete read began. Each disjunct answers true or false and never null: a null would make
-// the whole answer null, which the coalesce for a repository with no row reads as a cold start.
+// its base since (base_moved_at), so each mergeable answer it holds is the old base's, its last
+// complete read left an open pull request with no mergeable answer and fewer than
+// windowUnknownReads in a row have, or the slow reconcile is due, windowColdReadPeriods periods
+// (its repair passes, merge_window_repositories.repair_passes) or windowColdReadAge by the
+// database's clock after its last complete read began. Each disjunct answers true or false and
+// never null: a null would make the whole answer null, which the coalesce for a repository with no
+// row reads as a cold start.
 func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (bool, error) {
 	var cold bool
 	err := r.pool.QueryRow(ctx, `
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
 				or coalesce(w.base_moved_at >= w.complete_read_at, false)
+				or w.mergeable_unknown_reads between 1 and $4
 				or w.repair_passes + 1 >= $2
 				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
-			from merge_window_repositories w where w.repo = $1), true)`, full, windowColdReadPeriods, windowColdReadAge).Scan(&cold)
+			from merge_window_repositories w where w.repo = $1), true)`,
+		full, windowColdReadPeriods, windowColdReadAge, windowUnknownReads).Scan(&cold)
 	return cold, err
 }
 
