@@ -107,7 +107,12 @@ type Runtime interface {
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
-	// refusal of the shim's own is ErrStartAtRefused.
+	// refusal of the shim's own is ErrStartAtRefused. The shim runs the start's commands within the
+	// runtime's slow-command budget (slow_command_timeout_seconds), the adoption's: a snapshot of
+	// the working copy and a `jj new` that writes it (workspace.StartAtBranch) each read or write
+	// every file of the checkout, which for a large repository under a slow filesystem takes a
+	// minute or more. The stream waits that budget and the RPC timeout for the answer
+	// (stream.Conn.StartAtBranch).
 	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
@@ -949,15 +954,13 @@ type WorkspaceWork struct {
 	// so a line that names what the read found names the heads it was weighed against too
 	// (declineReason and workspaceRead.attrs); no reader sets them.
 	MergedHeads []string
+	// OriginHeld are the commits the read's first answer listed as work that a branch or a tag on
+	// origin names as the runtime read origin after it, in the order it found them: the pod clone's
+	// own view of origin is its last fetch, which misses a ref pushed since, so the runtime read the
+	// workspace again leaving each of them out with its ancestors, beside MergedHeads (the Kubernetes
+	// runtime's leaveOutOriginHeld). nil where it left nothing out.
+	OriginHeld []string
 }
-
-// StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
-// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
-// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
-// that cannot finish in this long fails, since the shim ends its commands at the budget and the
-// stream waits no longer than the budget and the RPC timeout for the answer
-// (stream.Conn.StartAtBranch).
-const StartAtBranchTimeout = 2 * time.Minute
 
 // StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
 // Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
