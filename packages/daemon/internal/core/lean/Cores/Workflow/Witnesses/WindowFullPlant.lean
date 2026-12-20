@@ -196,7 +196,8 @@ def settleRoundsP (gate : PlantGate) (rejoin : PlantRejoin) : Nat â†’ Stepping â
   | 0, st => st
   | fuel + 1, st =>
     let next := settlePassDoneP gate rejoin st
-    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks then next
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRoundsP gate rejoin fuel next
 
 def settleAttestationsP (gate : PlantGate) (rejoin : PlantRejoin) (st : Stepping) : Stepping :=

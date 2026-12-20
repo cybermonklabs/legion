@@ -95,9 +95,10 @@ macro "inv_dec" : tactic =>
 
 /-! ## Reading no next move -/
 
-/-- A task neither running nor passed has no next move: every case needs it running or passed. -/
+/-- A task neither running nor passed, that does not wait for a verifying, has no next move: every case needs it
+running or passed, or waiting for a verifying. -/
 theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr : t.state ≠ TaskRunning)
-    (hp : t.state ≠ TaskPassed) : ¬ NextMove reaches s t := by
+    (hp : t.state ≠ TaskPassed) (hv : t.wait ≠ WaitVerifying) : ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hr hi.1
@@ -116,6 +117,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
   | mergeQueued hm => exact hr hm.1.1
   | needsWait hu _ _ _ _ => exact hr hu.1
   | startReady _ hu _ => exact hr hu.1
+  | waitsVerifying _ hw _ _ => exact hv hw
 
 /-- A running task that waits for nothing has no next move where it has started (its place is not 0), nothing is owed
 to it, no run of its step is open, and it stands at neither an acceptance nor a merge. -/
@@ -152,6 +154,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
   | mergeQueued hm => exact hM hm.2.1
   | needsWait hu _ _ _ _ => exact h0 hu.2.2
   | startReady _ hu _ => exact h0 hu.2.2
+  | waitsVerifying _ hw' _ _ => rw [hw] at hw'; exact absurd hw' (by decide)
 
 /-- A task that waits for its agent has no next move where no held start of it is blocked (`Blocked`): its only move
 would be M2, which needs a blocker. -/
@@ -175,6 +178,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1
   | startReady _ hu' _ => exact hu hu'
+  | waitsVerifying _ hv _ _ => exact absurd (hw.symm.trans hv) (by decide)
 
 /-- The only task of a state. -/
 def onlyTask (s : State) : Task := s.tasks.getD 0 default
@@ -299,7 +303,7 @@ theorem beneath_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- (2), a root resting on the issue's approval: as `beneath_cx`, the hold `SIGNOFF_RESTING_ROOT_IN_WORKFLOW`. -/
 theorem resting_cx :
@@ -311,7 +315,7 @@ theorem resting_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-- (2), an open Dispatch child: as `beneath_cx`, the hold `SIGNOFF_CHILD_OPEN`. -/
 theorem child_retro_cx :
@@ -323,7 +327,7 @@ theorem child_retro_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## (3) `awaiting_children` (R29) -/
 
@@ -339,7 +343,7 @@ theorem awaiting_cx :
   · simp only [plannedFact, FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## (4) `held` (R42) -/
 
@@ -487,7 +491,7 @@ theorem held_cx :
   · simp only [FactActs, ActsOK, CloseOK]
     decide +kernel
   · exact not_progressing (by decide +kernel) (by decide +kernel)
-      (stopped_no_move (by decide +kernel) (by decide +kernel))
+      (stopped_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel))
 
 /-! ## (5) An agent held by children (R29) -/
 
