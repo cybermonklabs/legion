@@ -377,7 +377,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A first-release replica can still hold a claim during a rolling listener update.
   After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
 
-- While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives twice the debounce or `verifyClaimWindow` (4 minutes) with verify on, whichever is longer, logs `checks verify request unanswered` at WARN, and reads whether the bucket still holds the request.
+- While the request waits unanswered the listener keeps its claim: every 2 minutes it refreshes the claim, which lives twice the debounce or `verifyClaimWindow` (4 minutes) with verify on, whichever is longer, logs `checks verify request unanswered; the head is not announced until Dispatch answers` at WARN, and reads whether the bucket still holds the request.
   At each 5 of those 2-minute looks in a row, 10 minutes, it also logs one ERROR, `checks verify still unanswered; the listener keeps the head's claim until Dispatch answers`, naming the head and how long it has waited.
 
 - Each time Dispatch's verify loop holds its answer because GitHub still runs a check suite of the head, it writes the request's revision as the record's `verify_held_rev`, the bucket's stream identity as `verify_held_stream` and Dispatch's time as `verify_held_at` (`cistore.Writer.MarkHeld`).

@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-// The variables these rows set for an in-process resolver: sessionDispatchSettings's (DISPATCH_URL;
+// Some of the variables the in-process resolvers read: sessionDispatchSettings's (DISPATCH_URL;
 // DISPATCH_TOKEN_FILE ahead of DISPATCH_TOKEN), the Envoy credentials (ENVOY_TOKEN_FILE ahead of
 // ENVOY_TOKEN), and what picks the envoy.json both read (CLAUDE_CONFIG_DIR, then ENVOY_CONFIG_FILE,
-// then XDG_CONFIG_HOME). A value one row sets would reach the next: a row that sets only the plain
-// token would still send the file token an earlier row set, and a file pointer left behind that does
-// not resolve fails the client outright.
+// then XDG_CONFIG_HOME). Resetting them keeps a value one row sets, or the caller's environment still
+// holds, from reaching the next row: a file token left behind wins over a plain token a row sets,
+// and a file pointer left behind that does not resolve fails the client outright.
 const paneVariables = [
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
@@ -23,9 +23,10 @@ const paneVariables = [
 // Starts each test in the calling file with those variables unset, and ENVOY_CONFIG_FILE naming a
 // file that holds no section; restores the values they had before the file ran, so a test that sets
 // one of them needs no save and restore of its own. The preload (`./no-outside-services-preload.ts`)
-// has already removed the DISPATCH_ and ENVOY_ values the process inherited: this resets what the
-// rows set, and keeps CLAUDE_CONFIG_DIR and XDG_CONFIG_HOME, which the preload leaves, from picking
-// the caller's own envoy.json. A test that spawns a subprocess with a literal env needs none of this.
+// has already removed the DISPATCH_ and ENVOY_ values the process inherited, but for names holding
+// `_TEST_` or `_E2E_`: this resets what the rows set, and keeps CLAUDE_CONFIG_DIR and
+// XDG_CONFIG_HOME, which the preload leaves, from picking the caller's own envoy.json.
+// A test that spawns a subprocess with a literal env needs none of this.
 //
 // Set and delete the variables themselves; never replace `process.env` with a copy to restore it.
 // That swaps the runtime's environment object for a plain one, so later writes reach neither the

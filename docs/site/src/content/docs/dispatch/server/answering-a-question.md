@@ -23,11 +23,12 @@ a text frame carries plain text and time links alone, every ASCII punctuation by
 — a `www.` host, a scheme's `://`, a `mailto:` or `xmpp:`, an address
 — dropped from the answer whole, since a renderer decodes an escape before it looks for such a link;
 so an answer's links are its `item` frames and its time links, and nothing else
-— an inline link to something the model was given raises `item` once for that thing, every image and every other link but a time link is counted in `changed`, and no byte of a non-time target reaches the reader in a text frame, which keeps the visible text of a link that is not an autolink in `<…>` unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
-A time link, `[words](dispatch-time:<time>)` with an RFC 3339 time, names no place to go, so the server passes it on whole in a text frame, its words escaped, and counts no change, but in three cases.
+— of the spans the server reads as links, an inline link to something the model was given raises `item` once for that thing, every image and every other link but a time link is counted in `changed`, and no byte of a non-time target reaches the reader in a text frame, which keeps the visible text of a link that is not an autolink in `<…>` unless that text joins a word a renderer would link on its own, which is dropped whole as every such word is.
+The server reads no span as a link whose words hold a backtick or a line feed that no backslash escapes, nor one whose closing markup has not arrived 1024 bytes after its opening: such a span, its target included, goes out as the answer's own text, escaped and judged word by word, and counts no change as a link.
+A time link, `[words](dispatch-time:<time>)` with an RFC 3339 time written with a capital `T` and either `Z` or a numeric offset, names no place to go, so the server passes it on in a text frame with its markup, its words escaped and judged as every word is, and counts no change for the link itself, but in three cases.
 When a word it drops carries the link's opening or closing markup, the link loses its markup and is counted in `changed`.
-A time link inside another link's words is reduced to its words as that link is, and each of the two is counted in `changed`.
-When the 120-word cut falls inside a time link's words, the answer ends at the cut with the words before it as plain text and none of the link's markup, and no change is counted: the cut ended the link, as it ends any link it splits.
+A time link inside another link's words is reduced to its words and counted in `changed`, and the other link is judged as it would be on its own.
+When the 120-word cut falls inside a time link's words, the link's words before the cut go out as plain text with none of its markup, and no change is counted: the cut ended the link, as it ends any link it splits.
 An answer is cut at 120 words with `cut`, one the model wrote no text for at all ends `none`, and either way `end` closes the stream.
 
 A run has 30 seconds, and that window belongs to the record:

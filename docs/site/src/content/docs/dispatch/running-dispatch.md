@@ -644,9 +644,10 @@ holder that stopped answering, `undated` for one nothing dates, `unresolved` for
 session read that did not answer. An event's hold is a wait and not a failure - nothing was sent,
 the holder keeps its claim, and the event is retried until the session answers - so it is counted
 here rather than with the failures above, and its event's back-off is logged at INFO
-(`dispatch outbox: event waits for its role's holder`). A mention's copy held in these states
-counts with the failures above, as `holder`. An event that reaches the dead-letter threshold logs
-at ERROR however it was held.
+(`dispatch outbox: event waits for its role's holder`). An expired copy held in these states is
+counted here too, and logged at INFO (`dispatch outbox: an expired copy waits for its role's
+holder`); a mention's fallback copy held in them counts with the failures above, as `holder`. An
+event that reaches the dead-letter threshold logs at ERROR however it was held.
 
 A copy of a comment's mention waits until every earlier event of its issue that its recipient may
 take first has been published, so the recipient takes them in order. The recipient is the
