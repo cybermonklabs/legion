@@ -1475,6 +1475,19 @@ func (c *Client) TokenScope(token string) string {
 	return ""
 }
 
+// RegisterInstallationToken makes token, a token of installation that this client did not mint,
+// such as a placeholder a credential broker released for that installation's token, scope its
+// calls as installation's (TokenScope) and count them under it, as a minted token's are, until
+// expires.
+func (c *Client) RegisterInstallationToken(token string, installation int64, expires time.Time) {
+	if c == nil || token == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.rememberTokenLocked(token, installation, expires)
+}
+
 func (c *Client) mintedToken(token string) (mintedToken, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

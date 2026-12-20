@@ -115,8 +115,8 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 
 type stagingRequestTestTokens struct{}
 
-func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
-	return "contents-write", nil
+func (stagingRequestTestTokens) StagingAccess(context.Context, string, bool) (StagingAccess, error) {
+	return StagingAccess{Token: "contents-write"}, nil
 }
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
@@ -133,7 +133,7 @@ func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 		{"missing_lower_head", []Member{{Number: 1}, {Number: 2, Head: "two", Lower: 1}}, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b := Bot{Tokens: stagingRequestTestTokens{}}
+			b := Bot{Tokens: stagingRequestTestTokens{}, StagingGitHub: memberChanges{}}
 			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
 			if ok != tc.ok {
 				t.Fatalf("staging request accepted=%t, want %t: %+v", ok, tc.ok, request)

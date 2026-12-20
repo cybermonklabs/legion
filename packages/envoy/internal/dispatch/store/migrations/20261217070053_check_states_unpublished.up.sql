@@ -1,4 +1,5 @@
 -- 20261217070053_check_states_unpublished.up.sql
+-- replaces: 20261217070053_check_states_unpublished.up.sql sha256:6ad6de30dff4ee5ff11c492cdc17afdeb9956cce7fc58158d9c8a8392d7b710d
 --
 -- The rows of check_states that no check.state_changed event carried (event_seq 0), each by its
 -- issue, so the check states settler finds the issues that hold one on each pass (api's
@@ -14,9 +15,11 @@
 -- an open pull request's head. Its own migration, so its transaction holds no lock on
 -- check_state_sets: a settle can write check_state_sets and then check_states, of either build,
 -- and a migration that held this lock while it waited for check_state_sets would close a cycle
--- with it, which Postgres ends by aborting one side (40P01), which the runner does not retry. It
--- reads, rewrites and refuses no row, and the release before this one neither reads nor depends
--- on the index, so it rolls beside this one, and a rollback past it is an image rollback alone
--- (cmd/dispatch/README.md, "Database migrations").
+-- with it, which Postgres ends after deadlock_timeout by aborting one side (40P01). The runner
+-- does not retry a migration so aborted, and its pod's start fails
+-- (TestTheCheckStatesUnpublishedMigrationsApplyBesideSettlesInBothLockOrders). It reads, rewrites
+-- and refuses no row, and the release before this one neither reads nor depends on the index, so
+-- it rolls beside this one, and a rollback past it is an image rollback alone
+-- (internal/dispatch/store/README.md, "Rolling releases").
 -- squawk-ignore require-concurrent-index-creation
 create index check_states_unpublished on check_states (issue_key) where event_seq = 0;
