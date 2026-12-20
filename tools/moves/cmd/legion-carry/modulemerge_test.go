@@ -261,17 +261,26 @@ func TestModuleMergeTidy(t *testing.T) {
 	f := newModuleMergeFixture(t)
 	f.mapCommit(t)
 	// Where GOFLAGS is empty, go reads it from the go env file, so a -modfile there would take
-	// the fold's go mod tidy elsewhere unless the fold reads no such file.
+	// the fold's go mod edit and go mod tidy elsewhere unless the fold reads no such file. The
+	// redirect target exists and parses, so a fold that read the file would rewrite it rather
+	// than stop at a missing file.
 	goEnv := filepath.Join(t.TempDir(), "env")
 	redirect := filepath.Join(t.TempDir(), "redirect.mod")
+	const redirected = "module example.com/redirect\n\ngo 1.27.3\n"
+	if err := os.WriteFile(redirect, []byte(redirected), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(goEnv, []byte("GOFLAGS=-modfile="+redirect+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("GOENV", goEnv)
-	f.run(t, "apply", "-C", f.dir, moduleMergeID)
+	out, err := testrepo.Try(f.dir, f.bin, "apply", "-C", f.dir, moduleMergeID)
 	t.Setenv("GOENV", "off")
-	if _, err := os.Lstat(redirect); !os.IsNotExist(err) {
-		t.Errorf("the fold followed the go env file's -modfile to %s: %v", redirect, err)
+	if got, readErr := os.ReadFile(redirect); readErr != nil || string(got) != redirected {
+		t.Errorf("the fold followed the go env file's -modfile to %s: %v\n%s", redirect, readErr, got)
+	}
+	if err != nil {
+		t.Fatalf("legion-carry failed:\n%s\n%v", out, err)
 	}
 	before := map[string]string{"go.mod": testrepo.Read(t, f.dir, "go.mod"), "go.sum": testrepo.Read(t, f.dir, "go.sum")}
 	moduleMergeGo(t, f.dir, "mod", "tidy")
