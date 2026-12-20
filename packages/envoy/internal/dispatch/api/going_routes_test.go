@@ -270,8 +270,9 @@ func TestGoingRequestRecordsTheQuestionAndItsFramesReachTheRecord(t *testing.T) 
 	if found.Title != issueTitle || found.Href == "" {
 		t.Errorf("the issue hit is %+v, want the issue's own title %q and its href", *found, issueTitle)
 	}
-	if body := bodies[found.Key()]; !strings.Contains(body, "pelicans arrive in spring") {
-		t.Errorf("the hit's body is %q, want the issue's own text", body)
+	// An issue hit's body is search's snippet of it and its fields (goingItemText).
+	if body := bodies[found.Key()]; !strings.Contains(body, "pelican") || !strings.Contains(body, "status: ") {
+		t.Errorf("the hit's body is %q, want its snippet and its fields", body)
 	}
 }
 
