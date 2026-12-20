@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -104,11 +105,14 @@ var actorReplyRoutes = []actorReplyRoute{
 	},
 }
 
-// actorReplySeed is a branch's seeded item and the session that may reply to it; writerAsk is,
-// on the definition branch, the access line of the ask whose writer that session is.
+// actorReplySeed is a branch's seeded item and the session that may reply to it; envelope is the
+// envelope the item's attempt 1 went in, as that attempt's row holds it once settled, "" where it
+// holds none or the item has no delivery; writerAsk is, on the definition branch, the access line
+// of the ask whose writer that session is.
 type actorReplySeed struct {
 	itemID    string
 	replier   string
+	envelope  string
 	writerAsk identifierSeedLine
 }
 
@@ -334,12 +338,16 @@ func runActorReplyBranch(
 	}
 
 	observed := map[*identifierRoleStack]map[string]actorReplyObs{}
+	// envelopes is, by stack, the envelope of the branch's own seed, which a reply's window finds in
+	// the attempt row it settles. The definition branch's items have no delivery, so it holds none.
+	envelopes := map[*identifierRoleStack]string{}
 
 	drive := func(t *testing.T, stack *identifierRoleStack, isW, isH bool) {
 		t.Helper()
 		baseEnv := &identifierCaseEnv{Stack: stack, Project: idRefProjectKey, Form: "ordinary", Seq: baseSeq}
 		c := actorRowNewCase(t, baseEnv, entry, "ordinary")
 		seeded := seedActorReplyBranch(c, routeIdx, rt, branch, 0)
+		envelopes[stack] = seeded.envelope
 		extraTables := actorReplyExtraTables(c, branch)
 		if branch == "kept" {
 			actorReplyAssertAttemptState(t, stack, rt.comment, seeded.itemID, isW, false, seeded.replier)
@@ -435,6 +443,7 @@ func runActorReplyBranch(
 			val, _ := actorReplyFormValue(seeded.replier, form)
 			key := fmt.Sprintf("ar1-rp-%s-%s-%d-%s", rt.name, branch, baseSeq, form)
 			req := actorReplyBuildReq(t, c, stepSeq, rt, seeded.itemID, val, key, nil, sources, extraTables)
+			actorReplyBindEnvelope(&req, rt.comment, envelopes)
 			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + form)
 			req.Renew = func(t *testing.T) { c.renewListenerSession(t, seeded.replier) }
 			obs, logLines := actorSendObserved(t, stack, entry, req)
@@ -476,6 +485,7 @@ func runActorReplyBranch(
 		}
 		for _, st := range steps {
 			req := actorReplyBuildReq(t, c, st.seq, rt, answered.itemID, answered.replier, st.key, nil, sources, extraTables)
+			actorReplyBindEnvelope(&req, rt.comment, envelopes)
 			req.UserAgent = h.nextUserAgent(strings.ToLower(stack.Role) + "-" + rt.name + "-" + branch + "-" + st.name)
 			req.Renew = func(t *testing.T) { c.renewListenerSession(t, answered.replier) }
 			if branch == "definition" && st.name == "first" {
@@ -520,11 +530,12 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		c.registerListenerSession(session, []string{"notifications.team.ar1rp"})
 		ph.since("register", at)
 	}
-	awaitSettled := func(itemID string) {
+	awaitSettled := func(itemID string) string {
 		c.t.Helper()
 		at := time.Now()
-		actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
+		envelope := actorReplyAwaitAttemptSettled(c.t, c.stack, rt.comment, itemID)
 		ph.since("await-attempt", at)
+		return envelope
 	}
 	setRole := func(session, role, previous string) {
 		c.t.Helper()
@@ -579,13 +590,16 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 	case "owner":
 		owner := sid("owner")
 		register(owner)
+		var itemID string
 		// A direct message's path names its session, which every build logs, so a probe's owner
 		// is sent its message on an issue, where only the body names it.
 		if rt.comment || probe > 0 {
 			issue := c.seedIssue()
-			return actorReplySeed{itemID: sendIssueTarget(issue.Key, "session:"+owner), replier: owner}
+			itemID = sendIssueTarget(issue.Key, "session:"+owner)
+		} else {
+			itemID = sendDirect(owner)
 		}
-		return actorReplySeed{itemID: sendDirect(owner), replier: owner}
+		return actorReplySeed{itemID: itemID, replier: owner, envelope: awaitSettled(itemID)}
 
 	case "role":
 		oldHolder, newHolder := sid("old"), sid("new")
@@ -595,9 +609,9 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		setRole(oldHolder, role, "")
 		issue := c.seedIssue()
 		itemID := sendIssueTarget(issue.Key, "role:"+role)
-		awaitSettled(itemID)
+		envelope := awaitSettled(itemID)
 		setRole(newHolder, role, "")
-		return actorReplySeed{itemID: itemID, replier: newHolder}
+		return actorReplySeed{itemID: itemID, replier: newHolder, envelope: envelope}
 
 	case "successor":
 		oldSess, newSess := sid("old"), sid("new")
@@ -611,9 +625,9 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		} else {
 			itemID = sendDirect(oldSess)
 		}
-		awaitSettled(itemID)
+		envelope := awaitSettled(itemID)
 		setRole(newSess, role, oldSess)
-		return actorReplySeed{itemID: itemID, replier: newSess}
+		return actorReplySeed{itemID: itemID, replier: newSess, envelope: envelope}
 
 	case "kept":
 		newHolder := sid("new")
@@ -624,9 +638,9 @@ func seedActorReplyBranch(c *actorRowCase, routeIdx int, rt actorReplyRoute, bra
 		itemID := sendIssueTarget(issue.Key, "role:"+role)
 		// Wait until the unheld mention or message attempt has settled (failed on W, queued on
 		// B/H) before the holder claims the role, or the claim takes the send as a live holder.
-		awaitSettled(itemID)
+		envelope := awaitSettled(itemID)
 		setRole(newHolder, role, "")
-		return actorReplySeed{itemID: itemID, replier: newHolder}
+		return actorReplySeed{itemID: itemID, replier: newHolder, envelope: envelope}
 
 	case "definition":
 		writer := sid("writer")
@@ -706,6 +720,28 @@ func actorReplyBuildReq(
 	req.IdempotencyKey = idempotencyKey
 	req.ExtraTables = extraTables
 	return req
+}
+
+// actorReplyBindEnvelope binds, after req's own binder, the envelope of the replied-to item's
+// attempt 1 on each stack as that stack's seed read it (envelopes): each build's listener mints it
+// for the seed's send (contracts.MessageEnvelope), and a reply keeps it in the attempt row it
+// settles. A stack whose attempt settled with none, as W's to an unheld role does, binds nothing,
+// so its row still differs from one that holds an envelope.
+func actorReplyBindEnvelope(req *identifierBuiltRequest, comment bool, envelopes map[*identifierRoleStack]string) {
+	source := "message_deliveries.envelope_id"
+	if comment {
+		source = "comment_deliveries.envelope_id"
+	}
+	bind := req.AfterComparison
+	req.AfterComparison = func(t testing.TB, built *identifierBuiltRequest, left, right *identifierRoleStack, lAns, rAns httpAnswer, binder *identifierIDBinder) {
+		t.Helper()
+		bind(t, built, left, right, lAns, rAns, binder)
+		if l, r := envelopes[left], envelopes[right]; l != "" && r != "" && l != r {
+			if err := binder.BindPair(l, r, source); err != nil {
+				t.Fatalf("bind the envelope of the replied-to item's attempt 1 (%s): %v", source, err)
+			}
+		}
+	}
 }
 
 func actorReplyFormValue(replier, form string) (string, []identifierSideTokenPair) {
@@ -876,29 +912,33 @@ func actorReplyAssertSideQuestionOpen(t *testing.T, stack *identifierRoleStack, 
 	}
 }
 
-func actorReplyAttemptRow(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) (state, session string) {
+func actorReplyAttemptRow(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) (state, session, envelope string) {
 	t.Helper()
-	q := `SELECT state, coalesce(session_id, '') FROM message_deliveries WHERE message_id = $1::uuid AND attempt = 1`
+	q := `SELECT state, coalesce(session_id, ''), coalesce(envelope_id, '') FROM message_deliveries WHERE message_id = $1::uuid AND attempt = 1`
 	if comment {
-		q = `SELECT state, coalesce(session_id, '') FROM comment_deliveries WHERE comment_id = $1::uuid AND attempt = 1`
+		q = `SELECT state, coalesce(session_id, ''), coalesce(envelope_id, '') FROM comment_deliveries WHERE comment_id = $1::uuid AND attempt = 1`
 	}
-	if err := stack.Pool.QueryRow(context.Background(), q, itemID).Scan(&state, &session); err != nil {
+	if err := stack.Pool.QueryRow(context.Background(), q, itemID).Scan(&state, &session, &envelope); err != nil {
 		t.Fatalf("%s read attempt 1 of %s: %v", stack.Role, itemID, err)
 	}
-	return state, session
+	return state, session, envelope
 }
 
-func actorReplyAwaitAttemptSettled(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) {
+// actorReplyAwaitAttemptSettled waits until attempt 1 of itemID has left pending, and answers the
+// envelope the settled attempt went in.
+func actorReplyAwaitAttemptSettled(t *testing.T, stack *identifierRoleStack, comment bool, itemID string) (envelope string) {
 	t.Helper()
 	testwait.Until(t, fmt.Sprintf("%s attempt 1 of %s to leave pending", stack.Role, itemID), func() (string, bool) {
-		state, _ := actorReplyAttemptRow(t, stack, comment, itemID)
+		var state string
+		state, _, envelope = actorReplyAttemptRow(t, stack, comment, itemID)
 		return state, state != "pending"
 	})
+	return envelope
 }
 
 func actorReplyAssertAttemptState(t *testing.T, stack *identifierRoleStack, comment bool, itemID string, isW, afterReply bool, replier string) {
 	t.Helper()
-	state, session := actorReplyAttemptRow(t, stack, comment, itemID)
+	state, session, _ := actorReplyAttemptRow(t, stack, comment, itemID)
 	switch {
 	case !afterReply && isW:
 		if state != "failed" || session != "" {
@@ -1169,5 +1209,104 @@ func TestActorFamiliesCompareARepeatedKeyAsBsOwnRow(t *testing.T) {
 	const want = "WB-1 positive contract at $.write_recipients: event_ids len=1 want=0"
 	if res := compare(observed["replay"]); res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, want) }) {
 		t.Fatalf("control: the repeat compared as a step under a key of its own must fail WB-1 with %q: %v", want, res.Differences)
+	}
+}
+
+// TestActorReplyBindsEachStacksSeededEnvelope holds a reply case's B-to-H comparison of its first
+// reply to the envelope each stack's own seed read from the attempt that reply settles
+// (actorReplyBindEnvelope): attempt 1's row keeps that envelope before and after the reply, a
+// message's and a mention's alike, and it binds. The control is the comparison with no envelope
+// bound, as the family compared before, which fails at the envelope in both images; another seed's
+// envelope bound fails there too, and a stack whose attempt settled with none binds nothing, so its
+// row still differs.
+func TestActorReplyBindsEachStacksSeededEnvelope(t *testing.T) {
+	t.Parallel()
+	start := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	b, h := &identifierRoleStack{Role: actorReplyRoleB}, &identifierRoleStack{Role: actorReplyRoleH}
+	type side struct {
+		win                   identifierTimeWindow
+		item, reply, envelope string
+	}
+	left := side{identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)},
+		"0195d1a0-3242-7000-8000-0000000000a1", "0195d1a0-3242-7000-8000-0000000000d1", "6bc26504c0669facb8e3257faea2c2a5"}
+	right := side{identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)},
+		"0195d1a0-3242-7000-8000-0000000000a2", "0195d1a0-3242-7000-8000-0000000000d2", "3c32ead11bc8d75b968132e9224b0d0d"}
+	const anotherSeeds = "9593571ad4ca770f154940b85f33908f"
+	for _, comment := range []bool{false, true} {
+		table, key, items := "message_deliveries", "message_id=%s,attempt=1", "messages.id"
+		if comment {
+			table, key, items = "comment_deliveries", "comment_id=%s,target=role:ar1rprole-1,attempt=1", "comments.id"
+		}
+		// first is s's first reply: the attempt row it settles, holding envelope before and after.
+		first := func(s side, envelope any) actorReplyObs {
+			image := func(replied any) map[string]any {
+				row := map[string]any{"attempt": json.Number("1"), "state": "sent", "envelope_id": envelope, "reply_id": replied}
+				if comment {
+					row["comment_id"], row["target"] = s.item, "role:ar1rprole-1"
+				} else {
+					row["message_id"] = s.item
+				}
+				return row
+			}
+			effects := &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{table: {{Key: fmt.Sprintf(key, s.item), Columns: map[string]any{
+					"operation": "changed", "before": image(nil), "after": image(s.reply),
+				}}}},
+				Probes: map[string]int64{}, Calls: map[string][]map[string]any{}, Window: s.win,
+			}
+			req := identifierBuiltRequest{Method: http.MethodPost, Credential: credSharedAgent, inventoryEffects: effects}
+			return actorObserve(req, httpAnswer{status: http.StatusCreated, header: http.Header{}, body: []byte("{}")}, nil, s.win, nil, "", "", nil)
+		}
+		// compare binds and compares as actorCompareBuilds does, B's seed and H's having read
+		// envelopes, H's row holding rightRow.
+		compare := func(t *testing.T, envelopes map[*identifierRoleStack]string, rightRow any) (identifierComparisonResult, int) {
+			lo, ro := first(left, left.envelope), first(right, rightRow)
+			built := ro.req
+			built.IDPaths, built.TimestampPaths = map[string]string{}, map[string]identifierTimestampBinding{}
+			// The case's seeds bind the item, and the reply's answer binds the reply.
+			built.AfterComparison = func(tb testing.TB, _ *identifierBuiltRequest, _, _ *identifierRoleStack, _, _ httpAnswer, binder *identifierIDBinder) {
+				for _, pair := range [][2]string{{left.item, right.item}, {left.reply, right.reply}} {
+					if err := binder.BindPair(pair[0], pair[1], items); err != nil {
+						tb.Fatal(err)
+					}
+				}
+			}
+			actorReplyBindEnvelope(&built, comment, envelopes)
+			binder := newIdentifierIDBinder()
+			failed := identifierRunSoftly(t, func(tb testing.TB) { built.AfterComparison(tb, &built, b, h, lo.ans, ro.ans, binder) })
+			return actorCompareStep(compareBToH, "reply-controls/reply-message-v1/owner/first", lo, ro, built, binder, identifierEffectConfig{}, nil), failed
+		}
+		t.Run(table, func(t *testing.T) {
+			seeded := map[*identifierRoleStack]string{b: left.envelope, h: right.envelope}
+			if res, failed := compare(t, seeded, right.envelope); !res.Equal || failed > 0 {
+				t.Fatalf("the envelope each stack's own seed read must bind in both images (failed binder checks=%d): %v", failed, res.Differences)
+			}
+			at := fmt.Sprintf("table:%s[%s].", table, fmt.Sprintf(key, left.item))
+			res, failed := compare(t, map[*identifierRoleStack]string{}, right.envelope)
+			want := []string{
+				fmt.Sprintf("%safter.envelope_id value mismatch: left=%q right=%q", at, left.envelope, right.envelope),
+				fmt.Sprintf("%sbefore.envelope_id value mismatch: left=%q right=%q", at, left.envelope, right.envelope),
+			}
+			if got := slices.Sorted(slices.Values(res.Differences)); res.Equal || failed > 0 || !slices.Equal(got, want) {
+				t.Fatalf("control: with no envelope bound the comparison must fail at the envelope in both images alone (failed binder checks=%d)\n got: %q\nwant: %q", failed, got, want)
+			}
+			for _, c := range []struct {
+				name      string
+				envelopes map[*identifierRoleStack]string
+				rightRow  any
+			}{
+				{"another-seed's-envelope-bound", map[*identifierRoleStack]string{b: left.envelope, h: anotherSeeds}, right.envelope},
+				{"a-stack-whose-attempt-holds-none", map[*identifierRoleStack]string{b: left.envelope, h: ""}, nil},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					res, failed := compare(t, c.envelopes, c.rightRow)
+					for _, image := range []string{"before", "after"} {
+						if res.Equal || failed > 0 || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.HasPrefix(d, at+image+".envelope_id ") }) {
+							t.Fatalf("the comparison must fail at %s%s.envelope_id with every binder check passing (failed binder checks=%d): %v", at, image, failed, res.Differences)
+						}
+					}
+				})
+			}
+		})
 	}
 }
