@@ -10,6 +10,7 @@ go_library(
         "held_vxid.go",
         "holds.go",
         "invocation_witness.go",
+        "issue_search_owed.go",
         "judgements.go",
         "large_arguments.go",
         "leases.go",

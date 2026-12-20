@@ -363,11 +363,124 @@ func (s *Store) StepIssueSpecSearch(ctx context.Context, earlier func(context.Co
 	return step, nil
 }
 
-// issueSpecSearchBatch is one fill or narrowing batch in tx, which holds the state row: the retry
-// list's issues and the next above cursor, the prefix of them budget admits by the cost candidates
-// reads, write over the ones whose owner it took, and the state row's cursor and retry list for
-// pass (fill or narrow), or its end where nothing is left. It answers the issues it wrote and the
-// ones it left in the retry list.
+// IssueSearchWidenStep is what one StepIssueSearchWiden did.
+type IssueSearchWidenStep struct {
+	// Refused is the step that refused the cutover. Owed is the narrowed issues an owing batch
+	// recorded owed their whole vector, Skipped the ones it left in its retry list because a writer
+	// held their owner. Written is the owed rows a batch of the owed writes wrote whole. Reset is
+	// the projects whose term snapshot the last step cleared, after which the widen is Done.
+	Refused       bool
+	Owed, Skipped int
+	Written       int
+	Reset         int64
+	Done          bool
+}
+
+// issueSearchWidenState locks the state row without waiting and reads where the widen stands:
+// whether the cutover is refused and clear, and the owing pass's cursor, retry list and end.
+const issueSearchWidenState = `
+	select cut_refused_at is not null and cut_at is null, widen_cursor, widen_retry, widened_at is not null
+	from issue_spec_search_state for no key update nowait`
+
+// issueSearchWidenRefuse refuses the cutover and clears it, so the issues trigger and the owed
+// writes write every issue row whole again and no step narrows one, and starts the owing pass and
+// the narrowing over.
+const issueSearchWidenRefuse = `
+	update issue_spec_search_state set cut_refused_at = coalesce(cut_refused_at, now()), cut_at = null,
+		narrow_cursor = '', narrow_retry = '{}', narrowed_at = null,
+		widen_cursor = '', widen_retry = '{}', widened_at = null`
+
+// issueSearchWidenOwe records each issue of the batch whose row holds no weight C owed its whole
+// vector (part 'issue'), where its spec row holds a word or a spec version still owes it: the owed
+// writes, the cutover refused, rewrite it whole from its current key, title and newest spec. An
+// issue whose spec holds no word has a head that is its whole vector.
+const issueSearchWidenOwe = `
+	insert into issue_search_owed as o (issue_key, part, lexemes, owed_at, next_attempt_at)
+	select i.key, 'issue', coalesce(length(s.search), 0), now(), now()
+	from issues i left join issue_spec_search s on s.issue_key = i.key
+	where i.key = any($1::text[]) and not issue_search_whole(i.search)
+		and (length(s.search) > 0 or exists (select from issue_search_owed w where w.issue_key = i.key))
+	on conflict (issue_key, part) do update
+		set lexemes = excluded.lexemes,
+			owed_at = greatest(excluded.owed_at, o.owed_at + interval '1 microsecond'),
+			next_attempt_at = excluded.next_attempt_at`
+
+// issueSearchWidenReset clears the term snapshot of each project with an issue that has a spec
+// row, so the next term pass of either build counts the project in full: a queue row of a whole
+// rewrite describes a narrowed issue's old vector as its head alone, which a build before
+// 20261220105300 reads as the issue's whole old vector.
+const issueSearchWidenReset = `
+	update search_term_totals t set snapshot = null
+	where t.snapshot is not null and exists (
+		select from issues i join issue_spec_search s on s.issue_key = i.key where i.project_key = t.project_key)`
+
+// StepIssueSearchWiden makes one step of the widen that envoy-dispatch issue-search-widen runs
+// before a rollback past the cutover to a build that reads issues.search alone: it refuses the
+// cutover and clears it; it records owed, in batches the narrowing's stored-bytes budget bounds,
+// each narrowed issue (the state row's widen cursor); the owed writes rewrite each whole
+// (WriteOwedIssueSearch, holding the issues' owners before each batch begins and bounded by the
+// lexeme budget); and once no issue is owed its whole vector it clears the term snapshot of each
+// project with a spec row. Each step is a transaction of its own bounded as the passes' are, so a
+// widen that dies leaves its committed steps and resumes where they end; it can be run again at
+// any time. A state row or a row of a batch held by another transaction answers
+// ErrIssueSpecSearchBusy. Done answers a step that found no issue owed and cleared the snapshots.
+func (s *Store) StepIssueSearchWiden(ctx context.Context) (IssueSearchWidenStep, error) {
+	var step IssueSearchWidenStep
+	var widened bool
+	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		step, widened = IssueSearchWidenStep{}, false
+		if _, err := tx.Exec(ctx, issueSpecSearchBounds); err != nil {
+			return err
+		}
+		var refused bool
+		var cursor string
+		var retry []string
+		if err := tx.QueryRow(ctx, issueSearchWidenState).Scan(&refused, &cursor, &retry, &widened); err != nil {
+			return err
+		}
+		switch {
+		case !refused:
+			widened = false
+			step.Refused = true
+			_, err := tx.Exec(ctx, issueSearchWidenRefuse)
+			return err
+		case !widened:
+			n, skipped, err := issueSpecSearchBatch(ctx, tx, issueSpecNarrowCandidates, IssueSpecSearchNarrowBudget,
+				issueSearchWidenOwe, cursor, retry, "widen")
+			step.Owed, step.Skipped = n, skipped
+			return err
+		}
+		var owed bool
+		if err := tx.QueryRow(ctx, `select exists (select from issue_search_owed where part = 'issue')`).Scan(&owed); err != nil {
+			return err
+		}
+		if owed {
+			return nil
+		}
+		tag, err := tx.Exec(ctx, issueSearchWidenReset)
+		step.Reset, step.Done = tag.RowsAffected(), err == nil
+		return err
+	})
+	if err == nil && widened && !step.Done {
+		step.Written, _, err = s.WriteOwedIssueSearch(ctx)
+		if err != nil {
+			return IssueSearchWidenStep{}, err
+		}
+	}
+	if IsLockNotAvailable(err) {
+		return IssueSearchWidenStep{}, fmt.Errorf("%w: %w", ErrIssueSpecSearchBusy, err)
+	}
+	if err != nil {
+		return IssueSearchWidenStep{}, fmt.Errorf("step the issue search widen: %w", err)
+	}
+	return step, nil
+}
+
+// issueSpecSearchBatch is one fill, narrowing or widen batch in tx, which holds the state row: the
+// retry list's issues and the next above cursor, the prefix of them budget admits by the cost
+// candidates reads, write over the ones whose owner it took, and the state row's cursor and retry
+// list for pass (fill, narrow or widen), or its end where nothing is left. It answers the issues it
+// wrote and the ones it left in the retry list.
 func issueSpecSearchBatch(ctx context.Context, tx pgx.Tx, candidates string, budget int64, write, cursor string,
 	retry []string, pass string) (int, int, error) {
 	rows, err := tx.Query(ctx, candidates, retry, cursor, issueSpecSearchCandidates)

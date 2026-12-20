@@ -1361,9 +1361,10 @@ func TestACrashedClaimersRowsComeBackOnceItsClaimsLapse(t *testing.T) {
 
 // stalePendingIssue seeds the issue key of project, gives the project its partition of
 // meaning_vectors, and embeds the issue under deps' embedder, so its row holds a vector and the
-// partition a copy of it; then it changes the issue's title, which leaves the row pending at the new
-// text and holding the vector of the old one, as embeddings_enqueue leaves a row, and fills the
-// coverage counts.
+// partition a copy of it; then it changes the issue's title with the issues table's triggers off and
+// writes the new text through embeddings_enqueue, which leaves the row pending at the new text and
+// holding the vector of the old one (a title write with its triggers on owes the issue instead and
+// leaves the row as it was), and fills the coverage counts.
 func stalePendingIssue(t *testing.T, database *store.Store, deps Deps, project, key string) {
 	t.Helper()
 	seedIssue(t, database, project, key, "The text its vector was made of")
@@ -1371,7 +1372,10 @@ func stalePendingIssue(t *testing.T, database *store.Store, deps Deps, project, 
 		t.Fatal(err)
 	}
 	drain(t, deps)
-	mustExec(t, database.Pool, `update issues set title = 'A text no vector was made of' where key = $1`, key)
+	withTableTriggersOff(t, database, "issues", func(q querier) {
+		mustExec(t, q, `update issues set title = 'A text no vector was made of' where key = $1`, key)
+	})
+	mustExec(t, database.Pool, `select embeddings_enqueue('issue', key, issue_embedding_text(title, issue_embedding_spec(key))) from issues where key = $1`, key)
 	fillCounts(t, database)
 	if copies := meaningCopies(t, database, key); copies != 1 {
 		t.Fatalf("%s has %d meaning copies before it dies, want its one", key, copies)

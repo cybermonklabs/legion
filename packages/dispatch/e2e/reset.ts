@@ -173,10 +173,10 @@ const tables = [
   "search_term_queue",
   "search_coverage_issues",
   "document_search",
-  // Each issue's spec lexemes and the writes a spec version owes its issue (migration
-  // 20261220105300), keyed by the issue key with no foreign key: a row a scenario left would join
-  // the next scenario's issue of the same key to a spec it never wrote, and the issue spec pass
-  // would rewrite that issue from it.
+  // Each issue's spec lexemes (migration 20261220105300, `on delete cascade` from issues) and the
+  // writes a spec version owes its issue, keyed by the issue key with no foreign key: an owed row a
+  // scenario left would make the issue spec pass rewrite the next scenario's issue of the same key
+  // from a spec it never wrote.
   "issue_spec_search",
   "issue_search_owed",
   // Each search a person made, with its opened hits (`on delete cascade`).

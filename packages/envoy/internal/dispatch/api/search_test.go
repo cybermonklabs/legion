@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -344,10 +345,11 @@ func TestSearchRanksTitleHitsAboveBodyHits(t *testing.T) {
 // the title at A (store/migrations/20261105145242_issues_search_spec.up.sql).
 func TestSearchFindsAnIssueByItsSpecBelowATitleHit(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database := newTestHandlerWithStore(t)
 	bySpec := createInteractionIssue(t, handler, "SRCH", "Tide tables for the equinox",
 		"The rhumb lines of the Tyrrhenian portolan cross at Capo Testa.\n")
 	byTitle := createSearchIssue(t, handler, "SRCH", "Tyrrhenian survey", "Nothing of note.\n")
+	storetest.WriteOwedIssueSearch(t, database)
 
 	phrase := searchResponse(t, handler, url.Values{"q": {"rhumb lines"}}.Encode())
 	if !slices.Contains(searchIssueKeys(phrase), bySpec.Key) {

@@ -32,8 +32,10 @@
 -- records the issue in embeddings_issue_owed, which the queue embeds in its own transaction.
 --
 -- issue_spec_search_state is the fill's cursor (fill_cursor, fill_retry, filled_at), the cutover
--- (cut_at; cut_refused_at, set by envoy-dispatch issue-search-widen, holds it off) and the narrowing
--- pass's cursor. migration_xid is the transaction this migration ran in, which the fill waits past.
+-- (cut_at; cut_refused_at, set by envoy-dispatch issue-search-widen, holds it off), the narrowing
+-- pass's cursor and the widen's (widen_cursor, widen_retry, widened_at: the issues it has recorded
+-- owed their whole vector). migration_xid is the transaction this migration ran in, which the fill
+-- waits past.
 -- server_process_issue_spec_search records each process whose build reads issue_search_effective,
 -- written and deleted with its server_processes row as server_process_rank_lock_order is
 -- (20261217112819); the cutover waits until no process without a row is in the fleet.
@@ -41,15 +43,17 @@
 -- search_term_queue.part is 'spec' for a row the spec table's trigger queues after the cutover, so
 -- the term pass composes an issue's old vector from the part each row describes.
 --
--- Locks: the one table of an earlier migration this takes a lock on is search_term_queue, ACCESS
--- EXCLUSIVE for its new column, which every item write inserts into, so it waits at most 500 ms as
--- 20261101182522 gives. The rest are new tables, functions and function bodies, so no other table
--- is locked. Rolling back before the cutover is an image rollback; after it, issue-search-widen
--- first (the down file says why).
+-- Locks: issue_spec_search's foreign key takes SHARE ROW EXCLUSIVE on issues, to add the trigger
+-- that deletes an issue's spec row with the issue, and search_term_queue takes ACCESS EXCLUSIVE for
+-- its new column; issue writes take both tables' row locks, so the migration takes them in the
+-- writers' order, issues first, and waits for either at most 500 ms as 20261101182522 gives. The
+-- rest are new tables, functions and function bodies, so no other table is locked. Rolling back
+-- before the cutover is an image rollback; after it, issue-search-widen first (the down file says
+-- why).
 set local lock_timeout = '500ms';
 
 create table issue_spec_search (
-  issue_key text primary key,
+  issue_key text primary key references issues (key) on delete cascade,
   search tsvector
 );
 create index issue_spec_search_search on issue_spec_search using gin (search) with (fastupdate = off);
@@ -64,7 +68,10 @@ create table issue_spec_search_state (
   cut_refused_at timestamptz,
   narrow_cursor text not null default '',
   narrow_retry text[] not null default '{}',
-  narrowed_at timestamptz
+  narrowed_at timestamptz,
+  widen_cursor text not null default '',
+  widen_retry text[] not null default '{}',
+  widened_at timestamptz
 );
 insert into issue_spec_search_state default values;
 

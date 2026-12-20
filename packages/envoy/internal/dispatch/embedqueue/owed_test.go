@@ -627,13 +627,12 @@ func TestAnOwedIssueCountsAsLackingSinceItsSpecChanged(t *testing.T) {
 	requireMainsAnswer(t, database, "once the queue wrote both texts")
 }
 
-// The owed write writes no row another write changed since the claim: a title edit that lands
-// while the claimed text is out to the model service rewrites the issue's row with a text at least
-// as new (its trigger builds the title and the spec the claim read), so the write leaves that row,
-// as the commit of a pending row whose text changed does, and the owed row with it. The batch
-// counts the issue unwritten. Once the owed row's claim lapses, the next claim finds the issue's
-// row holding its text and clears it, and the title edit's text is embedded as a pending row.
-func TestAnOwedWriteLeavesARowAWriteChangedSinceTheClaim(t *testing.T) {
+// A title edit that lands while a claimed text is out to the model service writes no embeddings
+// row (embeddings_enqueue_issue): it moves the issue's owed_at past the one the claim read. The owed
+// write writes the claimed text's vector, which is the newest the issue had when it was claimed, and
+// leaves the owed row, which it deletes only at the owed_at its claim read. The next claim builds
+// the retitled text and the queue embeds it.
+func TestAnOwedWriteKeepsTheOwedRowOfATitleEditSinceTheClaim(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
@@ -647,19 +646,18 @@ func TestAnOwedWriteLeavesARowAWriteChangedSinceTheClaim(t *testing.T) {
 	embedder.hook = func() { mustExec(t, database.Pool, `update issues set title = 'Retitled' where key = $1`, key) }
 
 	succeeded, failed, blocked, throttled, err := ProcessBatch(ctx, deps)
-	if err != nil || succeeded != 0 || failed != 1 || blocked || throttled {
-		t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want the owed write to find its row changed, write nothing and count it unwritten", succeeded, failed, blocked, throttled, err)
+	if err != nil || succeeded != 1 || failed != 0 || blocked || throttled {
+		t.Fatalf("ProcessBatch = %d, %d, %v, %v, %v; want the owed write to write the claimed text", succeeded, failed, blocked, throttled, err)
 	}
-	want := "Retitled\n\n## Summary\n\nThe second version.\n"
-	if text, pending := issueRow(t, database, key); text != want || !pending {
-		t.Errorf("the issue's row holds %q (pending %t), want the title edit's text, pending", text, pending)
+	claimed := title + "\n\n## Summary\n\nThe second version.\n"
+	if row := readCommittedIssueRow(t, database, key); row.text != claimed || !row.embeddedAtIt {
+		t.Errorf("after the owed write the row holds %+v, want the claimed text embedded", row)
 	}
 	if !issueOwed(t, database, key) {
-		t.Error("the owed write cleared an owed row whose issue's row it did not write")
+		t.Error("the owed write cleared the owed row the title edit moved past its claim")
 	}
-	// The claim's lapse, staged rather than waited out.
-	mustExec(t, database.Pool, `update embeddings_issue_owed set next_attempt_at = now() where issue_key = $1`, key)
 	drain(t, deps)
+	want := "Retitled\n\n## Summary\n\nThe second version.\n"
 	if row := readCommittedIssueRow(t, database, key); row.text != want || !row.embeddedAtIt {
 		t.Errorf("once drained the row holds %+v, want the title edit's text embedded", row)
 	}

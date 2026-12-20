@@ -228,6 +228,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261220122548_window_file_failures": {},
 		"20261220170000_doc_history_floors":   {},
 		"20261220105300_issue_spec_search": {
+			"issues":            {"ShareRowExclusiveLock"},
 			"search_term_queue": {"AccessExclusiveLock"},
 		},
 	}
