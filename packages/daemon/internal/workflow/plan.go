@@ -403,12 +403,14 @@ func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // no attesters, which Dispatch reads as not recorded and its check refuses: an empty list would
 // read as none required and let the run's pull requests through with no attestation. Each write
 // of the node, at the start of work and at each later version, carries them whole, so Dispatch
-// holds the attesters of the version in force.
+// holds the attesters of the version in force. It sets them on a copy of node's tasks, so the
+// node the caller passed keeps the attesters it had.
 func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.PlanRecord {
 	if stored == nil || !stored.TaskAttestations {
 		return node
 	}
 	attesters := stored.PlanAttesters()
+	node.Tasks = slices.Clone(node.Tasks)
 	for i := range node.Tasks {
 		list := attesters[node.Tasks[i].ID]
 		if list == nil {
