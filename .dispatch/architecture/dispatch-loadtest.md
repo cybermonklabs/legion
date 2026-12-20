@@ -1,6 +1,6 @@
 ---
 title: Dispatch load tests
 parent: dispatch-server
-depends_on: [dispatch-lib, dispatch-platform, dispatch-documents, dispatch-asks, dispatch-graph, dispatch-identity]
+depends_on: [dispatch-lib, dispatch-pmdoc, dispatch-platform, dispatch-documents, dispatch-asks, dispatch-graph, dispatch-identity, dispatch-text]
 paths: [packages/envoy/loadtest]
 ---

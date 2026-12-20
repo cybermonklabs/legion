@@ -57,40 +57,35 @@ type setter struct {
 // (runtime.kubernetes.agent_secrets.exchange_audience), whose variables (exchangeOwned), volume
 // and mount path are then Legion's (ExchangeIdentity); or that identity and, under
 // dispatch_token_broker, DISPATCH_TOKEN_BROKER (brokerOwned) beside it (ExchangeAndBroker).
-// ControllerExchange reserves the same names because operator pod settings reach the
-// controller's pod too. The loader refuses a broker without an exchange audience.
+// The loader refuses a broker without an exchange audience.
 type PodExchange int
 
 const (
 	NoExchange PodExchange = iota
 	ExchangeIdentity
 	ExchangeAndBroker
-	ControllerExchange
 )
 
-// ExchangeOf is the PodExchange of a deployment that names exchangeAudience ("" for none), sets
-// dispatch_token_broker where broker is true and controller_only_exchange where controllerOnly is
-// true. A broker or controllerOnly beside no audience is NoExchange, which is what a pod carrying no
-// identity to trade reserves.
-func ExchangeOf(exchangeAudience string, broker, controllerOnly bool) PodExchange {
+// ExchangeOf is the PodExchange of a deployment that names exchangeAudience ("" for none) and sets
+// dispatch_token_broker where broker is true. A broker beside no audience is NoExchange, which is
+// what a pod carrying no identity to trade reserves.
+func ExchangeOf(exchangeAudience string, broker bool) PodExchange {
 	switch {
 	case exchangeAudience == "":
 		return NoExchange
 	case broker:
 		return ExchangeAndBroker
-	case controllerOnly:
-		return ControllerExchange
 	}
 	return ExchangeIdentity
 }
 
 // exchangeOf is ExchangeOf over the agent-secrets block agentSecrets, nil where the deployment
 // names none.
-func exchangeOf(agentSecrets *AgentSecrets, broker, controllerOnly bool) PodExchange {
+func exchangeOf(agentSecrets *AgentSecrets, broker bool) PodExchange {
 	if agentSecrets == nil {
 		return NoExchange
 	}
-	return ExchangeOf(agentSecrets.ExchangeAudience, broker, controllerOnly)
+	return ExchangeOf(agentSecrets.ExchangeAudience, broker)
 }
 
 // agentDirVariable names the agent directory Oh My Pi keeps a file session, its path key and its
@@ -122,16 +117,15 @@ const agentDirVariable = "PI_CODING_AGENT_DIR"
 // value; composed holds the names, each with the text that names its setter here), and the
 // operator's own pod env. The
 // exchange identity's two variables (exchangeOwned) are the runtime's only where exchange carries
-// that identity (ExchangeIdentity, ExchangeAndBroker or ControllerExchange); otherwise nothing of
-// Legion's sets them, and the operator's pod env may.
+// that identity (ExchangeIdentity or ExchangeAndBroker); otherwise nothing of Legion's sets them,
+// and the operator's pod env may.
 // DISPATCH_TOKEN_BROKER (brokerOwned) is the runtime's in the same way, only under
-// ExchangeAndBroker, where the deployment sets dispatch_token_broker, or ControllerExchange, where
-// it sets controller_only_exchange and the runtime sets it in the controller's pod: a deployment
-// that sets neither keeps the name the operator's.
+// ExchangeAndBroker, where the deployment sets dispatch_token_broker: a deployment that does not
+// keeps the name the operator's.
 // OMP_CONFIG_ROOT (ompdirs.ConfigRootVariable) and PI_CODING_AGENT_DIR (agentDirVariable) are
-// named beside the session store's variables though nothing of Legion's sets either: from the
-// pinned Oh My Pi on the first replaces the config root the agent directory and a session's path
-// key sit under, and the second moves that agent directory itself, so both are refused like them.
+// named beside the session store's variables though nothing of Legion's sets either: the first
+// replaces the config root the agent directory and a session's path key sit under, and the second
+// moves that agent directory itself, so both are refused like them.
 // runtime.GitBaseURLVariable is refused whether or not the daemon has a base, as
 // runtime.PaneVariableRefusal refuses it in a pane: a role's leak guard and a pod reviewer's
 // role-init read it, so an operator's value would name an origin the daemon was not configured
@@ -178,21 +172,13 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 		add(name, "Legion's pod launcher sets on every role it starts, to name the bytecode of the shared leak check its install built", false)
 	}
 	if exchange != NoExchange {
-		who := "Legion's runtime sets in every enrolled pod under runtime.kubernetes.agent_secrets.exchange_audience"
-		if exchange == ControllerExchange {
-			who = "Legion's runtime sets in the daemon-launched controller's pod under controller_only_exchange"
-		}
 		for _, name := range slices.Sorted(maps.Keys(exchangeOwned)) {
-			add(name, who, false)
+			add(name, "Legion's runtime sets in every enrolled pod under runtime.kubernetes.agent_secrets.exchange_audience", false)
 		}
 	}
-	if exchange == ExchangeAndBroker || exchange == ControllerExchange {
-		who := "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker"
-		if exchange == ControllerExchange {
-			who = "Legion's runtime sets in the daemon-launched controller's pod under controller_only_exchange"
-		}
+	if exchange == ExchangeAndBroker {
 		for _, name := range slices.Sorted(maps.Keys(brokerOwned)) {
-			add(name, who, false)
+			add(name, "Legion's runtime sets in every pod that carries an exchange identity under dispatch_token_broker", false)
 		}
 	}
 	for _, name := range ImageEnv {
@@ -249,9 +235,8 @@ func podVariables(pod Pod, launchSecrets []string, exchange PodExchange) map[str
 // (PodExchange): only where they carry the exchange identity are its variables (exchangeOwned),
 // volume and mount path Legion's, and refused; a deployment that names no exchange audience keeps
 // them the operator's, as before the key existed. Only under ExchangeAndBroker, where it sets
-// dispatch_token_broker, or ControllerExchange, where it sets controller_only_exchange and an
-// operator pod setting reaches the controller's pod too, is DISPATCH_TOKEN_BROKER (brokerOwned)
-// Legion's and refused in the same way. CheckPod refuses a provider key DISPATCH_TOKEN or
+// dispatch_token_broker, is DISPATCH_TOKEN_BROKER (brokerOwned) Legion's and refused in the same
+// way. CheckPod refuses a provider key DISPATCH_TOKEN or
 // DISPATCH_TOKEN_FILE whatever the exchange, since the runtime owns DISPATCH_TOKEN_FILE, the
 // token's pointer. Under ExchangeAndBroker it gives the broker's own reason for the two keys: each
 // role trades its pod's identity for its own Dispatch token, so the providers Secret may hold no

@@ -15,10 +15,9 @@
 -- that stepped back, then made every later read look earlier, and the row kept the older head for
 -- as long as the gap. A sequence gives every read of every process one order, whatever any clock
 -- says. The sequence is the one the owed reads' revisions already come from, so every owe and
--- every read take their places in one order, and the migration makes no relation: a CREATE
--- SEQUENCE is a statement the census does not read as catalog-only, which would take its catalog
--- reads away from every later migration of the same deploy. github_read_at stays the time a
--- reader sees, and orders nothing.
+-- every read take their places in one order, and the migration makes no relation.
+-- github_read_at stays the time a reader sees, and orders nothing.
+-- replaces: 20261130131128_pull_request_heads_read_order.up.sql sha256:db1e90c554af19060fd42cbe79cdaa5bdfaff795adaa3a2c1a070ba92b1dff4e
 --
 -- pull_request_heads_older_read (20261130131126) is replaced by a body that owes a read in the
 -- same two cases as before, and then skips an update of the same event_at whose read took an

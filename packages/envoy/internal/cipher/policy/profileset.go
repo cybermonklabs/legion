@@ -33,18 +33,18 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //     (supersededBy): then the profile is served by the name and the stored secret is not;
 //   - a source profiles of other names use (Set.ProfilesOf) is served by its own name only where
 //     a profile holds that name, and otherwise only through them;
-//   - each served dotted github-app secret whose first label is github (accessWordKind) and that
-//     does not carry proxy-narrowed=true gets five access-word profiles (withWords, AccessWords)
-//     with its github-owners accounts, the word's permissions and value token; its own name is
-//     refused in profileRefused alone (ReasonGitHubAppByName, naming the five words) and never
-//     enters Set.Refused. A file profile whose name is a word's name (WordName) is refused in
-//     Set.Refused under profileKey with ReasonNameIsAccessWord (not in profileRefused) while the
-//     word is served; one whose name is a dotted App's own name is refused under profileKey with
-//     ReasonGitHubAppByName. A word skips the profile-name-taken rule, since no stored secret can
-//     hold its name;
-//   - an uppercase github-app secret, a dotted one whose first label is not github, and a
-//     github-installations secret of either form, gets no access words and keeps the rule that
-//     refuses it by its own id when no profile names it (ReasonGitHubAppByName,
+//   - each served dotted github-app or github-app-kms secret (ActsAsGitHubApp) whose first label is
+//     github (accessWordKind) and that does not carry proxy-narrowed=true gets five access-word
+//     profiles (withWords, AccessWords) with its github-owners accounts, the word's permissions
+//     and value token; its own name is refused in profileRefused alone (ReasonGitHubAppByName,
+//     naming the five words) and never enters Set.Refused. A file profile whose name is a word's
+//     name (WordName) is refused in Set.Refused under profileKey with ReasonNameIsAccessWord (not
+//     in profileRefused) while the word is served; one whose name is a dotted App's own name is
+//     refused under profileKey with ReasonGitHubAppByName. A word skips the profile-name-taken
+//     rule, since no stored secret can hold its name;
+//   - an uppercase github-app or github-app-kms secret, a dotted one whose first label is not
+//     github, and a github-installations secret of either form, gets no access words and keeps
+//     the rule that refuses it by its own id when no profile names it (ReasonGitHubAppByName,
 //     ReasonGitHubInstallationsNoProfile);
 //   - a secret tagged proxy-narrowed=true (TagProxyNarrowed) gets no access words and is served
 //     through exactly one profile, which has an allow: where no profile names it, as its source
@@ -54,9 +54,9 @@ func profileKey(name string) string { return profileKeyPrefix + name }
 //     the kind's allow alone;
 //   - a source whose profile is behind no kind while only the proxy scopes its credential is
 //     refused by its own id too (ReasonProfileSourceNotProxied), as that profile is;
-//   - with uppercaseOff, the deployment's uppercase names off (Loader.UppercaseNamesOff), each
-//     profile of an uppercase name is refused (ReasonNameMalformed), as the load refuses each
-//     stored secret of one.
+//   - with uppercaseOff, the deployment's uppercase names off (Configuration.UppercaseNamesOff),
+//     each profile of an uppercase name is refused (ReasonNameMalformed), as the load refuses
+//     each stored secret of one.
 //
 // Each profile is checked against set's stored secrets alone, never against another profile, so
 // a profile is never the source of another. prefix is the namespace, from which a stored secret's
@@ -166,26 +166,30 @@ func (p Profiles) apply(set *Set, prefix string, uppercaseOff bool) *Set {
 			byName[name] = refusal
 		}
 	}
-	next := setOf(derived, served, refused, set.Pending, versions)
+	applied := *set
+	applied.Secrets, applied.Refused, applied.versions = served, refused, versions
+	next := setOf(derived, &applied)
 	next.profiles, next.profileRefused, next.redundantProxy = derived, byName, redundant
 	return next
 }
 
 // hasAccessWords reports whether secret gets the five generated GitHub access words: a served
-// github-app secret whose name is dotted and has the first label github (accessWordKind), which is
-// the shape WordName reserves a word's name by, and that does not carry proxy-narrowed=true.
+// github-app or github-app-kms secret (ActsAsGitHubApp) whose name is dotted and has the first
+// label github (accessWordKind), which is the shape WordName reserves a word's name by, and that
+// does not carry proxy-narrowed=true. No word's value is app, so a github-app-kms secret's words
+// release installation tokens alone.
 func hasAccessWords(secret Secret) bool {
 	kind, _, dotted := strings.Cut(secret.Name, ".")
-	return secret.Type() == TypeGitHubApp && dotted && kind == accessWordKind && !secret.ProxyNarrowed
+	return ActsAsGitHubApp(secret.Type()) && dotted && kind == accessWordKind && !secret.ProxyNarrowed
 }
 
 // ProfileNameFault is the fault for which the policy load refuses a file profile by its name
 // alone, before it holds the profile to its source (withWords), and the zero ProfileFault for a
 // name it does not refuse: a name of an access word's shape (WordName) is ReasonNameIsAccessWord,
-// whether or not an App of that name is stored, and the own name of a dotted github-app secret
-// that stored holds is ReasonGitHubAppByName, which names the App's five access words where it
-// gets them (hasAccessWords). stored is the stored secrets by name: the load passes the secrets
-// it serves, and `envoy-broker profiles check` the secrets its store list reads
+// whether or not an App of that name is stored, and the own name of a dotted github-app or
+// github-app-kms secret that stored holds is ReasonGitHubAppByName, which names the App's five
+// access words where it gets them (hasAccessWords). stored is the stored secrets by name: the load
+// passes the secrets it serves, and `envoy-broker profiles check` the secrets its store list reads
 // (Profiles.SecretOfTags), so a name stored holds nothing of leaves the word's shape alone to
 // decide. The load and the check both refuse through it, so they refuse the same names in the
 // same words.
@@ -197,7 +201,7 @@ func ProfileNameFault(name string, stored map[string]Secret) ProfileFault {
 		return ProfileFault{}
 	}
 	app, held := stored[name]
-	if !held || app.Type() != TypeGitHubApp {
+	if !held || !ActsAsGitHubApp(app.Type()) {
 		return ProfileFault{}
 	}
 	detail := "a dotted github-app secret is never served by its own name"
@@ -341,7 +345,7 @@ func scopedOnlyByProxy(secretType string) bool {
 
 // sourcelessRefusal is the refusal of profile by the two rules of R2 that read no source, which
 // come before every other: a profile of kind dpop is never served (ReasonProfileMinted), and with
-// uppercaseOff (Loader.UppercaseNamesOff) neither is a profile of an uppercase name
+// uppercaseOff (Configuration.UppercaseNamesOff) neither is a profile of an uppercase name
 // (ReasonNameMalformed). It is the zero Refusal for any other profile.
 func sourcelessRefusal(profile *Profile, set *Set, uppercaseOff bool) Refusal {
 	switch {
@@ -711,17 +715,20 @@ func supersededBy(set *Set, profile *Profile, prefix string) bool {
 
 // blockTypeMismatch says why a service block does not fit the source's type, or returns "".
 // A github block needs a source that serves GitHub tokens, and its value app needs a github-app
-// source, since only an App's key signs the App's JSON Web Token; its RepositoriesProject form needs
-// one too, since a github-installations source's tokens are minted ahead of any request and cannot
-// be cut to the repositories a request names; a google block needs a google-service-account
-// source. Both the load and profiles check can decide this from the type.
+// source, since only an App's key signs the App's JSON Web Token, and a github-app-kms source's
+// key signs no token that leaves the broker; its RepositoriesProject form needs a source that mints
+// on request (ActsAsGitHubApp), since a github-installations source's tokens are minted ahead of any
+// request and cannot be cut to the repositories a request names; a google block needs a
+// google-service-account source. Both the load and profiles check can decide this from the type.
 func blockTypeMismatch(profile *Profile, sourceType string) string {
 	switch {
 	case profile.GitHub != nil && !ServesGitHubTokens(sourceType):
 		return "a github block on a " + kindOf(sourceType) + " source"
+	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType == TypeGitHubAppKMS:
+		return "github.value app on a " + sourceType + " source, whose key is in Cloud KMS: no App JSON Web Token leaves the broker"
 	case profile.GitHub != nil && profile.GitHub.Value == githubname.ValueApp && sourceType != TypeGitHubApp:
 		return "github.value app on a " + sourceType + " source, which holds no App key to sign the App's JSON Web Token with"
-	case profile.GitHub != nil && profile.GitHub.project && sourceType != TypeGitHubApp:
+	case profile.GitHub != nil && profile.GitHub.project && !ActsAsGitHubApp(sourceType):
 		return "github.repositories " + RepositoriesProject + " on a " + sourceType + " source, whose tokens were minted ahead of any request and cannot be cut to the repositories one names"
 	case profile.Google != nil && sourceType != TypeGoogleServiceAccount:
 		return "a google block on a " + kindOf(sourceType) + " source"

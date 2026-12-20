@@ -2,19 +2,26 @@ package main
 
 // The rig several of this package's tests share: a bus client of the test's own, the envelopes it
 // publishes through it, the wait for a durable to have settled, the wait for a started listener
-// to list a session as registered through a machine, and the still clock a listener's routes run
-// on. They are here, in a file that tests nothing itself, because the tests that use them are
-// spread across this package and no one of those files owns them.
+// to list a session as registered through a machine, the still clock a listener's routes run on,
+// and a post sent again as a deployed client sends it again. They are here, in a file that tests
+// nothing itself, because the tests that use them are spread across this package and no one of
+// those files owns them.
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -25,15 +32,30 @@ import (
 // connectPublisher opens a bus client of the test's own, apart from the listener's: a publish
 // through it reaches NATS as one from any session holding its own connection does, core NATS for a
 // topic the stream does not store and JetStream for one it does (bus.Client.Publish). Its JetStream
-// requests wait to the shared give-up (answeredRequests).
+// requests wait to the shared give-up (answeredRequests), and so does each publish
+// (eventPublisherBounds).
 func connectPublisher(t *testing.T, uri string) *bus.Client {
 	t.Helper()
-	client, err := bus.Connect([]string{uri}, bus.WithName("listener-test-publisher"), answeredRequests(t))
+	client, err := bus.Connect([]string{uri}, append([]bus.ConnectOption{bus.WithName("listener-test-publisher"), answeredRequests(t)}, eventPublisherBounds(t)...)...)
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	return client
+}
+
+// eventPublisherBounds are the options of a bus client that publishes a test's own events, which
+// are the test's setup and not what it measures: each publish waits until the test's give-up
+// (clocktest.TimeoutsAtGiveUp), not the bus's own 5 s bound on the wall clock (publishBound),
+// which a loaded machine's answer can pass. Publish and a core publish arm that bound on the
+// client's clock, a stored publish on the acknowledgement clock
+// (docs/testing/a-product-bound-a-test-does-not-measure.md). The listener's own client never
+// takes them: its bounds are what the tests measure.
+func eventPublisherBounds(t *testing.T) []bus.ConnectOption {
+	return []bus.ConnectOption{
+		bus.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+		bus.WithPublishAcknowledgementClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())),
+	}
 }
 
 // newEnvelope is a valid envelope from source on topic carrying message, with ids of its own. Its
@@ -142,4 +164,108 @@ func onStillClock(d *listenerDeps, still *clocktest.Fake) *listenerDeps {
 		d.consumers.clock = still
 	}
 	return d
+}
+
+// clientResendPause is this rig's fallback wait before sending a refused call again: the longest
+// wait envoy-client draws, LISTENER_CALL_RETRY_DELAY_MS (packages/contracts/src/envoy-session.ts).
+const clientResendPause = contracts.ListenerCallRetryDelay
+
+// registerAsTheClientDoes posts body to the listener's /v1/interests/subscribe as the test's
+// shared-token caller and returns once the listener takes it (200), sending a 5xx again as the
+// client a session runs does (postAsTheClientDoes). envoy-client sends a 5xx once more after a
+// uniform wait of 125–250 ms (createEnvoyClient's request in packages/envoy-client/src/transport.ts;
+// LISTENER_CALL_RETRY_DELAY_MS and LISTENER_CALL_ATTEMPTS in packages/contracts/src/envoy-session.ts),
+// and pi-envoy and claude-envoy register again 20 to 40 s after a failed registration and then at
+// every heartbeat (each plugin's heartbeat and its armRetry, whose delay is heartbeatRetryDelayMs
+// of packages/envoy-client/src/envoy-settings.ts: ensureHeartbeat in
+// packages/pi-envoy/extensions/envoy.ts, heartbeat in
+// packages/claude-envoy/src/envoy-channel-server.ts). So a registration refused because the
+// server answered the listener late - the 503 consumer_error of a session consumer call past its
+// bound, or the bus-unavailable 503 of store work past its own - is a registration the session
+// makes again, not one it never makes. A row that asserts a registration is refused must not use
+// this helper.
+func registerAsTheClientDoes(t *testing.T, port int, body string) {
+	t.Helper()
+	var request struct {
+		SessionID string `json:"session_id"`
+	}
+	if err := json.Unmarshal([]byte(body), &request); err != nil {
+		t.Fatalf("read the session id of the registration %s: %v", body, err)
+	}
+	postAsTheClientDoes(t, port, "/v1/interests/subscribe", body, "the registration of "+request.SessionID)
+}
+
+// postAsTheClientDoes posts body to the listener's path as the test's shared-token caller and
+// returns once the listener takes it (200), sending again an answer a deployed client sends again
+// (sentAgainByAClient). what names the call in the failure's text.
+//
+// Each such answer is sent again after its Retry-After when it carries one, else after this rig's
+// fallback wait (clientResendPause), the client's longest draw. testwait.Until reports the last
+// refusal. The client ignores Retry-After, but its plugins wait 20 to 40 s before the next
+// registration. Honoring Retry-After here avoids retrying at 250 ms when the bus-unavailable
+// response asks for a second. Any other status fails the row at once: the client does not retry
+// it. A row that asserts the call is refused must not use this helper.
+func postAsTheClientDoes(t *testing.T, port int, path, body, what string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	var sent int
+	var retryAt time.Time
+	last := "no call was answered"
+	testwait.Until(t, "the listener to accept "+what, func() (string, bool) {
+		if testwait.Now().Before(retryAt) {
+			return last, false
+		}
+		sent++
+		post, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1:"+strconv.Itoa(port)+path, strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("build %s: %v", what, err)
+		}
+		post.Header.Set("Authorization", "Bearer "+listenerTestToken)
+		post.Header.Set("Content-Type", "application/json")
+		response, err := http.DefaultClient.Do(post)
+		if err != nil {
+			if ctx.Err() != nil {
+				return fmt.Sprintf("%s (call %d had no answer by then: %v)", last, sent, err), false
+			}
+			t.Fatalf("call %d of %s: %v", sent, what, err)
+		}
+		answer, err := io.ReadAll(response.Body)
+		_ = response.Body.Close()
+		if err != nil {
+			t.Fatalf("call %d of %s: read the answer: %v", sent, what, err)
+		}
+		if response.StatusCode == http.StatusOK {
+			return "", true
+		}
+		if !sentAgainByAClient(response.StatusCode) {
+			t.Fatalf("call %d of %s: status %d: %s", sent, what, response.StatusCode, answer)
+		}
+		var refusal struct {
+			Reason string `json:"reason"`
+			Code   string `json:"code"`
+		}
+		_ = json.Unmarshal(answer, &refusal)
+		reason := refusal.Reason
+		if reason == "" {
+			reason = refusal.Code
+		}
+		if reason == "" {
+			reason = "none given"
+		}
+		pause, retryAfter := clientResendPause, response.Header.Get("Retry-After")
+		if seconds, err := strconv.Atoi(retryAfter); err == nil && seconds > 0 {
+			pause = time.Duration(seconds) * time.Second
+		}
+		last = fmt.Sprintf("call %d of %s answered %d, reason %q, Retry-After %q: %s", sent, what, response.StatusCode, reason, retryAfter, bytes.TrimSpace(answer))
+		retryAt = testwait.Now().Add(pause)
+		t.Logf("%s; retrying after %s", last, pause)
+		return last, false
+	})
+}
+
+// sentAgainByAClient reports whether a deployed client sends again a request the listener answered
+// with status: a 5xx or a 408, after which the request may have reached the server
+// (mayHaveReachedServer, packages/contracts/src/http-status.ts).
+func sentAgainByAClient(status int) bool {
+	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout
 }

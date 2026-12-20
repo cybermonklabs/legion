@@ -1,7 +1,7 @@
 /** The production mounts the task-comment drawing rows open, each opened as a reader reaches it
  *  and read at the element that mount draws into: one place for each, so the one-process rows
- *  and the pinned-build rows open the same thing the same way on either build. Every selector here
- *  is one the suite's own rows already use for that mount at the pinned baseline. */
+ *  and the multiprocess rows open the same thing the same way. Every selector here is one the
+ *  suite's own rows already use for that mount. */
 
 import { connectedDot, documentEditor } from "../editor";
 import { askCard, inboxRow } from "../inbox-pane";
