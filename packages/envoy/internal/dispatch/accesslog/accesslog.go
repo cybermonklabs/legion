@@ -183,24 +183,25 @@ type recorder struct {
 	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
-	// observer times the request into RequestDurationMetric (Observed), nil when nothing does,
-	// and clock, start and method are what it reads beside route, set only beside it. committed
-	// is set once the response's status and headers are fixed, by a WriteHeader of a final status
-	// or by its first byte, and streaming then says whether the response streams (streams).
-	// lastWrite is when the reply's last write ended, and observed that the request has been
-	// observed, at a streaming response's first byte. All of them are the handler's goroutine's,
-	// as status is, and none is touched while observer is nil.
+	// readShape is the form a route that reads in more than one form read the request in
+	// (NoteReadShape).
+	readShape string
+	// observer times the request into RequestDurationMetric (WithObserver), nil when nothing does,
+	// and clock, start and method are what it reads beside route, set only beside it. streaming
+	// says whether the response streams (streams), set with status once its status and headers are
+	// fixed (startResponse). lastWrite is when the reply's last write ended, and observed that the
+	// request has been observed, at a streaming response's first byte. source is what ReadFrom
+	// hands the server's copy of a streaming response, so it observes at its source's first byte
+	// (sourceRead). All of them are the handler's goroutine's, as status is, and none is touched
+	// while observer is nil.
 	observer  *Observer
 	clock     clock.Clock
 	start     time.Time
 	method    string
-	committed bool
 	streaming bool
 	lastWrite time.Time
 	observed  bool
-	// readShape is the form a route that reads in more than one form read the request in
-	// (NoteReadShape).
-	readShape string
+	source    sourceRead
 	// logger is where the request's line and its closed-by-client line go (HandlerOn), through
 	// log: nil is the default logger as it is when the line is written.
 	logger *slog.Logger
@@ -308,23 +309,29 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 }
 
 func (rec *recorder) WriteHeader(status int) {
-	if rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols) {
+	// An informational status other than 101 fixes nothing: the final one follows it.
+	first := rec.status == 0 && (status >= http.StatusOK || status == http.StatusSwitchingProtocols)
+	if first {
 		rec.startResponse(status)
 	}
 	rec.ResponseWriter.WriteHeader(status)
-	// An informational status other than 101 fixes nothing: the final one follows it.
-	if rec.observer != nil && (status >= http.StatusOK || status == http.StatusSwitchingProtocols) && !rec.committed {
-		rec.commit(status)
+	if first && rec.observer != nil {
+		// A 101 is the upgrade's whole answer, so it is the response's first byte; the header of
+		// any other stream is not, its first Write, ReadFrom or Flush is.
 		if status == http.StatusSwitchingProtocols {
 			rec.observeNow()
 		}
-		rec.lastWrite = rec.clock.Now()
+		rec.sent()
 	}
 }
 
-// startResponse records the first final status just before the response headers go out.
+// startResponse records the first final status just before the response headers go out, and
+// whether the response streams under it and the headers written by now.
 func (rec *recorder) startResponse(status int) {
 	rec.status = status
+	if rec.observer != nil {
+		rec.streaming = streams(status, rec.Header())
+	}
 	if !rec.browserTiming || rec.closedByClient || rec.request.Err() != nil {
 		return
 	}
@@ -372,10 +379,18 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 		written, err = io.Copy(writerOnly{rec}, body)
 	} else {
 		if rec.status == 0 {
-			rec.status = http.StatusOK
+			rec.startResponse(http.StatusOK)
 		}
-		rec.sending()
-		written, err = from.ReadFrom(body)
+		source := body
+		if rec.observer != nil && rec.streaming && !rec.observed {
+			// A stream is observed at the first byte its source yields, before the copy sends it,
+			// not on entering the copy: a store's first answer is part of the stream's time, and a
+			// source that fails before it yields one leaves the request unobserved, to the line's
+			// own status.
+			rec.source = sourceRead{rec: rec, body: body}
+			source = &rec.source
+		}
+		written, err = from.ReadFrom(source)
 		rec.written += written
 		rec.sent()
 	}
@@ -412,29 +427,16 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		rec.status = http.StatusSwitchingProtocols
 	}
 	if err == nil && rec.observer != nil {
-		rec.committed, rec.streaming = true, true
+		rec.streaming = true
 		rec.observeNow()
 	}
 	return conn, buffered, err
 }
 
-// commit fixes the response's status and headers as status and the headers written by now, and
-// with them whether it streams (streams).
-func (rec *recorder) commit(status int) {
-	rec.committed = true
-	rec.streaming = streams(status, rec.Header())
-}
-
-// sending is the start of a write of the response's bytes: the first fixes the status and the
-// headers where no WriteHeader did, and a response that streams is observed at its first.
+// sending is the start of a write of the response's bytes: a response that streams is observed at
+// its first.
 func (rec *recorder) sending() {
-	if rec.observer == nil {
-		return
-	}
-	if !rec.committed {
-		rec.commit(cmp.Or(rec.status, http.StatusOK))
-	}
-	if rec.streaming {
+	if rec.observer != nil && rec.streaming {
 		rec.observeNow()
 	}
 }
@@ -452,7 +454,23 @@ func (rec *recorder) observeNow() {
 		return
 	}
 	rec.observed = true
-	rec.observer.observe(rec.method, rec.route, cmp.Or(rec.status, http.StatusOK), rec.clock.Now().Sub(rec.start))
+	rec.observer.observe(rec.method, rec.route, rec.status, rec.clock.Now().Sub(rec.start))
+}
+
+// sourceRead reads a streaming response's body for the server's copy (ReadFrom) and observes the
+// response at the first byte the body yields. It is a field of the recorder, so handing it to the
+// copy allocates nothing.
+type sourceRead struct {
+	rec  *recorder
+	body io.Reader
+}
+
+func (s *sourceRead) Read(p []byte) (int, error) {
+	n, err := s.body.Read(p)
+	if n > 0 {
+		s.rec.observeNow()
+	}
+	return n, err
 }
 
 // Unwrap gives http.ResponseController the server's own writer, so a handler that moves its

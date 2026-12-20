@@ -358,6 +358,7 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			ResultsOnly:   caller.ResultsOnly,
 			CI:            caller.CI,
 			Principal:     caller.Principal(),
+			PersonPod:     caller.PersonPod,
 		},
 		Proven: true,
 	}

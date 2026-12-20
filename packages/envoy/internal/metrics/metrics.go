@@ -47,12 +47,13 @@ var LimitBuckets = []float64{
 
 // Registry collects metrics and serves them in Prometheus text exposition format.
 type Registry struct {
-	mu         sync.RWMutex
-	counters   []*Counter
-	histograms []*Histogram
-	gauges     []*Gauge
-	gaugeFuncs []*GaugeFunc
-	gaugeSets  []*gaugeSet
+	mu          sync.RWMutex
+	counters    []*Counter
+	histograms  []*Histogram
+	gauges      []*Gauge
+	gaugeFuncs  []*GaugeFunc
+	gaugeSets   []*gaugeSet
+	gaugeGroups []*gaugeGroup
 }
 
 // New creates an empty metrics registry.
@@ -185,6 +186,7 @@ func (h *Histogram) entry(key string, labels [][2]string) *histEntry {
 	return e
 }
 
+// observe records value in the series, whose buckets are bounds.
 func (e *histEntry) observe(bounds []float64, value float64) {
 	// Increment only the first matching bucket (non-cumulative storage).
 	for i, bound := range bounds {
@@ -204,9 +206,9 @@ func (e *histEntry) observe(bounds []float64, value float64) {
 }
 
 // HistogramSeries is one label set of a histogram, named once, for a caller that observes it on
-// a hot path: its observations take no lock and allocate nothing once the first has made the
-// series. The series appears on a scrape only from its first observation, as one Observe makes
-// does.
+// a hot path: once its first observation has made the series, an observation is one atomic load
+// and the series' atomic adds, and takes no lock and allocates nothing. The series appears on a
+// scrape only from its first observation, as the series one Observe makes does.
 type HistogramSeries struct {
 	histogram *Histogram
 	key       string
@@ -214,9 +216,9 @@ type HistogramSeries struct {
 	made      atomic.Pointer[histEntry]
 }
 
-// Series is h's series labelled labels.
+// Series is h's series labelled labels, which it keeps a copy of.
 func (h *Histogram) Series(labels ...[2]string) *HistogramSeries {
-	return &HistogramSeries{histogram: h, key: labelKey(labels), labels: labels}
+	return &HistogramSeries{histogram: h, key: labelKey(labels), labels: slices.Clone(labels)}
 }
 
 // Observe records value in the series.
@@ -323,6 +325,27 @@ func (r *Registry) NewGaugeSetFunc(name, help string, fn func() []GaugeSample) {
 	r.mu.Unlock()
 }
 
+// GaugeFamily declares one gauge of a group (NewGaugeGroupFunc): its name and help.
+type GaugeFamily struct {
+	Name, Help string
+}
+
+// gaugeGroup is gauges whose samples fn computes together on each scrape.
+type gaugeGroup struct {
+	families []GaugeFamily
+	fn       func() [][]GaugeSample
+}
+
+// NewGaugeGroupFunc registers gauges whose samples fn computes in one call on each scrape, so every
+// sample a scrape writes of them comes from the same state. fn answers one slice of samples for
+// each family, in the order families declares them, each written as a gauge set's are; a family
+// whose slice is empty or missing writes its HELP and TYPE lines and no sample.
+func (r *Registry) NewGaugeGroupFunc(families []GaugeFamily, fn func() [][]GaugeSample) {
+	r.mu.Lock()
+	r.gaugeGroups = append(r.gaugeGroups, &gaugeGroup{families: slices.Clone(families), fn: fn})
+	r.mu.Unlock()
+}
+
 // ---------------------------------------------------------------------------
 // Timer
 // ---------------------------------------------------------------------------
@@ -373,7 +396,7 @@ func (r *Registry) Text(names ...string) []byte {
 func (r *Registry) render(keep func(name string) bool) []byte {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
-	gaugeFuncs, gaugeSets := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets)
+	gaugeFuncs, gaugeSets, gaugeGroups := slices.Clone(r.gaugeFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups)
 	r.mu.RUnlock()
 
 	var w bytes.Buffer
@@ -435,17 +458,39 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 			continue
 		}
 		writeType(&w, gs.name, gs.help, "gauge")
-		samples := gs.fn()
-		lines := make([]string, len(samples))
-		for i, s := range samples {
-			lines[i] = fmt.Sprintf("%s%s %d\n", gs.name, labelFormat(s.Labels), s.Value)
-		}
-		sort.Strings(lines)
-		for _, line := range lines {
-			w.WriteString(line)
+		writeSamples(&w, gs.name, gs.fn())
+	}
+
+	for _, gg := range gaugeGroups {
+		var samples [][]GaugeSample
+		called := false
+		for i, family := range gg.families {
+			if !keep(family.Name) {
+				continue
+			}
+			if !called {
+				samples, called = gg.fn(), true
+			}
+			writeType(&w, family.Name, family.Help, "gauge")
+			if i < len(samples) {
+				writeSamples(&w, family.Name, samples[i])
+			}
 		}
 	}
 	return w.Bytes()
+}
+
+// writeSamples writes one line for each of a gauge's samples, in the order of their label text, so
+// two scrapes of one gauge read alike whatever order its function answered them in.
+func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
+	lines := make([]string, len(samples))
+	for i, s := range samples {
+		lines[i] = fmt.Sprintf("%s%s %d\n", name, labelFormat(s.Labels), s.Value)
+	}
+	sort.Strings(lines)
+	for _, line := range lines {
+		w.WriteString(line)
+	}
 }
 
 // ---------------------------------------------------------------------------

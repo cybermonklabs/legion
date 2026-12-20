@@ -189,13 +189,13 @@ func (state *startupState) serve() {
 			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
-	// Every route's request is timed into the request series as its line is written.
-	observed := accesslog.Observed(accesslog.NewObserver(met, mountedMethods()), routesHandler)
-	handler := dispatchHandler(observed, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
+	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsHealth{client: natsClient, presence: state.presence}, outboxPublisher, fileStore, buildCommit, announcer,
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
+	// Every route's request is timed into the request series as its line is written; the probes
+	// and /metrics write no line, so neither they nor a scrape are timed.
+	server := newHTTPServer(handler, time.Now, accesslog.NewObserver(met, mountedMethods()))
 	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
 	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
 	// the process with 1: a supervisor must not read a port clash as a clean stop.

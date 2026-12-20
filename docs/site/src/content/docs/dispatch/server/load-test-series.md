@@ -7,14 +7,14 @@ Four series of `/metrics` serve the load test's judge (`packages/envoy/loadtest`
 Each latency histogram has one list of bounds, `metrics.LimitBuckets`: 0.005 to 60 s, every response-time limit among them.
 A series exists only once what it counts has happened.
 
-- `envoy_dispatch_http_request_duration_seconds{method,route,code}` is the server's time for each request a route's line is written for (`accesslog.Observer`, mounted around the router by `dispatchHandler`'s caller).
+- `envoy_dispatch_http_request_duration_seconds{method,route,code}` is the server's time for each request a route's line is written for (`accesslog.Observer`, which the server's base context carries to every request: `accesslog.WithObserver`, set by `newHTTPServer`).
   A reply is timed from the route taking it to the end of its last write: the last `Write`, `ReadFrom` or `Flush`, or the `WriteHeader` of an answer with no body.
   It is observed once the handler returns, so work after the answer is not counted.
   A response that streams is observed at its first byte instead, as it is sent: an upgrade's `101`, a `text/event-stream`, or an attachment (`Content-Disposition: attachment`, which every file version and download sets, a file stored as JSON included).
   The response decides, not the route: `GET /api/v1/artifacts/{id}/versions/{number}` answers a document's JSON and a file's bytes under one label.
   `route` is the pattern the request line names, `unmatched` and `refused` included.
   `method` is one the router mounts (`HEAD` beside `GET`) or `other`.
-  `code` is the status class (`1xx` to `5xx`), a client's close (the line's `499`) being `4xx` and a panic `5xx`.
+  `code` is the status class (`1xx` to `5xx`, a status of 600 or more being `5xx`), a client's close (the line's `499`) being `4xx` and a panic `5xx`, unless the response streams and was observed at its first byte, which keeps the class it had then.
 
 - `envoy_dispatch_db_pool_acquire_seconds{pool}` is every wait for a connection of each of the store's pools, a failed one included, on any context (`store.Pool.ObserveAcquires`).
   `pool` is `shared`, or the name a separate pool is opened with: `document rooms`, `document room appends`, `health probe`, `listener`, `loop leases`, `events outbox`, `document compaction`, `display tree fill` or `event horizon`.

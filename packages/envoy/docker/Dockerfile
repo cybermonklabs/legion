@@ -45,10 +45,12 @@ COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
 COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
+COPY scripts/package.json scripts/package.json
 # What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
-# which supplies what scripts/third-party-notices.ts imports (that script is imported by
-# packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
+# more: packages/dispatch, packages/contracts, packages/proof-editor, the root workspace and the
+# scripts workspace, which together supply what scripts/third-party-notices.ts imports (that script
+# is imported by packages/dispatch/web/vite.config.ts): zod from scripts/package.json, the spdx
+# packages from the root's. Every manifest is still copied above: the lockfile
 # resolves against all of them. packages/design, a workspace dependency of packages/dispatch, is
 # linked with no filter of its own: the SPA reads only its theme stylesheet, which imports
 # nothing. Each pattern begins with ./ because Bun reads a pattern without one as a package name,
@@ -67,7 +69,8 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
-    --filter './packages/proof-editor'
+    --filter './packages/proof-editor' \
+    --filter './scripts'
 
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch

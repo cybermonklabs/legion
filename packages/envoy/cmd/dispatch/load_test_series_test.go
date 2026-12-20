@@ -43,13 +43,21 @@ func seriesCount(t *testing.T, text, sample string) float64 {
 	return 0
 }
 
+// observedBy is handler with each request's context carrying observer, as the base context of
+// main's server carries it to every request (newHTTPServer).
+func observedBy(observer *accesslog.Observer, handler http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r.WithContext(accesslog.WithObserver(r.Context(), observer)))
+	})
+}
+
 // observedRouter is the router main serves for overrides, under the request series as main
-// mounts it (accesslog.Observed), with the series' registry.
+// serves it (observedBy), with the series' registry.
 func observedRouter(t *testing.T, overrides map[string]string, database *store.Store) (http.Handler, *metrics.Registry) {
 	t.Helper()
 	registry := metrics.New()
 	router := routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: database})
-	return accesslog.Observed(accesslog.NewObserver(registry, mountedMethods()), router), registry
+	return observedBy(accesslog.NewObserver(registry, mountedMethods()), router), registry
 }
 
 // agentGet is GET target from handler under the deployment's shared agent token.
@@ -305,7 +313,7 @@ func TestTheFinalLineHoldsARequestThatEndsAfterSIGTERM(t *testing.T) {
 	registry := metrics.New()
 	requests := clocktest.New(time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC))
 	entered, release := make(chan struct{}), make(chan struct{})
-	handler := accesslog.Observed(accesslog.NewObserver(registry, []string{http.MethodGet}), accesslog.HandlerFuncOn("/slow", func(w http.ResponseWriter, _ *http.Request) {
+	handler := observedBy(accesslog.NewObserver(registry, []string{http.MethodGet}), accesslog.HandlerFuncOn("/slow", func(w http.ResponseWriter, _ *http.Request) {
 		close(entered)
 		<-release
 		requests.Advance(20 * time.Second)

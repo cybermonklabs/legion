@@ -1,8 +1,9 @@
 package main
 
-//ci:reads packages/envoy/cmd/dispatch/mounted_paths.go TestEveryMountBesideTheRouteTableIsDeclared parses the process's routing.Mount declarations for the probes and /metrics
+//ci:reads packages/envoy/cmd/dispatch/mounted_paths.go TestEveryMountedRouteHasOneFamily parses the process's routing.Mount declarations for the probes and /metrics
 
 import (
+	"cmp"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -14,7 +15,6 @@ import (
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	_ "github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -32,22 +32,23 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 	}
 	mounted := map[string]bool{}
 	var workloadRoutes []mountedRoute
-	for _, route := range dispatchapi.DeclaredRoutes() {
-		name := mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})
-		if route.Workload {
-			workloadRoutes = append(workloadRoutes, mountedRoute{Method: route.Method, Pattern: route.Pattern})
+	for _, route := range serverMounts(t) {
+		name := mountPattern(route)
+		workload := isWorkload(route)
+		if workload {
+			workloadRoutes = append(workloadRoutes, route)
 		}
-		mounted[name] = route.Workload
+		mounted[name] = workload
 		families := rows[name]
 		switch {
-		case route.Workload && len(families) == 0:
+		case workload && len(families) == 0:
 			t.Errorf("%s is mounted and is in no family of familyTable", name)
-		case route.Workload && len(families) > 1:
+		case workload && len(families) > 1:
 			t.Errorf("%s is in %d families of familyTable: %v", name, len(families), families)
-		case !route.Workload && len(families) > 0:
+		case !workload && len(families) > 0:
 			t.Errorf("%s is no workload route, so it is of family none, and familyTable puts it in %v", name, families)
 		}
-		if !route.Workload && route.Method != "" {
+		if !workload && route.Method != "" {
 			if got := classifyRoute(route.Method, route.Pattern).Family; got != familyNone {
 				t.Errorf("classifyRoute(%s) = %s, want none", name, got)
 			}
@@ -117,19 +118,34 @@ func TestEveryMountedRouteHasOneFamily(t *testing.T) {
 	}
 }
 
-// Every mount the router and the process make beside the API's table is a member of
-// api.DeclaredRoutes, which lists those mounts by hand. Each such mount is declared through
-// routing.Mount: the router's (internal/dispatch/routes/mounted_paths.go) fill routing.All once the
-// routes package is linked, and the process's (cmd/dispatch/mounted_paths.go), in a package main no
-// test links, are read from their source.
-func TestEveryMountBesideTheRouteTableIsDeclared(t *testing.T) {
-	declared := map[string]bool{}
+// notWorkload are the mounts that serve no work of Dispatch's clients, beside the test hooks: the
+// web app's files, dev sign-in mode's route, and the process's probes and /metrics.
+var notWorkload = map[string]bool{
+	"/":                     true,
+	"GET /auth/_dev/signin": true,
+	"GET /healthz":          true,
+	"GET /livez":            true,
+	"GET /metrics":          true,
+}
+
+// isWorkload is whether a mount serves the work of Dispatch's clients: a route of the API at
+// either version, a websocket, a sign-in route or the GitHub proxy. A test hook, whose path has
+// the /_test segment every hook's has (api's testHookV2Pattern), and a mount notWorkload holds
+// are no workload.
+func isWorkload(route mountedRoute) bool {
+	return !strings.Contains(route.Pattern, "/_test") && !notWorkload[mountPattern(route)]
+}
+
+// serverMounts is every mount of a Dispatch process, each once, sorted by pattern and then
+// method: api.DeclaredRoutes, which reads the route table and the routing declarations of the
+// packages this test links, the router's (internal/dispatch/routes/mounted_paths.go) among them,
+// and the process's own declarations (cmd/dispatch/mounted_paths.go), read from their source,
+// since no test links a package main.
+func serverMounts(t *testing.T) []mountedRoute {
+	t.Helper()
+	var mounts []mountedRoute
 	for _, route := range dispatchapi.DeclaredRoutes() {
-		declared[mountPattern(mountedRoute{Method: route.Method, Pattern: route.Pattern})] = true
-	}
-	mounts := map[string]string{}
-	for _, row := range routing.All() {
-		mounts[mountPattern(mountedRoute{Method: row.Method, Pattern: row.Pattern})] = row.Package
+		mounts = append(mounts, mountedRoute{Method: route.Method, Pattern: route.Pattern})
 	}
 	const process = "../cmd/dispatch/mounted_paths.go"
 	fset := token.NewFileSet()
@@ -164,20 +180,24 @@ func TestEveryMountBesideTheRouteTableIsDeclared(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", fset.Position(literal.Pos()), err)
 		}
-		mounts[mountPattern(mountedRoute{Method: method, Pattern: pattern})] = process
+		if mount := (mountedRoute{Method: method, Pattern: pattern}); !slices.Contains(mounts, mount) {
+			mounts = append(mounts, mount)
+		}
 		return true
 	})
-	for _, want := range []string{"/", "GET /healthz", "GET /auth/start"} {
-		if _, ok := mounts[want]; !ok {
-			t.Fatalf("UNKNOWN: the mounts read hold no %q, so neither the router's nor the process's were all read: %v", want, mounts)
+	for _, want := range []mountedRoute{
+		{Method: http.MethodGet, Pattern: "/healthz"},
+		{Method: http.MethodGet, Pattern: "/auth/start"},
+		{Method: http.MethodGet, Pattern: "/ws/live"},
+		{Method: http.MethodGet, Pattern: "/ws/doc/{room}"},
+		{Pattern: "/"},
+	} {
+		if !slices.Contains(mounts, want) {
+			t.Fatalf("UNKNOWN: the mounts read hold no %q, so the process's, the router's and the API's were not all read: %v", mountPattern(want), mounts)
 		}
 	}
-	for pattern, from := range mounts {
-		if !declared[pattern] {
-			t.Errorf("%s mounts %q, which api.DeclaredRoutes does not list", from, pattern)
-		}
-	}
-	if !declared[http.MethodGet+" /ws/live"] || !declared[http.MethodGet+" /ws/doc/{room}"] {
-		t.Errorf("api.DeclaredRoutes lists no GET /ws/live or no GET /ws/doc/{room}")
-	}
+	slices.SortFunc(mounts, func(left, right mountedRoute) int {
+		return cmp.Or(cmp.Compare(left.Pattern, right.Pattern), cmp.Compare(left.Method, right.Method))
+	})
+	return mounts
 }

@@ -1,9 +1,12 @@
 package api
 
 import (
+	"context"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,8 +28,10 @@ import (
 
 // slowWrite is how long each write of the slow writer takes on the server's clock: the boundary
 // between a response timed to its first byte (less than it) and one timed to the end of its last
-// write (at least it).
-const slowWrite = time.Second
+// write (at least it). The rig's clock reads the wall clock too, so the span is an hour: a
+// request whose own work took that long on a loaded machine would be the slow one, and no shorter
+// delay can carry a first-byte observation over the boundary.
+const slowWrite = time.Hour
 
 // slowWriter is a response writer whose every Write and Flush takes slowWrite on clock, as a
 // slow client's does, the time passing before the bytes go.
@@ -46,11 +51,13 @@ func (w *slowWriter) Flush() {
 }
 
 // durationRig is a test server on a held clock (the wall clock plus what the slow writer adds)
-// under the request series, as cmd/dispatch mounts it (accesslog.Observed), with a file store, a
-// document socket and a real listener for the websockets.
+// under the request series, as cmd/dispatch serves it: each request's context carries the
+// observer (accesslog.WithObserver), which the real listener's server sets once as its base
+// context, as cmd/dispatch's newHTTPServer does. It has a file store, a document socket and that
+// listener for the websockets.
 type durationRig struct {
 	handler  http.Handler
-	observed http.Handler
+	observer *accesslog.Observer
 	registry *metrics.Registry
 	clock    *clocktest.Fake
 	url      string
@@ -62,10 +69,14 @@ func newDurationRig(t *testing.T) durationRig {
 	registry := metrics.New()
 	handler, _, _ := newTestServer(t, testServerOptions{clock: clock, files: filestest.NewMemory(), documentSocket: true})
 	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
-	observed := accesslog.Observed(accesslog.NewObserver(registry, methods), handler)
-	server := httptest.NewServer(observed)
+	observer := accesslog.NewObserver(registry, methods)
+	server := httptest.NewUnstartedServer(handler)
+	server.Config.BaseContext = func(net.Listener) context.Context {
+		return accesslog.WithObserver(context.Background(), observer)
+	}
+	server.Start()
 	testcleanup.Add(t, server.Close)
-	return durationRig{handler: handler, observed: observed, registry: registry, clock: clock, url: server.URL}
+	return durationRig{handler: handler, observer: observer, registry: registry, clock: clock, url: server.URL}
 }
 
 // series is the count and sum of route's series of the request histogram under code.
@@ -95,7 +106,8 @@ func (rig durationRig) timed(t *testing.T, route, code, target, login string) fl
 	t.Helper()
 	count, sum := rig.series(t, route, code)
 	response := &slowWriter{ResponseRecorder: httptest.NewRecorder(), clock: rig.clock}
-	rig.observed.ServeHTTP(response, newDispatchRequest(t, http.MethodGet, target, nil, login))
+	request := newDispatchRequest(t, http.MethodGet, target, nil, login)
+	rig.handler.ServeHTTP(response, request.WithContext(accesslog.WithObserver(request.Context(), rig.observer)))
 	after, total := rig.series(t, route, code)
 	if after != count+1 {
 		t.Fatalf("GET %s answered %d %.200s and added %d observations under %s %s, want 1", target, response.Code, response.Body.String(), after-count, route, code)
@@ -208,10 +220,15 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 				t.Fatalf("upgrade %s as alice: %v", route, err)
 			}
 			defer func() { _ = conn.Close() }()
-			testwait.Until(t, "the upgrade of "+route+" to be observed at its 101 while its socket is open", func() (int64, bool) {
-				upgraded, _ := rig.series(t, route, "1xx")
-				return upgraded, upgraded == 1
-			})
+			// The server observes an upgrade before its 101 leaves: at the Hijack the upgrader
+			// makes before it writes the 101, or at a WriteHeader(101), which returns to the
+			// handler before anything sends it. So Dial, which returned once it read the 101,
+			// follows the observation, and the series holds it now, with the socket open. A build
+			// that observes an upgrade only once its handler returns, when the socket closes, fails
+			// here at once and does not wait for the server to end the socket.
+			if upgraded, _ := rig.series(t, route, "1xx"); upgraded != 1 {
+				t.Fatalf("the upgrade of %s holds %d observations under 1xx once its 101 was read, want 1 observed at its 101", route, upgraded)
+			}
 		}
 	}
 	cases := map[string]streamingCase{
@@ -230,8 +247,9 @@ func TestEveryRouteThatCanStreamIsTimedByItsResponse(t *testing.T) {
 		},
 		"GET /api/v1/going/requests/{id}/stream": going("/api/v1/going/requests/"),
 		"GET /api/v2/going-requests/{id}/stream": going("/api/v2/going-requests/"),
+		// A signed-in person's live socket names its page's build, or is refused.
 		"GET /ws/live": upgrade(func(*testing.T, durationRig) string {
-			return "/ws/live?" + contracts.LiveSocketWebBuildParam + "=dev"
+			return "/ws/live?" + url.Values{contracts.LiveSocketWebBuildParam: {"/assets/index-test.js"}}.Encode()
 		}),
 		"GET /ws/doc/{room}": upgrade(func(t *testing.T, rig durationRig) string {
 			document := uploadVersions(t, rig.handler, "/api/v1/issues/"+fileIssue(t, rig.handler), "notes.md", "text/markdown", []byte("# Notes"))

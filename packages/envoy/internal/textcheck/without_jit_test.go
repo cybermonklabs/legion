@@ -15,8 +15,9 @@ import (
 // createdWithoutJITExempt names the functions that create a database and leave JIT as the server
 // has it, by file and function, each with why.
 var createdWithoutJITExempt = map[string]string{
-	"internal/dispatch/telemetry/telemetrytest/store.go Start":    "it creates the event store's ClickHouse database, a server with no JIT setting",
-	"internal/dispatch/telemetry/telemetrytest/store.go HoldAcks": "it creates a ClickHouse database for a test's own view, a server with no JIT setting",
+	"internal/dispatch/telemetry/telemetrytest/store.go Start":                                            "it creates the event store's ClickHouse database, a server with no JIT setting",
+	"internal/dispatch/telemetry/telemetrytest/store.go HoldAcks":                                         "it creates a ClickHouse database for a test's own view, a server with no JIT setting",
+	"internal/dispatch/telemetry/github_use_test.go TestGithubUseViewsReadThirtyDaysUnderTheReaderLimits": "it creates a ClickHouse database for the views of before it compares with, a server with no JIT setting",
 	"loadtest/copy_largest.go rankCopyDatabase": "the load test's ranking copy, a file copy of the copy's " +
 		"source on the run's own Postgres, which a server of the head reads once to rank issues by the bytes " +
 		"of their answers; no test runs on it and no time of its reads is judged, and JIT changes no answer",
