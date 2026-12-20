@@ -281,7 +281,8 @@ export class ConversationPage {
   /** The Dispatch and web under test predate event rows (`--older-dispatch`). */
   olderDispatch = false;
   /** The run's report is `main`'s drawing for a later run to judge against
-   *  (`--records-reference`), so each phase's report keeps every row its page drew. */
+   *  (`--records-reference`): each phase's report keeps every row its page drew, and each
+   *  compaction case's own row is found by its frame (`frameCompactions`). */
   recordsReference = false;
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();

@@ -639,7 +639,8 @@ export function assess(
   const drawnPart = (part: string) => !picturesDrawn || part !== PICTURE_PLACEHOLDER;
   // A compaction's summary can quote any earlier row's words, and its row is no case's but its own:
   // a head plugin's frame names its kind, and an older plugin's row is the one `main` drew as its
-  // compaction case's own (`mainCompactions`).
+  // compaction case's own (`mainCompactions`), or, in the run that records `main`'s drawing, the
+  // compaction case's own row whose frame names a compaction's heading (`frameCompactions`).
   const summaries = new Set(
     [
       ...[...frames.messages.values()].flatMap(({ message: value }) => {
@@ -1268,27 +1269,29 @@ export function referenceProblems(
 }
 
 /**
- * The pairs of a case's rows whose frames stand in another order among the case's rows than
- * `main`'s frames stand, each frame ranked by its row's own time (`frameAt`) among the pairs whose
- * frames both observations hold: two rows of one heading the head's web swaps keep `main`'s places
- * and styles, and only their frames show the swap.
+ * The pairs of a case's rows whose frames stand in the reverse order among the case's rows of the
+ * one `main`'s frames stand in, by each row's own time (`frameAt`), among the pairs whose frames
+ * both observations hold: two rows of one heading the head's web swaps keep `main`'s places and
+ * styles, and only their frames show the swap. Two frames of one time in either run, whose order
+ * the stream breaks by its own tie, reverse nothing.
  */
-function frameOrderChanges(mine: readonly DrawnRow[], main: readonly DrawnRow[]): Set<number> {
+function frameOrderChanges(
+  mine: readonly { frameAt?: number }[],
+  main: readonly { frameAt?: number }[]
+): Set<number> {
   const paired = mine.flatMap((row, at) => {
     const theirs = main[at]?.frameAt;
     return row.frameAt === undefined || theirs === undefined
       ? []
       : [{ at, mine: row.frameAt, main: theirs }];
   });
-  const rank = (time: number, times: readonly number[]) =>
-    times.filter((other) => other < time).length;
-  const mineTimes = paired.map(({ mine }) => mine);
-  const mainTimes = paired.map(({ main }) => main);
-  return new Set(
-    paired.flatMap(({ at, mine, main }) =>
-      rank(mine, mineTimes) === rank(main, mainTimes) ? [] : [at]
-    )
-  );
+  const reversed = new Set<number>();
+  for (const one of paired) {
+    for (const other of paired) {
+      if ((one.mine - other.mine) * (one.main - other.main) < 0) reversed.add(one.at);
+    }
+  }
+  return reversed;
 }
 
 /**
@@ -1364,6 +1367,18 @@ export function unjudgedLine(
   const side = ({ frame, words }: UnjudgedWords["main"]) =>
     `${frame ?? "no frame"} ${JSON.stringify(words)}`;
   return `Words not compared: ${phase} / ${kind}, ${when}, row ${row} of ${of}: main ${side(main)} | head ${side(head)}`;
+}
+
+/**
+ * The lines of the run's log for a case's report: its verdict, with `expectation` beside it, each
+ * failure, and each pair whose words the run did not compare (`unjudgedLine`).
+ */
+export function reportLines(item: Report, expectation: string): string[] {
+  return [
+    `${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`,
+    ...item.failures.map((failure) => `  ${failure}`),
+    ...(item.wordsNotCompared ?? []).map((pair) => unjudgedLine(item, pair)),
+  ];
 }
 
 /**
@@ -1569,70 +1584,163 @@ export class MainReference {
 /** The kind of the report each phase adds of every row its page draws (`PageRecord`). */
 export const PAGE_ROWS = "rows of the page";
 
-/** A row of the page that is no Send's: its style and the source heading an event row names. */
-export type PageRow = { style: string; source: string | null };
+/** A row of the page: its id, its style, the source heading an event row names, its first drawn
+ *  words, whether they are a model's (`model`), the time of its own frame (`frameAt`), and the
+ *  digests a case's row keeps (`words`). */
+export type PageRow = {
+  id: string;
+  style: string;
+  source: string | null;
+  firstWords: string;
+  model: boolean;
+  frameAt?: number;
+  words: DrawnRow["words"];
+};
 
 /** Every row an observation drew of the page, in order, taken by a case or not: each that is no
- *  Send's (`rows`), and how many Send rows (`sends`), which stand at their journal places. */
-export type PageRecord = { rows: PageRow[]; sends: number };
+ *  Send's (`rows`), and each Send row (`sends`), which stands at its journal place. */
+export type PageRecord = { rows: PageRow[]; sends: PageRow[] };
 
 /** What a reference records of one phase's page, live and after the reload. */
 type RecordedPage = { beforeReload: PageRecord; afterReload?: PageRecord };
 
-/** Every row of `rows`, the page an observation drew (`PageRecord`). */
-export function pageRecord(rows: readonly Row[]): PageRecord {
-  const sends = rows.filter((shown) => isSendKey(dispatchKey(shown)));
-  return {
-    rows: rows.flatMap((shown) =>
-      isSendKey(dispatchKey(shown)) ? [] : [{ style: shown.testId, source: shown.event.source }]
-    ),
-    sends: sends.length,
-  };
+/** How many characters of a page row's drawn words a failure names it by. */
+const pageWords = 60;
+
+/** Every row of `rows`, the page an observation drew (`PageRecord`), each row's words read against
+ *  its own frame among `messages` as a case's row is (`assess`). */
+export function pageRecord(
+  rows: readonly Row[],
+  messages: ReadonlyMap<string, Fields>
+): PageRecord {
+  const page: PageRecord = { rows: [], sends: [] };
+  for (const shown of rows) {
+    const said =
+      shown.testId === eventRow ? [shown.event.source ?? "", shown.event.body ?? ""] : shown.text;
+    const drawn = normalize(said.join(" "));
+    const own = messages.get(shown.id);
+    const frameWords = own && asText(blocks(fields(own.message).parts)).join("\n");
+    const frameAt = own && fields(own.message).at;
+    (isSendKey(dispatchKey(shown)) ? page.sends : page.rows).push({
+      id: shown.id,
+      style: shown.testId,
+      source: shown.event.source,
+      firstWords: drawn.slice(0, pageWords),
+      model: shown.testId === "agent-message-assistant",
+      ...(typeof frameAt === "number" && { frameAt }),
+      words:
+        frameWords === undefined
+          ? { drawn: digest(drawn) }
+          : {
+              drawn: digest(drawn),
+              frame: digest(frameWords),
+              own: drawn === normalize(frameWords),
+            },
+    });
+  }
+  return page;
 }
 
 /**
  * What differs between every row an observation drew of the page (`observed`) and every row
- * `main`'s web drew in the same observation (`recorded`), taken by a case or not: as many rows
- * that are no Send's, each in `main`'s style and under its source heading, paired by order, and as
- * many Send rows. A row added or lost moves every later row, so only the first pair drawn
- * otherwise is named.
+ * `main`'s web drew in the same observation (`recorded`), taken by a case or not: each row that is
+ * no Send's is paired with `main`'s of the same order, in its style, under its source heading and
+ * in its words, and each Send row with `main`'s Send row of the same order, in its words. Words
+ * compare as a case's row's do (`otherWords`), a model's whose frames differ not at all, and each
+ * pair's frames stand in the order `main`'s do, by each row's own frame time, as a case's rows'
+ * frames do (`frameOrderChanges`). Each row drawn otherwise, more or fewer, is named by its id and
+ * first words.
  */
 export function pageProblems(observed: PageRecord, recorded: PageRecord): string[] {
-  const failures: string[] = [];
-  if (observed.rows.length !== recorded.rows.length) {
-    failures.push(
-      `${observed.rows.length} rows of the page that are no Send's, where main's web draws ${recorded.rows.length}`
-    );
-  }
-  if (observed.sends !== recorded.sends) {
-    failures.push(`${observed.sends} Send rows, where main's web draws ${recorded.sends}`);
-  }
-  const drawn = ({ style, source }: PageRow) =>
+  return [
+    ...pagePairProblems("row", observed.rows, recorded.rows, true),
+    ...pagePairProblems("Send row", observed.sends, recorded.sends, false),
+  ];
+}
+
+function pagePairProblems(
+  what: string,
+  mine: readonly PageRow[],
+  main: readonly PageRow[],
+  styled: boolean
+): string[] {
+  const named = ({ id, firstWords }: PageRow) => `${id} ${JSON.stringify(firstWords)}`;
+  const drawnAs = ({ style, source }: PageRow) =>
     source === null ? style : `${style} under ${source}`;
-  const at = observed.rows.findIndex((mine, place) => {
-    const main = recorded.rows[place];
-    return main !== undefined && (mine.style !== main.style || mine.source !== main.source);
-  });
-  const mine = observed.rows[at];
-  const main = recorded.rows[at];
-  if (mine !== undefined && main !== undefined) {
-    failures.push(
-      `row ${at + 1} of the page drawn as ${drawn(mine)}, where main's web draws ${drawn(main)}`
-    );
+  const failures: string[] = [];
+  const reordered = frameOrderChanges(mine, main);
+  for (let at = 0; at < Math.max(mine.length, main.length); at++) {
+    const head = mine[at];
+    const theirs = main[at];
+    const which = `${what} ${at + 1} of the page`;
+    if (theirs === undefined) {
+      if (head !== undefined) {
+        failures.push(`${which}, ${named(head)}, is drawn where main's web draws none`);
+      }
+      continue;
+    }
+    if (head === undefined) {
+      failures.push(`${which} is not drawn, where main's web draws ${named(theirs)}`);
+      continue;
+    }
+    const otherwise = [
+      ...(styled && (head.style !== theirs.style || head.source !== theirs.source)
+        ? [`as ${drawnAs(head)}, where main's web draws ${drawnAs(theirs)}`]
+        : []),
+      ...(otherWords(head.words, theirs.words, head.model || theirs.model)
+        ? ["in other words than main's web draws"]
+        : []),
+      ...(reordered.has(at)
+        ? ["in another order among the page's rows than main's web draws it"]
+        : []),
+    ];
+    if (otherwise.length > 0) {
+      failures.push(
+        `${which}, ${named(head)}, is drawn ${otherwise.join(" and ")}, beside main's ${named(theirs)}`
+      );
+    }
   }
   return failures;
+}
+
+/** A row of the page as a report holds it (`PageRow`), or undefined where it holds less. */
+function recordedPageRow(value: unknown): PageRow | undefined {
+  const { id, style, source, firstWords, model, frameAt, words } = fields(value);
+  const { drawn, frame, own } = fields(words);
+  if (
+    typeof id !== "string" ||
+    typeof style !== "string" ||
+    (source !== null && typeof source !== "string") ||
+    typeof firstWords !== "string" ||
+    typeof model !== "boolean" ||
+    typeof drawn !== "string"
+  ) {
+    return undefined;
+  }
+  return {
+    id,
+    style,
+    source: typeof source === "string" ? source : null,
+    firstWords,
+    model,
+    ...(typeof frameAt === "number" && { frameAt }),
+    words: {
+      drawn,
+      ...(typeof frame === "string" && { frame }),
+      ...(typeof own === "boolean" && { own }),
+    },
+  };
 }
 
 /** A page as a report holds it (`PageRecord`), or undefined where it holds less. */
 function recordedPage(value: unknown): PageRecord | undefined {
   const { rows, sends } = fields(value);
-  if (!Array.isArray(rows) || typeof sends !== "number") return undefined;
-  const kept = rows.flatMap((row): PageRow[] => {
-    const { style, source } = fields(row);
-    if (typeof style !== "string" || (source !== null && typeof source !== "string")) return [];
-    return [{ style, source: typeof source === "string" ? source : null }];
-  });
-  return kept.length === rows.length ? { rows: kept, sends } : undefined;
+  if (!Array.isArray(rows) || !Array.isArray(sends)) return undefined;
+  const kept = rows.flatMap((row) => recordedPageRow(row) ?? []);
+  const keptSends = sends.flatMap((row) => recordedPageRow(row) ?? []);
+  return kept.length === rows.length && keptSends.length === sends.length
+    ? { rows: kept, sends: keptSends }
+    : undefined;
 }
 
 /** One phase's page as a report holds it, live and after the reload, or undefined where it holds
@@ -2527,6 +2635,10 @@ export async function checkPhase({
       placed: placedByMain(index),
     });
   };
+  // Every row of the page, taken by a case or not, in a run that records `main`'s drawing and in a
+  // run judged against it, which pairs those rows with the rows `main`'s web drew of the same page.
+  const keepsPage = reference !== undefined || view.recordsReference;
+  const recordedPage = reference?.takePage(phase);
   const inspect = async (
     transport: "frame" | "replay",
     wanted: readonly Baseline[] = expected,
@@ -2539,6 +2651,7 @@ export async function checkPhase({
     let settled = false;
     let previous = "";
     let settledAt: number | undefined;
+    let page: PageRecord = { rows: [], sends: [] };
     try {
       await waitFor(
         "the browser to draw this phase's settled rows",
@@ -2547,6 +2660,7 @@ export async function checkPhase({
           // Event IDs come from native rows, so the browser opens only disclosures under test.
           const rows = await view.rows(budget, expandTools, eventIds);
           drawn = rows;
+          if (keepsPage) page = pageRecord(rows, frames.messages);
           if (globalGuards.length > 0) {
             const dom = await view.page
               .locator("html")
@@ -2631,21 +2745,24 @@ export async function checkPhase({
               )
             );
           });
+          const wantedPage = when === undefined ? undefined : recordedPage?.[when];
           if (
             results.some(
               (result, index) =>
                 (selected[index]?.row || selected[index]?.hook) &&
                 judge(when, result, index, wanted).length > 0
-            )
+            ) ||
+            (wantedPage !== undefined && pageProblems(page, wantedPage).length > 0)
           ) {
             settledAt = undefined;
             return undefined;
           }
           // Omitted cases have no arrival to wait for. Give them one collective observation
           // window after the ordinary controls settle, then require the same result on replay.
-          const projection = JSON.stringify(
-            results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys])
-          );
+          const projection = JSON.stringify([
+            results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys]),
+            ...(keepsPage ? [page] : []),
+          ]);
           const now = performance.now();
           if (settledAt === undefined || projection !== previous) {
             settledAt = now;
@@ -2673,7 +2790,7 @@ export async function checkPhase({
       results,
       settled,
       capturedFrames: view.frames.length,
-      page: pageRecord(drawn),
+      page,
     };
   };
   // Absent from what the view opened on: no frame of the row's own identity and no row of it or
@@ -3041,11 +3158,8 @@ export async function checkPhase({
       phase,
     });
   }
-  // Every row of the page, taken by a case or not, in a run that records `main`'s drawing and in a
-  // run judged against it, which pairs those rows with the rows `main`'s web drew of the same page.
-  if (reference !== undefined || view.recordsReference) {
+  if (keepsPage) {
     const throughPages = pages === undefined ? "" : " and its pages";
-    const recordedPage = reference?.takePage(phase);
     const pageFailures =
       reference === undefined
         ? []

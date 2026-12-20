@@ -53,12 +53,12 @@ import {
   reloadChanges,
   replayedRowIds,
   replaySize,
+  reportLines,
   rowWatchProblems,
   type SendTake,
   sessionWindows,
   takePlaceInversions,
   transcriptWindow,
-  unjudgedLine,
   unjudgedWords,
   windowReport,
 } from "./live-conversation-check";
@@ -1975,7 +1975,19 @@ test("A reference of another run, one lacking a case, or one without each row ma
       },
     ],
   };
-  const page = { rows: [{ style: "agent-message-user", source: null }], sends: 0 };
+  const page = {
+    rows: [
+      {
+        id: "u:run-a",
+        style: "agent-message-user",
+        source: null,
+        firstWords: "CONVERSATION-CC-FG: run the held Bash call, then reply.",
+        model: false,
+        words: { drawn: "drawn-digest", frame: "frame-digest", own: true },
+      },
+    ],
+    sends: [],
+  };
   const bridge = { kind: "bridge RPC prompt", operation: "Claude Code foreground Bash" };
   const tool = { kind: "tool call", operation: bridge.operation };
   const postMode = {
@@ -2140,6 +2152,31 @@ test("live-conversation.ts refuses a reference without each row main drew before
   expect(readdirSync(directory)).toEqual(["report.json"]);
 });
 
+test("live-conversation.ts refuses --records-reference without --baseline --older-dispatch --plugins-from before its stack starts", () => {
+  const directory = temporary();
+  const run = Bun.spawnSync(
+    [
+      process.execPath,
+      join(import.meta.dir, "..", "live-conversation.ts"),
+      "--baseline",
+      "--plugins-from",
+      "62547fb3c5fee32fccfc7d3eb6a1ab15b167b798",
+      "--records-reference",
+    ],
+    {
+      env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", TMPDIR: directory },
+      stdout: "pipe",
+      stderr: "pipe",
+    }
+  );
+  expect(run.exitCode).toBe(2);
+  expect(run.stderr.toString()).toContain(
+    "--records-reference goes with --baseline --older-dispatch --plugins-from alone, the regular cases on main's web"
+  );
+  expect(run.stdout.toString()).not.toContain("Conversation proof:");
+  expect(readdirSync(directory)).toEqual([]);
+});
+
 /** An older plugin's event frame: its source heading, then its body, each a part. */
 function eventFrame(id: string, source: string, body: string): Fields {
   const sent = frame(id, body);
@@ -2214,6 +2251,13 @@ test("Against main's drawing, the rows main drew of a case's heading are drawn a
     "row 1 of 2: drawn in another order among the case's rows than main's web draws it",
     "row 2 of 2: drawn in another order among the case's rows than main's web draws it",
   ]);
+  // Two frames of one time in the head's run, whose order the stream breaks by its own tie,
+  // reverse nothing, though main's two frames had two times.
+  const tied = [
+    writtenAt(eventFrame("e:omp:n-b", source, notice), 1794614355000),
+    writtenAt(eventFrame("e:omp:c-b", source, card), 1794614355000),
+  ];
+  expect(judge([noticeRow("b"), cardRow("b")], tied)).toEqual([]);
   // A head that drops one of main's rows, or draws one more of the heading, fails.
   expect(judge([cardRow("b")])).toContain("1 matching rendered rows, where main's web draws 2");
   const another = eventFrame("e:omp:x-b", source, notice);
@@ -2447,7 +2491,10 @@ function referenceOf(
         failures: [],
         kind: PAGE_ROWS,
         operation: "inspect rendered thread",
-        page: { beforeReload: pageRecord(drawn), afterReload: pageRecord(drawn) },
+        page: {
+          beforeReload: pageRecord(drawn, capturedOf(live).messages),
+          afterReload: pageRecord(drawn, capturedOf(replayed).messages),
+        },
         phase,
       },
     ],
@@ -2882,24 +2929,23 @@ test("Against main's drawing, every row of the page is paired with main's row of
     judged([...drawn, row("send:local-1", "a Send Dispatch has not stored yet")]),
   ]);
   expect(same).toEqual([]);
-  expect(between).toEqual([
-    "live: 4 rows of the page that are no Send's, where main's web draws 3",
-    "live: row 3 of the page drawn as agent-message-event under Legion:, where main's web draws agent-message-assistant",
-    "reload replay: 4 rows of the page that are no Send's, where main's web draws 3",
-    "reload replay: row 3 of the page drawn as agent-message-event under Legion:, where main's web draws agent-message-assistant",
-  ]);
-  expect(lost).toEqual([
-    "live: 2 rows of the page that are no Send's, where main's web draws 3",
-    "reload replay: 2 rows of the page that are no Send's, where main's web draws 3",
-  ]);
-  expect(below).toEqual([
-    "live: 4 rows of the page that are no Send's, where main's web draws 3",
-    "reload replay: 4 rows of the page that are no Send's, where main's web draws 3",
-  ]);
-  expect(send).toEqual([
-    "live: 1 Send rows, where main's web draws 0",
-    "reload replay: 1 Send rows, where main's web draws 0",
-  ]);
+  const both = (...failures: string[]) => [
+    ...failures.map((failure) => `live: ${failure}`),
+    ...failures.map((failure) => `reload replay: ${failure}`),
+  ];
+  expect(between).toEqual(
+    both(
+      'row 3 of the page, e:x1 "Legion: an extra row", is drawn as agent-message-event under Legion:, where main\'s web draws agent-message-assistant, beside main\'s r2 "OK"',
+      'row 4 of the page, r2 "OK", is drawn where main\'s web draws none'
+    )
+  );
+  expect(lost).toEqual(both('row 3 of the page is not drawn, where main\'s web draws r2 "OK"'));
+  expect(below).toEqual(both('row 4 of the page, r3 "OK", is drawn where main\'s web draws none'));
+  expect(send).toEqual(
+    both(
+      'Send row 1 of the page, send:local-1 "a Send Dispatch has not stored yet", is drawn where main\'s web draws none'
+    )
+  );
   // A baseline run that neither records main's drawing nor reads one adds no report of its page,
   // whatever its cases' own expectations make of them, so no other run's reports or counts move;
   // the run that records main's drawing adds it, failing nothing.
@@ -2922,6 +2968,102 @@ test("Against main's drawing, every row of the page is paired with main's row of
   const pageReports = (reports: unknown[][]) => reports.filter(([kind]) => kind === PAGE_ROWS);
   expect(pageReports(unrecorded)).toEqual([]);
   expect(pageReports(recording)).toEqual([[PAGE_ROWS, []]]);
+}, 90_000);
+
+test("Against main's drawing, an observation waits for the head's page to draw main's rows, so a row drawn late fails nothing", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  // A case drawn as expected settles on two equal reads, with no window for an absence.
+  const dated: Check = {
+    ...claudeEvent("model-facing attachment (date)", date, 1),
+    baseline: "shown",
+  };
+  const sent = [eventFrame("e:a1", date, "Today's date is 2026-12-20.")];
+  const reply = (id: string) => ({
+    ...row(id, "OK"),
+    model: "model-a",
+    testId: "agent-message-assistant",
+  });
+  const drawn = [eventDrawn("e:a1", date, "Today's date is 2026-12-20."), reply("r1"), reply("r2")];
+  const phase = "Claude Code native inputs";
+  const journal = new Journal(file);
+  const view = drawnTwice(drawn, sent, sent);
+  // The head's web draws the second reply from its third read of the page on, after the case's
+  // row has stood still for two reads.
+  let reads = 0;
+  view.rows = async () => (reads++ < 2 ? drawn.slice(0, 2) : drawn);
+  const reports = await checkPhase({
+    baseline: true,
+    cases: [dated],
+    journal,
+    mode: "frame",
+    phase,
+    reference: referenceOf(phase, [dated], await journal.read(), drawn, sent, sent),
+    scope: (taken) => taken,
+    view,
+  });
+  expect(reports.map(({ kind, failures }) => [kind, failures])).toEqual([
+    [dated.kind, []],
+    [PAGE_ROWS, []],
+  ]);
+}, 30_000);
+
+test("Against main's drawing, a row of the page no case takes keeps main's words and its frame's order, so a reworded row, or two swapped rows of one style and heading, fail", async () => {
+  const file = join(temporary(), "claude.jsonl");
+  writeFileSync(file, `${JSON.stringify({ type: "attachment", uuid: "a1" })}\n`);
+  const date = "Claude Code date context";
+  const dated = claudeEvent("model-facing attachment (date)", date, 1);
+  const notice = "Legion workspace notice";
+  const writtenAt = (sent: Fields, at: number): Fields => ({
+    ...sent,
+    message: { ...fields(sent.message), at },
+  });
+  const sent = [
+    eventFrame("e:a1", date, "Today's date is 2026-12-20."),
+    writtenAt(eventFrame("e:n1", notice, "The first notice."), 1794614356000),
+    writtenAt(eventFrame("e:n2", notice, "The second notice."), 1794614357000),
+  ];
+  const dateRow = eventDrawn("e:a1", date, "Today's date is 2026-12-20.");
+  const first = eventDrawn("e:n1", notice, "The first notice.");
+  const second = eventDrawn("e:n2", notice, "The second notice.");
+  const drawn = [dateRow, first, second];
+  const phase = "Claude Code native inputs";
+  const judged = async (rows: Row[]) => {
+    const journal = new Journal(file);
+    const reports = await checkPhase({
+      baseline: true,
+      cases: [dated],
+      journal,
+      mode: "frame",
+      phase,
+      reference: referenceOf(phase, [dated], await journal.read(), drawn, sent, sent),
+      scope: (taken) => taken,
+      view: drawnTwice(rows, sent, sent),
+    });
+    return reports.find(({ kind }) => kind === PAGE_ROWS)?.failures;
+  };
+  const [same, reworded, swapped] = await Promise.all([
+    judged(drawn),
+    judged([dateRow, eventDrawn("e:n1", notice, "The first notice, reworded."), second]),
+    judged([dateRow, second, first]),
+  ]);
+  const both = (...failures: string[]) => [
+    ...failures.map((failure) => `live: ${failure}`),
+    ...failures.map((failure) => `reload replay: ${failure}`),
+  ];
+  expect(same).toEqual([]);
+  expect(reworded).toEqual(
+    both(
+      `row 2 of the page, e:n1 "${notice}: The first notice, reworded.", is drawn in other words than main's web draws, beside main's e:n1 "${notice}: The first notice."`
+    )
+  );
+  expect(swapped).toEqual(
+    both(
+      `row 2 of the page, e:n2 "${notice}: The second notice.", is drawn in another order among the page's rows than main's web draws it, beside main's e:n1 "${notice}: The first notice."`,
+      `row 3 of the page, e:n1 "${notice}: The first notice.", is drawn in another order among the page's rows than main's web draws it, beside main's e:n2 "${notice}: The second notice."`
+    )
+  );
 }, 90_000);
 
 test("Against main's drawing, a compaction's row is its own case's alone in the run that records main's drawing too, so a summary of main's that quotes a case's words counts there as the head's does not", async () => {
@@ -2990,14 +3132,15 @@ test("Against main's drawing, a compaction's row is its own case's alone in the 
   ]);
 }, 90_000);
 
-// The c-old-clients step-1 run at d76cd4c7 (served Job legion-rt-q7z4b), cut to the case
-// Oh My Pi native inputs / hidden Envoy card and the first 11 rows of its page. `reference` is the
-// report its reference run (62547fb3's plugins, Dispatch and web) recorded, in the older format,
-// with each observation's `rows` added from that run's own trace: the first row's word digests are
-// the ones it recorded, the second's are digests of the words of that run's frame and drawn row,
-// and the page's rows are its snapshot's. `head` is step 1's drawing at d76cd4c7: the journal rows
-// of the two Envoy notices, their live and replayed frames and the snapshot's rows, with the
-// bodies of the rows no case takes left out. The page after each reload is read as the live one.
+// A hand-built fixture based on main's recorded reference of the case Oh My Pi native inputs /
+// hidden Envoy card. From the report main's reference run recorded, in the older format: the
+// case's recorded fields and the first row's word digests. Built by hand from that run's trace:
+// each observation's rows, with each row's place, frame time and drawn words, the second row's
+// digests, and both pages, cut to their first 11 rows, made with `pageRecord` from the snapshot's
+// rows and the frames of the two notices. `head` is old plugins' drawing of the case on this
+// branch's web, from the same kind of run: the journal rows of the two notices, their live and
+// replayed frames and the snapshot's rows. Both sides leave out the bodies of the rows no case
+// takes, and read the page after each reload as the live one.
 const oldClients = JSON.parse(
   readFileSync(join(import.meta.dir, "testdata", "old-clients", "hidden-envoy-card.json"), "utf8")
 ) as {
@@ -3005,7 +3148,7 @@ const oldClients = JSON.parse(
   head: { journal: Fields[]; frames: { live: Fields[]; replay: Fields[] }; rows: Row[] };
 };
 
-test("Against main's drawing as a real reference run recorded it, the head's drawing of an old plugin's hidden Envoy card at d76cd4c7 passes, and a head that drops or rewords one of main's rows fails", async () => {
+test("Against a hand-built fixture of main's recorded reference, the head's drawing of an old plugin's hidden Envoy card passes, and a head that drops or rewords one of main's rows fails", async () => {
   const { reference, head } = oldClients;
   const file = join(temporary(), "pi.jsonl");
   writeFileSync(file, `${head.journal.map((row) => JSON.stringify(row)).join("\n")}\n`);
@@ -3058,12 +3201,12 @@ test("Against main's drawing as a real reference run recorded it, the head's dra
     "reload replay: 1 matching rendered rows, where main's web draws 2",
     "reload replay: row 1 of 2: drawn at 8, where main's web draws it at 4",
   ]);
-  expect(dropped[PAGE_ROWS]).toEqual([
-    "live: 10 rows of the page that are no Send's, where main's web draws 11",
-    "live: row 5 of the page drawn as agent-message-assistant, where main's web draws agent-message-event under Envoy notice:",
-    "reload replay: 10 rows of the page that are no Send's, where main's web draws 11",
-    "reload replay: row 5 of the page drawn as agent-message-assistant, where main's web draws agent-message-event under Envoy notice:",
-  ]);
+  expect(dropped[PAGE_ROWS]).toContain(
+    'live: row 5 of the page, a1797730483325 "CONVERSATION-PI-ANSWER-ACK", is drawn as agent-message-assistant, where main\'s web draws agent-message-event under Envoy notice:, beside main\'s e:omp:87e8228a "Envoy notice: 1 Envoy message above arrived with no turn to "'
+  );
+  expect(dropped[PAGE_ROWS]).toContain(
+    'reload replay: row 11 of the page is not drawn, where main\'s web draws e:omp:331cf151 "Legion workspace notice:"'
+  );
   // The head's frame of the notice holds the words main's frame held, so its row must be drawn in
   // the words main's web drew, by the digest main's run recorded.
   expect(rewritten[card.kind]).toEqual([
@@ -3153,7 +3296,10 @@ test("Against main's drawing, a compaction's pair is kept in its case's report a
   const file = join(temporary(), "claude.jsonl");
   writeFileSync(
     file,
-    `${JSON.stringify({ type: "system", subtype: "compact_boundary", uuid: "b1" })}\n`
+    `${[
+      JSON.stringify({ type: "system", subtype: "compact_boundary", uuid: "b1" }),
+      JSON.stringify({ type: "attachment", uuid: "a1" }),
+    ].join("\n")}\n`
   );
   const journal = new Journal(file);
   const heading = "Claude Code compaction";
@@ -3161,21 +3307,34 @@ test("Against main's drawing, a compaction's pair is kept in its case's report a
     ...claudeEvent("compaction", heading, 1),
     operation: "Claude Code local /compact",
   };
-  const sent = (words: string) => [eventFrame("e:b1", heading, words)];
-  const drawn = (words: string) => [eventDrawn("e:b1", heading, words)];
+  // The date's row, which no model writes, is drawn in the same words in both runs.
+  const dateSource = "Claude Code date context";
+  const today = "Today's date is 2026-12-20.";
+  const dated: Check = {
+    ...claudeEvent("model-facing attachment (date)", dateSource, 2),
+    operation: "Claude Code local /compact",
+  };
+  const sent = (words: string) => [
+    eventFrame("e:b1", heading, words),
+    eventFrame("e:a1", dateSource, today),
+  ];
+  const drawn = (words: string) => [
+    eventDrawn("e:b1", heading, words),
+    eventDrawn("e:a1", dateSource, today),
+  ];
   const phase = "Claude Code compaction";
   // Each run's model wrote its own summary.
   const mainWords = "The person asked for one Bash call.";
   const headWords = "The person ran Bash once, then asked for a reply.";
-  const [report] = await checkPhase({
+  const reports = await checkPhase({
     baseline: true,
-    cases: [compaction],
+    cases: [compaction, dated],
     journal,
     mode: "frame",
     phase,
     reference: referenceOf(
       phase,
-      [compaction],
+      [compaction, dated],
       await journal.read(),
       drawn(mainWords),
       sent(mainWords),
@@ -3184,6 +3343,7 @@ test("Against main's drawing, a compaction's pair is kept in its case's report a
     scope: (rows) => rows,
     view: drawnTwice(drawn(headWords), sent(headWords), sent(headWords)),
   });
+  const [report] = reports;
   expect(report?.failures).toEqual([]);
   const pair = (when: string) => ({
     when,
@@ -3193,9 +3353,17 @@ test("Against main's drawing, a compaction's pair is kept in its case's report a
     head: { frame: "e:b1", words: `${heading}: ${headWords}` },
   });
   expect(report?.wordsNotCompared).toEqual([pair("live"), pair("reload replay")]);
-  expect(report && unjudgedLine(report, pair("live"))).toBe(
-    `Words not compared: ${phase} / compaction, live, row 1 of 1: main e:b1 "${heading}: ${mainWords}" | head e:b1 "${heading}: ${headWords}"`
-  );
+  // The run's log prints each pair whose words it did not compare, and none for the date's pair,
+  // whose frames hold the same words in both runs.
+  const line = (when: string) =>
+    `Words not compared: ${phase} / compaction, ${when}, row 1 of 1: main e:b1 "${heading}: ${mainWords}" | head e:b1 "${heading}: ${headWords}"`;
+  expect(reports.flatMap((item) => reportLines(item, ""))).toEqual([
+    `shown ${phase} / compaction`,
+    line("live"),
+    line("reload replay"),
+    `shown ${phase} / ${dated.kind}`,
+    `shown ${phase} / ${PAGE_ROWS}`,
+  ]);
 }, 30_000);
 
 test("On main's web, a head event is drawn once under its id, heading first", () => {

@@ -315,7 +315,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, historyProbeExcused, MainReference, sessionWindows, unjudgedLine },
+    { dispatchLogRefusals, historyProbeExcused, MainReference, reportLines, sessionWindows },
     { claudeQuestionScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
@@ -836,9 +836,7 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
   for (const item of cases) {
     const expectation =
       values.baseline && mainReference === undefined ? `; baseline expects ${item.baseline}` : "";
-    console.log(`${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`);
-    for (const failure of item.failures) console.log(`  ${failure}`);
-    for (const pair of item.wordsNotCompared ?? []) console.log(unjudgedLine(item, pair));
+    for (const line of reportLines(item, expectation)) console.log(line);
   }
   for (const failure of [...browserErrors, ...failures]) console.error(failure);
   console.log(`Conversation proof: ${verdict}`);
