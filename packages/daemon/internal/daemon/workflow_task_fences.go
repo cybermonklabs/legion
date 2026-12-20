@@ -305,6 +305,21 @@ func (w *workflowRuntime) rootHears(ctx context.Context, c supervise.Claim, _ su
 	return hears, nil
 }
 
+// rootRun answers supervise's Deps.RootRun from the issue record: the generation of the run the
+// root issue of c's tree stands in now, which a root architect's task of a run held by a launch
+// that waited across the tree's close and reopen must be of to launch the claim. A tree no issue
+// backs stands in no run, and answers 0.
+func (w *workflowRuntime) rootRun(ctx context.Context, c supervise.Claim) (uint64, error) {
+	root, err := w.recordedIssue(ctx, c.Tree)
+	if err != nil {
+		return 0, fmt.Errorf("read the run the root of %s stands in: %w", c.Tree, err)
+	}
+	if root == nil {
+		return 0, nil
+	}
+	return root.Generation, nil
+}
+
 // treeClosable answers supervise's Deps.TreeClosable: a tree a workflow issue backs closes when
 // its linger expires, never on an operator's close of its root claim. The machine asks it where
 // the close is decided rather than a round trip before it, for the operator's own close and for a

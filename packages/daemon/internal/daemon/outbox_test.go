@@ -4138,6 +4138,46 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 	}
 }
 
+// The answer supervise asks before it launches a claim that waited across its tree's close and
+// reopen for a root architect's task of a run: the generation of the run the root issue of the
+// claim's tree stands in now. It is the root's generation, read from the record, not the claim's
+// issue's: a claim of a child issue is answered its tree root's run. A tree no issue backs stands
+// in no run and answers 0.
+func TestRootRunAnswersTheRunTheTreesRootStandsIn(t *testing.T) {
+	t.Parallel()
+	root := retroRunningTree()
+	root.Generation = 3
+	child := retroClosedChild()
+	for _, tc := range []struct {
+		name   string
+		issues []record.Issue
+		claim  supervise.Claim
+		want   uint64
+	}{
+		{name: "the root's own claim", issues: []record.Issue{root, child},
+			claim: supervise.Claim{Tree: root.Key, Issue: root.Key, Role: claim.RoleArchitect}, want: 3},
+		{name: "a claim of a child of the tree", issues: []record.Issue{root, child},
+			claim: supervise.Claim{Tree: root.Key, Issue: child.Key, Role: claim.RoleImplementer}, want: 3},
+		{name: "a tree no issue backs", claim: supervise.Claim{Tree: "LEGION-999", Issue: "LEGION-999", Role: claim.RoleArchitect}, want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			for _, issue := range tc.issues {
+				putOutboxIssue(t, pool, records, issue)
+			}
+			got, err := (&workflowRuntime{pool: pool, records: records}).rootRun(context.Background(), tc.claim)
+			if err != nil {
+				t.Fatalf("rootRun: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("rootRun of a claim of %s in tree %s = %d, want %d", tc.claim.Issue, tc.claim.Tree, got, tc.want)
+			}
+		})
+	}
+}
+
 // putOutboxIssue seeds issue standing at its Phase through records (seedIssueAt), in a transaction
 // of its own, the run of its place open as the entry into its phase opened it: a seed again of an
 // issue the test seeded before moves it there.

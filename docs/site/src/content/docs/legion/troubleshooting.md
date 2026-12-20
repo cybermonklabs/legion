@@ -1801,12 +1801,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 - **`supervise: the tree reopened at a later epoch while the claim's launch waited, and the claim
   holds a task of the open run; admitting it at the open epoch for that task`** means a start of
   the reopened tree's run reached a role whose relaunch was still waiting from before the tree
-  closed, and left its task on it: a task of a phase, or one a row of the open run carries with no
-  phase of its own, which is a retro after a close, a retro's wake or a production check look. The
-  daemon admits the claim at the open epoch and launches it for that task, with the budgets of the
-  run before started afresh, instead of ending its session as above. Where that admission is
-  refused for a reason of its own rather than the tree's — another role holds the session the claim
-  would leave — the claim's session ends as above, and the admission is not tried again.
+  closed, and left its task on it: a task of the reopened run's work that the issue's record still
+  holds. The daemon admits the claim at the open epoch and launches it for that task, for the
+  task's own agent and with the budgets of the run before started afresh, instead of ending its
+  session as above. A task of an earlier run, or one no run's record judges, such as an
+  operator's own, is left for the role's next start.
+- **`supervise: the admission at the open epoch waits; trying the relaunch again at the probe
+  interval`** means that admission could not be made yet: the database did not answer, or the
+  role's session must be left for the task's agent while the Envoy listener still names that
+  session as the role's holder. The relaunch is tried again every `probe_interval_seconds` and
+  admits the claim once nothing waits. An admission refused for good ends the claim's session as
+  above.
 - **`supervise: the store did not answer the boot's relaunch of a launch the previous daemon left;
   trying it again at the probe interval`** means the daemon's Postgres did not answer one of these
   calls of the boot's relaunch of a launch the previous daemon began and never finished: the

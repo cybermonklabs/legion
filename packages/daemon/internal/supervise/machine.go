@@ -1463,6 +1463,14 @@ type Deps struct {
 	// asked only about a root architect's task of a run — never a phase worker's, never a task of
 	// no run such as an operator's or a production check's. nil sends every delivery.
 	RootHears func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// RootRun is the generation of the run the root issue of c's tree stands in now
+	// (record.Issue.Generation), 0 where the daemon records no issue for the tree
+	// (internal/daemon's workflowRuntime.rootRun). It is asked only about a root architect's task
+	// of a run held by a launch that waited across its tree's close and reopen (openRunTask): such a
+	// task is of the run that reopened only where its generation is this one, and a task of an
+	// earlier run is held for the root's next start, which may supersede it (supersedes). nil
+	// answers no run, so no such task launches the claim.
+	RootRun func(ctx context.Context, c Claim) (uint64, error)
 	// RootTask is what a root architect's held task of a run says now: its text, what it names of
 	// the decisions a person made while nobody in the root's tree could hear them (Delivery.Kept),
 	// and what it carries of news of the approved design (Delivery.News), re-read from the record at
