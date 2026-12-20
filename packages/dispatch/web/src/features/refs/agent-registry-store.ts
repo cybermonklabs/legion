@@ -242,10 +242,7 @@ class RegistryPage extends Subscribed {
     this.#chunks = chunks;
     this.#chunkOf = new Map(chunks.flatMap((chunk, index) => chunk.map((value) => [value, index])));
     this.#poll = { ...this.#poll, chunks };
-    for (const [view, held] of this.#views) {
-      const indices = view === "" ? [] : view.split(",").map(Number);
-      if (!held.every((chunk, at) => chunk === chunks[indices[at]])) this.#views.delete(view);
-    }
+    this.#views = new Map();
   }
 }
 
