@@ -345,13 +345,14 @@ func markHeadNotStored(err error) error {
 // An applied upsert batches the event appends with the unpark of the owed link read, and a
 // complete one then writes the head row's issue to the pull request's delivery row
 // (followHeadIssue) in a statement of its own, after that batch and every other write, as the last
-// statement before the commit. That statement is a try of the delivery row (store.TryWrite, a
-// lock_timeout of 1 ms): the issue.deployed marker, the intake's upsert of the row and the
-// backfill's store of its inputs hold that row without the head link read's lock, and such a holder
-// sends the write back to wait for the row outside its transaction (headWriteBusy). An issue PATCH
-// locks its owner before writing that same owed row, and RecordDeployedEvents locks its owner
-// before it writes the delivery row, so the head write takes any owner locks before sending the
-// batch.
+// statement before the commit. That statement is a try of the delivery row
+// (store.WriteBatch.QueueTry, a lock_timeout of 1 ms), whose bound ends that batch's round trip
+// where no other write comes between the two: the issue.deployed marker, the intake's upsert of the
+// row and the backfill's store of its inputs hold that row without the head link read's lock, and
+// such a holder sends the write back to wait for the row outside its transaction (headWriteBusy).
+// An issue PATCH locks its owner before writing that same owed row, and RecordDeployedEvents locks
+// its owner before it writes the delivery row, so the head write takes any owner locks before
+// sending the batch.
 //
 // A write that moves the attribution takes the owners of the move - the issue the row credits and
 // the issue it is written to credit - where the build before this one takes them too, after the
@@ -647,6 +648,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return headWritten{}, err
 	}
 	written := headWritten{repo: head.Repo}
+	// tail holds the event appends and the unpark until the next statement. Where that is the copy
+	// to the delivery row below, the copy joins tail as a try, whose bound then ends their round
+	// trip (store.WriteBatch.QueueTry) rather than adding one inside the transaction's xid window
+	// (TestXidWindowAttributionMoveRecorded). A write between the two sends tail first, so every
+	// statement keeps its place.
+	tail := store.NewWriteBatch(ctx)
 	var taken []store.Owner
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
@@ -671,7 +678,12 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			}
 			taken = try.Taken
 		}
-		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove, taken); err != nil {
+		if written.moved, err = writeHeadAttributionAndLinkRead(ctx, tx, &tail, broker, head, left, recordMove, taken); err != nil {
+			return headWritten{}, markHeadNotStored(tail.SendFailed(ctx, tx, err))
+		}
+	}
+	if head.windowAttributionPending || overtaken || head.writesLifetime() || seedsBranch {
+		if err := tail.Send(ctx, tx); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -696,15 +708,15 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	// The last statement before the commit, so the delivery row is held only for it and the commit,
 	// and a try of that row: a writer of it that takes no head link read lock (the issue.deployed
 	// marker, the intake's upsert, the backfill's store) sends the write back to wait for the row
-	// outside its transaction (headWriteBusy). The try is one batch, as the statement was, so the
-	// xid window counts it once (TestXidWindowAttributionMoveRecorded).
+	// outside its transaction (headWriteBusy).
 	if applied && head.AttributionComplete {
-		if _, err := store.TryWrite(ctx, tx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
-			if errors.Is(err, store.ErrRowsBusy) {
-				err = headWriteBusy{refused: err, site: "follow-head-issue", what: "the delivery row of " + head.Repo + "#" + strconv.Itoa(head.Number)}
-			}
-			return headWritten{}, markHeadNotStored(err)
+		tail.QueueTry("", followHeadIssue, head.Repo, head.Number, head.IssueKey)
+	}
+	if err := tail.Send(ctx, tx); err != nil {
+		if errors.Is(err, store.ErrRowsBusy) {
+			err = headWriteBusy{refused: err, site: "follow-head-issue", what: "the delivery row of " + head.Repo + "#" + strconv.Itoa(head.Number)}
 		}
+		return headWritten{}, markHeadNotStored(err)
 	}
 	written.moved = append(moved, written.moved...)
 	return written, nil
@@ -764,6 +776,12 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead) err
 		}
 	}
 	return nil
+}
+
+// writesLifetime reports whether writeHeadLifetime writes anything for head: a close or a reopen
+// it bounds the lifetime by, or a push's `before` it records.
+func (head PullRequestHead) writesLifetime() bool {
+	return head.State != "open" || head.Reopened || head.Before != ""
 }
 
 // endHeadLifetime advances closed_at where $3 and opened_at where $4 of the row ($1, $2) to the
@@ -854,8 +872,10 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 	return moves
 }
 
-// writeHeadAttributionAndLinkRead batches the move's event appends, if any, before the unpark.
-// It returns the stored events for publication after commit.
+// writeHeadAttributionAndLinkRead queues on batch the move's event appends, if any, before the
+// unpark, for the caller to send. It returns the events for publication after commit, each filled
+// in as stored once that send has read it. Its LockOwners runs on tx at once, so the caller queues
+// nothing on batch before it.
 //
 // LockOwners sorts the owner locks in a separate call before the batch so that opposite moves
 // take the locks in the same order. This also matches an issue PATCH's owner-before-owed-row
@@ -863,12 +883,12 @@ func attributionMoveEvents(repo string, number int, url string, from, to *string
 // which beside an earlier build took their rows too). Where it holds the owner of every event,
 // LockOwners would be granted at once and wait for nothing, and the call is left out: it would
 // be one more statement inside the transaction's xid window. Every other caller, nil taken
-// included, takes them here in lock-key order before its first append, as before.
+// included, takes them here in lock-key order before its first append.
 //
 // The head row lock blocks a delete of the old issue from nulling the attribution. The upsert's
 // foreign key check rejects an attribution to a missing destination issue.
 func writeHeadAttributionAndLinkRead(
-	ctx context.Context, tx pgx.Tx, broker *events.Broker, head PullRequestHead, left *string, recordMove bool, taken []store.Owner,
+	ctx context.Context, tx pgx.Tx, batch *store.WriteBatch, broker *events.Broker, head PullRequestHead, left *string, recordMove bool, taken []store.Owner,
 ) ([]model.Event, error) {
 	var changes []model.Event
 	if recordMove {
@@ -879,19 +899,14 @@ func writeHeadAttributionAndLinkRead(
 			}
 		}
 	}
-	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
-		for i, event := range changes {
-			if err := broker.QueueAppend(batch, event, func(written model.Event) {
-				changes[i] = written
-			}); err != nil {
-				return fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
-			}
+	for i, event := range changes {
+		if err := broker.QueueAppend(batch, event, func(written model.Event) {
+			changes[i] = written
+		}); err != nil {
+			return nil, fmt.Errorf("record the attribution of %s#%d: %w", head.Repo, head.Number, err)
 		}
-		batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
+	batch.Queue("unpark the linked read", unparkLinkedRead, head.Repo, head.Number)
 	return changes, nil
 }
 
@@ -913,9 +928,9 @@ const headIssueRead = `select issue_key from pull_request_heads where repo = $1 
 // followHeadIssue writes the issue of head row $1#$2, $3, to the delivery row that follows that
 // head row (followedHeadJoin), where it holds another: a pull request's issue is its head row's,
 // and the delivery row is its copy (AttributePullRequests). UpsertPullRequestHead runs it as the
-// last statement of a complete write, a try of the delivery row (store.TryWrite), after the owners
-// its events lock, as AttributePullRequests and RecordDeployedEvents write a delivery row after
-// theirs.
+// last statement of a complete write, a try of the delivery row (store.WriteBatch.QueueTry), after
+// the owners its events lock, as AttributePullRequests and RecordDeployedEvents write a delivery row
+// after theirs.
 //
 // It also marks the row's stored inputs stale, as an edit's forget does (ForgetAttributionInputs),
 // and moves updated_at as that forget does, past the value the row holds. The write read GitHub

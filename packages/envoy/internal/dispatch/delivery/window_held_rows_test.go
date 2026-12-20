@@ -53,7 +53,11 @@ func TestWindowRowWritesWaitForAHeldRowOutsideTheirTransactions(t *testing.T) {
 			})
 			return err
 		}},
-		{"pull read", heldFactsRow, "pull_request_window_facts", "pull_request_window_facts", "", func(ctx context.Context, r *WindowReconcile) error {
+		// The read's first write of the facts is a try (store.TryWrite), which the witness's hold of
+		// the facts' writes refuses at its 1 ms bound; the first write sampled would then be the
+		// probe of that refusal, outside the transaction. The witness holds back the reviews the read
+		// deletes next, under the facts row it holds.
+		{"pull read", heldFactsRow, "pull_request_window_facts", "pull_request_reviews", "", func(ctx context.Context, r *WindowReconcile) error {
 			_, err := r.writePull(ctx, repo, windowGitHubPull{Number: 7, Head: "head-7", BaseRef: "main"}, true, time.Now(), nil, false)
 			return err
 		}},

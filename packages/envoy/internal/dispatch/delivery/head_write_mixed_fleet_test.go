@@ -744,7 +744,10 @@ func TestAnAttributionWriteLocksEveryOwnerItsTryDidNotTake(t *testing.T) {
 						taken = try.Taken
 					}
 					head := attributedHeadRow(192, &reached, sourceBranch)
-					if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &left, true, taken); err != nil {
+					if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+						_, err := writeHeadAttributionAndLinkRead(ctx, tx, batch, events.NewBroker(), head, &left, true, taken)
+						return err
+					}); err != nil {
 						return err
 					}
 					return tx.Commit(ctx)

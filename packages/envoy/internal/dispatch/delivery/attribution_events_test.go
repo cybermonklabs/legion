@@ -416,7 +416,10 @@ func TestAnAttributionMoveTakesBothIssuesLocksInLockKeyOrder(t *testing.T) {
 				return err
 			}
 			defer tx.Rollback(ctx)
-			if _, err := writeHeadAttributionAndLinkRead(ctx, tx, events.NewBroker(), head, &high, true, nil); err != nil {
+			if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
+				_, err := writeHeadAttributionAndLinkRead(ctx, tx, batch, events.NewBroker(), head, &high, true, nil)
+				return err
+			}); err != nil {
 				return err
 			}
 			return tx.Commit(ctx)
