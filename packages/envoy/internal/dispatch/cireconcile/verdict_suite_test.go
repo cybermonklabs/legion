@@ -117,7 +117,10 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 		t.Parallel()
 		h := windowHarness(t, "900")
 		h.listHead()
+		// Actions' run is in Actions' suite 800, as GitHub gives it: the listener settles no head
+		// whose GitHub Actions run names a suite its record lacks.
 		run := checkRun(1, "ci-ok", "completed", "success", actionsApp, "2026-11-29T03:01:00Z")
+		run["check_suite"] = object{"id": 800, "head_branch": "feature/x"}
 		suite := checkSuite(800, "completed", "success", actionsApp, "2026-11-29T03:01:05Z")
 		window := checkRun(2, "merge-window", "completed", "failure", 900, "2026-11-29T03:02:00Z")
 		windowSuite := checkSuite(900, "completed", "failure", 900, "2026-11-29T03:02:01Z")
@@ -138,7 +141,7 @@ func TestThePassLeavesOutNonHoldingSuites(t *testing.T) {
 			t.Fatalf("bind the CI record writer: %v", err)
 		}
 		facts := contracts.SuiteEventObservation{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA,
-			SuiteID: "900", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
+			SuiteID: "800", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "5001", Attempt: 1, RunStartedAt: "2026-11-29T03:00:00Z"}
 		if _, err := writer.RecordWorkflowRuns(h.ctx, contracts.CIHead{Owner: gitHubOwner, Repo: gitHubName, Number: pullNumber, SHA: headSHA},
 			[]contracts.SuiteEventObservation{facts}, nil); err != nil {
 			t.Fatalf("record the facts of the suite Actions' run names: %v", err)
