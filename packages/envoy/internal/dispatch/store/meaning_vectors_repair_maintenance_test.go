@@ -42,6 +42,7 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 		  as $$ begin perform 1 from public.repair_gate_lock limit 1; return id; end $$;
 		create table public.repair_gate_vacuum (id integer);
 		insert into public.repair_gate_vacuum select generate_series(1, 100);
+		create table public.repair_gate_vacuum_xid as select pg_current_xact_id() as xid;
 		create table public.repair_gate_build (id integer);
 		create table public.repair_gate_reindex (id integer);
 		create index repair_gate_reindex_id on public.repair_gate_reindex (id);
@@ -91,6 +92,9 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 		// dispatch login runs, and waits is the condition, $1 the command's backend, that the
 		// command runs and waits on the other login.
 		name, hold, run, waits string
+		// settled, when not empty, is a condition the test waits for before the other login's
+		// hold, so the command has something to wait on.
+		settled string
 		// holds is whether the command's backend holds a repair observed after it began.
 		holds bool
 	}{
@@ -100,6 +104,16 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			run:  `vacuum (freeze, index_cleanup off) public.repair_gate_vacuum`,
 			waits: `exists (select from pg_stat_progress_vacuum where pid = $1)
 				and exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'BufferPin')`,
+			// A VACUUM (FREEZE) waits for a pinned page only when a row on it needs freezing, which is
+			// when the row's xmin precedes the vacuum's horizon. The cursor's snapshot takes as its
+			// xmin the oldest transaction running in any database of the server, so while a
+			// transaction older than the rows runs anywhere (another test's, on a server tests share),
+			// the horizon falls before the rows, nothing on the page needs freezing, and the vacuum
+			// passes the page without waiting: one run of ten under load failed so. A probe on PG 18
+			// showed both outcomes: with no other transaction the pin's xmin was past the rows' and the
+			// vacuum waited; with an open transaction of another database begun before the rows, the
+			// pin's xmin was before them and the vacuum ended at once.
+			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)`,
 		},
 		{
 			name: "a CREATE INDEX CONCURRENTLY waiting on another login's writer",
@@ -143,6 +157,16 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			execFixture(t, ctx, db, "start with no repair queued", `delete from meaning_vectors_owner_repairs`)
+			if c.settled != "" {
+				testwait.Until(t, "no transaction older than the command's rows to run", func() (string, bool) {
+					var settled bool
+					var oldest string
+					if err := db.Pool.QueryRow(ctx, `select `+c.settled+`, pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&settled, &oldest); err != nil {
+						t.Fatal(err)
+					}
+					return "the oldest running transaction is " + oldest, settled
+				})
+			}
 			hold, err := other.Begin(ctx)
 			if err != nil {
 				t.Fatal(err)
