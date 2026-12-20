@@ -293,6 +293,7 @@ func requiredChecksRefusal(pr PullRequest, required []string, approvalCheck stri
 // the approval check, the review rules, a rule Ready does not enforce, or the code owners), pr is
 // not queued and its queue place was read, since a queued pull request is ready whatever its
 // checks say, and its checks were read at Head, where a required check has not passed
+// (requiredChecksRefusal) or, under strict, the merge bot's head rule, has no successful run
 // (FirstUnsuccessfulCheck), which reads the approval check by name too, since RequiredHeadChecks
 // keeps it: under strict a holder whose approval check alone has no successful run is settled,
 // which is what the window's own strict readiness answers. The window lets such a pull request
