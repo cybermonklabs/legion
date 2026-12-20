@@ -6101,9 +6101,14 @@
       "test": "TestLean_Witnesses_Main9982_gate_attester_no_run_rejoins"
     },
     {
-      "name": "Workflow.Witnesses.Main9982.gate_attester_run_waits",
+      "name": "Workflow.Witnesses.Main9982.gate_attester_run_unstood_rejoins",
       "module": "Cores.Workflow.Witnesses.Main9982",
-      "test": "TestLean_Witnesses_Main9982_gate_attester_run_waits"
+      "test": "TestLean_Witnesses_Main9982_gate_attester_run_unstood_rejoins"
+    },
+    {
+      "name": "Workflow.Witnesses.Main9982.gate_attester_tested_waits",
+      "module": "Cores.Workflow.Witnesses.Main9982",
+      "test": "TestLean_Witnesses_Main9982_gate_attester_tested_waits"
     },
     {
       "name": "Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits",

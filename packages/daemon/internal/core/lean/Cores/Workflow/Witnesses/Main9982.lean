@@ -38,7 +38,9 @@ Row 10, a task that implements nothing, waits at its merge's gate and has no run
   attestation at place 1, its gate; `a` is done; no read of `m`'s head and no run of `m`. The settle joins `m` again: at
   its attesting place, running, waiting for the join of attempt 1, its Pass 1. The copy before left it waiting forever
   (`Faults/GateAttesterUnreadWaits.lean`).
-- `gate_attester_run_waits`, the control: the same with `m`'s run: no rejoin, nothing emitted.
+- `gate_attester_run_unstood_rejoins`: the same with `m`'s run and no row at its tester: `m`'s work does not stand, so
+  the settle joins `m` again too. `gate_attester_tested_waits`, the control: with its tester's row completed, `m` waits
+  on at its gate and the read of its head is asked.
 
 Row 8b, the join-ready check (`workflow/attestation.go:1045-1047`):
 
@@ -191,8 +193,30 @@ def gateAttesterRun : Run :=
 
 def gateAttesterRunOut : State × List Effect := step { gateAttesterNoRun with runs := [gateAttesterRun] } (NewSettle 100)
 
-theorem gate_attester_run_waits :
-    gateAttesterRunOut.1.tasks.getD 1 default = gateAttester ∧ gateAttesterRunOut.2 = [] := by
+/-- With `m`'s run and no row at its tester, `m`'s work at its gate does not stand, so the settle joins `m` again, as
+with no run (`UnstoodRules.pass_rejoins_unstood`). -/
+theorem gate_attester_run_unstood_rejoins :
+    gateAttesterRunOut.1.tasks.getD 1 default =
+      { gateAttester with wait := WaitJoin, pass := 1, joinAttempt := 1 } ∧
+    gateAttesterRunOut.2.map (·.kind) = [EffectJoin] ∧ (gateAttesterRunOut.2.getD 0 default).join.task = "m" ∧
+    (gateAttesterRunOut.2.getD 0 default).join.attempt = 1 ∧
+    (gateAttesterRunOut.2.getD 0 default).join.place = 1 := by
+  decide +kernel
+
+/-- `m`'s tester's row completed, a pass at `head-m`. -/
+def gateAttesterTestedRow : Row :=
+  { (default : Row) with task := "m", place := 1, role := Tester, claim := "tester-m", commit := "head-m",
+                         verdict := VerdictPass, completed := 1 }
+
+def gateAttesterTestedOut : State × List Effect :=
+  step { gateAttesterNoRun with runs := [gateAttesterRun], rows := [gateAttesterTestedRow] } (NewSettle 100)
+
+/-- The control: with its tester's row completed, `m`'s work stands, so `m` waits on at its gate and the read of its
+head is asked. -/
+theorem gate_attester_tested_waits :
+    gateAttesterTestedOut.1.tasks.getD 1 default = gateAttester ∧
+      gateAttesterTestedOut.2.map (·.kind) = [EffectReadInputs] ∧
+      (gateAttesterTestedOut.2.getD 0 default).inputs.task = "m" := by
   decide +kernel
 
 /-! ## Row 8b -/
@@ -357,8 +381,16 @@ theorem unmerged_input_told :
 #guard_msgs in #print axioms read_digest_is_no_input
 /-- info: 'Workflow.Witnesses.Main9982.gate_attester_no_run_rejoins' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms gate_attester_no_run_rejoins
-/-- info: 'Workflow.Witnesses.Main9982.gate_attester_run_waits' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms gate_attester_run_waits
+/--
+info: 'Workflow.Witnesses.Main9982.gate_attester_run_unstood_rejoins' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms gate_attester_run_unstood_rejoins
+/--
+info: 'Workflow.Witnesses.Main9982.gate_attester_tested_waits' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms gate_attester_tested_waits
 /--
 info: 'Workflow.Witnesses.Main9982.no_run_transitive_input_running_waits' depends on axioms: [propext,
  Classical.choice,
