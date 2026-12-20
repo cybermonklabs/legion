@@ -40,8 +40,7 @@
 --                        GitHub Actions' (App 15368) or one that names no App.
 --   gave_up_at           origin plus 24 hours where a read was recorded at or after origin: the
 --                        need gives up once that time passes.
---   requests             the GitHub requests the read spends: a listing's pages, a status context's
---                        10 (the most pages of the commit's status list it reads), 1 otherwise.
+--   requests             the GitHub requests the read spends: a listing's pages, 1 otherwise.
 -- Needs 1 to 8 are of the heads someone can still ask about: an open pull request's head or former
 -- head, or the final head of a pull request merged in the last 30 days. Need 9 is of an open pull
 -- request's head, a merged pull request's final head, and the merge-group and default-branch push
@@ -71,16 +70,6 @@ alter table ci_check_suites add column stub boolean not null default false;
 alter table ci_workflow_runs
     add column stub boolean not null default false,
     add column gone boolean not null default false;
-
--- unknown_since: the read time of a status list read that its bound or a failed later page cut,
--- and that did not see this creator's status of the context: the row's status is kept as history,
--- and the record serves the creator as unknown, neither its status as current nor an absence
--- (cievents.Head.UnknownStatusCreators; INFRA-6722's architect's condition 1,
--- dispatch://INFRA-7179/comment/f2cce799-4bb1-488c-8d80-d2cf6c6a55e6). A newer status of the
--- creator, a list read that saw it, or a list read to its end, begun at or after that time, clears
--- it. Null otherwise. The release before this one has no unknown mark and serves every row as
--- current.
-alter table ci_commit_status_by_creator add column unknown_since timestamptz;
 
 -- A stub holds no state of its object: these columns are null on a stub alone (the checks below).
 -- squawk-ignore ban-drop-not-null
@@ -304,7 +293,7 @@ need5 as (
     where s.body_omitted
     union all
     select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0, 5,
-        coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 10
+        coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 1
     from askable a
     join ci_commit_statuses c on lower(c.repo) = a.repo and c.head_sha = a.head_sha
     where c.body_omitted

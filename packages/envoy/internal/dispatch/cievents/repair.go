@@ -20,16 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// RepairCaller is the caller kind every GitHub call of the repair step counts under, but a status
-// context's read (RepairStatusListCaller).
+// RepairCaller is the caller kind every GitHub call of the repair step counts under.
 const RepairCaller = "ci_repair"
-
-// RepairStatusListCaller is the caller kind every GitHub call of a status context's repair counts
-// under, its token's mint and each page of the commit's status list, so the list read's share of an
-// installation's budget shows apart (INFRA-6722's architect's condition 2,
-// dispatch://INFRA-7179/comment/f2cce799-4bb1-488c-8d80-d2cf6c6a55e6). Only the repair reads the
-// list; no delivery's path does.
-const RepairStatusListCaller = "ci_repair_status_list"
 
 // CIRepairReadsPerPass is the most GitHub requests one pass of the repair step spends: one an
 // object, a listing one a page. An object the budget does not reach waits for the next pass.
@@ -67,11 +59,8 @@ var DefaultWaits = Waits{W: 10 * time.Minute, G: 2 * time.Minute, GJob: 2 * time
 type RepairStep struct {
 	Pool      *store.Pool
 	Publisher *lanerepair.Publisher
-	// StatusListPublisher reads and publishes a status context's repair, the commit's status list,
-	// through a GitHub client of its own, so the list's requests carry their own User-Agent.
-	StatusListPublisher *lanerepair.Publisher
-	Waits               Waits
-	Logger              *slog.Logger
+	Waits     Waits
+	Logger    *slog.Logger
 	// Now is the step's clock; nil is the system's.
 	Now func() time.Time
 
@@ -82,13 +71,10 @@ type RepairStep struct {
 	gaveUp    []metrics.GaugeSample
 }
 
-// NewRepairStep is a step reading through publisher, and a status context through statusList, with
-// waits, which logs to logger and keeps its gauge envoy_dispatch_ci_repair_gave_up_objects and the
-// answers counter on registry.
-func NewRepairStep(pool *store.Pool, publisher, statusList *lanerepair.Publisher, waits Waits, logger *slog.Logger,
-	registry *metrics.Registry) *RepairStep {
-	s := &RepairStep{Pool: pool, Publisher: publisher, StatusListPublisher: statusList, Waits: waits, Logger: logger,
-		answers: RepairAnswers(registry)}
+// NewRepairStep is a step reading through publisher with waits, which logs to logger and keeps
+// its gauge envoy_dispatch_ci_repair_gave_up_objects and the answers counter on registry.
+func NewRepairStep(pool *store.Pool, publisher *lanerepair.Publisher, waits Waits, logger *slog.Logger, registry *metrics.Registry) *RepairStep {
+	s := &RepairStep{Pool: pool, Publisher: publisher, Waits: waits, Logger: logger, answers: RepairAnswers(registry)}
 	registry.NewGaugeSetFunc("envoy_dispatch_ci_repair_gave_up_objects",
 		"CI objects whose repair gave up 24 hours after the event that made them owed, by whether they can hold "+
 			"the listener's settlement and whether their head is an open pull request's",
@@ -140,7 +126,7 @@ func (n owed) key() lanerepair.Object {
 // come first, the earliest due first, then needs read before, until CIRepairReadsPerPass requests
 // are spent or the deadline passes. It sets the gave-up gauge and logs each new give-up once.
 func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
-	if s == nil || s.Pool == nil || s.Publisher == nil || s.StatusListPublisher == nil {
+	if s == nil || s.Pool == nil || s.Publisher == nil {
 		return
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
@@ -339,12 +325,6 @@ func (s *RepairStep) read(ctx context.Context, n owed) {
 	}
 	logged := []any{"kind", n.object.Kind, "repo", n.object.Repo, "head_sha", n.object.HeadSHA, "object_id", n.object.ID,
 		"object_name", n.object.Name, "attempt", n.object.Attempt, "need", n.need}
-	if n.object.Kind == contracts.GithubStatusKind {
-		if _, err := s.StatusListPublisher.Repair(ctx, n.object, fields, RepairStatusListCaller); err != nil {
-			s.log().Error("dispatch ci repair: read an owed status context", append(logged, "error", err)...)
-		}
-		return
-	}
 	if n.object.Kind != lanerepair.SuiteRuns {
 		if _, err := s.Publisher.Repair(ctx, n.object, fields, RepairCaller); err != nil {
 			s.log().Error("dispatch ci repair: read an owed object", append(logged, "error", err)...)

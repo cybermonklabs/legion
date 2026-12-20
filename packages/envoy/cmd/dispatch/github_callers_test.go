@@ -118,15 +118,10 @@ import (
 //     from the verify loop's answers to a verify request and to a read request.
 //   - ci_repair: cievents/repair.go and repair_readers.go and lanerepair/lanerepair.go and
 //     publisher.go, from the delivery reconcile's CI repair step as startup_delivery.go builds it
-//     (ciRepairStep, with its own client), whose row seeds one need of each reader but the status
-//     context's so its pass reads a check run (CheckRunJSON), a suite (CheckSuiteJSON), a workflow
-//     run (WorkflowRunJSON), an attempt (WorkflowRunAttemptJSON) and a page of a suite's runs
-//     (SuiteCheckRunsPageJSON).
-//   - ci_repair_status_list: the same step's read of a status context (repair_readers.go
-//     readStatusCreators), through its second client, whose row seeds one status context stored
-//     from a marker so its pass reads a page of the commit's status list (CommitStatusesPageJSON)
-//     and mints that client's token. Each of the two rows deletes what it seeded, so the other's
-//     pass reads none of it. envoy-dispatch ci-backfill
+//     (ciRepairStep, with its own client), whose row seeds one need of each reader so its pass
+//     reads a check run (CheckRunJSON), a suite (CheckSuiteJSON), a workflow run (WorkflowRunJSON),
+//     an attempt (WorkflowRunAttemptJSON), a page of a suite's runs (SuiteCheckRunsPageJSON) and a
+//     status context's newest status (StatusContextJSON, a GraphQL query). envoy-dispatch ci-backfill
 //     (ci_backfill_run.go, CommitStatusList and ReadListPages) is a process of its own with a counter
 //     of its own, which no path of the server reaches: TestTheBackfillsCallsCountUnderCIBackfill
 //     holds its calls to ci_backfill.
@@ -237,7 +232,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs") {
 			checkRunListings.Add(1)
 		}
-		if strings.HasPrefix(r.URL.Path, "/repos/"+ciRepairCensusRepo+"/") {
+		if strings.HasPrefix(r.URL.Path, "/repos/"+ciRepairCensusRepo+"/") ||
+			r.URL.Path == "/graphql" && r.Header.Get("User-Agent") == ciRepairUserAgent {
 			repairReads.Store(r.Method+" "+r.URL.Path, r.Header.Get("User-Agent"))
 		}
 	}})
@@ -632,23 +628,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 					t.Errorf("the repair's GET %s carried User-Agent %q, want %q", read, agent, ciRepairUserAgent)
 				}
 			}
-			deleteCIRepairSeed(t, database.Pool, sha)
-		}},
-		{"ci_repair_status_list", "the CI repair step's read of a status context's status list (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairStatusListCaller, func(t *testing.T) {
-			sha := seedCIStatusListNeed(t, database.Pool)
-			step, err := ciRepairStep(natsClient, database, app, server.URL, counter, cievents.DefaultWaits, metrics.New())
-			if err != nil || step == nil {
-				t.Fatalf("build the CI repair step: %v, %v", step, err)
+			// The status context ci/marked is read by one GraphQL query, which the store names by its
+			// User-Agent alone: the query's commit is in its body.
+			if _, sent := repairReads.Load(http.MethodPost + " /graphql"); !sent {
+				t.Errorf("the repair's pass sent no GraphQL query for its status context, of %s at %s", ciRepairCensusRepo, sha)
 			}
-			step.Run(t.Context(), time.Now().Add(time.Minute))
-			read := "/commits/" + sha + "/statuses"
-			agent, sent := repairReads.Load(http.MethodGet + " /repos/" + ciRepairCensusRepo + read)
-			if !sent {
-				t.Errorf("the repair's pass sent no GET %s of %s", read, ciRepairCensusRepo)
-			} else if agent != ciRepairStatusListUserAgent {
-				t.Errorf("the repair's GET %s carried User-Agent %q, want %q", read, agent, ciRepairStatusListUserAgent)
-			}
-			deleteCIRepairSeed(t, database.Pool, sha)
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {
 			sweeper, err := webhookSweeper(natsClient, database, app, server.URL, boot.NATSReplicas, "", 0, counter)
@@ -1048,8 +1032,8 @@ const ciRepairCensusRepo = "acme/repaired"
 // each need whose reader the CI repair row drives, each owed since an hour before: an unresolved
 // run (need 4, its read), a suite stored from a marker (need 5), a short completed suite (need 3,
 // its runs' listing), a completed GitHub Actions suite with no workflow run (need 8, the run its
-// run's URL names), and a workflow run with attempts 1 and 3 (need 7, attempt 2). It answers the
-// head.
+// run's URL names), a workflow run with attempts 1 and 3 (need 7, attempt 2), and a status context
+// stored from a marker (need 5, the commit's status list). It answers the head.
 func seedCIRepairNeeds(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	sha := strings.Repeat("e", 40)
@@ -1080,41 +1064,13 @@ func seedCIRepairNeeds(t *testing.T, pool *store.Pool) string {
 			now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', now() - interval '2 hours', 7, 1, 'w1'),
 		(9500, 3, 9510, $1, $2, '.github/workflows/ci.yaml', 'pull_request', 'completed', 'success', now() - interval '1 hour',
 			now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 8, 1, 'w3')`,
+		`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
+			last_message_at, stream_seq, stream_epoch, delivery)
+		values ($1, 1, $2, 'ci/marked', true, now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 9, 1, 'c1')`,
 	} {
 		if _, err := pool.Exec(t.Context(), statement, ciRepairCensusRepo, sha); err != nil {
 			t.Fatalf("seed the CI repair row's needs: %v\n%s", err, statement)
 		}
 	}
 	return sha
-}
-
-// seedCIStatusListNeed stores, at the head of another open pull request of ciRepairCensusRepo, a
-// status context stored from a marker an hour before (need 5, the commit's status list), the one
-// need of the CI repair's status-list row. It answers the head.
-func seedCIStatusListNeed(t *testing.T, pool *store.Pool) string {
-	t.Helper()
-	sha := strings.Repeat("f", 40)
-	for _, statement := range []string{
-		`insert into pull_request_heads (repo, number, head_sha, state, event_at) values ($1, 22, $2, 'open', now())`,
-		`insert into ci_commit_statuses (repo, repository_id, head_sha, context, body_omitted, first_stored_at, last_delivery_at,
-			last_message_at, stream_seq, stream_epoch, delivery)
-		values ($1, 1, $2, 'ci/marked', true, now() - interval '1 hour', now() - interval '1 hour', now() - interval '1 hour', 9, 1, 'c1')`,
-	} {
-		if _, err := pool.Exec(t.Context(), statement, ciRepairCensusRepo, sha); err != nil {
-			t.Fatalf("seed the CI repair status-list row's need: %v\n%s", err, statement)
-		}
-	}
-	return sha
-}
-
-// deleteCIRepairSeed deletes every row a CI repair row seeded at sha of ciRepairCensusRepo, so no
-// later pass of the step reads it again: the census runs no intake, so the row's answers never
-// reach the record, and its needs stay owed.
-func deleteCIRepairSeed(t *testing.T, pool *store.Pool, sha string) {
-	t.Helper()
-	for _, table := range []string{"ci_check_runs", "ci_check_suites", "ci_workflow_runs", "ci_commit_statuses", "pull_request_heads"} {
-		if _, err := pool.Exec(t.Context(), "delete from "+table+" where repo = $1 and head_sha = $2", ciRepairCensusRepo, sha); err != nil {
-			t.Fatalf("delete the CI repair row's %s: %v", table, err)
-		}
-	}
 }

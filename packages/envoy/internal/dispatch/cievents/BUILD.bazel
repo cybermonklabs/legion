@@ -47,7 +47,6 @@ go_test(
         "repair_needs_test.go",
         "repair_readers_test.go",
         "repair_seed_test.go",
-        "run_facts_test.go",
         "runs_order_test.go",
         "runs_test.go",
         "statuses_test.go",

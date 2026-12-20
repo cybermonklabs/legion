@@ -42,9 +42,11 @@ const backfillAllHeads = `select repo, head_sha from pull_request_heads where st
 const backfillOpenHeads = `select repo, head_sha from pull_request_heads where state = 'open' order by 1, 2`
 
 // listBackfillHeads lists, once, the heads the run reads (plan D15): of the heads someone can still
-// ask about (the open pull requests' current heads alone with statusesOnly), each whose record
-// holds no row or is not whole (backfillOwed). A head two spellings of one repository name is
-// listed once.
+// ask about, each whose record holds no row or is not whole (backfillOwed). With statusesOnly it
+// lists the open pull requests' current heads whose record holds a row and is not whole, and no head
+// with no row: a gap may have lost every event of such a head, and its statuses alone would make it
+// read whole with its check runs, suites and workflow runs never read, so only the full run reads
+// it. A head two spellings of one repository name is listed once.
 func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool, now time.Time) ([]backfillHead, error) {
 	query, args := backfillAllHeads, []any{now.Add(-backfillMergedWithin)}
 	if statusesOnly {
@@ -69,7 +71,7 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 			continue
 		}
 		seen[key] = true
-		owed, err := backfillOwed(ctx, pool, h)
+		owed, err := backfillOwed(ctx, pool, h, statusesOnly)
 		if err != nil {
 			return nil, err
 		}
@@ -80,11 +82,16 @@ func listBackfillHeads(ctx context.Context, pool *store.Pool, statusesOnly bool,
 	return heads, nil
 }
 
-// backfillOwed reports whether the record holds no row of h or holds it not whole (D5).
-func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead) (bool, error) {
+// backfillOwed reports whether the run reads h (D5): the full run where the record holds no row of
+// h or holds it not whole, --statuses-only (statusesOnly) only where it holds a row of h and holds
+// it not whole.
+func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statusesOnly bool) (bool, error) {
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
 		return false, err
+	}
+	if statusesOnly {
+		return head.Known && !head.Whole(), nil
 	}
 	return !head.Known || !head.Whole(), nil
 }

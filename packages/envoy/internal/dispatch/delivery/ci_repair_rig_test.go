@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -133,20 +134,29 @@ func (rig *repairRig) newStep(registry *metrics.Registry) *cievents.RepairStep {
 	return rig.stepWith(cievents.DefaultWaits, registry)
 }
 
-// stepWith is newStep with waits in place of production's. The rig's one client reads status
-// contexts too: no case of the rig reads one, and the caller census holds that read's own client.
+// stepWith is newStep with waits in place of production's.
 func (rig *repairRig) stepWith(waits cievents.Waits, registry *metrics.Registry) *cievents.RepairStep {
-	step := cievents.NewRepairStep(rig.pool, rig.publisher, rig.publisher, waits, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)), registry)
+	step := cievents.NewRepairStep(rig.pool, rig.publisher, waits, slog.New(slog.NewJSONHandler(rig.stepLogs, nil)), registry)
 	step.Now = rig.clock.Now
 	return step
 }
 
-// answer serves the answer the test set for the request: by "<METHOD> <path>", and a listing page by
-// "<path>?page=<n>"; 404 for any other.
+// answer serves the answer the test set for the request: by "<METHOD> <path>", a listing page by
+// "<path>?page=<n>", and a GraphQL status read by "graphql <context>"; 404 for any other.
 func (rig *repairRig) answer(w http.ResponseWriter, r *http.Request) {
 	key := r.Method + " " + r.URL.Path
 	if page := r.URL.Query().Get("page"); page != "" {
 		key += "?page=" + page
+	}
+	if strings.HasSuffix(r.URL.Path, "/graphql") {
+		body, _ := io.ReadAll(r.Body)
+		var request struct {
+			Variables struct {
+				Context string `json:"context"`
+			} `json:"variables"`
+		}
+		_ = json.Unmarshal(body, &request)
+		key = "graphql " + request.Variables.Context
 	}
 	rig.mu.Lock()
 	a, ok := rig.answers[key]

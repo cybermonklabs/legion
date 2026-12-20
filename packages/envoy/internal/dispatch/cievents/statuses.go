@@ -25,22 +25,18 @@ func init() { Register(StatusHandler()) }
 // a commit status (the listener copies one only from its App's webhook, plan D17), a marker standing
 // for one whose body the lane left out, or a repair or backfill answer of one context, whose body is
 // statuses of it from its commit's status list (contracts.StatusListAnswer). It keeps one
-// ci_commit_statuses row a context at a commit, keyed by (lower(repo), head_sha, context), and one
-// ci_commit_status_by_creator row for each known creator of that context (plan D5, D17):
+// ci_commit_statuses row a context at a commit, keyed by (lower(repo), head_sha, context), the
+// context's newest status (plan D5, D17):
 //
 //   - Every state is kept, pending included. A newer status by cievidence.CompareStatus (created_at,
 //     then GitHub's status id) replaces the row whole, its creator included: no earlier creator
 //     carries over. An answer carries the list's ids, so it is ordered as a delivery is.
 //   - The creator is a delivery's sender or the status list's creator; GitHub's ghost placeholder,
-//     or none, is an unknown creator, both columns null, and writes no by-creator row.
+//     or none, is an unknown creator, both columns null.
 //   - A marker stores the context body_omitted: a context with no status held yet gets a row with no
 //     status; a held one keeps its status. A later delivery of the context, or an answer that holds
 //     a status of it from a read begun at or after the marker, clears the mark; a failed read, or an
 //     answer with no status of the context, leaves it.
-//   - A status list read that its 10-page bound or a failed later page cut proves no absence: each
-//     held creator it did not see is unknown, its status kept as history and not served as current,
-//     until a newer status of it or a later list read that sees it or reaches the list's end
-//     (markCreators; INFRA-6722's architect's condition 1).
 //   - Every message of the context writes its facts: first_stored_at on insert, last_message_at
 //     (which D5's rule for a status older than a lane gap reads), a delivery's last delivery time,
 //     and an answer's read time, status and phase.
@@ -105,16 +101,6 @@ func applyStatus(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
 				continue
 			}
 		}
-		for _, state := range in.states {
-			if err := in.byCreator(ctx, tx, state, next.RepositoryID); err != nil {
-				return Applied{}, err
-			}
-		}
-		marked, err := in.markCreators(ctx, tx)
-		if err != nil {
-			return Applied{}, err
-		}
-		applied.Changed = applied.Changed || marked
 		return applied, nil
 	}
 	return Applied{}, fmt.Errorf("cievents: status %q of %s@%s was inserted under its apply twice", in.context, in.repo, in.sha)
@@ -237,9 +223,6 @@ type incomingStatus struct {
 	context string
 	marker  bool          // a marker of a delivery whose body the lane left out
 	states  []statusState // the context's statuses the message carries, newest first; none for a marker or a failed read
-	// listRead is an answer of a status list GitHub answered 200 with a body, and listComplete
-	// whether that read reached the list's end (contracts.StatusListAnswer.Complete).
-	listRead, listComplete bool
 	laneFacts
 }
 
@@ -302,9 +285,8 @@ func incomingStatusOf(msg Message) (incomingStatus, error) {
 }
 
 // ofAnswer reads a repair or backfill answer of one context: the context's statuses its body
-// (contracts.StatusListAnswer) holds, and whether the list was read to its end; none where the read
-// failed or the list holds no status of the context. Statuses of other contexts in the body are not
-// this context's, and are left out.
+// (contracts.StatusListAnswer) holds; none where the read failed or the list holds no status of the
+// context. Statuses of other contexts in the body are not this context's, and are left out.
 func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error) {
 	if !r.IsRead() {
 		return incomingStatus{}, errors.New("a replay reaches its handler as the delivery it stands for")
@@ -320,7 +302,6 @@ func (in incomingStatus) ofAnswer(r *contracts.CIRepair) (incomingStatus, error)
 	if err != nil {
 		return incomingStatus{}, err
 	}
-	in.listRead, in.listComplete = true, answer.Complete
 	for _, observation := range answer.Statuses {
 		if observation.Context != in.context {
 			continue
@@ -410,83 +391,4 @@ func (in incomingStatus) clearsMarker(facts rowFacts) bool {
 		return in.readsAfterMarker(facts)
 	}
 	return positionAfter(in.epoch, in.seq, facts.StreamEpoch, facts.StreamSeq)
-}
-
-// byCreatorColumns are ci_commit_status_by_creator's columns, in byCreator's order.
-const byCreatorColumns = `repo, repository_id, head_sha, context, creator_id, creator_login, status_id, state, created_at,
-	target_url, description, first_stored_at, last_message_at, stream_seq, stream_epoch`
-
-// byCreator writes state, a status of the message's context, as its creator's newest status of
-// that context in ci_commit_status_by_creator where it is newer than the held one, by
-// cievidence.CompareStatus as the context's row; an unknown creator writes nothing (plan D17,
-// INFRA-4843 R29). Every write keeps the row's first_stored_at, moves its last_message_at and
-// stream position to the message's, and clears its unknown mark: a newer status of the creator is
-// its current one (markCreators).
-func (in incomingStatus) byCreator(ctx context.Context, tx pgx.Tx, state statusState, repositoryID int64) error {
-	if state.CreatorID == nil || state.CreatorLogin == nil {
-		return nil
-	}
-	var held statusState
-	err := tx.QueryRow(ctx, `select status_id, state, created_at, target_url, description, creator_login, creator_id
-		from ci_commit_status_by_creator where lower(repo) = lower($1) and head_sha = $2 and context = $3 and creator_id = $4
-		for update`, in.repo, in.sha, in.context, *state.CreatorID).
-		Scan(&held.StatusID, &held.State, &held.CreatedAt, &held.TargetURL, &held.Description, &held.CreatorLogin, &held.CreatorID)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-	case err != nil:
-		return fmt.Errorf("cievents: read creator %d's status %q at %s: %w", *state.CreatorID, in.context, in.sha, err)
-	case cievidence.CompareStatus(held.status(in.context), state.status(in.context)) != cievidence.Newer:
-		return nil
-	}
-	epoch, seq := in.observed()
-	if _, err := tx.Exec(ctx, `insert into ci_commit_status_by_creator (`+byCreatorColumns+`)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14)
-		on conflict (lower(repo), head_sha, context, creator_id) do update set repo = excluded.repo,
-			repository_id = excluded.repository_id, creator_login = excluded.creator_login, status_id = excluded.status_id,
-			state = excluded.state, created_at = excluded.created_at, target_url = excluded.target_url,
-			description = excluded.description, last_message_at = excluded.last_message_at,
-			stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, unknown_since = null`,
-		in.repo, repositoryID, in.sha, in.context, *state.CreatorID, *state.CreatorLogin, state.StatusID, *state.State,
-		*state.CreatedAt, state.TargetURL, state.Description, in.publishedAt, seq, epoch); err != nil {
-		return fmt.Errorf("cievents: store creator %d's status %q at %s: %w", *state.CreatorID, in.context, in.sha, err)
-	}
-	return nil
-}
-
-// markCreators keeps what a status list read proves of the context's known creators, and nothing
-// more (INFRA-6722's architect's condition 1,
-// dispatch://INFRA-7179/comment/f2cce799-4bb1-488c-8d80-d2cf6c6a55e6). A read lists every
-// creator's newest status before any older one, so a creator it saw is current, and a read to the
-// list's end saw every creator. A read its 10-page bound or a failed later page cut proves no
-// absence: each held creator it did not see, last written before the read began, is marked unknown
-// (unknown_since, the read's time), its status kept as history. A mark is cleared only by a read
-// begun at or after it, or by a newer status of the creator (byCreator). A message that is no list
-// read changes no mark. It answers whether a mark changed.
-func (in incomingStatus) markCreators(ctx context.Context, tx pgx.Tx) (bool, error) {
-	if !in.listRead {
-		return false, nil
-	}
-	seen := []int64{}
-	for _, state := range in.states {
-		if state.CreatorID != nil {
-			seen = append(seen, *state.CreatorID)
-		}
-	}
-	const key = `lower(repo) = lower($1) and head_sha = $2 and context = $3`
-	cleared, err := tx.Exec(ctx, `update ci_commit_status_by_creator set unknown_since = null
-		where `+key+` and unknown_since <= $4::timestamptz and ($5::boolean or creator_id = any($6::bigint[]))`,
-		in.repo, in.sha, in.context, in.readAt, in.listComplete, seen)
-	if err != nil {
-		return false, fmt.Errorf("cievents: clear the unknown creators of status %q at %s: %w", in.context, in.sha, err)
-	}
-	if in.listComplete {
-		return cleared.RowsAffected() > 0, nil
-	}
-	marked, err := tx.Exec(ctx, `update ci_commit_status_by_creator set unknown_since = $4::timestamptz
-		where `+key+` and unknown_since is null and last_message_at <= $4::timestamptz and creator_id <> all($5::bigint[])`,
-		in.repo, in.sha, in.context, in.readAt, seen)
-	if err != nil {
-		return false, fmt.Errorf("cievents: mark the creators status %q's cut read at %s did not see: %w", in.context, in.sha, err)
-	}
-	return cleared.RowsAffected() > 0 || marked.RowsAffected() > 0, nil
 }
