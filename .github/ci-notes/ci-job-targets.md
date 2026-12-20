@@ -185,8 +185,8 @@ A class that selected nothing still takes one leg: GitHub fails a job whose matr
 That leg's part is empty: `ci-leg.sh restores`, its first step after the download, writes `empty=true`, and every restore, install and setup step of the leg skips on that step output, so the leg runs only its checkout, its download, `ci-leg.sh`'s validate and verdict, which pass a validated empty part, its upload, and, on `test-arm64` and `test-x86_64`, its results step, which finds no spec report and writes nothing.
 An empty leg whose entry says `docker` is the exception: targets gave it the test Docker's canary, a `ci-step` test in no part, because the route kept the canary and its class selected no requires-docker test, so `restores` writes `empty=false`, and the leg sets up, runs the canary's step, and passes its empty part in validate and verdict.
 On an empty `test-arm64` leg 1 two steps set up Go and Bazel for the graph checks, which run there.
-A tiny pull request that an approving review asks to merge starts 7 jobs: `gate`, `targets`, `pr-title`, one leg a class and `ci-ok`.
-`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (38 on a pull request, with its gate, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
+A tiny pull request that an approving review asks to merge starts 8 jobs: `gate`, `targets`, `pr-title`, `selection-report`, one leg a class and `ci-ok`.
+`.github/scripts/ci-route.test.sh` holds each route's count with every test job at its maximum (39 on a pull request, with its gate and `selection-report`, and 38 on a merge group's first attempt), so a change that starts more jobs is seen.
 
 ## Slow tests and placements
 
