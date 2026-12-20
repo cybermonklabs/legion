@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -790,6 +792,7 @@ func (c callErrors) Embed(ctx context.Context, texts []string, inputType embed.I
 func TestNoBedrockCallCarriesMoreThanItsByteBudget(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	withoutAutovacuum(t, database)
 	seedManyIssues(t, database, "BYTE", 25, fullText)
 	fake := &bedrockFake{}
 	server := httptest.NewServer(fake)
@@ -838,6 +841,7 @@ func TestAFullBatchOfDenseTextIsEmbeddedWithinTheByteBudgetWithoutBisection(t *t
 	limits := azureLimits(t)
 	// The token pace is not under test: a ceiling this high never waits.
 	limits.BackgroundTokensPerMinute = 100_000_000
+	withoutAutovacuum(t, database)
 	seedManyIssues(t, database, "DENS", limits.MaxBatchTexts, func(i int) string { return denseCJK(32_000, i) })
 	embedder := &timeoutEmbedder{placeEmbedder{identity: configuredIdentity, limits: limits}}
 
@@ -874,6 +878,33 @@ func requireCallsWithinBudget(t *testing.T, calls [][]string, budget int) (carri
 		}
 	}
 	return carried, len(seen)
+}
+
+// withoutAutovacuum turns autovacuum off for every table database holds, before a test writes texts
+// past TOAST's threshold. Autovacuum reaches a clone on its own schedule, and a vacuum takes brief
+// locks of each relation it visits (its relation extension lock, truncation's ACCESS EXCLUSIVE
+// lock), toast relations included. The embedding commit's try refuses even that wait at its 1 ms
+// lock_timeout and leaves the statement's rows for a later pass, as it must in production, so a
+// test that counts every row committed in one pass would fail whenever a vacuum lands in it.
+func withoutAutovacuum(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	rows, err := database.Pool.Query(ctx, `
+		select format('alter table %I.%I set (autovacuum_enabled = false, toast.autovacuum_enabled = false)', n.nspname, c.relname)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind = 'r' and n.nspname = 'public'`)
+	if err != nil {
+		t.Fatalf("list the tables: %v", err)
+	}
+	statements, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list the tables: %v", err)
+	}
+	for _, statement := range statements {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
 }
 
 func callSizes(calls [][]string) []int {
