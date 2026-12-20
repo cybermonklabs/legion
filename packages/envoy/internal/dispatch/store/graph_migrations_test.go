@@ -80,6 +80,31 @@ var legacyGraphMigrationHashes = map[string]string{
 	"20261212000635_graph_supertags_plan_task_size_creatable_19.up.sql": "bbefe58672739b4af71f220954a64f12a569068c81b99b2864420754f87530d5",
 }
 
+// landedBeforeProtocolGraphMigrations are graph writers main landed above the foundation before
+// the protocol reached main: each writes graph_nodes or graph_tuples directly, as the pinned
+// historical writers do, and a deployed Dispatch may have applied it, so its text stays as it
+// landed. Each is pinned by name and byte receipt, with the reason and the pull request it came
+// from. The foundation does not move, and no version range admits another: a new file of the same
+// shape is refused (TestEveryGraphWritingMigrationOpensAndSealsItsTransaction).
+var landedBeforeProtocolGraphMigrations = map[string]struct{ sha256, reason, pullRequest string }{
+	"20261220103500_graph_supertags_version_19.up.sql": {
+		sha256:      "1b3715c16daace56c609f45c40737ebbba7731d1e95ecea5377d549a29568c8a",
+		reason:      "landed before the protocol",
+		pullRequest: "cybermonklabs/legion#9919",
+	},
+}
+
+// pinnedGraphWriter reports whether m is a graph writer the reader admits without the protocol:
+// one of the twenty historical writers below the foundation, whose receipt GraphMigrationRefusals
+// checks, or a writer landed before the protocol whose bytes its pin admits.
+func pinnedGraphWriter(m pgmigrate.Migration) bool {
+	if slices.Contains(legacyGraphMigrations, m.Name) {
+		return true
+	}
+	pin, landed := landedBeforeProtocolGraphMigrations[m.Name]
+	return landed && graphmigrationtest.ReceiptAdmits(m, pin.sha256)
+}
+
 //go:embed testdata/graph_migration/* testdata/graph_migration_census/*
 var graphMigrationFixtures embed.FS
 
@@ -201,6 +226,19 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 			t.Errorf("historical graph migration %s sha256=%s, want approved bytes %s", name, migration.Checksum, legacyGraphMigrationHashes[name])
 		}
 	}
+	for name, pin := range landedBeforeProtocolGraphMigrations {
+		migration, ok := byName[name]
+		if !ok {
+			t.Errorf("graph migration %s, %s (%s), is absent", name, pin.reason, pin.pullRequest)
+			continue
+		}
+		if migration.Version <= graphProtocolFoundation {
+			t.Errorf("graph migration %s, %s (%s), is not above foundation %d", name, pin.reason, pin.pullRequest, graphProtocolFoundation)
+		}
+		if !graphmigrationtest.ReceiptAdmits(migration, pin.sha256) {
+			t.Errorf("graph migration %s, %s (%s), sha256=%s, want the landed bytes %s", name, pin.reason, pin.pullRequest, migration.Checksum, pin.sha256)
+		}
+	}
 	historical := graphMigrationHistory(t)
 	found := map[string]bool{}
 	for _, migration := range migrations {
@@ -208,7 +246,7 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 		if migration.Name == graphProtocolFoundationFile || migration.Name == graphProtocolArrivalsFile {
 			continue
 		}
-		if refusals := graphmigrationtest.GraphMigrationRefusals(migration, graphProtocolFoundation, slices.Contains(legacyGraphMigrations, migration.Name), historical); len(refusals) != 0 {
+		if refusals := graphmigrationtest.GraphMigrationRefusals(migration, graphProtocolFoundation, pinnedGraphWriter(migration), historical); len(refusals) != 0 {
 			t.Errorf("%s: %s", migration.Name, strings.Join(refusals, "; "))
 		}
 	}
@@ -228,6 +266,24 @@ func TestEveryGraphWritingMigrationOpensAndSealsItsTransaction(t *testing.T) {
 	ordinary := pgmigrate.Migration{Version: graphWriter.Version, Name: graphWriter.Name, SQL: `create table unlisted_ordinary (id bigint primary key); create index unlisted_ordinary_id on unlisted_ordinary (id);`}
 	if got := graphmigrationtest.GraphMigrationRefusals(ordinary, graphProtocolFoundation, false, historical); len(got) != 0 {
 		t.Fatalf("unlisted non-graph file refusals=%q; want none", got)
+	}
+	// A writer landed before the protocol is admitted by its name and its landed bytes alone: the
+	// same statements under a new file above the foundation, and the pinned file with changed
+	// bytes, are each refused as an unprotocolled graph write.
+	for name := range landedBeforeProtocolGraphMigrations {
+		landed := byName[name]
+		same := pgmigrate.Migration{Version: landed.Version + 1, Name: fmt.Sprintf("%d_same_shape.up.sql", landed.Version+1), SQL: landed.SQL}
+		changed := landed
+		changed.SQL += "\n-- changed bytes\n"
+		changed.Checksum = pgmigrate.Checksum([]byte(changed.SQL))
+		for what, m := range map[string]pgmigrate.Migration{"a new file of the same shape": same, "the pinned file with changed bytes": changed} {
+			got := graphmigrationtest.GraphMigrationRefusals(m, graphProtocolFoundation, pinnedGraphWriter(m), historical)
+			if !slices.ContainsFunc(got, func(refusal string) bool {
+				return strings.Contains(refusal, "S4: raw graph/protocol DML is forbidden: graph_tuples")
+			}) {
+				t.Errorf("%s as %s refusals=%q; want the raw graph write refused", name, what, got)
+			}
+		}
 	}
 	for _, dir := range []string{"testdata/graph_migration", "testdata/graph_migration_census"} {
 		entries, err := fs.ReadDir(graphMigrationFixtures, dir)
