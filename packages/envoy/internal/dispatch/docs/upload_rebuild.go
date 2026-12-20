@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
@@ -42,7 +43,9 @@ import (
 // fence: a room that starts to load elsewhere after its process answered, and a member that no
 // longer counts as live hiding a live process that is no member. A fork the write read warm is
 // refused first: a room stood when the write read, which roomHeld finds too unless it has closed
-// since, so the cold check is a second guard.
+// since, so the cold check is a second guard. Asking the other processes waits up to
+// roomQueryWait for their answers, so a write its route prepared (WithPrepared) asks before its
+// transaction begins (rebuildHold).
 //
 // The transaction also stores every client of the replaced history as the document's retired
 // clients (doc_retired_clients), outside the document, where no browser writes; the clients of an
@@ -64,7 +67,7 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 	if !op.write.cold {
 		return nil, 0, op.rebuildRefused(roomOpenHere)
 	}
-	cause, err := s.holdRoomForRebuild(ctx, op.tx, artifactID, s.roomHeld, true)
+	cause, err := s.rebuildHold(ctx, op.tx, artifactID)
 	if errors.Is(err, ErrDocumentLive) {
 		return nil, 0, op.rebuildRefused(roomRebuilding)
 	}
@@ -120,6 +123,63 @@ func (s *Service) rebuildUpload(ctx context.Context, op *liveOperation, tree *pm
 		"room", artifactID, "removed_updates", report.RemovedUpdates, "removed_snapshots", report.RemovedSnapshots,
 		"head", report.Head, "replaced_history_clients", len(retired))
 	return seed, persistence.Version(report.Head), nil
+}
+
+// rebuildHold is holdRoomForRebuild for rebuildUpload. In a transaction whose route prepared the
+// document (WithPrepared) it takes up what the preparation readied outside every transaction
+// (adoptRebuild), and where none is readied it records the need and answers ErrPreparationStale,
+// so the route rolls the transaction back, readies the rebuild (readyRebuild) and writes again. A
+// transaction no route prepared, the decisions step's, asks the other processes inside itself.
+func (s *Service) rebuildHold(ctx context.Context, tx pgx.Tx, artifactID string) (string, error) {
+	prepared := preparedDocumentFor(ctx, artifactID)
+	if prepared == nil {
+		return s.holdRoomForRebuild(ctx, tx, artifactID, s.roomHeld, true)
+	}
+	if prepared.rebuild == nil || !prepared.rebuild.ready {
+		prepared.rebuild = &preparedRebuild{}
+		return "", prepared.stale("its rebuild has not yet asked the other processes whether they hold its room")
+	}
+	return s.adoptRebuild(ctx, prepared.rebuild, artifactID)
+}
+
+// readyRebuild readies d's rebuild outside every transaction (preparedRebuild), as
+// holdRoomForRebuild readies a rebuild inside one, reading through the pool: it lets go of a mark
+// an earlier preparation made that no transaction took up, marks the document as rebuilding here,
+// and asks whether a room of it may be open (roomOpenForRebuild). A document another rebuild has
+// marked answers ErrDocumentLive and leaves that mark in place.
+func (s *Service) readyRebuild(ctx context.Context, d *preparedDocument) {
+	s.releaseRebuild(d)
+	r := d.rebuild
+	r.ready = true
+	if r.err = s.markRebuilding(d.artifactID); r.err != nil {
+		return
+	}
+	r.marked = true
+	r.cause, r.err = s.roomOpenForRebuild(ctx, s.queryFrom(ctx), d.artifactID, s.roomHeld, true)
+}
+
+// adoptRebuild answers the cause and the error a preparation read for the rebuild of artifactID
+// (readyRebuild), moving its mark to the transaction ctx joined, whose ledger ends it with that
+// transaction (Ledger.holdRebuild), as holdRoomForRebuild's mark ends.
+func (s *Service) adoptRebuild(ctx context.Context, r *preparedRebuild, artifactID string) (string, error) {
+	if r.marked {
+		r.marked = false
+		ledgerFrom(ctx).holdRebuild(artifactID)
+	}
+	return r.cause, r.err
+}
+
+// releaseRebuild lets go of d's rebuild mark where a preparation made it and no transaction took
+// it up (adoptRebuild), and leaves the rebuild to be readied again.
+func (s *Service) releaseRebuild(d *preparedDocument) {
+	r := d.rebuild
+	if r == nil {
+		return
+	}
+	if r.marked {
+		s.rebuilding.Delete(d.artifactID)
+	}
+	r.ready, r.marked, r.cause, r.err = false, false, "", nil
 }
 
 // capRebuildWords is what capRebuildRefused says in the words of the write it refuses, and the

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  An upload or an edit whose document's live state would pass the decode cap asks the other
+  Dispatch processes whether they hold the document's room before its transaction begins, and no
+  longer waits up to 500 ms for their answers inside that transaction, holding the document's lock
+  every other process's append of it waits on. The write rolls its first transaction back, asks,
+  and writes again; what it rebuilds or refuses is unchanged.
+time: 2026-12-20T16:00:00Z
+custom:
+    Issue: LINUX-2878

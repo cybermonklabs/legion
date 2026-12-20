@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -195,17 +196,133 @@ func TestAnEditsRebuildIsRefusedByAMemberSilentPastTheWait(t *testing.T) {
 	}
 }
 
+// An edit its route prepared (WithPrepared) asks the other processes whether they hold its room
+// before its transaction begins: while it waits out a member that does not answer, no transaction
+// holds the document's lock, which every other process's append of the document waits on. Its
+// rebuild is then refused, as a member silent past the wait refuses it.
+func TestAPreparedEditsRebuildAsksTheOtherProcessesOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it holds a history of a million items.
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	service.roomQueries.wait = roomQueryWait
+	appendEditHistory(t, service, artifactID)
+	runRoomSync(t, newRoomSync(service))
+	history := historyCountOf(t, service, artifactID)
+	silentMember(t, service)
+	asked := watchRoomQueries(t, service, artifactID)
+
+	_, err := preparedEditPastDecodeCap(service, artifactID)
+	rebuildRefused(t, service, artifactID, "a prepared edit beside a member silent past the wait", err, roomUnanswered, editAfterAnswer, history)
+	readings := asked()
+	if len(readings) == 0 {
+		t.Fatal("the edit sent the other processes no query of whether they hold its room")
+	}
+	for _, held := range readings {
+		if held {
+			t.Fatalf("a transaction held the document's lock while the edit waited for the other processes' answers (readings %v): the edit asked them inside its transaction", readings)
+		}
+	}
+}
+
 // applyEditPastDecodeCap applies, in one joined write, the edit every case here makes: it replaces
 // the editable paragraph with more paragraphs than one earlier version of the history wrote, so
 // the document's live state passes the decode cap whatever part of its margin the history left.
 func applyEditPastDecodeCap(service *Service, artifactID string, precondition *model.EditPrecondition) (EditOutcome, error) {
-	ops := []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}
 	var outcome EditOutcome
 	err := joinedWrite(service, func(ctx context.Context) (err error) {
-		outcome, err = service.ApplyOps(ctx, artifactID, ops, model.Actor{Kind: "user", ID: "alice"}, precondition)
+		outcome, err = service.ApplyOps(ctx, artifactID, editPastDecodeCap(), model.Actor{Kind: "user", ID: "alice"}, precondition)
 		return err
 	})
 	return outcome, err
+}
+
+// preparedEditPastDecodeCap is applyEditPastDecodeCap with the document prepared before the
+// write's transaction begins (WithPrepared), as the edit route prepares it.
+func preparedEditPastDecodeCap(service *Service, artifactID string) (EditOutcome, error) {
+	var outcome EditOutcome
+	err := service.WithPrepared(context.Background(), []string{artifactID}, func(ctx context.Context) error {
+		return preparedWrite(ctx, service, func(ctx context.Context) (err error) {
+			outcome, err = service.ApplyOps(ctx, artifactID, editPastDecodeCap(), model.Actor{Kind: "user", ID: "alice"}, nil)
+			return err
+		})
+	})
+	return outcome, err
+}
+
+func editPastDecodeCap() []model.EditOp {
+	return []model.EditOp{{Op: "replace", Find: editBefore, With: editAfter + "\n\n" + strings.Repeat("z\n\n", 8192)}}
+}
+
+// documentLockHeldStatement reads whether a backend other than the reader's holds room $1's
+// advisory lock (lockDocumentRoom), read as roomQueryMembersStatement reads it.
+const documentLockHeldStatement = `
+	select exists (
+		select 1 from pg_locks
+		where locktype = 'advisory' and granted and objsubid = 1 and pid <> pg_backend_pid()
+		  and database = (select oid from pg_database where datname = current_database())
+		  and classid = ((hashtext($1)::bigint >> 32) & 4294967295)::oid
+		  and objid = (hashtext($1)::bigint & 4294967295)::oid)`
+
+// watchRoomQueries listens on a connection of its own for the queries service sends the other
+// processes of whether they hold room (roomQueryHolds), and at each one reads twice whether a
+// transaction holds the room's lock: at once, and again half of roomQueryWait later, while the
+// sender still waits for an answer that does not come. The func it returns stops it and answers
+// every reading, in order.
+func watchRoomQueries(t *testing.T, service *Service, room string) func() []bool {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	conn, err := service.store.Pool.Dedicated(ctx, "dispatch-test-room-query-witness")
+	if err != nil {
+		cancel()
+		t.Fatalf("connect the room query witness: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = conn.Close(context.Background()) })
+	if _, err := conn.Exec(ctx, "listen "+documentQueryChannel); err != nil {
+		cancel()
+		t.Fatalf("listen for room queries: %v", err)
+	}
+	ended := make(chan []bool, 1)
+	go func() {
+		var readings []bool
+		defer func() { ended <- readings }()
+		for {
+			notification, err := conn.WaitForNotification(ctx)
+			if err != nil {
+				return
+			}
+			var query roomQuery
+			if json.Unmarshal([]byte(notification.Payload), &query) != nil || query.Room != room || query.Kind != roomQueryHolds {
+				continue
+			}
+			for reading := range 2 {
+				if reading > 0 {
+					timer := time.NewTimer(roomQueryWait / 2)
+					select {
+					case <-timer.C:
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					}
+				}
+				var held bool
+				if err := conn.QueryRow(ctx, documentLockHeldStatement, room).Scan(&held); err != nil {
+					return
+				}
+				readings = append(readings, held)
+			}
+		}
+	}()
+	var once sync.Once
+	var readings []bool
+	stop := func() []bool {
+		once.Do(func() {
+			cancel()
+			readings = testwait.Receive(t, "the room query witness to stop", ended)
+		})
+		return readings
+	}
+	testcleanup.Add(t, func() { stop() })
+	return stop
 }
 
 func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string, history historyCount) {

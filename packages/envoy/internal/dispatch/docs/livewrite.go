@@ -886,6 +886,7 @@ type preparedDocument struct {
 	stamp       DocumentStamp
 	err         error
 	verify      *preparedMark
+	rebuild     *preparedRebuild
 	// adopted says a fork of the transaction took the stored read up since the last preparation
 	// (adoptPrepared). keepBase says an attempt needed that fork again after an operation
 	// abandoned it (rebuildFork, staleUnread): from then on a fork takes up a copy of the read and
@@ -904,6 +905,20 @@ type preparedMark struct {
 	id           string
 	commentMarks bool
 	done         bool
+}
+
+// preparedRebuild is a decode-cap rebuild a write of the transaction found it needs
+// (rebuildUpload), which each next preparation readies outside every transaction (readyRebuild):
+// the document marked as rebuilding in this process, which refuses every load of its room here
+// from then on (marked), and the answer of this process and of every other live one to whether a
+// room of the document may be open (cause, err), so the write's transaction waits for no process's
+// answer. The rebuild that takes it up moves the mark to its transaction's ledger, which ends it
+// with that transaction (adoptRebuild); a mark no rebuild took up goes at the next preparation and
+// when the preparation is released (releaseRebuild).
+type preparedRebuild struct {
+	ready, marked bool
+	cause         string
+	err           error
 }
 
 type preparationContextKey struct{}
@@ -1048,9 +1063,10 @@ func (p *Preparation) Context(ctx context.Context) context.Context {
 // It first gives back every read and all the admission the last preparation held (drop), and it
 // refuses a caller holding a transaction or a pooled connection (poolguard.ErrNestedAcquire), so none
 // of its waits holds any of them. For each document it then waits out a browser's marker the last
-// transaction's read missed (awaitMark); a document whose room stands ready (readyRoom) is read
-// through it, unless an earlier attempt asked for its stored document; every other is read from
-// the store (loadPrepared) under the process's admission of prepared documents (admit). Only
+// transaction's read missed (awaitMark) and readies a decode-cap rebuild a write of it found it
+// needs (readyRebuild); a document whose room stands ready (readyRoom) is read through it, unless
+// an earlier attempt asked for its stored document; every other is read from the store
+// (loadPrepared) under the process's admission of prepared documents (admit). Only
 // ctx's end stops it.
 func (p *Preparation) Again(ctx context.Context) error {
 	if _, joined := txFromContext(ctx); joined || poolguard.HoldsPooledConnection(ctx) {
@@ -1072,6 +1088,12 @@ func (p *Preparation) Again(ctx context.Context) error {
 		if mark := d.verify; mark != nil && !mark.done {
 			s.awaitMark(ctx, artifactID, mark)
 			mark.done = true
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if d.rebuild != nil {
+			s.readyRebuild(ctx, d)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
@@ -1282,10 +1304,14 @@ func (p *Preparation) drop() {
 }
 
 // Release lets go of what the preparation still holds once its caller's last attempt has returned
-// (drop) and ends it: a released preparation serves no read (preparedDocumentFor) and prepares
-// nothing more (Again). It may be called more than once.
+// (drop), a rebuild's mark no transaction took up among it (releaseRebuild), and ends it: a
+// released preparation serves no read (preparedDocumentFor) and prepares nothing more (Again). It
+// may be called more than once.
 func (p *Preparation) Release() {
 	p.drop()
+	for _, d := range p.documents {
+		p.service.releaseRebuild(d)
+	}
 	p.documents, p.ledger = nil, nil
 }
 
