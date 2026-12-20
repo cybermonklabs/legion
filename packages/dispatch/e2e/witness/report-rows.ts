@@ -20,7 +20,10 @@
  *  flush boundary: the SDK sends what it holds as the page exits, and its 30-second batch timer
  *  sends it sooner while the page is open. Each row requires every watched page to have flushed
  *  (`flushFailures`), and reads the receiver only once the run has closed every page and the proxy
- *  has forwarded no batch, and the receiver kept no event, for `RECEIVER_QUIET_MS`.
+ *  has forwarded no batch, and the receiver kept no event, for `RECEIVER_QUIET_MS`. A tracked
+ *  page's batches are the ones Playwright reports of its context and the ones the proxy logged
+ *  with the page's SDK session (`pageBatches`): Playwright can report no request of the batch the
+ *  SDK sends as the page exits, though Dispatch forwards it.
  *
  *  A row that reports requires exactly one deliberate-delete action, sent by the reporting page's
  *  SDK for the writer's login and the issue page's view, whose context beside the page's build is
@@ -49,7 +52,7 @@ import {
   webDistOf,
 } from "../harness-processes";
 import { harnessSignIn } from "../harness-signin";
-import type { ProxiedRequest } from "../round-robin-proxy";
+import type { ProxiedRequest, RumForward } from "../round-robin-proxy";
 import { type Browser, expect, type Page, type Request, type TestInfo } from "../test";
 import type { ReportExpectation, ReportRun, WitnessCase, WitnessStep } from "./cases";
 import { updateOf, type WireFrame } from "./doc-wire";
@@ -59,6 +62,7 @@ import type { WitnessRecord } from "./record";
 import {
   type ActionsWanted,
   actionFailures,
+  type BatchRead,
   caseText,
   clientsOf,
   covers,
@@ -145,6 +149,8 @@ interface PageWatch {
   readonly process: DispatchProcess;
   /** The tracking the row left the page's RUM in before the page's first step. */
   readonly tracking: Tracking;
+  /** The SDK's session as the page's first step began; null where the SDK tracks none. */
+  readonly session: string | null;
   readonly batches: PostedBatch[];
   readonly warnings: { readonly at: number; readonly text: string }[];
   /** When each of the page's steps began. */
@@ -495,7 +501,8 @@ async function watchPage(
       )
       .toEqual({ session: null, user: null });
   }
-  return { batches, login, process, steps: [], tracking, warnings, writer };
+  const session = (await sdkOf(page))?.session ?? null;
+  return { batches, login, process, session, steps: [], tracking, warnings, writer };
 }
 
 /** `prepared` with each page step watched: before a page's first step, `watchPage` starts on the
@@ -534,12 +541,12 @@ async function keepingRumEvents(keeping: "start" | "stop"): Promise<void> {
   if (answer.status !== 204) throw new Error(`POST ${path} answered ${answer.status}`);
 }
 
-/** What the receiver held when a row read it, and how many batches the proxy forwarded in the
- *  row. */
+/** What the receiver held when a row read it, and the batches the proxy forwarded in the row. */
 interface Received {
   readonly at: number;
   readonly events: readonly RumRead[];
   readonly forwarded: number;
+  readonly forwards: readonly RumForward[];
 }
 
 /** What the receiver holds once the proxy has forwarded no batch, and the receiver kept no event,
@@ -550,7 +557,7 @@ async function receivedOnceQuiet(): Promise<Received> {
     if (answer.status !== 200) throw new Error(`${path} answered ${answer.status}`);
     return (await answer.json()) as T[];
   };
-  let read: Received = { at: Date.now(), events: [], forwarded: 0 };
+  let read: Received = { at: Date.now(), events: [], forwarded: 0, forwards: [] };
   let last = "";
   let changedAt = Date.now();
   await expect
@@ -560,15 +567,20 @@ async function receivedOnceQuiet(): Promise<Received> {
           list<RumRead>("/_proxy/rum-events"),
           list<ProxiedRequest>("/_proxy/requests"),
         ]);
-        const forwarded = requests.filter(
+        const forwards = requests.filter(
           ({ method, path }) => method === "POST" && path.startsWith(RUM_FORWARD_PATH)
-        ).length;
-        const now = `${events.length} ${forwarded}`;
+        );
+        const now = `${events.length} ${forwards.length}`;
         if (now !== last) {
           last = now;
           changedAt = Date.now();
         }
-        read = { at: Date.now(), events, forwarded };
+        read = {
+          at: Date.now(),
+          events,
+          forwarded: forwards.length,
+          forwards: forwards.flatMap(({ rum }) => (rum === undefined ? [] : [rum])),
+        };
         return Date.now() - changedAt >= RECEIVER_QUIET_MS;
       },
       {
@@ -582,7 +594,7 @@ async function receivedOnceQuiet(): Promise<Received> {
 }
 
 /** What a row attaches of what the receiver kept: each action whole, and how many events of each
- *  type it kept. */
+ *  type it kept; and the batches the proxy forwarded. */
 function receivedEvidence(received: Received) {
   const eventsByType: Record<string, number> = {};
   for (const { type } of received.events) {
@@ -593,14 +605,30 @@ function receivedEvidence(received: Received) {
     at: received.at,
     eventsByType,
     forwarded: received.forwarded,
+    forwards: received.forwards,
   };
 }
 
+/** The batches of a page whose SDK tracks `session`: `watched`, which Playwright reported of the
+ *  page's context, and each batch the proxy forwarded with an event of that session. */
+export function pageBatches(
+  watched: readonly BatchRead[],
+  session: string | null,
+  forwards: readonly RumForward[]
+): readonly BatchRead[] {
+  if (session === null) return watched;
+  return [...watched, ...forwards.filter(({ sessions }) => sessions.includes(session))];
+}
+
 /** Why the watched pages of `record`'s run did not each flush its RUM batch (`flushFailures`). */
-function unflushed(pages: ReadonlyMap<"A" | "B", PageWatch>, record: WitnessRecord): string[] {
+function unflushed(
+  pages: ReadonlyMap<"A" | "B", PageWatch>,
+  record: WitnessRecord,
+  forwards: readonly RumForward[]
+): string[] {
   return [...pages.values()].flatMap((watch) =>
     flushFailures({
-      batches: watch.batches,
+      batches: pageBatches(watch.batches, watch.session, forwards),
       delivered: deliveredAt(record, watch.writer),
       reloads: record.logs.navigations
         .filter(({ by, page }) => page === watch.writer && by === "harness")
@@ -699,7 +727,7 @@ export async function reportRow(
     evidence.made = made.facts;
     expect(made.failures, `the frames, store and page of ${run.name}`).toEqual([]);
     expect([...pages.keys()].sort(), "the writer pages the row watched").toEqual(["A", "B"]);
-    expect(unflushed(pages, record), "each watched page's flush").toEqual([]);
+    expect(unflushed(pages, record, received.forwards), "each watched page's flush").toEqual([]);
 
     const fields: ActionsWanted["fields"] =
       report.lengths === undefined
@@ -764,7 +792,7 @@ export async function quietRow(
     const nobody = { build: "", clients: [], count: 0, fields: {}, forbidden: [], login: "" };
     expect(actionFailures(received.events, nobody), "the actions the receiver kept").toEqual([]);
     expect([...pages.keys()].sort(), "the writer pages the row watched").toEqual(["A", "B"]);
-    expect(unflushed(pages, record), "each watched page's flush").toEqual([]);
+    expect(unflushed(pages, record, received.forwards), "each watched page's flush").toEqual([]);
     expect(
       [...pages.values()].flatMap(({ batches }) =>
         batches.flatMap(({ events }) => deliberateDeletes(events))

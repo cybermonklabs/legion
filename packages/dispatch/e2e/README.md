@@ -1020,11 +1020,13 @@ A run that met an error, such as a producer that did not make its step, an order
 
 The witness reads the routes, test hooks and tables the server under test has, so it measures a build's server and web unchanged.
 One hook it reads is there for it: each process counts the passes of its schema-admission re-check and the writable document sockets they closed (`GET /api/v1/artifacts/_test/schema-rechecks`).
-After the run settles it reads the room's verdict, waits until the count has risen on every process, within three live windows of the registry, and reads the verdict again (`awaitRecheck`, `e2e/witness/recheck.ts`); a server whose re-check never runs fails that wait.
+After the run settles it reads the room's verdict, waits until the count has risen on every process that serves one (below), within three live windows of the registry, and reads the verdict again (`awaitRecheck`, `e2e/witness/recheck.ts`); a server whose re-check never runs fails that wait.
 Where the passes closed sockets, the wait then takes each close, the server's admission-revoked close `4412` or the `1006` or code-less end a page too slow for that close frame reads, and each writer whose connection from before the wait was closed so must have its replacement admitted and sent the initial state, or refused, before the second verdict is read; a close the page made, whatever its code, is not the re-check's.
 The witness targets run their servers with a one-second registry heartbeat (`DISPATCH_TEST_PROCESS_HEARTBEAT`, `packages/dispatch/BUILD.bazel`), so a pass runs every 3 s; without it the window is 15 s.
-A process of another build, which may count no pass, is asked for no count: a two-build run's Dispatch B (`DISPATCH_E2E_BINARY_B`), and every process of a run that lays this harness over another commit (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT`), get one live window of the registry and 2 s for a pass of their own, which the run's record notes.
-The run then settles again before its second verdict, and each writer whose connection from before that window the re-check closed must have its replacement answered first (`recheckEachProcess`, `e2e/witness/settle.ts`).
+The witness asks every process for that count, and the wait above takes each process that serves one, whichever build it serves.
+A process that answers 404 or 405 serves none, as the previous release does.
+Where it serves another build, Dispatch B of a two-build run (`DISPATCH_E2E_BINARY_B`) or any process of a run that lays this harness over another commit (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT`), it gets one live window of the registry and 2 s for a pass of its own, which the run's record notes; where it serves this run's own build, the row fails.
+After that window the run settles again before its second verdict, and each writer whose connection from before the window the re-check closed must have its replacement answered first (`recheckEachProcess`, `e2e/witness/settle.ts`).
 A settle (`e2e/witness/settle.ts`) waits until, for 1.5 s, no sync frame, close or navigation moved on a writer's wire and no sync frame or close on a room observer, and the store, each process's live text, each room and each writer's admission read the same twice in a row.
 Every Markdown read the witness judges goes through one headless reader process for each Playwright worker (`e2e/witness/markdown-tree.ts`), and a step's producer is qualified once for each worker, seed and process (`prepareSteps`, `e2e/witness/gestures.ts`); a case's controls and orders run on one worker so its later rows take that qualification.
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
@@ -1421,6 +1423,7 @@ Listeners are installed before edits; receiver reads wait until all writer conte
 An immediate empty GET is not the tracking-off oracle.
 Each row requires every watched page's flush (`flushFailures`): the run reloaded the page after it took the other writer's step, a page whose SDK tracked it posted a batch from that step to the reload, and the reloaded page's SDK posted a batch Dispatch forwarded.
 So a tracking-off row's empty receiver is not a forward that delivered nothing.
+A page's batches are those Playwright reports of its context and those the proxy logged with an event of the page's SDK session (`rum` of `GET /_proxy/requests`, `e2e/round-robin-proxy.ts`; `pageBatches` in `e2e/witness/report-rows.ts`): Playwright can report no request of the batch the SDK sends as the page exits, though Dispatch forwards it, and that batch can be the page's only one from the step to the reload.
 
 The two new corpus seeds are `witness-R-azb.md` and `witness-R-fallback.md`; the end-of-text row takes the azb seed's last letter in place of a seed of its own.
 Regenerate the shared fixtures in a build Job before running the tests; never hand-edit `fixtures.json`.

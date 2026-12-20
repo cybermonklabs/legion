@@ -759,6 +759,39 @@ describe("round-robin proxy", () => {
     expect(events.status).toBe(200);
     expect(await events.json()).toEqual([]);
   });
+
+  test("logs each RUM batch posted to the forward with when it came and its events' sessions", async () => {
+    const before = Date.now();
+    const body = [
+      JSON.stringify({ session: { id: "session-1" }, type: "view" }),
+      JSON.stringify({ session: { id: "session-2" }, type: "action" }),
+      JSON.stringify({ session: { id: "session-1" }, type: "resource" }),
+      JSON.stringify({ type: "telemetry" }),
+      "{",
+    ].join("\n");
+    const posted = await Bun.fetch(`${origin}/api/v2/rum/forward?ddforward=%2Fapi%2Fv2%2Frum`, {
+      body,
+      method: "POST",
+    });
+    expect([posted.status, await posted.text()]).toEqual([200, "a"]);
+    expect(await answeredBy("/api/v2/rum/forward")).toBe("b");
+    const [batch, read] = await proxyRequests();
+    expect(batch).toEqual({
+      id: expect.any(String),
+      method: "POST",
+      path: "/api/v2/rum/forward?ddforward=%2Fapi%2Fv2%2Frum",
+      rum: { at: expect.any(Number), sessions: ["session-1", "session-2"] },
+      upstream: "a",
+    });
+    expect(batch?.rum?.at).toBeGreaterThanOrEqual(before);
+    expect(read).toEqual({
+      id: expect.any(String),
+      method: "GET",
+      path: "/api/v2/rum/forward",
+      upstream: "b",
+    });
+    expect(a.seen.map((seen) => seen.body)).toEqual([body]);
+  });
 });
 
 describe("the RUM fixture's receiver", () => {

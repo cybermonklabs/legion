@@ -22,7 +22,9 @@
  *    holds its own connections and rooms, or to the remaining process alone while the other is
  *    stopped. The answer is A's, or the first non-2xx of A's and B's.
  *  - A path containing `/_proxy/` is the proxy's own and never forwarded: `GET /_proxy/requests`
- *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query), `GET
+ *    lists every HTTP request forwarded (`[{id, path, method, upstream}]`, path with its query;
+ *    a batch a page's RUM SDK posts to Dispatch's forward also carries `rum: {at, sessions}`, when
+ *    the proxy took it in epoch milliseconds and the session of each of its events), `GET
  *    /_proxy/sockets` every websocket relayed (`[{id, path, upstream, open, openedAt}]` in the
  *    order they opened, `openedAt` in epoch milliseconds, `open` false once either side closed),
  *    `GET /_proxy/rum-events` every RUM event the receiver below kept, in the order it received
@@ -83,6 +85,39 @@ export interface ProxiedRequest {
   readonly path: string;
   readonly method: string;
   readonly upstream: DispatchProcess;
+  readonly rum?: RumForward;
+}
+
+/** A batch a page's RUM SDK posted to Dispatch's forward: when the proxy took it, in epoch
+ *  milliseconds, and the session of each of its events, which names the page that sent it.
+ *  Playwright can report no request of the batch the SDK sends as its page exits; the proxy takes
+ *  every batch. */
+export interface RumForward {
+  readonly at: number;
+  readonly sessions: readonly string[];
+}
+
+/** Where a page's RUM SDK posts its batches (`proxy`, `web/src/lib/rum.ts`). */
+const RUM_FORWARD_PATH = "/api/v2/rum/forward";
+
+/** The session of each event of a RUM batch's body, one JSON event a line. A line that is no
+ *  JSON, or an event with no session, names none: Dispatch's forward judges the batch. */
+function rumSessionsOf(body: ArrayBuffer | undefined): string[] {
+  const sessions = new Set<string>();
+  for (const line of new TextDecoder().decode(body).split("\n")) {
+    let event: unknown;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const session =
+      typeof event === "object" && event !== null && "session" in event ? event.session : null;
+    const id =
+      typeof session === "object" && session !== null && "id" in session ? session.id : null;
+    if (typeof id === "string") sessions.add(id);
+  }
+  return [...sessions];
 }
 
 /** One websocket the proxy relayed, as `GET /_proxy/sockets` lists it. */
@@ -236,11 +271,14 @@ async function forward(
   body: ArrayBuffer | undefined
 ): Promise<Response> {
   const url = upstreamUrl(request, upstreams[upstream].origin, false);
-  const forwarded = {
+  const forwarded: ProxiedRequest = {
     id: crypto.randomUUID(),
     method: request.method,
     path: `${url.pathname}${url.search}`,
     upstream,
+    ...(request.method === "POST" && url.pathname === RUM_FORWARD_PATH
+      ? { rum: { at: Date.now(), sessions: rumSessionsOf(body) } }
+      : {}),
   };
   requests.push(forwarded);
   if (capture !== undefined) return forwardWhole(request, forwarded, capture, url, headers, body);
