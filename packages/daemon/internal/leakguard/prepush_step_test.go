@@ -1513,11 +1513,10 @@ func TestPushStepPrintsEachCommitTheBoundLeftUnrun(t *testing.T) {
 // git and the hook among it, once the stand-in runs under STALL. The step kills the work's session
 // and cleans up as at the bound, the hook exits 128 plus the signal (gitKit's hook writes its
 // status), git refuses the push, no ref of Q moves, and no process and no worktree of the push is
-// left. It waits for no bound, so it runs on the production bound (gitProductionKit): the stand-in
-// has the step's whole work to start in.
+// left.
 func TestPushStepLeavesNoProcessWhenStopped(t *testing.T) {
 	t.Parallel()
-	kit := gitProductionKit(t)
+	kit := gitKit(t)
 	for _, sig := range []struct {
 		name   string
 		signal syscall.Signal
