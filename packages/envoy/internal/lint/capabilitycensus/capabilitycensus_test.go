@@ -5,6 +5,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
@@ -13,6 +14,9 @@ import (
 )
 
 const apiTree = "github.com/sjawhar/envoy/internal/dispatch/api"
+
+// serverTree is the server's main package in a tree that plants one (testdata/forwards).
+const serverTree = "github.com/sjawhar/envoy/cmd/dispatch"
 
 // pass names the test pass of package api, where the rule is judged.
 const pass = "internal/dispatch/api [internal/dispatch/api.test]: "
@@ -28,8 +32,13 @@ func held(t *testing.T, census Census, module string) Census {
 	return census
 }
 
+// answerers are the test trees' status answerers: refusalPair answers the status of the code it is
+// given, as the server's does.
+var answerers = map[string]string{"api.refusalPair": "it answers the status of the code it is given"}
+
 // planted is the planted module's census: one stop of each shape.
 var planted = Census{
+	StatusAnswerers: answerers,
 	Walk: map[string]WalkStop{
 		"api.visibleProjects":    {Kind: Holds, Reason: "a viewer filter: its access predicate leaves out what the viewer may not read, and answers no not-found"},
 		"api.server.notifyLater": {Kind: Holds, Reason: "work after the commit, which no step meets"},
@@ -85,7 +94,7 @@ const (
 // parameter brings, which no site stop holds.
 var persisting = []string{
 	reported(census, 171, "stop", "api.refuseLateRule", routeC+": the route stop ends the step at api.refuseNeverNamed, which the route's judge does not name at-call"),
-	handler(census, 188, routeA, "api.server.handleA", "409 ISSUE_CLAIMED, 409 ISSUE_CLOSED") + "; the handler makes it inline",
+	handler(census, 188, routeA, "api.server.handleA", "403 ACTOR_SESSION_MISMATCH, 409 ISSUE_CLAIMED, 409 ISSUE_CLOSED") + "; the handler makes it inline",
 	handler(census, 451, routeB, "api.refuseSharedRule", "409 ALREADY_ACTIONED"),
 	handler(census, 518, routeA, "api.refuseBeneath", "403 PROJECT_SCOPE"),
 	handler(census, 532, routeB, "api.refuseAfterAtCall", "409 ISSUE_CLAIMED"),
@@ -93,11 +102,19 @@ var persisting = []string{
 	handler(census, 578, routeB, "api.server.createProjectWith", "409 PROJECT_EXISTS"),
 }
 
+// fallbacks are the planted writers' fallbacks that answer a refusal to an error no branch maps,
+// which the census reports at the writer (sinkFaults): writeClaimError's 403 on one branch that
+// tests no error, and writeHandlerError's own last refusal.
+var fallbacks = []string{
+	reported(census, 125, "rule", "api.server.writeClaimError", "its fallback answers 403 PROJECT_SCOPE to an error none of its branches maps"),
+	reported(census, 89, "rule", "api.server.writeHandlerError", "its fallback answers 409 ALREADY_ACTIONED to an error none of its branches maps"),
+}
+
 // While no judge reaches a rule, the census reports each shape of "makes a refusal" and each
 // condition of "rule" (inventory) over the planted module (testdata/blind): a 403, a 409 and a 410
 // through errorf, an error type writeHandlerError maps (SPEC_FORM) and a forwarding writer maps
 // (ISSUE_CLAIMED), writeError's code, a fixed-code writer's, an access predicate's not-found, a
-// package-level refusal, a code a parameter holds at the call site, a code read off a constructor,
+// package-level refusal, a code a parameter holds, its caller's, a code read off a constructor,
 // a code it cannot read, a 400 that takes a queryer, follows a read, or is passed a row's field or
 // a read's local, the refusals beneath an entry of another package (a package-level error returned
 // and wrapped, an error type built, by an unexported method, through Unwrap, and two packages
@@ -108,6 +125,7 @@ var persisting = []string{
 func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "blind"), newAnalyzer(held(t, planted, "blind")), linttest.Unmatched, apiTree),
+		fallbacks[0],
 		reported(census, 169, "stop", "api.refuseAfterAtCall", routeA+": the route stop ends the step at api.checkProvedByCI, which the route's judge does not name at-call"),
 		persisting[0],
 		reported(census, 179, "rule", "api.server.refuseForeignSession", "each covered route: the function literal at internal/dispatch/api/census.go:179 in "+
@@ -120,7 +138,6 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 		handler(census, 329, routeA, "api.requireP0Scope", "403 OAUTH_SCOPE_REQUIRED"),
 		handler(census, 337, routeA, "api.refuseUncoveredProject", "404 NOT_FOUND, 404 (access.CredentialCovers)"),
 		handler(census, 346, routeA, "api.refuseClosedIssue", "409 ISSUE_CLOSED"),
-		handler(census, 353, routeA, "api.requireOwnSession", "403 ACTOR_SESSION_MISMATCH"),
 		handler(census, 361, routeA, "api.refuseP0WithoutScope", "403 OAUTH_SCOPE_REQUIRED"),
 		handler(census, 368, routeA, "api.refuseStateChange", "a code it cannot read"),
 		handler(census, 379, routeA, "api.server.refuseUnknownParent", "400 PARENT_INPUT"),
@@ -141,6 +158,7 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 		persisting[5],
 		persisting[6],
 		reported(census, 6, "matrix", states, noMatrix),
+		fallbacks[1],
 		handler(plantstore, 112, routeC, "plantstore.Store.Stamp", "409 PRECONDITION_FAILED; beneath it plantstore.Store.Stamp (internal/dispatch/plantstore/store.go:112) 409 PRECONDITION_FAILED"),
 		handler(plantstore, 126, routeC, "plantstore.Store.Visibility", "409 PRECONDITION_FAILED; beneath it plantstore.Store.Visibility (internal/dispatch/plantstore/store.go:126) 409 PRECONDITION_FAILED"),
 		handler(plantstore, 46, routeA, "plantstore.Store.Apply", "400 ARTIFACT_LINKED, 400 LABELS_INPUT, 400 PARENT_INPUT, 409 ISSUE_CLOSED, 409 PRECONDITION_FAILED; "+
@@ -148,6 +166,218 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 			"plantstore.pointerCheck.decide (internal/dispatch/plantstore/store.go:105) 400 ARTIFACT_LINKED; plantstore.sealed (internal/dispatch/plantstore/store.go:68) 409 ISSUE_CLOSED; "+
 			"plantstore.worded (internal/dispatch/plantstore/store.go:96) 400 LABELS_INPUT; plantstore.wrapSealed (internal/dispatch/plantstore/store.go:82) 409 ISSUE_CLOSED; "+
 			"plantstore.wrapped (internal/dispatch/plantstore/store.go:89) 409 ISSUE_CLOSED"),
+	)
+}
+
+// forwarded is the census of the forwards module: a route stop of keep on one route; one-row
+// stops of pinnedRow's statement, of stalePinned's statement before its edit and of
+// updatedPinned's UPDATE (onerow.go); built-statement stops (built.go); same-read stops of a
+// SELECT, of an UPDATE (sameread.go) and of two statements built at run time (built.go); and site
+// stops that pin the code that builds an upsert, one of them before its edit (built.go).
+var forwarded = Census{
+	StatusAnswerers: answerers,
+	Routes: map[string]map[string]RouteStop{
+		"POST /api/v2/forwards/cut": {"api.keep": {Kind: Holds, Reason: "it returns the error it is given, which the route's step never meets"}},
+	},
+	Sites: map[string]map[string]SiteStop{
+		"api.server.handleEncoded": {"": {Count: 1, Reason: "json.Marshal's error, its origin's kind's reason"}},
+		"api.server.handleDecoded": {"": {Count: 1, Reason: "json.Unmarshal's error, whose kind no reason holds"}},
+		"api.upsertTitle":          {"NOT_FOUND": {Count: 1, Reason: upsertReason, Code: "3d4228b9014cd075", Insert: "rows"}},
+		"api.upsertStale":          {"NOT_FOUND": {Count: 1, Reason: upsertReason, Code: "0000000000000000", Insert: "rows"}},
+	},
+	Origins: map[string]string{"call encoding/json.Marshal": "the forwards module marshals a request's text"},
+	OneRow: map[string]map[string]OneRowStop{
+		"api.handedRow":     {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.pinnedRow":     {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.stalePinned":   {"f0528dc1d8f1d357": {Reason: withOneRow}},
+		"api.updatedPinned": {"875b7d91512fb180": {Reason: "the key names one row"}},
+	},
+	Built: map[string]map[string]string{
+		"api.builtLimited": {"0000000000000000": "its limit is whatever the request names"},
+		"api.builtTitle":   {"9beb79b99681b310": "it selects from (select 1) with only a left join, so it answers that one row"},
+	},
+	SameRead: map[string]map[string]SameReadStop{
+		"api.laterName": {"5d8ce4eb86c50a77": {Earlier: map[string]string{"api.earlierTitle": "70d9814d5d9286b4"},
+			Reason: "earlierTitle reads the row by the same key first, and this read selects it by that key"}},
+		"api.laterClaim": {"875b7d91512fb180": {Earlier: map[string]string{"api.earlierTitle": "70d9814d5d9286b4"},
+			Reason: "earlierTitle reads the row by the same key first, and this update matches it by that key"}},
+		"api.builtRow": {"2fdaca2615b6b111": {Earlier: map[string]string{"api.builtRow": ""},
+			Reason: "the judge runs the same read first, by the same key"}},
+		"api.builtOther": {"d68c9a273211de6a": {Earlier: map[string]string{"api.earlierTitle": ""},
+			Reason: "earlierTitle reads the row by the same key first"}},
+		"api.twoPaths": {"70d9814d5d9286b4": {Earlier: map[string]string{"api.earlierTitle": "70d9814d5d9286b4"},
+			Reason: "earlierTitle reads the row by the same statement first"}},
+		"api.twoPathsPinned": {
+			"70d9814d5d9286b4": {Earlier: map[string]string{"api.earlierTitle": "70d9814d5d9286b4"}, Reason: "earlierTitle reads the row by the same statement first"},
+			"36678b79adc75e18": {Earlier: map[string]string{"api.earlierTitle": ""}, Reason: "earlierTitle reads the row first, and this read finds it by its name"},
+		},
+		"api.stepRead": {"70d9814d5d9286b4": {Earlier: map[string]string{"api.stepRead": ""},
+			Reason: "judgeStep reads the step's target by this same read first"}},
+		"api.stepOther": {"5d8ce4eb86c50a77": {Earlier: map[string]string{"api.stepRead": ""},
+			Reason: "judgeStep reads the step's target first, by another statement"}},
+	},
+}
+
+// upsertReason is why the forwards module's upsert answers one row.
+const upsertReason = "its one VALUES row is inserted, or on its key's conflict the stored row is updated with no WHERE; either is returned"
+
+// withOneRow is why the forwards module's WITH statement answers one row.
+const withOneRow = "its WITH binds one row, and the select over it has no FROM"
+
+// An error a handler hands a helper that hands it to the writer through its parameter keeps what
+// the path to the writer carries (testdata/forwards): a read's not-found the helper tests and
+// leaves is no 404, and one a route stop returns on the way is that stop's on its route. The 404
+// belongs to the routes whose walk runs the function that hands the writer the read's error, so
+// the read both routes run is a rule only where its error is answered. A sentinel the writer maps
+// only through a helper it decides through (one whose result replaces the error, one whose results
+// it tests) is a refusal with that helper's code; and an error that comes back through func
+// parameters of another package is followed into the function passed there, so a sentinel no
+// writer maps carries no refusal (POST /api/v2/forwards/validate reports nothing). A variable
+// assigned twice carries to a read only the values that reach it, and its test of pgx.ErrNoRows
+// holds where nothing assigns it after the test (claimRow is silent, reclaimRow is not), as does a
+// test through a helper of the package whose one return holds wherever the error is a not-found
+// (scanKey is silent, scanKeyTwice, whose helper needs a second condition, is not). A one-row
+// stop makes its statement's not-found the database's own (pinnedRow), also where the function
+// that runs the QueryRow hands the row to another's Scan (handedRow), and one whose statement was
+// edited after its pin is a fault, with the read's 404 (stalePinned). A read's not-found beneath
+// an entry of another package is a rule only where the walk runs the function that hands the
+// writer the error (indexer.Index logs it and is silent; indexer.ReadTitle is not). A statement
+// built at run time is held by a built-statement stop that pins the code that builds it
+// (builtTitle; fromKey, another caller of its builder, feeds it nothing, since a builder's
+// parameters bind to the arguments of the call the follow enters it by), and one
+// whose text takes a request's value cannot be pinned (builtLimited). A row
+// read again after an earlier read is held by a same-read stop where the route's judge reaches
+// the earlier read (POST /api/v2/forwards/reread), and is a fault where it does not. A same-read
+// stop holds an UPDATE ... RETURNING by its statement's hash (laterClaim), which a one-row stop
+// cannot hold (updatedPinned, a fault, with the read's 404). One of a statement built at run time
+// pins the code that builds it, and leans only on the same read function (builtRow) or on one
+// whose statement the same code builds: an earlier read of another statement is a fault
+// (builtOther). A site stop that pins the code that builds its function's statements holds the
+// read's not-found while that code hashes as pinned (upsertTitle), and is a fault after an edit
+// (upsertStale). judgeStep's own read of a step's target, which runs before every judge, is an
+// earlier read where it is the write's read again (stepRead), and not where it reads the row by
+// another statement (stepOther, a fault). A site stop of a code the census cannot read holds
+// each origin its function hands a writer, pinned once under its kind with a reason for the kind
+// (handleEncoded); an origin whose kind has no reason, and one no pin holds, are faults
+// (handleDecoded). The census follows a row to its QueryRow where it is handed straight from the
+// QueryRow into a helper of another package (indexer.HandedTitle), scanned into a slice its
+// function builds of local addresses and of its variadic parameter (scanInto, unread where a call
+// gives that parameter a destination that is not inert: handleSpreadNoted), scanned into the fields
+// a method lists (methodRow), and given by a QueryRow on each of two paths, each read pinned on
+// its own (twoPaths pins one statement, twoPathsPinned both).
+func TestAReadsNotFoundIsARuleOnlyWhereAWriterAnswersIt(t *testing.T) {
+	t.Parallel()
+	rows, decides, onerow := "internal/dispatch/api/rows.go", "internal/dispatch/api/decides.go", "internal/dispatch/api/onerow.go"
+	indexer, built, follows := "internal/dispatch/indexer/indexer.go", "internal/dispatch/api/built.go", "internal/dispatch/api/follows.go"
+	funcvalues, steps := "internal/dispatch/api/funcvalues.go", "internal/dispatch/indexer/steps.go"
+	titleStep := "the function literal at " + steps + ":52 in indexer.TitleStep (" + steps + ":52) 404 NOT_FOUND"
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(held(t, forwarded, "forwards")), linttest.Unmatched, apiTree),
+		reported(built, 112, checkStop, "api.upsertStale", "its site stop of NOT_FOUND pins the code that builds its statements as 0000000000000000, "+
+			"and that code now hashes to 908ca4aee3f99c6a"),
+		reported(built, 1, checkHeld, "call encoding/json.Unmarshal", "the origin pins of call encoding/json.Unmarshal hold none of these; "+
+			"the site stops now reach api.server.handleDecoded call encoding/json.Unmarshal error (1)"),
+		reported(built, 1, checkStop, "call encoding/json.Unmarshal", "a site stop of a code the census cannot read holds origins of this kind, which "+
+			"Census.Origins gives no reason"),
+		handler(built, 45, "POST /api/v2/forwards/limited", "api.builtLimited", "404 NOT_FOUND"),
+		reported(built, 45, checkStop, "api.builtLimited", "its built-statement stop 0000000000000000 cannot pin a statement it builds at run time, whose text takes "+
+			"the local count, which a result of a call gives in github.com/sjawhar/envoy/internal/dispatch/api.server.handleLimited, which no hash of code holds"),
+		reported(built, 80, checkStop, "api.builtOther", "its same-read stop of the statement built at run time as d68c9a273211de6a leans on api.earlierTitle, "+
+			"which is neither the same read function nor a read whose statement the same code builds"),
+		handler(decides, 33, "POST /api/v2/forwards/retired", "api.checkRetired", "409 ISSUE_CLOSED"),
+		handler(decides, 40, "POST /api/v2/forwards/run", "api.checkSchema", "409 DOC_SCHEMA"),
+		handler(decides, 40, "POST /api/v2/forwards/schema", "api.checkSchema", "409 DOC_SCHEMA"),
+		handler(follows, 25, "POST /api/v2/forwards/spread-row", "api.scanInto", "404 NOT_FOUND"),
+		handler(follows, 60, "POST /api/v2/forwards/spread-noted", "api.server.handleSpreadNoted", "a code it cannot read"),
+		handler(follows, 73, "POST /api/v2/forwards/method-row", "api.methodRow", "404 NOT_FOUND"),
+		handler(follows, 86, "POST /api/v2/forwards/two-paths", "api.twoPaths", "404 NOT_FOUND"),
+		handler(funcvalues, 21, "POST /api/v2/forwards/flusher", "api.server.handleFlusher", "a code it cannot read"),
+		handler(funcvalues, 69, "POST /api/v2/forwards/open-step", "api.server.handleOpenStep", "a code it cannot read"),
+		handler(onerow, 138, "POST /api/v2/forwards/keyed-twice", "api.scanKeyTwice", "404 NOT_FOUND"),
+		handler(onerow, 167, "POST /api/v2/forwards/updated", "api.updatedPinned", "404 NOT_FOUND"),
+		reported(onerow, 167, checkStop, "api.updatedPinned", "its one-row stop pins the statement 875b7d91512fb180, which a one-row stop cannot hold"),
+		handler(onerow, 40, "POST /api/v2/forwards/reclaim", "api.reclaimRow", "404 NOT_FOUND"),
+		handler(onerow, 71, "POST /api/v2/forwards/stale", "api.stalePinned", "404 NOT_FOUND"),
+		reported(onerow, 71, checkStop, "api.stalePinned", "its one-row stop pins the statement f0528dc1d8f1d357, which no read of one row in it runs; "+
+			"the statements of its reads a one-row stop can pin (a SELECT, or an INSERT ... RETURNING of one VALUES row with no ON CONFLICT) hash to 95fcf424d331c193"),
+		handler(rows, 15, "POST /api/v2/forwards/answered", "api.readTitle", "404 NOT_FOUND"),
+		handler(rows, 48, "POST /api/v2/forwards/uncut", "api.readCount", "404 NOT_FOUND"),
+		reported("internal/dispatch/api/sameread.go", 16, checkStop, "api.laterName", "POST /api/v2/forwards/reread-unjudged: its same-read stop of the statement "+
+			"5d8ce4eb86c50a77 leans on api.earlierTitle, which the route's judge does not reach"),
+		reported("internal/dispatch/api/sameread.go", 74, checkStop, "api.stepOther", "POST /api/v2/forwards/step-other: its same-read stop of the statement "+
+			"5d8ce4eb86c50a77 leans on api.stepRead, which the route's judge does not reach"),
+		handler(indexer, 14, "POST /api/v2/forwards/titled", "indexer.ReadTitle", "404 NOT_FOUND; beneath it indexer.ReadTitle ("+indexer+":14) 404 NOT_FOUND"),
+		handler(indexer, 35, "POST /api/v2/forwards/handed-title", "indexer.HandedTitle", "404 NOT_FOUND; beneath it indexer.scanTitle ("+indexer+":27) 404 NOT_FOUND"),
+		handler(steps, 122, "POST /api/v2/forwards/queued-step", "indexer.QueuedStep", "404 NOT_FOUND; beneath it "+titleStep),
+		handler(steps, 167, "POST /api/v2/forwards/kind-step", "indexer.KindStep", "404 NOT_FOUND; beneath it the function literal at "+steps+
+			":160 in package indexer ("+steps+":160) 404 NOT_FOUND"),
+		handler(steps, 20, "POST /api/v2/forwards/titler", "indexer.poolTitler.Title", "404 NOT_FOUND; beneath it indexer.poolTitler.Title ("+steps+":20) 404 NOT_FOUND"),
+		handler(steps, 51, "POST /api/v2/forwards/captured-here", "indexer.TitleStep", "404 NOT_FOUND; beneath it "+titleStep),
+		handler(steps, 59, "POST /api/v2/forwards/returned-step", "indexer.ReturnedStep", "404 NOT_FOUND; beneath it "+titleStep),
+		handler(steps, 71, "POST /api/v2/forwards/receiver-step", "indexer.ReceiverStep", "404 NOT_FOUND; beneath it "+titleStep),
+		handler(steps, 82, "POST /api/v2/forwards/captured-step", "indexer.UsesCaptured", "404 NOT_FOUND; beneath it "+titleStep),
+		handler(steps, 99, "POST /api/v2/forwards/stored-step", "indexer.StoredStep", "404 NOT_FOUND; beneath it the function literal at "+steps+
+			":92 in indexer.newStepper ("+steps+":92) 404 NOT_FOUND"),
+	)
+}
+
+// readFirstCensus is the readfirst module's census: the calls its routes may make before their
+// read check.
+var readFirstCensus = Census{RowIndependent: map[string]string{
+	"api.server.requireAuthenticated":            "it refuses a request with no credential",
+	"api.requireUUIDPath":                        "it refuses a path id that is no UUID",
+	"api.server.writeHandlerError":               "it writes the error its caller hands it",
+	"api.heldRequestKey.answeredBeforeReadCheck": "a kept answer made before the read check passed read no row",
+}}
+
+// The READ-FIRST rule reads each route of rowsHiddenByHandler (testdata/readfirst) and the keyed
+// layer's answer from a held key: a read check that comes first in the handler, or in the worker a
+// handler calls after its request's shape alone, is found, and Census.Held pins it; an existence
+// check a helper makes before the read check, a refusal by the row a worker of a comment, a
+// message, an ask or a result makes before it, a KEY_REUSED refusal before it, and a route with no
+// read check are reported.
+func TestEachHiddenRowRouteReadsItsRowAfterItsReadCheck(t *testing.T) {
+	t.Parallel()
+	file := "internal/dispatch/api/readfirst.go"
+	first := "comes before its read check (api.server.requireCallerReads): only the request's shape and the caller's class and scopes may come first"
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "readfirst"), newAnalyzer(held(t, readFirstCensus, "readfirst")), linttest.Unmatched, apiTree),
+		reported(file, 100, checkRule, "api.server.putAskStateV2", "PUT /api/v2/asks/{id}/state: no read check (api.server.requireCallerReads) comes first in its handler"),
+		reported(file, 104, checkRule, "api.server.putAskStateV2", "a call of api.server.loadRow "+first),
+		reported(file, 140, checkRule, "api.server.reopenCommentAs", "a call of api.server.loadRow "+first),
+		reported(file, 145, checkRule, "api.server.reopenCommentAs", "a call of api.reopenRefusal "+first),
+		reported(file, 171, checkRule, "api.server.editMessageAs", "a call of api.server.messageDeleted "+first),
+		reported(file, 190, checkRule, "api.server.recordAnswer", "a call of api.server.askClosed "+first),
+		reported(file, 211, checkRule, "api.server.retractCheckResultAs", "a call of api.server.loadRow "+first),
+		reported(file, 241, checkRule, "api.server.answerHeldKey", "a call of api.server.refuseKeyed "+first),
+		reported(file, 4, checkInput, "access.CredentialCovers", ""),
+		reported(file, 4, checkInput, "api.goingToolRoutesV2", ""),
+		reported(file, 4, checkInput, "api.handlerErrorWriters", ""),
+		reported(file, 4, checkInput, "api.refuseMissingScope", ""),
+		reported(file, 4, checkInput, "api.server.judgeStep", ""),
+		reported(file, 4, checkInput, "api.server.routeLayers", ""),
+		reported(file, 4, checkInput, "api.viewerReads", ""),
+		reported(file, 4, checkInput, "apicode", ""),
+		reported(file, 4, "matrix", "capabilityMatrixStates", ""),
+		reported(file, 78, checkRule, "api.server.requireRowThenReadV2", "a call of api.server.requireRowV2 "+first),
+	)
+}
+
+// The module-wide checks read every package the server links (testdata/forwards' cmd/dispatch):
+// in a package that package api's program does not hold, the server's pass reports a change to a
+// package-level variable of a package outside the module that can hand it code of the module, but
+// not a lock's, an assignment of a package-level error of the module after its declaration, a
+// type that implements context.Context with an Err of its own while no type of package api's
+// program does (a type that only embeds a context is none), a conversion to an interface whose
+// calls package api's pass follows, a write of a variable that program writes func values into,
+// and a call of a function of that program that writes its parameter there.
+func TestTheServedProgramIsCheckedWhole(t *testing.T) {
+	t.Parallel()
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "forwards"), newAnalyzer(forwarded), linttest.Unmatched, serverTree),
+		"cmd/dispatch: cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: internal/dispatch/served.erringContext implements context.Context with an Err of its own",
+		"cmd/dispatch: cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it converts internal/dispatch/served.titler to internal/dispatch/indexer.Titler",
+		"cmd/dispatch: cmd/dispatch/main.go:3: capabilitycensus: rule: internal/dispatch/served: it writes internal/dispatch/indexer.OnTitle",
+		"cmd/dispatch: internal/dispatch/served/served.go:18: capabilitycensus: rule: served.installTransport: it changes net/http.DefaultTransport",
+		"cmd/dispatch: internal/dispatch/served/served.go:27: capabilitycensus: rule: served.resetServed: it assigns internal/dispatch/served.ErrServed",
+		"cmd/dispatch: internal/dispatch/served/served.go:50: capabilitycensus: rule: served.install: it calls indexer.Queue.Add, which writes internal/dispatch/indexer.Queue.steps",
 	)
 }
 
@@ -159,8 +389,9 @@ func TestWhileNoJudgeReachesARuleEachIsReported(t *testing.T) {
 func TestOnceEachJudgeReachesWhatAJudgeMayOnlyTheWrongOnesAreReported(t *testing.T) {
 	t.Parallel()
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, planted, "full")), linttest.Unmatched, apiTree),
-		persisting[0], persisting[1], persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
+		fallbacks[0], persisting[0], persisting[1], persisting[2], persisting[3], persisting[4], persisting[5], persisting[6],
 		reported(census, 6, "matrix", states, noMatrix),
+		fallbacks[1],
 		reported(judges, 55, "atcall", "api.server.judgeA", "names at-call api.writeRefusalDirectly, which takes an http.ResponseWriter"),
 		reported(judges, 56, "atcall", "api.server.judgeA", "names at-call api.noRefusal, a function of package api that makes no refusal"),
 		reported(judges, 57, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet, an entry of another package whose walk reaches no rule"),
@@ -199,7 +430,7 @@ func TestAStaleStopIsReported(t *testing.T) {
 			AtCall: "api.checkProvedByCI"},
 	})
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "full"), newAnalyzer(held(t, stale, "full")), linttest.Unmatched, apiTree),
-		persisting[0], persisting[1],
+		fallbacks[0], persisting[0], persisting[1],
 		reported(census, 259, "stop", "api.server.handleB", "the site stop of its function literal that makes ISSUE_CLOSED names 0 literals, want 1"),
 		reported(census, 259, "stop", "api.server.handleB", "the site stop of its refusals of ISSUE_CLOSED counts 0, and it makes 0"),
 		persisting[2],
@@ -215,6 +446,7 @@ func TestAStaleStopIsReported(t *testing.T) {
 		reported(census, 6, "stop", "api.renamedAway", routeA+": the route stop names no function"),
 		reported(census, 6, "stop", "api.renamedAway", "the walk stop names no function"),
 		reported(census, 6, "stop", "api.server.renamedAway", "the site stop names no function"),
+		fallbacks[1],
 		reported(judges, 55, "atcall", "api.server.judgeA", "names at-call api.writeRefusalDirectly"),
 		reported(judges, 56, "atcall", "api.server.judgeA", "names at-call api.noRefusal"),
 		reported(judges, 57, "atcall", "api.server.judgeA", "names at-call plantstore.Store.Quiet"),
@@ -228,6 +460,7 @@ func TestAStaleStopIsReported(t *testing.T) {
 // a refusal, a caller or a test of an error it does not hold, and a Drops stop of each signature
 // that fits the type rule or carries an error out.
 var counted = Census{
+	StatusAnswerers: answerers,
 	Walk: map[string]WalkStop{
 		"api.decodeBody":         {Kind: Holds, Reason: "the decoder judges the request's shape, and judgeStep decodes the step's body through it"},
 		"api.answerWriter.begin": {Kind: Holds, Reason: "the drain's answer to a body past the route's limit, which decodeBody refuses too"},
@@ -245,6 +478,7 @@ var counted = Census{
 	},
 	Sites: map[string]map[string]SiteStop{
 		"api.server.createProject": {"PROJECT_EXISTS": {Count: 1, Reason: "the unique index's own branch, the answer to a race after the write read the row it guards"}},
+		"api.server.handleB":       {"": {Count: 1, Reason: "the errgroup's Wait answers the first error of readBoth's work, whose refusals the walk counts where that work makes them"}},
 	},
 	Literals: []LiteralStop{{In: "api.server.retryWrite", Code: "PARENT_CONTENDED", Count: 1, Reason: "a bounded retry whose target moved at every attempt"}},
 	Routes: map[string]map[string]RouteStop{
@@ -260,7 +494,7 @@ var counted = Census{
 // walk-stopped method, beneath a route-stopped entry, of a site stop's code in its function and of
 // a literal stop's code in its literal; a refusal recoded under a walk stop; a new caller of a
 // walk-stopped function; a test of an error, one call above a route-stopped entry, against a type
-// that maps to a code a refusal beneath it carries; a refusal inside a code writer; and a 403
+// that maps to a code a refusal beneath it carries; and a 403
 // beneath an entry a judge names at-call. A rule of a method beside a walk-stopped one, of a
 // function in the walk-stopped decoder's file, of the route layer that runs that decoder, of a
 // caller that passes a stopped function a 403 code, inside work an errgroup runs, and of a 403
@@ -291,7 +525,6 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 	}
 	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "stops"), newAnalyzer(held(t, counted, "stops")), linttest.Unmatched, apiTree),
 		handler(census, 110, stopsA, "api.server.handleA", "403 (no code)")+"; the handler makes it inline",
-		reported(census, 45, "held", "api.writeErrorAt", "the writer stop of api.writeErrorAt holds none of these; beneath it now api.writeErrorAt 400 INVALID_BODY (1)"+pinned),
 		reported(decode, 15, "rule", "api.server.readBody", "each covered route: the function literal at internal/dispatch/api/decode.go:15 in api.server.readBody "+
 			"403 ACTOR_SESSION_MISMATCH, from routeLayers, is not reached from judgeStep"),
 		reported(decode, 28, "held", "api.decodeBody", "the walk stop of api.decodeBody holds none of these; beneath it now caller api.previewBody (1)"+pinned),
@@ -329,11 +562,33 @@ func TestEachStopHoldsOnlyWhatItPins(t *testing.T) {
 func TestEachRuleWithNoStateInTheVerdictMatrixIsReported(t *testing.T) {
 	t.Parallel()
 	matrix := "internal/dispatch/api/capability_matrix_test.go"
-	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "matrix"), newAnalyzer(held(t, Census{}, "matrix")), linttest.Unmatched, apiTree),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "matrix"), newAnalyzer(held(t, Census{StatusAnswerers: answerers}, "matrix")), linttest.Unmatched, apiTree),
 		reported(matrix, 18, "matrix", "capabilityMatrixCase", "a capabilityMatrixCase whose tool or state is not written"),
 		reported(matrix, 30, "matrix", "api.refuseOne", "the state of api.refuseOne names dispatch_a/ghost, which no capabilityMatrixCase literal declares"),
 		reported(matrix, 33, "matrix", "api.refuseFour", "POST /api/v2/m/b: the states of api.refuseFour (dispatch_a/one) ask no tool bound to this route"),
 		reported(matrix, 35, "matrix", states, "a capabilityMatrixStates entry whose rule or state is not written"),
 		reported(census, 149, "matrix", "api.refuseTwo", "POST /api/v2/m/a: api.refuseTwo has no state in a capabilityMatrixStates literal"),
+		reported(census, 50, "rule", "api.server.writeHandlerError", "its fallback answers 409 ISSUE_CLOSED to an error none of its branches maps"),
 	)
+}
+
+// The tables whose triggers and rules the migrated-database test reads: every table a one-row or
+// a site stop names for its INSERT, and of those only a site stop's whose INSERT updates the row
+// it conflicts on for the update triggers and rules.
+func TestEachStoppedInsertNamesItsTableAndAnUpsertItsUpdates(t *testing.T) {
+	t.Parallel()
+	census := Census{
+		OneRow: map[string]map[string]OneRowStop{"api.insertRow": {"0000000000000000": {Insert: "rows"}}, "api.selectRow": {"0000000000000001": {}}},
+		Sites: map[string]map[string]SiteStop{
+			"api.upsertRow":  {"NOT_FOUND": {Count: 1, Insert: "upserts", Upsert: true}},
+			"api.insertOnce": {"NOT_FOUND": {Count: 1, Insert: "inserts"}},
+			"api.refuse":     {"ISSUE_CLOSED": {Count: 1}},
+		},
+	}
+	if got, want := census.insertTables(false), []string{"inserts", "rows", "upserts"}; !slices.Equal(got, want) {
+		t.Errorf("the INSERT stops name %q, want %q", got, want)
+	}
+	if got, want := census.insertTables(true), []string{"upserts"}; !slices.Equal(got, want) {
+		t.Errorf("the upsert stops name %q, want %q", got, want)
+	}
 }

@@ -214,6 +214,13 @@ type keyedRoute struct {
 	// reread is the route's row of keyedRereads, which keyedWrites sets; nil for a route that
 	// rereads no post.
 	reread keyedReread
+	// readsRow is the hidden-row check (requireCallerReads) of a route whose handler answers a row
+	// its caller may not read as an id no row has (rowsHiddenByHandler), which keyedWrites sets:
+	// answerHeldKey asks it before every answer from a key that shows the row or reads it again - a
+	// kept answer made after that check passed, a recovery point, a committed write - so a caller
+	// that may no longer read the row gets the answer of an id no row has, never the answer of a
+	// write it made while it could, nor the row as it stands. Nil for every other route.
+	readsRow func(w http.ResponseWriter, r *http.Request) bool
 }
 
 // keyedReplays lists the /api/v1 routes whose write commits a recovery point: writes that also
@@ -413,6 +420,32 @@ func keepKeyedFailure(ctx context.Context) {
 	}
 }
 
+// readCheckPassedKey carries a keyed run's flag that its route's read check passed
+// (markReadCheckPassed) from keyedWrites to its handler.
+type readCheckPassedKey struct{}
+
+// markReadCheckPassed marks the keyed run ctx carries as one whose route's read check
+// (requireCallerReads) passed: an answer the run makes from here on is kept as made after that
+// check, so a repeat under its key asks the check again before it is answered from the key
+// (heldRequestKey.answeredBeforeReadCheck). A request without a key carries no flag.
+func markReadCheckPassed(ctx context.Context) {
+	if passed, ok := ctx.Value(readCheckPassedKey{}).(*atomic.Bool); ok {
+		passed.Store(true)
+	}
+}
+
+// replayedRefusal is the writer a repeat's read check (keyedRoute.readsRow) refuses a row its
+// caller may not read through: the refusal says it was replayed (Idempotency-Replayed), as the
+// kept answer of a request for an id no row has, repeated under its own key, does.
+type replayedRefusal struct{ http.ResponseWriter }
+
+func (w replayedRefusal) WriteHeader(status int) {
+	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w replayedRefusal) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 // resolvedCallerKey carries a caller already decided to the layers behind it, so optionalActor
 // neither verifies one bearer twice in a request nor presents one DPoP proof twice: keyedWrites
 // resolves before its handler, and decideBrokerToken decides a DPoP presentation before any of
@@ -476,6 +509,11 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		run = s.slowedByTestHook(handler)
 	}
 	base := keyedRoute{replay: mounted.Replay, reread: mounted.Reread, resumes: mounted.Resumes, refuse: mounted.RefuseKey}
+	if missing, hides := rowsHiddenByHandler[method+" "+pattern]; hides {
+		base.readsRow = func(w http.ResponseWriter, r *http.Request) bool {
+			return s.requireCallerReads(replayedRefusal{w}, r, missing(r.PathValue("id")), mounted.ProjectOf)
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := base
 		if mounted.KeyedFor != nil {
@@ -586,17 +624,20 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 			}
 		}()
 		// keepsFailure is the run's flag that a 5xx it answers is its key's answer, which its
-		// handler sets (keepKeyedFailure).
-		var keepsFailure atomic.Bool
+		// handler sets (keepKeyedFailure); readChecked is its flag that its route's read check
+		// passed (markReadCheckPassed).
+		var keepsFailure, readChecked atomic.Bool
 		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
+		runs = context.WithValue(runs, readCheckPassedKey{}, &readChecked)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		run(answer, r.WithContext(runs))
 		// The lease stops moving before the answer is kept, so a renewal never lands on a row the
 		// answer released and holds a repeat at KEY_IN_FLIGHT for a lease it no longer has.
 		stopRenewing()
 		running.Store(false)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load())
+		answeredBeforeReadCheck := route.readsRow != nil && !readChecked.Load()
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer, keepsFailure.Load(), answeredBeforeReadCheck)
 		settled = true
 		answer.deliver()
 	}
@@ -986,23 +1027,27 @@ func takeFilePickerUpload(headers http.Header) filePickerUpload {
 // from the headers. It holds no time of the key's claim: whether a delete ended the key's answer
 // is not timed against it (answerEndedByDelete says why).
 // finished is the recovery point's mark that every step ran (keyedRoute.resumes).
+// answeredBeforeReadCheck is whether the key's kept answer was made before its route's read check
+// passed (markReadCheckPassed): a refusal that reads no row, which a repeat is answered as it is.
+// It is false for every other answer and for a key that holds none.
 type heldRequestKey struct {
-	digest           string
-	method           string
-	path             string
-	attempt          int
-	status           *int
-	headers          http.Header
-	linkValues       map[string][]string
-	filePickerUpload filePickerUpload
-	recipients       *model.WriteRecipients
-	response         []byte
-	kept             bool
-	recovery         json.RawMessage
-	finished         bool
-	committed        bool
-	lapsed           bool
-	expired          bool
+	digest                  string
+	method                  string
+	path                    string
+	attempt                 int
+	status                  *int
+	headers                 http.Header
+	linkValues              map[string][]string
+	filePickerUpload        filePickerUpload
+	recipients              *model.WriteRecipients
+	response                []byte
+	kept                    bool
+	recovery                json.RawMessage
+	finished                bool
+	committed               bool
+	lapsed                  bool
+	expired                 bool
+	answeredBeforeReadCheck bool
 }
 
 // keyState is what a repeat finds its key holding, decided once from the row (heldRequestKey.state)
@@ -1168,8 +1213,8 @@ func (s *server) claimRequestKey(
 		claim = requestKeyClaim{login: login, key: key}
 		recovery = nil
 		err := pool.QueryRow(ctx, `
-			insert into request_keys (login, idempotency_key, request_digest, method, path)
-			values ($1, $2, $3, $4, $5)
+			insert into request_keys (login, idempotency_key, request_digest, method, path, answered_before_read_check)
+			values ($1, $2, $3, $4, $5, false)
 			on conflict do nothing
 			returning attempt
 		`, login, key, digest, r.Method, r.URL.Path).Scan(&claim.attempt)
@@ -1245,11 +1290,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
 		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
-		       created_at < now() - make_interval(secs => $4)
+		       created_at < now() - make_interval(secs => $4),
+		       answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.digest, &held.method, &held.path, &held.attempt, &held.status, &held.headers,
 		&held.response, &held.kept, &held.recovery, &held.finished, &held.committed, &held.lapsed, &held.expired,
+		&held.answeredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return held, false, nil
@@ -1269,8 +1316,15 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 // request still running told so, and a write that landed and lost its answer said to have landed.
 // A key past its window and one whose holder died with nothing committed answer nothing: the
 // repeat runs the request there. route is the route's keyedRoute, whose replay answers a recovery
-// point, whose reread a kept post (nil for a route that rereads no post), and whose refuse a
-// refusal.
+// point, whose reread a kept post (nil for a route that rereads no post), whose refuse a refusal,
+// and whose readsRow, where it has one, is asked before every answer that shows the row or reads
+// it again: a kept answer made after that check passed, a recovery point and a committed write.
+// A caller that may no longer read the row is answered as a request for an id no row has is,
+// repeated under its own key: replayed (replayedRefusal). Every other answer reads the key's own
+// row alone and is given as it is, so an id no row holds is answered under its key as before: a
+// different request is refused KEY_REUSED, which names the caller's own earlier request, a first
+// request still running is told so, and a kept answer made before the check passed, a refusal
+// that reads no row (heldRequestKey.answeredBeforeReadCheck), is replayed.
 //
 // A recovery replay answers what the write made as it stands now and keeps beside it the
 // replayKeptMembers of the stored answer (writeRefreshed), or, for an upload, the stored answer
@@ -1283,12 +1337,26 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
-	switch state {
-	case keyReused:
+	switch {
+	case state == keyReused:
 		// Nothing ran under this request, and the row's point is another request's: it names none.
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
 			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+		return true
+	case state == keyInFlight:
+		s.writeKeyInFlight(w, r, route, key, held.recovery)
+		return true
+	case state == keyAnswered && held.answeredBeforeReadCheck:
+		s.replayAnswer(w, r, route, held)
+		return true
+	case state == keyExpired, state == keyAbandoned:
+		return false
+	}
+	if route.readsRow != nil && !route.readsRow(w, r) {
+		return true
+	}
+	switch state {
 	case keyRecovered:
 		// A route that resumes answers from its point (replayStatusChange), whose answer holds no
 		// post, so no delete is read for its stored answer: the replay takes from that answer
@@ -1309,14 +1377,10 @@ func (s *server) answerHeldKey(
 		route.replay(w, r, held, stored)
 	case keyAnswered:
 		s.replayAnswer(w, r, route, held)
-	case keyInFlight:
-		s.writeKeyInFlight(w, r, route, key, held.recovery)
 	case keyCommitted:
 		// The holder committed its write and its process died, or it failed, before its answer
 		// was kept: running the request again would make the write twice.
 		s.writeKeyCommitted(w, r, route, key, held)
-	default:
-		return false
 	}
 	return true
 }
@@ -1745,8 +1809,10 @@ func storedAnswer(status int, body []byte, keepsFailure bool) bool {
 // its recovery point) when the request committed a write, and runs it again when it did not. The
 // answer is kept with the values the handler recorded on r for a /api/v1 answer's Link and with
 // the facts of a marked file-picker upload. Neither is part of the stored answer's public headers.
+// answeredBeforeReadCheck is whether the route has a read check that had not passed when the
+// handler answered (heldRequestKey.answeredBeforeReadCheck), kept beside the answer.
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure bool,
+	ctx context.Context, r *http.Request, claim requestKeyClaim, answer *keyedAnswer, keepsAnswer, keepsFailure, answeredBeforeReadCheck bool,
 ) {
 	status := answer.finalStatus()
 	if !storedAnswer(status, answer.body.Bytes(), keepsFailure) || !keepsAnswer {
@@ -1777,9 +1843,9 @@ func (s *server) settleRequestKey(
 		}
 	}
 	if _, err := s.deps.Store.Pool.Exec(bookkeeping, `
-		update request_keys set status = $4, headers = $5, response = $6, leased_at = null
+		update request_keys set status = $4, headers = $5, response = $6, leased_at = null, answered_before_read_check = $7
 		where login = $1 and idempotency_key = $2 and attempt = $3 and status is null
-	`, claim.login, claim.key, claim.attempt, status, headers, response); err != nil {
+	`, claim.login, claim.key, claim.attempt, status, headers, response, answeredBeforeReadCheck); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }

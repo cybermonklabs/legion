@@ -19,7 +19,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"is the person's act, recorded as the person the credential acts for, and a token the secrets broker minted " +
 			"for a person's pod, which acts for its person but is not the person, is refused it, 403 PERSON_POD_TOKEN. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it. An ask that is not open is 409 ASK_NOT_OPEN, an approval " +
-			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED; 404 ASK_NOT_FOUND.",
+			"request's wording 409 ASK_KIND_FIXED, an ask on a closed issue 409 ISSUE_CLOSED. 404 ASK_NOT_FOUND for an " +
+			"id no ask has and, before every rule over what the stored ask holds, for an ask the caller may not read: " +
+			"one of a project it does not read, or of an agent's conversation that the conversation's rule does not " +
+			"let it read.",
 		Handler:  s.editAskV2,
 		Resource: "asks", Kind: kindItem, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: editAskV2Input{}},

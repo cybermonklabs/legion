@@ -122,6 +122,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		return handler
 	}
 	entry := *route.IDs
+	_, hides := rowsHiddenByHandler[route.Method+" "+route.Pattern]
 	return func(w http.ResponseWriter, r *http.Request) {
 		canonicalizeUUIDPath(r, "id")
 		id, blockID := shortIDs(entry, r)
@@ -144,9 +145,11 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and so do the
 		// projects the request's credential reads (refs.Viewer.Projects), read here once for the
 		// request through requestViewer, which answers every later read of them on the request
-		// from this one; and whether a direct message's first line is listed among the
-		// candidates: a person reads any, and a bearer the conversations the session it names in
-		// ?session= is in, the claim the message routes already read. A route the decoder reads
+		// from this one, and, on a route whose handler hides a row of no project its caller may
+		// not read (rowsHiddenByHandler), the rule of that row's conversation
+		// (refs.Viewer.Conversations); and whether a direct message's first line is listed among
+		// the candidates: a person reads any, and a bearer the conversations the session it names
+		// in ?session= is in, the claim the message routes already read. A route the decoder reads
 		// names the session it decoded (requestSession, R4); every other route reads it off the
 		// raw query, as it always did.
 		projects, err := s.requestViewer(r.Context())
@@ -154,7 +157,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: projects}
+		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins, Projects: projects, Conversations: hides}
 		missing, err := s.resolveShortIDs(r.Context(), s.deps.Store.Pool, entry, r, r.SetPathValue, id, blockID, actor.Recorded(), viewer)
 		switch {
 		case err != nil:
@@ -258,7 +261,8 @@ func (s *server) resolveStepPrefixes(ctx context.Context, q queryer, caller rule
 	if id == "" && blockID == "" {
 		return true, nil
 	}
-	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: caller.viewer}
+	_, hides := rowsHiddenByHandler[route.Method+" "+route.Pattern]
+	viewer := refs.Viewer{Human: caller.human, Origins: s.deps.Origins, Projects: caller.viewer, Conversations: hides}
 	set := func(name, value string) { resolved[name] = value }
 	missing, err := s.resolveShortIDs(ctx, q, *route.IDs, resolved, set, id, blockID, caller.actor.Recorded(), viewer)
 	return missing == nil && err == nil, err

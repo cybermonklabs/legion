@@ -1,13 +1,19 @@
+returns api.server.keptFailurePinned	api.server.keptFailurePinned returns field api.server.keptPinned error	1
 walk api.fillFailures	api.refuseRow 409 ISSUE_CLAIMED	1
 walk api.fillFailures	caller api.server.handleSliceElement	1
+walk api.readPrintable	caller api.server.handleStringer	1
+walk api.readRetired	api.readRetired 409 ISSUE_CLOSED	2
+walk api.readRetired	caller api.server.handlePointerError	1
 walk api.recordPackage	api.refuseRow 409 ISSUE_CLAIMED	1
 walk api.recordPackage	caller api.server.handlePackageVar	1
+walk api.server.keptFailure	caller api.server.handleKept	1
+walk api.server.keptFailurePinned	caller api.server.handleKeptPinned	1
 walk api.server.recordFailure	api.refuseRow 409 ISSUE_CLAIMED	1
 walk api.server.recordFailure	caller api.server.handleStoredField	1
 walk api.server.recordUnread	api.refuseRow 409 ISSUE_CLAIMED	1
 walk api.server.recordUnread	caller api.server.handleStoredField	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
-writer api.server.writeHandlerError	api.server.writeHandlerError 400 INVALID_BODY	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 ISSUE_CLOSED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 PRECONDITION_FAILED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 413 REQUEST_TOO_LARGE	1
 writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1
-writer api.writeError	api.writeError a code it cannot read	1
-writer api.writeErrorAt	api.writeErrorAt a code it cannot read	1

@@ -1124,11 +1124,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	var reopenedArtifactName string
 	if replyRoot != nil {
 		root := *replyRoot
-		// A reply reopens a resolved root, except a decided suggestion's: accepting or rejecting
-		// it is final, so the reply joins the thread and leaves who decided it, and when, as they
-		// were.
-		decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
-		if root.Resolved && !decided {
+		if replyReopensRoot(root) {
 			if err := queueExec(ledger, `
 				update comments
 				set resolved = false, resolved_by = null, resolved_at = null
@@ -1355,6 +1351,14 @@ func (s *server) queueIssueComment(
 	}
 	created, err := s.queueCommentCreated(ctx, tx, ledger, owner, &comment, "", commentThreadTarget{}, "", references, commentResolution{}, stored, reads)
 	return created, body, err
+}
+
+// replyReopensRoot is whether a reply reopens its thread's root: a resolved root reopens, except a
+// decided suggestion's, since accepting or rejecting it is final, so the reply joins the thread and
+// leaves who decided it, and when, as they were.
+func replyReopensRoot(root model.Comment) bool {
+	decided := root.Suggestion != nil && root.Suggestion.Accepted != nil
+	return root.Resolved && !decided
 }
 
 // commentRowID is the id of a new comment, made before its row is queued: a version 4 UUID in the

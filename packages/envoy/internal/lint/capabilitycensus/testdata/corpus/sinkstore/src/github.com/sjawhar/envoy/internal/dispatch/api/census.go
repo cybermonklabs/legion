@@ -20,6 +20,12 @@ type server struct {
 	lastValue     any
 	lastCode      apicode.Code
 	lastErr       error
+	rangeErr      error
+	attempt       func() error
+	fallback      func() error
+	relay         func() error
+	kept          error
+	keptPinned    error
 }
 
 type apiRoute struct{ Handler http.HandlerFunc }
@@ -65,7 +71,20 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apiErr.code, apiErr.message)
 		return
 	}
-	writeError(w, r, apicode.InvalidBody, err.Error())
+	var retired *retiredError
+	if errors.As(err, &retired) {
+		writeError(w, r, apicode.IssueClosed, err.Error())
+		return
+	}
+	if errors.Is(err, errMarkGone) {
+		writeError(w, r, apicode.PreconditionFailed, err.Error())
+		return
+	}
+	if errors.Is(err, errUploadTooLarge) {
+		writeError(w, r, apicode.RequestTooLarge, err.Error())
+		return
+	}
+	writeError(w, r, apicode.InternalError, "internal server error")
 }
 
 var handlerErrorWriters = map[string]bool{}
@@ -101,6 +120,30 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/sinkstore/channel", (*server).judgeChannel)
 	declareCapabilityJudge("POST /api/v2/sinkstore/recovered", (*server).judgeRecovered)
 	declareCapabilityJudge("POST /api/v2/sinkstore/followed", (*server).judgeFollowed)
+	declareCapabilityJudge("POST /api/v2/sinkstore/pointer-error", (*server).judgePointerError)
+	declareCapabilityJudge("POST /api/v2/sinkstore/stringer", (*server).judgeStringer)
+	declareCapabilityJudge("POST /api/v2/sinkstore/wrap-w", (*server).judgeWrapW)
+	declareCapabilityJudge("POST /api/v2/sinkstore/wrap-v", (*server).judgeWrapV)
+	declareCapabilityJudge("POST /api/v2/sinkstore/range", (*server).judgeRange)
+	declareCapabilityJudge("POST /api/v2/sinkstore/decode", (*server).judgeDecode)
+	declareCapabilityJudge("POST /api/v2/sinkstore/retry", (*server).judgeRetry)
+	declareCapabilityJudge("POST /api/v2/sinkstore/spread", (*server).judgeSpread)
+	declareCapabilityJudge("POST /api/v2/sinkstore/kept", (*server).judgeKept)
+	declareCapabilityJudge("POST /api/v2/sinkstore/kept-pinned", (*server).judgeKeptPinned)
+	declareCapabilityJudge("POST /api/v2/sinkstore/group-wait", (*server).judgeGroupWait)
+	declareCapabilityJudge("POST /api/v2/sinkstore/any-field-decode", (*server).judgeAnyFieldDecode)
+	declareCapabilityJudge("POST /api/v2/sinkstore/field-unmarshaler", (*server).judgeFieldUnmarshaler)
+	declareCapabilityJudge("POST /api/v2/sinkstore/marked-claim", (*server).judgeMarkedClaim)
+	declareCapabilityJudge("POST /api/v2/sinkstore/claim-envelope", (*server).judgeClaimEnvelope)
+	declareCapabilityJudge("POST /api/v2/sinkstore/stamped", (*server).judgeStamped)
+	declareCapabilityJudge("POST /api/v2/sinkstore/format", (*server).judgeFormat)
+	declareCapabilityJudge("POST /api/v2/sinkstore/plain-errorf", (*server).judgePlainErrorf)
+	declareCapabilityJudge("POST /api/v2/sinkstore/printed-sentinel", (*server).judgePrintedSentinel)
+	declareCapabilityJudge("POST /api/v2/sinkstore/indexed-wrap", (*server).judgeIndexedWrap)
+	declareCapabilityJudge("POST /api/v2/sinkstore/stale-mark", (*server).judgeStaleMark)
+	declareCapabilityJudge("POST /api/v2/sinkstore/context-err", (*server).judgeContextErr)
+	declareCapabilityJudge("POST /api/v2/sinkstore/retry-fallback", (*server).judgeRetryFallback)
+	declareCapabilityJudge("POST /api/v2/sinkstore/retry-relay", (*server).judgeRetryRelay)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

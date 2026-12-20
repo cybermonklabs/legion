@@ -49,7 +49,7 @@ func (row corpusRow) treeName() string {
 // Each task's last commit takes its own name out; r3-final deletes the list and its skip branch.
 var corpusTaskOrder = []string{"r3-drops", "r3-leaves", "r3-sink", "r3-layers", "r3-closed", "r3-writes"}
 
-var pendingTasks = []string{"r3-sink", "r3-layers", "r3-closed", "r3-writes"}
+var pendingTasks = []string{"r3-layers", "r3-closed", "r3-writes"}
 
 // The checks a row reports by, as the census names its reports (the first word of each), and
 // ckAdmitted for a row that stays silent.
@@ -381,6 +381,10 @@ type corpusTable struct {
 	// sites are the site stops, by function and code; literals the literal stops.
 	sites    map[string]map[string]corpusCount
 	literals []corpusLiteral
+	// oneRow are the one-row stops (r3-sink), by function and statement hash, each with its reason;
+	// built the built-statement stops, by function and the hash of the code that builds the statement.
+	oneRow map[string]map[string]string
+	built  map[string]map[string]string
 	// statusAnswerers name each function that answers a code's status (r3-sink), with its reason;
 	// statusReaders each function outside the module and how it reads its status ("argument 2",
 	// "404", "412 416"); noStatus each function outside the module that writes no status; and
@@ -557,7 +561,47 @@ var corpusRows = []corpusRow{
 	{task: "r3-sink", kind: "sink", form: "captured-var-answered", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "channel-receive-answered", check: ckRule, tree: "sinkstore"},
 	{task: "r3-sink", kind: "sink", form: "recovered-answered", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "pointer-error-answered", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "stringer-asserted-answered", check: ckRule, tree: "sinkstore"},
 	{task: "r3-corpus", kind: "sink", form: "admitted-followed-to-its-rule", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-corpus", kind: "sink", form: "admitted-wrap-w-mapped-sentinel", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "admitted-wrap-v-of-reached-refusal", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "range-literal-one-unfollowed", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "decode-over-bounded-body", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "admitted-retry-of-a-closed-field-func", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "retry-of-a-field-func-with-an-open-write", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "retry-of-a-parameter-field-func-with-an-open-argument", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "spread-of-an-appended-slice", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "holds-returns-kept-failure", check: ckHeld, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "admitted-holds-returns-kept-failure-pinned", check: ckAdmitted, tree: "sinkstore"},
+	// sinkwrap: a ResponseWriter wrapper whose status field is also stored from a row's value.
+	{task: "r3-sink", kind: "sink", form: "wrapper-status-from-row", check: ckRule, tree: "sinkwrap"},
+	// sinkstore: the forms that carry no mapped error (an error none of the writer's mappings can
+	// match is answered 500, no refusal), and the forms beside them that can carry one.
+	{task: "r3-sink", kind: "sink", form: "errgroup-wait-answered", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "unmarshal-any-field", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "unmarshal-field-unmarshaler", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "unmarshal-pointer-method-sentinel", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "unmarshal-promoted-method", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "admitted-unmarshal-time-field", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "errorf-format-not-constant", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "admitted-errorf-constant-no-wrap", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "admitted-errorf-verb-v-of-sentinel", check: ckAdmitted, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "errorf-indexed-wrap", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "is-method-matches-sentinel", check: ckRule, tree: "sinkstore"},
+	{task: "r3-sink", kind: "sink", form: "admitted-ctx-err", check: ckAdmitted, tree: "sinkstore"},
+	// One tree each, since each is a condition of the whole module: a second writer that maps by an
+	// error's message, a writer whose fallback refuses every error, a module type that implements
+	// context.Context, a module assignment to a package variable of net/http, and a reassigned mapped
+	// sentinel.
+	{task: "r3-sink", kind: "sink", form: "writer-maps-by-message", check: ckRule, tree: "sinkmsg"},
+	{task: "r3-sink", kind: "sink", form: "writer-fallback-refuses", check: ckRule, tree: "sinkfall"},
+	{task: "r3-sink", kind: "sink", form: "ctx-err-with-module-context", check: ckRule, tree: "sinkctx"},
+	{task: "r3-sink", kind: "sink", form: "default-transport-assigned", check: ckRule, tree: "sinkglobal"},
+	{task: "r3-sink", kind: "sink", form: "admitted-default-client-nil", check: ckAdmitted, tree: "sinkglobal"},
+	{task: "r3-sink", kind: "sink", form: "sentinel-reassigned", check: ckRule, tree: "sinkreassign"},
+	// A served package that package api does not import implements context.Context.
+	{task: "r3-sink", kind: "sink", form: "ctx-err-served-module-context", check: ckRule, tree: "sinkserved"},
 	// judgecarry, in a tree of its own since a tree has one judgeStep: judgeStep calls the route's
 	// judge through its parameter and drops the judge's error that errors.Is matches.
 	{task: "r3-closed", kind: "judgecarry", form: "judgestep-drops-judge", check: ckRule, tree: "judgestep"},
@@ -676,17 +720,17 @@ var corpusRows = []corpusRow{
 	{task: "r3-corpus", kind: "writes", form: "admitted-call-read", check: ckAdmitted},
 	// unread: a rule on a handler's own path that the census cannot read, and a call on a write's
 	// or a judge's walk that it cannot follow; each route of the tree plants one form.
-	{task: "r3-closed", kind: "unread", form: "ow30-func-from-map", check: ckUnread},
+	{task: "r3-closed", kind: "unread", form: "ow30-func-from-map", check: ckAdmitted},
 	{task: "r3-closed", kind: "unread", form: "ow31-interface-method", check: ckRule},
 	{task: "r3-corpus", kind: "unread", form: "ow32-three-helpers", check: ckRule},
-	{task: "r3-closed", kind: "unread", form: "method-value", check: ckUnread},
+	{task: "r3-closed", kind: "unread", form: "method-value", check: ckAdmitted},
 	{task: "r3-closed", kind: "unread", form: "generic-instantiation", check: ckUnread},
 	{task: "r3-closed", kind: "unread", form: "wg-go", check: ckRule},
 	{task: "r3-closed", kind: "unread", form: "goroutine-channel", check: ckRule},
 	{task: "r3-closed", kind: "unread", form: "judge-walk-unfollowed", check: ckUnread},
 	{task: "r3-closed", kind: "unread", form: "write-walk-unfollowed", check: ckUnread},
 	{task: "r3-corpus", kind: "unread", form: "admitted-param-callback", check: ckAdmitted},
-	{task: "r3-closed", kind: "unread", form: "param-callback-unnamed", check: ckUnread},
+	{task: "r3-closed", kind: "unread", form: "param-callback-unnamed", check: ckAdmitted},
 	{task: "r3-closed", kind: "unread", form: "param-callback-variable", check: ckUnread},
 	{task: "r3-closed", kind: "unread", form: "is-method", check: ckUnread},
 	{task: "r3-closed", kind: "unread", form: "stored-default-and-map", check: ckUnread},
@@ -735,6 +779,62 @@ var corpusRows = []corpusRow{
 	{task: "r3-closed", kind: "mapping", form: "sentinel-alias", check: ckRule},
 	{task: "r3-sink", kind: "mapping", form: "errnorows-body-row", check: ckRule},
 	{task: "r3-corpus", kind: "mapping", form: "admitted-errnorows-judged-read", check: ckAdmitted},
+	{task: "r3-corpus", kind: "mapping", form: "admitted-errnorows-tested-and-dropped", check: ckAdmitted},
+	// The same caller, with a destination whose own Scan can refuse: the rest of the error carries it.
+	{task: "r3-sink", kind: "mapping", form: "scan-into-module-scanner", check: ckRule},
+	// pgx.CollectRows answers its callback's error, and a batch's QueryRow reads as a read.
+	{task: "r3-sink", kind: "mapping", form: "collect-rows-module-callback", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "admitted-collect-rows-inert-callback", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "errnorows-batch-row", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "admitted-errnorows-batch-judged-read", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "admitted-errnorows-batch-tested-and-dropped", check: ckAdmitted},
+	// A module Row type is reached only from the Scan of a row whose origin is that type: rowparam
+	// hands one to a Row parameter, and rowdispatch declares one that no Scan's row comes from.
+	{task: "r3-sink", kind: "mapping", form: "row-parameter-module-row", check: ckRule, tree: "rowparam"},
+	{task: "r3-sink", kind: "mapping", form: "admitted-module-row-no-origin", check: ckAdmitted, tree: "rowdispatch"},
+	{task: "r3-sink", kind: "mapping", form: "admitted-row-parameter-database-row", check: ckAdmitted, tree: "rowdispatch"},
+	{task: "r3-sink", kind: "mapping", form: "admitted-collect-rows-pgx-rows", check: ckAdmitted, tree: "rowdispatch"},
+	// BeginTxFunc answers its callback's error.
+	{task: "r3-sink", kind: "mapping", form: "begin-tx-func-callback", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "admitted-begin-tx-func-database-error", check: ckAdmitted},
+	// The statement shapes that always answer one row, parsed; any other read can answer none.
+	{task: "r3-sink", kind: "mapping", form: "admitted-statement-scalar-now", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "statement-set-returning-no-from", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "admitted-statement-aggregate", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "statement-constant-where", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "statement-not-constant", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "admitted-errnorows-guarded-by-not-is", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "statement-set-returning-in-operator", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "statement-aggregate-for-update", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "errnorows-wrapped-past-equality-guard", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "errnorows-reassigned-under-not-is", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "statement-insert-on-conflict-do-nothing", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "statement-set-returning-over-aggregate", check: ckRule},
+	// A one-row stop pins its statement's parse tree: the same pin over limit 1 holds, over limit 0 fails.
+	{task: "r3-sink", kind: "mapping", form: "admitted-one-row-stop-pinned", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "one-row-stop-edited", check: ckStop},
+	// A judge that reads a row and then the row keyed from it reaches both reads' 404s.
+	{task: "r3-sink", kind: "mapping", form: "admitted-judge-reads-row-keyed-from-its-read", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "judge-skips-row-keyed-from-its-read", check: ckRule},
+	// A one-row stop is keyed at the function that runs the QueryRow, and holds the Scan of a helper
+	// it hands the row to; the same handoff of a row that can be missing reports.
+	{task: "r3-sink", kind: "mapping", form: "admitted-one-row-row-handed-to-helper", check: ckAdmitted},
+	{task: "r3-sink", kind: "mapping", form: "one-row-row-handed-no-stop", check: ckRule},
+	// builtsql: statements built at run time, held by a hash of the code that builds them.
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-stop-pinned", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-edited", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-const-edited", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-filter-from-request", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-stop-filter-from-callers", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-limit-from-request", check: ckStop},
+	// A builder's parameters bind to the followed call's arguments; only the stopped function's own
+	// parameters go to its callers.
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-builder-stored-as-func-value", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-argument-edited", check: ckStop},
+	{task: "r3-sink", kind: "builtsql", form: "admitted-built-builder-takes-stopped-parameter", check: ckAdmitted},
+	{task: "r3-sink", kind: "builtsql", form: "built-stop-builder-takes-request-parameter", check: ckStop},
+	{task: "r3-sink", kind: "mapping", form: "errnorows-tested-with-equality", check: ckRule},
+	{task: "r3-sink", kind: "mapping", form: "errnorows-tested-with-condition", check: ckRule},
 	// layers: one ordered layer table (route_layers.go) that routeLayers wraps from and judgeStep
 	// judges from, each row a table row or a wrapper changed from the admitted shape.
 	{task: "r3-corpus", kind: "layers", form: "admitted", check: ckAdmitted},
@@ -835,15 +935,81 @@ var corpusRows = []corpusRow{
 
 // corpusTables is each tree's census table.
 var corpusTables = map[string]corpusTable{
+	"sinkwrap": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkmsg": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkfall": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkctx": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkglobal": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkreassign": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"sinkserved": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"rowparam": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"rowdispatch": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+	},
+	"builtsql": {
+		statusAnswerers: frameStatusAnswerers,
+		resultOnlyFuncs: frameResultOnlyFuncs,
+		resultOnly:      frameResultOnly,
+		built: map[string]map[string]string{
+			"api.readBuiltPinned":   {"9d15bee3c1d96a6e": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readBuiltEdited":   {"70c1208ceec642b7": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readBuiltConst":    {"d9eea5bb61113fcb": "the subselect answers one row, and the constant's limit 1 keeps it"},
+			"api.readFilterRequest": {"0000000000000000": "count(*) answers one row whatever the filter"},
+			"api.readFilterCallers": {"5bcb2929e7c8d566": "count(*) answers one row whatever the filter"},
+			"api.readLimitRequest":  {"0000000000000000": "the subselect answers one row under a limit of at least 1"},
+			"api.readLimitOne":      {"3afce51ff0e205e5": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readLimitArgument": {"bff0b9d90321e60c": "the subselect answers one row, and the builder's limit 1 keeps it"},
+			"api.readCountWhere":    {"351f50270d829618": "count(*) answers one row whatever the condition"},
+			"api.readCountWhereOf":  {"0000000000000000": "count(*) answers one row whatever the condition"},
+		},
+	},
 	"sinkstore": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
 		walk: map[string]corpusStop{
-			"api.server.recordFailure": {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a server field"},
-			"api.server.recordUnread":  {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a field no write reads"},
-			"api.recordPackage":        {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a package variable"},
-			"api.fillFailures":         {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it writes the rule's error into its slice parameter"},
+			"api.server.recordFailure":     {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a server field"},
+			"api.server.recordUnread":      {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a field no write reads"},
+			"api.recordPackage":            {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it keeps the rule's error in a package variable"},
+			"api.fillFailures":             {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: it writes the rule's error into its slice parameter"},
+			"api.server.keptFailure":       {kind: corpusHolds, reason: "a corpus row of the sinkstore tree: it returns the failure keepFailed kept"},
+			"api.server.keptFailurePinned": {kind: corpusHolds, reason: "a corpus row of the sinkstore tree: it returns the failure keepFailedPinned kept"},
+			"api.readRetired":              {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: its result is an error only through its pointer"},
+			"api.readPrintable":            {kind: corpusDrops, reason: "a corpus row of the sinkstore tree: its result is an fmt.Stringer holding an error"},
 		},
 	},
 	"judgestep": {
@@ -877,6 +1043,10 @@ var corpusTables = map[string]corpusTable{
 			{"api.claimAtCall", "ruleAtCallOf", 1}:               {"api.claimRefusal"},
 			{"api.server.judgeHeldAtCall", "ruleAtCallOf", 1}:    {"api.heldClaimRefusal"},
 			{"api.server.judgeDroppedAtCall", "ruleAtCallOf", 1}: {"api.droppedAnchorRefusal"},
+		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleContexts": {"": {count: 2, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleDefers":   {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 		},
 	},
 	"writes": {
@@ -923,6 +1093,16 @@ var corpusTables = map[string]corpusTable{
 			"api.Deps.ResolveReviewers": "reviewersOf (rows_unread.go) reads who a write would notify and, on the field's error, answers " +
 				"Known false and refuses nothing; only main wires the field in, through DepsInput",
 		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleFuncFromMap":       {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleWaitGroup":         {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleGoroutineChannel":  {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleChannelFunc":       {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleIsMethod":          {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleStoredVariable":    {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleTestSeam":          {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+			"api.server.handleInterfaceUnlisted": {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
+		},
 	},
 	"sink": {
 		statusAnswerers: frameStatusAnswerers,
@@ -947,11 +1127,19 @@ var corpusTables = map[string]corpusTable{
 			"net/http.ResponseController.SetWriteDeadline": "it sets the connection's write deadline and writes nothing",
 			"net/http.ResponseController.EnableFullDuplex": "it lets the handler read the body while it writes, and writes nothing",
 		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleUpload": {"": {count: 2, reason: "io.ReadAll's error over http.MaxBytesReader and ResponseController.Flush's error, the calls of the admitted rows, which test that neither writes a status"}},
+		},
 	},
 	"mapping": {
 		statusAnswerers: frameStatusAnswerers,
 		resultOnlyFuncs: frameResultOnlyFuncs,
 		resultOnly:      frameResultOnly,
+		oneRow: map[string]map[string]string{
+			"api.readOneRowPinned": {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
+			"api.readOneRowEdited": {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
+			"api.readHandedRank":   {"7e8dab0c9c5ac4b5": "the subselect (select 1 as x) answers one row, and limit 1 keeps it"},
+		},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleInline23505": {"PROJECT_EXISTS": {count: 1,
 				reason: "a second insert of one key violates rows_key_key (23505), which no judge can read before the insert runs"}},
@@ -1099,6 +1287,9 @@ var corpusTables = map[string]corpusTable{
 		resultOnly:      frameResultOnly,
 		mappings: []corpusMapping{
 			frameNoRows,
+		},
+		sites: map[string]map[string]corpusCount{
+			"api.server.handleNamed": {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
 		},
 	},
 }
