@@ -1169,7 +1169,7 @@ async function ended(home: Home, thread: Thread) {
       hookCalls()
         .slice(before)
         .find((hook) => hook.event === "session-end")?.at,
-    () => sessionEndRecords({ ...closing, to: Date.now() }),
+    () => sessionEndRecords({ ...closing, codexVersion: exeVersion(home.codex), to: Date.now() }),
   )
 }
 

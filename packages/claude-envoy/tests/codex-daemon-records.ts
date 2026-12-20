@@ -4,7 +4,8 @@
  * of the hook runtime and command runner, which daemon() in codex-shared-real.test.ts turns on).
  * A record is taken only where its own fields identify it (a span by its name and target, an event
  * by its target, level and message): a line that carries a SessionEnd mark and reads as no such
- * record is listed as unreadable, never matched loosely and never passed over.
+ * record is listed, as not in the catalogue where its target is one the catalogue holds and as
+ * unreadable otherwise, never matched loosely and never passed over.
  */
 import { Database } from "bun:sqlite"
 import { closeSync, openSync, readdirSync, readSync } from "node:fs"
@@ -29,9 +30,12 @@ const UNLOAD_TARGET = "codex_app_server::request_processors::thread_lifecycle"
 const LOGS_DATABASE = /^logs_[0-9]+\.sqlite$/
 // A logs row written inside a run_session_end_hooks span carries the span in its path.
 const RUN_SPAN_PATH = /(?:^|:)run_session_end_hooks(?:\{[^}]*\})?:/
-// Every span these targets declare in Codex's source (3d86e43b: core/src/hook_runtime.rs,
-// hooks/src/engine/command_runner.rs, core/src/session/turn_context.rs), each at level trace, so
-// each new and close line of one is TRACE.
+// Every span these targets declare in Codex 0.172.0's source (rust-v0.172.0, 3d86e43b:
+// core/src/hook_runtime.rs, hooks/src/engine/command_runner.rs, core/src/session/turn_context.rs),
+// each at level trace, so each new and close line of one is TRACE.
+// check-codex-shared.sh runs other versions, which can log a line of these targets that this
+// catalogue does not hold, so such a line is named with both versions.
+const CATALOGUE_VERSION = "codex-cli 0.172.0"
 const DECLARED_SPANS = new Map<string, readonly string[]>([
   [
     RUN_TARGET,
@@ -75,10 +79,12 @@ const THREAD_ROWS_SQL = `SELECT ${COLUMNS} FROM logs WHERE thread_id = ? AND ts 
 const TIMESTAMP = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.(\d{1,9}))?Z$/
 const utf8 = new TextDecoder("utf-8", { fatal: true })
 
-/** One thread's close: the Codex home of the app server that ran the thread, and the test's clock
- *  in ms from just before the close to the end of the wait. */
+/** One thread's close: the Codex home of the app server that ran the thread, what `codex --version`
+ *  prints for that app server's binary, and the test's clock in ms from just before the close to
+ *  the end of the wait. */
 export interface ThreadClose {
   readonly codexHome: string
+  readonly codexVersion: string
   readonly thread: string
   readonly from: number
   readonly to: number
@@ -107,7 +113,16 @@ interface SpanGroup {
 type TraceLine =
   | { readonly kind: "run" | "command"; readonly line: SpanLine }
   | { readonly kind: "unreadable"; readonly why: string }
+  | { readonly kind: "uncatalogued"; readonly what: string; readonly at: number | undefined }
   | undefined
+
+/** A line of a target the catalogue holds, which the catalogue does not hold. */
+interface Uncatalogued {
+  readonly number: number
+  /** Microseconds since the epoch, from the line's own timestamp, where it has a readable one. */
+  readonly at: number | undefined
+  readonly what: string
+}
 
 interface Trace {
   readonly bytes: number
@@ -116,6 +131,7 @@ interface Trace {
   readonly commands: readonly SpanGroup[]
   readonly unplaced: readonly number[]
   readonly unread: readonly string[]
+  readonly uncatalogued: readonly Uncatalogued[]
 }
 
 interface LogRow {
@@ -155,7 +171,9 @@ function micros(timestamp: string): number | undefined {
 /** A run_session_end_hooks or SessionEnd command span's new or close line, undefined for a line
  *  read as neither, or why the line cannot be read. A line with no indicator is neither; one with
  *  an indicator is neither only when it is exactly what its target writes for another declared
- *  span, or an event its target logs, by target, level and message. */
+ *  span, or an event its target logs, by target, level and message. A span or event of a target
+ *  the catalogue holds that the catalogue does not hold is uncatalogued, with its time where it
+ *  has a readable one. */
 function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (!INDICATORS.some((mark) => bytes.includes(mark))) return undefined
   const unreadable = (why: string) => ({ kind: "unreadable", why }) as const
@@ -181,9 +199,16 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (typeof message !== "string") {
     return unreadable("has no readable message, and it carries a SessionEnd indicator")
   }
+  const timestamp = event["timestamp"]
+  const at = typeof timestamp === "string" ? micros(timestamp) : undefined
+  const uncatalogued = (what: string) => ({ kind: "uncatalogued", what, at }) as const
+  const declared = DECLARED_SPANS.get(target)
   if (message !== "new" && message !== "close") {
     if (DECLARED_EVENTS.get(`${target} ${level}`)?.some((pattern) => pattern.test(message))) {
       return undefined
+    }
+    if (declared !== undefined) {
+      return uncatalogued(`event ${JSON.stringify(message)} at level ${level} of target ${target}`)
     }
     return unreadable(
       `message ${JSON.stringify(message)} at level ${level} from target ${target} is neither a new or close line nor an event that target logs`,
@@ -202,6 +227,11 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
     return unreadable("has no readable span list, and it carries a SessionEnd indicator")
   }
   const hookEvent = span["hook.event_name"]
+  if (declared !== undefined && !declared.includes(name)) {
+    return uncatalogued(
+      `${message} line of span ${JSON.stringify(name)} at level ${level} of target ${target}`,
+    )
+  }
   // A span's own new or close line is TRACE and comes from the target that declares the span, and
   // a command span sits in its event's run span: a SessionEnd command in run_session_end_hooks, no
   // other command there.
@@ -210,7 +240,7 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
       `${message} line of span ${JSON.stringify(name)} at level ${level}, not TRACE`,
     )
   }
-  if (!DECLARED_SPANS.get(target)?.includes(name)) {
+  if (declared === undefined) {
     return unreadable(
       `${message} line of span ${JSON.stringify(name)} from target ${target}, which does not declare it`,
     )
@@ -231,8 +261,6 @@ function traceLine(bytes: Buffer, whole: boolean, number: number): TraceLine {
   if (!run && !command) return undefined
   const kind = run ? RUN_SPAN : "SessionEnd hook"
   if (!whole) return unreadable(`${kind} line ends with no newline`)
-  const timestamp = event["timestamp"]
-  const at = typeof timestamp === "string" ? micros(timestamp) : undefined
   if (typeof timestamp !== "string" || at === undefined) {
     return unreadable(`${kind} line has no readable timestamp`)
   }
@@ -310,6 +338,7 @@ function readTrace(path: string): Read<Trace> {
   const found: { run: SpanLine[]; command: SpanLine[] } = { run: [], command: [] }
   const unplaced: number[] = []
   const unread: string[] = []
+  const uncatalogued: Uncatalogued[] = []
   for (const [index, line] of lines.entries()) {
     const number = index + 1
     const event = line.length === 0 ? undefined : traceLine(line, number < lines.length, number)
@@ -317,6 +346,10 @@ function readTrace(path: string): Read<Trace> {
     if (event.kind === "unreadable") {
       unplaced.push(number)
       unread.push(`trace:${number}: ${event.why}`)
+      continue
+    }
+    if (event.kind === "uncatalogued") {
+      uncatalogued.push({ number, at: event.at, what: event.what })
       continue
     }
     found[event.kind].push(event.line)
@@ -339,6 +372,7 @@ function readTrace(path: string): Read<Trace> {
       commands: spanGroups(found.command),
       unplaced,
       unread,
+      uncatalogued,
     },
   }
 }
@@ -488,11 +522,24 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
     return `not attributed: the logs have no row of thread ${close.thread} written inside ${RUN_SPAN} in this window`
   }
   if ("why" in trace) return "not attributed: the trace was not read"
-  const { traced, runs, commands, unplaced } = trace.value
+  const { traced, runs, commands, unplaced, uncatalogued } = trace.value
   if (!traced) return `not attributed: ${TRACE_OFF}`
   // A line with no readable time may be a span that contains the row or the hook.
   if (unplaced.length > 0) {
     return `not attributed: trace lines ${unplaced.join(", ")} may be ${RUN_SPAN} or SessionEnd hook lines but cannot be placed in time, so no time join is unique`
+  }
+  // A line the catalogue does not hold may be this close's span or hook under a name the
+  // catalogue lacks, but only where it lies in this close's window.
+  const start = close.from * 1000
+  const end = close.to * 1000
+  const touching = uncatalogued.filter(
+    (line) => line.at === undefined || (start <= line.at && line.at <= end),
+  )
+  if (touching.length > 0) {
+    const numbers = touching.map((line) =>
+      line.at === undefined ? `${line.number} (which has no readable timestamp)` : `${line.number}`,
+    )
+    return `not attributed: trace lines ${numbers.join(", ")} in this window are of a target the catalogue of ${CATALOGUE_VERSION} holds but not in that catalogue, and the app server runs ${close.codexVersion}: each may be a ${RUN_SPAN} or SessionEnd hook line the catalogue does not name`
   }
   const at = rowMicros(row)
   const where = `logs row ${row.id} at ${rowTime(row)}`
@@ -571,6 +618,13 @@ function recordLines(close: ThreadClose): string[] {
   }
   if (!("why" in trace) && trace.value.unread.length > 0) {
     lines.push(...listed("unreadable trace line", trace.value.unread, ""))
+  }
+  if (!("why" in trace) && trace.value.uncatalogued.length > 0) {
+    const versions = `which the catalogue of ${CATALOGUE_VERSION} does not hold; the app server runs ${close.codexVersion}`
+    const entries = trace.value.uncatalogued.map(
+      ({ number, what }) => `trace:${number}: ${what}, ${versions}`,
+    )
+    lines.push(...listed("trace line not in the catalogue", entries, ""))
   }
   return lines
 }

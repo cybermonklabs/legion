@@ -82,6 +82,9 @@ const ATTRIBUTION = "  this close's hook run:"
 const UNREADABLE = "is not a readable trace event, and it carries a SessionEnd indicator"
 const TRACE_OFF =
   "the trace has no line of codex_core::hook_runtime or codex_hooks::engine::command_runner: that trace is off"
+// The version whose source the records' span and event catalogue is cut from.
+const CATALOGUED = "codex-cli 0.172.0"
+const NOT_CATALOGUED = "which the catalogue of codex-cli 0.172.0 does not hold"
 
 const makeDirectory = temporaryDirectories("codex-daemon-records")
 
@@ -125,8 +128,8 @@ function codexHome(logRows?: readonly LogRow[], lines?: readonly string[]): stri
   return home
 }
 
-function records(home: string, thread = A): string[] {
-  return sessionEndRecords({ codexHome: home, thread, from, to }).split("\n")
+function records(home: string, thread = A, codexVersion = CATALOGUED): string[] {
+  return sessionEndRecords({ codexHome: home, codexVersion, thread, from, to }).split("\n")
 }
 
 /** `line` with `before` replaced by `after`, which the line must hold. */
@@ -299,9 +302,41 @@ describe("Codex's records of a thread's close", () => {
     const lines = records(codexHome(rows, [...trace, level, target, declared, other]))
     expect(lines.filter((line) => line.startsWith("  unreadable trace line:"))).toEqual([
       '  unreadable trace line: trace:15: new line of span "run_session_end_hooks" at level DEBUG, not TRACE',
-      '  unreadable trace line: trace:16: new line of span "codex.hooks.command" from target codex_core::hook_runtime, which does not declare it',
-      '  unreadable trace line: trace:18: message "SessionEnd hook took long" at level WARN from target codex_core::hook_runtime is neither a new or close line nor an event that target logs',
     ])
+    expect(lines.filter((line) => line.startsWith("  trace line not in the catalogue:"))).toEqual([
+      `  trace line not in the catalogue: trace:16: new line of span "codex.hooks.command" at level TRACE of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${CATALOGUED}`,
+      `  trace line not in the catalogue: trace:18: event "SessionEnd hook took long" at level WARN of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${CATALOGUED}`,
+    ])
+  })
+
+  test("name a line of a catalogued target that the catalogue lacks, with both versions, and refuse only an attribution whose window holds it", () => {
+    const newer = "codex-cli 0.174.0"
+    const renamed = (time: string) =>
+      JSON.stringify({
+        timestamp: `2026-12-20T04:38:${time}Z`,
+        level: "TRACE",
+        fields: { message: "new" },
+        target: "codex_core::hook_runtime",
+        span: { name: "run_session_end_hooks_v2" },
+        spans: [],
+      })
+    const named = `  trace line not in the catalogue: trace:15: new line of span "run_session_end_hooks_v2" at level TRACE of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${newer}`
+
+    const inside = records(codexHome(rows, [...trace, renamed("42.000000")]), A, newer)
+    expect(inside).toContain(named)
+    expect(inside).toContain(`${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, 374.645 ms`)
+    expect(inside).toContain(
+      `${ATTRIBUTION} not attributed: trace lines 15 in this window are of a target the catalogue of codex-cli 0.172.0 holds but not in that catalogue, and the app server runs ${newer}: each may be a run_session_end_hooks or SessionEnd hook line the catalogue does not name`,
+    )
+    expect(inside.join("\n")).not.toContain("cannot be placed in time")
+    expect(inside.join("\n")).not.toContain("unreadable trace line")
+
+    // Before the close's window: it cannot be this close's, so the attribution stands.
+    const before = records(codexHome(rows, [...trace, renamed("30.000000")]), A, newer)
+    expect(before).toContain(named)
+    expect(before).toContain(
+      `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10, whose one SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
+    )
   })
 
   test("list at most six of a kind and say how many more there are", () => {
@@ -324,6 +359,7 @@ describe("Codex's records of a thread's close", () => {
     const marks = Array.from({ length: 300 }, (_, index) => `run_session_end_hooks cut ${index}`)
     const text = sessionEndRecords({
       codexHome: codexHome([...rows, ...long], [...trace, ...marks]),
+      codexVersion: CATALOGUED,
       thread: A,
       from,
       to,
