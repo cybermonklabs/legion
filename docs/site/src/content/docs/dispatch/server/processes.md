@@ -109,7 +109,8 @@ What the two processes share, and what each keeps to itself:
   The owner's topic family comes first beside that, because a session that follows the topic and is also sent the owner's events on its own subject takes both in stream order:
   no later event of the owner goes to any session's subject while an earlier one's topic send has neither reached the topic family nor been refused for good.
   So while an owner's topic family cannot be published, that owner's sends to session subjects wait too, until the retry that publishes the topic send, and a session that gets nothing from the owner may be waiting on the topic family rather than on its own subject.
-  A failed send to a session's own subject holds back only that subject, and a mention's copies (the API's mention send and a fallback row) are outside this order.
+  A failed send to a session's own subject holds back only that subject.
+  A mention intent follows the same order, and the session's other copy waits for its outcome.
 
 - A batch does not block the next.
   The holder runs up to four side by side, each reading only owners no other batch holds in flight, so an event waiting out the five-second wait for the stream's acknowledgement of a role forward holds back its own owner's later events and nothing else;
@@ -165,7 +166,7 @@ What the two processes share, and what each keeps to itself:
   A send the listener answered "no live session" for is tried again by the relay, under the attempt it holds and the same idempotency key and renewing its claim before each try, while the next try still starts within 12 seconds of the relay's first try of that intent, and only then settles `failed` (`api/relay_intent.go`, `intentShouldRetry`, `listenerTakeoverWindow`).
   A transport failure — the listener unreachable (a connection refused, reset or timed out, a 408, a 429, a 5xx but the listener's own 500), a receipt timeout, a 503 coded `maybe_stored`, whose publish the stream never acknowledged, or an account token Dispatch could not present — is tried again the same way, but for 24 hours from the intent's own commit (`model.IntentMaxRetryAge`), inside the stream's 72-hour duplicate window.
   Every other failure — no listener configured, a 403 the mode was refused with, a session that does not advertise it, a 409 for a stopped session, a 400 — settles at once.
-  The 24-hour bound also settles an intent the relay never tried: one still pending 24 hours after its commit settles `failed` with no send, and the later deliveries to the same addressee that waited behind it go on (`loadDuePassIntents`, `settlePastBoundIntent`).
+  An intent still pending 24 hours after its commit settles `failed` with no further send, whether or not the relay tried it before; later deliveries to the same addressee then go on (`loadDuePassIntents`, `settlePastBoundIntent`).
   The request waits none of that out:
   a message's create and a Retry wait at most a second on the server's clock for the relay to settle the attempt they opened, and answer it `pending` when it has not settled by then (`awaitRelayOutcome`, R5 of dispatch://INFRA-7343), while a comment's create and a broadcast's create wait for nothing and answer their attempts pending.
   A mention of a session that is really gone therefore reads `failed: no live session` about twelve seconds after the write, whenever its reader next reads it.

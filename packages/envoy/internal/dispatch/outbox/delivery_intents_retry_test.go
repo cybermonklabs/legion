@@ -30,8 +30,8 @@ const mentionSupersededText = "not sent: a later attempt of this mention superse
 // later message reaches the issue's topic family and not s-day, behind the mention; the mention's
 // next try, once its back-off runs out, fails and is backed off again. Then the clock moves: the
 // intent's creation is put a day back, which is how the database's clock moved a day ahead reads
-// it. Its next try records the intent failed, with its last error, and its attempt failed with the
-// listener's words, and the key is released: the later message reaches s-day.
+// it. The expiry pass records the intent and its attempt failed with the last error, without
+// another send, and the key is released: the later message reaches s-day.
 func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -76,12 +76,12 @@ func TestARelayGivesUpAnIntentAfterADay(t *testing.T) {
 		t.Fatalf("move the intent's creation a day back: %v", err)
 	}
 	dueIntent(t, rig.database, intent.ID)
-	awaitFiring(t, timers, "the mention's try past its day", func() bool {
+	awaitFiring(t, timers, "the mention's expiry pass", func() bool {
 		return intentByID(t, rig.database, intent.ID).State != model.IntentPending
 	})
 	given := intentByID(t, rig.database, intent.ID)
 	if given.State != model.IntentFailed || given.LastError == nil || !strings.Contains(*given.LastError, "service starting") {
-		t.Fatalf("the intent tried past its day reads %+v (last error %v), want failed with the listener's last answer", given, given.LastError)
+		t.Fatalf("the expired intent reads %+v (last error %v), want failed with the listener's last answer", given, given.LastError)
 	}
 	if attempt := commentAttempt(t, rig.database, comment, "session:"+session, 1); attempt.state != model.DeliveryStateFailed ||
 		attempt.failure == nil || !strings.Contains(*attempt.failure, "service starting") {

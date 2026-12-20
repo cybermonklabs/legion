@@ -6,7 +6,7 @@
 // holds the harness both rows start their builds with, and the previous release is the earlier
 // build, as the dispatch-two-builds CI job runs it.
 //
-// The two rows are the two directions a release crosses:
+// The rows include both directions a release crosses:
 //
 //   TestThePreviousReleaseSendsNoDeliveryThisReleaseCommittedAgain - this build commits a mention,
 //     a message and a broadcast while the previous build's process holds the outbox's publisher
@@ -23,7 +23,13 @@
 //     attempt is left pending under that process's claim with no intent beside it. This build's
 //     relay adopts each and sends it once.
 //
-// Both rows deliver through one listener stand-in (intentListener): it answers every registry
+//   TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses - the previous binary holds the
+//     publisher hold past a real claim lapse, sends a new build's mention, and is killed after
+//     JetStream stores it but before its outcome is recorded. The new binary sends the same key
+//     after the old claim lapses, and the real stream keeps one copy. A different-key injection
+//     demonstrates that the stream-copy oracle rejects two copies.
+//
+// The first two rows deliver through one listener stand-in (intentListener): it answers every registry
 // read as a live session that takes every mode, and records every send it answers under its
 // idempotency key, which is the intent's dedupe id and begins with the id of the post it
 // delivers. A send whose caller went away while the stand-in held it - the previous build's, at
@@ -44,7 +50,14 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The two sessions the rows deliver to. Every session the stand-in is asked about is live, so
@@ -565,5 +578,401 @@ func ageOwedDeliveryAttempts(t *testing.T, builds *twoBuilds) {
 		`); err != nil {
 			t.Fatalf("age the pending attempts of %s: %v", table, err)
 		}
+	}
+}
+
+// TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses uses the previous build's actual
+// executable, not the predicate model in internal/dispatch/outbox. The previous server holds the
+// publisher hold while the current server commits a mention, and its sweep sends the attempt only
+// after the real one-minute claim lease. The listener bridge publishes that send to real
+// JetStream, then withholds its answer until the previous process is killed. The current server takes the
+// hold and sends after the old sweep's real claim lapses. JetStream decides the duplicate and the
+// test reads its stored subject, not the bridge's record of responses.
+//
+// A same-build pairing or a newer previous release that already has delivery intents is not an
+// old sender. A database migrated by the previous binary alone decides that capability.
+func TestThePreviousPublisherSendsANewAttemptAfterItsClaimLapses(t *testing.T) {
+	t.Parallel()
+	build := openPreviousBuild(t)
+	oldSchema := soloDatabase(t, "delivery intents capability "+build.dir, build.executable())
+	if hasTable(t, oldSchema, "delivery_intents") {
+		t.Skipf("previous build %s already has delivery intents; its sweep is not the pre-intent sender", shortCommit(build.commit))
+	}
+	builds := newTwoBuildsOf(t, build)
+	dispatchSlots.reserve(t, 2)
+
+	conn := testnats.Connect(t, builds.nats)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open the two builds' JetStream: %v", err)
+	}
+	listener := startStoredTwoBuildListener(t, js, builds)
+	previous := builds.startPrevious(t, listener.quickSweepEnv())
+	testwait.Until(t, "the previous server to take the publisher hold before the current server starts", func() (string, bool) {
+		publishing, err := storedTwoBuildPublishing(previous)
+		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
+	})
+	current := builds.startCurrent(t, listener.env())
+	defer func() {
+		if t.Failed() {
+			t.Logf("%s output:\n%s\n%s output:\n%s",
+				builds.previousName(), previous.Output.String(), builds.currentName(), current.Output.String())
+		}
+	}()
+	testwait.Until(t, "the previous publisher to hold the outbox while the current one stands by", func() (string, bool) {
+		oldPublishing, oldErr := storedTwoBuildPublishing(previous)
+		newPublishing, newErr := storedTwoBuildPublishing(current)
+		return fmt.Sprintf("previous=%v (%v), current=%v (%v)", oldPublishing, oldErr, newPublishing, newErr),
+			oldErr == nil && newErr == nil && oldPublishing && !newPublishing
+	})
+	// The health read can beat the took log by a moment. Wait for the log before capturing the
+	// period; after SIGKILL the complete output proves no release or retake split this period.
+	startPeriods := testwait.Until(t, "the previous publisher's hold log", func() ([]storedTwoBuildHold, bool) {
+		periods := storedTwoBuildHoldPeriods(t, previous)
+		return periods, len(periods) > 0 && periods[len(periods)-1].open
+	})
+	startPeriod := startPeriods[len(startPeriods)-1]
+
+	project := uniqueProjectKey(t, "TWH")
+	current.createProject(t, project, "An old publisher and a new delivery")
+	issue, _ := current.createIssueIn(t, project, "A claim lapses during rollout", "The same mention is stored once.")
+	const session = "twobuild-old-hold"
+	const body = "The new build's mention waits through the old publisher's hold."
+	target := "session:" + session
+	comment := current.mention(t, issue, body, target)
+	oldKey := comment + ":" + target + ":steer"
+
+	var intentID, intentKey, intentState, attemptState string
+	var intentClaim, attemptClaim *time.Time
+	if err := builds.database.Pool.QueryRow(t.Context(), `
+		select i.id::text, i.dedupe_id, i.state, i.claimed_at, d.state, d.claimed_at
+		from delivery_intents i
+		join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+		where i.post_kind = 'comment' and i.post_id = $1 and i.target = $2 and i.attempt = 1
+	`, comment, target).Scan(&intentID, &intentKey, &intentState, &intentClaim, &attemptState, &attemptClaim); err != nil {
+		t.Fatalf("read the new mention's intent and attempt: %v", err)
+	}
+	if intentKey != oldKey || intentState != "pending" || attemptState != "pending" ||
+		intentClaim == nil || attemptClaim == nil || !intentClaim.Equal(*attemptClaim) {
+		t.Fatalf("new write: intent %s key=%q state=%s claim=%v; attempt state=%s claim=%v; want pending under one claim and old key %q",
+			intentID, intentKey, intentState, intentClaim, attemptState, attemptClaim, oldKey)
+	}
+
+	first := listener.nextSend(t, "the previous sweep to send after the new claim lapses")
+	if first.err != nil || first.key != oldKey || first.recipient != session {
+		t.Fatalf("the old sweep's send = %+v, want %s to %s, accepted by JetStream", first, oldKey, session)
+	}
+	var holdID string
+	var holdLive bool
+	var now, sweptClaim time.Time
+	if err := builds.database.Pool.QueryRow(t.Context(), `
+		select h.holder::text, h.expires_at > now(), clock_timestamp(), d.claimed_at
+		from duty_holds h cross join comment_deliveries d
+		where h.name = 'dispatch-outbox' and d.comment_id = $1 and d.target = $2 and d.attempt = 1
+	`, comment, target).Scan(&holdID, &holdLive, &now, &sweptClaim); err != nil {
+		t.Fatalf("read the old hold and the sweep's claim: %v", err)
+	}
+	if !holdLive || holdID != startPeriod.instance || now.Sub(*intentClaim) <= model.DeliveryClaimLapse ||
+		sweptClaim.Sub(*intentClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("old hold=%s live=%v; original claim age=%s; swept claim=%s; want live hold %s and the sweep claim more than a minute after the original",
+			holdID, holdLive, now.Sub(*intentClaim), sweptClaim, startPeriod.instance)
+	}
+
+	// The bridge published the old send before reporting it, but has not answered the HTTP request.
+	// Kill that sender while the attempt is still pending, leaving the new relay to repeat it.
+	if err := previous.Cmd.Process.Kill(); err != nil {
+		t.Fatalf("SIGKILL the %s after JetStream stored its send: %v", builds.previousName(), err)
+	}
+	previous.WaitExit(t, "SIGKILL after the old sweep's send")
+	requireSendCallersGone(t, heldSend{key: first.key, gone: first.callerGone})
+	periods := storedTwoBuildHoldPeriods(t, previous)
+	if len(periods) != len(startPeriods) || !periods[len(periods)-1].open ||
+		periods[len(periods)-1].instance != startPeriod.instance ||
+		first.at.Sub(startPeriod.from) <= model.DeliveryClaimLapse {
+		t.Fatalf("the old publisher's periods = %+v, first send at %s; want the initial period open for over a minute", periods, first.at)
+	}
+	var pendingState string
+	if err := builds.database.Pool.QueryRow(t.Context(), `
+		select state from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
+	`, comment, target).Scan(&pendingState); err != nil || pendingState != "pending" {
+		t.Fatalf("after the old process died the attempt is %q (%v), want pending", pendingState, err)
+	}
+	// Prove the copy oracle on its own subject before using it to judge the two builds.
+	controlStoredTwoBuildCopies(t, js, first.sequence, session, oldKey)
+
+	testwait.Until(t, "the current server to take the publisher hold", func() (string, bool) {
+		publishing, err := storedTwoBuildPublishing(current)
+		return fmt.Sprintf("publishing=%v error=%v", publishing, err), err == nil && publishing
+	})
+	second := listener.nextSend(t, "the current relay to send after the old sweep's claim lapses")
+	if second.err != nil || second.key != oldKey || second.recipient != session || !second.duplicate ||
+		second.sequence != first.sequence || second.databaseAt.Sub(sweptClaim) <= model.DeliveryClaimLapse {
+		t.Fatalf("new relay send = %+v, old sweep send = %+v, sweep claim=%s; want same key, duplicate of the same sequence, after the real claim lapse",
+			second, first, sweptClaim)
+	}
+	testwait.Until(t, "the current relay to settle the attempt and its intent", func() (string, bool) {
+		var intent, attempt string
+		var duplicate bool
+		err := builds.database.Pool.QueryRow(t.Context(), `
+			select i.state, d.state, d.duplicate from delivery_intents i
+			join comment_deliveries d on d.comment_id = i.post_id and d.target = i.target and d.attempt = i.attempt
+			where i.id = $1
+		`, intentID).Scan(&intent, &attempt, &duplicate)
+		if err != nil {
+			t.Fatalf("read the relay's settle: %v", err)
+		}
+		return fmt.Sprintf("intent=%s attempt=%s duplicate=%v", intent, attempt, duplicate),
+			intent == "sent" && attempt == "sent" && duplicate
+	})
+
+	subject := contracts.LegacyAgentSubject(session)
+	stored, err := js.GetMsg(bus.Stream, first.sequence)
+	if err != nil {
+		t.Fatalf("read the send JetStream stored: %v", err)
+	}
+	count := storedTwoBuildSubjectCount(t, js, subject)
+	if err := storedTwoBuildOneCopy(count, stored, subject, session, oldKey); err != nil {
+		t.Fatalf("the two real builds did not leave one copy: %v", err)
+	}
+}
+
+type storedTwoBuildSend struct {
+	key, recipient string
+	sequence       uint64
+	duplicate      bool
+	at, databaseAt time.Time
+	callerGone     <-chan struct{}
+	err            error
+}
+
+// storedTwoBuildListener implements only the listener's HTTP boundary. It uses the production
+// envelope builder and a real JetStream publish with the listener's keyed-send message ID. Its
+// first send is stored but unanswered; the old process's death cancels that request.
+type storedTwoBuildListener struct {
+	url      string
+	registry *intentListener
+	js       natsgo.JetStreamContext
+	builds   *twoBuilds
+	arrived  chan storedTwoBuildSend
+	mu       sync.Mutex
+	sends    int
+}
+
+func startStoredTwoBuildListener(t *testing.T, js natsgo.JetStreamContext, builds *twoBuilds) *storedTwoBuildListener {
+	t.Helper()
+	l := &storedTwoBuildListener{
+		registry: &intentListener{arrived: make(chan heldSend, 64)},
+		js:       js, builds: builds, arrived: make(chan storedTwoBuildSend, 4),
+	}
+	server := httptest.NewServer(http.HandlerFunc(l.serve))
+	t.Cleanup(server.Close)
+	l.url = server.URL
+	return l
+}
+
+func (l *storedTwoBuildListener) env() map[string]string {
+	return map[string]string{"ENVOY_URL": l.url}
+}
+
+func (l *storedTwoBuildListener) quickSweepEnv() map[string]string {
+	env := l.env()
+	env["DISPATCH_TEST_HOOKS"] = "1"
+	env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = intentSweep.String()
+	return env
+}
+
+func (l *storedTwoBuildListener) serve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+		l.registry.serve(w, r)
+		return
+	}
+	var send listenerwire.SendRequest
+	if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
+		Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
+	})
+	data, err := json.Marshal(item)
+	result := storedTwoBuildSend{key: send.IdempotencyKey, recipient: send.TargetSession, callerGone: r.Context().Done()}
+	if err == nil {
+		err = l.builds.database.Pool.QueryRow(r.Context(), `select clock_timestamp()`).Scan(&result.databaseAt)
+	}
+	if err == nil {
+		var ack *natsgo.PubAck
+		ack, err = l.js.Publish(item.Topic, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, item.Topic)), natsgo.Context(r.Context()))
+		if err == nil {
+			result.sequence, result.duplicate = ack.Sequence, ack.Duplicate
+		}
+	}
+	result.at, result.err = time.Now(), err
+	l.mu.Lock()
+	first := l.sends == 0
+	l.sends++
+	l.mu.Unlock()
+	l.arrived <- result
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	if first {
+		<-r.Context().Done()
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{
+		"event_id": item.EventID, "recipient": send.TargetSession, "state": "connected", "duplicate": result.duplicate,
+	})
+}
+
+func (l *storedTwoBuildListener) nextSend(t *testing.T, what string) storedTwoBuildSend {
+	t.Helper()
+	select {
+	case send := <-l.arrived:
+		return send
+	case <-time.After(2*model.DeliveryClaimLapse + 30*time.Second):
+		t.Fatalf("%s: no send reached the listener after two claim lapses", what)
+		return storedTwoBuildSend{}
+	}
+}
+
+func storedTwoBuildSubjectCount(t *testing.T, js natsgo.JetStreamContext, subject string) uint64 {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream, &natsgo.StreamInfoRequest{SubjectsFilter: subject})
+	if err != nil {
+		t.Fatalf("read the stream's subject %s: %v", subject, err)
+	}
+	return info.State.Subjects[subject]
+}
+
+func storedTwoBuildOneCopy(count uint64, stored *natsgo.RawStreamMsg, subject, session, key string) error {
+	if count != 1 {
+		return fmt.Errorf("subject %s has %d copies, want one", subject, count)
+	}
+	wantID := bus.ForwardMsgID(contracts.AgentSendDedupeKey(session, key), subject)
+	if stored.Subject != subject || stored.Header.Get(natsgo.MsgIdHdr) != wantID {
+		return fmt.Errorf("stored subject=%q message ID=%q, want %q and %q",
+			stored.Subject, stored.Header.Get(natsgo.MsgIdHdr), subject, wantID)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(stored.Data, &item); err != nil {
+		return fmt.Errorf("decode the stored envelope: %w", err)
+	}
+	if item.DedupeKey != contracts.AgentSendDedupeKey(session, key) || item.Source != "dispatch" {
+		return fmt.Errorf("stored envelope has source=%q dedupe key=%q", item.Source, item.DedupeKey)
+	}
+	return nil
+}
+
+// storedTwoBuildPublishing reads the process's own health response, including on a 503.
+func storedTwoBuildPublishing(process *dispatchProcess) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, process.url("/healthz"), nil)
+	if err != nil {
+		return false, err
+	}
+	response, err := dispatchTestClient.Do(request)
+	if err != nil {
+		return false, err
+	}
+	defer response.Body.Close()
+	var health struct {
+		Publisher *bool `json:"outbox_publisher"`
+	}
+	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
+		return false, err
+	}
+	if health.Publisher == nil {
+		return false, fmt.Errorf("healthz has no outbox_publisher")
+	}
+	return *health.Publisher, nil
+}
+
+type storedTwoBuildHold struct {
+	instance string
+	from     time.Time
+	open     bool
+}
+
+// storedTwoBuildHoldPeriods reads the previous process's actual take, release and loss log lines.
+// A partial last line is ignored until a later read, as the process may still be writing it.
+func storedTwoBuildHoldPeriods(t *testing.T, process *dispatchProcess) []storedTwoBuildHold {
+	t.Helper()
+	var periods []storedTwoBuildHold
+	for raw := range strings.Lines(process.Output.String()) {
+		line, whole := strings.CutSuffix(raw, "\n")
+		if !whole || !strings.Contains(line, `msg="dispatch outbox: `) {
+			continue
+		}
+		fields := logAttributes(line)
+		switch fields["msg"] {
+		case "dispatch outbox: took the publisher hold":
+			at, err := time.Parse(time.RFC3339Nano, fields["time"])
+			if err != nil || fields["instance"] == "" {
+				t.Fatalf("read the previous publisher's hold log %q: %v", line, err)
+			}
+			periods = append(periods, storedTwoBuildHold{instance: fields["instance"], from: at, open: true})
+		case "dispatch outbox: released the publisher hold", "dispatch outbox: lost the publisher hold":
+			if len(periods) == 0 || !periods[len(periods)-1].open {
+				t.Fatalf("the previous publisher logged an end with no open hold: %s", line)
+			}
+			periods[len(periods)-1].open = false
+		}
+	}
+	return periods
+}
+
+// controlStoredTwoBuildCopies puts the actual old send's envelope on a separate subject, then
+// injects a second copy of that same envelope under a different key. The oracle must accept the
+// one-copy state and reject the two-copy state before it judges the real recipient's subject.
+func controlStoredTwoBuildCopies(t *testing.T, js natsgo.JetStreamContext, sequence uint64, session, key string) {
+	t.Helper()
+	original, err := js.GetMsg(bus.Stream, sequence)
+	if err != nil {
+		t.Fatalf("read the old send for the copy-oracle control: %v", err)
+	}
+	var item contracts.Envelope
+	if err := json.Unmarshal(original.Data, &item); err != nil {
+		t.Fatalf("decode the old send for the copy-oracle control: %v", err)
+	}
+	controlSession := session + "-copy-control"
+	subject := contracts.LegacyAgentSubject(controlSession)
+	item.Topic = subject
+	item.DedupeKey = contracts.AgentSendDedupeKey(controlSession, key)
+	publish := func() *natsgo.PubAck {
+		t.Helper()
+		data, err := json.Marshal(item)
+		if err != nil {
+			t.Fatalf("encode the copy-oracle control: %v", err)
+		}
+		ack, err := js.Publish(subject, data, natsgo.MsgId(bus.ForwardMsgID(item.DedupeKey, subject)), natsgo.Context(t.Context()))
+		if err != nil || ack.Duplicate {
+			t.Fatalf("publish the copy-oracle control: ack=%+v error=%v; want a stored copy", ack, err)
+		}
+		return ack
+	}
+	first := publish()
+	stored, err := js.GetMsg(bus.Stream, first.Sequence)
+	if err != nil {
+		t.Fatalf("read the first copy-oracle control: %v", err)
+	}
+	count := storedTwoBuildSubjectCount(t, js, subject)
+	if err := storedTwoBuildOneCopy(count, stored, subject, controlSession, key); err != nil {
+		t.Fatalf("the copy oracle rejected the one-copy control: %v", err)
+	}
+	item.DedupeKey += ".different-key-control"
+	second := publish()
+	count = storedTwoBuildSubjectCount(t, js, subject)
+	if second.Sequence == first.Sequence || count != 2 {
+		t.Fatalf("different-key control stored %d copies at sequences %d and %d, want two",
+			count, first.Sequence, second.Sequence)
+	}
+	if err := storedTwoBuildOneCopy(count, stored, subject, controlSession, key); err == nil {
+		t.Fatal("the one-copy oracle accepted the different-key control")
+	} else {
+		t.Logf("one-copy oracle rejected the different-key control: %v", err)
 	}
 }

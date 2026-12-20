@@ -342,7 +342,7 @@ func (s *server) acceptDeliveryAs(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	switch {
-	case !attemptIsFor(sessionID, messageTarget(message.Target), actor.ID):
+	case !attemptIsFor(sessionID, actor.ID):
 		writeError(w, r, apicode.AcceptForbidden, "session may accept only its own delivery")
 		return
 	case !direct:
@@ -990,12 +990,11 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			attempt = pinned
 		}
 	}
-	// The session the attempt is for answers it - the one it names, or, while it names none, the
-	// one the message's target names (attemptIsFor) - and so does the session that holds the role
-	// the message went to now, while it is live, and a session that replaced the one the attempt
+	// The session the attempt names answers it, and so does the session that holds the role the
+	// message went to now, while it is live, and a session that replaced the one the attempt
 	// names: a different session that took the role, or that replaced the session, is handed what
 	// that session had not read (lookUpRoleHolderReply).
-	if !attemptIsFor(attempt.SessionID, messageTarget(message.Target), actor.ID) && !roleReply.allows(messageTarget(message.Target)) {
+	if !attemptIsFor(attempt.SessionID, actor.ID) && !roleReply.allows(messageTarget(message.Target)) {
 		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}

@@ -231,15 +231,10 @@ func TestV2Retries(t *testing.T) {
 	}
 }
 
-// The row above, "a delivery's accept by the session that accepted it", on an attempt that names
-// no session yet. Every write commits attempt 1 naming none and the relay names the session it
-// sent to when it sends (dispatch://INFRA-7343), so the no-op rule reads whose attempt it is by
-// the rule the accept itself reads it by (attemptIsFor): the session the attempt names, or,
-// while it names none, the session the message's target names. The session that accepted its own
-// pending attempt therefore repeats its PUT and is answered 200 with the attempt as it stands,
-// writing no second accept and no second event - the rule of dispatch://INFRA-4071/spec R8, as it
-// held when the write named the session on the attempt at once.
-func TestTheV2AcceptRepeatedWhileTheAttemptNamesNoSessionChangesNothing(t *testing.T) {
+// A session cannot accept an attempt until it names that session. After the relay pins it, the
+// session can accept the still-pending attempt, then repeat its PUT without writing another accept
+// or event (dispatch://INFRA-4071/spec R8).
+func TestTheV2AcceptRepeatedWhileTheAttemptNamesItsSessionChangesNothing(t *testing.T) {
 	t.Parallel()
 	const recipient = "ses_v2_accept_pending"
 	// No relay beside the server, so attempt 1 stands as the write committed it: pending, naming
@@ -259,6 +254,18 @@ func TestTheV2AcceptRepeatedWhileTheAttemptNamesNoSessionChangesNothing(t *testi
 
 	path := "/api/v2/messages/" + message.ID + "/deliveries/1/state"
 	accept := map[string]any{"state": "accepted", "actor": map[string]any{"kind": "session", "id": recipient}}
+	refused := bearerRequest(t, handler, http.MethodPut, path, accept)
+	if refused.Code != http.StatusForbidden || responseCode(t, refused) != "ACCEPT_FORBIDDEN" {
+		t.Fatalf("PUT %s before pinning: status=%d body=%s, want 403 ACCEPT_FORBIDDEN", path, refused.Code, refused.Body.String())
+	}
+	if len(acceptedEvents(t, database, message.ID)) != 0 {
+		t.Fatal("the refused accept appended an event")
+	}
+	if _, err := database.Pool.Exec(t.Context(), `
+		update message_deliveries set session_id = $2 where message_id = $1 and attempt = 1
+	`, message.ID, recipient); err != nil {
+		t.Fatal(err)
+	}
 	first := bearerRequest(t, handler, http.MethodPut, path, accept)
 	if first.Code != http.StatusOK {
 		t.Fatalf("PUT %s: status=%d body=%s, want 200", path, first.Code, first.Body.String())

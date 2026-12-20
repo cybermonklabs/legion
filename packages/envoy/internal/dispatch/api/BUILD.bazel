@@ -1270,6 +1270,7 @@ go_test(
         "delivery_intents_inventory_test.go",
         "delivery_intents_kill_test.go",
         "delivery_intents_old_build_test.go",
+        "delivery_intents_reply_access_regression_test.go",
         "delivery_intents_rig_test.go",
         "delivery_live_diff_test.go",
         "delivery_live_hub_read_test.go",

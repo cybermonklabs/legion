@@ -18,19 +18,12 @@ import (
 // answer the attempt it names (lookUpRoleHolderReply says who may).
 const replyForbiddenSession = "session may reply only to its own delivery, to one sent for a role it holds while it is live, or to one the listener handed it from a session it replaced"
 
-// attemptIsFor reports whether a delivery attempt is session's own: the session the attempt
-// names (attemptSession, "" for one that names none), or, while it names none, the session its
-// route names. A write that resolves no target - a comment's mention, a message to a session or
-// to a role - commits its attempt naming no session, and the relay names the session it sent to
-// when it sends (dispatch://INFRA-7343), so between that commit and the relay's settle the
-// session a `session:` route names answers and accepts its own delivery, as it did when the
-// write named it on the attempt at once. A `role:` route names no session, so whether the
-// role's holder may answer an attempt that names none is the listener's to say
-// (lookUpRoleHolderReply). A broadcast's copy, whose recipient is resolved before its write
-// (plan v9, D3), names its session from the start and is read by the first branch alone.
-func attemptIsFor(attemptSession, route, session string) bool {
-	named, ok := model.MentionSession(attemptSession, route)
-	return ok && named == session
+// attemptIsFor reports whether the attempt names session. A session route alone
+// does not authorize an answer: the relay pins a resolved session before sending,
+// while a failed or not-yet-resolved attempt may name none. Role holders and
+// successors are decided separately by lookUpRoleHolderReply.
+func attemptIsFor(attemptSession, session string) bool {
+	return attemptSession != "" && attemptSession == session
 }
 
 // roleHolderReply is what a reply route learned, before its transaction opened, of whether a
