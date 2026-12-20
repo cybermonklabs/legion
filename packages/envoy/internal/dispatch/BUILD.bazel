@@ -152,6 +152,8 @@ filegroup(
         "//packages/envoy/internal/dispatch/store/storetest:all_files",
         "//packages/envoy/internal/dispatch/store/storetest/lockstep:all_files",
         "//packages/envoy/internal/dispatch/tables:all_files",
+        "//packages/envoy/internal/dispatch/telemetry:all_files",
+        "//packages/envoy/internal/dispatch/telemetry/telemetrytest:all_files",
         "//packages/envoy/internal/dispatch/testlimits:all_files",
         "//packages/envoy/internal/dispatch/text:all_files",
         "//packages/envoy/internal/dispatch/text/mentions:all_files",

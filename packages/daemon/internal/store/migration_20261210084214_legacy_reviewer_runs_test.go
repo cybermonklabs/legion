@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -187,7 +188,7 @@ func runsAStep(t *testing.T, st *store.Store, token, issue string) bool {
 // many runs it opened.
 func openUncountedRuns(t *testing.T, st *store.Store) int {
 	t.Helper()
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, nil)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, nil, workflowtest.Core)
 	var opened int
 	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -307,9 +308,10 @@ func reviewerEntryRuns(t *testing.T, st *store.Store, keys ...string) map[string
 // after the way back and after the roll forward. The store is the release before
 // 20261207052831_step_runs's (legacyReviewBefore), which that migration converts: each issue gets
 // its plan of one task, default, and each reviewer's row the stamp of that task's reviewing step,
-// place 4. The fixture also takes 20261211171401_saved_start_pull and
-// 20261212225005_pull_request_draft out of order, since this release's run readers and StartRun
-// name their columns; each only adds columns with defaults, so the rows read are the release's.
+// place 4. The fixture also takes 20261211171401_saved_start_pull,
+// 20261212225005_pull_request_draft and 20261217084907_core_agent_wait out of order, since this
+// release's run readers, its read of a plan and StartRun name their columns; each only adds
+// columns with defaults, so the rows read are the release's.
 // At the version before this one no reviewer's run of that step holds an entry
 // (reviewerEntryRuns) for the unrecorded issue and the lingering member, whose reviewer's places hold no run,
 // nor for the uncounted issue, whose reviewer's place holds only the uncounted run of generation 1, to which
@@ -358,6 +360,7 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	store.MigrateThrough(t, st, legacyReviewerRunsVersion-1)
 	store.ApplyVersion(t, st, store.SavedStartPullVersion)
 	store.ApplyVersion(t, st, store.PullRequestDraftVersion)
+	store.ApplyVersion(t, st, store.CoreAgentWaitVersion)
 
 	keys := []string{"LEGION-301", "LEGION-303", "LEGION-305", "LEGION-307"}
 	const reviewer305 = "legion-legion-legion-305-reviewer"
