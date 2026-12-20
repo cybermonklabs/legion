@@ -10,7 +10,15 @@
  */
 
 import { setLiveSessions } from "./agents";
-import { createComment, createIssue, createProject, requestApproval, reviewArtifact } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  patchIssue,
+  requestApproval,
+  reviewArtifact,
+} from "./api";
 import { asSession, replyRowId, sidebarInbox, THREAD_SESSION } from "./inbox-threads";
 import { expect, type Page, test } from "./test";
 import { expectLoadSettled, watchTraffic } from "./traffic";
@@ -106,7 +114,9 @@ for (const [view, address] of [
 }
 
 // A list of one other person's asks holds none of the reader's, so an event that settles one of
-// the reader's asks finds no row of it there: the number's own count read answers it.
+// the reader's asks finds no row of it there. An approval also resolves the request's ask, whose
+// event reads every asks list again (and so writes the counts); an issue's close carries no event
+// of its asks, so only the number's own count read answers it.
 test("with Assignee on another person, another reviewer's approval of a request waiting on the reader lowers the number with no reload", async ({
   browser,
 }) => {
@@ -128,6 +138,31 @@ test("with Assignee on another person, another reviewer's approval of a request 
     const before = await railNumber(page);
     expect(before, "the approval request waiting on the reader is counted").toBeGreaterThan(0);
     await reviewArtifact(runbook.primary_artifact_id, { state: "approved" }, { login: "carol" });
+    await expect.poll(() => railNumber(page)).toBe(before - 1);
+    expect(page.url()).toContain("assignee=bob");
+  } finally {
+    await context.close();
+  }
+});
+
+test("with Assignee on another person, another person's close of an issue holding a question waiting on the reader lowers the number with no reload", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name === "iphone", "the rail is the desktop's");
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" }, { login: "carol" });
+  const hers = await createIssue({ project: "CORE", title: "Alice's rollout" }, { login: "alice" });
+  await createAsk(hers.key, { question: "Which rollout flag?" }, asSession());
+  const context = await asUser(browser, "alice", { viewport: { height: 950, width: 1440 } });
+  try {
+    const page = await context.newPage();
+    const traffic = watchTraffic(page);
+    await page.goto("/?assignee=bob");
+    await expect(sidebarInbox(page)).toBeVisible();
+    await expectLoadSettled(traffic);
+    const before = await railNumber(page);
+    expect(before, "the question waiting on the reader is counted").toBeGreaterThan(0);
+    await patchIssue(hers.key, { status: "done" }, { login: "carol" });
     await expect.poll(() => railNumber(page)).toBe(before - 1);
     expect(page.url()).toContain("assignee=bob");
   } finally {

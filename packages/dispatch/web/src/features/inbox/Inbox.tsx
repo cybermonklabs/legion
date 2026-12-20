@@ -1,5 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
-import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
   type ReactNode,
@@ -11,17 +11,9 @@ import {
   useMemo,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import {
-  askThreadQuery,
-  inboxKey,
-  inboxQuery,
-  myInboxCountQuery,
-  usersQuery,
-  whoAmIQuery,
-} from "../../api/queries";
+import { askThreadQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
@@ -147,7 +139,7 @@ import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
-import { blockedOnYouText, needsYou, needsYouBesideList, waitingOnHuman } from "./BlockedOnYou";
+import { blockedOnYouCount, blockedOnYouText, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
 import { DismissControl, RowDismissContext } from "./DismissControl";
 import {
@@ -203,7 +195,7 @@ import {
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
 import { useMotionHold } from "./motion-hold";
-import { INBOX_WAITING_ON_ANYONE, INBOX_WAITING_ON_ME, inboxWaitingOn } from "./one-read";
+import { listHoldsAsksOf } from "./one-read";
 import {
   AskAnswerWritesContext,
   AskClarificationWritesContext,
@@ -255,6 +247,7 @@ import { ThreadTitle } from "./ThreadTitle";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
+import { useInboxAsks, useInboxReads } from "./useInboxAsks";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
@@ -1159,31 +1152,6 @@ interface SnoozeName {
   readonly reads: number;
 }
 
-/**
- * How many reads of the Inbox's asks (`inboxQuery`, for any `waiting_on`) Dispatch has answered
- * since the list mounted: each fetch of one that succeeded, and none of the changes a write makes
- * to its data itself - an optimistic update, a rollback - which no answer of Dispatch's is. A
- * read answered with what the data already held counts as well, though it leaves that data as it
- * was, the same array: the read the Snooze names wait for (`snoozedHere`) is often that one,
- * Dispatch confirming the moment the optimistic update already drew.
- */
-function useInboxReads(): number {
-  const queryClient = useQueryClient();
-  const answered = useRef(0);
-  const subscribe = useCallback(
-    (onChange: () => void) => {
-      return queryClient.getQueryCache().subscribe((event) => {
-        if (event.type !== "updated" || event.query.queryKey[0] !== inboxKey[0]) return;
-        if (event.action.type !== "success" || event.action.manual === true) return;
-        answered.current += 1;
-        onChange();
-      });
-    },
-    [queryClient]
-  );
-  return useSyncExternalStore(subscribe, () => answered.current);
-}
-
 /** The row to keep where the reader last saw it (`seen`), if any: one kept for the reader
  *  (`kept`) - the row under their hand, or one whose Assign to me, hand-on, answer, decline,
  *  question back, reply or review from the reading column's head is out, which the Inbox holds
@@ -1494,26 +1462,13 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  // One read of the Inbox's asks for whose asks the Assignee choice names (`inboxWaitingOn`),
-  // which only this page and its drawer read; the list below is a client-side partition of it,
-  // so an answered row leaves every list of it at once. Its threads come from the same request.
+  // The Inbox's asks for the Assignee choice, with what Blocked on you counts beside them
+  // (`useInboxAsks`).
   const whoAmI = useQuery(whoAmIQuery());
-  const waitingOn = inboxWaitingOn(filter.assignees, whoAmI.data?.login);
-  // Read once the sign-in read has answered, as the threads are (`useInboxThreadRows`), so the two
-  // halves start in one commit and send one request, and an Assignee choice naming the reader
-  // reads their own list from the first request. A new choice reads its asks afresh, and while
-  // that read is out the page stays as it was, with the last choice's rows narrowed by the new one
-  // (`keepPreviousData`): no field counts them (`allCounted`) and no empty state speaks for them.
-  const inbox = useQuery({
-    ...inboxQuery(waitingOn),
-    enabled: whoAmI.data !== undefined,
-    placeholderData: keepPreviousData,
-  });
-  // What the Blocked on you control counts while the list is somebody else's asks: the one read's
-  // count of the reader's own (its counts are the reader's whoever the list is of), and the
-  // reader's own list as the cache last held it, for the age of the oldest. Neither is read here.
-  const ownAsks = useQuery({ ...inboxQuery(), enabled: false }).data;
-  const askCounts = useQuery({ ...myInboxCountQuery(), enabled: false }).data;
+  const { askCounts, inbox, ownAsks, waitingOn } = useInboxAsks(
+    filter.assignees,
+    whoAmI.data?.login
+  );
   /** Which of the reader's two lists is showing: their Inbox, or Done - what they have dismissed
    *  out of it and the asks they answered. Reading a thread alone does not dismiss it. */
   const show: InboxShow = filter.show ?? "inbox";
@@ -3836,15 +3791,10 @@ function InboxBody({
     // No count either while a new Assignee choice's asks read is out: the rows on screen are the
     // last choice's (`inbox.isPlaceholderData`).
     const allCounted = threadsCounted && answersCounted && !inbox.isPlaceholderData;
-    // The list holds the asks of whom its read names (`inboxWaitingOn`): every open ask under
-    // Everyone, the reader's own alone on their own list, one person's alone on theirs. A person
-    // whose asks the read does not hold is offered with no count, never a zero it cannot know.
-    // Done lists the reader's own records whoever they wait on, so it counts every person.
+    // Done lists the reader's own records whoever they wait on, so it counts every person;
+    // elsewhere a person is counted only where the list's read holds their asks.
     const countsAssignee = (value: string): boolean =>
-      done ||
-      waitingOn === INBOX_WAITING_ON_ANYONE ||
-      value === waitingOn ||
-      (waitingOn === INBOX_WAITING_ON_ME && value === viewer);
+      done || listHoldsAsksOf(waitingOn, value, viewer);
     return (
       <>
         {INBOX_FILTER_FIELDS.map((field) => {
@@ -4011,17 +3961,14 @@ function InboxBody({
   // an unread list as empty would be no number of the reader's. No switch is drawn beside an
   // agent narrowing or in the Dismissed view, where a count over the whole inbox would
   // contradict the list under it.
-  // The reader's own list and every open ask both hold each ask waiting on the reader, so the
-  // list itself is counted; a list of one other person's asks holds none of them, and the one
-  // read's count of them is (`needsYouBesideList`).
-  const waiting =
-    waitingOn === INBOX_WAITING_ON_ME || waitingOn === INBOX_WAITING_ON_ANYONE
-      ? needsYou(adoptedInbox ?? [], credentials.requests, viewer)
-      : needsYouBesideList(askCounts?.asks_waiting, ownAsks ?? [], credentials.requests, viewer);
-  const counted =
-    credentials.status === "listed" && waiting !== undefined && waiting.count > 0
-      ? waiting
-      : undefined;
+  const counted = blockedOnYouCount({
+    asksWaiting: askCounts?.asks_waiting,
+    credentials,
+    list: adoptedInbox ?? [],
+    ownAsks: ownAsks ?? [],
+    viewer,
+    waitingOn,
+  });
   const blockedOnYou = filter.section === "needs-you";
   const inboxSwitch: SegmentedControlProps | undefined =
     agent !== undefined || done

@@ -14,10 +14,10 @@ import {
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
 import {
-  INBOX_WAITING_ON_ANYONE,
   INBOX_WAITING_ON_ME,
   inboxAsksOf,
   inboxThreadsOf,
+  readsOnePerson,
   withoutAsks,
 } from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
@@ -132,13 +132,12 @@ function readMyInbox(client: QueryClient, waitingOn?: string): Promise<MyInboxRe
             }
             return answered;
           });
-        const read =
-          who === INBOX_WAITING_ON_ME || who === INBOX_WAITING_ON_ANYONE
-            ? sent
-            : sent.catch((error: unknown) => {
-                if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
-                return readOf(INBOX_WAITING_ON_ME).then(withoutAsks);
-              });
+        const read = readsOnePerson(who)
+          ? sent.catch((error: unknown) => {
+              if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
+              return readOf(INBOX_WAITING_ON_ME).then(withoutAsks);
+            })
+          : sent;
         reads.set(who, read);
         return read;
       };

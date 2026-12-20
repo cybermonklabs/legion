@@ -1,6 +1,7 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
 import type { MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
 import {
+  hashKey,
   type NotifyOnChangeProps,
   useIsFetching,
   useQuery,
@@ -9,7 +10,14 @@ import {
 import { useCallback, useContext, useSyncExternalStore } from "react";
 import { UNSAFE_LocationContext } from "react-router-dom";
 
-import { inboxKey, myInboxCountQuery, sessionAskCountsQuery, whoAmIQuery } from "../../api/queries";
+import {
+  inboxKey,
+  inboxQuery,
+  inboxThreadsQuery,
+  myInboxCountQuery,
+  sessionAskCountsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { CredentialPendingRow } from "../../api/types";
 import { isHuman, useIsHuman } from "../../hooks/useIsHuman";
 import {
@@ -18,6 +26,7 @@ import {
   credentialRequestsOf,
 } from "../credentials/pending";
 import { routeIsInbox } from "../refs/page-routes";
+import { INBOX_WAITING_ON_ANYONE } from "./one-read";
 
 /** The options of a read that starts no fetch on mount while its query holds data, and sets no
  *  poll of its own. */
@@ -57,30 +66,54 @@ function inboxCountOf(
 }
 
 /**
- * Whether the Inbox's list is drawn: on the Inbox's own route, where the page's list is about to
- * mount if it has not, or wherever a read of its asks has an observer - the drawer. While it is,
- * the number comes from the list's reads, each of which writes the counts it answered
- * (`readMyInbox`), and the count read is not made, so a cold load of the Inbox sends one request.
- * The route is read from the router where there is one; a caller drawn outside any router (a
- * unit test's lone rail) has only the drawer's rule.
+ * Whether the Inbox's list is drawn by the reads that every event moving the number reads again:
+ * the threads half (`inboxThreadsQuery`) and the reader's own asks or every open ask
+ * (`inboxQuery()`, `inboxQuery(INBOX_WAITING_ON_ANYONE)`), each with an observer that fetches.
+ * While they are, each of their reads writes the counts it answered (`readMyInbox`) and the count
+ * read is not made. Anywhere else - another page, the drawer closed, and on the Inbox in Done,
+ * Blocked on you or an agent narrowing (which read no threads) or on one other person's asks
+ * (which hold none of the reader's) - the count read is made. It holds the counts the list wrote
+ * and goes stale by no clock, so it sends nothing until an event marks it stale. On the Inbox's
+ * own route before the count holds any answer the list is about to draw, so a cold load of the
+ * Inbox sends one request. The route is read from the router where there is one; a caller drawn
+ * outside any router (a unit test's lone rail) has only the reads' rule.
  */
 function useInboxListDrawn(): boolean {
   const client = useQueryClient();
   const pathname = useContext(UNSAFE_LocationContext)?.location.pathname;
   const subscribe = useCallback(
-    (onChange: () => void) =>
-      client.getQueryCache().subscribe((event) => {
-        if (event.type === "observerAdded" || event.type === "observerRemoved") onChange();
-      }),
+    (onChange: () => void) => {
+      const countHash = hashKey(myInboxCountQuery().queryKey);
+      return client.getQueryCache().subscribe((event) => {
+        // A switch to Done or Blocked on you turns the threads half off by its options alone.
+        if (
+          event.type === "observerAdded" ||
+          event.type === "observerRemoved" ||
+          event.type === "observerOptionsUpdated" ||
+          (event.type === "updated" && event.query.queryHash === countHash)
+        ) {
+          onChange();
+        }
+      });
+    },
     [client]
   );
-  const observed = useSyncExternalStore(subscribe, () =>
-    client
-      .getQueryCache()
-      .findAll({ queryKey: inboxKey })
-      .some((query) => query.isActive())
-  );
-  return observed || (pathname !== undefined && routeIsInbox(pathname));
+  return useSyncExternalStore(subscribe, () => {
+    const cache = client.getQueryCache();
+    const fetching = (queryKey: readonly unknown[]) =>
+      cache.find({ exact: true, queryKey })?.isActive() === true;
+    if (
+      fetching(inboxThreadsQuery().queryKey) &&
+      (fetching(inboxQuery().queryKey) || fetching(inboxQuery(INBOX_WAITING_ON_ANYONE).queryKey))
+    ) {
+      return true;
+    }
+    return (
+      pathname !== undefined &&
+      routeIsInbox(pathname) &&
+      client.getQueryData(myInboxCountQuery().queryKey) === undefined
+    );
+  });
 }
 
 /** The Inbox number's three reads. The sign-in read gates the count read, exactly as `useIsHuman`

@@ -178,6 +178,45 @@ test("an event refreshes the one read's count exactly when a target with no row 
   expect(wrong).toEqual([]);
 });
 
+// The one read stands in the cache as its two list halves - the asks (`["inbox"]` for the reader's
+// own, `["inbox", waitingOn]` for another choice) and the threads (`[...myRepliesKey, "inbox",
+// "inbox"]`) - and its count (`["me-inbox", "count"]`). Every event that refreshes the Inbox's
+// asks, the reader's ask counts or their thread reads reads one of the three again.
+test("every event that refreshes the Inbox's asks, the reader's ask counts or their thread reads reads the one read again", () => {
+  const client = countCache();
+  client.setQueryData(["inbox"], []);
+  client.setQueryData([...myRepliesKey, "inbox", "inbox"], { rows: [] });
+  const reached: string[] = [];
+  const missed: string[] = [];
+  for (const type of DISPATCH_EVENT_TYPES) {
+    eventsOf(type).forEach((event, shape) => {
+      let targets: RefreshTarget[];
+      try {
+        targets = eventRefreshTargets(event, VIEWER);
+      } catch (error) {
+        if (
+          error instanceof TypeError ||
+          (error instanceof Error && error.message.includes("is missing its"))
+        ) {
+          return;
+        }
+        throw error;
+      }
+      const asks = refreshes(client, targets, ["inbox"]);
+      if (!asks && !refreshesAskCountsOrThreads(client, targets)) return;
+      const name = `${type} (${SHAPES[shape]})`;
+      reached.push(name);
+      const oneRead =
+        asks ||
+        refreshes(client, targets, [...myRepliesKey, "inbox", "inbox"]) ||
+        refreshes(client, targets, ONE_READ_COUNT);
+      if (!oneRead) missed.push(name);
+    });
+  }
+  expect(reached.length).toBeGreaterThan(20);
+  expect(missed).toEqual([]);
+});
+
 // The events that move what the number counts, by name: an ask that comes to wait on the reader,
 // is answered or is handed to them, their own snooze, a reply in their thread, and their own read
 // of a thread or of an agent conversation in another tab. Each must read the count again, whatever

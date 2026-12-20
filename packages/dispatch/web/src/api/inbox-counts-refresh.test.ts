@@ -12,8 +12,8 @@ import type { DispatchEvent } from "./types";
 // Counts hold no rows, so cached-Inbox predicates cannot decide whether they need refreshing.
 // Unknown event types cannot be constructed through this build's typed refresh entry point;
 // unreadable events use unknownEventTargets, which refreshes neither Inbox nor count reads.
-// The Inbox number's own count read (`myInboxCountQuery`) moves with every Inbox refresh, rows
-// and threads included (`api/event-refresh.test.ts`); these are the ask counts beside it.
+// The Inbox number's own count read (`myInboxCountQuery`) moves with the reader's ask counts and
+// thread reads (`api/event-refresh.test.ts`); these are the ask counts beside it.
 
 const COUNT_KEYS = [
   projectAsksWaitingCountQuery("CORE").queryKey,

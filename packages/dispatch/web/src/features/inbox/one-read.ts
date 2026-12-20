@@ -79,6 +79,23 @@ export function inboxWaitingOn(
   return only;
 }
 
+/** Whether a read for `waitingOn` names one other person, so its asks are theirs alone and hold
+ *  none of the reader's. */
+export function readsOnePerson(waitingOn: string): boolean {
+  return waitingOn !== INBOX_WAITING_ON_ME && waitingOn !== INBOX_WAITING_ON_ANYONE;
+}
+
+/** Whether the list read for `waitingOn` holds `person`'s asks: every open ask under Everyone
+ *  (`anyone`), the reader's own alone on their own list (`me`), one person's alone on theirs. The
+ *  Assignee panel counts a person only where it does, never with a zero the read cannot know. */
+export function listHoldsAsksOf(waitingOn: string, person: string, viewer: string): boolean {
+  return (
+    waitingOn === INBOX_WAITING_ON_ANYONE ||
+    person === waitingOn ||
+    (waitingOn === INBOX_WAITING_ON_ME && person === viewer)
+  );
+}
+
 /** `counts` as a press that reads or dismisses `unread` of the reader's unread threads leaves
  *  them: the unread threads and `needs_you`, which counts them, drop by as many, and never below
  *  zero. The optimistic writes (Mark all read, Dismiss) apply it to the count read; the read their
