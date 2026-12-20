@@ -1762,8 +1762,10 @@ An architect's live turn alone does not hold another claim's adoption, so the ar
 An architect's send in flight and any background work that the architect reports still hold adoption.
 A claim's agent works in the copy of the last phase task whose prompt it took, and its turns stay there after that task ends.
 Its jobs stay in the copy where a turn started them, so the daemon counts the claim's background work in every copy whose phase task the agent took since its process started.
-Where the daemon does not know that copy, as for a claim that has taken no phase task since its process started, the claim's turns and background work hold every working copy of the issue.
-So the tasks of one plan, each in its own copy, run at the same time, and an issue of one task waits as before.
+Where the daemon does not know that copy, it reads from the record the copies the claim's agent may have been sent to: the branch of each step of the issue's current run that the claim runs or ran, or the issue's own copy where it ran none, since every role's process starts there.
+The claim's turns and background work hold only those copies.
+Where the record cannot say, as for an issue the daemon does not record, they hold every working copy of the issue.
+So the tasks of one plan, each in its own copy, run at the same time, keyed agents of one role included, and an issue of one task waits as before.
 
 When a turn or send hold reaches `worker_background_hours`, the daemon queues one `worker-background-stalled` notice for the issue's architect naming the current holder.
 The daemon counts that turn wait in memory from the delivery's first turn hold across repeated turns and changing holders.
@@ -1783,7 +1785,7 @@ A job such as a watcher can run for as long as its session lives, and its report
 Its turns still hold adoption, and the end of each of them lets the held task go.
 The waiting claim's own background work never holds its own task, in any copy: the agent that runs those jobs is the one that gets the task.
 When that task moves the agent to another copy, the copy it leaves stays among those its background work holds.
-From the start of a send of a task in another copy until the agent takes that prompt, and after a busy answer or a lost prompt, the daemon does not know the copy the agent works in, and counts the claim's turns and background work in every copy of the issue.
+From the start of a send of a task in another copy until the agent takes that prompt, and after a busy answer or a lost prompt, the daemon does not know the copy the agent works in, and counts the claim's turns and background work in the copies the record names for the claim.
 The daemon keeps these copies in memory, for the claim's process.
 The rebuild after a refused claim write keeps them while the claim's row records the same process, whose jobs go on in them.
 A daemon restart starts them again from the acknowledged task the claim still holds, and a relaunch of the claim clears them with its process.

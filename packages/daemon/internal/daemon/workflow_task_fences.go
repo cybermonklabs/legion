@@ -151,10 +151,51 @@ func (w *workflowRuntime) worksCurrentRun(ctx context.Context, c supervise.Claim
 	return works, nil
 }
 
-// claimCopies is the test-first stub of the record's answer to which working copies the agent of
-// token's claim on key may work in: it answers that the record cannot say.
-func (w *workflowRuntime) claimCopies(context.Context, string, claim.Token) ([]string, bool, error) {
-	return nil, false, nil
+// claimCopies answers the supervisor's question of which working copies the agent of token's claim
+// on key may work in (supervisor.claimCopies), asked of a claim whose machine does not know which
+// copy its agent works in, in one read-only transaction: the branch of each step of the issue's
+// current run that the claim runs or ran (record.Run.Branch, its task's or the issue's, of the
+// latest run of each place, record.Store.Runs), since an agent goes to a task's copy only on a
+// phase task of that task's step, which runs on the claim that runs the step; and, where it ran
+// none, the issue's own branch, where every role's process starts (the shim's adoptionDir). known
+// is false where the record cannot say: an issue the daemon does not record, or a run whose branch
+// the record does not hold.
+//
+// It leaves out a copy the agent was sent to at an earlier run of the issue, and one whose place a
+// later run of another claim took at this run. A turn or job of the claim still there would see
+// the adoption run under it, as a worker whose step has ended sees it (worksCurrentRun).
+func (w *workflowRuntime) claimCopies(ctx context.Context, key string, token claim.Token) (copies []string, known bool, err error) {
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		copies, known = nil, false
+		issue, err := w.records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		runs, err := w.records.Runs(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Claim != token || run.Ref.Generation() != issue.Generation {
+				continue
+			}
+			if run.Branch == "" {
+				copies = nil
+				return nil
+			}
+			if !slices.Contains(copies, run.Branch) {
+				copies = append(copies, run.Branch)
+			}
+		}
+		if len(copies) == 0 {
+			copies = []string{claim.IssueBranch(issue.Key)}
+		}
+		known = true
+		return nil
+	}); err != nil {
+		return nil, false, fmt.Errorf("read which working copies %s of %s may work in: %w", token, key, err)
+	}
+	return copies, known, nil
 }
 
 // reportedJoinedStartStands preserves a start that brings a reported joined worker back while its

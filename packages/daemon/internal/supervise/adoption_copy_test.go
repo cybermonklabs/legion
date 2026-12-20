@@ -23,8 +23,10 @@ const (
 // the working copy its branch names. The tester's machine reads the implementer's published view
 // as the daemon reads each machine of the issue (internal/daemon's claimInTurn and
 // claimBackgroundWork), through the same allocation-free snapshot reads (Machine.AdoptionTurn,
-// Machine.AdoptionClaim). running is the report of background work the implementer's session
-// sent; each copy decision and each adoption and prompt is a real machine's.
+// Machine.AdoptionClaim), with no record to read: a claim whose copy its machine does not know
+// holds every copy, as it does in a daemon with no workflow. running is the report of background
+// work the implementer's session sent; each copy decision and each adoption and prompt is a real
+// machine's.
 type copyRig struct {
 	t           *testing.T
 	implementer *harness
@@ -38,8 +40,9 @@ func newCopyRig(t *testing.T) *copyRig {
 	r.tester.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 		return runtime.GitIdentity{Name: "legion-tester[bot]", Email: "7+legion-tester[bot]@users.noreply.github.com"}, nil
 	}
-	r.tester.deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
-		return r.implementer.m.AdoptionTurn(adoption)
+	r.tester.deps.IssueInTurn = func(_ context.Context, adoption AdoptionCopy) (claim.Token, bool, error) {
+		token, in := r.implementer.m.AdoptionTurn(adoption)
+		return token, in != NotInCopy, nil
 	}
 	r.tester.deps.IssueBackgroundWork = r.background
 	r.tester.restart()
@@ -48,8 +51,8 @@ func newCopyRig(t *testing.T) *copyRig {
 }
 
 func (r *copyRig) background(_ context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error) {
-	c, relevant := r.implementer.m.AdoptionClaim(adoption)
-	if !r.running || !relevant {
+	c, in := r.implementer.m.AdoptionClaim(adoption)
+	if !r.running || in == NotInCopy {
 		return AdoptionBackgroundHold{}, nil
 	}
 	return AdoptionBackgroundHold{Holder: c.Token, HolderGeneration: c.Generation, Kinds: []string{"async-job"}}, nil
@@ -361,7 +364,7 @@ func TestAnUnknownWorkingCopyAfterARebuildBroadensOnlyExistingWorkHolds(t *testi
 		r.implementer.restart()
 		r.implementer.wantAgentCopy("", "after rebuilding a claim whose task retired")
 		adoption := AdoptionCopy{Issue: testerClaim().Issue, Branch: taskBCopy, Claim: testerToken}
-		if token, held := r.implementer.m.AdoptionTurn(adoption); held {
+		if token, in := r.implementer.m.AdoptionTurn(adoption); in != NotInCopy {
 			t.Fatalf("idle rebuilt claim %s held adoption with no turn or send", token)
 		}
 		r.running = true

@@ -1,0 +1,14 @@
+kind: Fixed
+body: >-
+    A claim whose working copy the daemon does not know no longer holds every copy of its issue.
+    A daemon restart and a busy answer each make the daemon forget the copy a claim's agent works
+    in. Before, each turn and each job of such a claim held every other claim's phase task of the
+    issue. On a plan that gives one role several keyed agents, each on a task and branch of its
+    own, the turn of each agent held the tasks of all the others, so with one of them always in a
+    turn no task reached its claim for hours. Now the daemon reads from the record the copies such
+    a claim's agent may have been sent to: the branch of each step of the issue's current run that
+    the claim runs or ran, or the issue's own copy where it ran none. Its turns and jobs hold only
+    those copies, so a claim whose runs share a copy with the task still holds it.
+time: 2026-12-20T07:36:56Z
+custom:
+    Issue: pr11107

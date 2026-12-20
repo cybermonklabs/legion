@@ -296,11 +296,11 @@ func TestStartAtBranchWaitsForAnotherClaimsTurn(t *testing.T) {
 	t.Parallel()
 	testerInTurn := true
 	h := identityHarness(t, func(deps *Deps) {
-		deps.IssueInTurn = func(adoption AdoptionCopy) (claim.Token, bool) {
+		deps.IssueInTurn = func(_ context.Context, adoption AdoptionCopy) (claim.Token, bool, error) {
 			if adoption.Claim != testToken || !testerInTurn {
-				return "", false
+				return "", false, nil
 			}
-			return testerToken, true
+			return testerToken, true, nil
 		}
 	})
 	h.rt.ScriptStartAtBranch(movedTo)

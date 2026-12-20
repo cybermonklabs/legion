@@ -2763,12 +2763,21 @@ func (m *Machine) adopts(d Delivery, commits bool) bool {
 // that may be in that copy (ClaimView.TurnIn). Deps.IssueInTurn identifies the holding turns and
 // sends from the machines' own state, rather than a second record of who is in a turn. That state
 // moves with everything that ends a turn, including an agent's end, a process found dead, a
-// suspension or a close.
-func (m *Machine) issueInTurn(adoption AdoptionCopy) (claim.Token, bool) {
+// suspension or a close. Where a holder's machine does not know its copy, the answer reads the
+// store (internal/daemon's claimCopies), so the read is bounded as a claim write is, and its error
+// names the adoption it was read for.
+func (m *Machine) issueInTurn(ctx context.Context, adoption AdoptionCopy) (claim.Token, bool, error) {
 	if m.deps.IssueInTurn == nil || adoption.Issue == "" {
-		return "", false
+		return "", false, nil
 	}
-	return m.deps.IssueInTurn(adoption)
+	reading, cancel := context.WithTimeout(ctx, m.deps.claimWrite())
+	defer cancel()
+	other, held, err := m.deps.IssueInTurn(reading, adoption)
+	if err != nil {
+		return "", false, fmt.Errorf("read which claim of %s is in a turn in the working copy %s before %s adopts it: %w",
+			adoption.Issue, adoption.Branch, adoption.Claim, err)
+	}
+	return other, held, nil
 }
 
 // adopt hands the working copy the role's App identity before the phase task d reaches the agent,

@@ -79,19 +79,43 @@ func (d Delivery) phaseCopy(issue string) (string, bool) {
 	return d.BranchOf(issue), true
 }
 
+// InCopy is whether something of a claim, its turn, its send or its jobs, may be in a working copy
+// an adoption is of, and on what its machine knows. NotInCopy: it is not there. InKnownCopy: its
+// machine knows the copy is that one (AgentCopy, SendCopy or WorkedCopies names it). InUnknownCopy:
+// its machine does not know which copy its agent works in (AgentCopy is ""), so it may be there.
+// Only the daemon, which reads the record, can tell an InUnknownCopy claim from one that is there:
+// it holds an adoption only of the copies its agent may have been sent to (internal/daemon's
+// claimCopies).
+type InCopy uint8
+
+const (
+	NotInCopy InCopy = iota
+	InKnownCopy
+	InUnknownCopy
+)
+
 // MayWorkIn is whether the claim's agent may work in the working copy whose branch is branch:
-// the copy it works in (AgentCopy), or any copy of its issue where its machine does not know
-// which.
-func (v ClaimView) MayWorkIn(branch string) bool {
-	return v.AgentCopy == "" || v.AgentCopy == branch
+// InKnownCopy where it works in that copy (AgentCopy), InUnknownCopy where its machine does not
+// know which copy it works in, and NotInCopy where it works in another.
+func (v *ClaimView) MayWorkIn(branch string) InCopy {
+	switch v.AgentCopy {
+	case branch:
+		return InKnownCopy
+	case "":
+		return InUnknownCopy
+	}
+	return NotInCopy
 }
 
 // JobsMayRunIn is whether a job of the claim's agent may run in the working copy whose branch is
-// branch: any copy the agent may work in now (MayWorkIn), or one whose phase task it took earlier
-// in the launch it runs (WorkedCopies). A job goes on in the copy its turn started it in after the
+// branch: one whose phase task it took earlier in the launch it runs (WorkedCopies), or any copy
+// the agent may work in now (MayWorkIn). A job goes on in the copy its turn started it in after the
 // agent moves to another copy, so that copy stays one its jobs may run in until the launch ends.
-func (v ClaimView) JobsMayRunIn(branch string) bool {
-	return v.MayWorkIn(branch) || slices.Contains(v.WorkedCopies, branch)
+func (v *ClaimView) JobsMayRunIn(branch string) InCopy {
+	if slices.Contains(v.WorkedCopies, branch) {
+		return InKnownCopy
+	}
+	return v.MayWorkIn(branch)
 }
 
 // TurnIn is whether the claim is in a turn, or a prompt of its is on its way to one, that may be
@@ -103,28 +127,39 @@ func (v ClaimView) JobsMayRunIn(branch string) bool {
 // flight may be that task's or one of the agent's own, so it is taken as in either. An architect's
 // live turn holds no adoption: it can supervise the phase while its worker runs. Its send in flight
 // still holds one, as every role's does.
-func (v ClaimView) TurnIn(branch string) bool {
+func (v *ClaimView) TurnIn(branch string) InCopy {
 	working := v.State == StateWorking && v.Role != claim.RoleArchitect
 	if v.SendInFlight && v.SendCopy != "" {
-		return v.SendCopy == branch || working && v.MayWorkIn(branch)
+		if v.SendCopy == branch {
+			return InKnownCopy
+		}
+		if working {
+			return v.MayWorkIn(branch)
+		}
+		return NotInCopy
 	}
-	return (working || v.SendInFlight) && v.MayWorkIn(branch)
+	if working || v.SendInFlight {
+		return v.MayWorkIn(branch)
+	}
+	return NotInCopy
 }
 
 // AdoptionTurn reads this machine's published turn/send hold without copying its claim or
-// waiting for its decision. Only another claim of the issue may hold the adoption this way.
-func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
-	v := m.view.Load().ClaimView
-	if v.Issue != adoption.Issue || v.Token == adoption.Claim || !v.TurnIn(adoption.Branch) {
-		return "", false
+// waiting for its decision: the claim's token and whether its turn or send may be in the adopted
+// copy (TurnIn). Only another claim of the issue may hold the adoption this way: it answers
+// NotInCopy for the adopting claim itself and for a claim of another issue.
+func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, InCopy) {
+	v := m.view.Load()
+	if v.Issue != adoption.Issue || v.Token == adoption.Claim {
+		return v.Token, NotInCopy
 	}
-	return v.Token, true
+	return v.Token, v.TurnIn(adoption.Branch)
 }
 
 // AdoptionClaim reads the published claim whose background work may hold adoption, sharing its
 // slices and maps as Published does. It takes the claim and its copies from one snapshot, copies
 // neither, and never waits for a decision. Another claim of the issue holds where a job of its may
-// run in the adopted copy (JobsMayRunIn).
+// run in the adopted copy (JobsMayRunIn); it answers NotInCopy for a claim of another issue.
 //
 // The adopting claim's own work never holds its own task, whatever copy the task adopts: its jobs
 // are its own agent's, and that agent is the one the task goes to. Held behind them, the task would
@@ -132,9 +167,12 @@ func (m *Machine) AdoptionTurn(adoption AdoptionCopy) (claim.Token, bool) {
 // its next turn each time it reports. A task that moves the agent to another copy leaves the copy
 // it worked in among its WorkedCopies, so a job of its still running there holds other claims'
 // adoption of that copy, which is what counting the claim's own work would protect.
-func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, bool) {
-	v := m.view.Load().ClaimView
-	return v.Claim, v.Issue == adoption.Issue && v.Token != adoption.Claim && v.JobsMayRunIn(adoption.Branch)
+func (m *Machine) AdoptionClaim(adoption AdoptionCopy) (Claim, InCopy) {
+	v := m.view.Load()
+	if v.Issue != adoption.Issue || v.Token == adoption.Claim {
+		return v.Claim, NotInCopy
+	}
+	return v.Claim, v.JobsMayRunIn(adoption.Branch)
 }
 
 // adoptionHeld protects the working copy delivery adopts from other claims' sends and turns in
@@ -168,13 +206,13 @@ func (m *Machine) adoptionHeld(ctx context.Context, conn runtime.Conn, delivery 
 }
 
 // adoptionHeldByTurn names the other claim whose turn or send in the adopted working copy
-// prevents adoption, if any. A hold that outlasts worker_background_hours, counted from the
-// delivery's first turn hold (adoptionTurnHold), is reported once (reportAdoptionStall), and the
-// task still waits.
+// prevents adoption, if any. A read error prevents adoption. A hold that outlasts
+// worker_background_hours, counted from the delivery's first turn hold (adoptionTurnHold), is
+// reported once (reportAdoptionStall), and the task still waits.
 func (m *Machine) adoptionHeldByTurn(ctx context.Context, delivery Delivery, adoption AdoptionCopy) (bool, error) {
-	other, inTurn := m.issueInTurn(adoption)
-	if !inTurn {
-		return false, nil
+	other, inTurn, err := m.issueInTurn(ctx, adoption)
+	if err != nil || !inTurn {
+		return err != nil, err
 	}
 	m.log.Info("supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share",
 		"delivery", delivery.ID, "issue", adoption.Issue, "branch", adoption.Branch, "inTurn", other)

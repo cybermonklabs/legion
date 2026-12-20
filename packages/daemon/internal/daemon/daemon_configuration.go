@@ -466,6 +466,12 @@ type plan struct {
 	// issue's working copy (supervisor.worksCurrentRun); nil without a workflow, where every claim's
 	// background work holds.
 	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
+	// claimCopies is the workflow's answer to which working copies the agent of token's claim on
+	// issue may work in, asked of a claim whose machine does not know which copy its agent works in
+	// before its turn, send or background work holds another claim's adoption of a copy
+	// (supervisor.claimCopies); nil without a workflow, where such a claim holds every copy of its
+	// issue.
+	claimCopies func(ctx context.Context, issue string, token claim.Token) (copies []string, known bool, err error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.

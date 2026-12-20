@@ -1344,8 +1344,9 @@ type ClaimView struct {
 	// AgentCopy is the working copy the claim's agent works in, by its branch, as far as its
 	// machine knows (Machine.agentCopy): the copy of the last phase task whose prompt the agent
 	// took. A turn of the agent's, and a job such a turn started, go on in that copy after the
-	// task retires, so it stays. "" is a copy the machine does not know, which a reader takes as
-	// any working copy of the claim's issue (MayWorkIn). It is memory only.
+	// task retires, so it stays. "" is a copy the machine does not know (MayWorkIn's
+	// InUnknownCopy), which the daemon reads as each copy the record says the agent may have been
+	// sent to (internal/daemon's claimCopies). It is memory only.
 	AgentCopy string
 	// WorkedCopies is each working copy whose phase task's prompt the claim's agent took in the
 	// process it runs now, by its branch (Machine.workedCopies), in the order it first took one. A
@@ -1654,16 +1655,20 @@ type Deps struct {
 	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
 	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
 	// copies that turn or send is in), read without waiting on any decision in flight
-	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
-	// turn is in another task's working copy holds nothing, and one whose working copy its machine
-	// does not know holds every copy of its issue. nil holds no delivery back.
-	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
+	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, and a claim
+	// whose turn is in another task's working copy holds nothing. One whose working copy its machine
+	// does not know holds the copies the record says its agent may have been sent to
+	// (internal/daemon's claimInTurn, claimCopies), which is the reason it takes ctx: that read is
+	// the store's, and its error prevents adoption. nil holds no delivery back.
+	IssueInTurn func(ctx context.Context, adoption AdoptionCopy) (claim.Token, bool, error)
 	// IssueBackgroundWork names a live claim holding the adoption: another claim of the adoption's
-	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn) and
-	// that still works the issue's current run (internal/daemon's claimBackgroundWork); never the
-	// adopting claim itself (Machine.AdoptionClaim). nil holds no delivery. A hold that awaits
-	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
-	// machine's own Clock, and is not answered at or after that moment.
+	// issue whose jobs may run in the working copy the adoption is of (ClaimView.JobsMayRunIn, and
+	// for a claim whose copy its machine does not know, the copies the record says its agent may
+	// have been sent to) and that still works the issue's current run (internal/daemon's
+	// claimBackgroundWork); never the adopting claim itself (Machine.AdoptionClaim). nil holds no
+	// delivery. A hold that awaits a turn's report names when it lapses
+	// (AdoptionBackgroundHold.RetryAt), read on the machine's own Clock, and is not answered at or
+	// after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
 	// AdoptionBackgroundLimit is when a turn or background hold notifies the architect, not when
 	// to allow adoption.
