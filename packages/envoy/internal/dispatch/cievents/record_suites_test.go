@@ -141,7 +141,9 @@ func TestAHeldSuiteRunsWhileItsReRunRunsAndIsMissingOnceTheReRunCompleted(t *tes
 	if gaps := gapsOf(head, GapSuiteRunning); len(gaps) != 1 || gaps[0].SuiteID != 8090 {
 		t.Fatalf("attempt 2 running = gaps %s; want suite 8090 running", gapText(head))
 	}
-	two.status, two.conclusion, two.updated = "completed", "success", stamp(70)
+	// The running delivery was updated at stamp(110) (a minute after its start); a completion must be
+	// later, or the record keeps the running state.
+	two.status, two.conclusion, two.updated = "completed", "success", stamp(200)
 	applyEach(t, pool, two.delivery(t, seq.take()))
 	head = readHead(t, pool, testRepo, sha)
 	if gaps := gapsOf(head, GapSuiteMissing); len(gaps) != 1 || gaps[0].SuiteID != 8090 || len(gapsOf(head, GapSuiteRunning)) != 0 {
