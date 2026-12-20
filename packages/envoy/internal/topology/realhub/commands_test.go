@@ -140,6 +140,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 				waited := time.Since(answered)
 				if !strings.Contains(applied.stderr, "error code 10005)") {
 					t.Logf("forcing %d missed: apply met no 10005 answer and exited %d, as when member n%d's STATSZ reaches the meta leader between the reset and the stop", forcing, applied.exit, i+1)
+					applied.want(t, 0, madeLines...)
 					return
 				}
 				took = true
