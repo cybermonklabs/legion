@@ -46,7 +46,8 @@
 #       failure-from-lane: a terminal failure delivered whole reaches the lane and is published no,
 #         and both results routes read it failed, with no read of the head from GitHub;
 #       late-suite: a run whose suite and workflow run arrive later reads unread until they do, and
-#         their arrival marks the head's states owed, so the pass follows;
+#         the suite's fact, as the delivery's copy or the CI repair's answer on the lane, marks the
+#         head's states owed, so the pass follows;
 #       no-evidence: a head no CI event reached is published unknown for read_failed, never yes,
 #         and the routes say the record holds no row of the head;
 #       status-from-app-hook: a commit status reaches Dispatch's record only from the merge window

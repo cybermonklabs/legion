@@ -54,9 +54,12 @@ import (
 //     run's and its suite's `completed` reach the listener, which is killed at once, within its
 //     five-second wait after the run's delivery: k3 at H is published yes (yes-from-suite-fact), no
 //     listener settlement of #n reached the bus since the run's delivery (no-listener-settlement)
-//     and no read of H came before the yes (lane-only), so only the CI intake's batch of the suite
-//     marked the head's states owed; a settlement there is UNKNOWN, since it gives the yes a second
-//     cause. The routes read the pass (routes-read-pass), and the listener starts again.
+//     and nothing but the CI repair read H before the yes (lane-only), so only a CI-intake batch of
+//     the suite's fact marked the head's states owed. The fact may reach the lane as the listener's
+//     copy of the delivery or as the CI repair's answer, whichever comes first: the repair reads a
+//     head's missing suite once its wait has passed, and both answers travel on the lane to the
+//     intake. A settlement there is UNKNOWN, since it gives the yes a second cause. The routes read
+//     the pass (routes-read-pass), and the listener starts again.
 //   - no-evidence: #n opens at H while GitHub holds acme-unit's terminal success there, its suite
 //     and its workflow run, and no webhook of them reaches the listener. k3 at H is published
 //     unknown for read_failed (unread-not-absent) and never yes; the routes read it unread, saying
@@ -518,6 +521,21 @@ func (g *ciEventsRows) requireLaneOnly(head string, from time.Time, event states
 		head, event, requestLines(g.github.readsOf(head, from)))
 }
 
+// requireLaneOrRepairOnly is requireLaneOnly but for reads by the CI repair, whose answers travel on
+// the lane to the CI intake as a delivery's copy does: it ends the row at lane-only where the
+// backfill or Dispatch's API client read head since from and before event.
+func (g *ciEventsRows) requireLaneOrRepairOnly(head string, from time.Time, event statesEvent) {
+	g.t.Helper()
+	for _, read := range g.feedingReads(head, from) {
+		if read.at.Before(event.at) && read.maker != statesMakerRepair {
+			g.fail("lane-only", "%.12s was read from GitHub (%s) before %s by a process whose answer does not travel on the lane: %s",
+				head, read, event, requestLines(g.github.readsOf(head, from)))
+		}
+	}
+	g.note("read back: no backfill or API-client read of %.12s before %s (reads of it since the row began, by any process: %s)",
+		head, event, requestLines(g.github.readsOf(head, from)))
+}
+
 // daemonHoldsState holds that the daemon took event, a state of k3 of issue: its store holds the
 // event's state, reason and CI case at its head, and its engine logged that it holds the state. It
 // waits up to statesWait and ends the row at daemon-holds where it does not.
@@ -671,7 +689,7 @@ func (g *ciEventsRows) lateSuite() {
 	if settled := g.bus.settlementsOf(pull.number, runPosted); len(settled) > 0 {
 		g.fail("no-listener-settlement", "UNKNOWN: the listener published %d settlements of #%d after the run's delivery, so a mark of the delivery intake may have settled the head", len(settled), pull.number)
 	}
-	g.requireLaneOnly(head, from, yes)
+	g.requireLaneOrRepairOnly(head, from, yes)
 	g.requireCopies(head, suitePosted, "copies-on-lane", "workflow_run", "check_suite")
 	reads := g.reads(issue, "routes-read-pass")
 	g.requireReads(reads, head, "routes-read-pass", ciEventsWant{
