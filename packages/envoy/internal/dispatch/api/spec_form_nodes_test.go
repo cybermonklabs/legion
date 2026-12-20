@@ -16,6 +16,7 @@ import (
 // block in a code fence. The count of each kind (texts) stays, and it is the number of texts of that
 // kind, with the definitions of the document as the count of definitions.
 func TestSpecFormReadNamesEachTextAndEachDefinition(t *testing.T) {
+	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	spec := "# Doors\n\n" +
 		"## **Terms**\n\n- **door alarm**: A sound that the door controller makes when a door stays open.\n\n" +
@@ -76,6 +77,7 @@ func TestSpecFormReadNamesEachTextAndEachDefinition(t *testing.T) {
 // A document with no text of The Spec lists no text and no definition: each is an empty list,
 // never null.
 func TestSpecFormReadListsNoTextOfADocumentWithNone(t *testing.T) {
+	t.Parallel()
 	tree := newSpecFormTree(t, testServerOptions{specRoots: "ACME-1"})
 	issue := createFormIssue(t, tree.handler, tree.root, "Prose", "# Prose\n\nA paragraph with no text of The Spec.\n")
 	response := dispatchRequest(t, tree.handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/spec-form", nil, "alice")
