@@ -283,7 +283,7 @@ func (s *documentSpeller) shorten(trial *boundRendering, touched []int, base map
 // where all of them, applied, fit: apply applies the first count and reports whether they fit.
 func fewestThatFit(all int, apply func(count int) (bool, error)) error {
 	fewer, enough, last := 0, all, all
-	for enough-fewer > 1 {
+	for enough-fewer > 1 && !zzOver() {
 		last = (fewer + enough) / 2
 		fits, err := apply(last)
 		if err != nil {

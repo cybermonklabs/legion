@@ -38,7 +38,8 @@ type blockSpeller struct {
 	// misreads is each set of rungs (rungsKey) a reading in the place being spelled read otherwise,
 	// with the textblocks it misread where that reading was local (localMisreads), nil otherwise:
 	// the same rungs write the same bytes there, so no later reading there renders them again.
-	misreads map[string]map[string]bool
+	misreads  map[string]map[string]bool
+	zzStopped bool
 }
 
 // blockReading is where a block's reading of itself stands: how many forward rounds it read; done,
@@ -637,11 +638,13 @@ type blockPlace struct {
 func (b *blockSpeller) spellAt(r *renderer, at blockPlace) error {
 	b.misreads = nil
 	for {
+		before := zzWork()
 		b.writeAt(r, at.index)
 		if r.err != nil || b.reading.done {
 			return r.err
 		}
 		verdict, err := b.readAt(r, at)
+		zzFirstReading(b.written, before)
 		if err != nil {
 			return err
 		}
@@ -669,6 +672,7 @@ func (b *blockSpeller) writeAt(r *renderer, index int) {
 
 // readAt reads the block back on its own (check) from the bytes r wrote for it.
 func (b *blockSpeller) readAt(r *renderer, at blockPlace) (blockVerdict, error) {
+	zzCountReading()
 	spellCopyWork.Add(uint64(r.b.Len() - at.start.length))
 	verdict, err := b.check(string(r.b.Bytes()[at.start.length:]), at.first, at.last, at.notes)
 	if err == nil && !verdict.readsBack {
@@ -758,6 +762,11 @@ func (b *blockSpeller) step(verdict blockVerdict) bool {
 	case b.innocent(verdict):
 		b.reading.done = true
 		return false
+	case b.zzStopped:
+		b.reading.done, b.reading.parsed = true, !verdict.crossing && !verdict.refused
+		return false
+	case zzOver():
+		b.zzStopBlock(verdict)
 	case b.reading.rounds < spellRounds && b.stepNodes(b.culprits(verdict)):
 	case !b.allRemoved():
 		for _, n := range b.nodes {
