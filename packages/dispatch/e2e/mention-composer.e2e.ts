@@ -95,8 +95,7 @@ async function sendBesideReply(page: Page, issueKey: string, parent: string): Pr
   await expect(cancelReply).toHaveCount(0);
 }
 
-// @pr: A write a person makes: an explicit role mention is delivered once, and a /btw with no mention stays a plain comment.
-test("E1 and E2: explicit role mentions deliver once while /btw without a mention stays a plain comment @pr", async ({
+test("E1 and E2: explicit role mentions deliver once while /btw without a mention stays a plain comment", async ({
   browser,
 }) => {
   await setLiveSessions([planner]);
