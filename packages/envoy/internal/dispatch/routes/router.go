@@ -3,10 +3,8 @@ package routes
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,6 +30,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -180,11 +179,23 @@ type AppContextOptions struct {
 	// machine's identity token every listener call presents in EnvoyToken's place instead
 	// (cmd/dispatch); empty presents none.
 	EnvoyGoogleAudience string
+	// EnvoyCallDeadline is DISPATCH_TEST_ENVOY_CALL_DEADLINE, the moment every Envoy listener call
+	// ends at in place of its window (cmd/dispatch); the zero value keeps the window. See
+	// api.DepsInput.
+	EnvoyCallDeadline clock.Deadline
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
 	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
 	Embedder embed.Embedder
+	// HedgeEmbedder is where a query embedding's second call goes; nil sends it to Embedder. See
+	// api.Deps.HedgeEmbedder.
+	HedgeEmbedder embed.Embedder
+	// EmbedKeepWarmInterval and EmbedKeepWarmIdentity are the keep-warm's interval
+	// (DISPATCH_EMBED_KEEP_WARM_INTERVAL) and the identity of the deployment it calls, both zero
+	// where it does not run; cmd/dispatch runs it. See api.Deps.EmbedKeepWarmInterval.
+	EmbedKeepWarmInterval time.Duration
+	EmbedKeepWarmIdentity string
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
 	Answerer api.Answerer
@@ -376,8 +387,12 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		Docs:                     opts.Docs,
 		Embedder:                 opts.Embedder,
+		HedgeEmbedder:            opts.HedgeEmbedder,
+		EmbedKeepWarmInterval:    opts.EmbedKeepWarmInterval,
+		EmbedKeepWarmIdentity:    opts.EmbedKeepWarmIdentity,
 		Answerer:                 opts.Answerer,
 		RewriteDefine:            opts.RewriteDefine,
 		TestModels:               opts.TestModels,
@@ -645,16 +660,10 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 		signInUnconfigured(w)
 		return
 	}
-	state, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
-	nonce, err := randomToken()
-	if err != nil {
-		writeCodeError(w, http.StatusInternalServerError, "state", codeSigninStartFailed)
-		return
-	}
+	// Two separate draws of 24 bytes: 192 bits make a state or a nonce nobody can guess, and
+	// nothing reads their length (verifyOAuthState checks only that each is not empty).
+	state := auth.RandomToken("", 24)
+	nonce := auth.RandomToken("", 24)
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
 		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
@@ -1549,8 +1558,8 @@ func oauthStateCookieFor(value string, maxAge int, secure bool) *http.Cookie {
 // /api/csp-reports. They are this package's own and not apicode's, as SIGNIN_UNCONFIGURED,
 // SIGNIN_SUPERSEDED, EVENT_HEAD_UNAVAILABLE and the dev sign-in's codes are.
 const (
-	// codeSigninStartFailed is a sign-in /auth/start could not open: no random state or nonce,
-	// or a state cookie that could not be signed.
+	// codeSigninStartFailed is a sign-in /auth/start could not open: a state cookie that could
+	// not be signed.
 	codeSigninStartFailed = "SIGNIN_START_FAILED"
 	// codeAuthParamsInvalid is an /auth/callback that carries the issuer's error, lacks a code or
 	// a state, or carries a code longer than oidc.MaxCallbackCode.
@@ -1770,12 +1779,4 @@ func writeSignInRefusedPage(w http.ResponseWriter, email string, reason error) {
 <p><a href="/auth/start">Sign in with a different account</a></p>
 </body></html>
 `, message)
-}
-
-func randomToken() (string, error) {
-	buf := make([]byte, 24)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
 }

@@ -277,6 +277,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/text/fencecases",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",

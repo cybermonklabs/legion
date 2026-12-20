@@ -82,6 +82,12 @@ type Store interface {
 	// (Issue.NextChangeStart) only where it records a new issue, and leaves a recorded issue's to
 	// PutNextChangeStart and FillNextChangeStartHead.
 	PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error
+	// PutStandingNotingGatewayClass writes issue as PutStanding does, and answers the outbox key
+	// (OutboxRow.Issue) of the gateway_class row the write queued, where it is a first write of an
+	// issue that starts now (Issue.StartsNow) or a write that moves the issue's gateway class, or ""
+	// where it queued none: the daemon's writer wakes that row's lane on commit, and no lane for a
+	// write that queued no row.
+	PutStandingNotingGatewayClass(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) (string, error)
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
 	// ClearSlotBinding ends the approval's claim to a slot.
@@ -1547,7 +1553,8 @@ type Store interface {
 	PutRankState(ctx context.Context, tx pgx.Tx, project string, state RankState) error
 	Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// EnqueueID enqueues row as Enqueue does and returns its id, for a row that claims what it names
-	// (ClaimKeptDecisions). It refuses a ready_merge row, whose insert may update another.
+	// (ClaimKeptDecisions). A gateway_class row that Enqueue folds into the unfinished row of the
+	// same issue and payload answers that row's id.
 	EnqueueID(ctx context.Context, tx pgx.Tx, row OutboxRow) (int64, error)
 	// EnqueueStart writes a phase worker's start as a row of its own, taking out the issue's
 	// oldest pending start of a phase worker — the supervise start that names a phase and
@@ -1596,6 +1603,9 @@ type Store interface {
 	TaskBranchQueued(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, attempt int) (bool, error)
 	// TaskAttestationReadQueued fences a computed read to one step entry as well as its join.
 	TaskAttestationReadQueued(ctx context.Context, tx pgx.Tx, issue string, read TaskBranch) (bool, error)
+	// ForwardMergeReadQueued says whether the outbox still holds the forward_merge_read row of issue
+	// whose observation is id, whatever its lease or its next_at: that read has not finished.
+	ForwardMergeReadQueued(ctx context.Context, tx pgx.Tx, issue, id string) (bool, error)
 	// StepStopQueued says whether the outbox still holds a supervise row of issue whose op is
 	// step_stop, queued before the row before, whatever its lease or its next_at: the process of a
 	// stopped task's step may still run.

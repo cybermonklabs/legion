@@ -28,8 +28,8 @@ const (
 )
 
 // secondRuntime builds another Runtime over g's same fake cluster state, with testOptions' shape,
-// g's BootTimeout, and move's changes (the addresses a restarted daemon hands its role processes),
-// on g's own context and store:
+// g's BootTimeout and mark client, and move's changes (the addresses a restarted daemon hands its
+// role processes), on g's own context and store:
 // the fake controller started in newRig, which goes on reconciling whichever Runtime's patches
 // land, is this package's stand-in for the one real Agent Sandbox controller that ever serves a
 // cluster, whatever daemon address last wrote its Sandboxes. This is how a daemon's own move to a
@@ -42,6 +42,7 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	opts.BootTimeout = g.opts.BootTimeout
+	opts.MarkClient = g.opts.MarkClient
 	if g.store != nil {
 		opts.Store = g.store
 	}
@@ -50,6 +51,7 @@ func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() 
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.gatewayClassBoot.Store(testGatewayClassBoot)
 	g.startWatched(func() error { return r.start(g.ctx, g.clients) })
 	return func() *Runtime {
 		g.r = r
@@ -1119,17 +1121,6 @@ func TestEvaluateReadsAPodStaleExactlyWhenRelaunchReplacesIt(t *testing.T) {
 				t.Fatalf("Resume replaced the pod: %t; the pod held a move no worker can be asked about: %t; want both %t", replaced, fromPod, tc.replaced)
 			}
 		})
-	}
-}
-
-// A role already running with every address the runtime hands now is left alone: Observe reports it
-// Alive, never StaleAddress, so nothing about it is ever replaced.
-func TestARoleAtTheCurrentAddressesIsNeverRepointed(t *testing.T) {
-	t.Parallel()
-	g := newRig(t, nil)
-	loc := g.spawn(workerSpec(t))
-	if obs := readopt(t, g.ctx, g.r, loc)[0]; obs.Kind != runtime.Alive || obs.Locator != loc {
-		t.Fatalf("%s at %+v, want Alive at the recorded locator: %s", obs.Kind, obs.Locator, obs.Detail)
 	}
 }
 

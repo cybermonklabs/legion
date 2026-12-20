@@ -111,6 +111,22 @@ func (startup *startupState) startGitHubLoops() {
 	} else {
 		slog.Info("dispatch: CI reconcile off: it needs NATS and the GitHub App private key")
 	}
+	// GitHub sends no event when a push to the base makes a pull request's head conflict, so the
+	// webhook listener records which pull requests with a subscribed session owe a read of their
+	// merge state (internal/mergestate), and this loop reads them, five to a GraphQL query, and
+	// confirms each conflict with a second read a minute later for the listener to publish. It runs
+	// in every process with no lease, since each record is claimed for its read.
+	mergeReads, err := mergeStateLoop(natsClient, database, appCfg, boot.GitHubAPIBase, gitHubCalls)
+	if err != nil {
+		slog.Error("dispatch: open the merge-state reader", "error", err)
+		os.Exit(1)
+	}
+	if mergeReads != nil {
+		slog.Info("dispatch: reading the merge state of pull requests with a subscribed session", "client_id", appCfg.ClientID, "interval", mergeReads.MinGap)
+		go duty.RunWoken(ctx, *mergeReads)
+	} else {
+		slog.Info("dispatch: merge-state reads off: they need NATS and the GitHub App private key")
+	}
 	// mergeWindow holds no repository without the App's key, so a mode that writes is checked
 	// against the configured list, before the switch below would only log the window off.
 	if err := mergeBotNeedsAppKey(boot, appCfg); err != nil {
@@ -139,24 +155,41 @@ func (startup *startupState) startGitHubLoops() {
 		// of the decision journal (merge_window_events), whose insert wakes the evaluator on
 		// mergewindow.MergeWindowChannel.
 		worker := appCtx.ConflictWorker()
-		// The bot's writes take the secrets broker's profiles, on the process's shared rate limits
-		// and count of calls to GitHub; a mode that writes refuses the start while a profile it
-		// needs is not served (openMergeBotWriter).
-		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, slog.Default(),
-			githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls))
+		// Dispatch holds one session at the secrets broker, which the bot's writes and the window's
+		// label writes share (openBroker).
+		broker, err := openBroker(boot, slog.Default())
+		if err != nil {
+			slog.Error("dispatch: open the session at the secrets broker", "error", err)
+			os.Exit(1)
+		}
+		// The bot's writes and the window's label writes go out on the process's shared rate limits
+		// and count of calls to GitHub.
+		writeOptions := []githubapp.Option{githubapp.WithLimits(ratelimit.New(database.Pool)), githubapp.WithRateCounter(gitHubCalls)}
+		// The bot's writes take the secrets broker's profiles; a mode that writes refuses the start
+		// while a profile it needs is not served (openMergeBotWriter).
+		writer, err := openMergeBotWriter(ctx, boot, appCfg, mergeWindow, broker, slog.Default(), writeOptions...)
 		if err != nil {
 			slog.Error("dispatch: open the merge bot's writer", "error", err)
+			os.Exit(1)
+		}
+		// The CI gate's label writes take the broker's GITHUB_MERGE_WINDOW_LABEL profile, which a
+		// gated repository needs served at start: a gate that cannot write stops the start rather
+		// than leave held pull requests unlabelled (newMergeWindowLabels).
+		labels, err := newMergeWindowLabels(ctx, broker, appCfg, boot.GitHubAPIBase, boot.MergeWindowCIGate, writeOptions...)
+		if err != nil {
+			slog.Error("dispatch: open the merge window's label writer", "error", err)
 			os.Exit(1)
 		}
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), mergeWindow, bot, attributor, worker)
 		evaluator.Bot = mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
+		evaluator.Labels = labels
 		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
 			return evaluator.LeasedPass(ctx, mergeWindowLeases, pass)
 		}
 		slog.Info("dispatch: merge window on", "repositories", mergeWindow, "queue_caps", boot.MergeWindowQueueCaps,
 			"merge_bot_modes", boot.MergeBotModes, "merge_bot_group_sizes", boot.MergeBotGroupSizes, "approval_check", approvalCheck.Name, "approval_app_id", approvalCheck.AppID,
-			"worker", redact.URL(boot.MergeWindowWorkerURL))
+			"ci_gate", boot.MergeWindowCIGate, "worker", redact.URL(boot.MergeWindowWorkerURL))
 		// Timer that stays, also woken by a new evaluation.
 		startMergeBotLoop(bot, mergeWindow, func() { go bot.Run(ctx) })
 		// Woken loop with due-time and recurring evaluation passes.

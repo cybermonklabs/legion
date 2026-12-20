@@ -2,14 +2,13 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
@@ -472,7 +471,7 @@ func seedSearchItemsToWalk(t *testing.T, store *Store) searchItemsFixture {
 // first key: interrupted after one batch, the cursor holds the last key that batch wrote, and
 // the pass that runs next never writes again what that batch wrote. The record stays not done
 // until the last kind, the message, is read to its end. And the pass that resumes begins with a
-// batch of one item, not with its most, as every pass does (nextSearchItemsFillBatch says why).
+// batch of one item, not with its most, as every pass does (NextTimedBatch says why).
 //
 // Negative control: a fill that restarts from the first key writes the deleted row again. Seen
 // failing both ways it can restart: a pass that sets the cursor back to its start before its
@@ -582,7 +581,7 @@ func TestSearchTableFillKeepsWritesDuringTheFill(t *testing.T) {
 }
 
 // The fill sizes each batch by how long the batch before it held the search items lock
-// (nextSearchItemsFillBatch): a batch past SearchItemsFillBatchTarget sets the next to its size
+// (NextTimedBatch): a batch past SearchItemsFillBatchTarget sets the next to its size
 // scaled down by the target over the time it held, down to one item, a batch under half the
 // target doubles it, up to the pass's most, and a batch in between leaves it as it was. So a
 // pass, which starts at one item, climbs 2, 4, ... 128 and then SearchItemsFillBatch on fast
@@ -621,7 +620,7 @@ func TestSearchTableFillSizesItsBatchesByTheirTime(t *testing.T) {
 		size := row.from
 		sizes := make([]int, 0, len(row.want))
 		for range row.want {
-			size = nextSearchItemsFillBatch(size, row.most, row.held, row.newKind)
+			size = NextTimedBatch(size, row.most, row.held, SearchItemsFillBatchTarget, row.newKind)
 			sizes = append(sizes, size)
 		}
 		if fmt.Sprint(sizes) != fmt.Sprint(row.want) {
@@ -666,7 +665,7 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 				if held <= SearchItemsFillBatchTarget {
 					t.Fatalf("the batch answers that it held the lock for %s, after the store's clock moved more than %s under it", held, SearchItemsFillBatchTarget)
 				}
-				next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false)
+				next := NextTimedBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, SearchItemsFillBatchTarget, false)
 				budget := SearchItemsFillBatch * SearchItemsFillBatchTarget
 				if time.Duration(next)*held > budget || time.Duration(next+1)*held <= budget {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want the most items that at its time per item hold the lock for %s at most",
@@ -681,7 +680,7 @@ func TestSearchTableFillShrinksAfterABatchThatHeldTheLockLong(t *testing.T) {
 				if held != 0 {
 					t.Fatalf("the batch answers that it held the lock for %s, want none: it waited real time under the lock, which the store's clock does not count", held)
 				}
-				if next := nextSearchItemsFillBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, false); next != SearchItemsFillBatch {
+				if next := NextTimedBatch(SearchItemsFillBatch, SearchItemsFillBatch, held, SearchItemsFillBatchTarget, false); next != SearchItemsFillBatch {
 					t.Errorf("after a batch of %d that held the lock for %s the next reads %d, want %d, the size it had and the most a pass reads",
 						SearchItemsFillBatch, held, next, SearchItemsFillBatch)
 				}
@@ -876,9 +875,8 @@ func TestSearchTableReadsTextAsTodaysVectors(t *testing.T) {
 	store := openMigratedTestStore(t, latestVersion)
 	f := seedSearchItems(t, store)
 	long := searchtest.DistinctWords(120_000, "\n")
-	var pgErr *pgconn.PgError
-	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !errors.As(err, &pgErr) || pgErr.Code != "54000" {
-		t.Fatalf("to_tsvector of the long text = %v, want 54000 string is too long for tsvector: the text must pass the limit", err)
+	if _, err := store.Pool.Exec(ctx, `select to_tsvector('english', $1)`, long); !ReadSQLState(err).Is(pgerrcode.ProgramLimitExceeded) {
+		t.Fatalf("to_tsvector of the long text = %v, want %s string is too long for tsvector: the text must pass the limit", err, pgerrcode.ProgramLimitExceeded)
 	}
 	longComment := seedSearchItemsRow(t, store, "a comment past the vector limit",
 		`insert into comments (issue_key, author, body) values ('SRCH-1', $1, $2) returning id::text`, searchItemsAlice, long)
