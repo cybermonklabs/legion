@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "brokertokens",
+    srcs = [
+        "brokertokens.go",
+        "grant.go",
+        "probe.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/brokertokens",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/redact",
+    ],
+)
+
+go_test(
+    name = "brokertokens_test",
+    srcs = [
+        "brokertokens_test.go",
+        "export_test.go",
+    ],
+    embed = [":brokertokens"],
+    deps = [
+        "//packages/envoy/internal/cipherclient/accountsessiontest",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
+        "//packages/envoy/internal/testwait",
+        "@com_github_stretchr_testify//require",
+    ],
+)
