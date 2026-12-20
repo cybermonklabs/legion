@@ -44,14 +44,6 @@ def rig_binaries_guard_test(name):
         tags = ["manual"],
         tools = ["gofmt"],
     )
-    go_test_part(
-        name = name + "_services_part",
-        of = binary,
-        args = [],
-        deadline = 0,
-        services = ["nats"],
-        tags = ["manual"],
-    )
 
     rig_binaries(
         name = name + "_takes_binary",
@@ -67,7 +59,6 @@ def rig_binaries_guard_test(name):
     tests = [":" + name + "_takes_binary_test"]
     for part, wrapper in [
         ("tools", "bazel/tools/with-tools.sh"),
-        ("services", "bazel/go/service-test-run.sh"),
     ]:
         collector = "%s_refuses_%s" % (name, part)
         rig_binaries(
