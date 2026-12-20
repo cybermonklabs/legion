@@ -1232,7 +1232,7 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
           dwell
             ? (entries, observer) => {
                 for (const entry of entries) {
-                  reports.push({ target: entry.target, inView: inView(entry) });
+                  reports.push({ target: entry.target, inView: inView(entry), at: performance.now(), ratio: entry.intersectionRatio, ih: entry.intersectionRect.height, bh: entry.boundingClientRect.height } as never);
                 }
                 callback(entries, observer);
               }
@@ -1240,6 +1240,10 @@ async function watchDwellPaints(page: Page, paths: readonly string[]): Promise<v
           options
         );
         if (dwell) dwellObservers.add(this);
+      }
+      override unobserve(target: Element): void {
+        if (dwellObservers.has(this)) (Reflect.get(window, "__dwellUnobserved") ?? Reflect.set(window, "__dwellUnobserved", []) ?? []) && (Reflect.get(window, "__dwellUnobserved") as unknown[]).push({ at: performance.now(), connected: target.isConnected, index: observed.indexOf(target) });
+        super.unobserve(target);
       }
       override observe(target: Element): void {
         if (dwellObservers.has(this)) observed.push(target);
@@ -1436,9 +1440,27 @@ for (const kind of [
     if (!marksNothing) {
       await reportedInView(inboxPane(page).locator(parityResultSelector(thread)), before);
     }
+    const dump = (label: string) =>
+      page.evaluate(
+        ({ before, label, selector }) => {
+          const d = Reflect.get(window, "__dwellPaints") as { observed: Element[]; reports: { target: Element; inView: boolean }[] };
+          const hosts = [...document.querySelectorAll(selector)];
+          const inHost = (e: Element) => hosts.some((h) => h.contains(e));
+          return JSON.stringify({
+            label,
+            now: performance.now(),
+            reports: d.reports.slice(before).map((r) => ({ ...r, target: undefined, idx: d.observed.indexOf(r.target), inHost: inHost(r.target), connected: r.target.isConnected })),
+            observed: d.observed.map((e, i) => ({ i, inHost: inHost(e), connected: e.isConnected, rect: (() => { const b = e.getBoundingClientRect(); return [Math.round(b.top), Math.round(b.height)]; })() })).filter((o) => o.inHost),
+            unobserved: Reflect.get(window, "__dwellUnobserved") ?? [],
+          });
+        },
+        { before, label, selector: parityResultSelector(thread) }
+      );
+    console.log(`DIAG ${kind} ${await dump("after-wait")}`);
     // A third of the dwell is too short to mark: a mark sent by its end would be early.
     await spendDwell(page, Math.floor(DWELL_MS / 3));
     const short = structuredClone(marks);
+    console.log(`DIAG ${kind} ${await dump("after-short")} marks=${marks.length}`);
     expect(short).toEqual([]);
     await expose(false);
     await browserFrames(page);
