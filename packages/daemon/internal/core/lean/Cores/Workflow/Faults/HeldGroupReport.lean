@@ -14,10 +14,10 @@ member's report sent after the settle reaches the core with `serving` the issue'
   the gate (`returnGroupAttested`: `a` at its group's first member, waiting for its attestation, its record cleared, the
   members' runs ended); the tester, which attests nothing, sends a changed report of entry 2. The planted copy takes it
   as a member's report: the record holds the tester while `a` still waits for its attestation.
-- `returnRefused`, the copy: the same report is refused `HANDOFF_NO_RUN`, its key unspent, no task changed
-  (`Workflow.JoinRules.report_lateMember_refused` over every state).
-- `passRefused`, the control of a pass held at the gate, the tester last: refused `HANDOFF_NO_RUN` as well, the record
-  empty.
+- `returnUnchanged`, the copy: the same report is counted nowhere, its claim told once that it was not, its key
+  unspent and no task changed (`Workflow.JoinRules.report_lateMember_unchanged` over every state; the next release
+  refuses it `HANDOFF_NO_RUN`, `report_lateMember_refused` under `refuseLateMember`).
+- `passUnchanged`, the control of a pass held at the gate, the tester last: counted nowhere as well, the record empty.
 -/
 
 namespace Workflow.Faults.HeldGroupReport
@@ -70,12 +70,12 @@ def reportTaking (s : State) («at» : Core.Time) (r : Report) : State × List E
 
 def passAfter : State × List Effect := step held (NewReport 210 resent)
 
-/-- The control: a pass held at the gate, the tester last, refuses the late report `HANDOFF_NO_RUN`, the record empty. -/
-theorem passRefused :
+/-- The control: a pass held at the gate, the tester last, counts the late report nowhere either: its claim is told
+once, no task changes, the record stays empty. -/
+theorem passUnchanged :
     grouped heldTask = true ∧ (reportMember held resent).2 = 3 ∧
-      (passAfter.1.tasks.getD 0 default).wait = WaitAttestation ∧
-      (passAfter.1.tasks.getD 0 default).groupTaken = [] ∧
-      passAfter.2.map (·.refuse.code) = ["HANDOFF_NO_RUN"] := by
+      passAfter.1.tasks = held.tasks ∧ passAfter.1.applied = held.applied ∧
+      passAfter.2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "t")] := by
   decide +kernel
 
 /-- The return held at the gate: lint (attesting) then the tester (attesting nothing), `a` at the first member. -/
@@ -97,19 +97,20 @@ theorem returnTaken :
 
 def returnAfter : State × List Effect := step returnHeld (NewReport 210 resent)
 
-/-- The copy refuses the late report `HANDOFF_NO_RUN`: its key unspent, no task changed. -/
-theorem returnRefused :
-    returnAfter.2.map (·.refuse.code) = ["HANDOFF_NO_RUN"] ∧
+/-- The copy counts the late report nowhere: its claim is told once that it was not, its key unspent, no task
+changed, so the group's record stays empty while `a` waits for its attestation. -/
+theorem returnUnchanged :
+    returnAfter.2.map (fun f => (f.kind, f.tell.claim)) = [(EffectTell, "t")] ∧
       returnAfter.1.tasks = returnHeld.tasks ∧ returnAfter.1.applied = returnHeld.applied := by
   decide +kernel
 
-/-- info: 'Workflow.Faults.HeldGroupReport.passRefused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms passRefused
+/-- info: 'Workflow.Faults.HeldGroupReport.passUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms passUnchanged
 
 /-- info: 'Workflow.Faults.HeldGroupReport.returnTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms returnTaken
 
-/-- info: 'Workflow.Faults.HeldGroupReport.returnRefused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms returnRefused
+/-- info: 'Workflow.Faults.HeldGroupReport.returnUnchanged' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms returnUnchanged
 
 end Workflow.Faults.HeldGroupReport

@@ -73,8 +73,7 @@ func (st *stepping) spend(r Report) {
 // place (memberView), and the group takes what it came to (afterMemberReport), while the member
 // stands (memberStanding). A member's report while its task waits (its group's decision held the
 // task at the gate, or for its children) serves no run: the settle after the decision ended every
-// member's run, though the member's claim still names that run's generation, so it is refused
-// HANDOFF_NO_RUN, unspent, after the checks of its generation (lateMember).
+// member's run, though the member's claim still names that run's generation (lateMember).
 func report(s State, at core.Time, r Report) (State, []Effect) {
 	ti, member := reportMember(s, r)
 	st := &stepping{s: s, at: at}
@@ -96,16 +95,26 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	return st.s, st.effects
 }
 
+// refuseLateMember says whether a late member's report is refused HANDOFF_NO_RUN (lateMember). This
+// release takes it unrefused and counts it nowhere, warning its agent first; the next release turns
+// the refusal on here.
+const refuseLateMember = false
+
 // lateMember answers r, the report of a member of the group of the task at ti, which waits: rule 1
 // (a negative step to return to) and the checks of its generation (rules 3 and 4) as reportOn
-// answers them, and else HANDOFF_NO_RUN, unspent (servesNoRun), since no member's run of that
-// group stands.
+// answers them. Else no member's run of that group stands, and the report is counted nowhere: the
+// group, the member's row and the report's key are left as they are, and its agent is told it was
+// not counted and that the next release refuses it (lateMemberWords). Where refuseLateMember, it is
+// refused HANDOFF_NO_RUN, unspent (servesNoRun), instead.
 func (st *stepping) lateMember(s State, r Report, ti int) {
 	switch {
 	case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation:
 		st.reportOn(s, st.at, r)
-	default:
+	case refuseLateMember:
 		st.servesNoRun(s.Tasks[ti], r)
+	default:
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: r.Claim, Role: r.Role, Task: s.Tasks[ti].ID,
+			Why: lateMemberWords(s.Issue, s.Tasks[ti].ID, r.Role)}})
 	}
 }
 

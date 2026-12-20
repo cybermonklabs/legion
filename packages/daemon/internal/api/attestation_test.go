@@ -228,12 +228,14 @@ func TestJoinedReviewerAttestationNamesItsOwnStep(t *testing.T) {
 // "once, after each of them reported on that head ... and the return carries every report"). The
 // tester's failure of a then returns a once, its implementer's start carrying both reports. A report
 // the tester sends again after the group's settle, changed, names the generation of the run the
-// settle ended (claimServes) and is refused HANDOFF_NO_RUN, its key unspent and no task changed; its
-// control is the tester's first report, before the settle, which the group took.
+// settle ended (claimServes): this release answers it 200 and counts it nowhere, leaving task c, its
+// group's record, the tester's row and input a as they were, and tells the tester's claim once that
+// it was not counted and that the next release refuses it. Its control is the tester's first report,
+// before the settle, which the group took.
 //
 // The faults it catches are a return per failed member (each returning a with its own report
 // alone), under which a returns twice, and a late member report read as its member's, under which
-// the resend is taken.
+// the resend changes the tester's row and the group's record.
 func TestLateJoinedReviewerAttestationHandoffDuringInputWait(t *testing.T) {
 	const key = "LEGION-211"
 	h, _, reviewer, req := attestationHandoffFixtureWithJoin(t, claim.RoleReviewer, nil, true)
@@ -258,19 +260,45 @@ func TestLateJoinedReviewerAttestationHandoffDuringInputWait(t *testing.T) {
 		}
 	}
 
-	keys, c := completionKeys(t, h, key), planTaskOf(t, h, key, "c")
+	c, row := planTaskOf(t, h, key, "c"), testerRowOf(t, h, key)
 	again := failure
 	again.GrantID, again.Verdict, again.FailedTasks, again.Summary = tester.grant(t), "pass", nil, "A passes after all"
-	refused(t, h.complete(again), http.StatusConflict, "HANDOFF_NO_RUN")
-	if after := completionKeys(t, h, key); !slices.Equal(after, keys) {
-		t.Fatalf("the late report spent the completion identities %v, had %v", after, keys)
-	}
-	if after := planTaskOf(t, h, key, "c"); after.State != c.State || after.Place != c.Place || !slices.Equal(after.JoinReported, c.JoinReported) {
+	completion(t, h.complete(again))
+	if after := planTaskOf(t, h, key, "c"); after.State != c.State || after.Place != c.Place || !slices.Equal(after.JoinReported, c.JoinReported) ||
+		after.JoinReturnTo != c.JoinReturnTo {
 		t.Fatalf("the late report changed task c from %+v to %+v", c, after)
+	}
+	if after := testerRowOf(t, h, key); after.Verdict != row.Verdict || after.Summary != row.Summary || after.HandoffVersion != row.HandoffVersion {
+		t.Fatalf("the late report completed the tester's row again: %+v, was %+v", after, row)
 	}
 	if after := planTaskOf(t, h, key, "a"); after.State != a.State || after.Counts.Pass != a.Counts.Pass {
 		t.Fatalf("the late report changed input a from %+v to %+v", a, after)
 	}
+	var told int
+	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'cap_prompt'
+		and payload->>'claim' = $2 and payload->>'body' like '%was not counted%HANDOFF_NO_RUN%'`, key, string(tester.token)).Scan(&told); err != nil {
+		t.Fatal(err)
+	}
+	if told != 1 {
+		t.Fatalf("the tester's claim was told %d times that its late report was not counted, want once", told)
+	}
+}
+
+// testerRowOf is the tester's row of task c's step 1 of key, as the record holds it now.
+func testerRowOf(t *testing.T, h *harness, key string) record.PhaseRow {
+	t.Helper()
+	var row record.PhaseRow
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := record.NewStore().Phases(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		row, _ = record.StepRowOf(rows, claim.RoleTester, "c", 1)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	return row
 }
 
 // joinedTesterOf starts the tester's step of task c of key, joined with the reviewer at place 1 of

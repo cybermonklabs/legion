@@ -116,7 +116,7 @@ type groupTake struct {
 // works an active member of the running task the report scopes to (scopeTask), whose group holds
 // more than one step. A report of a member while its task waits (its group's decision held it at
 // the gate, or for its children) serves no run, though the member's claim names the ended run's
-// generation; report refuses it unspent (lateMember).
+// generation; report counts it nowhere and tells its claim so (lateMember).
 func reportMember(s State, r Report) (int, int64) {
 	ti, found := taskIndex(s.Tasks, scopeTask(s, r))
 	if !found {
