@@ -25,10 +25,11 @@ const checkStateSerialsRelease = "the release that holds the serials of the chec
 // issue's event log from the start and holds the serial of every state event an earlier boot read.
 //
 // The way back in the header (migrations.WayBack), run as an operator runs it through psql (one
-// exec, the simple protocol), drops both tables and deletes the migration's own row, keeping every
-// issue and every outbox row; the roll-forward's Migrate then applies the migration again, and only
-// it, both tables come back empty, and every cursor the release before raised after the way back is
-// 0 again.
+// exec, the simple protocol), drops both tables, deletes each queued testing_head_read and
+// testing_wait_bound row, which the release before does not decode, and deletes the migration's own
+// row, keeping every issue and every other outbox row; the roll-forward's Migrate then applies the
+// migration again, and only it, both tables come back empty, and every cursor the release before
+// raised after the way back is 0 again.
 func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -69,7 +70,10 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 		t.Fatal("check_state_cursors took sequence -1, want the column's check to refuse a negative sequence")
 	}
 	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
-		('notice', 'ACME-1', '{"kind":"task-stopped","role":"implementer"}', 0, now(), '')`)
+		('notice', 'ACME-1', '{"kind":"task-stopped","role":"implementer"}', 0, now(), ''),
+		('testing_head_read', 'ACME-1', '{"entry":1,"completed_at":"2026-12-15T00:00:00Z","record":"test-1","serial":3,"tested":"abc","repo":"acme/widgets","number":7}', 0, now(), ''),
+		('testing_wait_bound', 'ACME-1', '{"entry":1,"completed_at":"2026-12-15T00:00:00Z","record":"test-1","serial":3,"tested":"abc"}', 0, now(), ''),
+		('conflict_confirm', 'ACME-1', '{"number":7,"head":"abc","firstReadAt":"2026-12-15T00:00:00Z"}', 0, now(), '')`)
 
 	exec(wayBackOf(t, checkStateSerialsVersion, checkStateSerialsRelease))
 	const left = `select row((select count(*) from issues), (select count(*) from schema_version where version = 20261220145249))::text`
@@ -79,8 +83,8 @@ func TestTheCheckStateSerialsMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, left), []string{"(2,0)"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("after the way back (issues, the migration's row) = %v, want %v: both issues kept, the row gone", got, want)
 	}
-	if got, want := rowsAsText(t, store, `select kind from outbox where issue = 'ACME-1' order by id`), []string{"notice"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the outbox after the way back holds the kinds %v, want %v: every row kept", got, want)
+	if got, want := rowsAsText(t, store, `select kind from outbox where issue = 'ACME-1' order by id`), []string{"notice", "conflict_confirm"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the outbox after the way back holds the kinds %v, want %v: each testing_head_read and testing_wait_bound row deleted, every other row kept", got, want)
 	}
 	// The release before runs after the way back, and its boot reads both logs again.
 	exec(`update issues set check_states_seq = 5`)

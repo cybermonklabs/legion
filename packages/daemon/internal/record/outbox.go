@@ -112,6 +112,12 @@ const (
 	// issue (MergeForwardMessage).
 	OutboxKindConflictConfirm OutboxKind = "conflict_confirm"
 	OutboxKindMergeForward    OutboxKind = "merge_forward"
+	// OutboxKindTestingHeadRead reads the pull request a testing move waits on from GitHub, where
+	// the record holds it at another head than the tested one and no read of it was answered after
+	// the tester's report (TestingHeadRead).
+	OutboxKindTestingHeadRead OutboxKind = "testing_head_read"
+	// OutboxKindTestingWaitBound is the bound of a testing move's wait (TestingWaitBound).
+	OutboxKindTestingWaitBound OutboxKind = "testing_wait_bound"
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
 	OutboxKindPlanRecord OutboxKind = "plan_record"
@@ -158,8 +164,11 @@ const (
 // waits behind a start pulling an image, and a slow publish never holds a stop back. It carries
 // the deployment's gated-steps publish too, addressed like each state row (LaneState) to the bare
 // project key, so that write runs on a board lane of the project's own, behind none of any
-// issue's rows and holding none of them back. The role-message lane runs the kinds the daemon
-// addresses to one role of the issue on that role's own topic: the end of a parent's phase that
+// issue's rows and holding none of them back. It runs as well the bound of a testing move's wait
+// (testing_wait_bound), whose only act is the architect's notice: on the role-message lane it would
+// hold the issue's pod for the whole bound (store's idleWaitingKinds). The role-message lane runs
+// the kinds the daemon addresses to one role of the issue on that role's own topic: the end of a
+// parent's phase that
 // its open children stopped, which goes to that phase's worker (phase_ended), a hook's words,
 // which go to a phase worker (hook_prompt), a kept prompt to one agent of a task, the review round
 // cap's among them (cap_prompt), the message that tells the merger its pull request left the merge
@@ -168,9 +177,11 @@ const (
 // (merge_forward), an update round's ask, which goes to any role whose process runs in the
 // issue's pod, its architect included (update_ask), and a message for an agent whose claim the
 // daemon released that the answer loop does not answer for it (agent_message). It also runs the
-// two reads of GitHub that come before a message: the read before a merge-queue removal's message
-// (merge_queue_read), and the second read of a head a first read found conflicting, whose
-// confirmation is what writes a merge forward's messages (conflict_confirm). It is a lane of its
+// three reads of GitHub that come before a message: the read before a merge-queue removal's
+// message (merge_queue_read), the second read of a head a first read found conflicting, whose
+// confirmation is what writes a merge forward's messages (conflict_confirm), and the read of the
+// pull request a testing move waits on, whose end at its bound tells the architect
+// (testing_head_read). It is a lane of its
 // own because the board lane's architect notices are ordered among themselves and one of them
 // waits for as long as its architect holds no role (the daemon's errNoticeWaits): a worker told
 // that its open children ended its phase, a role given the words a hook fired on a move back or
@@ -239,8 +250,8 @@ const (
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage, OutboxKindTestingWaitBound},
+	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
@@ -1106,6 +1117,18 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindConflictConfirm:
 		value := ConflictConfirm{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindTestingHeadRead:
+		value := TestingHeadRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindTestingWaitBound:
+		value := TestingWaitBound{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

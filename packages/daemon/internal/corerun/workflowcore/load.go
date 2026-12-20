@@ -439,8 +439,10 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 
 // toldKinds are the kinds of what the core tells once, each a source of processed_events: an
 // input's head told to the tasks that need it, a rejection that returns nothing told to the
-// reviewer (workflow's tellRejection), and check states that fail a task whose work is on main.
-var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldTestingOnMain}
+// reviewer (workflow's tellRejection), check states that fail work already on main, and a testing
+// move that still waits at its bound.
+var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldTestingOnMain,
+	workflow.ToldTestingBound}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {

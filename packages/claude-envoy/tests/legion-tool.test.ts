@@ -98,7 +98,11 @@ interface Request {
 }
 
 async function daemon(
-  options: { readonly daemonContract?: number; readonly state?: unknown; readonly completed?: unknown } = {},
+  options: {
+    readonly daemonContract?: number
+    readonly state?: unknown
+    readonly completed?: unknown
+  } = {},
 ): Promise<{
   readonly client: LegionDaemonClient
   readonly requests: Request[]
@@ -109,7 +113,8 @@ async function daemon(
   const answers: Record<string, unknown> = {
     "/legion/v1/state": state,
     "/legion/v1/grants": await daemonFixture("grant.json"),
-    "/legion/v1/handoff/complete": options.completed ?? (await daemonFixture("handoff-complete.json")),
+    "/legion/v1/handoff/complete":
+      options.completed ?? (await daemonFixture("handoff-complete.json")),
     "/legion/v1/phase/backward": {},
     "/legion/v1/defects/report": DEFECT_RECORDED,
     "/legion/v1/reviews/submit": REVIEW_POSTED,
@@ -447,7 +452,9 @@ test("handoff_complete answers the daemon's notice that the tester's verdict was
   const notTaken = await daemonFixture("handoff-complete-verdict-not-taken.json")
   expect(notTaken).toMatchObject({ notice: { code: "VERDICT_NOT_TAKEN" } })
   const { client, requests } = await daemon({
-    state: { issues: { "LEGION-208": { key: "LEGION-208", phase: "testing", completionPhase: "testing" } } },
+    state: {
+      issues: { "LEGION-208": { key: "LEGION-208", phase: "testing", completionPhase: "testing" } },
+    },
     completed: notTaken,
   })
   const report = JSON.stringify({ head: "a".repeat(40), note: "Every check ran." })
@@ -456,7 +463,11 @@ test("handoff_complete answers the daemon's notice that the tester's verdict was
       daemon: client,
       claim: () => ({ ...implementer, role: "tester" as const }),
       env: paneEnv,
-      handoffReport: async (_issue: HandoffRecordFields, _role: LegionStepRole, given: string | undefined) => ({
+      handoffReport: async (
+        _issue: HandoffRecordFields,
+        _role: LegionStepRole,
+        given: string | undefined,
+      ) => ({
         commit: "a".repeat(40),
         ...(given === undefined ? {} : { report: given }),
       }),

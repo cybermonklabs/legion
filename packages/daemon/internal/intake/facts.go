@@ -1824,6 +1824,32 @@ type ConflictConfirmDone struct {
 
 func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
 
+// TestingHeadUnread is the outbox's read of the pull request a testing move waits on
+// (record.TestingHeadRead) ending at its bound with no read GitHub answered: never decoded from an
+// event. Row is that outbox row, and Wait the tester's report it was written for. The workflow core
+// decides the move again (workflow.CauseHeadUnread) only while that report still stands, and tells
+// the architect where the move still waits for a read of the pull request; a report the row was not
+// written for moves nothing.
+type TestingHeadUnread struct {
+	Issue string
+	Row   int64
+	Wait  record.TestingWait
+}
+
+func (f TestingHeadUnread) namedIssue() (string, bool) { return f.Issue, true }
+
+// TestingWaitBound is the bound of a testing move's wait (record.TestingWaitBound) coming due:
+// never decoded from an event. Row is that outbox row, and Wait the tester's report it was written
+// for. The workflow core decides the move again (workflow.CauseWaitBound) only while that report
+// still stands, and tells the architect once where it still waits; nothing moves on the bound alone.
+type TestingWaitBound struct {
+	Issue string
+	Row   int64
+	Wait  record.TestingWait
+}
+
+func (f TestingWaitBound) namedIssue() (string, bool) { return f.Issue, true }
+
 // PullRequestLinkReadDone is the daemon's read of a pull request that Issue links in Dispatch
 // (record.PullRequestLinkRead) ending: never decoded from an event. Repo and Number are the link,
 // the repository as the link names it (PullRequestLink), which need not be the issue's. A read

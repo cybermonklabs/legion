@@ -11,11 +11,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// phaseColumns is the columns of a phases row as scanPhase reads them, in its order. A tester's
-// row reads its verdict only where it holds no check states serial, the completion the verdict
-// decides (PhaseRow.Verdict); where it holds one, the check states decide, and a verdict the
-// release before wrote on such a row during a roll reads as none.
-const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, states_serial, coalesce(return_to, 0), failed_tasks, case when role = 'tester' and states_serial is not null then '' else verdict end, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads, tested_head`
+// phaseColumns is the columns of a phases row as scanPhase reads them, in its order.
+const phaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, handoff_report, handoff_session, backward_moves, states_serial, coalesce(return_to, 0), failed_tasks, verdict, summary, decision, completed_at, entry, entry_task, entry_awaiting, entry_raised_at, reviewed_head, step_task, step_place, reviewed_heads, tested_head`
 
 // rowRunEntry is the highest entry the runs of the step of the phases row alias names raised:
 // the runs its role works (runRoleSQL, Run.Role) at its task and place, the retro of the

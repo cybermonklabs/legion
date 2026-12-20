@@ -141,14 +141,14 @@ type PhaseRow struct {
 	// and 0, a record written while the issue had no state event, passes that fence at once. The
 	// column is null where the row holds no serial: every other row, and a tester's row whose test
 	// record named none, which a Dispatch that publishes no check states writes, so the tester's
-	// Verdict decides that move instead. The migration that adds the column gives every row it
-	// finds a 0 there instead; the move reads the serial only on a tester's row in testing. The
-	// next phase's start clears it with the rest of the handoff, and so does a new generation
-	// (ClearGeneration).
+	// Verdict decides that move instead. The migration that adds the column leaves it null on every
+	// row it finds, since the release before decided each by its verdict; the move reads the serial
+	// only on a tester's row in testing. The next phase's start clears it with the rest of the
+	// handoff, and so does a new generation (ClearGeneration).
 	StatesSerial *int64
-	// Verdict is a deployment role's pass or fail, and the tester's where its row holds no
-	// StatesSerial. A tester's row that holds one reads no verdict (phaseColumns), since the check
-	// states decide that move.
+	// Verdict is a deployment role's pass or fail, and the tester's: on a row with no StatesSerial it
+	// decides the testing move, and on a row with one the workflow writes none, since the check
+	// states decide that move. The store reads back whatever was written.
 	Verdict string
 	// ReturnTo is the step of the issue's running task a completion named for the task to return
 	// to (intake.HandoffComplete.ReturnTo), by its place in the task, 1 for its first, and 0 where

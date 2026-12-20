@@ -40,8 +40,11 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
--- ON_ERROR_STOP=1. The release before names neither table. The drops and the delete of this
--- migration's row go together, and are owed to the roll-forward rather than to the release before,
+-- ON_ERROR_STOP=1. The release before names neither table, and decodes no outbox row of the
+-- kinds testing_head_read and testing_wait_bound, which its outbox would retry for ever, so the
+-- way back deletes each such row: the read and the bound only ever tell a testing move that the
+-- release before does not make. The drops and the delete of this migration's row go together, and
+-- are owed to the roll-forward rather than to the release before,
 -- which needs none of them: with the tables gone and the row deleted, store.apply finds no row of
 -- this version and runs this file again, which creates both tables empty and sets every cursor back
 -- to 0 again, so the roll-forward's first boot holds every serial again, those of the events the
@@ -50,6 +53,7 @@
 -- begin;
 -- drop table if exists check_state_serials;
 -- drop table if exists check_state_cursors;
+-- delete from outbox where kind in ('testing_head_read', 'testing_wait_bound');
 -- delete from schema_version where version = 20261220145249;
 -- commit;
 create table check_state_serials (

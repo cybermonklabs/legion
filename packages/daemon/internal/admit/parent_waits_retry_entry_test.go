@@ -47,9 +47,9 @@ func TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore(t *test
 	tester := pwRoleToken(t, spParent, claim.RoleTester)
 	putWorkerClaim(t, pool, spParent, spParent, claim.RoleTester, 1, supervise.StateIdle, "")
 	pwDeliver(t, pool, spParent, tester, pnWorkerStart(t, pool, spParent, claim.RoleTester))
-	pwApplied(t, pool, admission, "api", "failed", pwStatesFirst(t, pool, admission, intake.HandoffComplete{Generation: 1, Issue: spParent,
-		Role: claim.RoleTester, Claim: tester, Summary: "a check failed", Commit: pwHead,
-		HandoffRecord: "test-1", HandoffVersion: 1}, "fail"))
+	pwApplied(t, pool, admission, "api", "failed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
+		Claim: tester, Summary: "a check failed", Verdict: "fail", Commit: pwHead,
+		HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issue(t, pool, spParent); got.Phase != phase.Implementing {
 		t.Fatalf("the parent after the tester's failure = phase %s, want implementing", got.Phase)
 	}

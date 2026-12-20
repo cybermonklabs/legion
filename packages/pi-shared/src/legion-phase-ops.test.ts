@@ -705,7 +705,12 @@ test("handoff_complete hands the agent the daemon's notice that the tester's ver
     completed: notTaken,
   });
   await expect(
-    executePhaseOp(ops, { op: "handoff_complete", summary: "Tested.", verdict: "pass", report: IMPLEMENTED })
+    executePhaseOp(ops, {
+      op: "handoff_complete",
+      summary: "Tested.",
+      verdict: "pass",
+      report: IMPLEMENTED,
+    })
   ).resolves.toEqual(notTaken);
   expect(notTaken).toMatchObject({ notice: { code: "VERDICT_NOT_TAKEN" } });
   expect(posted.at(-1)).toMatchObject({ summary: "Tested.", verdict: "pass" });

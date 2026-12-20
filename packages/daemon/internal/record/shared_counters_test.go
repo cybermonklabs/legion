@@ -10,12 +10,12 @@ import (
 )
 
 // The two counters this release adds to phases, a table the release before also writes,
-// states_serial and return_to, are nullable with a default of 0. A migration that a rolling
-// release runs adds only tables, nullable columns and non-unique indexes, so the release before
-// still runs on the migrated database during a roll or a rollback. A step that holds no value
-// reads as 0, the value its default gives, while a serial that holds no value reads as none, never
-// as 0: a test record's serial of 0 is a serial, and the testing move decides on no row whose
-// serial is none. Each column still refuses a negative number.
+// states_serial and return_to, are nullable: return_to with a default of 0, and states_serial with
+// none, so a row the release before writes holds no serial, the verdict-decided completion that
+// release records. A step that holds no value reads as 0, the value its default gives, while a
+// serial that holds no value reads as none, never as 0: a test record's serial of 0 is a serial,
+// and the testing move decides on no row whose serial is none. Each column still refuses a
+// negative number.
 func TestTheCountersAddedToSharedTablesAreNullableAndReadNoSerialAsNone(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -25,12 +25,12 @@ func TestTheCountersAddedToSharedTablesAreNullableAndReadNoSerialAsNone(t *testi
 		must(t, writeIssue(ctx, tx, records, issue))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "legion-286-tester", StatesSerial: new(int64(5)), ReturnTo: 2}))
 	})
-	for _, column := range []string{"states_serial", "return_to"} {
+	for column, want := range map[string]string{"states_serial": "", "return_to": "0"} {
 		var nullable, fallback string
 		must(t, st.Pool().QueryRow(ctx, `select is_nullable::text, coalesce(column_default, '')::text from information_schema.columns
 			where table_schema = current_schema() and table_name = 'phases' and column_name = $1`, column).Scan(&nullable, &fallback))
-		if nullable != "YES" || fallback != "0" {
-			t.Fatalf("phases.%s: is_nullable %q, default %q; want YES and 0", column, nullable, fallback)
+		if nullable != "YES" || fallback != want {
+			t.Fatalf("phases.%s: is_nullable %q, default %q; want YES and %q", column, nullable, fallback, want)
 		}
 	}
 	inTx(t, st, func(tx pgx.Tx) {

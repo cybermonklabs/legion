@@ -16,17 +16,17 @@ const phaseVerdictGoneVersion = 20261220145250
 // failure to read that block names it.
 const phaseVerdictGoneRelease = "the release whose record keeps no verdict of the tester's"
 
-// 20261220145250 keeps phases.verdict without a default, and adds phases.states_serial at 0
-// on every row the release before wrote. It moves the verdict of a
-// phase-finished notice of the phase step that the release before queued, a role of the
-// deployment's pass or fail, to step_verdict, and strips the tester's: without the move the
-// checker's notice loses its fail, and without the strip the tester's keeps the key. The way back
-// its header gives (migrations.WayBack), run as an operator runs it through psql, empties tester
-// verdicts, reopens each tester whose completion stands while its issue is in testing (the next
-// test holds which), drops states_serial, strips the new testing fields and translates
-// step_verdict for the earlier decoder, keeps deployment roles' results, and deletes the
-// migration's row. The earlier release's write naming a verdict still takes, and the
-// roll-forward's Migrate then applies the migration again, and only it.
+// 20261220145250 keeps phases.verdict without a default, and adds phases.states_serial with no
+// default, null on every row the release before wrote, since that release decided each by its
+// verdict. It moves the verdict of a phase-finished notice of the phase step that the release
+// before queued, a role of the deployment's pass or fail, to step_verdict, and strips the
+// tester's: without the move the checker's notice loses its fail, and without the strip the
+// tester's keeps the key. The way back its header gives (migrations.WayBack), run as an operator
+// runs it through psql, keeps every verdict, reopens each tester that waits on the check states
+// (the next test holds which), drops states_serial, strips the new testing fields and translates
+// step_verdict for the earlier decoder, and deletes the migration's row. The earlier release's
+// write naming a verdict still takes, and the roll-forward's Migrate then applies the migration
+// again, and only it.
 func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -63,8 +63,8 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, columns), []string{"states_serial", "verdict"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phases columns after the migration = %v, want %v: verdict kept for the release before", got, want)
 	}
-	if got, want := rowsAsText(t, store, `select row(role, verdict, states_serial, summary)::text from phases`), []string{"(tester,pass,0,tested)"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the tester's row after the migration = %v, want %v: kept as the release before wrote it, at serial 0", got, want)
+	if got, want := rowsAsText(t, store, `select row(role, verdict, states_serial, summary)::text from phases`), []string{"(tester,pass,,tested)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the tester's row after the migration = %v, want %v: kept as the release before wrote it, with no serial", got, want)
 	}
 	// PutPhase names verdict on every insert. A statement that omits the non-null column must not
 	// silently gain a verdict from a schema default.
@@ -93,8 +93,8 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, columns), []string{"verdict"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phases columns after the way back = %v, want %v", got, want)
 	}
-	if got, want := rowsAsText(t, store, `select row(role, verdict)::text from phases order by role`), []string{"(checker,pass)", "(reviewer,\"\")", "(tester,\"\")"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the phase rows after the way back = %v, want %v: only the tester's verdict emptied", got, want)
+	if got, want := rowsAsText(t, store, `select row(role, verdict)::text from phases order by role`), []string{"(checker,pass)", "(reviewer,\"\")", "(tester,pass)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phase rows after the way back = %v, want %v: every verdict kept", got, want)
 	}
 	if got, want := rowsAsText(t, store, notices), []string{
 		`{"kind": "phase-finished", "role": "tester", "phase": "testing"}`,
@@ -119,25 +119,26 @@ func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
 	if got, want := rowsAsText(t, store, columns), []string{"states_serial", "verdict"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the phases columns after the roll-forward = %v, want %v", got, want)
 	}
-	if got, want := rowsAsText(t, store, `select row(role, states_serial)::text from phases order by role`), []string{"(checker,0)", "(reviewer,0)", "(tester,0)"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the phase rows after the roll-forward (role, states_serial) = %v, want %v: the column again, at 0 on every row", got, want)
+	if got, want := rowsAsText(t, store, `select row(role, states_serial)::text from phases order by role`), []string{"(checker,)", "(reviewer,)", "(tester,)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phase rows after the roll-forward (role, states_serial) = %v, want %v: the column again, null on every row", got, want)
 	}
 }
 
-// This release keeps a tested issue in testing until its check states decide, with the tester's
-// completion standing on its row, and the release before moves a tested issue only at that
-// completion and owes a completed row nothing (record.PhaseOwed there), so after a rollback such a
-// tester would never be prompted and its issue would sit in testing. The way back reopens each
-// such row: a tester's row whose completion stands (a handoff commit or a handoff record) while its
+// This release keeps a tested issue in testing until its check states decide, where the tester's
+// test record carries a serial, with the tester's completion standing on its row and no verdict,
+// and the release before moves a tested issue only at a completion with a verdict and owes a
+// completed row nothing (record.PhaseOwed there), so after a rollback such a tester would never be
+// prompted and its issue would sit in testing. The way back reopens each such row: a tester's row
+// that holds a serial and whose completion stands (a handoff commit or a handoff record) while its
 // issue is in testing loses the handoff that completion recorded — the commit, the record and its
 // version, report and session, the summary, the review decision and the completion time, the
 // columns the release before clears wherever it clears the record — and keeps its claim. Every
-// other row keeps its handoff: a tester's row in testing that names no
-// completion, a tester's row whose issue moved on (one the release before completed), and the
-// row of another role of the issue in testing. Without the reopening statement ACME-1's tester
-// keeps its completion and the test fails at the first read; with a statement that reopens every
-// tester, or every row in testing, ACME-3's tester or ACME-1's implementer loses its handoff and
-// the same read fails.
+// other row keeps its handoff and its verdict: a tester's row in testing that names no completion,
+// a tester's row in testing with no serial, whose verdict the release before decides by, a
+// tester's row whose issue moved on, and the row of another role of the issue in testing. The way
+// back runs twice with no error, and the second run reopens nothing. Without the reopening
+// statement ACME-1's tester keeps its completion and the test fails at the first read; with a
+// statement that reopens every completed tester in testing, ACME-4's tester loses its handoff.
 func TestTheVerdictWayBackReopensEachTesterWhoseIssueWaitsInTesting(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -154,24 +155,32 @@ func TestTheVerdictWayBackReopensEachTesterWhoseIssueWaitsInTesting(t *testing.T
 	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
 		('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'testing', 'A', 3),
 		('ACME-2', 'ACME-2', 'ACME', 'root', 'testing', 1, 'testing', 'B', 3),
-		('ACME-3', 'ACME-3', 'ACME', 'root', 'reviewing', 1, 'in_progress', 'C', 3)`)
+		('ACME-3', 'ACME-3', 'ACME', 'root', 'reviewing', 1, 'in_progress', 'C', 3),
+		('ACME-4', 'ACME-4', 'ACME', 'root', 'testing', 1, 'testing', 'D', 3)`)
 	exec(`insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, handoff_report, handoff_session, verdict, summary,
 		decision, completed_at, states_serial) values
 		('ACME-1', 'tester', 'tester-1', 'h1', 'test-ACME-1', 2, '{"head":"h1"}', 'ses-tester-1', '', 'tested', '{"state": "approved"}', now(), 7),
 		('ACME-1', 'implementer', 'implementer-1', 'h0', 'impl-ACME-1', 1, '{"head":"h0"}', 'ses-implementer-1', '', 'built', null, now(), 0),
 		('ACME-2', 'tester', 'tester-2', '', '', 0, '', '', '', '', null, '0001-01-01 00:00:00+00', 0),
-		('ACME-3', 'tester', 'tester-3', 'h3', 'test-ACME-3', 1, '{"head":"h3"}', 'ses-tester-3', '', 'tested', null, now(), 0)`)
-	exec(`update phases set verdict = 'pass' where issue = 'ACME-3' and role = 'tester'`)
+		('ACME-3', 'tester', 'tester-3', 'h3', 'test-ACME-3', 1, '{"head":"h3"}', 'ses-tester-3', 'pass', 'tested', null, now(), 0),
+		('ACME-4', 'tester', 'tester-4', 'h4', 'test-ACME-4', 1, '{"head":"h4"}', 'ses-tester-4', 'pass', 'tested', null, now(), null)`)
 
-	exec(wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease))
+	wayBack := wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease)
+	exec(wayBack)
 	const rows = `select row(issue, role, claim, handoff_commit, handoff_record, handoff_version, handoff_report, handoff_session, summary,
 		decision is null, completed_at = '0001-01-01 00:00:00+00', verdict)::text from phases order by issue, role`
-	if got, want := rowsAsText(t, store, rows), []string{
+	want := []string{
 		`(ACME-1,implementer,implementer-1,h0,impl-ACME-1,1,"{""head"":""h0""}",ses-implementer-1,built,t,f,"")`,
 		`(ACME-1,tester,tester-1,"","",0,"","","",t,t,"")`,
 		`(ACME-2,tester,tester-2,"","",0,"","","",t,t,"")`,
-		`(ACME-3,tester,tester-3,h3,test-ACME-3,1,"{""head"":""h3""}",ses-tester-3,tested,t,f,"")`,
-	}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the phase rows after the way back = %v, want %v: only the completed tester of the issue in testing reopened, every verdict emptied", got, want)
+		`(ACME-3,tester,tester-3,h3,test-ACME-3,1,"{""head"":""h3""}",ses-tester-3,tested,t,f,pass)`,
+		`(ACME-4,tester,tester-4,h4,test-ACME-4,1,"{""head"":""h4""}",ses-tester-4,tested,t,f,pass)`,
+	}
+	if got := rowsAsText(t, store, rows); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phase rows after the way back = %v, want %v: only the completed tester with a serial of the issue in testing reopened, every verdict kept", got, want)
+	}
+	exec(wayBack)
+	if got := rowsAsText(t, store, rows); !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phase rows after the way back's second run = %v, want %v: nothing more reopened", got, want)
 	}
 }

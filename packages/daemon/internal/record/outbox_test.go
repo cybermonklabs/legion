@@ -298,6 +298,11 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		MergeQueueRead{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		MergeQueueRemoval{Repo: "acme/gadgets", Number: 42, Head: "c0de"},
 		ConflictConfirm{Repo: "acme/gadgets", Number: 42, Head: "c0de", FirstReadAt: now.Add(-time.Minute)},
+		// The read a testing move asks for, and the bound of its wait, which names no pull request
+		// where the task has none.
+		TestingHeadRead{TestingWait{Task: "default", Entry: 2, CompletedAt: now.Add(-time.Minute), Record: "test-1", Serial: 3, Tested: "c0de",
+			Repo: "acme/gadgets", Number: 42}},
+		TestingWaitBound{TestingWait{Task: "default", Entry: 2, CompletedAt: now.Add(-time.Minute), Record: "test-1", Serial: 0, Tested: "c0de"}},
 		MergeForwardMessage{Role: claim.RoleImplementer, Step: MergeForwardAsk, Head: "c0de", Base: "main", Phase: phase.Implementing,
 			Repo: "acme/gadgets", PullRequest: 42, Why: ConflictCheckNotGreen},
 		PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},
@@ -528,7 +533,7 @@ func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
 		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
 		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
 		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPlanRecord,
+		OutboxKindStepRecord, OutboxKindConflictConfirm, OutboxKindTestingHeadRead, OutboxKindTestingWaitBound, OutboxKindMergeForward, OutboxKindPlanRecord,
 		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
 		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
 		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
@@ -635,6 +640,12 @@ func TestEveryOutboxKindIsHeldOrNotHeldByAPause(t *testing.T) {
 		// A conflict's second read reads the pull request from GitHub and starts no turn; the merge
 		// forward its fact queues is held.
 		OutboxKindConflictConfirm: "",
+		// The read of the pull request a testing move waits on reads it from GitHub and applies what
+		// it read as a fact, as the conflict's second read does, and starts no turn.
+		OutboxKindTestingHeadRead: "",
+		// The bound of a testing move's wait applies a fact, whose notice to the architect is a row of
+		// its own, and starts no turn.
+		OutboxKindTestingWaitBound: "",
 		// The read of a pull request an issue links reads it from GitHub in its own repository and
 		// applies what it read as a fact, as the conflict's second read does, and starts no turn.
 		OutboxKindPullRequestLinkRead: "",
@@ -960,6 +971,14 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a conflict confirm of no pull request", payload: ConflictConfirm{Head: "c0de", FirstReadAt: now}, reason: "a conflict confirm names the pull request it reads again and the head"},
 		{name: "a conflict confirm with no head", payload: ConflictConfirm{Number: 42, FirstReadAt: now}, reason: "a conflict confirm names the pull request it reads again and the head"},
 		{name: "a conflict confirm with no time of the first read", payload: ConflictConfirm{Number: 42, Head: "c0de"}, reason: "a conflict confirm names when the first read it reads again was made"},
+		{name: "a testing head read of no pull request", payload: TestingHeadRead{TestingWait{Record: "test-1", Tested: "c0de", CompletedAt: now}},
+			reason: "a testing head read names the pull request it reads"},
+		{name: "a testing head read of no report time", payload: TestingHeadRead{TestingWait{Record: "test-1", Tested: "c0de", Repo: "acme/gadgets", Number: 42}},
+			reason: "a testing head read names the tester's report it waits on"},
+		{name: "a testing wait bound of no test record", payload: TestingWaitBound{TestingWait{Tested: "c0de", CompletedAt: now}},
+			reason: "a testing wait bound names the tester's report it waits on"},
+		{name: "a testing wait bound of no tested head", payload: TestingWaitBound{TestingWait{Record: "test-1", CompletedAt: now}},
+			reason: "a testing wait bound names the tester's report it waits on"},
 		{name: "a forward read with no identity", payload: ForwardMergeRead{Generation: 1, Number: 42, Head: "d00d"}, reason: "a forward-merge read names its identity"},
 		{name: "a forward read with no generation", payload: ForwardMergeRead{ID: "read", Number: 42, Head: "d00d"}, reason: "a forward-merge read names its identity"},
 		{name: "a forward read with no pull request", payload: ForwardMergeRead{ID: "read", Generation: 1, Head: "d00d"}, reason: "a forward-merge read names its identity"},

@@ -39,7 +39,7 @@
 -- the move holds the task and tells the owner. Every other row holds ''. The next phase's start
 -- and a new generation clear it as they clear return_to.
 --
--- phases.return_to is nullable with a default of 0, as phases.states_serial is. Every row the
+-- phases.return_to is nullable with a default of 0. Every row the
 -- table already holds takes the default, 0, and a completion the release before recorded names a
 -- step this release can read on no row, since that release moved its issue at the completion. A
 -- row that holds no value reads as 0 (record's Phases reads coalesce(return_to, 0)), and the check

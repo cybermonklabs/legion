@@ -3441,7 +3441,8 @@ func releaseBeforeReadsPhases(ctx context.Context, tx pgx.Tx, issue string) ([]r
 // and a rollback runs it there again. So that release must read the phase rows this one writes and
 // write its own: its read of the tester's row this release completed reads it, with no verdict;
 // its write of a row, naming the verdict, and its clear of a generation's phases both take; and
-// this release reads the row the release before wrote, at serial 0 and step 0.
+// this release reads the rows the release before wrote: the new one with no serial and at step 0,
+// and the tester's verdict that release wrote.
 func TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -3488,8 +3489,8 @@ func TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease(t *testing.T) {
 			t.Fatalf("this release's read of the phase rows the release before wrote: %v", err)
 		}
 		if len(rows) != 2 || rows[0].Role != claim.RoleImplementer || rows[0].HandoffCommit != "ddeeff" || rows[0].Summary != "Implemented." ||
-			rows[0].StatesSerial == nil || *rows[0].StatesSerial != 0 || rows[0].ReturnTo != 0 || rows[1].Verdict != "" {
-			t.Fatalf("this release read %+v, want the implementer's row the release before wrote, at serial 0 and step 0, beside the tester's", rows)
+			rows[0].StatesSerial != nil || rows[0].ReturnTo != 0 || rows[1].Verdict != "pass" {
+			t.Fatalf("this release read %+v, want the implementer's row the release before wrote, with no serial and at step 0, beside the tester's with its verdict pass", rows)
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {

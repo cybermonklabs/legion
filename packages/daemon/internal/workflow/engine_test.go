@@ -322,35 +322,80 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 	}
 }
 
-// The architect learns what a phase produced from its phase-finished notice: the worker's own
-// summary, and beside it the verdict the tester gave. Neither stands in for the other; a notice
-// that carried the verdict in its summary told the architect "pass" and nothing the tester wrote.
-func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndItsVerdict(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	ctx := context.Background()
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
-	tester := wakeTokenOf(t, "LEGION-208", claim.RoleTester)
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester})
+// phaseFinishedPayload is the payload of key's one phase-finished notice, as raw JSON keys and as
+// the architect decodes it.
+func phaseFinishedPayload(t *testing.T, pool *pgxpool.Pool, key string) (map[string]any, record.Notice) {
+	t.Helper()
+	var payloads [][]byte
+	rows, err := pool.Query(t.Context(), "select payload from outbox where issue = $1 and kind = 'notice' and payload->>'kind' = 'phase-finished'", key)
+	if err != nil {
+		t.Fatalf("read the phase-finished notices: %v", err)
+	}
+	if payloads, err = pgx.CollectRows(rows, pgx.RowTo[[]byte]); err != nil || len(payloads) != 1 {
+		t.Fatalf("read %d phase-finished notices of %s (%v), want one", len(payloads), key, err)
+	}
+	var keys map[string]any
+	if err := json.Unmarshal(payloads[0], &keys); err != nil {
+		t.Fatalf("decode notice %s: %v", payloads[0], err)
+	}
+	sent, err := record.DecodeNotice(payloads[0])
+	if err != nil {
+		t.Fatalf("decode notice %s as the architect receives it: %v", payloads[0], err)
+	}
+	return keys, sent
+}
 
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	result, err := intake.ApplyFact(ctx, countedFixturePool(pool), "api", "tester-passed", intake.HandoffComplete{
-		Issue: "LEGION-208", Role: claim.RoleTester, Claim: tester, Generation: 1, Summary: "twelve scenarios pass against the head", Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 1,
-	}, completion(pool, engine, "tester-passed"), engine, admissionStub{})
-	if err != nil || result.Refusal != nil {
-		t.Fatalf("ApplyFact tester completion = %+v, %v; want it taken", result.Refusal, err)
+// The architect learns what a phase produced from its phase-finished notice: the worker's own
+// summary, and, for the tester's move back by the check states, the tested head and each check
+// that does not pass there, as fields of the notice. The record keeps no tester's verdict, so no
+// tester's notice carries one, whether its verdict or the states decided the step. The control is a
+// role the deployment defines, whose notice of its step carries that step's pass beside its summary
+// (step_verdict): the stored notice still carries a verdict where the record keeps one.
+func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndNoTestersVerdict(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		report  func(r *statesRig)
+		summary string
+		head    string
+		failing []record.FailingCheck
+	}{
+		{name: "the tester's pass by its verdict", report: func(r *statesRig) {
+			r.apply("api", "tester-passed", intake.HandoffComplete{Issue: "LEGION-208", Role: claim.RoleTester, Claim: r.tester, Generation: 1,
+				Summary: "twelve scenarios pass against the head", Verdict: "pass", HandoffRecord: "test-handoff", HandoffVersion: 1})
+		}, summary: "twelve scenarios pass against the head"},
+		{name: "the tester's pass by the check states", report: func(r *statesRig) {
+			r.states(headOne, 1, passOf("k1", "tester"))
+			r.complete(headOne, 1)
+		}, summary: "Every check passes."},
+		{name: "the tester's move back by the check states", report: func(r *statesRig) {
+			r.states(headOne, 1, stateOf("k1", "no", "fail"))
+			r.complete(headOne, 1)
+		}, summary: "Every check passes.", head: headOne, failing: []record.FailingCheck{{Check: "k1", State: "no", Reason: "fail"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStatesRig(t, phase.Testing)
+			tc.report(r)
+			keys, sent := phaseFinishedPayload(t, r.pool, "LEGION-208")
+			if _, ok := keys["verdict"]; ok {
+				t.Fatalf("the tester's phase-finished notice %v carries a verdict, want none", keys)
+			}
+			if sent.Role != claim.RoleTester || sent.Phase != phase.Testing || sent.Summary != tc.summary || sent.StepVerdict != "" ||
+				sent.Head != tc.head || !slices.Equal(sent.Failing, tc.failing) {
+				t.Fatalf("phase-finished notice = %+v, want the tester's summary %q, no step verdict, the head %q and failing %+v", sent, tc.summary, tc.head, tc.failing)
+			}
+		})
 	}
-	var payload []byte
-	if err := pool.QueryRow(ctx, "select payload from outbox where kind = 'notice' and payload->>'kind' = 'phase-finished'").Scan(&payload); err != nil {
-		t.Fatalf("read the phase-finished notice: %v", err)
-	}
-	var notice map[string]any
-	if err := json.Unmarshal(payload, &notice); err != nil {
-		t.Fatalf("decode notice %s: %v", payload, err)
-	}
-	if notice["role"] != "tester" || notice["phase"] != "testing" || notice["summary"] != "twelve scenarios pass against the head" || notice["verdict"] != "pass" {
-		t.Fatalf("phase-finished notice = %s, want the tester's summary and its verdict pass", payload)
-	}
+	t.Run("the control: a deployment role's step", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine := deploymentEngine()
+		root := checkerAtStep2(t, pool)
+		stepVerdict(t, pool, engine, root.Key, "checker", "pass", "All clear.")
+		keys, sent := phaseFinishedPayload(t, pool, root.Key)
+		if keys["step_verdict"] != "pass" || sent.Role != "checker" || sent.Phase != phase.Step || sent.Summary != "All clear." || sent.StepVerdict != "pass" {
+			t.Fatalf("the checker's phase-finished notice = %v, want its summary and step_verdict pass", keys)
+		}
+	})
 }
 
 // A root's merge while a child runs records the merge and waits in verifying, so the close is the

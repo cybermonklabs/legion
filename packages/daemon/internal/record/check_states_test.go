@@ -369,12 +369,11 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 	}
 }
 
-// A tester's verdict reads back only from a row that holds no check states serial, the completion
-// whose test record named none and which its verdict decides (phaseColumns). The same row with a
-// serial, 0 included, reads no verdict, since the check states decide it; a deployment role's
-// verdict reads back whatever its serial. Control: with phaseColumns masking every tester's
-// verdict, the first read answers "" (the fault the nil-serial fallback met).
-func TestATestersVerdictReadsBackOnlyFromARowWithNoSerial(t *testing.T) {
+// Every phase row reads back the verdict it was written with, whatever its check states serial: the
+// workflow writes none on a tester's row that holds a serial, and the store only round-trips what
+// it was given. Control: with phaseColumns masking a tester's verdict on a row with a serial, the
+// rows with serial 3 and 0 read "".
+func TestEveryPhaseRowReadsBackItsVerdict(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -405,8 +404,8 @@ func TestATestersVerdictReadsBackOnlyFromARowWithNoSerial(t *testing.T) {
 		want    string
 	}{
 		{"a tester's row with no serial", claim.RoleTester, nil, "pass", "pass"},
-		{"the tester's row with serial 3", claim.RoleTester, new(int64(3)), "pass", ""},
-		{"the tester's row with serial 0", claim.RoleTester, new(int64(0)), "fail", ""},
+		{"the tester's row with serial 3", claim.RoleTester, new(int64(3)), "pass", "pass"},
+		{"the tester's row with serial 0", claim.RoleTester, new(int64(0)), "fail", "fail"},
 		{"the tester's row with no serial again", claim.RoleTester, nil, "fail", "fail"},
 		{"a deployment role's row with a serial", "checker", new(int64(3)), "fail", "fail"},
 	} {

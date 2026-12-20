@@ -209,14 +209,12 @@ func pwDeliver(t *testing.T, pool *pgxpool.Pool, key string, token claim.Token, 
 }
 
 // pwLate is the completion role reports of the phase it was in, under its claim token, naming the
-// handoff record rec: for a phase the wait stopped, the late completion R10 refuses. A tester's
-// names no verdict, as no phase completion does: its commit is the head it tested, and its record
-// carries the check states serial 0.
+// handoff record rec: for a phase the wait stopped, the late completion R10 refuses.
 func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.HandoffComplete {
 	late := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: "the stopped phase's work",
 		Commit: pwHead, HandoffRecord: rec, HandoffVersion: 1}
 	if role == claim.RoleTester {
-		late.StatesSerial = new(int64(0))
+		late.Verdict = "pass"
 	}
 	return late
 }
@@ -614,16 +612,14 @@ func pwHeld(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, cau
 }
 
 // pwMove is one of the ten moves R9 holds for an open child: the phase it leaves, what seeds it
-// beyond the parent, its pull request and its open child, the fact that makes it, how the check
-// state that decides a tester's completion reads (tested, pwStatesFirst), and what the held
-// start, the replaced notice and the counts read after it.
+// beyond the parent, its pull request and its open child, the fact that makes it, and what the
+// held start, the replaced notice and the counts read after it.
 type pwMove struct {
 	name    string
 	from    phase.Phase
 	seed    func(*testing.T, *pgxpool.Pool)
 	source  string
 	fact    intake.Fact
-	tested  string
 	start   phase.Phase
 	cause   string
 	summary string
@@ -662,13 +658,9 @@ func pwCauseWant(cause string) string {
 // forward an older daemon asked in testing comes to instead.
 func pwMoves(t *testing.T) []pwMove {
 	t.Helper()
-	complete := func(role claim.Role, summary, rec string) intake.HandoffComplete {
-		completion := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: pwRoleToken(t, spParent, role), Summary: summary,
-			Commit: pwHead, HandoffRecord: rec, HandoffVersion: 1}
-		if role == claim.RoleTester {
-			completion.StatesSerial = new(int64(0))
-		}
-		return completion
+	complete := func(role claim.Role, summary, verdict, rec string) intake.HandoffComplete {
+		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: pwRoleToken(t, spParent, role), Summary: summary,
+			Verdict: verdict, Commit: pwHead, HandoffRecord: rec, HandoffVersion: 1}
 	}
 	// The architect's own move names what its route reads of the issue, the claim that asked for it
 	// among them (intake's BackwardMove.By), which the case reads once it has seeded the issue
@@ -678,19 +670,19 @@ func pwMoves(t *testing.T) []pwMove {
 	}
 	return []pwMove{
 		{name: "the planner's completion", from: phase.Planning, source: "api",
-			fact:  complete(claim.RolePlanner, "planned", "plan-1"),
+			fact:  complete(claim.RolePlanner, "planned", "", "plan-1"),
 			start: phase.Implementing, cause: "the planner completed planning", summary: "planned"},
 		{name: "the implementer's completion", from: phase.Implementing, source: "api",
-			fact:  complete(claim.RoleImplementer, "implemented", "implement-1"),
+			fact:  complete(claim.RoleImplementer, "implemented", "", "implement-1"),
 			start: phase.Testing, cause: "the implementer completed implementing", summary: "implemented"},
-		{name: "the testing step's pass", from: phase.Testing, source: "api",
-			fact: complete(claim.RoleTester, "every check passed", "test-1"), tested: "pass",
+		{name: "the tester's pass", from: phase.Testing, source: "api",
+			fact:  complete(claim.RoleTester, "every check passed", "pass", "test-1"),
 			start: phase.Reviewing, cause: "the tester completed testing", summary: "every check passed"},
 		// The deployment's hook stands on every move back with `every: 1`: the fail counts its
 		// pair, and the hook writes no prompt and posts no firing message while the parent waits.
-		{name: "the testing step's fail counts its pair and fires no hook", from: phase.Testing, source: "api",
-			fact: complete(claim.RoleTester, "a check failed", "test-1"), tested: "fail",
-			start: phase.Implementing, cause: pwFailedCause, summary: "a check failed",
+		{name: "the tester's fail counts its pair and fires no hook", from: phase.Testing, source: "api",
+			fact:  complete(claim.RoleTester, "a check failed", "fail", "test-1"),
+			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed",
 			pass: 1, pairs: map[string]int{"testing-implementing": 1}},
 		{name: "the reviewer's approval", from: phase.Reviewing, seed: func(t *testing.T, pool *pgxpool.Pool) { pwReviewed(t, pool) },
 			source: "github", fact: pwReview("APPROVED", "the change is right"),
@@ -734,7 +726,7 @@ func pwHoldsMove(t *testing.T, move pwMove) {
 		move.seed(t, pool)
 	}
 
-	pwApplied(t, pool, admission, move.source, "move", pwStatesFirst(t, pool, admission, pwRouted(t, pool, move.fact), move.tested))
+	pwApplied(t, pool, admission, move.source, "move", pwRouted(t, pool, move.fact))
 
 	pwHeld(t, pool, spParent, move.start, move.cause, spChild+" (todo)")
 	notice := pwNotice(t, pool, move.from, move.start, move.cause, spChild+" (todo)")
@@ -838,7 +830,7 @@ func pwPaths(t *testing.T) []pwPath {
 				return admission
 			},
 			move: func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
-				pwApplied(t, pool, admission, move.source, "move", pwStatesFirst(t, pool, admission, pwRouted(t, pool, move.fact), move.tested))
+				pwApplied(t, pool, admission, move.source, "move", pwRouted(t, pool, move.fact))
 			}})
 	}
 	return append(paths,
@@ -983,16 +975,16 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// A move with an open merge-forward request counts the implementer's pass, but no
 	// phase pair or hook (workflow's recordPass). A child holding the next phase does not
 	// change the count. Seed a request a released daemon could have written during testing,
-	// then fail the testing step by its check's state with a hook configured for every backward move.
-	t.Run("the testing step's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
+	// then fail the tester with a hook configured for every backward move.
+	t.Run("the tester's fail at a head conflicting with its base, its merge forward open, counts the pass, no pair and no hook", func(t *testing.T) {
 		conflictAsked := func(t *testing.T, pool *pgxpool.Pool) {
 			pwConflicting(t, pool)
 			pwSeedForward(t, pool, pwAsked(phase.Testing, false))
 		}
-		pwHoldsMove(t, pwMove{name: "the testing step's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
+		pwHoldsMove(t, pwMove{name: "the tester's fail at a head conflicting with its base", from: phase.Testing, seed: conflictAsked,
 			source: "api", fact: intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester),
-				Summary: "a check failed", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1}, tested: "fail",
-			start: phase.Implementing, cause: pwFailedCause, summary: "a check failed", pass: 1})
+				Summary: "a check failed", Verdict: "fail", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1},
+			start: phase.Implementing, cause: "the tester completed testing", summary: "a check failed", pass: 1})
 	})
 
 	// R10's "every move into awaiting_children" over a merge forward of the parent's pull request:
@@ -1906,8 +1898,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
 			closed.seed(t, pool)
 
-			pwApplied(t, pool, admission, "api", "failed", pwStatesFirst(t, pool, admission, intake.HandoffComplete{Generation: 1, Issue: spParent,
-				Role: claim.RoleTester, Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "a check failed", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1}, "fail"))
+			pwApplied(t, pool, admission, "api", "failed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
+				Claim: pwRoleToken(t, spParent, claim.RoleTester), Summary: "a check failed", Verdict: "fail", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1})
 
 			if got := issue(t, pool, spParent); got.Phase != phase.Implementing || got.ChildrenWait != nil {
 				t.Fatalf("the parent = phase %s, held start %+v; want implementing, nothing held", got.Phase, got.ChildrenWait)
@@ -1942,8 +1934,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("phase-ended messages = %+v, want none: the tester of a merged parent is sent nothing", ended)
 		}
 
-		pwApplied(t, pool, admission, "api", "passed", pwStatesFirst(t, pool, admission, intake.HandoffComplete{Generation: 1, Issue: spParent,
-			Role: claim.RoleTester, Claim: token, Summary: "every check passed", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1}, "pass"))
+		pwApplied(t, pool, admission, "api", "passed", intake.HandoffComplete{Generation: 1, Issue: spParent, Role: claim.RoleTester,
+			Claim: token, Summary: "every check passed", Verdict: "pass", Commit: pwHead, HandoffRecord: "test-1", HandoffVersion: 1})
 
 		if got := issue(t, pool, spParent); got.Phase != phase.Reviewing || got.ChildrenWait != nil {
 			t.Fatalf("the parent = phase %s, held start %+v; want reviewing, nothing held", got.Phase, got.ChildrenWait)

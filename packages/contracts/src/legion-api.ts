@@ -3200,9 +3200,13 @@ export const LegionEmptyResponse = z.object({});
  * completion carries where the daemon did not act on part of it, a stable `code` and a `message`
  * saying why: `VERDICT_NOT_TAKEN` on a tester's completion whose `test` record carries a check
  * states serial, whose check states decide the testing move. It is no refusal: the completion is
- * recorded. A daemon below that entry, or one answering a plugin below it, writes no `notice`. */
+ * recorded. A daemon below that entry, or one answering a plugin below it, writes no `notice`. The
+ * tool hands the answer to its agent whole, which is no read (`LEGION_ANSWER_READS`), so `code` and
+ * `message` stay optional, and a daemon that stops serving either is read rather than refused. */
 export const LegionHandoffCompleteResponse = z.object({
-  notice: z.object({ code: nonEmptyString, message: nonEmptyString }).optional(),
+  notice: z
+    .object({ code: nonEmptyString.optional(), message: nonEmptyString.optional() })
+    .optional(),
 });
 /** `api.WaveReleaseResponse`. A release is accepted whatever the children's links say, so
  * `released` is every issue the request named, each once, in the order the request first named it,

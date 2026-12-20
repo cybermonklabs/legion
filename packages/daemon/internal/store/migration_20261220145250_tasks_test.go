@@ -35,11 +35,11 @@ func TestTheVerdictWayBackReopensEachTestingTask(t *testing.T) {
 		('ACME-1',1,'a',1,'implementer','implementation'), ('ACME-1',1,'b',2,'tester','testing'),
 		('ACME-2',1,'a',2,'tester','testing'), ('ACME-2',1,'b',2,'tester','testing'),
 		('ACME-2',1,'c',1,'implementer','implementation'), ('ACME-2',1,'c',2,'tester','testing')`)
-	exec(`insert into phases (issue,role,claim,step_task,step_place,handoff_commit,handoff_record,handoff_version,verdict,summary) values
-		('ACME-1','tester','t1','b',2,'h1','test-b1',1,'','tested'),
-		('ACME-2','tester','ta','a',2,'','',0,'',''),
-		('ACME-2','tester','tb','b',2,'h2','test-b2',1,'','tested'),
-		('ACME-2','tester','tc','c',2,'h3','test-c2',1,'','tested')`)
+	exec(`insert into phases (issue,role,claim,step_task,step_place,handoff_commit,handoff_record,handoff_version,verdict,summary,states_serial) values
+		('ACME-1','tester','t1','b',2,'h1','test-b1',1,'','tested',3),
+		('ACME-2','tester','ta','a',2,'','',0,'','',null),
+		('ACME-2','tester','tb','b',2,'h2','test-b2',1,'','tested',0),
+		('ACME-2','tester','tc','c',2,'h3','test-c2',1,'','tested',4)`)
 	exec(wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease))
 	got := rowsAsText(t, store, `select row(issue,step_task,handoff_commit,handoff_record)::text from phases order by issue,step_task`)
 	want := []string{`(ACME-1,b,"","")`, `(ACME-2,a,"","")`, `(ACME-2,b,"","")`, `(ACME-2,c,h3,test-c2)`}
