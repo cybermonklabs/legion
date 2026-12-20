@@ -1,0 +1,11 @@
+[
+  {
+    "name": "rate limited",
+    "body": { "type": "app_rate_limited", "team_id": "TTEST", "minute_rate_limited": 123 }
+  },
+  { "name": "absent", "body": { "type": "event_callback", "event": { "type": "app_mention" } } },
+  { "name": "null", "body": { "type": "event_callback", "event_id": null } },
+  { "name": "number", "body": { "type": "event_callback", "event_id": 123 } },
+  { "name": "empty", "body": { "type": "event_callback", "event_id": "" } },
+  { "name": "wrong case", "body": { "type": "event_callback", "Event_ID": "not-a-supplied-id" } }
+]

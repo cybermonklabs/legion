@@ -361,6 +361,7 @@ export const clockSpecNames: readonly string[] = [
   "nested-directive",
   "priority-page-lab",
   "selection-in-view-cost",
+  "textarea-list-newline-timing",
 ];
 
 /** The files the wall-clock projects select, which is `chromium-alone`'s `testMatch` in
@@ -369,13 +370,13 @@ export const clockSpecNames: readonly string[] = [
  *  `clockSpecNames` rather than written a second time, so the two cannot drift apart. The
  *  `.e2e.ts` suffix is part of it, since `heavy-bodies.ts` and `heavy-bodies-page.ts` are
  *  modules those specs import and no project may select them as test files. */
-export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts`);
+export const clockSpecPattern = new RegExp(`(${clockSpecNames.join("|")})\\.e2e\\.ts$`);
 
 /** View-switch measurements run on demand, never in the CI wall-clock lane. */
 export const viewAckTimingProjectNames: readonly string[] = ["chromium-view-ack-timing"];
 export const viewAckTimingSpecNames: readonly string[] = ["issue-page-view-ack"];
 export const viewAckTimingSpecPattern = new RegExp(
-  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts`
+  `(${viewAckTimingSpecNames.join("|")})\\.e2e\\.ts$`
 );
 const viewAckTimingStemPattern = new RegExp(`(?:${viewAckTimingSpecNames.join("|")})(?=\\.|:|$)`);
 
@@ -419,7 +420,7 @@ const busSpecNames: readonly string[] = ["answer-parties.bus"];
  *  row of such a file on a stack with no bus reads the fake listener's 409 and fails, so a default
  *  project that took one would fail it rather than skip it. */
 export const busSpecPattern = new RegExp(
-  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts`
+  `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
 /** The complete nesting-layout specs, which `chromium-layout` alone runs, in the full lane's
