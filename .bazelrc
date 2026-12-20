@@ -1,3 +1,6 @@
+# off-box round reports every independent elaboration error. Not for merge; not ported to g1-ho.
+build --keep_going
+
 # Bazel's options for this repository. An option line reaches a test only through the test's
 # action (its environment, arguments, inputs or configuration), which Bazel keys, so no hash of
 # this file is in every test's key; a test that reads the file holds it as data. An option that
