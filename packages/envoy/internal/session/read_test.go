@@ -755,7 +755,7 @@ func TestTheLeaderRefreshAnswersAsRefreshDoes(t *testing.T) {
 	client := setupNATS(t, bus.WithBucketReadTimeout(untilGiveUp(t)))
 	agelessSessionBucket(t, client)
 	clock := &heldClock{now: time.Now()}
-	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now), requestWaitUntilGiveUp(t))
+	r, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute), WithSessionClock(clock.Now))
 	if err != nil {
 		t.Fatalf("open session registry: %v", err)
 	}
