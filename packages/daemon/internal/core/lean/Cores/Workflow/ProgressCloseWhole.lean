@@ -413,6 +413,16 @@ theorem startRun_midKeeps {x : State} {r : OpenRun} {run : Run} {rows : List Row
     · rw [h]; exact hkeep
     · rw [h, rowOf_putFresh_ne hne]; exact hkeep
 
+/-- A run's start that writes no row (the retro's starts, `CloseAct.retroStart`, `retroRestart`) keeps every task: the
+runs are kept or the run put among them (`startWrite`), the rows unchanged. -/
+theorem startWrite_rows_midKeeps (x : State) (r : OpenRun) (run : Run) : MidKeeps x (startWrite x r run x.rows) := by
+  refine ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, ?_, fun _ _ _ _ => rfl⟩
+  show RunsHeld x.runs (if r.entry = 0 ∧ ¬ (∃ t ∈ x.tasks, t.id = r.task ∧ t.«at» = r.place) then x.runs
+    else putEntryRun x.runs run)
+  split
+  · exact RunsHeld.refl _
+  · exact runsHeld_putEntryRun _ _
+
 /-- A `SettleStart` writes the open runs, the owes and the effect counter alone (`endOverRuns_eq`), so it keeps every
 task. -/
 theorem settleStart_midKeeps (x : State) (at_ : Core.Time) (p : StartPlace) :
@@ -438,6 +448,8 @@ theorem closeAct_keeps {x : State} {a : Act} (h : CloseAct x a) (hN : x.attests 
   cases h with
   | runEnd r => exact Or.inl ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
   | startRun r run rows _ hex _ _ _ _ _ _ _ hsr => exact Or.inl (startRun_midKeeps hex hsr)
+  | retroStart r run => exact Or.inl (startWrite_rows_midKeeps x r run)
+  | retroRestart r run => exact Or.inl (startWrite_rows_midKeeps x r run)
   | settleStart at_ p => exact Or.inl (settleStart_midKeeps x at_ p)
   | snapshot ra => exact Or.inl ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
   | runStarted tasks hfa hlen htk _ =>
@@ -561,6 +573,8 @@ theorem availAct_keeps {x : State} {a : Act} (h : AvailAct x a) : MidKeeps x (ap
   cases h with
   | runEnd r => exact ⟨rfl, fun _ => Or.inl rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _, fun _ _ _ _ => rfl⟩
   | startRun r run rows _ hex _ _ _ _ _ _ _ hsr => exact startRun_midKeeps hex hsr
+  | retroStart r run => exact startWrite_rows_midKeeps x r run
+  | retroRestart r run => exact startWrite_rows_midKeeps x r run
   | settleStart at_ p => exact settleStart_midKeeps x at_ p
 
 /-- **The acts after the close's `AgentAvailable` keep every task**, act by act (`availAct_keeps`). -/
@@ -805,6 +819,8 @@ theorem closeWrite_generation {x s' : State} (h : CloseAct x (.write s')) : s'.g
   cases h with
   | runEnd => rfl
   | startRun => rfl
+  | retroStart => rfl
+  | retroRestart => rfl
   | snapshot => rfl
   | readyMove i =>
     unfold readyWrite moveWrite
@@ -954,6 +970,8 @@ theorem post_heldBlocked {final : State → Prop} : ∀ (post : List Act) (x : S
     cases hg with
     | runEnd r => exact heldBlocked_congr rfl rfl rfl rfl rfl rfl h
     | startRun r => exact heldBlocked_congr rfl rfl rfl rfl rfl rfl h
+    | retroStart r => exact heldBlocked_congr rfl rfl rfl rfl rfl rfl h
+    | retroRestart r => exact heldBlocked_congr rfl rfl rfl rfl rfl rfl h
 
 /-- **No held start's agent is free at the close's end** (Main's decision of 2026-12-19): the close's `AgentAvailable`
 reads a state that keeps the invariant (`midActs_keep`), at its generation (the acts before it keep the generation,

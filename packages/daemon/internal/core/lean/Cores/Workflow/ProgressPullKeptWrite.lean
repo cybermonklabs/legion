@@ -313,6 +313,8 @@ theorem write_mergerKept {s s' : State} {Q R : List (String × Int64)} (hw : Eng
     · exact completed_of_sub hK.sorted (sub_of_mem hsub) h
     · exact completed_of_sub hK.sorted (sub_of_mem hsub) (completed_putFresh
         (List.Pairwise.sublist List.filter_sublist hK.sorted) rfl h)
+  | retroStart r run => exact hsame rfl rfl rfl
+  | retroRestart r run => exact hsame rfl rfl rfl
   | runEnd r => exact hsame rfl rfl rfl
   | gitHub s' hB hW hO =>
     obtain ⟨-, hrows, hlen, htk, -⟩ := hW

@@ -392,6 +392,20 @@ theorem ledger_startRun {P : List (String × Int64)} {s : State} {r : OpenRun} (
       (run_kept (fun r0 h0 => List.mem_append_left _ h0) rfl (Same.refl _)) rfl
       (fun h1 h2 => ⟨h1, h2⟩) (fun _ _ h => h) rfl (Same.refl _) (Same.refl _) (Ledger.carried hL hu hn)
 
+/-- An open run a write adds that gives no start (the retro's starts, `EngineWrite.retroStart`, `retroRestart`): every
+task carries what it carried, the open runs only growing. -/
+theorem ledger_openRun {P : List (String × Int64)} {s : State} {r : OpenRun} (hL : Ledger P s) :
+    Ledger ((P ++ []).filter fun p => p ∉ ([] : List (String × Int64))) { s with openRuns := s.openRuns ++ [r] } := by
+  refine ledger_intro (fun u hu => Ledger.passed hL hu) (fun u hu hnot => ?_)
+  have hn : (u.id, u.«at») ∉ P := by
+    intro hp
+    apply hnot
+    simp only [List.append_nil, List.mem_filter, List.not_mem_nil, not_false_eq_true, decide_true, and_true]
+    exact hp
+  exact carried_keeps (s := s) rfl rfl rfl rfl
+    (run_kept (fun r0 h0 => List.mem_append_left _ h0) rfl (Same.refl _)) rfl
+    (fun h1 h2 => ⟨h1, h2⟩) (fun _ _ h => h) rfl (Same.refl _) (Same.refl _) (Ledger.carried hL hu hn)
+
 /-! ## Writes of one task -/
 
 /-- A write of the task at index `i`, a task of the state, keeps the history of every other task: with distinct ids,
@@ -2394,6 +2408,8 @@ theorem writeKeeps : WriteKeeps := by
   | readAnswer i inputs => exact hsame (Writes.keeps_withSame s i _ ⟨rfl, rfl, rfl, rfl, rfl, rfl⟩)
   | joinAnswer i head inputs blocked hj => exact Writes.ledger_joinAnswer hN hj hL
   | startRun r run rows hg hrun => exact Writes.ledger_startWrite (Writes.ledger_startRun hg hrun hL)
+  | retroStart r run => exact Writes.ledger_startWrite (Writes.ledger_openRun hL)
+  | retroRestart r run => exact Writes.ledger_startWrite (Writes.ledger_openRun hL)
   | runEnd r _ hover =>
     exact Writes.ledger_mono (fun x hx => (Writes.not_mem_append_filter hx).1) (Writes.ledger_runEnd hover hL)
   | gitHub s' hk hgh => exact Writes.ledger_gitHub hk hgh hL
