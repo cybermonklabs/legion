@@ -5529,6 +5529,129 @@ theorem getD_out_of_range {l : List Task} {i : Nat} (h : ¬ i < l.length) : l.ge
   rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt h)]
   rfl
 
+/-! ### The wait a kept task holds, without the verifying it reads
+
+The settle keeps a task's wait whatever the state's task ids, and it keeps the verifying that wait reads only where
+the ids are distinct (`settle_soFar`, which the loader's contract feeds; `SettleFrame.settle_moves_false_dup` shows
+the settle's frame is false without them). A reader that needs the wait alone takes `settle_soFarWait`. -/
+
+/-- A kept task's wait: for its attestation, for a verifying that holds it (`waitVerifying`), or done. -/
+def KeptWait (t : Task) : Prop := t.wait = WaitAttestation ∨ t.wait = WaitVerifying ∨ t.state = TaskDone
+
+instance (t : Task) : Decidable (KeptWait t) := by unfold KeptWait; infer_instance
+
+/-- `b` grows `a`'s effects, and where it emits nothing it keeps task `i`'s wait. -/
+def WaitsAt (i : Nat) (a b : Stepping) : Prop :=
+  ∃ m, b.effects = a.effects ++ m ∧
+    (m = [] → KeptWait (a.s.tasks.getD i default) → KeptWait (b.s.tasks.getD i default))
+
+theorem WaitsAt.refl (i : Nat) (a : Stepping) : WaitsAt i a a := ⟨[], by simp, fun _ h => h⟩
+
+theorem WaitsAt.grows {i : Nat} {a b : Stepping} (h : WaitsAt i a b) : Grows a b := by
+  obtain ⟨m, hm, -⟩ := h
+  exact ⟨m, hm⟩
+
+theorem waits_doneAt {i : Nat} {a b : Stepping} (h : Grows a b) (hd : DoneAt a.s.tasks b.s.tasks i) :
+    WaitsAt i a b := by
+  obtain ⟨m, hm⟩ := h
+  refine ⟨m, hm, fun _ hh => ?_⟩
+  rcases hd with hd | ⟨-, hd⟩
+  · rw [hd]; exact hh
+  · rw [hd]; exact Or.inr (Or.inr rfl)
+
+/-- What the settle keeps so far from `st0` of task `i`'s wait: it grew `st0`'s effects, and where it emitted nothing
+the task's wait is one of the three. -/
+def SoFarWait (i : Nat) (st0 x : Stepping) : Prop :=
+  ∃ m, x.effects = st0.effects ++ m ∧ (m ≠ [] ∨ KeptWait (x.s.tasks.getD i default))
+
+theorem SoFarWait.step {i : Nat} {st0 x y : Stepping} (h1 : SoFarWait i st0 x) (h2 : WaitsAt i x y) :
+    SoFarWait i st0 y := by
+  obtain ⟨m1, e1, h1⟩ := h1
+  obtain ⟨m2, e2, h2⟩ := h2
+  refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
+  by_cases hm : m1 ++ m2 = []
+  · obtain ⟨rfl, rfl⟩ := List.append_eq_nil_iff.mp hm
+    exact Or.inr (h2 rfl (h1.resolve_left (by simp)))
+  · exact Or.inl hm
+
+theorem waits_finishAttested (i : Nat) (st : Stepping) : WaitsAt i st (finishAttested st) :=
+  waits_doneAt (grows_of_frame (finishAttested_frame st)) ((finishAttested_tasks st).2.2 i)
+
+theorem waits_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true) :
+    WaitsAt i st (passAttested st ti).2 := by
+  obtain ⟨m, hm⟩ := grows_passAttested st ti
+  refine ⟨m, hm, fun _ hK => ?_⟩
+  have hF := passAttested_frameAt st ti
+  by_cases hj : i = ti
+  · subst hj
+    by_cases hi : i < st.s.tasks.length
+    · exact Or.inl (passAttested_held_wait hi hh)
+    · rw [getD_out_of_range hi] at hK
+      rw [getD_out_of_range (by rw [hF.1]; exact hi)]
+      exact hK
+  · rcases hF.2.2 i hj with hd | ⟨-, hd⟩
+    · rw [hd]; exact hK
+    · rw [hd]; exact Or.inr (Or.inr rfl)
+
+theorem waits_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : WaitsAt i a (emit b e).2 := by
+  obtain ⟨m, hm⟩ := h
+  refine ⟨m ++ [{ e with id := b.s.lastEffect + 1 }], ?_, fun h0 => ?_⟩
+  · show b.effects ++ [_] = _
+    rw [hm, List.append_assoc]
+  · simp at h0
+
+theorem waits_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : WaitsAt i st (rejoinAttester st ti) := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact WaitsAt.refl i st
+  split
+  · refine ⟨[], by rcases waitVerifying_cases st ti with e | ⟨-, e⟩ <;> rw [e] <;> simp, fun _ hK => ?_⟩
+    rcases waitVerifying_getD st ti i with e | ⟨-, -, -, e⟩
+    · rw [e]; exact hK
+    · rw [e]; exact Or.inr (Or.inl rfl)
+  · rw [clearRejoinedRound_eq]
+    exact waits_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
+
+theorem waits_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
+    WaitsAt i st (moveOn st ti c n w) := by
+  have hg := grows_passAttested st ti
+  have hk := waits_passAttested i st ti
+  unfold moveOn
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested st ti = p at hg hk
+  obtain ⟨held, st1⟩ := p
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact waits_end (hg.trans ((grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans
+        (Grows.trans (grows_with_tasks _ _) (grows_tellEnded _ _))))) _
+    · exact waits_end (hg.trans ((grows_mootOwed _ _ _).trans
+        (Grows.trans (grows_with_tasks _ _) (grows_enter _ _ _ _ _ _)))) _
+  · simp only [↓reduceIte]
+    split
+    · exact waits_end hg _
+    · exact hk rfl
+
+/-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
+waiting for its attestation, or for a verifying that holds it, or makes it done, unless it emits: every move it makes
+ends a run, and while a task verifies it moves no task but to wait for that verifying. The verifying that wait reads
+is `settle_soFar`, which the state's distinct task ids feed. -/
+theorem settle_soFarWait (i : Nat) (st : Stepping) (hK : KeptWait (st.s.tasks.getD i default)) :
+    SoFarWait i st (settleAttestations st) := by
+  have h00 : SoFarWait i st st := ⟨[], by simp, Or.inr hK⟩
+  unfold settleAttestations
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h00
+  · refine forIn_yields (SoFarWait i st) _ ?_ _ _ (h00.step (waits_finishAttested i st))
+    intro _ x hx
+    repeat' split
+    all_goals first
+      | exact ⟨_, rfl, hx⟩
+      | exact ⟨_, rfl, hx.step (waits_rejoinAttester i _ _)⟩
+      | exact ⟨_, rfl, hx.step (waits_moveOn i _ _ _ _ _)⟩
+
 /-- The pass of a task held at its merge's gate keeps task `i` kept. It takes that the task it writes does not verify,
 which the settle's guard gives (it passes only a running task): a verifying task of the input is the witness another
 task's wait for a verifying reads, and only the written index could lose it (`verifies_frameAt`). -/
@@ -5629,9 +5752,9 @@ theorem settle_soFar (i : Nat) (st : Stepping) (hN : (st.s.tasks.map (·.id)).No
     intro n x hn hx
     obtain ⟨⟨hS, hidx⟩, hkeep⟩ := hx
     have hxN : (x.s.tasks.map (·.id)).Nodup := by rw [hidx]; exact hNf
-    have hxl : n < x.s.tasks.length := by rw [length_of_ids hidx]; exact hn
+    have hxl : n < x.s.tasks.length := by rw [SettleFrame.length_of_ids hidx]; exact hn
     have hti : (taskIndex x.s.tasks ((finishAttested st).s.tasks.getD n default).id).1 = n := by
-      rw [SettleFrame.taskIndex_ids hidx, SettleFrame.taskIndex_nodup hNf hn]
+      rw [taskIndex_map hidx, SettleFrame.taskIndex_nodup hNf hn]
     -- a rejoin or a move writes the place the loop reads, and nothing after it
     have hframe : ∀ y : Stepping, SettleFrame.Frame n x y →
         (SoFar i st y → ((SoFar i st y ∧ y.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id)) ∧
@@ -5741,6 +5864,53 @@ theorem gateHolds_copy {s : State} {t : Core.Time} {r : Report} :
     GateHolds s t r ↔ (passAttested (stepTaken s t r) (Case.index s r)).1 = true :=
   gateShut_iff _ _
 
+theorem ids_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) : b.map (·.id) = a.map (·.id) := by
+  have := congrArg (List.map (fun p : String × Int64 × String × String × Int64 => p.1)) h
+  simpa only [List.map_map, Function.comp_def] using this
+
+theorem nodup_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) (hN : (a.map (·.id)).Nodup) :
+    (b.map (·.id)).Nodup := by
+  have := congrArg (List.map (fun p : String × Int64 × String × String × Int64 => p.1)) h
+  simp only [List.map_map, Function.comp_def] at this
+  rw [this]; exact hN
+
+/-- The clause's kept task, read of the state `out` a step leaves and the state `s` it read: its wait is for its
+attestation, for a verifying that holds it, or it is done (`KeptWait`); and where `s`'s task ids are distinct, as
+every state the daemon loads keeps them (`Rows.Contract`, the store's unique index on the task id), a wait for a
+verifying names a task of `out` that verifies.
+
+The ids carry the second part, and the clause states them rather than assuming them: the settle writes the task its
+`taskIndex` finds by the id of the task it read, so where two tasks share an id it can write one task while its guard
+read another, the written one verifying (`SettleFrame.settle_moves_false_dup` refutes the settle's frame for such a
+state). The copy records a wait for a verifying only while one verifies (`waitVerifying`), and the release of the
+next `Settle` ends that wait once none does (`releaseVerifying`), so a wait that outlives its verifying is the stall
+this clause rules out (LEGION's rule and ruling (a), INFRA-3570). -/
+def KeptFrom (s : State) (t : Task) (out : State) : Prop :=
+  KeptWait t ∧ ((s.tasks.map (·.id)).Nodup → t.wait = WaitVerifying → aTaskVerifies out.tasks = true)
+
+instance (s : State) (t : Task) (out : State) : Decidable (KeptFrom s t out) := by
+  unfold KeptFrom KeptWait
+  infer_instance
+
+/-- What the settle leaves of a task that waits for its attestation: the clause's kept task, unless it emitted. The
+wait is kept whatever the ids (`settle_soFarWait`); the verifying that a wait for a verifying reads is kept where the
+ids of the state the step read are distinct, which the step's own frames carry to the settle's state (`hN`). -/
+theorem settle_keptFrom (s : State) (i : Nat) (st : Stepping)
+    (hN : (s.tasks.map (·.id)).Nodup → (st.s.tasks.map (·.id)).Nodup)
+    (hW : (st.s.tasks.getD i default).wait = WaitAttestation) :
+    ∃ m, (settleAttestations st).effects = st.effects ++ m ∧
+      (m ≠ [] ∨ KeptFrom s ((settleAttestations st).s.tasks.getD i default) (settleAttestations st).s) := by
+  obtain ⟨m, hm, hw⟩ := settle_soFarWait i st (Or.inl hW)
+  refine ⟨m, hm, ?_⟩
+  by_cases hmnil : m = []
+  · subst hmnil
+    refine Or.inr ⟨hw.resolve_left (fun h => h rfl), fun hNs hv => ?_⟩
+    obtain ⟨m2, hm2, hk⟩ := settle_soFar i st (hN hNs)
+      ⟨Or.inl hW, fun hvw => absurd (hW.symm.trans hvw) (by decide)⟩
+    have hmm : m2 = [] := List.append_cancel_left (hm2.symm.trans hm)
+    exact (hk.resolve_left (fun h => h hmm)).2 hv
+  · exact Or.inl hmnil
+
 /-- A held pass keeps the task at its place, waits for attestation, and ends the reporting run
 unless it was already waiting. -/
 def heldPassEnd (s : State) (t : Core.Time) (r : Report) : List Effect :=
@@ -5758,7 +5928,8 @@ def GateHoldOutcomeWith (S : Stepping → State × List Effect → Prop) (s : St
     (∃ l moots ended, st.effects = closes s r ++ l ++ moots ++ ended ∧
       (∀ f ∈ l, f.kind = EffectTell ∨ f.kind = EffectReadInputs) ∧
       WithdrawsAt (Case.task s r) (owedLeft s r) st.s.owed moots ∧ Same ended (heldPassEnd s t r)) ∧
-    ∃ m, out.2 = st.effects ++ m ∧ (m ≠ [] ∨ Kept (out.1.tasks.getD (Case.index s r) default))
+    ∃ m, out.2 = st.effects ++ m ∧
+      (m ≠ [] ∨ KeptFrom s (out.1.tasks.getD (Case.index s r) default) out.1)
 
 /-- `GateHoldOutcomeWith` with the copy's settle (`Settles`). -/
 abbrev GateHoldOutcome := GateHoldOutcomeWith Settles
@@ -5846,10 +6017,16 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
     rw [hP, ← s2, ← f2]
     exact hwd.congr ((getD_id_of_noTaskMoves s6 _).symm.trans hidM.symm)
       ((getD_at_of_noTaskMoves0 s6 _).symm.trans hatM.symm)
+  -- the ids the step read, at the state the settle runs on: the step moves no task, and the pass writes one
+  have hNq : (s.tasks.map (·.id)).Nodup →
+      ((passAttested (stepTaken s t r) (Case.index s r)).2.s.tasks.map (·.id)).Nodup := fun hNs => by
+    rw [(passAttested_frameAt _ _).2.1]
+    exact nodup_of_noTaskMoves s6 hNs
   by_cases hw : ((Case.task s r).wait == WaitAttestation) = true
   · simp only [hw, ↓reduceIte]
     refine ⟨_, rfl, HeldTaken.of_frame (stepTaken_attestTaken hc ha) (passAttested_heldFrame hg), hmov,
-      hruns, hats, hW, ⟨l, moots, [], by rw [heff, List.append_nil], hall, hwd', ?_⟩, settle_soFar _ _ (Or.inl hW)⟩
+      hruns, hats, hW, ⟨l, moots, [], by rw [heff, List.append_nil], hall, hwd', ?_⟩,
+      settle_keptFrom s _ _ hNq hW⟩
     unfold heldPassEnd
     rw [hw]
     rfl
@@ -5861,7 +6038,8 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
         (passAttested_heldFrame hg)).last _, by rw [emit_eq]; exact hmov, by rw [emit_eq]; exact hruns,
       by rw [emit_eq]; exact hats, hW',
       ⟨l, moots, [{ endE with id := q.s.lastEffect + 1 }], ?_, hall, by rw [emit_eq]; exact hwd', ?_⟩,
-      settle_soFar _ _ (Or.inl hW')⟩
+      settle_keptFrom s _ _ (fun hNs => by
+        rw [(SettleFrame.same_emit q endE).1]; exact hNq hNs) hW'⟩
     · simp [emit_eq, q, heff, endE, endStepOf, List.append_assoc]
     · have hw' : ((Case.task s r).wait == WaitAttestation) = false := by simpa using hw
       unfold heldPassEnd
@@ -6654,10 +6832,6 @@ theorem getD_id_of_map {a b : List Task} (h : b.map (·.id) = a.map (·.id)) (i 
   simp only [List.getD_eq_getElem?_getD]
   cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all
 
-theorem ids_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) : b.map (·.id) = a.map (·.id) := by
-  have := congrArg (List.map (fun p : String × Int64 × String × String × Int64 => p.1)) h
-  simpa only [List.map_map, Function.comp_def] using this
-
 theorem passBase_attests (hc : Case.current s r = true) (ha : s.attests = true) :
     (passBase s t r).s.runs = s.runs ∧ (passBase s t r).s.owed = owedLeft s r ∧
     (passBase s t r).s.applied = putApplied s.applied { key := r.key, report := r.body } ∧
@@ -6824,8 +6998,8 @@ theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
     repeat' split
     all_goals first
       | exact ⟨_, rfl, hx⟩
-      | exact ⟨_, rfl, hx.trans (keeps_rejoinAttester 0 _ _).grows⟩
-      | exact ⟨_, rfl, hx.trans (keeps_moveOn 0 _ _ _ _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (waits_rejoinAttester 0 _ _).grows⟩
+      | exact ⟨_, rfl, hx.trans (waits_moveOn 0 _ _ _ _ _).grows⟩
 
 theorem same_ne {effs l : List Effect} (h : Same effs l) (hl : l ≠ []) : effs ≠ [] := by
   intro he
@@ -6916,12 +7090,6 @@ theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settl
   obtain ⟨-, -, -, hids, m, hm, hall⟩ := settle_moves_frame pre hN
   subst hS
   exact ⟨hids, m, hm, hall⟩
-
-theorem nodup_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) (hN : (a.map (·.id)).Nodup) :
-    (b.map (·.id)).Nodup := by
-  have := congrArg (List.map (fun p : String × Int64 × String × String × Int64 => p.1)) h
-  simp only [List.map_map, Function.comp_def] at this
-  rw [this]; exact hN
 
 section
 variable {s : State} {t : Core.Time} {r : Report}
@@ -7994,7 +8162,8 @@ def HeldAnyOutcomeWith (S : Stepping → State × List Effect → Prop) (s : Sta
     (∃ l moots, Same pre.effects (closes s r ++ l ++ moots ++ heldPassEnd s t r ++ rated s t r ++ readMerge s t r) ∧
       (∀ f ∈ l, f.kind = EffectTell ∨ f.kind = EffectReadInputs) ∧
       WithdrawsAt (Case.task s r) (owedLeft s r) pre.s.owed moots) ∧
-    ∃ m, out.2 = pre.effects ++ m ∧ (m ≠ [] ∨ Kept (out.1.tasks.getD (Case.index s r) default))
+    ∃ m, out.2 = pre.effects ++ m ∧
+      (m ≠ [] ∨ KeptFrom s (out.1.tasks.getD (Case.index s r) default) out.1)
 
 /-- `HeldAnyOutcomeWith` with the copy's settle (`Settles`). -/
 abbrev HeldAnyOutcome := HeldAnyOutcomeWith Settles
@@ -8061,9 +8230,13 @@ theorem clause_heldAny (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
   have hW' : ((afterTaken s t r).s.tasks.getD (Case.index s r) default).wait = WaitAttestation := by
     rw [hm', hL, hheldS]; exact hW
   have hSF : ∃ m, (report s t r).2 = (afterTaken s t r).effects ++ m ∧
-      (m ≠ [] ∨ Kept ((report s t r).1.tasks.getD (Case.index s r) default)) := by
+      (m ≠ [] ∨ KeptFrom s ((report s t r).1.tasks.getD (Case.index s r) default) (report s t r).1) := by
     rw [report_afterTaken hv.1]
-    exact settle_soFar _ _ (Or.inl hW')
+    refine settle_keptFrom s _ _ (fun hNs => ?_) hW'
+    rw [hm', hL, hheldS]
+    show ((passAttested (passBase s t r) (Case.index s r)).2.s.tasks.map (·.id)).Nodup
+    rw [(passAttested_frameAt _ _).2.1]
+    exact nodup_of_noTaskMoves p6 hNs
   have hqP : q = waitAttestation M (Case.index s r) := hP
   have hmov : q.s.movedAt = t := by rw [hqP, hs]; exact f4.trans p4
   have hruns : q.s.runs = s.runs := by rw [hqP, hs]; exact f1.trans p1
