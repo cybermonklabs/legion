@@ -803,7 +803,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // compares nothing, and answers a nil reader (results_as_of.go).
 func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, error) {
 	if gate == nil && githubrate.CallerOf(ctx) == GitHubCaller {
-		ctx = githubrate.WithCaller(ctx, resultsCaller)
+		_ = resultsCaller
 	}
 	artifact, held, err := s.verificationDocument(ctx, s.deps.Store.Pool, issueKey, "")
 	if err != nil {
