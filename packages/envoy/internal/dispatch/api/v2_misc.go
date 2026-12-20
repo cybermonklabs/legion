@@ -141,22 +141,43 @@ const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
 // snapshot, so the total, the page and the sent_at they are checked against are of one stored
 // roster.
 //
-// The page's ids come from agent_roster_last_seen_session alone, an index-only read within
-// bounds, read in order: the list's, or its reverse for a page that ends at a before alone. Only
-// those ids' rows are read, each by agent_roster's primary key, as is each one's agent_activity
-// row. A store of the roster updates last_seen, an indexed column, so no update is HOT and each
-// clears the all-visible bit of its row's page until a vacuum, and an index-only read checks the
-// heap for each entry it passes on such a page. So the read starts at the page's position, and a
-// page reads its own rows of either table and, of the index, its own entries and the few at its
-// position's last_seen that bounds drops, wherever its position is; an offset would pass, and
-// check in the heap, every entry before the page. Each primary-key read is a lateral subquery
-// fenced with `offset 0`, so the planner probes the key for each id of the page rather than
-// reading either table whole to join it, on the plan made for the binds and on the generic one.
-// The total is read from agent_roster_state's one row, which agent_roster_keep writes in the
-// statement that writes the rows, where a count over agent_roster would read the heap of every
-// row.
-func agentsPageStatement(bounds, order string) string {
+// The page's ids come from agent_roster_last_seen_session alone, read as ranges, each a
+// condition on r the index both starts its read from and ends it at, in order: the list's, or
+// its reverse for a page that ends at a before alone. Each range is an index-only read of at
+// most what the ranges ahead of it left of $1, materialized so its rows are counted without being
+// read again, so a range past a full page is not read at all. Only those ids' rows are read, each
+// by agent_roster's primary key, as is each one's agent_activity row. A store of the roster
+// updates last_seen, an indexed column, so no update is HOT and each clears the all-visible bit
+// of its row's page until a vacuum, and an index-only read checks the heap for each entry it
+// passes on such a page. So a page reads its own rows of either table and, of the index, its own
+// entries, wherever its position is and however many sessions share its position's last_seen; an
+// offset would pass, and check in the heap, every entry before the page. Each primary-key read
+// is a lateral subquery fenced with `offset 0`, so the planner probes the key for each id of the
+// page rather than reading either table whole to join it, on the plan made for the binds and on
+// the generic one. The total is read from agent_roster_state's one row, which agent_roster_keep
+// writes in the statement that writes the rows, where a count over agent_roster would read the
+// heap of every row.
+func agentsPageStatement(order string, ranges ...string) string {
+	reads := make([]string, len(ranges))
+	page := make([]string, len(ranges))
+	left := "$1::bigint"
+	for index, condition := range ranges {
+		name := fmt.Sprintf("range%d", index+1)
+		where := ""
+		if condition != "" {
+			where = "where " + condition
+		}
+		reads[index] = name + ` as materialized (
+		select r.session_id, r.last_seen from agent_roster r ` + where + `
+		order by ` + order + `
+		limit ` + left + `
+	)`
+		page[index] = `select session_id, last_seen from ` + name
+		left += ` - (select count(*) from ` + name + `)`
+	}
 	return `
+	with ` + strings.Join(reads, `,
+	`) + `
 	select kept.sent_at, coalesce(kept.sessions, 0), listed.session, coalesce(listed.state, ''),
 	       coalesce(listed.open_asks, 0), listed.last_activity
 	from (values (true)) as one (present)
@@ -164,13 +185,7 @@ func agentsPageStatement(bounds, order string) string {
 	left join lateral (
 		select page.last_seen, page.session_id, roster.session, roster.state,
 		       activity.open_asks, activity.last_activity
-		from (
-			select r.session_id, r.last_seen
-			from agent_roster r
-			` + bounds + `
-			order by ` + order + `
-			limit $1
-		) page
+		from (` + strings.Join(page, ` union all `) + `) page
 		cross join lateral (
 			select k.session, k.state from agent_roster k where k.session_id = page.session_id offset 0
 		) roster
@@ -181,19 +196,6 @@ func agentsPageStatement(bounds, order string) string {
 	order by listed.last_seen desc, listed.session_id collate "C"`
 }
 
-// followingPosition and precedingPosition keep the rows that follow, and that precede, the
-// position whose last_seen and session id the binds at and id hold, in the list's order. Each
-// bounds last_seen alone in the condition the index starts its read from, and drops the rows of
-// the position's own last_seen on the far side of its session id in a filter: the pair in one
-// condition joined by `or` would leave the index nothing to start from.
-func followingPosition(at, id string) string {
-	return `r.last_seen <= ` + at + ` and (r.last_seen < ` + at + ` or r.session_id collate "C" > ` + id + `)`
-}
-
-func precedingPosition(at, id string) string {
-	return `r.last_seen >= ` + at + ` and (r.last_seen > ` + at + ` or r.session_id collate "C" < ` + id + `)`
-}
-
 // The orders a page's ids are read in: the list's, and its reverse, which reads the nearest rows
 // before a before alone, ordered again as the list is once read.
 const (
@@ -201,16 +203,31 @@ const (
 	agentsReverseOrder = `r.last_seen, r.session_id collate "C" desc`
 )
 
-// The page statements of GET /api/v2/agents, one for each set of positions a request names, so
-// each plan, the generic one among them, starts its read at its position: the first page; after
-// a position ($2 and $3); before one ($2 and $3); and between the two ($2 and $3 after, $4 and $5
-// before).
+// The page statements of GET /api/v2/agents, one for each set of positions a request names: the
+// first page; after a position ($2 and $3); before one ($2 and $3); and between the two ($2 and $3
+// after, $4 and $5 before). The index holds last_seen descending and the session id ascending, so
+// no one comparison of the pair bounds a read of it, and a bound on last_seen alone leaves the
+// sessions of the position's last_seen on its near side to be read and dropped by a filter, which
+// is every session where they all share one. So a position's ranges are the sessions of its own
+// last_seen past its session id, then the last_seen values past its own. Between two positions,
+// which ranges hold rows depends on the binds alone: where both name one last_seen, its sessions
+// between the two ids; where the after position's is newer, its sessions past the after id, the
+// last_seen values between the two, and the before position's sessions short of its id. A
+// comparison of the binds in a range's condition names no column, so a plan checks it once, before
+// the range's read, and a range it does not hold is not read.
 var (
-	agentsFirstPage   = agentsPageStatement("", agentsListOrder)
-	agentsPageAfter   = agentsPageStatement("where "+followingPosition("$2::bigint", "$3::text"), agentsListOrder)
-	agentsPageBefore  = agentsPageStatement("where "+precedingPosition("$2::bigint", "$3::text"), agentsReverseOrder)
-	agentsPageBetween = agentsPageStatement("where "+followingPosition("$2::bigint", "$3::text")+
-		" and "+precedingPosition("$4::bigint", "$5::text"), agentsListOrder)
+	agentsFirstPage = agentsPageStatement(agentsListOrder, "")
+	agentsPageAfter = agentsPageStatement(agentsListOrder,
+		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text`,
+		`r.last_seen < $2::bigint`)
+	agentsPageBefore = agentsPageStatement(agentsReverseOrder,
+		`r.last_seen = $2::bigint and r.session_id collate "C" < $3::text`,
+		`r.last_seen > $2::bigint`)
+	agentsPageBetween = agentsPageStatement(agentsListOrder,
+		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text and r.session_id collate "C" < $5::text and $2::bigint = $4::bigint`,
+		`r.last_seen = $2::bigint and r.session_id collate "C" > $3::text and $2::bigint > $4::bigint`,
+		`r.last_seen < $2::bigint and r.last_seen > $4::bigint`,
+		`r.last_seen = $4::bigint and r.session_id collate "C" < $5::text and $2::bigint > $4::bigint`)
 )
 
 // pageOfAgents is the statement of a page of GET /api/v2/agents of at most limit sessions between

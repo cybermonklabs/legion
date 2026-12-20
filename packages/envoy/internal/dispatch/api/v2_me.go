@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -553,39 +554,38 @@ func defaultMark(kind, id string) markV2 {
 	return markV2{Kind: kind, ID: id}
 }
 
-// The caller's stored marks of a kind but agent's, each read from the kind's own table: $1 the
-// caller's login, and $2 the one target to read, every target where it is null, by target id. A
-// document's mark is left out while an earlier build's delete marks the document, as every list
-// of documents leaves it out; that delete kept the mark. A read or a write of one such mark by its
-// id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
+// The caller's stored mark of a kind but agent's on one target, read from the kind's own table:
+// $1 the caller's login, and $2 the target's id. A document's mark is left out while an earlier
+// build's delete marks the document, as every list of documents leaves it out; that delete kept
+// the mark. A read or a write of one such mark by its id is refused 410 ARTIFACT_DELETED before
+// this is read (requireMarkTarget).
 const (
 	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
-		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
+		where login = $1 and issue_key = $2`
 	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
-		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
-		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
-		order by r.artifact_id`
+		where r.login = $1 and r.artifact_id::text = $2
+		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`
 	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
+		where login = $1 and thread_id::text = $2`
 	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
-		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
+		where login = $1 and message_id::text = $2`
 	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
+		where login = $1 and ask_id::text = $2`
 )
 
-// marksOf is the caller's stored marks of kind, on the one target only names or on every target
-// where it is nil, by target id. Each kind's marks are keyed on the login its /api/v1 routes key
-// them on: the issue state and the agent state on the actor's id, which actingPerson has already
-// made the canonical login, and the rest on the canonical login.
-func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]markV2, error) {
+// marksOf is the caller's stored mark of kind on the target id, none where the caller holds none.
+// Each kind's marks are keyed on the login its /api/v1 routes key them on: the issue state and the
+// agent state on the actor's id, which actingPerson has already made the canonical login, and the
+// rest on the canonical login.
+func (s *server) marksOf(ctx context.Context, actor model.Actor, kind, id string) ([]markV2, error) {
 	if kind == "agent" {
-		states, err := s.loadUserAgentStates(ctx, actor.ID, only)
+		states, err := s.loadUserAgentStates(ctx, actor.ID, &id)
 		if err != nil {
 			return nil, err
 		}
 		marks := make([]markV2, 0, len(states))
-		for _, session := range slices.Sorted(maps.Keys(states)) {
-			marks = append(marks, agentMark(session, states[session]))
+		for session, state := range states {
+			marks = append(marks, agentMark(session, state))
 		}
 		return marks, nil
 	}
@@ -594,15 +594,15 @@ func (s *server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 	var err error
 	switch kind {
 	case "issue":
-		rows, err = s.deps.Store.Pool.Query(ctx, issueMarksQuery, actor.ID, only)
+		rows, err = s.deps.Store.Pool.Query(ctx, issueMarksQuery, actor.ID, id)
 	case "document":
-		rows, err = s.deps.Store.Pool.Query(ctx, documentMarksQuery, login, only)
+		rows, err = s.deps.Store.Pool.Query(ctx, documentMarksQuery, login, id)
 	case "thread":
-		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, only)
+		rows, err = s.deps.Store.Pool.Query(ctx, threadMarksQuery, login, id)
 	case "message":
-		rows, err = s.deps.Store.Pool.Query(ctx, messageMarksQuery, login, only)
+		rows, err = s.deps.Store.Pool.Query(ctx, messageMarksQuery, login, id)
 	case "ask":
-		rows, err = s.deps.Store.Pool.Query(ctx, askMarksQuery, login, only)
+		rows, err = s.deps.Store.Pool.Query(ctx, askMarksQuery, login, id)
 	default:
 		return nil, fmt.Errorf("no mark has the kind %q", kind)
 	}
@@ -663,7 +663,7 @@ func scanMark(kind string, row pgx.CollectableRow) (markV2, error) {
 
 // markOf is the caller's mark of kind on id: the stored one, or its target's default state.
 func (s *server) markOf(ctx context.Context, actor model.Actor, kind, id string) (markV2, error) {
-	marks, err := s.marksOf(ctx, actor, kind, &id)
+	marks, err := s.marksOf(ctx, actor, kind, id)
 	switch {
 	case err != nil:
 		return markV2{}, err
@@ -972,7 +972,11 @@ func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) strin
 	if slices.Contains(kinds, "agent") {
 		ctes = append(ctes, agentIDsCTE("$1", "$2", textParam))
 	}
-	capLimit := "($3::bigint + $4::bigint)"
+	// Each arm reads at most limit + offset ids of its kind, all a page at that offset can take
+	// from one kind. The decoder accepts any offset up to 2^63 - 1, where the sum would overflow
+	// bigint and fail the read, so the cap stops at 2^63 - 1: the comparison runs first, and the
+	// sum only where it fits.
+	capLimit := fmt.Sprintf("(case when $4::bigint > %[1]d - $3::bigint then %[1]d else $3::bigint + $4::bigint end)", int64(math.MaxInt64))
 	var pageArms, totalTerms, hydrateArms []string
 	for _, kind := range kinds {
 		spec := marksPageSpecs[kind]

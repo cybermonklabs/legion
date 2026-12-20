@@ -4,24 +4,30 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -274,6 +280,53 @@ func walkAgentsByAfter(t *testing.T, handler http.Handler, limit, total int) ([]
 	}
 }
 
+// walkAgentsByBefore reads GET /api/v2/agents limit rows at a time from the end of the list: before
+// start, a position past the roster's oldest session, and then before the first row of each page,
+// until a page answers fewer than limit, holding each page to the roster's total and offset 0. It
+// answers the rows the pages answered, in the list's order, and how many pages it read.
+func walkAgentsByBefore(t *testing.T, handler http.Handler, limit, total int, start string) ([]json.RawMessage, int) {
+	t.Helper()
+	var read [][]json.RawMessage
+	before := start
+	for pages := 1; ; pages++ {
+		target := fmt.Sprintf("/api/v2/agents?limit=%d&before=%s", limit, url.QueryEscape(before))
+		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		if response.Code != http.StatusOK {
+			t.Fatalf("GET %s: status %d: %s", target, response.Code, response.Body.String())
+		}
+		page := decodeBody[agentsPage](t, response)
+		if page.Total != total || page.Offset != 0 {
+			t.Fatalf("GET %s says the total is %d at offset %d, want the roster's %d at offset 0", target, page.Total, page.Offset, total)
+		}
+		read = append(read, page.Items)
+		if len(page.Items) < limit {
+			var walked []json.RawMessage
+			for _, items := range slices.Backward(read) {
+				walked = append(walked, items...)
+			}
+			return walked, pages
+		}
+		if pages > total/limit {
+			t.Fatalf("GET %s answered a full page %d, past the %d sessions of the roster", target, pages, total)
+		}
+		before = agentRowsOf(t, page.Items[:1])[0].position()
+	}
+}
+
+// requireWalkedList holds the rows a walk of GET /api/v2/agents answered, named what, to list,
+// GET /api/v1/agents's rows, row for row and byte for byte.
+func requireWalkedList(t *testing.T, what string, walked, list []json.RawMessage) {
+	t.Helper()
+	if len(walked) != len(list) {
+		t.Fatalf("%s answered %d sessions, want the %d of GET /api/v1/agents", what, len(walked), len(list))
+	}
+	for index := range list {
+		if string(walked[index]) != string(list[index]) {
+			t.Fatalf("%s: row %d is %s, want GET /api/v1/agents's %s", what, index, walked[index], list[index])
+		}
+	}
+}
+
 // agentRowsOf reads items as agents rows.
 func agentRowsOf(t *testing.T, items []json.RawMessage) []agentRow {
 	t.Helper()
@@ -476,37 +529,131 @@ func TestTheV2AgentsPageReadsAtMostTwoHundredSessionRowsThroughAnIndex(t *testin
 	}
 }
 
-// TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost: the pages of 200 of GET
-// /api/v2/agents over 22,890 sessions, 115 of them, each read after the last row of the page before
-// it, concatenated, are GET /api/v1/agents's list row for row in its order (the newest heartbeat
-// first, then by session id), each page says the total is the whole roster, and a limit of 201 is
-// refused as the decoder refuses it.
+// rosterShape is one roster of the list pages' corpus's 22,890 sessions that the agents page tests
+// read: the seed's, where reshape is nil, or the seed's sessions with the last_seen values reshape
+// gives them.
+type rosterShape struct {
+	name    string
+	reshape func(t *testing.T, sessions []envoy.Session) []envoy.Session
+}
+
+// agentsRosterShapes are the rosters the agents page is read over: the seed's two sessions to each
+// last_seen, one last_seen for every session, and groups of one last_seen of 1 to 9,000 sessions.
+// In the last two a position stands inside a group that a read from its last_seen alone passes up
+// to the position, row by row.
+var agentsRosterShapes = []rosterShape{
+	{name: "the seed's two sessions to each last_seen"},
+	{name: "one last_seen for every session", reshape: oneLastSeen},
+	{name: "groups of one last_seen of 1 to 9,000 sessions", reshape: lastSeenGroups},
+}
+
+// newestLastSeen is the newest last_seen of sessions.
+func newestLastSeen(sessions []envoy.Session) int64 {
+	return slices.MaxFunc(sessions, func(left, right envoy.Session) int { return cmp.Compare(left.LastSeen, right.LastSeen) }).LastSeen
+}
+
+// oneLastSeen is sessions, each seen at the newest last_seen among them.
+func oneLastSeen(_ *testing.T, sessions []envoy.Session) []envoy.Session {
+	shaped := slices.Clone(sessions)
+	newest := newestLastSeen(sessions)
+	for index := range shaped {
+		shaped[index].LastSeen = newest
+	}
+	return shaped
+}
+
+// lastSeenGroupSizes are the sizes of the groups lastSeenGroups gives one last_seen, newest first.
+// The large ones hold the positions the agents page tests read from, the small ones lie between
+// them, and together they hold listseed.TestSizes' 22,890 sessions.
+var lastSeenGroupSizes = []int{1, 2, 150, 1, 3, 9000, 2, 40, 1, 4000, 5, 2, 700, 1, 8800, 3, 179}
+
+// lastSeenGroups is sessions dealt to lastSeenGroupSizes' groups in an order that is not their ids'
+// (index × 7919 mod the roster's size, as listseed spreads its sessions), each group seen a second
+// before the one ahead of it. The groups span 16 s, so a store that moves every session by a 90 s
+// heartbeat cycle moves each one past every group's old last_seen.
+func lastSeenGroups(t *testing.T, sessions []envoy.Session) []envoy.Session {
+	t.Helper()
+	total := 0
+	for _, size := range lastSeenGroupSizes {
+		total += size
+	}
+	if total != len(sessions) {
+		t.Fatalf("the groups of one last_seen hold %d sessions, and the roster %d", total, len(sessions))
+	}
+	shaped := slices.Clone(sessions)
+	newest := newestLastSeen(sessions)
+	for index := range shaped {
+		at, group := index*7919%len(shaped), 0
+		for at >= lastSeenGroupSizes[group] {
+			at -= lastSeenGroupSizes[group]
+			group++
+		}
+		shaped[index].LastSeen = newest - int64(group)*1000
+	}
+	return shaped
+}
+
+// open is a clone of the list pages' corpus whose stored roster has the shape, and that roster.
+func (shape rosterShape) open(t *testing.T) (*store.Store, []envoy.Session) {
+	t.Helper()
+	database, corpus := listPagesTemplate.open(t)
+	if shape.reshape == nil {
+		return database, corpus.Sessions
+	}
+	roster := shape.reshape(t, corpus.Sessions)
+	storeRoster(t, database, roster, "the roster of "+shape.name)
+	return database, roster
+}
+
+// storeRoster stores roster, named what, as the listener's newest answer with the statement every
+// build stores one with (frozenStoreRoster), which moves agent_roster to it.
+func storeRoster(t *testing.T, database *store.Store, roster []envoy.Session, what string) {
+	t.Helper()
+	encoded, err := json.Marshal(roster)
+	if err != nil {
+		t.Fatalf("encode %s: %v", what, err)
+	}
+	var stored bool
+	if err := database.Pool.QueryRow(context.Background(), frozenStoreRoster, true, encoded, time.Now(), (10 * 365 * 24 * time.Hour).Seconds(),
+		routeRosterSilenceTTL.Seconds(), "", "").Scan(&stored); err != nil || !stored {
+		t.Fatalf("store %s: stored %v, %v", what, stored, err)
+	}
+}
+
+// TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost: over each roster of
+// agentsRosterShapes, the pages of 200 of GET /api/v2/agents, 115 of them, each read after the last
+// row of the page before it, concatenated, are GET /api/v1/agents's list row for row in its order
+// (the newest heartbeat first, then by session id); so are the pages read from the list's end, each
+// before the first row of the page after it; each page says the total is the whole roster, and a
+// limit of 201 is refused as the decoder refuses it.
 func TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost(t *testing.T) {
 	t.Parallel()
-	database, corpus := listPagesTemplate.open(t)
-	listener, _ := sessionsListener(t, listenerAnswer(t, corpus.Sessions))
-	handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener})
-	whole := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
-	if whole.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/agents: status %d: %s", whole.Code, whole.Body.String())
-	}
-	list := decodeBody[[]json.RawMessage](t, whole)
-	if got, want := sessionIDsOf(agentRowsOf(t, list)), rosterOrder(corpus.Sessions); !slices.Equal(got, want) {
-		t.Fatalf("GET /api/v1/agents answered %d sessions, want the roster's %d newest heartbeat first, then by id", len(got), len(want))
-	}
-	walked, pages := walkAgentsByAfter(t, handler, maxListLimit, len(list))
-	t.Logf("%d pages of %d walked %d sessions", pages, maxListLimit, len(walked))
-	if len(walked) != len(list) {
-		t.Fatalf("%d pages answered %d sessions, want the %d of GET /api/v1/agents", pages, len(walked), len(list))
-	}
-	for index := range list {
-		if string(walked[index]) != string(list[index]) {
-			t.Fatalf("the walk's row %d is %s, want GET /api/v1/agents's %s", index, walked[index], list[index])
-		}
-	}
-	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=201", nil, "alice")
-	if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusBadRequest || refusal.Code != apicode.InvalidLimit.Name() {
-		t.Fatalf("GET /api/v2/agents?limit=201 answered %d %s, want 400 %s as the decoder refuses it", refused.Code, refused.Body.String(), apicode.InvalidLimit.Name())
+	for _, shape := range agentsRosterShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			database, roster := shape.open(t)
+			listener, _ := sessionsListener(t, listenerAnswer(t, roster))
+			handler, _, _ := newTestServer(t, testServerOptions{store: database, envoyURL: listener})
+			whole := dispatchRequest(t, handler, http.MethodGet, "/api/v1/agents", nil, "alice")
+			if whole.Code != http.StatusOK {
+				t.Fatalf("GET /api/v1/agents: status %d: %s", whole.Code, whole.Body.String())
+			}
+			list := decodeBody[[]json.RawMessage](t, whole)
+			if got, want := sessionIDsOf(agentRowsOf(t, list)), rosterOrder(roster); !slices.Equal(got, want) {
+				t.Fatalf("GET /api/v1/agents answered %d sessions, want the roster's %d newest heartbeat first, then by id: %s", len(got), len(want), firstItemDifference(got, want))
+			}
+			walked, pages := walkAgentsByAfter(t, handler, maxListLimit, len(list))
+			t.Logf("%d pages of %d walked by after answered %d sessions", pages, maxListLimit, len(walked))
+			requireWalkedList(t, fmt.Sprintf("%d pages walked by after", pages), walked, list)
+			oldest := agentRowsOf(t, list[len(list)-1:])[0]
+			walked, pages = walkAgentsByBefore(t, handler, maxListLimit, len(list), rosterRow{oldest.LastSeen - 1000, ""}.position())
+			t.Logf("%d pages of %d walked by before answered %d sessions", pages, maxListLimit, len(walked))
+			requireWalkedList(t, fmt.Sprintf("%d pages walked by before", pages), walked, list)
+			refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/agents?limit=201", nil, "alice")
+			if refusal := decodeBody[refusalAnswer](t, refused); refused.Code != http.StatusBadRequest || refusal.Code != apicode.InvalidLimit.Name() {
+				t.Fatalf("GET /api/v2/agents?limit=201 answered %d %s, want 400 %s as the decoder refuses it", refused.Code, refused.Body.String(), apicode.InvalidLimit.Name())
+			}
+		})
 	}
 }
 
@@ -523,12 +670,13 @@ func rosterIDs(rows []rosterRow) []string {
 // each second of last_seen, GET /api/v2/agents?after=<last_seen>,<session_id> answers the sessions
 // that follow that position in the list's order (the newest heartbeat first, then by session id
 // byte for byte), before= the nearest ones that precede it, in the list's order, and both the
-// sessions between the two; a position no session stands at reads from where one would stand
-// there, so one past the roster's end answers an empty page and one above its newest heartbeat the
-// first page; and every page answers the roster's total at offset 0. An offset above 0 is refused
-// 400 INVALID_OFFSET naming after, offset=0 answers the first page, and a position that is no
-// RFC3339 time and session id joined by a comma is refused 400 POSITION_INVALID naming the
-// parameter and last_seen,session_id.
+// sessions between the two, none where the two are one position or name it in the wrong order; a
+// position no session stands at reads from where one would stand there, so one past the roster's
+// end answers an empty page, one above its newest heartbeat the first page, and one between the
+// ids of two sessions of one last_seen the session on its side; and every page answers the
+// roster's total at offset 0. An offset above 0 is refused 400 INVALID_OFFSET naming after,
+// offset=0 answers the first page, and a position that is no RFC3339 time and session id joined by
+// a comma is refused 400 POSITION_INVALID naming the parameter and last_seen,session_id.
 func TestTheV2AgentsPageReadsFromAPositionAndRefusesAnOffset(t *testing.T) {
 	t.Parallel()
 	database, corpus := rosterTemplate.open(t)
@@ -540,7 +688,7 @@ func TestTheV2AgentsPageReadsFromAPositionAndRefusesAnOffset(t *testing.T) {
 		t.Fatalf("agent_roster holds %d sessions, want the roster's %d in its order: %s", len(got), len(order), firstItemDifference(got, order))
 	}
 	tied := -1
-	for index := 1; index+1 < len(stored) && tied < 0; index++ {
+	for index := 3; index+3 < len(stored) && tied < 0; index++ {
 		if stored[index].lastSeen == stored[index+1].lastSeen {
 			tied = index
 		}
@@ -552,6 +700,8 @@ func TestTheV2AgentsPageReadsFromAPositionAndRefusesAnOffset(t *testing.T) {
 	above := rosterRow{stored[0].lastSeen + 1000, ""}.position()
 	below := rosterRow{stored[last].lastSeen - 1000, order[0]}.position()
 	zoned := time.UnixMilli(stored[99].lastSeen).In(time.FixedZone("", 5*60*60+30*60)).Format(time.RFC3339Nano) + "," + stored[99].sessionID
+	inTie := rosterRow{stored[tied].lastSeen, stored[tied].sessionID + "!"}.position()
+	tieStart := rosterRow{stored[tied].lastSeen, ""}.position()
 	for _, read := range []struct {
 		name  string
 		query url.Values
@@ -564,6 +714,14 @@ func TestTheV2AgentsPageReadsFromAPositionAndRefusesAnOffset(t *testing.T) {
 		{"between two sessions further apart than the limit", url.Values{"after": {stored[99].position()}, "before": {stored[200].position()}, "limit": {"50"}}, order[100:150]},
 		{"after the first of two sessions of one last_seen", url.Values{"after": {stored[tied].position()}, "limit": {"1"}}, order[tied+1 : tied+2]},
 		{"before the second of two sessions of one last_seen", url.Values{"before": {stored[tied+1].position()}, "limit": {"1"}}, order[tied : tied+1]},
+		{"after a position between the ids of two sessions of one last_seen", url.Values{"after": {inTie}, "limit": {"1"}}, order[tied+1 : tied+2]},
+		{"before a position between the ids of two sessions of one last_seen", url.Values{"before": {inTie}, "limit": {"1"}}, order[tied : tied+1]},
+		{"between the two sessions of one last_seen", url.Values{"after": {stored[tied].position()}, "before": {stored[tied+1].position()}}, []string{}},
+		{"between the start of one last_seen and the second of its two sessions", url.Values{"after": {tieStart}, "before": {stored[tied+1].position()}}, order[tied : tied+1]},
+		{"between the first of two sessions of one last_seen and a later session", url.Values{"after": {stored[tied].position()}, "before": {stored[tied+3].position()}}, order[tied+1 : tied+3]},
+		{"between an earlier session and the second of two sessions of one last_seen", url.Values{"after": {stored[tied-3].position()}, "before": {stored[tied+1].position()}}, order[tied-2 : tied+1]},
+		{"between a session and itself", url.Values{"after": {stored[99].position()}, "before": {stored[99].position()}}, []string{}},
+		{"between two sessions named in the wrong order", url.Values{"after": {stored[130].position()}, "before": {stored[99].position()}}, []string{}},
 		{"after a session, its time written in another zone", url.Values{"after": {zoned}, "limit": {"50"}}, order[100:150]},
 		{"after the last session", url.Values{"after": {stored[last].position()}}, []string{}},
 		{"after a heartbeat older than every session's", url.Values{"after": {below}}, []string{}},
@@ -621,102 +779,334 @@ func TestTheV2AgentsPageReadsFromAPositionAndRefusesAnOffset(t *testing.T) {
 //   - agent_roster_pkey, probed once for each row of the page, holds that session's live entry
 //     and one for each version a store left: at most limit × (1 + stores);
 //   - agent_roster_last_seen_session, read from the position, passes the page's live entries and
-//     the old versions whose last_seen falls where it reads. Each store here moves sessions by one
-//     interval, so the old versions it leaves are as dense as the roster's live ones: a span of
-//     the index that holds limit live entries holds about limit old ones per store. A page that
-//     ends short holds fewer live entries and reads on below the roster's oldest session, through
-//     the old versions within one interval of it, 180 for this roster's two sessions a second
-//     moved by 90 s, so the end page of 90 sessions passes some 270 old entries, under limit ×
-//     stores: about limit × (1 + stores) in all.
+//     the old versions where it reads: about limit × (1 + stores) (agentsPageIndexBound).
 //
 // So limit × (2 + 2 × stores), whatever the page's position. The measure counts of each
 // primary-key probe only the live row it answers (rows_read_test.go), which leaves limit × stores
 // to spare for the old entries of the other index: how many of them a read fetches depends on
-// where old versions fell, on which entries earlier scans marked dead and on what autovacuum
-// pruned, but none of it on how many sessions come before the page.
+// where old versions fell, but not on how many sessions come before the page.
 func agentsPageHeapBound(limit, stores int) int { return limit * (2 + 2*stores) }
 
-// TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats: two stores move sessions in
-// agent_roster with no vacuum after them, as the listener's heartbeats do between vacuums: one
-// that moves 1 session in 18 by 5 s, as one 5 s store of 90 s heartbeats does, then one that moves
-// every session by 90 s, a whole heartbeat cycle. Each store updates last_seen, an indexed column,
-// so no update is HOT and each clears the all-visible bit of its rows' pages, and an index-only
-// read checks the heap for each entry it passes on such a page. After each store, the first page
-// of GET /api/v2/agents and those read from a position in the middle of the roster and at its end
-// each read, on either plan, at most agentsPageHeapBound heap rows of agent_roster: 800 after the
-// first store and 1,200 after the second, wherever the page starts. A read at offset 22,800
-// instead checks the heap for the entries of the 22,800 sessions before its page, and read 16,809
-// heap rows after the first store and 22,980 after the second. The pages walked by after answer
-// every session once, in the list's order.
-func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing.T) {
-	t.Parallel()
-	database, corpus := listPagesTemplate.open(t)
+// agentsPageIndexBound is the most entries of agent_roster_last_seen_session a page of limit
+// sessions may take after stores that moved sessions with no vacuum since: its own live entries,
+// and the old versions the stores left where it reads. A store moves sessions forward, so it
+// leaves each old version below its session's new one. In the seed's roster, two sessions a
+// second over three hours, a store that moves sessions by 5 s or by 90 s leaves its old versions
+// as dense as the live ones, about limit of them per store in a span that holds limit live
+// entries; the end page reads on below the roster's oldest session through the old versions
+// within 90 s of it, 180 at two sessions a second, so the end page of 90 sessions passes some 300
+// old entries, under limit × stores. In the rosters of one last_seen and of groups, which span
+// less than 90 s, the store that moves 1 session in 18 by 5 s leaves 1 old version among some 17
+// live ones, and the one that moves every session by 90 s leaves every old version below every
+// live one. So limit × (1 + stores) wherever a page from a position reads, but for the end page of
+// those two rosters, which passes every old version below the oldest session to find the end of
+// the list, as any read that finds it does.
+func agentsPageIndexBound(limit, stores int) int { return limit * (1 + stores) }
+
+// positionRead is what the statements of one request read of agent_roster, each run again as a
+// prepared statement under the plan_cache_mode mode and explained with ANALYZE and BUFFERS: the
+// rows a filter removed from a scan of the table, the entries agent_roster_last_seen_session
+// answered its scans, and the rows its index-only scans fetched from the heap. The entries are
+// the index's own count for the transaction the run is in (pg_stat_get_xact_tuples_returned),
+// which takes in an entry whose row the heap shows dead and one a filter removes, where a plan's
+// rows count neither; less those the planner took to make the plan (runPreparedUnder).
+type positionRead struct {
+	mode                       string
+	filtered, entries, fetched float64
+}
+
+func (read positionRead) String() string {
+	return fmt.Sprintf("%s: %.0f rows of %s removed by filter, %.0f entries of %s, %.0f heap fetches",
+		read.mode, read.filtered, agentRosterTable, read.entries, agentRosterIndex, read.fetched)
+}
+
+// positionReads runs each read among statements, the statements one request sent, again on a
+// connection of database's own under force_custom_plan and under force_generic_plan, and answers
+// what each mode read of agent_roster (positionRead). A statement the read-only transaction
+// refuses is a write, and is not counted.
+func positionReads(t *testing.T, database *store.Store, statements []storetest.SentStatement) []positionRead {
+	t.Helper()
 	ctx := context.Background()
-	roster := slices.Clone(corpus.Sessions)
-	for before, store := range []struct {
-		what  string
-		moved func(index int) bool
-		by    int64
-	}{
-		{"one store that moved 1 session in 18 by 5 s", func(index int) bool { return index%18 == 0 }, 5000},
-		{"a heartbeat cycle that moved every session by 90 s", func(int) bool { return true }, 90000},
-	} {
-		stores := before + 1
-		bound := agentsPageHeapBound(maxListLimit, stores)
-		for index := range roster {
-			if store.moved(index) {
-				roster[index].LastSeen += store.by
-			}
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the position measure's connection: %v", err)
+	}
+	defer connection.Release()
+	reads := []positionRead{{mode: "force_custom_plan"}, {mode: "force_generic_plan"}}
+	for number, statement := range statements {
+		if statement.SQL == storetest.PoolPing || statement.Failed || !readVerbs[statementVerb(statement.SQL)] {
+			continue
 		}
-		encoded, err := json.Marshal(roster)
-		if err != nil {
-			t.Fatalf("encode the roster of %s: %v", store.what, err)
-		}
-		var stored bool
-		if err := database.Pool.QueryRow(ctx, frozenStoreRoster, true, encoded, time.Now(), (10 * 365 * 24 * time.Hour).Seconds(),
-			routeRosterSilenceTTL.Seconds(), "", "").Scan(&stored); err != nil || !stored {
-			t.Fatalf("store the roster of %s: stored %v, %v", store.what, stored, err)
-		}
-		order := rosterOrder(roster)
-		rows := agentRosterRows(t, database)
-		if got := rosterIDs(rows); !slices.Equal(got, order) {
-			t.Fatalf("agent_roster holds %d sessions after %s, want the roster's %d in its order: %s", len(got), store.what, len(order), firstItemDifference(got, order))
-		}
-		rig := newRecordedRig(t, database, testServerOptions{}, roster)
-		for _, page := range []struct {
-			name string
-			from int
-		}{
-			{"the first page", 0},
-			{"the page from a position in the middle", 11400},
-			{"the page from a position at the end", 22800},
-		} {
-			query := fmt.Sprintf("limit=%d", maxListLimit)
-			if page.from > 0 {
-				query += "&after=" + url.QueryEscape(rows[page.from-1].position())
+		types, literals := preparedParameters(t, ctx, connection, statement)
+		for index := range reads {
+			read := &reads[index]
+			plan, entries, counted := runPreparedUnder(t, ctx, connection, read.mode, fmt.Sprintf("agents_position_%d_%d", number, index), statement.SQL, types, literals)
+			if !counted {
+				break
 			}
-			what := fmt.Sprintf("%s, GET /api/v2/agents?%s, after %s", page.name, query, store.what)
-			response, reads := rig.read(t, "/api/v2/agents?"+query, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s: status %d: %s", what, response.Code, response.Body.String())
-			}
-			want := order[page.from:min(page.from+maxListLimit, len(order))]
-			if got := sessionIDsOf(agentRowsOf(t, decodeBody[agentsPage](t, response).Items)); !slices.Equal(got, want) {
-				t.Fatalf("%s answered %d sessions, want the %d from %d of %d in the list's order: %s", what, len(got), len(want), page.from, len(order), firstItemDifference(got, want))
-			}
-			reads.log(t, what)
-			for _, plan := range reads.plans() {
-				if read := plan.reads.heap(agentRosterTable); read > bound {
-					t.Errorf("%s read %d heap rows of agent_roster on its %s, more than its bound of %d for a page of %d after %d stores with no vacuum (an offset read here would pass the entries of the %d sessions before its page)",
-						what, read, plan.name, bound, maxListLimit, stores, page.from)
+			read.entries += float64(entries)
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Relation == agentRosterTable {
+					read.filtered += node.RowsRemovedByFilter * node.Loops
+					read.fetched += node.HeapFetches
 				}
 			}
 		}
-		walked, pages := walkAgentsByAfter(t, rig.handler, maxListLimit, len(order))
-		if got := sessionIDsOf(agentRowsOf(t, walked)); !slices.Equal(got, order) {
-			t.Fatalf("%d pages walked by after, after %s, answered %d sessions, want each of the roster's %d once, in its order: %s",
-				pages, store.what, len(got), len(order), firstItemDifference(got, order))
+	}
+	return reads
+}
+
+// preparedParameters is the types of statement's parameters, those the server infers for its
+// text as it inferred them for the server's own prepare, and each bound value as the literal the
+// server quotes it as (boundLiteral), which a prepared statement's EXECUTE names.
+func preparedParameters(t *testing.T, ctx context.Context, connection *pgxpool.Conn, statement storetest.SentStatement) ([]string, []string) {
+	t.Helper()
+	conn := connection.Conn().PgConn()
+	described, err := conn.Prepare(ctx, "", statement.SQL, nil)
+	if err != nil {
+		t.Fatalf("prepare a statement the request sent, to measure it: %v\n%s", err, statement.SQL)
+	}
+	literals := make([]string, len(described.ParamOIDs))
+	for index, oid := range described.ParamOIDs {
+		text, bound := statement.Text(index)
+		if !bound {
+			literals[index] = "null"
+			continue
 		}
+		_, literals[index] = boundLiteral(t, ctx, conn, oid, []byte(text), statement.SQL, index)
+	}
+	var types []string
+	if err := connection.QueryRow(ctx,
+		`select coalesce(array_agg(format_type(type, null) order by position), '{}') from unnest($1::oid[]) with ordinality as p(type, position)`,
+		described.ParamOIDs).Scan(&types); err != nil {
+		t.Fatalf("name the types of a measured statement's parameters: %v", err)
+	}
+	return types, literals
+}
+
+// runPreparedUnder prepares statement as name with the parameter types types and runs it with the
+// values literals under plan_cache_mode mode, explained with ANALYZE and BUFFERS, in a read-only
+// transaction that it rolls back. It answers the plan and how many entries of
+// agent_roster_last_seen_session the run took, or false where the read-only transaction refuses
+// the statement. A custom plan is made at each run, and to estimate a range of last_seen the
+// planner reads entries at an end of the index (selfuncs.c, get_actual_variable_range), so under
+// force_custom_plan the entries an EXPLAIN without ANALYZE took first, which makes the plan and
+// runs none of it, are taken off; under force_generic_plan that EXPLAIN makes the plan the run
+// then reuses.
+func runPreparedUnder(t *testing.T, ctx context.Context, connection *pgxpool.Conn, mode, name, statement string, types, literals []string) (json.RawMessage, int64, bool) {
+	t.Helper()
+	parameters, values := "", ""
+	if len(types) > 0 {
+		parameters, values = " ("+strings.Join(types, ", ")+")", "("+strings.Join(literals, ", ")+")"
+	}
+	tx, err := connection.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		t.Fatalf("begin the %s run's transaction: %v", mode, err)
+	}
+	for _, setting := range []string{"set local plan_cache_mode = " + mode, "prepare " + name + parameters + " as " + statement} {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("%s: %v", setting, err)
+		}
+	}
+	counted := `select pg_stat_get_xact_tuples_returned('public.` + agentRosterIndex + `'::regclass)`
+	var before, planned, after int64
+	var raw []byte
+	err = tx.QueryRow(ctx, counted).Scan(&before)
+	if err == nil {
+		_, err = tx.Exec(ctx, "explain (format json) execute "+name+values)
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, counted).Scan(&planned)
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, "explain (analyze, buffers, format json) execute "+name+values).Scan(&raw)
+	}
+	if err == nil {
+		err = tx.QueryRow(ctx, counted).Scan(&after)
+	}
+	if rollback := tx.Rollback(ctx); rollback != nil {
+		t.Fatalf("roll the %s run back: %v", mode, rollback)
+	}
+	if _, deallocated := connection.Exec(ctx, "deallocate "+name); deallocated != nil {
+		t.Fatalf("deallocate %s: %v", name, deallocated)
+	}
+	var refused *pgconn.PgError
+	switch {
+	case errors.As(err, &refused) && refused.Code == sqlstateReadOnly:
+		return nil, 0, false
+	case err != nil:
+		t.Fatalf("run a statement the request sent under %s: %v\n%s", mode, err, statement)
+	}
+	taken := after - planned
+	if mode == "force_custom_plan" {
+		taken -= planned - before
+	}
+	return explaintest.OnePlan(t, raw), taken, true
+}
+
+// vacuumRoster vacuums and analyzes agent_roster as the list pages' template is vacuumed
+// (seededTemplate.build): after a commit that flushes the log, since the test server commits
+// asynchronously and a vacuum marks a page all-visible only once the commits of its rows are on
+// disk.
+func vacuumRoster(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the log flush before the vacuum: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range []string{`set local synchronous_commit = on`, `create temporary table log_flush () on commit drop`} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("flush the log before the vacuum (%s): %v", statement, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the log flush before the vacuum: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `vacuum (analyze, index_cleanup on) agent_roster`); err != nil {
+		t.Fatalf("vacuum agent_roster: %v", err)
+	}
+}
+
+// TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats: over each roster of
+// agentsRosterShapes, vacuumed, every page of GET /api/v2/agents starts its read of
+// agent_roster_last_seen_session at its position: the first page, and the pages after, before and
+// between positions near the first session, in the middle and deep in the roster. Then two stores
+// move sessions in agent_roster with no vacuum after them, as the listener's heartbeats do between
+// vacuums: one that moves 1 session in 18 by 5 s, as one 5 s store of 90 s heartbeats does, then
+// one that moves every session by 90 s, a whole heartbeat cycle. Each store updates last_seen, an
+// indexed column, so no update is HOT and each clears the all-visible bit of its rows' pages, and
+// an index-only read checks the heap for each entry it passes on such a page. A transaction holds
+// a snapshot from before the stores, as a long one does, so their old versions stay visible to it:
+// no read marks an entry of one dead, and every read passes each one it reaches.
+//
+// Before the stores and after each, each page answers the sessions the test's roster puts there,
+// reads at most agentsPageHeapBound heap rows of agent_roster on each plan of the rows-read
+// measure, and, run as a prepared statement under force_custom_plan and under force_generic_plan,
+// removes at most its page of rows by filter and takes at most agentsPageIndexBound entries of
+// the index (positionReads), wherever the page starts. A read that starts the index at the
+// position's last_seen alone takes every entry of that last_seen before the position and removes
+// each by filter, which in the roster of one last_seen is up to the whole roster. The page after a
+// position 90 sessions from the end is read in the seed's roster alone (agentsPageIndexBound).
+// After each store, the pages walked by after answer every session once, in the list's order.
+func TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats(t *testing.T) {
+	t.Parallel()
+	for _, shape := range agentsRosterShapes {
+		t.Run(shape.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			database, roster := shape.open(t)
+			if shape.reshape != nil {
+				vacuumRoster(t, database)
+			}
+			snapshot, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+			if err != nil {
+				t.Fatalf("begin the transaction that holds a snapshot: %v", err)
+			}
+			defer func() { _ = snapshot.Rollback(ctx) }()
+			if _, err := snapshot.Exec(ctx, `select 1`); err != nil {
+				t.Fatalf("take the held snapshot: %v", err)
+			}
+			roster = slices.Clone(roster)
+			for stores, store := range []struct {
+				what  string
+				moved func(index int) bool
+				by    int64
+			}{
+				{"a vacuum", nil, 0},
+				{"one store that moved 1 session in 18 by 5 s", func(index int) bool { return index%18 == 0 }, 5000},
+				{"a heartbeat cycle that moved every session by 90 s", func(int) bool { return true }, 90000},
+			} {
+				if store.moved != nil {
+					for index := range roster {
+						if store.moved(index) {
+							roster[index].LastSeen += store.by
+						}
+					}
+					storeRoster(t, database, roster, "the roster of "+store.what)
+				}
+				requireAgentsPagesReadFromTheirPositions(t, database, roster, store.what, stores, shape.reshape == nil)
+			}
+		})
+	}
+}
+
+// requireAgentsPagesReadFromTheirPositions reads the pages of
+// TestTheV2AgentsPageReadsNoMoreRowsDeepInTheRosterAfterHeartbeats over roster, which agent_roster
+// holds after state, stores the stores since a vacuum, and holds each to its sessions and its
+// bounds; endPage adds the page after a position 90 sessions from the end. After a store, it walks
+// every page by after (TestEveryV2AgentsPageAnswersTheNextSessionsWithNoneRepeatedOrLost walks
+// the rosters with none).
+func requireAgentsPagesReadFromTheirPositions(t *testing.T, database *store.Store, roster []envoy.Session, state string, stores int, endPage bool) {
+	t.Helper()
+	order := rosterOrder(roster)
+	rows := agentRosterRows(t, database)
+	if got := rosterIDs(rows); !slices.Equal(got, order) {
+		t.Fatalf("agent_roster holds %d sessions after %s, want the roster's %d in its order: %s", len(got), state, len(order), firstItemDifference(got, order))
+	}
+	heapBound, indexBound := agentsPageHeapBound(maxListLimit, stores), agentsPageIndexBound(maxListLimit, stores)
+	type pageRead struct {
+		name     string
+		query    url.Values
+		from, to int
+	}
+	requests := []pageRead{{"the first page", url.Values{}, 0, maxListLimit}}
+	if endPage {
+		at := len(rows) - 91
+		requests = append(requests, pageRead{"the page after a position at the end", url.Values{"after": {rows[at].position()}}, at + 1, at + 1 + maxListLimit})
+	}
+	for _, position := range []struct {
+		name string
+		at   int
+	}{{"near the first", maxListLimit}, {"in the middle", len(rows) / 2}, {"deep in the roster", len(rows) - 290}} {
+		at, named := position.at, rows[position.at].position()
+		requests = append(requests,
+			pageRead{"after a position " + position.name, url.Values{"after": {named}}, at + 1, at + 1 + maxListLimit},
+			pageRead{"before a position " + position.name, url.Values{"before": {named}}, at - maxListLimit, at},
+			pageRead{"between a position " + position.name + " and one within a page of it",
+				url.Values{"after": {named}, "before": {rows[at+maxListLimit/2].position()}}, at + 1, at + maxListLimit/2},
+			pageRead{"between a position " + position.name + " and one past a page of it",
+				url.Values{"after": {named}, "before": {rows[at+maxListLimit+37].position()}}, at + 1, at + 1 + maxListLimit},
+		)
+	}
+	rig := newRecordedRig(t, database, testServerOptions{}, roster)
+	for _, request := range requests {
+		request.query.Set("limit", strconv.Itoa(maxListLimit))
+		target := "/api/v2/agents?" + request.query.Encode()
+		what := fmt.Sprintf("%s (GET %s), after %s", request.name, target, state)
+		response, statements := rig.serve(t, newDispatchRequest(t, http.MethodGet, target, nil, "alice"))
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s: status %d: %s", what, response.Code, response.Body.String())
+		}
+		want := order[max(request.from, 0):min(request.to, len(order))]
+		if got := sessionIDsOf(agentRowsOf(t, decodeBody[agentsPage](t, response).Items)); !slices.Equal(got, want) {
+			t.Fatalf("%s answered %d sessions, want the %d from %d of %d in the list's order: %s", what, len(got), len(want), request.from, len(order), firstItemDifference(got, want))
+		}
+		reads := measureRequest(t, database, statements)
+		reads.log(t, what)
+		for _, plan := range reads.plans() {
+			if read := plan.reads.heap(agentRosterTable); read > heapBound {
+				t.Errorf("%s read %d heap rows of agent_roster on its %s, more than its bound of %d for a page of %d after %d stores with no vacuum",
+					what, read, plan.name, heapBound, maxListLimit, stores)
+			}
+		}
+		for _, run := range positionReads(t, database, statements) {
+			t.Logf("rows read by %s: %s", what, run)
+			if run.filtered > float64(maxListLimit) || run.entries > float64(indexBound) || run.fetched > float64(heapBound) {
+				t.Errorf("%s, run under %s, removed %.0f rows of agent_roster by filter, took %.0f entries of %s and fetched %.0f heap rows: more than its page of %d, its bound of %d entries or its bound of %d heap rows after %d stores with no vacuum",
+					what, run.mode, run.filtered, run.entries, agentRosterIndex, run.fetched, maxListLimit, indexBound, heapBound, stores)
+			}
+		}
+	}
+	if stores == 0 {
+		return
+	}
+	walked, pages := walkAgentsByAfter(t, rig.handler, maxListLimit, len(order))
+	if got := sessionIDsOf(agentRowsOf(t, walked)); !slices.Equal(got, order) {
+		t.Fatalf("%d pages walked by after, after %s, answered %d sessions, want each of the roster's %d once, in its order: %s",
+			pages, state, len(got), len(order), firstItemDifference(got, order))
 	}
 }
 
@@ -1322,6 +1712,10 @@ func requireMarksPageRead(t *testing.T, reads requestReads, what string, limit i
 // agent mark reads no row of messages: the first page, a page across two kinds, the last page, a
 // page past the end (no item and the whole total), each kind, id= with and without kind=,
 // equivalent and repeated ids, and an id no mark has. Each page answers the base's list's items.
+// The statement of every kind at once binds no id, text ids alone, or text and uuid ids: with
+// each, a page across two kinds answers its marks, and the pages at the three largest offsets the
+// decoder accepts, where limit + offset passes 2^63 - 1 for two of them, answer no item and the
+// whole total.
 func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
 	t.Parallel()
 	database, corpus := listPagesTemplate.open(t)
@@ -1354,6 +1748,28 @@ func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
 		{"equivalent and repeated ids", "kind=document&id=" + strings.ToUpper(document) + "&id=" + document + "&id=" + document},
 		{"an id no mark has", "id=00000000-0000-4000-8000-000000000000"},
 	}...)
+	textIDs := "id=" + person.IssueMarks[1] + "&id=" + person.IssueMarks[2] + "&id=" + person.Sessions[0] + "&id=" + person.Sessions[1]
+	mixedIDs := textIDs + "&id=" + person.DocumentMarks[2] + "&id=" + person.DocumentMarks[3] + "&id=" + person.ThreadMarks[0]
+	across := map[string]bool{
+		"text ids, a page across the issue and agent kinds":             true,
+		"text and uuid ids, a page across the agent and document kinds": true,
+	}
+	rows = append(rows, []struct{ name, query string }{
+		{"text ids, a page across the issue and agent kinds", "limit=2&offset=1&" + textIDs},
+		{"text and uuid ids, a page across the agent and document kinds", "limit=2&offset=3&" + mixedIDs},
+	}...)
+	for _, ids := range []struct{ name, query string }{{"no id", ""}, {"text ids", "&" + textIDs}, {"text and uuid ids", "&" + mixedIDs}} {
+		for _, offset := range []struct {
+			name  string
+			value int
+		}{
+			{"2^63 - 1 less the limit", math.MaxInt64 - 50},
+			{"2^63 - 1 less the limit, plus one", math.MaxInt64 - 49},
+			{"2^63 - 1", math.MaxInt64},
+		} {
+			rows = append(rows, struct{ name, query string }{ids.name + " at offset " + offset.name, fmt.Sprintf("limit=50&offset=%d%s", offset.value, ids.query)})
+		}
+	}
 	for _, row := range rows {
 		query, err := url.ParseQuery(row.query)
 		if err != nil {
@@ -1380,7 +1796,11 @@ func TestTheV2MarksPageReadsAtMostItsPageOfRows(t *testing.T) {
 			}
 			wanted = append(wanted, mark)
 		}
-		want := wanted[min(offset, len(wanted)):min(offset+limit, len(wanted))]
+		start := min(offset, len(wanted))
+		want := wanted[start : start+min(limit, len(wanted)-start)]
+		if across[row.name] && (len(want) != 2 || want[0].kind == want[1].kind) {
+			t.Fatalf("%s: the marks it names hold %v from its offset, not two of two kinds: the corpus is not the one these pages are of", row.name, want)
+		}
 		what := row.name + " (GET /api/v2/me/marks?" + row.query + ")"
 		response, reads := rig.read(t, "/api/v2/me/marks?"+row.query, person.Login)
 		if response.Code != http.StatusOK {
