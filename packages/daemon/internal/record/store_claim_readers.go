@@ -332,10 +332,11 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 }
 
 // IssueClaim is one stored claim of an issue: its token, which names its agent, its stored role,
-// the role of the step its agent runs or ran last, and whether its agent ever began a turn
-// (Turned): the supervisor stamps each turn's start on the claim (claims.last_turn_start, which a
-// claim's write carries, and claims.turn_started_at, which only Store.PutClaimStep writes and never
-// clears), so a claim with neither ran no turn under any generation.
+// the role of the step its agent runs or ran last, and whether its agent began a turn (Turned): the
+// supervisor stamps each turn's start on the claim, in claims.turn_started_at, which only
+// Store.PutClaimStep writes and never clears, and in claims.last_turn_start, which each write of
+// the claim carries as its machine holds it. So a claim with neither ran no turn since store
+// migration 20261107052815_claim_step_record added turn_started_at.
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role

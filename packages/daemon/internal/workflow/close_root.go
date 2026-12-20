@@ -117,11 +117,20 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 			"A check you judge wrong goes into a new version of the Verification document that a person approves.",
 			root.Merge.Number, root.Key, root.Key)).Refusal, nil
 	}
+	// A held root whose read of its branches decides nothing yet (intake.CloseBranchesUnread) is
+	// refused so only after every refusal the record makes alone, so the route's judgement before
+	// its read of GitHub (api's refusedBeforeRead) answers each of those whatever GitHub answers.
 	leaving := root.Lingers() || record.OutOfWorkflow(root.Status)
+	var unread *intake.Refusal
 	if root.Phase == phase.Held && !leaving {
-		if refusal, err := e.heldCloseRefusal(ctx, tx, root, branches); err != nil || refusal != nil {
-			return refusal, err
+		refusal, err := e.heldCloseRefusal(ctx, tx, root, branches)
+		if err != nil {
+			return nil, err
 		}
+		if refusal != nil && refusal.Code != intake.CloseBranchesUnread {
+			return refusal, nil
+		}
+		unread = refusal
 	} else if !closableAtPhase(root.Phase) || leaving {
 		return refused("CLOSE_AFTER_PHASE_STARTED", fmt.Sprintf("%s is in phase %s with status %s; close_root ends a tree only while its root has started no phase — at admitted, whether or not it holds its slot, or waiting on a person — or is held with none of its work run, and a tree past that, or one already leaving, ends through its workflow or a human", root.Key, root.Phase, root.Status)).Refusal, nil
 	}
@@ -141,7 +150,7 @@ func (e *Engine) closeRootRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	if refusal, refuses := held.refusal(actCloseRoot, root.Key, ""); refuses {
 		return refusal.Refusal, nil
 	}
-	return nil, nil
+	return unread, nil
 }
 
 // closeRootWriteAhead says whether fact is the event of a close_root's own done write that the
@@ -232,7 +241,7 @@ func (e *Engine) heldCloseRefusal(ctx context.Context, tx pgx.Tx, root record.Is
 	for _, branch := range branches {
 		shown, ok := read[branch]
 		if !ok {
-			return refused("CLOSE_BRANCHES_UNREAD", fmt.Sprintf("the close of %s read nothing of its branch %s on GitHub, which its plan names now (its branches: %s): "+
+			return refused(intake.CloseBranchesUnread, fmt.Sprintf("the close of %s read nothing of its branch %s on GitHub, which its plan names now (its branches: %s): "+
 				"it came to be held, or its plan gained the branch, after the read. Nothing changed; close again", root.Key, branch, strings.Join(branches, ", "))).Refusal, nil
 		}
 		if shown.Ahead > 0 {

@@ -2612,6 +2612,12 @@ type BranchRead struct {
 	OpenPullRequests []int
 }
 
+// CloseBranchesUnread is the code of the close of a held root that no read of its branches
+// decides: the workflow refuses with it a close whose HeldRead is nil or misses a branch, and the
+// route answers it where GitHub does not answer. The route's judgement of a held root before it
+// reads GitHub (api's refusedBeforeRead) passes over it, since that judgement carries no read.
+const CloseBranchesUnread = "CLOSE_BRANCHES_UNREAD"
+
 func (f CloseRoot) namedIssue() (string, bool) { return f.Issue, true }
 
 // Message is what the close posts on the issue: that its architect closed it before its first

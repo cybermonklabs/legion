@@ -9,9 +9,11 @@ package api
 // request on one; the close posts "Closed by its architect before its work ran: <reason>", writes
 // `done` and lingers the tree as the close of an admitted root does. Before, it refused every held
 // root `409 CLOSE_AFTER_PHASE_STARTED`; every other held root is still refused so, with words that
-// name the worker that began a turn, the commits, or the open pull request. For a held root the
-// route reads GitHub before it writes anything, and adds two answers: `502 CLOSE_BRANCHES_UNREAD`
-// where GitHub does not answer the compare of a branch or the list of its open pull requests, and
+// name the worker that began a turn, the commits, or the open pull request, and so is a held root
+// with a branch GitHub holds but cannot compare with the default branch (a missing base, or no
+// common ancestor), which may hold work. For a held root the route reads GitHub before it writes
+// anything, and adds two answers: `502 CLOSE_BRANCHES_UNREAD` where GitHub does not answer the
+// compare of a branch, the read of its ref or the list of its open pull requests, and
 // `409 CLOSE_BRANCHES_UNREAD` where the root came to be held, or its plan gained a branch, after
 // that read; each changes nothing, and the architect closes again. A server with no GitHub token
 // source answers a held root's close `500 GITHUB_TOKEN_SOURCE_UNAVAILABLE`. Each refusal's shape
