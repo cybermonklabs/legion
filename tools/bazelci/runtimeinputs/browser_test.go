@@ -83,9 +83,12 @@ func TestBrowserServiceIsTheSameOnEveryLane(t *testing.T) {
 
 // The web dist, the stacks' binaries, the contracts bundle and the generated API documents are
 // Bazel outputs the targets declare. A copy a job left in the checkout is no input of the service,
-// so its bytes, which carried each commit's stamp, move no key, and its absence is no error.
+// so its bytes, which carried each commit's stamp, move no key, and its absence is no error. The
+// service runs from the checkout's root, as ci-leg.sh runs it, so a read of a path from its
+// working directory, the way it read the contracts before the targets declared them, is caught.
 func TestBrowserServiceReadsNoBuildBazelMakes(t *testing.T) {
 	b, root := browserFixture(t)
+	t.Chdir(root)
 	want := browserIdentity(t, b)
 	writeFixture(t, root+"/packages/dispatch/web/dist/index.html", "<html>another commit</html>\n", 0o644)
 	writeFixture(t, root+"/packages/envoy/out/dispatch-e2e-broker/dispatch", "another build\n", 0o755)

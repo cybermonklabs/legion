@@ -14,18 +14,18 @@ A missing or duplicate record, an unexpected label or a missing owed blob or row
 Reference rows are ordinary gating tests, not a nonblocking preview.
 The [Dispatch suite notes](dispatch-browser.md#the-third-lane-references) describe their rows and independent store prefixes.
 
-Preparation supplies the Playwright data and tools before ordinary execution.
+Preparation supplies the workspace's packages and the host's browser tools before ordinary execution; each Playwright target puts its own contracts in place.
 Each browser shard starts and checks its own file store.
 The repository-cache path stays `/tmp/legion-bazel`, which bare and container jobs see under the same spelling; build and test reuse uses the configured remote cache, not a Bazel disk cache.
 
 ## The browser runtime inputs
 
 A Dispatch browser shard runs bytes that no target declares: the leg's tools, the container's image and options, and the container's PostgreSQL server.
+`runtime-inputs browser <lane>` (`tools/bazelci/cmd/runtime-inputs`) reads those into the identities `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` of the one service `dispatch-browser`, as main's dispatch-browser workflow did before each shard.
 The contracts bundle and the generated API types and OpenAPI document are no part of them: each Playwright target declares Bazel's builds of them (`//packages/contracts:dispatch_dist` and `:api_generated`) and puts them where the checkout resolves them before its command runs (`.github/scripts/dispatch-browser-contracts.sh`), so the leg builds neither.
-`runtime-inputs browser <lane>` (`tools/bazelci/cmd/runtime-inputs`) reads them into the identities `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS` of the one service `dispatch-browser`, as main's dispatch-browser workflow did before each shard.
 In a leg whose manifest entry says `playwright`, the service step (`ci-leg.sh service`) writes those two identities into the frozen `runtime.bazelrc` in place of `runtime-inputs services`' identities, so a change to any of those bytes reaches the shards' cache keys.
 The lane is `pull-request` on the pull_request route and `full` on every other route.
-The step builds the program and runs it from the checkout's root, which it reads; under `bazel run` its working directory would be its runfiles.
+The step builds the program and runs it as its own child, so it reads the leg's PATH, on which it finds the tools it hashes.
 The job's `env` gives it the container's image and options, `BROWSER_IMAGE` and `BROWSER_CONTAINER_OPTIONS`, by YAML anchors on the `container:` keys, so the two cannot drift.
 A leg with no Playwright target writes `runtime-inputs services`' identities of that one container (its image and options), since every test of the class runs in it; a test-browser leg without `BROWSER_IMAGE` fails by name.
 No leg passes a job service: a test that reads one is `external`.

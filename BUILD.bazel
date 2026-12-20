@@ -485,7 +485,8 @@ filegroup(
 
 # Browser shards read these setup declarations as well as their package data. These pins
 # describe the runtime the shard job sets up around the target: the container image's recipe and
-# the image and tool pins it is built from, and the Bun the job's steps run outside Bazel.
+# the image and tool pins it is built from. The job's own Bun is no input: no step of the job
+# builds anything a shard reads with it, since each target declares its Bun and its contracts.
 # The browser workflow itself is no input: an edit to a job of it changes nothing a shard runs.
 # keep
 filegroup(
@@ -495,7 +496,6 @@ filegroup(
         ".github/ci-tools.yaml",
         ".github/docker/browser.Dockerfile",
         "//.github/actions/setup-bazel:non_build_files",
-        "//.github/actions/setup-bun:non_build_files",
         "//.github/scripts:ci-tools.sh",
         "//.github/scripts:dispatch-browser-shard-by-name.sh",
     ],

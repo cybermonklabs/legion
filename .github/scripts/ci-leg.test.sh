@@ -23,7 +23,7 @@
 #   - the service step's runtime.bazelrc: its lines, its further lines and their refusals, its
 #     freeze and its recorded SHA-256; in a test-browser leg whose entry says playwright, the two
 #     identities of `runtime-inputs browser <lane>` (the lane pull-request on a pull request, full
-#     on a group), built and run from the checkout's root with the container's image and options,
+#     on a group), built and run as the step's own child with the container's image and options,
 #     and refused with no output, one assignment or a failed run; a non-browser leg identifies no
 #     service, and a browser leg with no Playwright target identifies its container's image and
 #     options, and fails without BROWSER_IMAGE;
@@ -1006,7 +1006,7 @@ check "the job's services are no input: runtime-inputs reads no --services-json"
   "$(is "$(count "$calls" "--services-json")" 0)"
 
 # A test-browser leg whose entry says playwright takes its two service identities from
-# `runtime-inputs browser <lane>`, run from the checkout's root with the container's image and
+# `runtime-inputs browser <lane>`, run as the step's own child with the container's image and
 # options, so the browser bytes enter the shards' keys; other legs take `runtime-inputs services`.
 browser_image=ghcr.io/cybermonklabs/legion/ci@sha256:$(printf '%064d' 9)
 browser_options='--user 1001 --ipc=host'
@@ -1021,9 +1021,9 @@ for route in pull_request group; do
   export BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options
   leg service test-browser 1
   check "exits 0" "$(is "$status" 0)"
-  check "runs the built runtime-inputs over the lane from the checkout's root, with the container's image and options" \
+  check "runs the built runtime-inputs over the lane, with the container's image and options" \
     "$(has "$calls" "runtime-inputs browser $lane in $root BROWSER_IMAGE=$browser_image BROWSER_CONTAINER_OPTIONS=$browser_options")"
-  check "builds it rather than running it under bazel run, whose directory is its runfiles" \
+  check "builds it and runs it as the step's child, with the leg's own PATH" \
     "$(has "$calls" "build --config=ci //tools/bazelci/cmd/runtime-inputs")"
   check "the frozen runtime.bazelrc holds the browser identities and nothing else" "$(is "$(cat "$temp/runtime.bazelrc")" "$browser_rc")"
   check "runs no runtime-inputs services" "$(is "$(count "$calls" "runtime-inputs -- services")" 0)"

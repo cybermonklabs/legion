@@ -7,8 +7,10 @@ source "$here/test-lib.sh"
 work=$(mktemp -d)
 trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
 
-# A checkout with a stale bundle and stale, read-only generated documents, and runfiles holding
-# Bazel's read-only outputs.
+# A checkout with a stale bundle and stale, read-only generated documents, and runfiles laid out
+# as Bazel lays them: links into the output tree, which holds read-only files. The bundle's
+# runfile is a link to its tree artifact's directory, and each generated document's a link to
+# its file.
 root=$work/root
 mkdir -p "$root/.github/scripts" "$root/packages/contracts/dist" "$root/packages/contracts/schemas" "$root/packages/dispatch"
 cp "$here/dispatch-browser-contracts.sh" "$root/.github/scripts/"
@@ -16,15 +18,21 @@ printf 'stale\n' >"$root/packages/contracts/dist/index.js"
 printf 'stale\n' >"$root/packages/contracts/dist/removed-entry.js"
 printf 'stale\n' >"$root/packages/contracts/schemas/dispatch-openapi.json"
 chmod 444 "$root/packages/contracts/schemas/dispatch-openapi.json"
+outputs=$work/bazel-out
+mkdir -p "$outputs/dispatch_dist/sub" "$outputs/api_generated/packages/contracts/schemas" "$outputs/api_generated/packages/contracts/src"
+printf 'built\n' >"$outputs/dispatch_dist/index.js"
+printf 'built sub\n' >"$outputs/dispatch_dist/sub/entry.js"
+printf '{"openapi":"3.1.0"}\n' >"$outputs/api_generated/packages/contracts/schemas/dispatch-openapi.json"
+printf 'export {};\n' >"$outputs/api_generated/packages/contracts/src/dispatch-api.generated.ts"
+chmod -R a-w "$outputs"
 runfiles=$work/runfiles
 dist=_main/packages/contracts/dispatch_dist
 generated=_main/packages/contracts/api_generated
-mkdir -p "$runfiles/$dist/sub" "$runfiles/$generated/packages/contracts/schemas" "$runfiles/$generated/packages/contracts/src"
-printf 'built\n' >"$runfiles/$dist/index.js"
-printf 'built sub\n' >"$runfiles/$dist/sub/entry.js"
-printf '{"openapi":"3.1.0"}\n' >"$runfiles/$generated/packages/contracts/schemas/dispatch-openapi.json"
-printf 'export {};\n' >"$runfiles/$generated/packages/contracts/src/dispatch-api.generated.ts"
-chmod -R a-w "$runfiles"
+mkdir -p "$runfiles/_main/packages/contracts" "$runfiles/$generated/packages/contracts/schemas" "$runfiles/$generated/packages/contracts/src"
+ln -s "$outputs/dispatch_dist" "$runfiles/$dist"
+for file in packages/contracts/schemas/dispatch-openapi.json packages/contracts/src/dispatch-api.generated.ts; do
+  ln -s "$outputs/api_generated/$file" "$runfiles/$generated/$file"
+done
 
 # run <arguments>...: the script from the checkout's packages/dispatch, as the targets run it; its
 # exit status in $status, its stdout and stderr in $output.
@@ -45,6 +53,10 @@ check "the generated documents replace a read-only stale one" \
 check "  each at its path from the root" "$(is "$(cat "$root/packages/contracts/src/dispatch-api.generated.ts")" 'export {};')"
 check "the copies are writable, so a build of the checkout can replace them" \
   "$(is "$(find "$root/packages/contracts/dist" "$root/packages/contracts/schemas" "$root/packages/contracts/src" ! -perm -u+w | wc -l)" 0)"
+check "the bundle is a directory of the checkout, not a link into Bazel's output tree" \
+  "$(is "$(test -d "$root/packages/contracts/dist" && ! test -L "$root/packages/contracts/dist" && echo directory)" directory)"
+check "  and the generated documents are files, not links" \
+  "$(is "$(find "$root/packages/contracts/dist" "$root/packages/contracts/schemas" "$root/packages/contracts/src" -type l | wc -l)" 0)"
 
 echo "case: the command's failure is the script's"
 run --dist "$dist" --generated "$generated" -- sh -c 'exit 7'
@@ -55,8 +67,8 @@ run --dist _main/packages/contracts/absent --generated "$generated" -- sh -c 'ec
 check "a missing runfile: exits 2" "$(is "$status" 2)"
 check "  naming it" "$(contains "$output" 'no runfile directory _main/packages/contracts/absent under')"
 check "  without running the command" "$(is "$(grep -c '^ran$' <<<"$output" || true)" 0)"
-chmod u+w "$runfiles/$dist"
-mv "$runfiles/$dist/index.js" "$runfiles/$dist/elsewhere.js"
+chmod u+w "$outputs/dispatch_dist"
+mv "$outputs/dispatch_dist/index.js" "$outputs/dispatch_dist/elsewhere.js"
 run --dist "$dist" --generated "$generated" -- sh -c 'echo ran'
 check "a bundle with no index.js: exits 1" "$(is "$status" 1)"
 check "  naming the entry" "$(contains "$output" 'holds no index.js')"

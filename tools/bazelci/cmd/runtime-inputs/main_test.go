@@ -276,7 +276,6 @@ func TestOutputFailureUsesStderr(t *testing.T) {
 }
 
 func TestBrowserCommandReadsItsEnvironment(t *testing.T) {
-	t.Chdir(t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv("BROWSER_IMAGE", "example/browser@sha256:"+strings.Repeat("a", 64))
 	t.Setenv("BROWSER_CONTAINER_OPTIONS", "--init")

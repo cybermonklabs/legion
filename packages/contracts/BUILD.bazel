@@ -81,12 +81,7 @@ bun_script_test(
 # @legion/contracts resolves it, in place of a build of the job's own.
 bun_build(
     name = "dispatch_dist",
-    srcs = [
-        "bunfig.toml",
-        "package.json",
-        "tsconfig.json",
-        ":srcs",
-    ],
+    srcs = [":srcs"],
     out_dir = "dist",
     script = "build:dispatch",
     visibility = ["//packages/dispatch:__pkg__"],

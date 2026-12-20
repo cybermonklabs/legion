@@ -151,14 +151,14 @@
 #             executes whatever its key. In a test-browser leg whose entry says playwright
 #             (a Dispatch Playwright target, which starts the service "dispatch-browser" in the
 #             browser container), the two identities of `runtime-inputs browser <lane>` in their
-#             place instead: the bytes those targets run that no target declares (the contracts
-#             bundle prepare built, the generated API types and OpenAPI document, the leg's tools,
+#             place instead: the bytes those targets run that no target declares (the leg's tools,
 #             the container's image and options from BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS,
 #             and its PostgreSQL server), as main's dispatch-browser workflow declared them before
 #             each shard, the lane pull-request on the pull_request route and full on every other,
-#             built and run from the checkout's root, which it reads, so they enter the shards'
-#             keys; a failed run, or an output other than the two assignments, fails the leg by
-#             name. In a test-arm64 leg,
+#             so they enter the shards' keys; the contracts bundle and the generated API documents
+#             are no part of them, since each target declares Bazel's builds of them. A failed
+#             run, or an output other than the two assignments, fails the leg by name. In a
+#             test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
@@ -681,8 +681,8 @@ export_prepared() {
 
 # browser_identities: writes runtime.bazelrc's two service identities from `runtime-inputs browser
 # <lane>` (the header's service step): the lane pull-request on the pull_request route and full on
-# every other. The program reads the checkout from its working directory, which `bazel run` would
-# set to its runfiles, so the step builds it and runs it from the checkout's root.
+# every other. The step builds the program and runs it as this shell's child, so it reads the leg's
+# own PATH and environment, which the tools it hashes are found on.
 browser_identities() {
   local lane=full
   [ "$(field route)" != pull_request ] || lane=pull-request
@@ -725,7 +725,7 @@ cmd_service() {
   fi
   # Runner bytes are keyed by runtime-inputs runner, the container by the command above (a
   # Playwright browser leg's by `runtime-inputs browser <lane>`, its container's image and
-  # options, prepared contracts, tools and PostgreSQL server, so the cacheable shards key them), a
+  # options, tools and PostgreSQL server, so the cacheable shards key them), a
   # tool a test finds through a LEGION_TEST_* path by that path (its install names the pinned
   # bytes, and only the targets that read it inherit it), and target data, declared tools,
   # arguments and execution configuration by Bazel itself. Do not hash the caller: an unrelated
