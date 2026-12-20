@@ -8,8 +8,8 @@
 #
 # Both repositories are fetched by commit and held to it: a commit id names its whole tree, so the
 # check after each fetch is the build's integrity check. NATS_COMMIT is the fork's release cut
-# release/v2.15/2026-12-20 and moves with each later cut of its v2.15 series.
-ARG NATS_COMMIT=aa03a259eddf2edac19652f4380cfdee03ace888
+# release/v2.15/2026-12-20.1 and moves with each later cut of its v2.15 series.
+ARG NATS_COMMIT=87aadfc8cb8a5d2becf67e1418971093e186ee68
 ARG NATS_VERSION=2.15.4
 ARG NATS_DOCKER_COMMIT=b7a60907baa4d135fa6a620f207f1c056361c26e
 

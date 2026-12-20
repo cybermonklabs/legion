@@ -24,7 +24,7 @@ services:
     # 2.15.4 with its stream, its messages and its consumers intact. That upgrade is also what turns
     # a stream carrying no cap from unlimited into one the server caps at 1000, and the listener's
     # next start raises it to 24000.
-    image: ghcr.io/cybermonklabs/legion/ci@sha256:ff00899b106d12ea901ecf0c19d3839136e3c845cd023adf393d1ab917179b24
+    image: ghcr.io/cybermonklabs/legion/ci@sha256:0662ca8565513344d22dc55e0a93d451d3313494cb88aaaf6dec19e422c55907
     network_mode: host
     # No configuration file: the image's default one opens a cluster port this server has no use
     # for. The monitoring port follows --addr onto loopback.

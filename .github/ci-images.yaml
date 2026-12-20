@@ -140,14 +140,14 @@ images:
     digest: sha256:a12897667ebef56d372cf2d3cc18bdea3491c1af362e641e28668f71e83fe23d
 
   # The NATS the clustered hub is to run, an index for linux/amd64 and linux/arm64: nats-server
-  # 2.15.4 with the interest-retention fixes of the fork's release release/v2.15/2026-12-20, laid
+  # 2.15.4 with the interest-retention fixes of the fork's release release/v2.15/2026-12-20.1, laid
   # out as nats:2.15.4-alpine. image-publish.yaml's nats-hub-image job calls
   # .github/workflows/ci-image-build.yaml to build and push it; nothing copies it. testnats.HubImage,
   # which the natslive tests run Envoy on, and the NATS server of the event store's container tests
   # (//packages/envoy/internal/dispatch/telemetry:telemetry_containers_test), which load it.
   - built: .github/nats-hub/nats-hub.Dockerfile
-    tag: nats-hub-ff00899b
-    digest: sha256:ff00899b106d12ea901ecf0c19d3839136e3c845cd023adf393d1ab917179b24
+    tag: nats-hub-0662ca85
+    digest: sha256:0662ca8565513344d22dc55e0a93d451d3313494cb88aaaf6dec19e422c55907
 
   # ClickHouse 26.8.34.13, the release the transcript store runs, an index for linux/amd64 and
   # linux/arm64: the Image of the event store's image helper (packages/envoy/internal/eventstoreimage),
