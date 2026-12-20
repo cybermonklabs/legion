@@ -193,3 +193,29 @@ func TestANoteGoesOntoEveryRecordOfItsCommit(t *testing.T) {
 		}
 	}
 }
+
+// suiteGaps counts a run of a re-run suite only where the record places it in that suite's newest
+// attempt: a run placed nowhere counts for no attempt past the first, whatever other runs of the
+// attempt are placed, so the suite stays short and its head held. A record left so by a write of
+// the release before, which drops the attempts it holds, or by a note that gave way at the
+// record's bound, settles no head on a count that guesses.
+func TestAnUnplacedRunCountsForNoLaterAttempt(t *testing.T) {
+	st := State{
+		Owner: "example-org", Repo: "example-repo", Number: "80", SHA: "0000000000000000000000000000000000000a80",
+		Checks: map[string]Check{
+			"a": {Name: "a", CheckRunID: 200, AppID: contracts.GithubActionsAppID, SuiteID: "80001", Status: "completed", Conclusion: "success"},
+			"b": {Name: "b", CheckRunID: 201, AppID: contracts.GithubActionsAppID, SuiteID: "80001", Status: "completed", Conclusion: "success"},
+		},
+		Suites:      map[string]Suite{"80001": {ID: "80001", AppID: contracts.GithubActionsAppID, Status: "completed", Conclusion: "success", LatestRuns: 2, CompletedAttempt: 2}},
+		SuiteFacts:  map[string]SuiteFacts{"80001": {Attempts: []Attempt{{Number: 1, StartedAt: "2026-11-19T15:30:00Z"}, {Number: 2, StartedAt: "2026-11-19T16:00:00Z"}}}},
+		JobAttempts: map[checkRunID]int{200: 2},
+	}
+	gaps := suiteGaps(st, "")
+	if len(gaps) != 1 || gaps[0].suite != "80001" || gaps[0].reason != heldSuiteShort {
+		t.Fatalf("a suite of 2 runs with one placed in attempt 2 gave gaps %+v, want suite 80001 short of its runs", gaps)
+	}
+	st.JobAttempts[201] = 2
+	if gaps := suiteGaps(st, ""); len(gaps) != 0 {
+		t.Fatalf("with both runs placed in attempt 2 the suite gave gaps %+v, want none", gaps)
+	}
+}

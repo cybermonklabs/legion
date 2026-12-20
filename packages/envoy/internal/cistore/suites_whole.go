@@ -33,6 +33,34 @@ type suiteGap struct {
 	reason heldReason
 }
 
+// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
+// a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
+// and the record holds every check of its commit, which an overflowed one does not. It is exported
+// for a reader of the bucket in another package, which tells a record the listener will settle
+// from one it will not by the listener's own rule, read with no verdict App: where the listener's
+// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
+// listener settles.
+func SettlementReady(st State) bool {
+	return settlementReady(st, "")
+}
+
+// settlementReady is SettlementReady with the runs of verdictApp needing no suite (suitesWhole):
+// the store's own reading, with its WithVerdictApp.
+func settlementReady(st State, verdictApp string) bool {
+	if st.Overflowed || !terminal(st) {
+		return false
+	}
+	if !hasCheckRunID(st) {
+		return false
+	}
+	for _, suite := range st.Suites {
+		if suiteHolds(suite) {
+			return false
+		}
+	}
+	return suitesWhole(st, verdictApp)
+}
+
 // suitesWhole reports whether every suite of st that can hold its head is whole: suiteGaps finds
 // none. verdictApp is the configured verdict App (WithVerdictApp), whose runs need no suite: the
 // webhook route records none of its suites (contracts.VerdictAppsOwnSuite). settlementReady
@@ -97,6 +125,47 @@ func suiteRuns(st State, verdictApp string) map[string][]Check {
 // (State.JobAttempts), and 0 where neither did.
 func placedAttempt(st State, run Check) int {
 	return cmp.Or(run.RunAttempt, st.JobAttempts[run.CheckRunID])
+}
+
+// attemptOfSuite writes, on a suite the record is about to take completed, the newest attempt the
+// record knows of it (newestAttempt), which completionCurrent reads; a suite in any other status
+// names no attempt.
+func attemptOfSuite(st *State, next *Suite) {
+	if next.Status == "completed" {
+		next.CompletedAttempt = newestAttempt(*st, next.ID)
+	}
+}
+
+// keepSuiteCounts keeps, on a suite the record takes again at the same updated_at as the one it
+// holds, the runs that one counted where the new observation counts none, and the larger of their
+// completed attempts: the same observation taken again states no new fact of the suite, only that
+// the record may know a later attempt of it now (applySuite).
+func keepSuiteCounts(next *Suite, current Suite) {
+	if current.ObservedAt != next.ObservedAt {
+		return
+	}
+	next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
+	next.CompletedAttempt = max(next.CompletedAttempt, current.CompletedAttempt)
+}
+
+// mergeNotes folds st's job attempts and dropped runs into merged, which the merge of every record
+// of one commit holds together: the larger attempt of each job, and every dropped run of each
+// suite, sorted and each id once (MergeStates).
+func mergeNotes(merged *State, st State) {
+	for job, attempt := range st.JobAttempts {
+		if merged.JobAttempts == nil {
+			merged.JobAttempts = map[checkRunID]int{}
+		}
+		merged.JobAttempts[job] = max(merged.JobAttempts[job], attempt)
+	}
+	for suite, ids := range st.DroppedRuns {
+		if merged.DroppedRuns == nil {
+			merged.DroppedRuns = map[string][]checkRunID{}
+		}
+		all := append(slices.Clone(merged.DroppedRuns[suite]), ids...)
+		slices.Sort(all)
+		merged.DroppedRuns[suite] = slices.Compact(all)
+	}
 }
 
 // newestAttempt is the newest attempt the record knows of the suite suiteID (newestAttemptOf): the

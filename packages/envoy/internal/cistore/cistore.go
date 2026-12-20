@@ -2376,17 +2376,12 @@ func (s *Store) applySuite(st *State, observation contracts.CIObservation) bool 
 	if awaitsApproval(next) {
 		next.Status = approvalWaitStatus
 	}
-	if next.Status == "completed" {
-		next.CompletedAttempt = newestAttempt(*st, next.ID)
-	}
+	attemptOfSuite(st, &next)
 	if current, ok := st.Suites[observation.SuiteID]; ok {
 		if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) {
 			return false
 		}
-		if current.ObservedAt == next.ObservedAt {
-			next.LatestRuns = cmp.Or(next.LatestRuns, current.LatestRuns)
-			next.CompletedAttempt = max(next.CompletedAttempt, current.CompletedAttempt)
-		}
+		keepSuiteCounts(&next, current)
 		if current == next {
 			return false
 		}
@@ -2669,20 +2664,7 @@ func MergeStates(states ...State) State {
 			}
 			merged.SuiteFacts[id] = mergeFacts(merged.SuiteFacts[id], facts)
 		}
-		for job, attempt := range st.JobAttempts {
-			if merged.JobAttempts == nil {
-				merged.JobAttempts = map[checkRunID]int{}
-			}
-			merged.JobAttempts[job] = max(merged.JobAttempts[job], attempt)
-		}
-		for suite, ids := range st.DroppedRuns {
-			if merged.DroppedRuns == nil {
-				merged.DroppedRuns = map[string][]checkRunID{}
-			}
-			all := append(slices.Clone(merged.DroppedRuns[suite]), ids...)
-			slices.Sort(all)
-			merged.DroppedRuns[suite] = slices.Compact(all)
-		}
+		mergeNotes(&merged, st)
 		merged.RunsWhole = merged.RunsWhole && st.RunsWhole
 		merged.Webhook = merged.Webhook || st.Webhook
 		merged.Overflowed = merged.Overflowed || st.Overflowed
@@ -3355,34 +3337,6 @@ func reportedStatus(s Suite) string {
 		return "completed"
 	}
 	return s.Status
-}
-
-// SettlementReady reports whether st can settle: every check it holds is terminal, one check has
-// a run id, no suite holds it (suiteHolds), every suite that can hold it is whole (suitesWhole),
-// and the record holds every check of its commit, which an overflowed one does not. It is exported
-// for a reader of the bucket in another package, which tells a record the listener will settle
-// from one it will not by the listener's own rule, read with no verdict App: where the listener's
-// verdict App is GitHub Actions (WithVerdictApp), it calls some records not ready that the
-// listener settles.
-func SettlementReady(st State) bool {
-	return settlementReady(st, "")
-}
-
-// settlementReady is SettlementReady with the runs of verdictApp needing no suite (suitesWhole):
-// the store's own reading, with its WithVerdictApp.
-func settlementReady(st State, verdictApp string) bool {
-	if st.Overflowed || !terminal(st) {
-		return false
-	}
-	if !hasCheckRunID(st) {
-		return false
-	}
-	for _, suite := range st.Suites {
-		if suiteHolds(suite) {
-			return false
-		}
-	}
-	return suitesWhole(st, verdictApp)
 }
 
 // suiteHolds reports whether suite holds its head from settling, in either of two cases.
