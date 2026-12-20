@@ -565,23 +565,15 @@ func TestAVerifyReadHoldsItsAnswerWhileAnotherAppsSuiteOfTheHeadHasNotCompleted(
 	}
 }
 
-// A GitHub Actions check suite GitHub leaves in_progress after every run of it on the head
-// completed holds the verify answer only until those runs are quiet: once 2 minutes
-// (actionsSuiteQuiet) have passed since its newest change -- the latest of its updated_at and its
-// runs' completed_at -- a read that finds no run of it unfinished and none added since the read
-// before answers, and logs the suite and its newest change on one INFO line. A run completed, or
-// the suite updated, within the quiet time holds the answer until a read after the quiet end; so
-// does a run GitHub still runs, a run GitHub added since the last read, and another App's suite
-// that has not completed.
+// Another App's check suite that has not completed holds the verify answer. The rows of a GitHub
+// Actions suite GitHub leaves in_progress after its runs complete are gone with INFRA-3663's W2-EL:
+// its listener holds such a head as "run's suite missing" (cistore's suitesWhole), is never ready to
+// settle, and writes no verify request for it, so this harness, which drives the listener, cannot
+// reach the verify loop's answer past such a suite. That code is unchanged and goes with the verify
+// loop.
 func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQuiet(t *testing.T) {
 	t.Parallel()
-	const (
-		answeredPast = "ci verify answered past an open GitHub Actions suite whose runs all completed"
-		// stuck is a GitHub Actions suite GitHub left in_progress after its one run completed, and
-		// stuckID is its id as a line names it.
-		stuck   = 129499110207
-		stuckID = "129499110207"
-	)
+	const answeredPast = "ci verify answered past an open GitHub Actions suite whose runs all completed"
 	readAt := harnessStart
 	// at is the moment by after readAt, as GitHub writes it.
 	at := func(by time.Duration) string { return readAt.Add(by).Format(time.RFC3339) }
@@ -639,81 +631,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		}
 		return line
 	}
-	// answeredPastStuck fails the row unless the verify loop answered request and logged one line
-	// answering past the stuck suite, whose newest change is newest.
-	answeredPastStuck := func(t *testing.T, h *harness, request contracts.CIVerifyRequest, newest string) {
-		t.Helper()
-		if got := verified(h); got < request.Revision {
-			t.Fatalf("the record's VerifiedRev is %d, want at least the request's %d: the verify read did not answer\n%s", got, request.Revision, h.logs.String())
-		}
-		lines := h.lines(answeredPast)
-		if len(lines) != 1 {
-			t.Fatalf("the verify loop logged %d lines answering past a suite, want 1: %v", len(lines), lines)
-		}
-		want := map[string]any{"level": "INFO", "repository": gitHubRepository, "pr": pullNumber, "sha": headSHA, "suite": stuckID, "newest_change": newest}
-		for field, value := range want {
-			if got := lines[0][field]; got != value {
-				t.Errorf("the answered-past line's %s is %v, want %v", field, got, value)
-			}
-		}
-	}
-
-	t.Run("a suite whose runs completed more than 2 minutes before the read is answered past", func(t *testing.T) {
-		t.Parallel()
-		completed := at(-3 * time.Minute)
-		report := run(1, "quality-report", "completed", actionsApp, stuck, completed)
-		h, request, _ := begin(t, report, []object{report}, []object{
-			suite(stuck, "in_progress", actionsApp, "github-actions", 1, completed),
-			suite(129499110300, "queued", otherApp, "legion-implementer", 0, completed),
-			suite(129499110301, "queued", otherApp+1, "legion-reviewer", 0, completed),
-		})
-
-		h.verifyPass()
-
-		answeredPastStuck(t, h, request, completed)
-		if h.logged(verifyHeld) {
-			t.Fatalf("the verify read held its answer\n%s", h.logs.String())
-		}
-	})
-
-	t.Run("a run completed within the quiet time holds the answer until a read after its end", func(t *testing.T) {
-		t.Parallel()
-		completed := at(-90 * time.Second)
-		report := run(1, "quality-report", "completed", actionsApp, stuck, completed)
-		h, request, advance := begin(t, report, []object{report}, []object{suite(stuck, "in_progress", actionsApp, "github-actions", 1, at(-10*time.Minute))})
-
-		h.verifyPass()
-
-		// The quiet time ends 30 seconds after the read, before verifyRetry: the head is read
-		// again then.
-		if line := heldBy(t, h, stuckID, "the suite changed within the quiet time"); line["retry_in"] != "30s" {
-			t.Fatalf("the held line's retry_in is %v, want 30s, the rest of the quiet time", line["retry_in"])
-		}
-		advance(30*time.Second + time.Second)
-		h.verifyPass()
-		answeredPastStuck(t, h, request, completed)
-	})
-
-	t.Run("a suite updated within the quiet time holds the answer", func(t *testing.T) {
-		t.Parallel()
-		report := run(1, "quality-report", "completed", actionsApp, stuck, at(-5*time.Minute))
-		h, _, _ := begin(t, report, []object{report}, []object{suite(stuck, "in_progress", actionsApp, "github-actions", 1, at(-time.Minute))})
-
-		h.verifyPass()
-
-		heldBy(t, h, stuckID, "the suite changed within the quiet time")
-	})
-
-	t.Run("a run of the suite GitHub still runs holds the answer", func(t *testing.T) {
-		t.Parallel()
-		report := run(1, "quality-report", "completed", actionsApp, stuck, at(-5*time.Minute))
-		running := unfinished(run(2, "test", "in_progress", actionsApp, stuck, at(-5*time.Minute)))
-		h, _, _ := begin(t, report, []object{report, running}, []object{suite(stuck, "in_progress", actionsApp, "github-actions", 2, at(-5*time.Minute))})
-
-		h.verifyPass()
-
-		heldBy(t, h, stuckID, "a run of the suite has not completed")
-	})
 
 	t.Run("another App's suite that has not completed holds the answer", func(t *testing.T) {
 		t.Parallel()
@@ -724,55 +641,6 @@ func TestTheVerifyLoopAnswersPastAGitHubActionsSuiteLeftOpenOnlyOnceItsRunsAreQu
 		h.verifyPass()
 
 		heldBy(t, h, fmt.Sprint(acme), "another App's suite has not completed")
-	})
-
-	t.Run("a run GitHub added to the suite since the last read holds the answer", func(t *testing.T) {
-		t.Parallel()
-		build := run(1, "build", "completed", actionsApp, stuck, at(-3*time.Minute))
-		lint := run(2, "lint", "completed", actionsApp, stuck, at(-time.Minute))
-		h, _, advance := begin(t, build, []object{build, lint}, []object{suite(stuck, "in_progress", actionsApp, "github-actions", 2, at(-3*time.Minute))})
-		h.verifyPass()
-		heldBy(t, h, stuckID, "the suite changed within the quiet time")
-
-		// GitHub adds a third run, which completes 30 seconds after the first read. The next read,
-		// 3 minutes after the first and past the quiet end it set (1 minute after it), finds every
-		// run and the suite's unchanged updated_at more than 2 minutes old.
-		deploy := run(3, "deploy", "completed", actionsApp, stuck, at(30*time.Second))
-		h.github.setCheckRuns(gitHubRepository, headSHA, build, lint, deploy)
-		h.github.setCheckSuites(gitHubRepository, headSHA, suite(stuck, "in_progress", actionsApp, "github-actions", 3, at(-3*time.Minute)))
-		advance(3 * time.Minute)
-
-		h.verifyPass()
-
-		heldBy(t, h, stuckID, "GitHub added a run to the suite since the last read")
-	})
-
-	t.Run("a run GitHub added that the listener asks about in a new episode holds the answer", func(t *testing.T) {
-		t.Parallel()
-		build := run(1, "build", "completed", actionsApp, stuck, at(-3*time.Minute))
-		lint := run(2, "lint", "completed", actionsApp, stuck, at(-time.Minute))
-		h, request, advance := begin(t, build, []object{build, lint}, []object{suite(stuck, "in_progress", actionsApp, "github-actions", 2, at(-3*time.Minute))})
-		h.verifyPass()
-		heldBy(t, h, stuckID, "the suite changed within the quiet time")
-
-		// GitHub adds a third run, which completes 30 seconds after the first read, and its webhook
-		// reaches the listener 3 minutes after that read, so the listener asks in a new episode. The
-		// run ids the first read found outlive its episode: the read of the new request, past the
-		// quiet end, finds every run and the suite's unchanged updated_at more than 2 minutes old,
-		// and still holds on the run it had not seen.
-		deploy := run(3, "deploy", "completed", actionsApp, stuck, at(30*time.Second))
-		h.github.setCheckRuns(gitHubRepository, headSHA, build, lint, deploy)
-		h.github.setCheckSuites(gitHubRepository, headSHA, suite(stuck, "in_progress", actionsApp, "github-actions", 3, at(-3*time.Minute)))
-		advance(3 * time.Minute)
-		h.post("check_run", webhookBody("check_run", deploy), "d2")
-		renewed := h.waitForRequest(request.Revision)
-		if renewed.Episode == request.Episode {
-			t.Fatalf("the listener asked again in episode %d, the first request's, want a new episode", renewed.Episode)
-		}
-
-		h.verifyPass()
-
-		heldBy(t, h, stuckID, "GitHub added a run to the suite since the last read")
 	})
 }
 
