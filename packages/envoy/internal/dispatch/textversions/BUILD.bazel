@@ -11,6 +11,7 @@ go_library(
     name = "textversions",
     srcs = [
         "bodies.go",
+        "entries.go",
         "fill.go",
         "pause.go",
         "reread.go",
@@ -91,6 +92,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",

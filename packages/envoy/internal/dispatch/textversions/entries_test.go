@@ -1,9 +1,12 @@
 package textversions
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net/url"
+	"os"
 	"strings"
 	"testing"
 
@@ -15,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // TestTheEntryCountIsAtLeastTheLexemesOfEachTokenShape holds keywordEntries to the lexemes
@@ -101,7 +105,84 @@ func TestEveryStopWordTheEntryCountLeavesOutGivesNoLexeme(t *testing.T) {
 	}
 }
 
-// TestAFillClosesABatchAtItsEntries runs a fill whose bound on entries (filler.maxEntries) is
+// TestTheEntryCountIsAtLeastTheLexemesOfLettersAboveASCIIInEitherLocale holds keywordEntries to
+// the lexemes of words whose letters above ASCII differ only in case, under the two LC_CTYPEs a
+// database can hold. Under en_US.utf8, the test server's and production's, the parser lowercases
+// every letter, so "Éfoo" and "éfoo" are one lexeme; under C it lowercases ASCII letters alone, so
+// they are two. A count that folded every rune would count one entry where the C database writes
+// two.
+func TestTheEntryCountIsAtLeastTheLexemesOfLettersAboveASCIIInEitherLocale(t *testing.T) {
+	t.Parallel()
+	const text = "Éfoo éfoo ÉFOO Über über ÜBER"
+	counted := keywordEntries(map[uint64]struct{}{}, text)
+	database := storetest.Open(t)
+	var lexemes int64
+	if err := database.Pool.QueryRow(t.Context(), `select length(search_vector('', search_text($1)))`, text).Scan(&lexemes); err != nil {
+		t.Fatalf("read the test server's lexemes of the text: %v", err)
+	}
+	if counted < lexemes {
+		t.Errorf("keywordEntries counts %d entries in %q, below the %d lexemes of its vector in the test server's locale", counted, text, lexemes)
+	}
+	// The C database holds no migration, so no search_vector. Over this text, which fits in one
+	// vector and holds no underscore for search_text to break at, search_vector('', search_text(text))
+	// is to_tsvector('english', text).
+	if err := cTypeDatabase(t).QueryRow(t.Context(), `select length(to_tsvector('english', $1))`, text).Scan(&lexemes); err != nil {
+		t.Fatalf("read the C database's lexemes of the text: %v", err)
+	}
+	if counted < lexemes {
+		t.Errorf("keywordEntries counts %d entries in %q, below the %d lexemes of its vector in a database whose LC_CTYPE is C", counted, text, lexemes)
+	}
+}
+
+// cTypeDatabase is a connection to an empty database of the test's own, of the encoding UTF8 and
+// the locale C, dropped when the test ends. It is made from template0, the one template whose copy
+// may take a locale other than the server's.
+func cTypeDatabase(t *testing.T) *pgx.Conn {
+	t.Helper()
+	ctx := t.Context()
+	adminURL := testdb.WithConnectDeadline(t, os.Getenv(storetest.DatabaseURLEnv))
+	server, err := url.Parse(adminURL)
+	if err != nil {
+		t.Fatal("the admin URL of the Postgres server does not parse")
+	}
+	name, err := testdb.NewDatabaseName("dispatch_c_ctype")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		t.Fatalf("connect to the test server on %s: %v", server.Host, err)
+	}
+	defer admin.Close(context.Background())
+	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+
+		" template template0 strategy file_copy encoding 'UTF8' locale 'C'"); err != nil {
+		t.Fatalf("make a database of the locale C on %s: %v", server.Host, err)
+	}
+	t.Cleanup(func() {
+		dropCtx, cancel := testdb.DropContext(t)
+		defer cancel()
+		drop, err := pgx.Connect(dropCtx, adminURL)
+		if err != nil {
+			t.Errorf("connect to drop %s: %v", name, err)
+			return
+		}
+		defer drop.Close(context.Background())
+		if err := testdb.Drop(dropCtx, drop, name); err != nil {
+			t.Errorf("drop %s: %v", name, err)
+		}
+	})
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		t.Fatalf("turn JIT off in %s: %v", name, err)
+	}
+	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, name))
+	if err != nil {
+		t.Fatalf("connect to %s: %v", name, err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+// TestAFillClosesABatchAtItsEntries runs a fill whose bound on entries (filler.bound) is
 // fillTestEntries, far below what the bytes of its events bound, over a log whose versions count
 // tens or hundreds of entries each (distinctWords): two issues, whose entries are mostly those of
 // their spec, and comments. Every batch of more than one event counts at most the bound, and the
@@ -134,7 +215,7 @@ func TestAFillClosesABatchAtItsEntries(t *testing.T) {
 
 	var logs logtest.Buffer
 	fill := testFiller(database, events.NewHorizon(database.Pool), &logs)
-	fill.maxEntries = fillTestEntries
+	fill.bound.entries = fillTestEntries
 	if err := fill.toHorizon(t.Context()); err != nil {
 		t.Fatalf("the fill: %v", err)
 	}
@@ -206,7 +287,7 @@ func TestTheReReadCountsTheEntriesOfTheRowsItRedoes(t *testing.T) {
 
 	var logs logtest.Buffer
 	this := testFiller(database, horizon, &logs)
-	this.maxEntries = rereadTestEntries
+	this.bound.entries = rereadTestEntries
 	if err := this.toHorizon(t.Context()); err != nil {
 		t.Fatalf("a fill of this build: %v", err)
 	}
