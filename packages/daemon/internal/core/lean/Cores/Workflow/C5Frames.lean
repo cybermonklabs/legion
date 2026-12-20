@@ -199,11 +199,18 @@ def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
     (stepAt t place).2 = true ∧ (stepAt t place).1.role = o.role ∧ (stepAt t place).1.phase = o.phase ∧
     claimOf s t place = o.claim
 
+/-- The boot's conversion of a task held for its children at its merge (`EventConvertLegacyMerge`) enters the task it
+names at the place it names, where that task runs there at its merge (`convertsLegacyMerge`, `Step.lean`). -/
+def ConvertEntry (s : State) (p : StartPlace) (task : String) (place : Int64) : Prop :=
+  task = p.task ∧ place = p.place ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧
+    (stepAt t place).2 = true ∧ (stepAt t place).1.phase = Merging
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
-`AwaitAgent` hands over; and a `Settle`'s moves of the tasks waiting for attestation and its returns of passed tasks
-whose own head's read lacks an input. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R29, R42): a
+`AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for attestation and its returns of passed tasks
+whose own head's read lacks an input; and the boot's conversion of a task held for its children at its merge, at that
+merge. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R29, R42): a
 `Settle` releases no task held for its children, since no task is held for them, so the release's entry at a retro or
 merge place is gone. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
@@ -213,7 +220,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
-    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ InputReturnEntry s task place)
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ InputReturnEntry s task place) ∨
+    e.kind = EventConvertLegacyMerge ∧ ConvertEntry s e.starting task place
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests, of a task that implements

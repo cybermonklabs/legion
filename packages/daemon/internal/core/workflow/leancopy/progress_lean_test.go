@@ -587,10 +587,6 @@ func TestLean_ProgressEntry_passAttested_task(t *testing.T) {
 }
 
 var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressEntryMoves",
-	"Workflow.ProgressEntry.grows_holdRetro",
-	"Workflow.ProgressEntry.grows_awaitChildren",
-	"Workflow.ProgressEntry.grows_rememberHeldRetroAgent",
-	"Workflow.ProgressEntry.grows_holdsStart",
 	"Workflow.ProgressEntry.grows_enterRest",
 	"Workflow.ProgressEntry.grows_enter",
 	"Workflow.ProgressEntry.enterRest_keeps",
@@ -637,22 +633,6 @@ var progressModProgressEntryMoves = leanlink.NewTheorems("../../lean", "Cores.Wo
 	"Workflow.ProgressEntry.returnWork_zero",
 	"Workflow.ProgressEntry.grows_returnWork",
 	"Workflow.ProgressEntry.returnWork_keeps")
-
-func TestLean_ProgressEntry_grows_holdRetro(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_holdRetro")
-}
-
-func TestLean_ProgressEntry_grows_awaitChildren(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_awaitChildren")
-}
-
-func TestLean_ProgressEntry_grows_rememberHeldRetroAgent(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_rememberHeldRetroAgent")
-}
-
-func TestLean_ProgressEntry_grows_holdsStart(t *testing.T) {
-	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_holdsStart")
-}
 
 func TestLean_ProgressEntry_grows_enterRest(t *testing.T) {
 	progressModProgressEntryMoves.Check(t, "Workflow.ProgressEntry.grows_enterRest")
@@ -988,52 +968,13 @@ func TestLean_Progress_HeldChain_EH_blocker_moves(t *testing.T) {
 }
 
 var progressModProgressHolds = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressHolds",
-	"Workflow.Progress.Holds.planning_impl_control",
-	"Workflow.Progress.Holds.lingers_cx",
-	"Workflow.Progress.Holds.planning_retro_control",
-	"Workflow.Progress.Holds.beneath_cx",
-	"Workflow.Progress.Holds.resting_cx",
-	"Workflow.Progress.Holds.child_retro_cx",
-	"Workflow.Progress.Holds.awaiting_cx",
 	"Workflow.Progress.Holds.ledger_unheld",
 	"Workflow.Progress.Holds.held_control",
 	"Workflow.Progress.Holds.held_cx",
-	"Workflow.Progress.Holds.agent_free_control",
-	"Workflow.Progress.Holds.agent_held_cx",
 	"Workflow.Progress.Holds.held_free_no_move",
 	"Workflow.Progress.Holds.readmit_ends_waits",
-	"Workflow.Progress.Holds.stale_free_control",
-	"Workflow.Progress.Holds.stale_children_excluded",
 	"Workflow.Progress.Holds.holds_stalls",
 	"Workflow.Progress.Holds.holds_refutes")
-
-func TestLean_Progress_Holds_planning_impl_control(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.planning_impl_control")
-}
-
-func TestLean_Progress_Holds_lingers_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.lingers_cx")
-}
-
-func TestLean_Progress_Holds_planning_retro_control(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.planning_retro_control")
-}
-
-func TestLean_Progress_Holds_beneath_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.beneath_cx")
-}
-
-func TestLean_Progress_Holds_resting_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.resting_cx")
-}
-
-func TestLean_Progress_Holds_child_retro_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.child_retro_cx")
-}
-
-func TestLean_Progress_Holds_awaiting_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.awaiting_cx")
-}
 
 func TestLean_Progress_Holds_ledger_unheld(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.ledger_unheld")
@@ -1047,28 +988,12 @@ func TestLean_Progress_Holds_held_cx(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.held_cx")
 }
 
-func TestLean_Progress_Holds_agent_free_control(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.agent_free_control")
-}
-
-func TestLean_Progress_Holds_agent_held_cx(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.agent_held_cx")
-}
-
 func TestLean_Progress_Holds_held_free_no_move(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.held_free_no_move")
 }
 
 func TestLean_Progress_Holds_readmit_ends_waits(t *testing.T) {
 	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.readmit_ends_waits")
-}
-
-func TestLean_Progress_Holds_stale_free_control(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.stale_free_control")
-}
-
-func TestLean_Progress_Holds_stale_children_excluded(t *testing.T) {
-	progressModProgressHolds.Check(t, "Workflow.Progress.Holds.stale_children_excluded")
 }
 
 func TestLean_Progress_Holds_holds_stalls(t *testing.T) {
@@ -1208,7 +1133,6 @@ func TestLean_Progress_engineMove_releases(t *testing.T) {
 var progressModProgressRelease2 = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressRelease2",
 	"Workflow.Progress.held_releases",
 	"Workflow.Progress.held_moves",
-	"Workflow.Progress.HeldOccupantCx.cx_unreleased",
 	"Workflow.Progress.HeldOccupantCx.control_released")
 
 func TestLean_Progress_held_releases(t *testing.T) {
@@ -1217,10 +1141,6 @@ func TestLean_Progress_held_releases(t *testing.T) {
 
 func TestLean_Progress_held_moves(t *testing.T) {
 	progressModProgressRelease2.Check(t, "Workflow.Progress.held_moves")
-}
-
-func TestLean_Progress_HeldOccupantCx_cx_unreleased(t *testing.T) {
-	progressModProgressRelease2.Check(t, "Workflow.Progress.HeldOccupantCx.cx_unreleased")
 }
 
 func TestLean_Progress_HeldOccupantCx_control_released(t *testing.T) {
@@ -1373,7 +1293,6 @@ var progressModProgressSettle = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.ProgressSettle.eventKeeps_settleStart",
 	"Workflow.ProgressSettle.endOverRuns_keeps",
 	"Workflow.ProgressSettle.joinCarried_keeps",
-	"Workflow.ProgressSettle.releaseHeldRetro_inv",
 	"Workflow.ProgressSettle.eventKeeps_settle_of")
 
 func TestLean_ProgressSettle_eventKeeps_settleStart(t *testing.T) {
@@ -1386,10 +1305,6 @@ func TestLean_ProgressSettle_endOverRuns_keeps(t *testing.T) {
 
 func TestLean_ProgressSettle_joinCarried_keeps(t *testing.T) {
 	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.joinCarried_keeps")
-}
-
-func TestLean_ProgressSettle_releaseHeldRetro_inv(t *testing.T) {
-	progressModProgressSettle.Check(t, "Workflow.ProgressSettle.releaseHeldRetro_inv")
 }
 
 func TestLean_ProgressSettle_eventKeeps_settle_of(t *testing.T) {
