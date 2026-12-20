@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json passedAt builds each state event of the catch-up's tests from the check form Envoy's golden writes
-
 import (
 	"context"
 	"encoding/json"
