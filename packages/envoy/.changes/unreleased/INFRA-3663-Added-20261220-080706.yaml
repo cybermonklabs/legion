@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  The secrets broker's airlock proxy keys every write an agent sends to GitHub's API, so a gh run
+  again after a lost answer writes once. Each write is admitted by a row in the broker's own
+  Postgres (`github_write_keys`, migration 0064) before it is sent, keyed by the enrollment, the
+  session, the account, the method, the target and the body. An identical write while an attempt
+  is open joins it: it waits for an attempt being sent and gets its answer, and gets the kept answer
+  of one whose answer never reached gh. An attempt whose outcome GitHub's answer does not say (a
+  5xx, a timeout, a lost connection) is resolved by the next identical write, no earlier than 15 s
+  after its last send, by its class: a comment, a review, a review comment, an issue or a commit
+  comment served by an App (and GraphQL's addComment, addPullRequestReview,
+  addPullRequestReviewComment, addPullRequestReviewThread and createIssue) ends its text with a
+  hidden `<!-- cipher-key: <attempt> -->` marker and is read for it, and is sent again under the
+  same attempt only where none is found; a repeat-safe write (every PUT, PATCH and DELETE, labels,
+  assignees, reviewers, a pull request, a cancel, a ref, a status, and their GraphQL mutations) is
+  sent again; any other write is read from its run where it has one (a rerun; a workflow dispatch
+  whose workflow declares a string `request_id` input and carries it in its `run-name`, which the
+  proxy sets to the attempt's id) and is otherwise answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN` and
+  not sent again for 15 minutes after its last send. A write a token secret serves (outside the
+  App's installations) carries no marker. A GraphQL query is never keyed. A write the broker cannot
+  key is answered `503 GITHUB_WRITE_KEYS_UNAVAILABLE` and is not sent. Each keyed call's line names
+  `write_class`, `write_outcome` and `write_attempt`. Rows are deleted a day after their first send.
+time: 2026-12-20T08:07:06Z
+custom:
+  Issue: INFRA-3663
