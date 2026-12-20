@@ -1,0 +1,30 @@
+{
+  "source": {
+    "kind": "seeded",
+    "scale": 0.2
+  },
+  "record_issue": "${env.COPY_RUN_RECORD_ISSUE}",
+  "builds": [
+    {
+      "name": "rate",
+      "commit": "head",
+      "rows": {
+        "DISPATCH_EMBEDDER": "azure",
+        "DISPATCH_AZURE_EMBED_ENDPOINT": "${profile.azure.endpoint}",
+        "DISPATCH_AZURE_EMBED_DEPLOYMENT": "eval-embed-v-4-0",
+        "DISPATCH_AZURE_TENANT_ID": "${profile.azure.tenant_id}",
+        "DISPATCH_AZURE_CLIENT_ID": "${profile.azure.client_id}",
+        "DISPATCH_AZURE_FEDERATED_TOKEN_FILE": "{azure_token_file}",
+        "DISPATCH_AZURE_EMBED_TOKENS_PER_MINUTE": "7312000"
+      },
+      "scripts": [
+        {
+          "path": "scripts/search-measure/rate-tokens.sh"
+        }
+      ]
+    }
+  ],
+  "test": {
+    "rate_items_per_minute": 5000
+  }
+}
