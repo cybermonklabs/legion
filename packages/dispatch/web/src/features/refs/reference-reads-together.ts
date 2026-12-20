@@ -31,7 +31,9 @@ import {
  * that is read again - an event's refresh, a window focus after it failed, a window focus once a
  * record no event announces is stale (`readTogetherOptions`), the whole-cache refresh after a gap
  * in the live feed, a retry - is read through the page's reads again, so it goes in a read of
- * several too, never alone.
+ * several too. An event's refresh does so only while every reader of the query on the page gathers
+ * it: one that reads the record alone, as the Conversation does, makes the refresh its single read
+ * (`api/query-refresh.ts`), whichever of them drew last.
  *
  * Requests. A flush packs what is waiting into requests that each keep both bounds the names read
  * keeps (`referenceTargetBatches` in `api/queries.ts`): at most `REFERENCE_TARGETS_MAX` reads and
