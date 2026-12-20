@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { dpopKeyOf, newDpopKey } from "@legion/cipher-client/dpop";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { natsBrokerStandIns } from "../src/__tests__/broker-stand-ins";
 import { frontDoor } from "./front-door-fixture";
 
@@ -493,7 +494,7 @@ describe("front-door proof fixture controls", () => {
         url: `http://elsewhere.example/v1/read`,
         accessToken: token,
       }),
-      await key.proof({ method: "POST", url, accessToken: "another-token" }),
+      await key.proof({ method: "POST", url, accessToken: fixtureSecret("wrong") }),
       await key.proof({ method: "POST", url }),
       await key.proof({ method: "GET", url, accessToken: token }),
       await other.proof({ method: "POST", url, accessToken: token }),

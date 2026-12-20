@@ -33,6 +33,7 @@ _PACKS = ["//:bun_install_inputs"]
 _TEST_DATA = _PACK_DATA + [
     "//packages/contracts:reads_pi_envoy",
     "//packages/daemon/internal/prompts:markdown",
+    "//packages/envoy-client:session_front_door_tests",
     "//packages/pi-shared:test_support",
     "//scripts/e2e/lib:pack-plugin.sh",
 ]

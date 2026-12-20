@@ -31,12 +31,13 @@ PI_PLUGIN_ARGS = ["--target", "bun"] + [
 ]
 PI_PLUGIN_NOTICES = ("bundle", ".", "scripts/third-party-notices.ts", ["--target", "bun"])
 
-# pi-plugin-prepack.sh, which `bun pm pack` runs, builds the Envoy plugin's bundle
-# (`scripts/pi-plugin-prepack.sh#bun build extensions/envoy.ts`), the dispatch command beside it
-# (`packages/envoy-client/scripts/build-dispatch-cli.sh#dispatch.js`) and their notices.
+# pi-plugin-prepack.sh bundles the Envoy extension, its commands, the session storage provider
+# and their notices in the worker image.
 PI_ENVOY_BUILDS = [
     ("bundle", "packages/pi-envoy", "extensions/envoy.ts", PI_PLUGIN_ARGS),
     ("bundle", "packages/envoy-client", "bin/dispatch.ts", ["--target", "bun"]),
+    ("bundle", "packages/envoy-client", "session-front-door/provider.ts", ["--target", "bun"]),
+    ("bundle", "packages/envoy-client", "session-front-door/import.ts", ["--target", "bun"]),
     PI_PLUGIN_NOTICES,
 ]
 

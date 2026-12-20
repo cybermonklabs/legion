@@ -1,6 +1,14 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { chmodSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { chmod, readdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
@@ -208,12 +216,18 @@ describe("the dispatch CLI the package ships", () => {
       const listing = Bun.spawnSync(["tar", "tvzf", tarball]).stdout.toString().split("\n");
       const entry = (name: string) => listing.find((line) => line.endsWith(` package/${name}`));
       expect(entry("bin/dispatch")).toStartWith("-rwxr-xr-x ");
+      expect(entry("bin/omp-session-import")).toStartWith("-rwxr-xr-x ");
       expect(entry("dist/dispatch.js")).toStartWith("-rw-r--r-- ");
+      expect(entry("dist/session-front-door.js")).toStartWith("-rw-r--r-- ");
+      expect(entry("dist/omp-session-import.js")).toStartWith("-rw-r--r-- ");
       // No packed file or directory is writable by group or others, whatever umask packed it.
       const writable = listing.filter((line) => /^.{5}w|^.{8}w/.test(line));
       expect(writable).toEqual([]);
 
-      expect(await readdir(path.join(unpacked, "bin"))).toEqual(["dispatch"]);
+      expect((await readdir(path.join(unpacked, "bin"))).sort()).toEqual([
+        "dispatch",
+        "omp-session-import",
+      ]);
       const help = Bun.spawnSync([path.join(unpacked, "bin/dispatch"), "--help"], {
         env: {
           ...bunCacheOff,
@@ -223,9 +237,45 @@ describe("the dispatch CLI the package ships", () => {
           DISPATCH_SESSION_ID: "pack-check",
         },
       });
+
       expect(help.exitCode).toBe(0);
       expect(help.stdout.toString()).toStartWith("Usage: dispatch ");
     });
+    test("the packed provider and npm-linked command reach the authenticated session store", async () => {
+      const bin = path.join(work, "npm-bin");
+      mkdirSync(bin);
+      const command = path.join(bin, "omp-session-import");
+      symlinkSync(path.relative(bin, path.join(unpacked, "bin/omp-session-import")), command);
+      const suite = Bun.spawn(
+        [
+          process.execPath,
+          "test",
+          path.join(REPO_ROOT, "packages/envoy-client/session-front-door"),
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            ...bunCacheOff,
+            PATH: noInstallPath,
+            LEGION_TEST_SESSION_PROVIDER: path.join(unpacked, "dist/session-front-door.js"),
+            LEGION_TEST_OMP_SESSION_IMPORT: command,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+          signal: AbortSignal.timeout(100_000),
+        }
+      );
+      const [stdout, stderr, exit] = await Promise.all([
+        new Response(suite.stdout).text(),
+        new Response(suite.stderr).text(),
+        suite.exited,
+      ]);
+      expect({ exit, output: exit === 0 ? "" : `${stdout}\n${stderr}` }).toEqual({
+        exit: 0,
+        output: "",
+      });
+    }, 120_000);
 
     // A shell profile may export CDPATH=.:<dirs>; a `cd` whose operand CDPATH resolves prints the
     // directory it entered, which the shim's `$(cd … && pwd)` would then hold as well.
