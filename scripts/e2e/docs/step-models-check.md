@@ -123,9 +123,6 @@ They report the `GAP:` lines and the transcript entries they read, and only whoe
 A reviewer's step that a GitHub review ends, and each merge step, never counts as ended by its agent.
 So a deployment that runs a harness only on reviewers or mergers prints `UNKNOWN` for that harness.
 
-`scripts/e2e/lib/step-models-check.test.ts` (`bun test scripts/e2e/lib`; in CI, `//scripts/e2e/lib:bun_test` in a test leg of `ci.yaml`) runs it against a `dispatch` stand-in on PATH that answers each `--issue` with its own records.
-Its inputs are the fixtures of `scripts/e2e/lib/testdata/step-models/`, whose README says which are captured and which are made.
-Each fault above has its row, `--lower-one` fails both comparisons, and two issues each answer their own records.
-One row renders the made records through the real `dispatch steps` code and holds the text to the fixture.
-Three rows read what the whole-chain test captured in CI: a Claude Code session, and both issues' records, read lines and transcripts.
-The other rows read made read lines, or none.
+`scripts/e2e/lib/step-models-check.test.ts` (`bun test scripts/e2e/lib`; in CI, `//scripts/e2e/lib:bun_test` in a test leg of `ci.yaml`) runs it against a `dispatch` stand-in on PATH that answers `--issue` with a run's line under each tail that line may carry, and requires `c-real: PASS`.
+It also renders the made records of `scripts/e2e/lib/testdata/step-models/` through the real `dispatch steps` code and holds the text to each fixture.
+That directory's README says how each fixture was made.

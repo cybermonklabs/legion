@@ -781,6 +781,9 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 		{name: "a zero Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(0) }, err: []string{"azureEmbedTokensPerMinute 0", "positive integer"}},
 		{name: "a negative Azure quota", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { setAzureKey(a); a.AzureEmbedTokensPerMinute = pulumi.IntRef(-1) }, err: []string{"azureEmbedTokensPerMinute -1", "positive integer"}},
 		{name: "an Azure deployment without the endpoint", input: "azureEmbedDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedDeployment is set"}},
+		{name: "an Azure hedge deployment without the endpoint", input: "azureEmbedHedgeDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedHedgeDeployment = pulumi.String("example-hedge-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedHedgeDeployment is set"}},
+		{name: "an Azure keep-warm interval without the endpoint", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45s") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmInterval is set"}},
+		{name: "an Azure keep-warm deployment without the endpoint", input: "azureEmbedKeepWarmDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeepWarmDeployment = pulumi.String("example-embed-deployment") }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeepWarmDeployment is set"}},
 		{name: "an Azure quota without the endpoint", input: "azureEmbedTokensPerMinute", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }, err: []string{"azureEmbedEndpoint is required when azureEmbedTokensPerMinute is set"}},
 		{name: "an Azure key without the endpoint", input: "azureEmbedKeySecret", edit: func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }, err: []string{"azureEmbedEndpoint is required when azureEmbedKeySecret is set"}},
 		// The sign-in is shared, so it takes either endpoint and is refused with neither.
@@ -808,6 +811,28 @@ func TestDispatchResolverRefusesInvalidInputs(t *testing.T) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("")
 		}, err: []string{"azureFederationAudience is empty", "api://AzureADTokenExchange"}},
+		// The keep-warm's interval is held to the rule Dispatch reads it by at boot: a Go duration,
+		// 0 or at least 1s. As written, so whitespace Dispatch would trim is refused too.
+		{name: "an empty Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("")
+		}, err: []string{"azureEmbedKeepWarmInterval is empty", "leave it unset, or set it to 0, for no keep-warm"}},
+		{name: "an Azure keep-warm interval below a second", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("999ms")
+		}, err: []string{`azureEmbedKeepWarmInterval "999ms"`, "is not a Go duration of at least 1s, such as 45s, or 0 for no keep-warm"}},
+		{name: "a negative Azure keep-warm interval", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureKey(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("-1s")
+		}, err: []string{`azureEmbedKeepWarmInterval "-1s"`, "at least 1s"}},
+		{name: "an Azure keep-warm interval with no unit", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef("45")
+		}, err: []string{`azureEmbedKeepWarmInterval "45"`, "Go duration"}},
+		{name: "an Azure keep-warm interval with leading whitespace", input: "azureEmbedKeepWarmInterval", edit: func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(" 45s")
+		}, err: []string{`azureEmbedKeepWarmInterval " 45s"`, "Go duration"}},
 		{name: "an Azure chat deployment without the chat endpoint", input: "azureChatDeployment", edit: func(a *gcp.DispatchArgs) { a.AzureChatDeployment = pulumi.String("example-chat-deployment") }, err: []string{"azureChatEndpoint is required when azureChatDeployment is set"}},
 		{name: "an Azure chat api-version without the chat endpoint", input: "azureChatApiVersion", edit: func(a *gcp.DispatchArgs) { a.AzureChatApiVersion = pulumi.StringRef("2024-05-01-preview") }, err: []string{"azureChatEndpoint is required when azureChatApiVersion is set"}},
 		{name: "an Azure chat scope without the chat endpoint", input: "azureChatScope", edit: func(a *gcp.DispatchArgs) { a.AzureChatScope = pulumi.StringRef("https://ai.azure.com/.default") }, err: []string{"azureChatEndpoint is required when azureChatScope is set"}},
@@ -1031,6 +1056,10 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 		{"a seed as the cancel app private key secret name", "cancelAppPrivateKeySecretName", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretName = lower }},
 		{"a seed as the cancel app private key secret key", "cancelAppPrivateKeySecretKey", func(a *gcp.DispatchArgs) { a.CancelAppPrivateKeySecretKey = seed }},
 		{"a seed in the consumer-name setting", "consumerNames", func(a *gcp.DispatchArgs) { a.ConsumerNames = "fresh-" + seed }},
+		{"a seed as the Azure keep-warm interval", "azureEmbedKeepWarmInterval", func(a *gcp.DispatchArgs) {
+			setAzureFederation(a)
+			a.AzureEmbedKeepWarmInterval = pulumi.StringRef(seed)
+		}},
 		{"a seed in the Azure federation audience", "azureFederationAudience", func(a *gcp.DispatchArgs) {
 			setAzureFederation(a)
 			a.AzureFederationAudience = pulumi.StringRef("api://" + lower)
