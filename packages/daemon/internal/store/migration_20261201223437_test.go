@@ -217,8 +217,10 @@ func TestTheMigrationAddsVerifyingAndKeepsEveryRow(t *testing.T) {
 	}
 
 	// The held issue's hold has no reason, a failed claim's, which 20261219212515_failed_claim_holds
-	// releases, so the store migrates up to that migration.
+	// releases, so the store migrates up to that migration, and then applies the children holds'
+	// release, which takes the waiting parent to its step, out of the order of its stamp.
 	migrateThrough(t, store, failedClaimHoldsVersion-1)
+	applyVersion(t, store, childrenHoldsVersion)
 
 	if after := rowsAsText(t, store, kept); !reflect.DeepEqual(after, released) {
 		t.Fatalf("the issues after the migration = %v, want each as the release before left it, the waiting parent released: %v", after, released)

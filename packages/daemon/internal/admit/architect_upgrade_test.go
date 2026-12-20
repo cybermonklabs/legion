@@ -405,12 +405,13 @@ func TestTheArchitectUpgradeReadmissionRaisesTheEntryAgainAndStartsItsOwnBounds(
 }
 
 // A tree of the release before that a person parked at admitted after its architect had released
-// a child, re-admitted after the upgrade, is a tree whose architect has run. That release's start
-// of an architect carried a task only where a person had decided something, so where nobody had
-// the claim served no run (serving_generation 0), and the fill settles it at given and served
-// entry 1. The re-admission's promotion gives its architect the earlier generation's shape —
-// register the spec again, decompose nothing anew — and not the fresh tree's, which says nothing
-// in the tree runs and asks for every child of a decomposition: the same promotion starts again
+// a child, which the park's leave left at done, re-admitted after the upgrade, is a tree whose
+// architect has run. That release's start of an architect carried a task only where a person had
+// decided something, so where nobody had the claim served no run (serving_generation 0), and the
+// fill settles it at given and served entry 1. The re-admission's promotion gives its architect
+// the earlier generation's shape — register the spec again, decompose nothing anew — and not the
+// fresh tree's, which says nothing in the tree runs and asks for every child of a decomposition:
+// the same promotion starts again
 // the child that stood mid-phase (startMidPhaseMembers), so both of those would be false. Two
 // facts tell it, each enough for workflow.ArchitectStartTask's fourth rule: the served entry, since
 // the claim served no run and the root's run never stood in a phase of its own, and the child the
@@ -422,7 +423,7 @@ func TestTheArchitectUpgradeReadmissionOfATreeWhoseArchitectServedNoRunIsAnEarli
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, nil)
 	const root, child = "LEGION-839", "LEGION-840"
-	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Admitted,
+	putIssue(t, pool, record.Issue{Key: root, Tree: root, Project: testProject, Title: "root", Phase: phase.Done,
 		Generation: 1, Status: "backlog", Rank: "A", HandedOver: true,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	token := putWorkerClaim(t, pool, root, root, claim.RoleArchitect, 1, supervise.StateSuspended, supervise.SuspendedByDaemon)
