@@ -1127,8 +1127,8 @@ func TestAnAcknowledgedPromptHoldsItsCopyThroughAnotherClaimsWakeUntilItsTurn(t 
 // turn (supervise.ClaimView.TakenCopy). Once the runtime reports the process gone, no turn of it
 // can start, so the copy is free, also while the claim stays over its dead process because its
 // relaunch is refused. Here the implementer's process dies between its prompt's acknowledgement
-// and its turn's start: the tester's task of that copy is held before, and goes at its next
-// decision after.
+// and its turn's start: the tester's task of that copy is held before, and the decision that finds
+// the process gone wakes it (supervise.Deps.HoldReleased), with no other event posted to it.
 func TestAPromptWhoseProcessIsFoundGoneHoldsNoCopy(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
@@ -1173,10 +1173,7 @@ func TestAPromptWhoseProcessIsFoundGoneHoldsNoCopy(t *testing.T) {
 		t.Fatalf("the implementer is at launch %d with its process gone = %v, want launch %d over its dead process", view.Generation, view.ProcessGone, launch)
 	}
 
-	if err := waiting.Handle(rig.ctx, supervise.IssueTurnEnded{Claim: tester}); err != nil {
-		t.Fatalf("wake the tester: %v", err)
-	}
-	waiting.Wait()
+	rig.drain(tester, waiting)
 	if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test task a" {
 		t.Fatalf("the tester was prompted %+v once the implementer's process was found gone, want its task once", prompts)
 	}

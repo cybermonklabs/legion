@@ -928,11 +928,13 @@ func TestAResendThatWritesNoPromptKeepsTheTakenPromptsCopyHeld(t *testing.T) {
 	}
 }
 
-// A prompt whose send the compaction held, and whose acknowledgement never came, carries no read
-// mark: no record says the agent took it. So it holds no copy once its send is over and the
-// compaction's turn has ended, and a rebuild after a refused claim write finds nothing to hold
-// either, so nothing can keep the copy with no record to end it.
-func TestAPromptNoAcknowledgementMarkedHoldsNoCopyOnceItsSendIsOver(t *testing.T) {
+// A prompt whose send the compaction held, and whose acknowledgement reached no request, may have
+// reached the agent: the pinned Oh My Pi parks a prompt that arrives while a handoff runs, and
+// starts its turn once the handoff ends (keepHeldPrompt). So the compaction's end, which gives the
+// claim back ready with the task unread, leaves the task's copy held for that prompt. A rebuild
+// after a refused claim write keeps the hold, as it keeps an acknowledgement its row lacks: here the
+// refused write is the confirmation of that very prompt's turn. The process's end lets it go.
+func TestAPromptACompactionHeldHoldsItsCopyUntilItsTurn(t *testing.T) {
 	t.Parallel()
 	h, s := refusingHarness(t, queuedClaim())
 	gated, sent, release, compacted := takeCompactionWithDelivery(t, h,
@@ -948,16 +950,173 @@ func TestAPromptNoAcknowledgementMarkedHoldsNoCopyOnceItsSendIsOver(t *testing.T
 	if !p.DeliveredAt.IsZero() || h.state() != StateReady {
 		t.Fatalf("after the compaction the claim is %s with %+v pending, want ready with the task unread", h.state(), p)
 	}
-	if h.m.View().TurnIn(at) {
-		t.Fatalf("after the compaction the held prompt holds %s, want it free: no acknowledgement marked the task read", at)
+	if view := h.m.View(); view.SendInFlight || !view.TurnIn(at) {
+		t.Fatalf("after the compaction the claim's send in flight = %v and it holds %s = %v, want it held by the prompt the handoff held",
+			view.SendInFlight, at, view.TurnIn(at))
 	}
 
 	s.refuseWhere(refuseMethod("PutClaimAndDelivery"))
 	if err := h.handle(StreamTurnStart{Claim: testToken}); !errors.Is(err, s.err) {
 		t.Fatalf("the turn start returned %v, want the store's refusal", err)
 	}
-	if h.m.View().TurnIn(at) {
-		t.Fatalf("the rebuilt claim holds %s for a prompt no acknowledgement marked, want it free", at)
+	s.refuseWhere(func(string, Claim) bool { return false })
+	if view := h.m.View(); view.State != StateReady || !view.TurnIn(at) {
+		t.Fatalf("the rebuilt claim is %s and holds %s = %v, want it ready and held by the prompt the handoff held", view.State, at, view.TurnIn(at))
+	}
+	h.dies()
+	if view := h.m.View(); view.TurnIn(at) {
+		t.Fatalf("the claim is %s and holds %s once its process was found gone, want it free", view.State, at)
+	}
+}
+
+// implementerIdentity has every send of a phase task mint the implementer's App identity and adopt
+// its task's working copy before its prompt.
+func implementerIdentity(h *harness) {
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "implementer@example.invalid"}, nil
+	}
+}
+
+// A relaunch keeps the task's read mark, since the agent of the process it let go may have read the
+// task (Claim.ServingRun), but the process it starts has taken no prompt of it: the copy the taken
+// prompt held goes with the process that took it, and the replacement holds it only once its own
+// acknowledgement comes. A daemon start reads the same from the row. Here the replacement's resend
+// fails at its adoption of the working copy and writes no prompt.
+func TestAReplacementProcessHoldsNoCopyForThePromptTheProcessBeforeItTook(t *testing.T) {
+	t.Parallel()
+	h, _ := refusingHarness(t, queuedClaim(), implementerIdentity)
+	at := h.takePrompt()
+	took := h.locator()
+	h.rt.FailAdoptWorkingCopy(fmt.Errorf("worker-stream: adopt_working_copy: %w", runtime.ErrNoAnswer))
+
+	h.dies()
+	h.relaunched()
+	h.settle(h.m)
+	h.m.Wait()
+	view := h.m.View()
+	if view.Locator == nil || *view.Locator == took || view.Pending == nil || view.Pending.DeliveredAt.IsZero() {
+		t.Fatalf("after the relaunch the claim runs %+v with %+v pending, want a new process and the task's read mark kept", view.Locator, view.Pending)
+	}
+	if view.SendInFlight || view.TurnIn(at) {
+		t.Fatalf("the replacement's send in flight = %v and it holds %s = %v, want it free: the replacement took no prompt", view.SendInFlight, at, view.TurnIn(at))
+	}
+
+	h.restart()
+	if view := h.m.View(); view.TurnIn(at) {
+		t.Fatalf("the restored claim over the replacement holds %s, want it free: the row's read mark is the process before's", at)
+	}
+}
+
+// A launch that replaces a process that still runs lets that process go in the launch's first write
+// and stops it only after (launchTries, stopFirst). Until the stop, the process can still start the
+// turn of the prompt it took, so the claim holds the copy through it. Once the process is stopped and
+// the replacement has taken nothing, the copy is free.
+func TestAProcessALaunchReplacesHoldsItsCopyUntilItsStop(t *testing.T) {
+	t.Parallel()
+	h, _ := refusingHarness(t, queuedClaim(), implementerIdentity)
+	at := h.takePrompt()
+	running := h.locator()
+	held := make(chan bool, 1)
+	h.rt.HoldSuspend(func(loc runtime.Locator) {
+		if loc != running {
+			return
+		}
+		select {
+		case held <- h.m.View().TurnIn(at):
+		default:
+		}
+	})
+	h.rt.FailAdoptWorkingCopy(fmt.Errorf("worker-stream: adopt_working_copy: %w", runtime.ErrNoAnswer))
+
+	h.observe(runtime.StaleAddress)
+	h.wantState(StateLaunching)
+	select {
+	case during := <-held:
+		if !during {
+			t.Fatalf("while the launch stopped the process it replaces, the claim held %s = false, want it held: that process can still start the taken prompt's turn", at)
+		}
+	default:
+		t.Fatal("the launch never stopped the process it replaces")
+	}
+	h.relaunched()
+	h.settle(h.m)
+	h.m.Wait()
+	if view := h.m.View(); view.SendInFlight || view.TurnIn(at) {
+		t.Fatalf("once the replaced process was stopped the claim's send in flight = %v and it holds %s = %v, want it free", view.SendInFlight, at, view.TurnIn(at))
+	}
+}
+
+// The store can refuse the write of the acknowledgement itself. The agent took the prompt all the
+// same and can start its turn, so the claim rebuilt over a row with no read mark still holds the
+// task's copy: memory knows of the acknowledgement the row lacks, and a rebuild keeps it. The
+// process's end lets it go.
+func TestARefusedAcknowledgementWriteKeepsTheTakenPromptsCopyHeld(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	h.reach(StateReady)
+	gated := newGatedConn()
+	h.conns.Register(h.token, gated)
+	if err := h.m.Handle(h.ctx, RequestDeliver{Claim: h.token, Task: "implement task a", Phase: phase.Implementing, Generation: 5}); err != nil {
+		t.Fatalf("deliver the task: %v", err)
+	}
+	waitFor(t, "the send", gated.entered)
+	mark := s.mark()
+	s.refuseWhere(func(method string, _ Claim) bool { return method == "PutDelivery" || method == "PutClaimAndDelivery" })
+	gated.release <- struct{}{}
+	h.settle(h.m)
+	h.m.Wait()
+	s.refuseWhere(func(string, Claim) bool { return false })
+	if asked := s.since(mark); !slices.ContainsFunc(asked, func(call string) bool { return strings.HasSuffix(call, refusedCall) }) {
+		t.Fatalf("the store was asked %v, want the acknowledgement's write refused", asked)
+	}
+
+	view := h.m.View()
+	if view.Pending == nil || !view.Pending.DeliveredAt.IsZero() || !view.Pending.ConfirmedAt.IsZero() {
+		t.Fatalf("the rebuilt claim holds %+v, want the row's task with no read mark", view.Pending)
+	}
+	at := view.Pending.BranchOf(view.Issue)
+	if view.SendInFlight || !view.TurnIn(at) {
+		t.Fatalf("the rebuilt claim's send in flight = %v and it holds %s = %v, want it held by the prompt the agent acknowledged", view.SendInFlight, at, view.TurnIn(at))
+	}
+	h.dies()
+	if view := h.m.View(); view.TurnIn(at) {
+		t.Fatalf("the claim is %s and holds %s once its process was found gone, want it free", view.State, at)
+	}
+}
+
+// A send that failed waits for its own retry: the sweep, a hello, a ready. Another claim of the
+// issue that lets go of a copy wakes this one (IssueTurnEnded), and that wake sends a task whose last
+// send failed only once a probe interval has passed since the failure. Otherwise two claims whose
+// sends fail for one cause, such as an identity outage, would each start the other's next send at
+// the other's failure, with no pause and no end.
+func TestAnotherClaimsReleaseSendsNoTaskWhoseSendFailedWithinAProbeInterval(t *testing.T) {
+	t.Parallel()
+	var mints atomic.Int32
+	h, _ := refusingHarness(t, queuedClaim(), func(h *harness) {
+		h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+			mints.Add(1)
+			return runtime.GitIdentity{}, errors.New("the identity service is down")
+		}
+	})
+	h.reach(StateReady)
+	h.must(RequestDeliver{Claim: h.token, Task: "implement task a", Phase: phase.Implementing, Generation: 5})
+	h.m.Wait()
+	if n, p := mints.Load(), h.pending(); n != 1 || p.SendFailures != 1 {
+		t.Fatalf("after the first send %d mints were asked for and the task records %d failed sends, want 1 and 1", n, p.SendFailures)
+	}
+
+	h.must(IssueTurnEnded{Claim: h.token})
+	h.m.Wait()
+	if n := mints.Load(); n != 1 {
+		t.Fatalf("another claim's release asked for %d mints, want the send that just failed left to its own retry: 1", n)
+	}
+
+	h.advance(testProbe)
+	before := mints.Load()
+	h.must(IssueTurnEnded{Claim: h.token})
+	h.m.Wait()
+	if n := mints.Load(); n <= before {
+		t.Fatalf("a release a probe interval after the failure asked for %d mints, want the task sent again: more than %d", n, before)
 	}
 }
 
