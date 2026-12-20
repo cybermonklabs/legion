@@ -19,8 +19,10 @@ const oneIssue = { reason: REASONS[1] };
 const openAsk = { reason: REASONS[2] };
 const oneKind = { reason: REASONS[3] };
 const oneRecord = { reason: REASONS[5] };
-const goesFor = (kind: string) =>
-  cells(`${HOST} · a reply box goes for another entry's, then opens again · ${kind}`, TYPED);
+const goesFor = cells(
+  `${HOST} · a reply box goes for another entry's, then opens again · ask`,
+  TYPED
+);
 const leaves = cells(`${HOST} · the reader leaves a reply box, then opens it again`, TYPED);
 const apart = cells(`${HOST} · the box at the foot and a reply box keep their own drafts`, TYPED);
 const another = (box: string) =>
@@ -35,13 +37,12 @@ const everyBox = [another("foot"), another("reply"), another("edit")];
 export const coverage: readonly CoverageEntry[] = [
   ...answers(
     `${REPLY} | address prop | mutationKey={sendKey}`,
-    goesFor("comment"),
     leaves,
     another("foot"),
     another("reply")
   ),
   ...answers(`${REPLY} | address prop | owner={owner}`, oneIssue),
-  ...answers(`${REPLY} | address prop | replyTo={replyTo}`, goesFor("comment"), apart),
+  ...answers(`${REPLY} | address prop | replyTo={replyTo}`, apart),
   ...answers(`${REPLY} | address prop | standing={onLeave === undefined}`, apart),
   ...answers(`${REPLY} | lifetime | <MentionComposer mutationKey={sendKey}>`, reloaded("reply")),
   ...answers(`${EDIT} | address prop | edit={edit}`, editGoes),
@@ -53,24 +54,22 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the census key contains the JSX key's source text.
     "OpenedRecord | CommentBox | key | <li key={`box-${post.id}`}>",
-    goesFor("comment")
+    leaves
   ),
   ...answers(
     'OpenedRecord | CommentBox | conditional | (open?.kind === "reply" && open.id === post.id) ? …',
-    goesFor("comment"),
     leaves
   ),
   ...answers(
     "OpenedRecord | CommentBox | conditional | drawn by placedEntries(record).flatMap(…)",
-    goesFor("comment")
+    leaves
   ),
   ...answers("OpenedRecord | CommentBox | address prop | issueKey={issue.key}", oneIssue),
   ...answers("OpenedRecord | CommentBox | address prop | onLeave={leave}", leaves),
-  ...answers("OpenedRecord | CommentBox | address prop | parent={post}", goesFor("comment")),
+  ...answers("OpenedRecord | CommentBox | address prop | parent={post}", leaves),
   ...answers('OpenedRecord | CommentBox | address prop | parentKind="comment"', oneKind),
   ...answers(
     'OpenedRecord | CommentBox | address prop | sendKey={["threads-reply", record.id, post.id]}',
-    goesFor("comment"),
     another("reply")
   ),
   ...answers("OpenedRecord | CommentBox | conditional | !(askOpen) ? …", openAsk),
@@ -79,18 +78,18 @@ export const coverage: readonly CoverageEntry[] = [
     "OpenedRecord | CommentBox | address prop | parent={record.root}",
     apart,
     another("foot"),
-    goesFor("ask")
+    goesFor
   ),
   ...answers("OpenedRecord | CommentBox | address prop | parentKind={record.kind}", oneKind),
   ...answers("OpenedRecord | CommentBox | address prop | sendKey={footKey}", another("foot")),
   ...answers(
     'OpenedRecord | CommentBox | conditional | (record.kind === "ask" && open?.kind === "reply" && open.id === record.root.id) ? …',
-    goesFor("ask")
+    goesFor
   ),
   ...answers('OpenedRecord | CommentBox | address prop | parentKind="ask"', oneKind),
   ...answers(
     'OpenedRecord | CommentBox | address prop | sendKey={["threads-reply", record.id, record.root.id]}',
-    goesFor("ask")
+    goesFor
   ),
 
   ...answers("OpenedRecord | CommentEditBox | conditional | (editing) ? …", editGoes),

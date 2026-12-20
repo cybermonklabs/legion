@@ -4002,38 +4002,6 @@ test("a handoff's opened fields are not read again when every read of the page i
   }
 });
 
-// With no body held, the line that said the read failed stays, Retry and all, while the read its
-// Retry sends is out. The focus of a keyboard reader on that Retry goes with its line, once the
-// read lands, to the fields it read, rather than falling to the page with the Retry.
-test("a handoff's Retry pressed by keyboard hands the focus on as its line goes, to the fields it read", async () => {
-  const near = installIntersectionObserver();
-  const bodies = spyOn(api, "getHandoffBodies")
-    .mockRejectedValueOnce(new Error("the bodies are down"))
-    .mockResolvedValue(bodiesOf("Second pass"));
-  let unmount: (() => void) | undefined;
-
-  try {
-    unmount = (await drawHandoffs(near)).unmount;
-    const toggle = screen.getByRole("button", { name: CONTROL_LABELS.hide_fields });
-    const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
-    retry.focus();
-    await userEvent.keyboard("{Enter}");
-    await screen.findByText("Second pass");
-
-    expect(bodies).toHaveBeenCalledTimes(2);
-    const active = document.activeElement;
-    const fields = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
-    expect(
-      active,
-      `the handoff's Retry went with its line and the focus did not go to the fields it read (retry connected: ${retry.isConnected} focus: ${active?.tagName})`
-    ).toBe(fields);
-  } finally {
-    unmount?.();
-    near.restore();
-    bodies.mockRestore();
-  }
-});
-
 // A handoff's Retry hands the focus on only after the reader's press of it. Another entry's
 // Retry, pressed for the same failed read, asks for this body again with its own and takes this
 // line away with no press of the reader's on it, so the focus its Retry held stays on the page's

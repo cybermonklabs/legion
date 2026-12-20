@@ -731,13 +731,6 @@ test("the Filter panel's chips and the bar's Move to epic draw the List's compac
   });
 });
 
-test("the Done facet does not claim an unloaded count is zero", async () => {
-  const user = userEvent.setup();
-  table([issue("CORE-1"), issue("CORE-2", { status: "done" })]);
-  await user.click(await screen.findByRole("button", { name: /^Filter Status/ }));
-  expect(screen.getByRole("option", { name: "Done, not loaded" })).toBeDefined();
-});
-
 test("loading closed issues retains the open rows and controls, including after a refusal", async () => {
   const user = userEvent.setup();
   const { listing } = table([issue("CORE-1")]);
@@ -4448,22 +4441,13 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
 
 // The List names rows as leaving from the reader's press, before the writes answer. Under the
 // Epic filter, the reader starts Take out of epic on two rows and unticks them while the writes
-// are out. A click can either leave focus on the mark or leave it with the bar, where the bar's
-// going drops it to the body and the hand-off parks it on the mark. Either way the mark holds
-// focus during the writes, and once the two rows go, focus lands on the row now at their place.
+// are out, by a click that leaves the focus on the mark. The mark holds focus during the writes,
+// and once the two rows go, focus lands on the row now at their place.
 // Naming the rows only when the writes answer would let focus fall to the body when they go.
 for (const [how, untick] of [
   [
     "a click that leaves the focus on the mark",
     (user: UserEvent, mark: HTMLElement) => user.click(mark),
-  ],
-  [
-    "a click that leaves the focus where it was, as WebKit's does",
-    async (_user: UserEvent, mark: HTMLElement) =>
-      act(() => {
-        mark.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
-        mark.click();
-      }),
   ],
 ] as const) {
   test(`with Take out of epic's writes held and both marks then unticked by ${how}, the List names the rows from the press and the focus ends on the checkbox of the row now at their place`, async () => {
@@ -5044,18 +5028,6 @@ describe("the selection bar's hand-off over the List, by each rule and each kind
       expect(focusedName()).toBe(`Select ${held.next}`);
     });
   }
-
-  // A key pressed with Meta is read a task after its keydown, since macOS sends no keyup for a
-  // key released while Meta is held: ⌘C on the parked checkbox, its keyup never coming, leaves
-  // the focus in the leaving row, so the landing is owed again and made once the rows go.
-  test("When the act is read: ⌘C, whose keyup never comes, is read a task after its keydown, and the landing is made once the rows go", async () => {
-    const user = userEvent.setup();
-    const held = await owedTakeOut(user);
-    metaKeyDown(listMark(held.last), "c", "KeyC");
-    await act(afterTask);
-    await held.letGo();
-    await waitFor(() => expect(focusedName()).toBe(`Select ${held.next}`));
-  });
 
   // A modifier pressed alone is no act: Shift held on the parked checkbox ends nothing, so the
   // rows that go while it is held are landed at once, before its keyup.

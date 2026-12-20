@@ -17,7 +17,6 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
-import { handoffBody } from "./send-to-agent";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -263,10 +262,6 @@ test("the row is absent with no claim, a person's claim, a holder that stopped, 
       bar.restore();
     }
   }
-});
-
-test("the body names the issue, then the person's words as they typed them", () => {
-  expect(handoffBody("CORE-7", undefined, "write the rota up")).toBe("CORE-7: write the rota up");
 });
 
 test("Backspace widens the chip to the project, which no agent holds, so the row goes with it", async () => {

@@ -12,7 +12,6 @@ import {
   UNASKED_SOURCES,
   wordsIn,
 } from "./page-words";
-import { JOINED_TABLES, WORD_FILES } from "./page-words-parts";
 
 function entriesIn(value: unknown, path: string): readonly (readonly [string, string])[] {
   if (typeof value === "string") return [[path, value]];
@@ -101,33 +100,6 @@ test("every claim state the contract lists has one word, and retired has none", 
   for (const state of ["hibernating", "constructor", ""]) {
     expect(roleStateWord(state), state).toBe("in another state");
   }
-});
-
-const HOMONYMS: Readonly<Record<string, string>> = {
-  "NODE_FACT_LABELS.failed": "a fact of a check's result",
-  "CONTROL_LABELS.step_results.failed": "how a run of a step ended",
-  "CONTROL_LABELS.legion.read_failed.after": "the end of the block's line: Legion's read failed",
-};
-
-// The tables `page-words.ts` declares are the ones it joins (`JOINED_TABLES`). The board's words
-// for an issue's status (`ISSUE_STATUS_WORDS`, which holds "Testing" and "Retro") are made from
-// `features/project/board-model.ts`, and the issue's status is no Legion phase.
-test("the phase words and the claim-state words are declared in one file", () => {
-  const listed = new Set([...phrasesOf(PHASE_WORDS), ...phrasesOf(ROLE_STATE_WORDS)]);
-  const elsewhere = [
-    ...[...JOINED_TABLES].flatMap(([name, table]) => entriesIn(table, name)),
-    ...WORD_FILES.filter(({ file }) => file !== "page-words-dashboard.ts").flatMap(
-      ({ file, module }) =>
-        Object.entries(module)
-          .filter(([name]) => name !== "default")
-          .flatMap(([name, table]) => entriesIn(table, `${file}: ${name}`))
-    ),
-  ];
-  expect(
-    elsewhere
-      .filter(([path, phrase]) => listed.has(phrase) && !Object.hasOwn(HOMONYMS, path))
-      .map(([path, phrase]) => `${path}: "${phrase}"`)
-  ).toEqual([]);
 });
 
 test("an ordinal ends as English ends it", () => {

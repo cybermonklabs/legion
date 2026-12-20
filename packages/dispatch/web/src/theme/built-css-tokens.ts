@@ -5,10 +5,9 @@ import { ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source"
  * stylesheets `web/dist/index.html` links, and the `--color-*` tokens of the minified sheet
  * (`web/dist/assets/index-*.css`). Tailwind writes each `@theme` token it keeps as a custom
  * property of `:root,:host` inside `@layer theme`, and Vite keeps `styles.css`'s dark-scheme
- * `:root` as a top-level `@media (prefers-color-scheme:dark){:root{…}}`. The fixtures under
- * `fixtures/` are excerpts of one such build, which `built-css-tokens.test.ts` reads. Beside
- * them, the `--color-*` declarations of `styles.css` itself (`themeTokenDeclarations`), which the
- * build's tokens are held to and the tests read the source's values from.
+ * `:root` as a top-level `@media (prefers-color-scheme:dark){:root{…}}`. Beside them, the
+ * `--color-*` declarations of `styles.css` itself (`themeTokenDeclarations`), which the build's
+ * tokens are held to and the tests read the source's values from.
  */
 
 /** A `<link …>` tag, and each attribute of one: its name and its value, double-quoted,

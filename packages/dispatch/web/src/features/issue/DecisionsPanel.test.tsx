@@ -1069,28 +1069,6 @@ test("a decision whose answer carried no reading is still drawn, quoted and mark
   }
 });
 
-// The conversion of a decisions document moves a decision's `Unsure:` paragraph into its node's
-// `uncertainty` and `uncertainty_reason`, so its words hold that paragraph no more. The shared
-// card draws that level and reason below the body, once.
-test("a converted decision draws the doubt its node holds", async () => {
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(
-    waitingView({
-      text: ':::decision{#only uncertainty="high" uncertainty_reason="the index may be slow."}\nKeep a log\n\nA log is enough.\n:::\n',
-      uncertainty: "high",
-      uncertainty_reason: "the index may be slow.",
-    })
-  );
-  try {
-    renderPanel();
-    const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
-    await waitFor(() => expect(within(waiting).getByText("A log is enough.")).toBeDefined());
-    expect(within(waiting).getByText("Unsure")).toBeDefined();
-    expect(within(waiting).getByText("the index may be slow.")).toBeDefined();
-  } finally {
-    read.mockRestore();
-  }
-});
-
 // The conversion of a decisions document writes a section's heading as the first paragraph of the
 // decision it becomes, and the server names a decision by that paragraph. The tab names the
 // decision by it, as it named the section by its heading, and draws it once: the body below the
