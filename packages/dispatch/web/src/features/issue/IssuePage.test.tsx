@@ -1464,6 +1464,110 @@ for (const fixture of [
     name: "one check name failed for one external App and passed for another",
     workflowRuns: [prTitleOnPullRequest],
   },
+  // A run of GitHub Actions whose suite the workflow listing lacks is its name and suite: with its
+  // workflow unknown, nothing says two such suites are one workflow's runs, so the newer success
+  // of one workflow does not hide the older failure of another.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 21 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older Actions workflow and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A run that names no App may be GitHub Actions', so it is keyed the same way.
+  {
+    checkRuns: [
+      { app: null, check_suite: { id: 20 }, conclusion: "failure", id: 1, status: "completed" },
+      { app: null, check_suite: { id: 21 }, conclusion: "success", id: 2, status: "completed" },
+    ],
+    checks: "failure",
+    name: "one check name failed in an older suite of no App and passed in a newer one, both unlisted",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A newer run of an unlisted Actions suite, a rerun's, replaces its older run in that suite.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "an unlisted Actions suite's failed check its newer run in the suite passed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // Two checks of one unlisted Actions suite stay two checks: the key holds the name beside the
+  // suite.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "failure",
+        id: 1,
+        name: "build",
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 20 },
+        conclusion: "success",
+        id: 2,
+        name: "test",
+        status: "completed",
+      },
+    ],
+    checks: "failure",
+    name: "two checks of one unlisted Actions suite, the older one failed",
+    workflowRuns: [prTitleOnPullRequest],
+  },
+  // A GitHub Actions run whose suite is listed is keyed by its workflow, not its suite, so the
+  // newer run of the same workflow and event replaces it.
+  {
+    checkRuns: [
+      {
+        app: { id: 15368 },
+        check_suite: { id: 10 },
+        conclusion: "cancelled",
+        id: 1,
+        status: "completed",
+      },
+      {
+        app: { id: 15368 },
+        check_suite: { id: 11 },
+        conclusion: "success",
+        id: 2,
+        status: "completed",
+      },
+    ],
+    checks: "success",
+    name: "a cancelled Actions check its newer run of the same listed workflow passed",
+    workflowRuns: [prTitleOnPullRequest, { ...prTitleOnPullRequest, check_suite_id: 11 }],
+  },
 ]) {
   test(`IssuePage renders a merged pull request with ${fixture.name}`, async () => {
     const restore = stubIssuePage(
