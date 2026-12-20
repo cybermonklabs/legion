@@ -632,6 +632,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   | merger _ _ ih => exact Rf.mergerCompleted ih
   | plain f _ _ ih => exact rf_emit ih
   | rows _ _ ih => exact ih
+  | told _ _ ih => exact ih
   | moveOn _ _ _ _ _ ih => exact Rf.moveOn ih
   | returnWork _ _ _ _ _ _ _ ih => exact Rf.returnWork ih
   | settleRound _ _ _ _ _ _ _ _ ih => exact Rf.settleRound ih

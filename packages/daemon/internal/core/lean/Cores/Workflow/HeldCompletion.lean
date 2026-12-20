@@ -75,8 +75,8 @@ theorem own_off {t : Task} {row : Row} {r : Report} {current : Bool} (hI : stand
   rintro ⟨-, -, ⟨h | h, -⟩ | ⟨h, -⟩⟩ <;> rw [hI] at h <;> exact absurd h (by decide)
 
 /-- The refusals of the failed tasks a report names are never HANDOFF_NO_PULL_REQUEST. -/
-theorem namedCode_ne (inputs : List String) (row : Row) (r : Report) :
-    AttestRules.namedCode inputs row r ≠ "HANDOFF_NO_PULL_REQUEST" := by
+theorem namedCode_ne (s : State) (t : Task) (inputs : List String) (row : Row) (r : Report) :
+    AttestRules.namedCode s t inputs row r ≠ "HANDOFF_NO_PULL_REQUEST" := by
   unfold AttestRules.namedCode
   repeat' split
   all_goals decide
@@ -94,7 +94,7 @@ theorem attestCode_settled_iff (s : State) (t : Task) (row : Row) (entry : Run) 
     rw [RoundRules.ite_f hP] at h
     revert h
     repeat' split
-    all_goals first | decide | exact namedCode_ne _ _ _
+    all_goals first | decide | exact namedCode_ne _ _ _ _ _
   · rintro ⟨hc, hI, hp⟩
     unfold AttestRules.attestCode
     have hP : current = true ∧ standing t = Implementing ∧ AttestRules.Settled s.pullRequest r := ⟨hc, hI, hp⟩
