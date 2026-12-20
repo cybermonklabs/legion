@@ -185,7 +185,7 @@ func migrationKeyHeld(t *testing.T, store *Store) bool {
 // make a try for the key that a session the runner closed may still hold: before it moves the
 // clock past the pause after an attempt at a concurrent build, whose connection the runner closes.
 //
-// The runner frees the key before each step returns, with pg_advisory_unlock (unlockMigrations,
+// The runner frees the key before each step returns, with pg_advisory_unlock (unlockSessionKey,
 // freeKeyThenClose). Where it cannot - an unlock that fails or answers false, a lock that failed
 // after it may have been granted, a connection pgx closed when a context ended inside a statement -
 // it closes the connection instead, and the key goes only once Postgres has ended that backend:

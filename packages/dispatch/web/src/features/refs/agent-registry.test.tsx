@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
-import { type ReactNode, StrictMode, useMemo } from "react";
+import { memo, type ReactNode, StrictMode, useMemo } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
 import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
@@ -1068,6 +1068,95 @@ test("a states read that changes one session's state draws that session's reader
     listed = [session("s-1"), session("s-2", { state: "unresponsive" })];
     await tick(AGENT_REGISTRY_POLL_MS);
     expect([...new Set(drawn)]).toEqual(["s-2:unresponsive"]);
+  } finally {
+    view.end();
+  }
+});
+
+// A card drawn again for its own reason draws every name in it again, hundreds on a long thread.
+// The chunk reads' observers draw nothing themselves (`useStatesReads`): a poll that answers the
+// same rows moves their queries without telling the readers, and a reader drawn again later is
+// drawn that once, not a second time for the poll it was not told of.
+test("a states reader drawn again after a poll that changed nothing is drawn once", async () => {
+  const listed = [session("s-1")];
+  const view = page(() => listed);
+  let drawn = 0;
+  function Name({ round }: { readonly round: number }): ReactNode {
+    const registry = useAgentRegistry({ sessions: ["s-1"] });
+    drawn += 1;
+    return <span data-testid="name">{`${round}:${registry.state("s-1")}`}</span>;
+  }
+  try {
+    await view.show(<Name round={0} />);
+    await tick(0);
+    expect(text("name")).toBe("0:running");
+    const read = view.reads.length;
+    await tick(AGENT_REGISTRY_POLL_MS);
+    expect(view.reads.length, "the poll read the chunk again").toBe(read + 1);
+    const before = drawn;
+    await view.show(<Name round={1} />);
+    await tick(0);
+    expect(text("name")).toBe("1:running");
+    expect(drawn - before).toBe(1);
+  } finally {
+    view.end();
+  }
+});
+
+// Each card a long Conversation draws brings its agents' names into the page's set, which cuts
+// the set's chunks again: every name already drawn reads its states from the same ledger entry as
+// before, so the cut draws none of them again, only the reads move to the new chunk.
+test("a name joining the page draws no reader of the names already in it", async () => {
+  const listed = [session("s-1"), session("s-2")];
+  const view = page(() => listed);
+  const drawn: string[] = [];
+  const Name = memo(function Name({ id }: { readonly id: string }): ReactNode {
+    const registry = useAgentRegistry({ sessions: [id] });
+    drawn.push(`${id}:${registry.state(id)}`);
+    return null;
+  });
+  try {
+    await view.show(
+      <>
+        <Name id="s-1" />
+        {null}
+      </>
+    );
+    expect(drawn.at(-1)).toBe("s-1:running");
+    drawn.length = 0;
+    await view.show(
+      <>
+        <Name id="s-1" />
+        <Name id="s-2" />
+      </>
+    );
+    await tick(0);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"], ["s-1", "s-2"]]);
+    expect(drawn.at(-1)).toBe("s-2:running");
+    expect(drawn.filter((entry) => entry.startsWith("s-1"))).toEqual([]);
+  } finally {
+    view.end();
+  }
+});
+
+// While a full-list reader is open, every state comes from the full list, so no page sends both
+// reads (the module's own rule). A full-list reader drawn in the same commit as a new name counts
+// itself as that commit lands, before the name's reader draws again: the name reads no chunk.
+test("a new name drawn in the commit that opens the full list asks no states read", async () => {
+  const view = page(() => [session("s-1"), session("s-2")]);
+  try {
+    await view.show(<Reader name="a" sessions={["s-1"]} />);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    await view.show(
+      <>
+        <Reader name="a" sessions={["s-1"]} />
+        <Reader name="b" sessions={["s-2"]} />
+        <FullReader />
+      </>
+    );
+    await tick(0);
+    expect(view.reads.map(({ sessions }) => sessions)).toEqual([["s-1"]]);
+    expect(view.fullReads.length).toBe(1);
   } finally {
     view.end();
   }
