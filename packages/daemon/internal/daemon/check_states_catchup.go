@@ -146,15 +146,17 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	}
 	// Each reader owns the progress of the issues it reads; the map itself is only read here, and
 	// written above, before any reader starts. Each takes a hold mark of its own (pg.Worker), so
-	// one reader's transaction does not refuse another its connection.
+	// one reader's transaction does not refuse another its connection. Every issue is handed out,
+	// and one handed out after the attempt ended fails with that end, so the attempt succeeds only
+	// when every reader read its issue.
 	group, reading := errgroup.WithContext(ctx)
 	group.SetLimit(checkStatesReaders)
 	for _, key := range unread {
-		if reading.Err() != nil {
-			break
-		}
 		progress := w.checkStatesRead[key]
 		group.Go(func() error {
+			if err := reading.Err(); err != nil {
+				return err
+			}
 			if err := w.catchUpIssueStates(pg.Worker(reading, pg.ClassBoot), key, progress); err != nil {
 				return err
 			}
@@ -163,11 +165,6 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 		})
 	}
 	if err := group.Wait(); err != nil {
-		return err
-	}
-	// An attempt that ended while every reader was between issues stopped handing out the rest
-	// with no reader's error to say so.
-	if err := ctx.Err(); err != nil {
 		return err
 	}
 	w.listedSeqs = nil
