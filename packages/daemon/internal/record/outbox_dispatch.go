@@ -246,10 +246,11 @@ type StepExperiment struct {
 }
 
 // StepPullRequest is the pull request a step's run worked on: its repository, owner/name, and its
-// number. The two are one value, so a step record names both or neither. It mirrors
-// dispatch.StepPullRequest, which the publication converts it to (stepWriteOf), as PlanRating
-// mirrors dispatch.PlanRating; internal/daemon's TestAStepRecordReachesDispatchWithEveryField holds
-// the two to the same fields.
+// number. The two are one value, so a step record names both or neither. The repository is sent as
+// the run names it, and Dispatch keeps it as written, so a reader compares it without case, as
+// GitHub names a repository. It mirrors dispatch.StepPullRequest, which the publication converts it
+// to (stepWriteOf), as PlanRating mirrors dispatch.PlanRating; internal/daemon's
+// TestAStepRecordReachesDispatchWithEveryField holds the two to the same fields.
 type StepPullRequest struct {
 	Repo   string `json:"repo"`
 	Number int    `json:"pull_request"`

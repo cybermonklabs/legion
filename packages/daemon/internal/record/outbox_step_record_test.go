@@ -371,27 +371,39 @@ func TestAStepRecordsPullRequestIsTakenWithItsNumberOrNotAtAll(t *testing.T) {
 			}
 		})
 	}
-	const reason = "its number or neither"
+	const pair, form = "its number or neither", "pull request repository"
 	for _, tc := range []struct {
 		name   string
 		pull   StepPullRequest
 		stored string
+		reason string
 	}{
-		{name: "a repository without its number", pull: StepPullRequest{Repo: "sjawhar/legion"}, stored: identity + `,"repo":"sjawhar/legion"}`},
-		{name: "a number without its repository", pull: StepPullRequest{Number: 42}, stored: identity + `,"pull_request":42}`},
-		{name: "a number below 1", pull: StepPullRequest{Repo: "sjawhar/legion", Number: -1}, stored: identity + `,"repo":"sjawhar/legion","pull_request":-1}`},
+		{name: "a repository without its number", pull: StepPullRequest{Repo: "sjawhar/legion"}, stored: identity + `,"repo":"sjawhar/legion"}`, reason: pair},
+		{name: "a number without its repository", pull: StepPullRequest{Number: 42}, stored: identity + `,"pull_request":42}`, reason: pair},
+		{name: "a number below 1", pull: StepPullRequest{Repo: "sjawhar/legion", Number: -1}, stored: identity + `,"repo":"sjawhar/legion","pull_request":-1}`, reason: pair},
+		// Dispatch refuses a repository that is no owner/name 400 STEP_INPUT, which would end the row
+		// and lose the run's end with it, so the daemon holds the repository to that form here.
+		{name: "a repository that names no owner", pull: StepPullRequest{Repo: "legion", Number: 42}, stored: identity + `,"repo":"legion","pull_request":42}`, reason: form},
+		{name: "a repository of three parts", pull: StepPullRequest{Repo: "sjawhar/legion/extra", Number: 42}, stored: identity + `,"repo":"sjawhar/legion/extra","pull_request":42}`, reason: form},
+		{name: "a repository holding a space", pull: StepPullRequest{Repo: "sjawhar/le gion", Number: 42}, stored: identity + `,"repo":"sjawhar/le gion","pull_request":42}`, reason: form},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			record := start
 			record.StepPullRequest = &tc.pull
-			if _, err := NewOutboxRow("LEG-1", record, time.Now()); err == nil || !strings.Contains(err.Error(), reason) {
-				t.Errorf("NewOutboxRow = %v, want a refusal naming %q", err, reason)
+			if _, err := NewOutboxRow("LEG-1", record, time.Now()); err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("NewOutboxRow = %v, want a refusal naming %q", err, tc.reason)
 			}
 			_, err := DecodeOutboxPayload(OutboxRow{ID: 74, Kind: OutboxKindStepRecord, Payload: json.RawMessage(tc.stored)})
-			if err == nil || !strings.Contains(err.Error(), reason) {
-				t.Errorf("DecodeOutboxPayload(%s) = %v, want a refusal naming %q", tc.stored, err, reason)
+			if err == nil || !strings.Contains(err.Error(), tc.reason) {
+				t.Errorf("DecodeOutboxPayload(%s) = %v, want a refusal naming %q", tc.stored, err, tc.reason)
 			}
 		})
+	}
+	// The control: a repository in its form, of letters of both cases, a dot and a hyphen, is queued.
+	cased := start
+	cased.StepPullRequest = &StepPullRequest{Repo: "Acme-Org/widgets.js", Number: 1}
+	if _, err := NewOutboxRow("LEG-1", cased, time.Now()); err != nil {
+		t.Fatalf("NewOutboxRow of Acme-Org/widgets.js#1 = %v, want it queued", err)
 	}
 }
 
