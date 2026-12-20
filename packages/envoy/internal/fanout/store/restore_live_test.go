@@ -721,13 +721,6 @@ func TestTheWriterHoldEndsEveryConnectionFanoutHolds(t *testing.T) {
 	r.requireLog(t, mailboxOf(t, sid(0), c1), native.MarkerRegistration, copyAt(r.streamID(t, bus.Stream), s1))
 }
 
-// A former holder that reads a restore after a writer hold stops, and writes nothing, where a
-// fence no longer holds its version, even where the restore put its mailbox fence back. Owner A
-// copies s1 and checkpoints it; ENVOY_MAILBOXES is snapshotted, holding A's mailbox fence; B takes
-// the partition over, which replaces both fences; ENVOY_MAILBOXES is restored from the snapshot, so
-// its fence holds A's version again and would take A's writes. A, held meanwhile, reads the
-// restore: its recovery in place reads the copy fence, which holds B's version, and stops A. The
-// mailbox holds nothing of A's above the restored tail.
 func TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack(t *testing.T) {
 	r := startRestoreRig(t)
 	a, aConn, aProxy := r.acquireReconnecting(t, 0, config(0, holderA))
@@ -740,8 +733,10 @@ func TestAPausedFormerHolderStopsAtARestoreThatPutsItsMailboxFenceBack(t *testin
 	r.commit(t, a, aw, s1)
 	atCheckpoint := aArm.State()
 	snap := r.snapshot(t, native.MailboxStream)
+	stateSnap := r.snapshot(t, stateStream)
 	r.acquire(t, 1, config(0, holderB))
 	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-mailboxes-1")
+	r.restore(t, stateStream, stateSnap, "fanout-state-restored", "restore-state-1")
 	holdWriter(t, aConn, aProxy)
 	if found, err := aw.Restored(testnats.Context(t)); err != nil || !found {
 		t.Fatalf("A's writer reports a restore since its last read: %t, %v; want one", found, err)

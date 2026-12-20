@@ -160,7 +160,13 @@ func TestACopyOfASourceWithA64KiBHeaderBlockCarriesABoundedRebuiltHeader(t *test
 	if got := headerBlockBytes(t, header); got != native.JetStreamHeaderMaxBytes {
 		t.Fatalf("the source's header block is %d bytes, want %d", got, native.JetStreamHeaderMaxBytes)
 	}
-	src := w.storedSource(t, w.publishMsg(t, &natsgo.Msg{Subject: subject, Header: header, Data: envelope("ses_stated_sender")}))
+	// Service imports add reply headers, so only the store-account connection can publish an
+	// already full header block without exceeding the server's limit.
+	ack, err := w.ops.JetStream(bus.Stream).PublishMsg(testnats.Context(t), &natsgo.Msg{Subject: subject, Header: header, Data: envelope("ses_stated_sender")})
+	if err != nil {
+		t.Fatalf("store the source with a full header block in its own account: %v", err)
+	}
+	src := w.storedSource(t, ack.Sequence)
 	if got := headerBlockBytes(t, natsgo.Header(src.Header)); got != native.JetStreamHeaderMaxBytes {
 		t.Fatalf("the stored source's header block is %d bytes, want %d", got, native.JetStreamHeaderMaxBytes)
 	}
