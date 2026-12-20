@@ -1,18 +1,17 @@
 -- 20261218171513_comment_anchor_artifacts.up.sql
 --
 -- The document each comment of an issue is anchored in, kept in a table of its own:
--- comment_anchor_artifacts holds one row for
--- each comment whose issue_key is not null and whose anchor->>'artifact_id' is not null, with that
--- issue_key, that artifact_id and the comment's created_at. GET
--- /api/v2/issues/{key}/comments?artifact=<document id> reads one page of ids and its total from
--- comment_anchor_artifacts_issue_artifact_created alone, oldest first and then by id, with the
--- page's limit and offset, so a deep offset passes index entries and reads no comment's row; only
--- the page's rows are read, by comments_pkey. An index over the expression anchor->>'artifact_id'
--- cannot answer that read alone: PostgreSQL 18 makes no index-only scan of a qual over an index
--- expression (indxpath.c, check_index_only), so on 18.7, through such an index, a page at offset
--- 5,000 of an issue's 7,500 anchored comments read 5,050 of their rows and its total 7,500. A
--- column of comments would hold the value, but adding one takes ACCESS EXCLUSIVE on comments, which
--- every request reads.
+-- comment_anchor_artifacts holds one row for each comment whose issue_key is not null and whose
+-- anchor->>'artifact_id' is not null, with that issue_key, that artifact_id and the comment's
+-- created_at. GET /api/v2/issues/{key}/comments?artifact=<document id> reads one page of ids and
+-- its total from comment_anchor_artifacts_issue_artifact_created alone, oldest first and then by
+-- id, with the page's limit and offset, so a deep offset passes index entries and reads no
+-- comment's row; only the page's rows are read, by comments_pkey. An index over the expression
+-- anchor->>'artifact_id' cannot answer that read alone: PostgreSQL 18 makes no index-only scan of a
+-- qual over an index expression (indxpath.c, check_index_only), so on 18.7, through such an index,
+-- a page at offset 5,000 of an issue's 7,500 anchored comments read 5,050 of their rows and its
+-- total 7,500. A column of comments would hold the value, but adding one takes ACCESS EXCLUSIVE on
+-- comments, which every request reads.
 --
 -- The triggers below keep the table on every insert of an anchored comment of an issue and on
 -- every update that moves its issue_key, its anchor's artifact_id or its created_at, whichever

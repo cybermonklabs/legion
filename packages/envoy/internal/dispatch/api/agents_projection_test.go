@@ -37,10 +37,9 @@ import (
 // holds the third, user_agent_unread, the same way.
 //
 // The tests name the head's tables and fill batches in SQL text, and reference one Go symbol the
-// base lacks, the boot's fill
-// (store.Store.FillAgentProjection), in the row that races it: on the base tree every row's write
-// runs, and its comparison then fails naming the table or function the base has not, once that
-// method is supplied for the file to build.
+// base lacks, the boot's fill (store.Store.FillAgentProjection), in the row that races it: on the
+// base tree every row's write runs, and its comparison then fails naming the table or function the
+// base has not, once that method is supplied for the file to build.
 // Each write is made the way its writer makes it: through the route that writes it
 // (newTestServer), through the base's Go function where no route reaches it (storeRouteRoster,
 // graphcensus.BackfillAsks), or, for a pod of the older build, a fix-up the end-to-end seed
@@ -325,12 +324,10 @@ func commitTx(t *testing.T, tx pgx.Tx, what string) {
 }
 
 // raceBehind runs call on a connection of its own while holder's transaction is open, and waits
-// until that connection queues behind a lock holder holds, or until call answers without having
-// queued. It answers the channel call's answer arrives on, which the row reads once holder has
-// ended. A call that never queues raced nothing: the base's tree, which holds none of the kept
-// values' triggers, makes no lock for it to wait on, and the row goes on to the comparison that
-// says what the base lacks. The wait's one bound is the test binary's deadline
-// (storetest.WaitForQueuedBehind).
+// until that connection queues behind a lock holder holds. It answers the channel call's answer
+// arrives on, which the row reads once holder has ended. A call that answers without having
+// queued raced nothing, and the row fails there. The wait's one bound is the test binary's
+// deadline (storetest.WaitForQueuedBehind).
 //
 // The connection is the row's until the test ends, so a transaction call opened on it is still
 // there for the row to commit once call has answered; the test's end rolls holder back, so a call
@@ -355,14 +352,10 @@ func raceBehind(t *testing.T, database *store.Store, holder pgx.Tx, what string,
 		testwait.Receive(t, what+" to return before its connection goes back", returned)
 		conn.Release()
 	})
-	answer, early := storetest.WaitForQueuedBehind(t, holder, pid, done)
-	if !early {
-		return done
+	if answer, early := storetest.WaitForQueuedBehind(t, holder, pid, done); early {
+		t.Fatalf("%s answered (%v) without queuing behind the held transaction: the row raced nothing", what, answer)
 	}
-	t.Logf("%s answered (%v) without queuing behind the held transaction", what, answer)
-	answered := make(chan error, 1)
-	answered <- answer
-	return answered
+	return done
 }
 
 // requireMoved holds a row's write to what the row says it writes, on the live answers read

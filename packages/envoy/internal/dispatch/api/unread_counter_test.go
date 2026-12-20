@@ -699,16 +699,25 @@ func counterRaceRows() []counterRow {
 				// The table holds nothing a trigger wrote, as a database the migration found
 				// holding messages and marks holds it: the fill owes every pair.
 				execAll(t, rig.database.Pool, "owe the fill every pair", `delete from user_agent_unread`)
-				var taken int
-				if err := rig.database.Pool.QueryRow(ctx, `select user_agent_unread_fill_batch(1)`).Scan(&taken); err != nil {
-					t.Fatalf("run the fill's first batch: %v", err)
+				// Batches of one pair each, until the fill's cursor stands on alice's pair.
+				for passed := (unreadPair{}); passed != (unreadPair{login: "alice", session: counterSession}); {
+					var taken int
+					if err := rig.database.Pool.QueryRow(ctx, `select user_agent_unread_fill_batch(1)`).Scan(&taken); err != nil {
+						t.Fatalf("run a batch of the fill: %v", err)
+					}
+					if taken != 1 {
+						t.Fatalf("the fill took %d pairs before it reached alice's, want 1", taken)
+					}
+					if err := rig.database.Pool.QueryRow(ctx, `select login, session_id from user_agent_unread_fill`).Scan(&passed.login, &passed.session); err != nil {
+						t.Fatalf("read the fill's cursor: %v", err)
+					}
 				}
-				// A reply between two batches, to a pair the fill may or may not have passed.
-				rig.reply(t, rig.bobRoot.ID, "Written between two batches of the fill.")
-				// A reply whose trigger holds alice's count while a batch that counted her
-				// replies from before it waits to write that count.
+				// A reply between two batches, to the pair the fill has passed.
+				rig.reply(t, rig.aliceRoot.ID, "Written after the fill passed alice.")
+				// A reply whose trigger holds bob's count, which the next batch counts, while that
+				// batch waits to write it.
 				holder := beginRowTx(t, rig.database)
-				insertReplyAs(t, holder, rig.aliceRoot, rig.now(t))
+				insertReplyAs(t, holder, rig.bobRoot, rig.now(t))
 				immediately(t, holder)
 				answered := raceBehind(t, rig.database, holder, "a batch of the fill", func(ctx context.Context, conn *pgx.Conn) error {
 					var taken int

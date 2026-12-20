@@ -265,7 +265,7 @@ $$;
 -- carries a title, where that commentary has an event of a session whose origin carries no title
 -- take it only where it is an issue's; so does a person's write of a read mark, a Clear or a
 -- read-by-id row, any reply's insert, a delete of any message, and an update of a message's
--- created_at, author, in_reply_to, target or issue_key, each of which owes a kept unread count.
+-- created_at, author, in_reply_to, target or issue_key, each of which owes the settle.
 -- A transaction takes a session's kept rows before its title row: every event that queues
 -- events_session_title queues agent_activity_event_written_settled too, whose condition, a
 -- session's event, holds wherever the title's does and whose name sorts first on the row, and no

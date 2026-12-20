@@ -1,9 +1,8 @@
 -- 20261218171514_comment_anchor_artifacts_fill.up.sql
 --
 -- The boot's fill of comment_anchor_artifacts (20261218171513) for the comments stored before its
--- triggers went live: its cursor row and the
--- function one batch of it runs (store.FillCommentAnchorArtifacts). It touches no table but the
--- one it creates.
+-- triggers went live: its cursor row and the function one batch of it runs
+-- (store.FillCommentAnchorArtifacts). It touches no table but the one it creates.
 
 -- The fill's keyset cursor, as one row: the highest comment id the fill has passed, in
 -- comments_pkey's order, null before its first batch. The fill is owed while the row is there,

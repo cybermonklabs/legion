@@ -33,12 +33,11 @@ import (
 
 // list_pages_test.go holds the agents, marks and comment lists of /api/v2 to reading at most one
 // page of rows in SQL. Each test reads through the HTTP handler and SQL alone, and names the kept
-// tables and indexes this change adds (agent_roster, agent_activity, user_agent_unread,
-// comments_artifact_created,
-// comment_anchor_artifacts) only in SQL text and in the names it compares a plan's
-// with, so the same file runs on the base tree, where each of its tests of what the head changes
-// fails, naming the rows a page read, the table it lacks or the position it refuses, and at the
-// head, where all pass.
+// tables and indexes (agent_roster, agent_activity, user_agent_unread, comments_artifact_created,
+// comment_anchor_artifacts) only in SQL text and in the names it compares a plan's with, so the
+// same file runs on the base tree, where each of its tests of what the head changes fails, naming
+// the rows a page read, the table it lacks or the position it refuses, and at the head, where all
+// pass.
 // What a page read is counted by rows_read_test.go's measure, on the custom and the generic plan,
 // and each test logs it for every page it measures, so a `-v` run gives the figures of the pull
 // request's measurement table.

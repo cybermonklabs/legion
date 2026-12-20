@@ -22,10 +22,9 @@ import (
 )
 
 // comment_anchor_artifacts_test.go holds comment_anchor_artifacts, the kept table the /api/v2
-// artifact= comment page reads, to
-// what it keeps: after each writer of a comment, and after the boot's fill, the table holds one row
-// for each comment on an issue whose anchor names a document, with the comment's issue_key, its
-// anchor->>'artifact_id' and its created_at, and no other row.
+// artifact= comment page reads, to what it keeps: after each writer of a comment, and after the
+// boot's fill, the table holds one row for each comment on an issue whose anchor names a document,
+// with the comment's issue_key, its anchor->>'artifact_id' and its created_at, and no other row.
 //
 // Each writer is run the way it writes: through its route, or its Go function where no route
 // reaches it (docs.Service.BackfillAnchorBlocks), and again in the statement text the base build
