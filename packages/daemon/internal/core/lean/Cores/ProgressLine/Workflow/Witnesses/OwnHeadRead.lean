@@ -192,7 +192,11 @@ theorem merge_gate_lacking_returns :
       { (default : FailedInput) with task := "m", place := 1, input := "m", head := "h", lacking := carried } := by
   decide +kernel
 
-/-- info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merged_head_is_read' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+/--
+info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merged_head_is_read' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
 #guard_msgs in #print axioms merged_head_is_read
 /--
 info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_passed' depends on axioms: [propext,
@@ -201,19 +205,27 @@ info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_lacking_input_keeps_pass
 -/
 #guard_msgs in #print axioms read_lacking_input_keeps_passed
 /--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_holding_input_finishes' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms read_holding_input_finishes
 /--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.open_head_unread_is_read' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms open_head_unread_is_read
 /--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merge_gate_waits_for_read' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms merge_gate_waits_for_read
 /--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.read_lacking_input_returns' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms read_lacking_input_returns
 /--
@@ -223,7 +235,9 @@ info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merged_outside_holds_no_depen
 -/
 #guard_msgs in #print axioms merged_outside_holds_no_dependent
 /--
-info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'ProgressLine.Workflow.Witnesses.OwnHeadRead.merge_gate_lacking_returns' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
 -/
 #guard_msgs in #print axioms merge_gate_lacking_returns
 
