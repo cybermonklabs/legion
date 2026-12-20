@@ -85,7 +85,7 @@ apihost_store_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusal
 apihost_peoplestore_src="$root/packages/envoy/cmd/dispatch/testdata/identifier-refusals/apihost/main_peoplestore.go.txt"
 # The proof's fixed shards, in the order of identifierShardRules
 # (packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go, which holds this line to it).
-identifier_shards=(r01-post r01-other r02-head r02-get r02-post r02-put r02-delete-patch r03-on r4-native main-control main-control-r02-dgh main-control-r02-pp main-control-r02-put-on)
+identifier_shards=(r01-post r01-other r02-head r02-get reads-get reads-head r02-post r02-put r02-delete-patch r03-on r4-native main-control main-control-r02-dgh main-control-r02-pp main-control-r02-put-on)
 shard_record_name="identifier-refusals-shard-record.json"
 # Seconds from the end of one store of the run's progress to the start of the next (start_progress):
 # the run stores no more often, and a killed run loses at most this, a poll and the store under way.
@@ -1248,20 +1248,21 @@ PY
 note "build completed in ${build_seconds}s; manifest sha256=$(file_sha256 "$manifest")"
 pass
 
-# summarize_cases LOG SUMMARY RUN SELECTOR SHARD writes to SUMMARY the cases the go test log LOG
-# started, in all and under each closure family's subtest paths, with how many of those passed and
-# failed, and prints one line per family. A case is a leaf subtest two or more levels below
-# TestIdentifierRefusalsLive: a subtest that runs others groups cases, and a family's own subtest
-# (r4, reads) starts even where the selector matches none of its cases. A subtest named w-seed is
-# no case: the harness seeds a case before it runs, in a subtest named along the case's own path,
-# so its parent is the case, with that parent's own result, where that parent ran as a subtest
-# (a seed named "<state>/w-seed" in one t.Run has no such parent). Cases are read from the RUN
-# lines, since a run go test ends at its timeout prints no result line.
+# summarize_cases LOG SUMMARY RUN SELECTOR SHARD TEST_SECONDS writes to SUMMARY the TEST_SECONDS go
+# test ran, a timed-out shard's included, so a split of the shards rests on a measurement; and the
+# cases the go test log LOG started, in all and under each closure family's subtest paths, with how
+# many of those passed and failed, and prints one line per family. A case is a leaf subtest two or
+# more levels below TestIdentifierRefusalsLive: a subtest that runs others groups cases, and a
+# family's own subtest (r4, reads) starts even where the selector matches none of its cases. A
+# subtest named w-seed is no case: the harness seeds a case before it runs, in a subtest named along
+# the case's own path, so its parent is the case, with that parent's own result, where that parent
+# ran as a subtest (a seed named "<state>/w-seed" in one t.Run has no such parent). Cases are read
+# from the RUN lines, since a run go test ends at its timeout prints no result line.
 summarize_cases() {
   python3 - "$@" <<'PY'
 import json, re, sys
 
-log, out, run, selector, shard = sys.argv[1:]
+log, out, run, selector, shard, test_seconds = sys.argv[1:]
 top = "TestIdentifierRefusalsLive/"
 # The subtest paths below TestIdentifierRefusalsLive/ that run each coverage closure's cases: the
 # harness's refusal-build phase, its family names (registerIdentifierFamily) and its R4 case names
@@ -1292,6 +1293,7 @@ summary = dict(
     go_test_run=run,
     non_proof_dev_selector=selector or None,
     shard=shard or None,
+    test_seconds=int(test_seconds),
     cases_started=len(cases),
     families={},
 )
@@ -1389,7 +1391,7 @@ failed=$(sed -n 's/^ *--- FAIL: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 skipped=$(sed -n 's/^ *--- SKIP: \([^ ]*\) .*/\1/p' "$log" | paste -sd ' ' -)
 passed_count=$(grep -c '^  *--- PASS: ' "$log" || true)
 mkdir -p "${run_summary%/*}"
-summarize_cases "$log" "$run_summary" "$run" "$dev_selector" "$shard"
+summarize_cases "$log" "$run_summary" "$run" "$dev_selector" "$shard" "$test_seconds"
 cases_started=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["cases_started"])' "$run_summary")
 
 if [ -n "$difference_inventory" ]; then

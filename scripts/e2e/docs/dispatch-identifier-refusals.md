@@ -252,12 +252,15 @@ A shard is not a development selector: it is a proof run of every unit the shard
 `IDENTIFIER_REFUSALS_SHARD=<shard>` selects one shard in any mode.
 The wrapper refuses a name that is not in the list, refuses it together with `IDENTIFIER_REFUSALS_GO_TEST_RUN` or `IDENTIFIER_REFUSALS_CAPTURE_MEASURE`, and prints no NON-PROOF note for it.
 
-A unit is one form of an inventory entry in one phase, one registered family other than `r4`, or one R4 case.
-`identifierShardRules` in `packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go` gives each unit to the first rule that names it, or to `main-control` when none does, so a new entry, family or R4 case always lands in exactly one shard.
+A unit is one form of an inventory entry in one phase, one registered family other than `r4`, one entry the family `reads` reads, or one R4 case.
+`identifierShardRules` in `packages/envoy/cmd/dispatch/identifier_refusals_shards_e2e_test.go` gives each unit to the first rule that names it, or to `main-control` when none does, so a new entry, read entry, family or R4 case always lands in exactly one shard.
 Every phase of an entry (`warning-build`, `warning-build/not-applicable` and `refusal-build`) follows its entry ID, because `refusal-build` compares each form with the answer `warning-build` recorded in the same process.
 An R4 case follows its group, the first segment of its name.
+The family `reads` reads each `?session` read of row 2 on stacks of its own (`actRowIsReadEntry`), and each of those is a read unit apart from the same entry's phases: the entry `r02-get-<x>` runs its phases in `r02-get` and its reads in `reads-get`.
+The family runs in each shard that holds one of its read units or its own unit, and reads there only the entries whose read unit that shard holds.
+Its own unit stands for its readers outside those entries, `label-filter`, `boundary-removed` and `unchanged-readers` (`actRowRunLegacyReaders`), which run only in `reads-get`.
 `TestIdentifierRefusalsLive` leaves out each unit outside its shard by that assignment, never by a `-run` pattern, so the unit has no subtest and no SKIP line.
-The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefusalsShardAssignment` holds the two lists equal, every rule to registered units, no unit to two rules and no shard empty.
+The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefusalsShardAssignment` holds the two lists equal, every rule to registered units, no unit to two rules, no shard empty, and the split of `reads` to the rules over an inventory of its own.
 
 - `r01-post`: the entries whose IDs start `r01-post-`, and the R4 group `github`.
 
@@ -265,7 +268,11 @@ The wrapper holds the same list in `identifier_shards`, and `TestIdentifierRefus
 
 - `r02-head`: the entries `r02-head-`, and the R4 groups `architecture-title`, `architecture-failure`, `broadcast-title`, `delivery-title`, `roster` and `ci-refusal`.
 
-- `r02-get`: the entries `r02-get-`, and the families `reads`, `client`, `upload-clients`, `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`.
+- `r02-get`: the entries `r02-get-`, and the families `client`, `upload-clients`, `reply-controls`, `delivery-acceptance-controls` and `own-session-subscriber-controls`.
+
+- `reads-get`: the read units of the entries `r02-get-`, and the own unit of the family `reads`, so the family's readers outside its entries run here.
+
+- `reads-head`: the read units of the entries `r02-head-`.
 
 - `r02-post`: the entries `r02-post-`, and the families `suggestion-sweep-hold` and `compaction-run`.
 
@@ -341,6 +348,8 @@ bash "$REMOTE" --ref <pushed-head> --namespace builds-linux --project linux \
   --input r01-other.tar.gz=<prefix>/r01-other.tar.gz#<generation>@<sha256> \
   --input r02-head.tar.gz=<prefix>/r02-head.tar.gz#<generation>@<sha256> \
   --input r02-get.tar.gz=<prefix>/r02-get.tar.gz#<generation>@<sha256> \
+  --input reads-get.tar.gz=<prefix>/reads-get.tar.gz#<generation>@<sha256> \
+  --input reads-head.tar.gz=<prefix>/reads-head.tar.gz#<generation>@<sha256> \
   --input r02-post.tar.gz=<prefix>/r02-post.tar.gz#<generation>@<sha256> \
   --input r02-put.tar.gz=<prefix>/r02-put.tar.gz#<generation>@<sha256> \
   --input r02-delete-patch.tar.gz=<prefix>/r02-delete-patch.tar.gz#<generation>@<sha256> \
@@ -373,7 +382,7 @@ The union check fails unless:
 
 The union prints every compared field with its one value (`same in every shard: <field> = <value>`), and every stamped field with each shard's value (`stamped by each Job (<why>): <field>: <shard>=<value> ...`).
 
-A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each family by name and each R4 case by name and P row.
+A failure names each missing or duplicated entry unit by its phase, ID, form, method, pattern, field and branch, each read unit as `read <ID>` with its method, pattern, field and branch, each family by name and each R4 case by name and P row.
 For the removed-builder control, run every shard and the union: each record holds the finding `<n> inventory entries lack a registered builder (first 20): <id> (<method> <pattern> field=<field> branch=<branch>)`, and the union fails naming it and the shards that report it.
 
 ## A killed run's progress
@@ -758,6 +767,8 @@ Each run writes `manifest.json` holding:
 Each run but the union also writes `run-summary.json` into the evidence directory (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`) once `go test` has ended, before the wrapper's verdict, holding:
 
 - `go_test_run`, `non_proof_dev_selector`, `shard`
+
+- `test_seconds`: the seconds `go test` ran, a run its timeout ended included; with the manifest's `build_seconds` it is the run's wall time, so the next split of the shards rests on a measurement.
 
 - `cases_started`: the cases the run started, as the verdict counts them ([Inputs and verdict contract](#inputs-and-verdict-contract))
 

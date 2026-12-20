@@ -99,7 +99,7 @@ func init() {
 	// delivery settings write checks the deploy repository through it (PUT /api/v1/settings/delivery).
 	registerIdentifierWarningSeeder(identifierWarningSeedHook{Name: "actRow-legacy-readers", App: true, Seed: actRowSeedLegacyReaders})
 	registerIdentifierFamily(identifierFamilyHook{
-		Name: "reads", Modes: []string{idRefModeComplete, idRefModeProduction}, Implemented: true, NeedsUpgradedDB: true,
+		Name: identifierReadsFamily, Modes: []string{idRefModeComplete, idRefModeProduction}, Implemented: true, NeedsUpgradedDB: true,
 		Run: actRowRunReads,
 	})
 }
@@ -382,14 +382,22 @@ func actRowStartReadStacks(t *testing.T, h *identifierRefusalsHarness) actRowRea
 	return stacks
 }
 
-// actRowRunReads reads each form of each read entry on W where W mounts the route, on B in
-// complete mode and on the head role, and compares each of the form's two reads W with B, and B
-// with H; production mode, which runs no B, compares W's with P's (actRowCompareReads).
+// actRowIsReadEntry reports whether the reads family reads entry on its own stacks, as a read unit
+// of its own (identifierUnitRead). The row-6 label reads run in label-filter, under the family's own
+// unit.
+func actRowIsReadEntry(entry identifierInventoryEntry) bool {
+	return entry.Row == 2 && entry.Class == entryClassReads
+}
+
+// actRowRunReads reads each form of each read entry the run holds on W where W mounts the route,
+// on B in complete mode and on the head role, and compares each of the form's two reads W with B,
+// and B with H; production mode, which runs no B, compares W's with P's (actRowCompareReads). The
+// readers outside those entries run where the run holds the family's own unit.
 func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 	t.Helper()
 	stacks := actRowStartReadStacks(t, h)
 	for _, entry := range h.Inventory.Entries {
-		if entry.Row != 2 || entry.Class != "reads" {
+		if !actRowIsReadEntry(entry) || !h.Inputs.holds(identifierShardUnit{Kind: identifierUnitRead, Name: entry.ID}) {
 			continue
 		}
 		t.Run(entry.ID, func(t *testing.T) {
@@ -424,9 +432,12 @@ func actRowRunReads(t *testing.T, h *identifierRefusalsHarness) {
 					}
 				})
 			}
+			h.Coverage.recordRead(entry.ID)
 		})
 	}
-	actRowRunLegacyReaders(t, h)
+	if h.Inputs.holds(identifierShardUnit{Kind: identifierUnitFamily, Name: identifierReadsFamily}) {
+		actRowRunLegacyReaders(t, h)
+	}
 }
 
 // actRowCompareReads compares left's read i of its capture's entry and form (actRowReadLabels) with
