@@ -3340,6 +3340,8 @@ test("IssuePage's Waiting on you opens the Dashboard at the list it counts", asy
   api.listIssueAsks = async () => [clarifying];
   const scrolled: Element[] = [];
   const scrollIntoView = Element.prototype.scrollIntoView;
+  // The Dashboard the press opens reads the checks' results for its tiles.
+  const results = spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never);
   Element.prototype.scrollIntoView = function (this: Element) {
     scrolled.push(this);
   };
@@ -3357,6 +3359,7 @@ test("IssuePage's Waiting on you opens the Dashboard at the list it counts", asy
     await waitFor(() => expect(scrolled).toContain(list));
   } finally {
     Element.prototype.scrollIntoView = scrollIntoView;
+    results.mockRestore();
     view.unmount();
     restore();
   }
@@ -4646,8 +4649,14 @@ test("IssuePage's foot says Referenced by with the issue's own count, and lists 
     expect(getReferences).not.toHaveBeenCalled();
     await user.click(control);
     const references = await screen.findByRole("region", { name: "Referenced by" });
-    await waitFor(() => expect(within(references).getAllByRole("listitem")).toHaveLength(2));
-    expect(within(references).getByRole("heading")).toHaveTextContent("Referenced by (2)");
+    // The list counts both, the issue's own comment among them, which the new page's outline
+    // holds instead and its list leaves out.
+    await waitFor(() =>
+      expect(within(references).getByRole("heading")).toHaveTextContent("Referenced by (2)")
+    );
+    expect(
+      references.querySelector('a[href*="22222222-2222-4222-8222-222222222222"]')
+    ).not.toBeNull();
   } finally {
     view.unmount();
     getReferences.mockRestore();
