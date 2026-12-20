@@ -157,6 +157,9 @@ TOOLS = {
     # that stamps a build with the checkout's HEAD or reads its git status.
     "source_tree_git": struct(env = {"LEGION_SOURCE_TREE": "git"}),
     "squawk": struct(path = ["//bazel/tools:squawk"]),
+    # Alpine's OpenSSH client (bazel/tools/alpine_tools.bzl), with the musl loader and the libcrypto
+    # and zlib it loads, for git's pushes over SSH.
+    "ssh": struct(path = ["//bazel/tools:ssh"]),
     # Alpine's ssh-keygen (bazel/tools/alpine_tools.bzl), with the musl loader and libcrypto it loads.
     "ssh_keygen": struct(path = ["//bazel/tools:ssh-keygen"]),
     # Ubuntu 24.04's tmux with the libevent and libutempter it links (bazel/deb, the tmux package):

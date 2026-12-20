@@ -1,4 +1,4 @@
-"""alpine_tools: Alpine's git, curl, openssl, flock and ssh-keygen, each run by the repository's own musl loader.
+"""alpine_tools: Alpine's git, curl, openssl, flock, ssh-keygen and ssh, each run by the repository's own musl loader.
 
 The repository holds every package of bazel/tools/alpine-tools.lock.json for one CPU (x86_64 or
 aarch64), each fetched by its SHA-256 from its copy in the package .github/ci-tools.yaml's
@@ -11,9 +11,10 @@ packages' lib directories alone, so the program reads no loader, library or conf
 Git's system configuration and attributes are off, and its templates, OpenSSL's configuration,
 modules and engines, and the certificate bundle curl, Git and OpenSSL verify with are the
 packages' own (a caller's GIT_TEMPLATE_DIR, OPENSSL_CONF, CURL_CA_BUNDLE, GIT_SSL_CAINFO,
-SSL_CERT_FILE or SSL_CERT_DIR still wins). exec/ is Git's exec
-path: a loader wrapper for each of Git's own programs, Git's shell commands and the shell libraries
-they source as the package holds them.
+SSL_CERT_FILE or SSL_CERT_DIR still wins). ssh alone reads a host file: /etc/ssh/ssh_config, unless
+its caller passes -F, as release-push.sh's push-tag does (-F /dev/null). exec/ is Git's exec path: a
+loader wrapper for each of Git's own programs, Git's shell commands and the shell libraries they
+source as the package holds them.
 
 Fetching runs no program of the host: each helper's kind is read from its first bytes.
 """
@@ -27,6 +28,7 @@ _PROGRAMS = {
     "flock": "flock/usr/bin/flock",
     "git": "git/usr/bin/git",
     "openssl": "openssl/usr/bin/openssl",
+    "ssh": "openssh-client-default/usr/bin/ssh",
     "ssh-keygen": "openssh-keygen/usr/bin/ssh-keygen",
 }
 
@@ -202,5 +204,5 @@ alpine_tools = repository_rule(
         "ci_tools": attr.label(default = "//:.github/ci-tools.yaml", allow_single_file = True, doc = "The tool manifest whose registry: names the package each APK's copy lives in."),
         "lock": attr.label(default = "//bazel/tools:alpine-tools.lock.json", allow_single_file = True),
     },
-    doc = "Alpine's git, curl, openssl, flock and ssh-keygen for one CPU, with the musl loader and libraries they load.",
+    doc = "Alpine's git, curl, openssl, flock, ssh-keygen and ssh for one CPU, with the musl loader and libraries they load.",
 )

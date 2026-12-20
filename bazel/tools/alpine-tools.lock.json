@@ -1,5 +1,5 @@
 {
-  "comment": "Alpine 3.22 main packages behind //bazel/tools:git, :curl, :openssl, :flock and :ssh-keygen, each with every package its programs load at run time (the D: lines of APKINDEX, followed through). bazel/tools/alpine_tools.bzl fetches each by its SHA-256 for x86_64 and aarch64.",
+  "comment": "Alpine 3.22 main packages behind //bazel/tools:git, :curl, :openssl, :flock, :ssh-keygen and :ssh, each with every package its programs load at run time (the D: lines of APKINDEX, followed through). bazel/tools/alpine_tools.bzl fetches each by its SHA-256 for x86_64 and aarch64.",
   "release": "v3.22",
   "packages": {
     "brotli-libs": {"version": "1.1.1-r0", "x86_64": "9e52618457762f65bf273f42d71db8084633a1e9d938ff2611015ba20d44a8cf", "aarch64": "c4ecb26f02ab93c7e41c019c98bf024bd6d90593be308a003bc516806732500e"},
@@ -18,6 +18,7 @@
     "libunistring": {"version": "1.3-r0", "x86_64": "989640e58f7646c0495c3950df36eb7b4df152d8150c2c888f8ab954fed8c908", "aarch64": "6b6631284b25fa28bb9e63f9d423145e96d0f7aeb55a592f5cd5d54fb39380f7"},
     "musl": {"version": "1.2.5-r13", "x86_64": "359890bc7c4dc5fee7a85192de60a471c987e4664767288578beca60a44db2c8", "aarch64": "d616c430bcbe0bf452b7f6ea2669f2cad14e85644a7599f4f495115d021742ef"},
     "nghttp2-libs": {"version": "1.69.0-r0", "x86_64": "d6ee515d30d703e94b55ef9c0a02aea053313f654acbd2c655d18e3907ecb66a", "aarch64": "19db967a36f1e041e96240484d94063354f5c837e36d50daa017c2e96393a5e7"},
+    "openssh-client-default": {"version": "10.0_p1-r12", "x86_64": "8ff9782ea592f20673dc63171524fc1074f732c81ed64b2139c42b2c62255e59", "aarch64": "b4da452b01c268abf2dbba92985cb8afb3e8e4d239532a4a934f4201f694858b"},
     "openssh-keygen": {"version": "10.0_p1-r12", "x86_64": "575b42e5e6122c3a70f50559f09a827e8b68b2dc3ce2da8696291183f215ffd8", "aarch64": "eee7a0f2e210836112fe827a6d78910dd3a5a0db31fc818c17a9b393cc4f642b"},
     "openssl": {"version": "3.5.10-r0", "x86_64": "195c4517c2ce0780179edd05595aa1a1ee188e403d50c0a4e28286f3c3886352", "aarch64": "6b30a1cb80485481837e68044c5af0ff62d20377aaabd10dec96b4a6fe58359a"},
     "pcre2": {"version": "10.46-r1", "x86_64": "e0e0e3c5f3b4a37a77799a7367bb40dd38596be55f56f3bc60f2cb4b584f842c", "aarch64": "7c24699bbfc009e02c23577071a09c80f687c051138f3863eb732eeb45da1f36"},

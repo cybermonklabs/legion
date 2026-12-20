@@ -285,8 +285,8 @@ linux_tool(
     target = "lib",
 )
 
-# Alpine's git, curl, openssl, flock and ssh-keygen, each with the musl loader and every library it
-# loads (alpine_tools.bzl), for the CPU of the target platform.
+# Alpine's git, curl, openssl, flock, ssh-keygen and ssh, each with the musl loader and every
+# library it loads (alpine_tools.bzl), for the CPU of the target platform.
 [
     linux_tool(
         name = name,
@@ -299,6 +299,7 @@ linux_tool(
         "flock",
         "git",
         "openssl",
+        "ssh",
         "ssh-keygen",
     ]
 ]
@@ -368,6 +369,7 @@ linux_tool(
         "source_tree": [],
         "source_tree_git": [],
         "squawk": ["squawk"],
+        "ssh": [],
         "ssh_keygen": [],
         "tmux": [],
         "uv": ["uv"],

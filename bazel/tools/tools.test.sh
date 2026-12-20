@@ -19,14 +19,15 @@
 #   (GOPROXY=file://...), every module of the workspace and the nats-server releases
 #   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
-# - for git, curl, openssl, flock and ssh_keygen: each is the pinned Alpine release, run by the
+# - for git, curl, openssl, flock, ssh_keygen and ssh: each is the pinned Alpine release, run by the
 #   repository's musl loader, and does the work the repository's tests ask of it: git initializes
 #   a repository from its own templates, commits, applies a patch, lists tracked and untracked
 #   files, reads a commit's parent and diffs two commits, starts its own helper programs from its
 #   declared exec path (git-remote-https, which loads libcurl and OpenSSL), and reads no system
 #   configuration; curl reads a file URL and reaches TLS; openssl writes random bytes, a SHA-256
 #   and an RSA key; flock takes, refuses and releases an exclusive lock; ssh-keygen writes an
-#   ed25519 key and reads its public half back;
+#   ed25519 key and reads its public half back; ssh names its release and the pinned OpenSSL it
+#   loads, and runs its transport against a ProxyCommand peer that sends a banner and a bad packet;
 # - for go_notices: the same workspace modules and the pinned go-licenses module download from the
 #   notices proxy, while a module absent from that proxy fails;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
@@ -379,6 +380,30 @@ case $tool in
     read -r derived_kind derived_key _ <<<"$derived"
     [ "$derived_kind $derived_key" = "$kind $key" ] || fail "ssh-keygen -y read back '$derived', not the public key $kind $key"
     echo "tools.test.sh ssh_keygen: $found wrote an ed25519 key and read its public half back"
+    ;;
+  ssh)
+    found=$(declared ssh)
+    # -V names OpenSSH's release (Alpine's 10.0_p1-r12 carries the 10.0p2 fix release) and the
+    # OpenSSL release it loaded: the pinned libcrypto3.
+    prints 10.0p2 ssh -V
+    prints 3.5.10 ssh -V
+    # The connection release-push.sh's push-tag makes, with no network: a ProxyCommand peer that
+    # sends an SSH banner, then a packet whose length field is impossible, and keeps reading until
+    # ssh hangs up. ssh reads the banner, starts its key exchange and gives up on the packet, so it
+    # ran its transport against the peer it was given.
+    peer=$TEST_TMPDIR/ssh-peer
+    printf '%s\n' '#!/bin/sh' "printf 'SSH-2.0-control\\r\\n\\377\\377\\377\\377\\377\\377\\377\\377'" 'exec cat >/dev/null' >"$peer"
+    chmod +x "$peer"
+    set +e
+    out=$(ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes \
+      -o UserKnownHostsFile=/dev/null -o GlobalKnownHostsFile=/dev/null \
+      -o "ProxyCommand=$peer" control.invalid true 2>&1)
+    rc=$?
+    set -e
+    [ "$rc" = 255 ] || fail "ssh through a peer that sends a bad packet exited $rc, not 255: $out"
+    [[ $out == *"UNKNOWN port 65535"* ]] || fail "ssh through its ProxyCommand peer printed '$out', which names no connection to that peer"
+    [[ $out != *"Broken pipe"* ]] || fail "the ProxyCommand peer hung up before ssh read its packet: $out"
+    echo "tools.test.sh ssh: $found loaded OpenSSL 3.5.10 and gave up on its peer's bad packet: $out"
     ;;
   go | go_notices)
     declared go >/dev/null

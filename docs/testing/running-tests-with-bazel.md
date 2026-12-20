@@ -150,7 +150,7 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   The wrapper sets `CC` and `CXX` to that script, `LEGION_ZIG` to the binary and `CGO_ENABLED=1`, so cgo compiles and links with Zig's headers and glibc stubs, and neither a host C compiler nor a build without cgo stands in.
   A target whose go command builds packages with cgo names it beside `go`, as `//packages/daemon/internal/fault:fault_test` does for its boundary inventory.
 
-- `curl`, `flock`, `git`, `openssl` and `ssh_keygen` declare Alpine 3.22's programs of those names (`bazel/tools/alpine_tools.bzl`, the packages and their SHA-256 in `bazel/tools/alpine-tools.lock.json`), each with the musl loader and every library it loads, for the target's CPU.
+- `curl`, `flock`, `git`, `openssl`, `ssh` and `ssh_keygen` declare Alpine 3.22's programs of those names (`bazel/tools/alpine_tools.bzl`, the packages and their SHA-256 in `bazel/tools/alpine-tools.lock.json`), each with the musl loader and every library it loads, for the target's CPU.
   Each wrapper runs its program through that loader with the packages' own libraries, configuration, certificate bundle and, for git, templates and exec path, so no host library or system git configuration is read.
 
 - `go` declares `//bazel/tools:go`, with the complete SDK selected by `go.work`, not only the `go` executable.

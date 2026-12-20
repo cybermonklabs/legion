@@ -140,11 +140,12 @@ def release_targets():
         ],
     )
 
-    # Job test-arm64: push-tag's pinned host keys against GitHub itself. Its host-key cases push
-    # over SSH to github.com:22, and its pinned-keys case asks GitHub's API (gh api meta), each
-    # where the network reaches them: requires-network, so its result is never reused from the
-    # cache.
-    harness_test(
+    # Job test-arm64: push-tag's pinned host keys against GitHub itself, with the pinned git,
+    # ssh-keygen and ssh (bazel/tools/alpine_tools.bzl) the seed repository, the throwaway deploy
+    # key and the push need. Its host-key cases push over SSH to github.com:22, and its pinned-keys
+    # case asks GitHub's API (gh api meta), each where the network reaches them: requires-network,
+    # so its result is never reused from the cache.
+    tool_harness_test(
         name = "release_push_host_keys_test",
         src = "release-push-host-keys.test.sh",
         data = [
@@ -153,6 +154,11 @@ def release_targets():
             "//:.github/private-names.toml",
         ],
         tags = ["requires-network"],
+        tools = [
+            "git",
+            "ssh",
+            "ssh_keygen",
+        ],
     )
 
     # Job test-arm64: the release version bump.
