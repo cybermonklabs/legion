@@ -3,6 +3,9 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"reflect"
 	"testing"
 	"time"
 
@@ -17,7 +20,10 @@ import (
 // from what it read: the sequence of every event of one batch, on each kind of owner, continues
 // the owner's last_seq without a gap and leaves last_seq at the last one; an issue's updated_at is
 // the greater of what it held and its event's created_at; and the appended event the callback
-// hands back is the row the table holds.
+// hands back is the row the table holds. Then one event of each kind of owner, and one with none,
+// is appended alone: its owner's row moves as the batch moved it (an issue's newest event pair
+// too), no other owner row moves, and the insert names the update of its owner's table alone, so
+// it writes no row of the other two, and an ownerless event's names none.
 func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -125,6 +131,147 @@ func TestDerivedEventSequencesAndOwnerRowsMatchTheRowsAppended(t *testing.T) {
 	if !futureAfter.Equal(futureUpdatedAt) {
 		t.Errorf("DV-2 updated_at = %s, want the later %s it held, kept by greatest()", futureAfter, futureUpdatedAt)
 	}
+
+	log := &statementLog{}
+	traced := storetest.TracedStore(t, database, log).Pool
+	for _, owner := range []struct {
+		kind  string
+		event model.Event
+		// row is the owner's row in ownerRows, and update the update of its table the insert names;
+		// both are empty for an ownerless event.
+		row, update string
+	}{
+		{"issue", model.Event{IssueKey: new("DV-1"), Type: "test.alone.issue", Actor: alice, Payload: map[string]any{}}, "issue DV-1", "update issues"},
+		{"artifact", model.Event{ArtifactID: new(artifactID), Type: "test.alone.artifact", Actor: alice, Payload: map[string]any{}}, "artifact " + artifactID, "update artifacts"},
+		{"project", model.Event{ProjectKey: new("DV"), Type: "test.alone.project", Actor: alice, Payload: map[string]any{}}, "project DV", "update projects"},
+		{"none", model.Event{Type: "priority.updated", Actor: alice, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityCreated}}, "", ""},
+	} {
+		t.Run(owner.kind, func(t *testing.T) {
+			before := ownerRows(t, database)
+			since := log.mark()
+			tx, err := traced.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin: %v", err)
+			}
+			defer tx.Rollback(ctx)
+			var event model.Event
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				return broker.QueueAppend(b, owner.event, func(written model.Event) { event = written })
+			}); err != nil {
+				t.Fatalf("append the %s event: %v", owner.kind, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit: %v", err)
+			}
+			if inserts := log.count(since, "insert into events"); inserts != 1 {
+				t.Fatalf("the append sent %d inserts into events, want 1", inserts)
+			}
+			for _, update := range []string{"update issues", "update artifacts", "update projects"} {
+				want := 0
+				if update == owner.update {
+					want = 1
+				}
+				if got := log.count(since, update); got != want {
+					t.Errorf("the append of an event whose owner is %s sent %d statements naming %q, want %d", owner.kind, got, update, want)
+				}
+			}
+			var seq int
+			var createdAt time.Time
+			if err := database.Pool.QueryRow(ctx, `select seq, created_at from events where id = $1`, event.ID).Scan(&seq, &createdAt); err != nil {
+				t.Fatalf("read the %s event: %v", owner.kind, err)
+			}
+			if seq != event.Seq || !createdAt.Equal(event.CreatedAt) {
+				t.Errorf("the %s event was appended as seq %d at %s and stored as seq %d at %s", owner.kind, event.Seq, event.CreatedAt, seq, createdAt)
+			}
+			want := maps.Clone(before)
+			if owner.row == "" {
+				if event.Seq != 0 {
+					t.Errorf("the ownerless event took seq %d, want 0", event.Seq)
+				}
+			} else {
+				row, ok := before[owner.row]
+				if !ok {
+					t.Fatalf("no owner row %q", owner.row)
+				}
+				if event.Seq != row.lastSeq+1 {
+					t.Errorf("the %s event took seq %d, want one past its owner's last_seq %d", owner.kind, event.Seq, row.lastSeq)
+				}
+				row.lastSeq = event.Seq
+				if owner.kind == "issue" {
+					at, eventSeq := event.CreatedAt.UnixMicro(), int64(event.Seq)
+					row.lastEventAt, row.lastEventSeq = &at, &eventSeq
+					if *row.updatedAt < at {
+						row.updatedAt = &at
+					}
+				}
+				want[owner.row] = row
+			}
+			if after := ownerRows(t, database); !reflect.DeepEqual(after, want) {
+				for key, row := range after {
+					if !reflect.DeepEqual(row, want[key]) {
+						t.Errorf("after the %s event, %s holds %s, want %s", owner.kind, key, row, want[key])
+					}
+				}
+				if len(after) != len(want) {
+					t.Errorf("after the %s event the owner tables hold %d rows, want %d", owner.kind, len(after), len(want))
+				}
+			}
+		})
+	}
+}
+
+// ownerRow is one owner row as an append can move it: its last_seq, and for an issue its newest
+// event pair and updated_at, each time in microseconds since the epoch (nil for none, and for an
+// artifact or a project row); rest is every other column, as the row's JSON.
+type ownerRow struct {
+	lastSeq                              int
+	lastEventAt, lastEventSeq, updatedAt *int64
+	rest                                 string
+}
+
+func (r ownerRow) String() string {
+	shown := func(p *int64) string {
+		if p == nil {
+			return "null"
+		}
+		return fmt.Sprint(*p)
+	}
+	return fmt.Sprintf("{last_seq %d, last_event_at %s, last_event_at_seq %s, updated_at %s, %s}",
+		r.lastSeq, shown(r.lastEventAt), shown(r.lastEventSeq), shown(r.updatedAt), r.rest)
+}
+
+// ownerRows is every row of the three owner tables, keyed "issue <key>", "artifact <id>" and
+// "project <key>".
+func ownerRows(t *testing.T, database *store.Store) map[string]ownerRow {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select 'issue ' || key, last_seq,
+		       (extract(epoch from last_event_at) * 1000000)::bigint, last_event_at_seq,
+		       (extract(epoch from updated_at) * 1000000)::bigint,
+		       (to_jsonb(i) - 'last_seq' - 'last_event_at' - 'last_event_at_seq' - 'updated_at')::text
+		from issues i
+		union all
+		select 'artifact ' || id::text, last_seq, null, null, null, (to_jsonb(a) - 'last_seq')::text from artifacts a
+		union all
+		select 'project ' || key, last_seq, null, null, null, (to_jsonb(p) - 'last_seq')::text from projects p
+	`)
+	if err != nil {
+		t.Fatalf("read the owner rows: %v", err)
+	}
+	defer rows.Close()
+	owners := map[string]ownerRow{}
+	for rows.Next() {
+		var key string
+		var row ownerRow
+		if err := rows.Scan(&key, &row.lastSeq, &row.lastEventAt, &row.lastEventSeq, &row.updatedAt, &row.rest); err != nil {
+			t.Fatalf("scan an owner row: %v", err)
+		}
+		owners[key] = row
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the owner rows: %v", err)
+	}
+	return owners
 }
 
 // An ask.opened event's payload records the event's own id (opened_event_id), which the batch

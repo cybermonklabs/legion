@@ -227,12 +227,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// One statement takes the next sequence from the owner row and advances the row to the event
 	// it inserted. Every statement of a data-modifying CTE reads one snapshot, so the insert reads
 	// last_seq as the statements before it left it, and the owner's update writes the very
-	// sequence the insert took. Only the owner the event names matches a row: the other two keys
-	// are null, and an ownerless event (a session-addressed message or a priority's write) takes
-	// sequence 0 and advances nothing. The thread_logins the payload names are read in the same
-	// snapshot, which holds every write the transaction made before it, and so is the last_seq a
-	// payload that carries the owner row names (ownerLastSeqPayload): it reads nextOwnerSeq, the
-	// expression the event's own seq reads, so the payload records the sequence the event took.
+	// sequence the insert took. It names the update of the owner's table alone (ownerAdvance), and
+	// an ownerless event (a session-addressed message or a priority's write) takes sequence 0 and
+	// advances nothing. The thread_logins the payload names are read in the same snapshot, which
+	// holds every write the transaction made before it, and so is the last_seq a payload that
+	// carries the owner row names (ownerLastSeqPayload): it reads nextOwnerSeq, the expression the
+	// event's own seq reads, so the payload records the sequence the event took.
 	// An issue's update also writes the event's created_at and seq as the row's last_event_at and
 	// last_event_at_seq (20261125143901), in the same statement, so the pair names last_seq's own
 	// event wherever this release wrote last_seq, and the priorities read takes its newest event
@@ -274,15 +274,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 				case when $4 = 'message.withdrawn' then now() end)
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at,
 				`+storedRankRevision+` as rank_revision
-		), issue as (
-			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
-				updated_at = greatest(issues.updated_at, appended.created_at)
-			from appended where issues.key = $1
-		), artifact as (
-			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
-		), project as (
-			update projects set last_seq = appended.seq from appended where projects.key = $3
-		)
+		)`+ownerAdvance(e)+`
 		select id, seq, created_at, thread_logins, closed_at, rank_revision from appended
 	`, args...).QueryRow(func(row pgx.Row) error {
 		var threadLogins []string
@@ -330,6 +322,30 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		})
 	}
 	return nil
+}
+
+// ownerAdvance is the CTE of QueueAppendWithLogins's insert that advances e's owner row to the
+// appended event, empty for an ownerless event. It names only the owner's table: an event has one
+// owner at most (eventOwnerKey), and an update of another owner table would match no row yet fire
+// that table's statement triggers.
+func ownerAdvance(e model.Event) string {
+	switch {
+	case e.IssueKey != nil:
+		return `, issue as (
+			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
+				updated_at = greatest(issues.updated_at, appended.created_at)
+			from appended where issues.key = $1
+		)`
+	case e.ArtifactID != nil:
+		return `, artifact as (
+			update artifacts set last_seq = appended.seq from appended where artifacts.id = $2
+		)`
+	case e.ProjectKey != nil:
+		return `, project as (
+			update projects set last_seq = appended.seq from appended where projects.key = $3
+		)`
+	}
+	return ""
 }
 
 // SessionAccessChannel is the Postgres channel each write of what the session content rule reads
