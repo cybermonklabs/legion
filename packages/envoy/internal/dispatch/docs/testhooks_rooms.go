@@ -11,6 +11,8 @@ import (
 	"time"
 	"weak"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -167,6 +169,8 @@ type testHooks struct {
 	pauses map[livePauseKey]*livePause
 	// taskProgress is the task progress worker's state (testhooks_task_progress.go).
 	taskProgress *taskProgressWorker
+	// diagSeq numbers the row 1638 diagnostic's held writes and snapshots (diagSeqNext).
+	diagSeq int64
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -590,4 +594,276 @@ func (h *testHooks) parkLiveWrite(logger *slog.Logger, artifactID string, point 
 	close(pause.parked)
 	<-pause.released
 	logTo(logger).Info("dispatch: test hook released a live document write", "room", artifactID, "point", string(point))
+}
+
+// The row 1638 diagnostic: lines that start "dispatch row1638-diag:", written only under the test
+// hooks. They time each step of an append of a held room's browser updates, read the process's
+// pools at those steps and where a flush's wait ends, and snapshot what the test's database is
+// doing from a connection of their own. Each is a log line or runs apart from its caller, so a
+// test's verdict does not depend on them.
+
+const diagTimeLayout = "15:04:05.000000"
+
+func diagMS(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+func diagClock(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(diagTimeLayout)
+}
+
+func (h *testHooks) diagSeqNext() int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.diagSeq++
+	return h.diagSeq
+}
+
+func (h *testHooks) holdArmed(room string) (until time.Time, armed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	until, armed = h.holds[room]
+	return until, armed
+}
+
+func diagPoolStat(stat *pgxpool.Stat) string {
+	if stat == nil {
+		return "unopened"
+	}
+	return fmt.Sprintf("total=%d acquired=%d idle=%d constructing=%d max=%d acquires=%d empty_acquires=%d empty_acquire_wait_ms=%.3f acquire_ms=%.3f canceled_acquires=%d new_conns=%d",
+		stat.TotalConns(), stat.AcquiredConns(), stat.IdleConns(), stat.ConstructingConns(), stat.MaxConns(),
+		stat.AcquireCount(), stat.EmptyAcquireCount(), diagMS(stat.EmptyAcquireWaitTime()), diagMS(stat.AcquireDuration()),
+		stat.CanceledAcquireCount(), stat.NewConnsCount())
+}
+
+// diagPools is the process's shared, document-rooms and room-appends pools' counts, as log
+// attributes.
+func (s *Service) diagPools() []any {
+	if s.store == nil || s.store.Pool == nil {
+		return nil
+	}
+	rooms, appends := s.store.Pool.RoomPoolStats()
+	return []any{"pool_shared", diagPoolStat(s.store.Pool.Stat()), "pool_rooms", diagPoolStat(rooms), "pool_room_appends", diagPoolStat(appends)}
+}
+
+// diagAskerFlushEnded logs where this process's wait for the other processes' answers to its
+// flush of room ended; where it gave up, it also snapshots the database and samples its pools
+// every 50 ms for 1.5 s.
+func (s *Service) diagAskerFlushEnded(room, kind string, missing []string, waited time.Duration) {
+	if s.hooks == nil || kind != roomQueryFlush {
+		return
+	}
+	outcome := "answered"
+	if len(missing) > 0 {
+		outcome = "gave up"
+	}
+	s.log().Info("dispatch row1638-diag: asker flush wait ended",
+		append([]any{"room", room, "outcome", outcome, "missing", missing, "waited_ms", diagMS(waited)}, s.diagPools()...)...)
+	if len(missing) == 0 {
+		return
+	}
+	s.diagSnapshot("asker flush gave up", room)
+	go func() {
+		started := time.Now()
+		tick := time.NewTicker(50 * time.Millisecond)
+		defer tick.Stop()
+		for range 30 {
+			<-tick.C
+			s.log().Info("dispatch row1638-diag: asker pool sample",
+				append([]any{"room", room, "since_give_up_ms", diagMS(time.Since(started))}, s.diagPools()...)...)
+		}
+	}()
+}
+
+// diagAnswererFlushEnded logs where this process's wait to answer another process's flush of a
+// room it holds a persistence hold for ended, and snapshots the database.
+func (s *Service) diagAnswererFlushEnded(room, asker string, waiting int, err error) {
+	if s.hooks == nil {
+		return
+	}
+	if _, armed := s.hooks.holdArmed(room); !armed {
+		return
+	}
+	outcome := "stored"
+	if err != nil {
+		outcome = "not stored"
+	}
+	s.log().Info("dispatch row1638-diag: answerer flush wait ended",
+		append([]any{"room", room, "asker", asker, "outcome", outcome, "waiting", waiting}, s.diagPools()...)...)
+	s.diagSnapshot("answerer flush wait ended", room)
+}
+
+type heldWriteTraceKey struct{}
+
+// heldWriteTrace logs the steps of one append of a held room's browser updates
+// (StoreUpdateStored, appendRoomTx).
+type heldWriteTrace struct {
+	service *Service
+	room    string
+	write   int64
+	holdEnd time.Time
+	last    time.Time
+}
+
+// traceHeldWrite starts the trace of an append of room's updates whose persistence hold has
+// just been waited out, where a hold was armed for room, and logs its first step.
+func (s *Service) traceHeldWrite(ctx context.Context, room string) context.Context {
+	if s.hooks == nil {
+		return ctx
+	}
+	until, armed := s.hooks.holdArmed(room)
+	if !armed {
+		return ctx
+	}
+	now := time.Now()
+	trace := &heldWriteTrace{service: s, room: room, write: s.hooks.diagSeqNext(), holdEnd: now, last: now}
+	trace.step("hold ended", "hold_until", diagClock(&until), "after_hold_until_ms", diagMS(now.Sub(until)))
+	return context.WithValue(ctx, heldWriteTraceKey{}, trace)
+}
+
+func heldWriteTraceFrom(ctx context.Context) *heldWriteTrace {
+	trace, _ := ctx.Value(heldWriteTraceKey{}).(*heldWriteTrace)
+	return trace
+}
+
+func (t *heldWriteTrace) step(name string, attrs ...any) {
+	if t == nil {
+		return
+	}
+	now := time.Now()
+	args := append([]any{"room", t.room, "write", t.write, "since_hold_end_ms", diagMS(now.Sub(t.holdEnd)), "since_last_step_ms", diagMS(now.Sub(t.last))}, attrs...)
+	t.last = now
+	t.service.log().Info("dispatch row1638-diag: held write "+name, append(args, t.service.diagPools()...)...)
+}
+
+// committed logs the append's commit and snapshots the database.
+func (t *heldWriteTrace) committed(first, last int64) {
+	if t == nil {
+		return
+	}
+	t.step("committed", "versions", fmt.Sprintf("%d..%d", first, last))
+	t.service.diagSnapshot("held write committed", t.room)
+}
+
+// diagSnapshot logs, from a connection of its own that it opens and closes, what the test's
+// database is doing: every other backend of the database (pg_stat_activity), every lock not
+// granted with the backends that block it (pg_blocking_pids), and every lock on room's document
+// lock key. It runs apart, so its caller waits for none of it.
+func (s *Service) diagSnapshot(event, room string) {
+	if s.hooks == nil || s.store == nil || s.store.Pool == nil {
+		return
+	}
+	config := s.store.Pool.Config().ConnConfig
+	config.Tracer = nil
+	if config.RuntimeParams == nil {
+		config.RuntimeParams = map[string]string{}
+	}
+	config.RuntimeParams["application_name"] = "row1638-diag"
+	asked := time.Now()
+	logger := s.log().With("room", room, "event", event, "snapshot", s.hooks.diagSeqNext())
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, err := pgx.ConnectConfig(ctx, config)
+		if err != nil {
+			logger.Info("dispatch row1638-diag: snapshot failed", "asked", diagClock(&asked), "error", err)
+			return
+		}
+		defer func() {
+			closing, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = conn.Close(closing)
+		}()
+		logger.Info("dispatch row1638-diag: snapshot connected", "asked", diagClock(&asked), "connect_ms", diagMS(time.Since(asked)))
+		backends, err := diagActivity(ctx, conn, logger)
+		if err != nil {
+			logger.Info("dispatch row1638-diag: snapshot failed", "part", "pg_stat_activity", "error", err)
+		}
+		ungranted, err := diagUngrantedLocks(ctx, conn, logger)
+		if err != nil {
+			logger.Info("dispatch row1638-diag: snapshot failed", "part", "ungranted pg_locks", "error", err)
+		}
+		roomLocks, err := diagRoomLocks(ctx, conn, logger, room)
+		if err != nil {
+			logger.Info("dispatch row1638-diag: snapshot failed", "part", "room lock", "error", err)
+		}
+		logger.Info("dispatch row1638-diag: snapshot done", "backends", backends, "ungranted_locks", ungranted, "room_locks", roomLocks, "since_asked_ms", diagMS(time.Since(asked)))
+	}()
+}
+
+func diagActivity(ctx context.Context, conn *pgx.Conn, logger *slog.Logger) (int, error) {
+	rows, err := conn.Query(ctx, `select pid, coalesce(application_name, ''), coalesce(state, ''), xact_start, query_start,
+		coalesce(wait_event_type, ''), coalesce(wait_event, ''), left(coalesce(query, ''), 80)
+		from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() order by pid`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var pid int32
+		var application, state, waitType, wait, query string
+		var xactStart, queryStart *time.Time
+		if err := rows.Scan(&pid, &application, &state, &xactStart, &queryStart, &waitType, &wait, &query); err != nil {
+			return count, err
+		}
+		count++
+		logger.Info("dispatch row1638-diag: snapshot activity", "pid", pid, "application_name", application, "state", state,
+			"xact_start", diagClock(xactStart), "query_start", diagClock(queryStart), "wait_event_type", waitType, "wait_event", wait, "query", query)
+	}
+	return count, rows.Err()
+}
+
+func diagUngrantedLocks(ctx context.Context, conn *pgx.Conn, logger *slog.Logger) (int, error) {
+	rows, err := conn.Query(ctx, `select l.pid, l.locktype, l.mode, coalesce(l.relation::int8, 0), coalesce(l.classid::int8, 0),
+		coalesce(l.objid::int8, 0), pg_blocking_pids(l.pid)
+		from pg_locks l
+		where not l.granted and (l.database is null or l.database = (select oid from pg_database where datname = current_database()))
+		order by l.pid`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var pid int32
+		var lockType, mode string
+		var relation, classID, objID int64
+		var blockers []int32
+		if err := rows.Scan(&pid, &lockType, &mode, &relation, &classID, &objID, &blockers); err != nil {
+			return count, err
+		}
+		count++
+		logger.Info("dispatch row1638-diag: snapshot ungranted lock", "pid", pid, "locktype", lockType, "mode", mode,
+			"relation", relation, "classid", classID, "objid", objID, "blocked_by", fmt.Sprint(blockers))
+	}
+	return count, rows.Err()
+}
+
+// diagRoomLocks logs each lock, granted or not, on the advisory lock key an append takes for
+// room (pg_advisory_lock(hashtext(room)), appendRoomTx).
+func diagRoomLocks(ctx context.Context, conn *pgx.Conn, logger *slog.Logger, room string) (int, error) {
+	rows, err := conn.Query(ctx, `select l.pid, l.granted, l.mode
+		from pg_locks l
+		where l.locktype = 'advisory' and l.objsubid = 1
+		and ((l.classid::int8 << 32) | l.objid::int8) = hashtext($1)::int8
+		and l.database = (select oid from pg_database where datname = current_database())
+		order by l.granted desc, l.pid`, room)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	count := 0
+	for rows.Next() {
+		var pid int32
+		var granted bool
+		var mode string
+		if err := rows.Scan(&pid, &granted, &mode); err != nil {
+			return count, err
+		}
+		count++
+		logger.Info("dispatch row1638-diag: snapshot room lock", "pid", pid, "granted", granted, "mode", mode)
+	}
+	return count, rows.Err()
 }

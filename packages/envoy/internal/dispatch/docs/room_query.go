@@ -288,6 +288,7 @@ func (r *roomQueries) askRead(ctx context.Context, read roomMembersRead, room, k
 		r.service.log().Warn("dispatch: other processes did not answer a document room query in time; going on without them",
 			"room", room, "kind", kind, "members", missing, "waited", r.service.clock.Now().Sub(started))
 	}
+	r.service.diagAskerFlushEnded(room, kind, missing, r.service.clock.Now().Sub(started))
 	for _, answer := range answers {
 		if answer.tooLarge {
 			r.service.log().Warn("dispatch: another process's room holds more not-yet-stored updates than one query shares; judging without them",
@@ -412,7 +413,9 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 			defer done()
 			flushed, cancel := s.clock.WithTimeout(ctx, r.answerWait())
 			defer cancel()
-			if err := awaitStored(flushed, s.instanceOf(live), classes); err != nil {
+			err := awaitStored(flushed, s.instanceOf(live), classes)
+			s.diagAnswererFlushEnded(query.Room, query.Sender, len(classes), err)
+			if err != nil {
 				r.service.log().Warn("dispatch: a document room's updates were not stored in time to answer another process's flush; it is left unanswered",
 					"room", query.Room, "asker", query.Sender, "waiting", len(classes), "error", err)
 				return

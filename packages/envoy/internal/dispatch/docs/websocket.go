@@ -381,6 +381,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		return true, nil
 	}
 	a.service.hooks.awaitPersistenceHold(ctx, room)
+	ctx = a.service.traceHeldWrite(ctx, room)
 	// An early read of the mark, before the append takes a connection and the document's lock: an
 	// update of an instance that holds one the store never will - the gate refused it, or ygo
 	// logged it unobserved (classifyDrained) - is dropped here as the gate would drop it
@@ -398,6 +399,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			Credit:         class.credit,
 			Observed:       class.observed,
 		}}
+		heldWriteTraceFrom(ctx).step("append started", "batch", false)
 		if _, err := a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates); err != nil {
 			return false, a.service.appendFailed(room, class.instance, err)
 		}
@@ -432,8 +434,10 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 		return false, nil
 	}
 	if class.stored.Load() {
+		heldWriteTraceFrom(ctx).step("found stored by another writer")
 		return true, nil
 	}
+	heldWriteTraceFrom(ctx).step("append started", "batch", true, "through", through)
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor, caller: class}
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
 		// A refusal for the delete or the closed issue starts the close and drops the update,

@@ -175,6 +175,7 @@ func (p *PgVersioned) appendUpdates(ctx context.Context, room string, updates []
 // names no instance.
 func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *RoomFlush, through uint64, credit *UpdateCredit, given []BrowserUpdate, owes bool) (first persistence.Version, err error) {
 	conn, ctx, release, err := p.holdRoom(ctx, room, true, func(ctx context.Context) (*pgxpool.Conn, error) {
+		heldWriteTraceFrom(ctx).step("room lock taken")
 		appends, err := p.store.Pool.RoomAppends()
 		if err != nil {
 			return nil, err
@@ -183,6 +184,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		if err != nil {
 			return nil, fmt.Errorf("acquire document append connection: %w", err)
 		}
+		heldWriteTraceFrom(ctx).step("connection acquired", "pid", conn.Conn().PgConn().PID())
 		return conn, nil
 	})
 	if err != nil {
@@ -270,6 +272,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		return 0, fmt.Errorf("begin document update: %w", err)
 	}
 	defer finish()
+	heldWriteTraceFrom(ctx).step("document lock taken")
 	read, err := gate.result()
 	if err != nil {
 		return 0, err
@@ -357,6 +360,7 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 	}
 	last := plan.last
 	open, stored = false, int64(last)
+	heldWriteTraceFrom(ctx).committed(head+1, int64(last))
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
 			p.afterAppendCommit(room, persistence.Version(version))

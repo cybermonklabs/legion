@@ -6837,7 +6837,20 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := startPair(t, nil)
+	var beforeTheFork string
 	t.Cleanup(func() {
+		if beforeTheFork != "" {
+			naming := func(output string) string {
+				var lines []string
+				for _, line := range strings.Split(output, "\n") {
+					if strings.Contains(line, beforeTheFork) {
+						lines = append(lines, line)
+					}
+				}
+				return strings.Join(lines, "\n")
+			}
+			t.Logf("row1638-diag: before_the_fork's lines of document %s\nA's:\n%s\nB's:\n%s", beforeTheFork, naming(pair.a.Output.String()), naming(pair.b.Output.String()))
+		}
 		if t.Failed() {
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())
 		}
@@ -6871,6 +6884,7 @@ func TestAnAgentWriteSeesEditsInFlightOnTheOtherProcess(t *testing.T) {
 
 	t.Run("before the fork: an edit into a paragraph deleted on the other process is refused", func(t *testing.T) {
 		artifactID, bob, bobsOtherTab := open(t, "Deleted before the agent forks")
+		beforeTheFork = artifactID
 		// B applies and broadcasts bob's delete at once and stores it 300 ms later.
 		pair.b.holdPersistence(t, artifactID, 300*time.Millisecond)
 		deleted := time.Now()
