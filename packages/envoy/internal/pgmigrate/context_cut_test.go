@@ -24,9 +24,10 @@ import (
 type contextCutRig struct {
 	runner, observer *pgx.Conn
 	holder           pgx.Tx
-	// done carries Exec's result. newContextCutRig makes it, buffered for that one result, so it
-	// is never nil.
-	done chan error
+	// done carries Exec's result. A test sets it from goUntilCleanup, so the test's cleanup waits
+	// for the goroutine that uses runner before the cleanup that closes runner runs. It is nil
+	// until then, and a receive on a nil channel blocks, which each wait's select handles.
+	done <-chan error
 }
 
 func newContextCutRig(t *testing.T) *contextCutRig {
@@ -35,7 +36,7 @@ func newContextCutRig(t *testing.T) *contextCutRig {
 	url := testpg.URL(t)
 	runner := connect(t, ctx, url)
 	holderConn := connect(t, ctx, url)
-	rig := &contextCutRig{runner: runner, observer: connect(t, ctx, url), done: make(chan error, 1)}
+	rig := &contextCutRig{runner: runner, observer: connect(t, ctx, url)}
 	if _, err := rig.runner.Exec(ctx, "create table things (kind text)"); err != nil {
 		t.Fatal(err)
 	}
@@ -147,14 +148,14 @@ func TestACancelAfterTheLockWaitEndedIsNoLockTimeout(t *testing.T) {
 	locking := Locking{Clock: fake}
 	cut, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go func() {
-		rig.done <- pgx.BeginFunc(cut, rig.runner, func(tx pgx.Tx) error {
+	rig.done = goUntilCleanup(t, cut, func(cut context.Context) error {
+		return pgx.BeginFunc(cut, rig.runner, func(tx pgx.Tx) error {
 			return locking.Exec(cut, tx, Migration{
 				Name: "0001_added.up.sql",
 				SQL:  "alter table things add column added int; select pg_sleep(60)",
 			}, nil)
 		})
-	}()
+	})
 	rig.watchReads(t, fake, watchInterval(locking.timeout()), rig.runnerWaits(t))
 	if err := rig.holder.Rollback(context.Background()); err != nil {
 		t.Fatalf("end the holder: %v", err)

@@ -1,3 +1,5 @@
+-- replaces: 20261120023712_agent_read_tokens.up.sql sha256:be9b30743b4f161a2f4764281cb5a657db56db3e1d6f6fd386dc2f8338ee0a3f
+--
 -- 20261120023712_agent_read_tokens.up.sql — the personal agent tokens that may only read.
 --
 -- INFRA-4619: a person can mint a personal token narrowed to reading. Dispatch answers such a
@@ -25,9 +27,10 @@
 -- newest first, as agent_tokens_owner_created_at serves it there.
 --
 -- A new table that no earlier release names: nothing existing is read or rewritten, so it rolls
--- (cmd/dispatch/README.md, "Database migrations") and the census answers 0. The identifier is the
--- UTC moment this was written, as `migrationid` requires of every migration past the numbered
--- series.
+-- (`internal/dispatch/store/README.md`). The
+-- identifier is the UTC moment this was written, as `migrationid` requires of every migration
+-- past the numbered series.
+-- replaces: 20261120023712_agent_read_tokens.up.sql sha256:adeb88924474386040b57bdfa38f8c84af1dc0f181a3b4cbf7b520f3aef2c014
 create table agent_read_tokens (
   id uuid primary key default gen_random_uuid(),
   owner text not null,

@@ -1,5 +1,6 @@
 // Command dispatch-readme-guard refuses an edit to the Dispatch server README
-// when the same change also adds a setting, a route, or a mounted path.
+// when the same change also adds a setting, a route, a mounted path, or a
+// migration.
 //
 // On a run that checks a merged range, which the test leg marks with
 // REGISTRY_MODE=merged-range (a merge group, a dispatch of main, the merge bot's
@@ -8,7 +9,9 @@
 // first-parent entry of base..HEAD is a change of its own, judged against the
 // entry below it: a README edit is refused only beside an identity that its own
 // entry adds, not one that an entry ahead of it adds, and an entry that changes
-// only the README is judged without a build, since it can add no identity. The
+// only the README is judged without a build, since it can add no identity. An
+// entry that edits the README is judged though a later entry puts the README
+// back, since each entry is a merged change of its own. The
 // last entry also holds the working tree's edits. Every other run (a pull
 // request's merge commit, a train's dispatch, a branch tip that a dispatch or a
 // person checks) is one change, the working tree against base, since its
@@ -33,11 +36,13 @@ import (
 )
 
 const readme = "packages/envoy/cmd/dispatch/README.md"
+const migrationsDir = "packages/envoy/internal/dispatch/store/migrations/"
 
 const (
 	kindSetting     = "setting"
 	kindRoute       = "route"
 	kindMountedPath = "mounted path"
+	kindMigration   = "migration"
 )
 
 type commandRunner func(dir, name string, args ...string) (stdout []byte, stderr string, exit int)
@@ -159,12 +164,15 @@ func check(base string, stdout io.Writer, command commandRunner, binary binaryRe
 		return nil, commandError(fmt.Sprintf("read base commit %q", base), detail, code)
 	}
 	commit := strings.TrimSpace(string(out))
-	edited, err := readmeDiffers(root, command, commit)
-	if err != nil || !edited {
-		// Only a README edit needs server builds.
-		return nil, err
+	split := os.Getenv("REGISTRY_MODE") == "merged-range"
+	if !split {
+		edited, err := readmeDiffers(root, command, commit)
+		if err != nil || !edited {
+			// Only a README edit needs server builds.
+			return nil, err
+		}
 	}
-	steps, err := changeSteps(root, commit, command, os.Getenv("REGISTRY_MODE") == "merged-range")
+	steps, err := changeSteps(root, commit, command, split)
 	if err != nil {
 		return nil, err
 	}
@@ -183,6 +191,11 @@ func check(base string, stdout io.Writer, command commandRunner, binary binaryRe
 	for _, s := range steps {
 		if !s.editsREADME || s.onlyREADME {
 			continue
+		}
+		// Only a README edit needs the migration list and the two server builds.
+		migrations, err := addedMigrations(root, command, s.before, s.after)
+		if err != nil {
+			return nil, err
 		}
 		beforeBin, err := binary(s.before)
 		if err != nil {
@@ -203,7 +216,7 @@ func check(base string, stdout io.Writer, command commandRunner, binary binaryRe
 		if !compareMounted {
 			fmt.Fprintf(stdout, "dispatch-readme-guard: mounted paths were not compared because the %s binary predates mounted-paths.\n", label(s.before))
 		}
-		var added []string
+		added := migrations
 		for id := range after {
 			if id.kind == kindMountedPath && !compareMounted {
 				continue
@@ -242,13 +255,34 @@ func readmeDiffers(root string, command commandRunner, from string, to ...string
 	return false, commandError("git diff for "+readme, detail, code)
 }
 
-// changeSteps lists the changes to judge, which the caller has found edit the
-// README between commit and the working tree. Unless the run splits a merged
-// range (split), that is one change, unnamed: the working tree against commit.
-// A run that splits lists the entries of commit..HEAD along the first parent,
-// one entry or many, each against the one below it, with whether each edits the
-// README and whether that is all it changes. A merged range with no entry, where
-// HEAD is commit and the edit is the working tree's alone, is the one change too.
+// addedMigrations lists the migrations a change adds, from before to after, or
+// to the working tree where after is "", each as the identity a refusal names.
+func addedMigrations(root string, command commandRunner, before, after string) ([]string, error) {
+	args := []string{"-C", root, "diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", before}
+	if after != "" {
+		args = append(args, after)
+	}
+	out, detail, code := command("", "git", append(args, "--", migrationsDir)...)
+	if code != 0 {
+		return nil, commandError("git diff for "+migrationsDir, detail, code)
+	}
+	var added []string
+	for name := range strings.SplitSeq(string(out), "\x00") {
+		if name != "" {
+			added = append(added, identity{kind: kindMigration, path: filepath.Base(name)}.String())
+		}
+	}
+	return added, nil
+}
+
+// changeSteps lists the changes to judge. Unless the run splits a merged range
+// (split), that is one change, unnamed: the working tree against commit, which
+// the caller has found edits the README. A run that splits lists the entries of
+// commit..HEAD along the first parent, one entry or many, each against the one
+// below it, with whether each edits the README and whether that is all it
+// changes, whatever the README reads at HEAD. A merged range with no entry,
+// where HEAD is commit and any edit is the working tree's alone, is the one
+// change too, where that edit touches the README.
 func changeSteps(root, commit string, command commandRunner, split bool) ([]step, error) {
 	whole := []step{{before: commit, after: "", editsREADME: true}}
 	if !split {
@@ -260,6 +294,10 @@ func changeSteps(root, commit string, command commandRunner, split bool) ([]step
 	}
 	entries := strings.Fields(string(out))
 	if len(entries) == 0 {
+		edited, err := readmeDiffers(root, command, commit)
+		if err != nil || !edited {
+			return nil, err
+		}
 		return whole, nil
 	}
 	steps := make([]step, 0, len(entries))

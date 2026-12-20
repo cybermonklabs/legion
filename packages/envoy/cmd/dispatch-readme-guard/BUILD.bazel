@@ -52,16 +52,17 @@ harness_test(
 )
 
 # Job test-arm64: the server README guard: this command with `--base`, the commit the change lands
-# onto (LEGION_BASE_SHA), from packages/envoy. Where the server README is unchanged since the base,
-# the command passes without reading a server. Otherwise, on a run that checks a merged range
+# onto (LEGION_BASE_SHA), from packages/envoy. On a run that checks a merged range
 # (REGISTRY_MODE=merged-range, which ci-leg.sh exports on a merge group, a dispatch of main and the
-# merge bot's group route), it judges each first-parent entry of base..HEAD on its own: for each
-# entry that edits the README and changes more than the README, it reads the server below the entry
-# and at the entry, and refuses the edit beside a new setting, route or mounted path that the entry
-# adds, naming the entry's commit and subject. On every other run (REGISTRY_MODE=head, or none
-# outside CI) it judges the whole range as one change: the server at the base against the server at
-# the head. It exits 2 where it could not judge. The servers are declared builds, so the step runs no
-# go: the head's is //packages/envoy/cmd/dispatch, and each revision below it is a cached action of
+# merge bot's group route), it judges each first-parent entry of base..HEAD on its own, whatever
+# the README reads at HEAD: for each entry that edits the README and changes more than the README,
+# it reads the server below the entry and at the entry, and refuses the edit beside a new setting,
+# route, mounted path or migration that the entry adds, naming the entry's commit and subject. On
+# every other run (REGISTRY_MODE=head, or none outside CI) it judges the whole range as one change,
+# and where the server README is unchanged since the base it passes without reading a server;
+# otherwise it compares the server at the base with the server at the head. It exits 2 where it
+# could not judge. The servers are declared builds, so the step runs no go: the head's is
+# //packages/envoy/cmd/dispatch, and each revision below it is a cached action of
 # @dispatch_readme_revisions (revisions.bzl), which picks them as the command does, names each build
 # by the sha256 of its tree, so commits of the same files share one, and maps each commit to its
 # build in its manifest. It runs in the checkout, for git, which reads the base's README in a
