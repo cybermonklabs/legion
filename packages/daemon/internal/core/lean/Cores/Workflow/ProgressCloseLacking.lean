@@ -7,6 +7,7 @@ import Cores.Workflow.Rows.EnterExact
 import Cores.Workflow.SettleAttest
 import Cores.Workflow.ProgressAttestPass
 import Cores.Workflow.ProgressSettle
+import Cores.Workflow.DoneOnly
 
 /-!
 # The close of a fact: its settle's last pass, and the state that pass reads (INFRA-6532)
@@ -716,7 +717,10 @@ theorem settleAt_step_frame (Z : Stepping) (hN : (Z.s.tasks.map (·.id)).Nodup) 
     rw [hTk, ← hxk, SettleFrame.taskIndex_nodup hxN hkx]
   have hti : (taskIndex (SettleAttest.settleAt Z k).s.tasks ((finishAttested Z).s.tasks.getD k default).id).1 = k := by
     rw [hTk, ← hxk, SettleFrame.taskIndex_nodup hxN hkx]
-  have hF := settleBody_frame _ _ _ hxN hf _ (SettleAttest.settleBody_yield _ _ _)
+  have hF := settleBody_frame (finishAttested Z).s ((finishAttested Z).s.tasks.getD k default)
+    (SettleAttest.settleAt Z k) hxN hf _
+    (SettleAttest.settleBody_yield (finishAttested Z).s ((finishAttested Z).s.tasks.getD k default)
+      (SettleAttest.settleAt Z k))
   rw [hti] at hF
   exact hF
 

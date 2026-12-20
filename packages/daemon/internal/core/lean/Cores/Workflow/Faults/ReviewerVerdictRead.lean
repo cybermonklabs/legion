@@ -93,8 +93,8 @@ theorem needRejection_names (s : State) (t : Task) (row : Row) (entry : Run) (r 
     obtain ⟨hrole, hfh, happ, hgh⟩ := hR
     rcases hfh with hf | ⟨hfl, hlen⟩
     · exact hf hF
-    · have hN : Names s t (attestedInputs s t t.«at») row r = attestedInputs s t t.«at» := by
-        unfold Names
+    · have hN : AttestRules.Names s t (attestedInputs s t t.«at») row r = attestedInputs s t t.«at» := by
+        unfold AttestRules.Names
         rw [if_neg (fun h => h hF), if_pos ⟨hfl, hlen⟩]
       rcases hfl with ⟨-, hng⟩ | ⟨-, ⟨hf, -⟩ | ⟨hcr, -⟩⟩
       · rw [hN] at hgh

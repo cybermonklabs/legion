@@ -1283,6 +1283,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProgressCloseLacking": [
         "Cores.Workflow.C5",
+        "Cores.Workflow.DoneOnly",
         "Cores.Workflow.GateRules",
         "Cores.Workflow.ProgressAttestPass",
         "Cores.Workflow.ProgressClose",
