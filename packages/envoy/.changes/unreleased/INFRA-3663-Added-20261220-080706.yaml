@@ -8,18 +8,22 @@ body: |-
   of one whose answer never reached gh. An attempt whose outcome GitHub's answer does not say (a
   5xx, a timeout, a lost connection) is resolved by the next identical write, no earlier than 15 s
   after its last send, by its class: a comment, a review, a review comment, an issue or a commit
-  comment served by an App (and GraphQL's addComment, addPullRequestReview,
+  comment served by an App installation (and GraphQL's addComment, addPullRequestReview,
   addPullRequestReviewComment, addPullRequestReviewThread and createIssue) ends its text with a
   hidden `<!-- cipher-key: <attempt> -->` marker and is read for it, and is sent again under the
-  same attempt only where none is found; a repeat-safe write (every PUT, PATCH and DELETE, labels,
-  assignees, reviewers, a pull request, a cancel, a ref, a status, and their GraphQL mutations) is
-  sent again; any other write is read from its run where it has one (a rerun; a workflow dispatch
-  whose workflow declares a string `request_id` input and carries it in its `run-name`, which the
-  proxy sets to the attempt's id) and is otherwise answered `409 GITHUB_WRITE_OUTCOME_UNKNOWN` and
-  not sent again for 15 minutes after its last send. A write a token secret serves (outside the
-  App's installations) carries no marker. A GraphQL query is never keyed. A write the broker cannot
-  key is answered `503 GITHUB_WRITE_KEYS_UNAVAILABLE` and is not sent. Each keyed call's line names
-  `write_class`, `write_outcome` and `write_attempt`. Rows are deleted a day after their first send.
+  same attempt only where the read finds none; a repeat-safe write (every PUT, PATCH and DELETE,
+  labels, assignees, reviewers, a pull request, a cancel, a ref, a status, and their GraphQL
+  mutations) is sent again; any other write is read from its run where it has one (a rerun; a
+  workflow dispatch whose workflow declares a string `request_id` input and carries it in its
+  `run-name`, which the proxy sets to the attempt's id) and is otherwise answered
+  `409 GITHUB_WRITE_OUTCOME_UNKNOWN` and not sent again for 15 minutes after its last send. A read
+  that fails, or stops at its bound of 10 pages with pages left unread, is answered the same way. A
+  2xx answer with no body (a dispatch's 204) is given to the same write for 15 minutes rather than
+  sent again. A write a token secret serves, including a github block whose value is a token
+  (outside the App's installations), carries no marker. A GraphQL query is never keyed. A write the
+  broker cannot key is answered `503 GITHUB_WRITE_KEYS_UNAVAILABLE` and is not sent. Each keyed
+  call's line names `write_class`, `write_outcome` and `write_attempt`. Rows are deleted a day after
+  their first send.
 time: 2026-12-20T08:07:06Z
 custom:
   Issue: INFRA-3663
