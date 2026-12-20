@@ -1378,9 +1378,10 @@ step_test(
     data = [
         "docker/Dockerfile",
         "docker/Dockerfile.dockerignore",
-        # packages/envoy whole (COPY packages/envoy ./), docker/rds-global-bundle.pem and
-        # internal/dispatch/pmdoc/schema/blocks.json among it.
-        ":tree",
+        # packages/envoy as the context keeps it (COPY packages/envoy ./): its context_tree, every
+        # file but the Go test files and testdata, which Dockerfile.dockerignore drops too,
+        # docker/rds-global-bundle.pem and internal/dispatch/pmdoc/schema/blocks.json among it.
+        ":context_tree",
         # .bun-version, package.json, bun.lock, patches/, the proof SDK's tarball and every
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
