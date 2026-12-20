@@ -42,10 +42,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# wrapper.sh over a stand-in inner test, tagged-tests and checks: a tag's tests named before the
-# inner runs, a refusal, a check that passes and one that fails, an inner that fails, a check
-# that hangs past a deadline of 2 s under deadline.sh, a checked inner whose output after the
-# deadline's TERM is kept, and the seconds left of a deadline the inner reads as TEST_TIMEOUT.
+# The wrapper gives the inner test the seconds left of its deadline as TEST_TIMEOUT.
 harness_test(
     name = "wrapper_test",
     src = "wrapper.test.sh",
