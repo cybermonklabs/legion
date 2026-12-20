@@ -335,7 +335,10 @@ exit 97
 		t.Fatal(err)
 	}
 	reasonWrite(t, filepath.Join(caseDir, "operator-token"), []byte("next-change-operator\n"))
+	// The panes' bearer: the daemon's own calls present the token it trades at the package's broker
+	// (sharedScratchBroker), whose identity file it reads from the shared case directory.
 	reasonWrite(t, filepath.Join(caseDir, "dispatch-token"), []byte(f.scratch.token+"\n"))
+	reasonWrite(t, filepath.Join(caseDir, "machine-token"), []byte("next-change-daemon-subject\n"))
 	app := func(role string) string {
 		body := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`, role, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return "printf '%s\\n' " + shellQuote(body)
@@ -352,6 +355,7 @@ state_dir: %q
 operator_token_file: %q
 dispatch_url: %q
 dispatch_token_file: %q
+dispatch_token_broker: true
 envoy_url: %q
 nats_urls: [%q]
 admission_cap: 1
@@ -371,6 +375,7 @@ github_apps:
 		"LEGION_OMP_PATH": omp, "TMUX_TMPDIR": caseDir, "TMUX": "", "OMP_PROFILE": "", "PI_PROFILE": "", "OMP_SESSION_STORAGE": "jsonl",
 		"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "JJ_CONFIG": "", "GIT_ALLOW_PROTOCOL": "https:file",
 		"HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "https_proxy": proxy, "NO_PROXY": "127.0.0.0/8,localhost,::1", "SSL_CERT_FILE": ca, "GIT_SSL_CAINFO": ca,
+		"AGENT_SECRETS_URL": sharedScratchBroker().url, "AGENT_SECRETS_MACHINE_IDENTITY": "kubernetes", "AGENT_SECRETS_MACHINE_TOKEN_FILE": filepath.Join(caseDir, "machine-token"),
 		"NEXT_CHANGE_REASONS_TMUX": "legion-" + strings.ToLower(f.project)}
 	reasonJSON(t, filepath.Join(caseDir, "environment.json"), env)
 	// Last registered means first cleaned: release gates, stop/wait daemon, then keeper/dependencies.

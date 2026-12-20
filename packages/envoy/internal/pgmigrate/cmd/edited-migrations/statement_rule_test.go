@@ -64,6 +64,7 @@ func TestTheBrokersStoreKeepsTheReplacesRule(t *testing.T) {
 	git("init", "-q")
 	write("dispatch", baseText)
 	write("broker", baseText)
+	write("events", baseText)
 	git("add", "-A")
 	git("commit", "-q", "-m", "base")
 	base := git("rev-parse", "HEAD")
