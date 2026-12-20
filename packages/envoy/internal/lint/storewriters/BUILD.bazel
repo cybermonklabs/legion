@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 
 go_library(
@@ -20,11 +21,21 @@ go_analysis_test(
     data = glob(["testdata/**"]) + [
         # The census test stats each file the analyzer's data names and lists each driver's
         # directory for a _test.go file, which go_tree leaves out.
-        "//packages/envoy:tree",  # keep
+        ":envoy_go_files",  # keep
     ],
     deps = [
         ":storewriters",
         "//packages/envoy/internal/lint/internal/linttest",
         "@org_golang_x_tools//go/analysis/analysistest",
     ],
+)
+
+# The envoy module's Go files, test files among them (bazel/tree_files.bzl): each site the census
+# test stats is a Go file, and each driver's directory it lists it reads for a _test.go file, so
+# an edit to any other file of the module leaves storewriters_test cached.
+# keep
+tree_files(
+    name = "envoy_go_files",
+    srcs = ["//packages/envoy:tree"],
+    name_suffixes = [".go"],
 )
