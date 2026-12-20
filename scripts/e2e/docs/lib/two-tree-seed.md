@@ -7,6 +7,9 @@ Both templates use a `.txt` suffix so that H's own module build does not compile
 A release commit the helper lists by name takes its own adapter.
 Any other commit takes adapter 324 below daemon API contract 358 and adapter 358 from that contract on, by the number `scripts/daemon-contract.sh` reads from that commit.
 A commit with no such number fails the run with `release-owned-seed-prerequisite`, naming the commit.
+The helper reads the selected source's `workflow.New` declaration: its three-argument form keeps the common template unchanged.
+Its four-argument `CoreDoor` form needs `workflowtest.Core`, since the constructor calls that adapter immediately; the helper adds that import and argument before hashing the generated source.
+Any other constructor signature fails with `release-owned-seed-prerequisite` rather than selecting an incompatible seed.
 
 The program reads one private JSON input file that the driver writes and removes:
 the database, the project, the issue and its title, head, rank, pull request number and last Dispatch sequence,

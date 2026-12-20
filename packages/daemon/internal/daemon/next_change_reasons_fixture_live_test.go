@@ -113,6 +113,8 @@ func newReasonFixture(t *testing.T, r *reasonRun, name string) *reasonFixture {
 	t.Cleanup(listener.Close)
 	f.seed(made.createdIssue, made.PrimaryArtifactID, initial)
 	f.gate = newReasonGate(t, f.scratch.base, f.key)
+	// The daemon signs each DPoP proof for the gate's URL, which it calls in Dispatch's place.
+	f.scratch.acceptProofsAt(f.gate.url)
 	f.startDaemon()
 	return f
 }

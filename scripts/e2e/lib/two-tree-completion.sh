@@ -64,7 +64,25 @@ two_tree_seed_prepare() {
   adapter=scripts/e2e/lib/two-tree-seed-native-$native.go.txt
   seed_dir=$source/packages/daemon/cmd/two-tree-seed
   mkdir -p "$seed_dir" "$dest" || return 1
-  cp "$root/$base" "$seed_dir/main.go" || return 1
+  if grep -qFx 'func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {' "$source/packages/daemon/internal/workflow/engine.go"; then
+    awk '
+      $0 == "\t\"github.com/sjawhar/legion/daemon/internal/workflow\"" {
+        print
+        print "\t\"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest\""
+        next
+      }
+      $0 == "\tengine := workflow.New(records, workflow.Config{Project: input.Project}, nil)" {
+        print "\tengine := workflow.New(records, workflow.Config{Project: input.Project}, nil, workflowtest.Core)"
+        next
+      }
+      { print }
+    ' "$root/$base" >"$seed_dir/main.go" || return 1
+  elif grep -qFx 'func New(store record.Store, cfg Config, log *slog.Logger) *Engine {' "$source/packages/daemon/internal/workflow/engine.go"; then
+    cp "$root/$base" "$seed_dir/main.go" || return 1
+  else
+    printf 'FAIL release-owned-seed-prerequisite: %s has an unrecognized workflow.New signature; no native seed source generated\n' "$commit" >&2
+    return 1
+  fi
   cp "$root/$adapter" "$seed_dir/native.go" || return 1
   base_digest=$(sha256sum "$seed_dir/main.go" | cut -d' ' -f1) || return 1
   adapter_digest=$(sha256sum "$seed_dir/native.go" | cut -d' ' -f1) || return 1
