@@ -18,6 +18,7 @@ go_test(
         "//packages/envoy/internal/dispatch/api:tree",  # keep
         "//packages/envoy/internal/dispatch/docs:tree",  # keep
         "//packages/envoy/internal/dispatch/store/storetest:tree",  # keep
+        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",  # keep
     ],
     embed = [":testcleanup"],
 )
