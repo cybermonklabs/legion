@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The keyword fill (`textversions`) now ends a batch at 50,000 entries of the keyword table's
+  index as well as at 2 MB of text, so the work of one insert no longer grows with the distinct
+  words of its batch. A batch of 2 MB of words that do not repeat wrote about 405,000 entries in
+  one statement and could run past its statement_timeout on a loaded server, which stopped the
+  fill. A row whose own entries pass 50,000 is an insert of its own; the most one row can hold is
+  131,229. Each batch's line logs `entries` beside `bytes`.
+time: 2026-12-20T08:14:35Z
+custom:
+  Issue: INFRA-8087
