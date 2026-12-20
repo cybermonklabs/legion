@@ -151,9 +151,9 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 			r.settle()
 		})
 	}
-	// The review App's review, whose body the listener truncated, is the one whose body the daemon
-	// reads (reviewBody), and a person's review the one whose author's permission it reads, so the
-	// subtest keeps one of each.
+	// A person's review is the one whose author's permission the daemon reads, and the review App's
+	// review, whose body the listener truncated, is read for nothing: the daemon reads no review's
+	// body, since no footer in a body decides anything. The subtest keeps one of each.
 	t.Run("a kept review reads nothing until it applies", func(t *testing.T) {
 		r := reads
 		r.runs(t)
@@ -167,8 +167,8 @@ func TestAKeptFactReadsItsConditionInItsTransaction(t *testing.T) {
 		}
 		r.triggerRead("link read")()
 		r.settle()
-		if body, permission := r.pull.reads(); body != 1 || permission != 1 {
-			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want once each", body, permission)
+		if body, permission := r.pull.reads(); body != 0 || permission != 1 {
+			t.Fatalf("the reviews read a body %d times and an author's permission %d times once they applied, want the person's permission once and no body", body, permission)
 		}
 		if got := r.record(); got.Decision != "approved" || len(got.Kept) != 0 {
 			t.Fatalf("%s = %+v, want the person's approval and nothing kept", r.key, got)
@@ -339,10 +339,10 @@ func TestKeptFactsOfAPullRequestNoPathRecordsAreDeletedAndCounted(t *testing.T) 
 // daemon kept for the same pull request in the shared database
 // are the ones the recording never takes (record.TakeKeptPullRequestFacts takes the recording
 // issue's project's), so their reads are not made, and one whose read fails holds nothing back.
-// Another project's kept review of the row's pull request, the review App's with its body
-// truncated, stands in the table, and GitHub's stand-in answers every read of the pull request's
-// review bodies 500. The row's opened records the pull request with no body read, and the other
-// project's review stays kept.
+// Another project's kept review of the row's pull request, a person's, whose author's permission
+// the daemon would read before applying it, stands in the table, and GitHub's stand-in answers
+// every read of an author's permission on the repository 500. The row's opened records the pull
+// request with no permission read and no body read, and the other project's review stays kept.
 //
 // Control: read every project's kept reviews before the recording, and the other project's
 // review's failed read holds the recording back: the opened never records the pull request.
@@ -354,7 +354,7 @@ func TestARecordingReadsOnlyItsOwnProjectsKeptReviews(t *testing.T) {
 	r.runs(t)
 	const other = "OTHERPROJECT"
 	review, err := json.Marshal(intake.PullRequestReview{Repo: r.spelled, Number: r.number, ID: replayReviewID + 7, State: "approved",
-		CommitID: r.head, HeadSHA: r.head, Author: replayReviewApp, BodyTruncated: true, Body: "approved"})
+		CommitID: r.head, HeadSHA: r.head, Author: "a-writer", Body: "approved"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -367,11 +367,12 @@ func TestARecordingReadsOnlyItsOwnProjectsKeptReviews(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("keep %s's review of #%d: %v", other, r.number, err)
 	}
-	r.pull.failBodies(http.StatusInternalServerError)
+	r.pull.failPermission(http.StatusInternalServerError)
 	r.publishKind("opened", "")
 	r.awaitRecorded("#" + r.key + " recorded by its opened beside " + other + "'s kept review")
-	if body, _ := r.pull.reads(); body != 0 {
-		t.Fatalf("the recording read a kept review's body %d times, want none: %s's review is no review its recording takes", body, other)
+	if body, permission := r.pull.reads(); body != 0 || permission != 0 {
+		t.Fatalf("the recording read a kept review's author's permission %d times and its body %d times, want neither: %s's review is no review its recording takes",
+			permission, body, other)
 	}
 	var kept int
 	if err := b.pool.QueryRow(ctx, `select count(*) from kept_pull_request_facts where project = $1 and number = $2`, other, r.number).Scan(&kept); err != nil {
