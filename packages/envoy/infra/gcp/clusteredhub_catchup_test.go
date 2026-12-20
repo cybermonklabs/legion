@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/infra/gcp"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // clusteredCatchupName is the catch-up service's name under clusteredArgs, <name>-catchup: its
@@ -193,6 +194,15 @@ func TestACatchupIdentityHoldingASeedIsRefusedByPath(t *testing.T) {
 	require.Equal(t, 4, read, "two fields of each of the two identities")
 }
 
+func TestTheCatchupContextCapFitsTheSharedMailboxHeaderBound(t *testing.T) {
+	t.Parallel()
+	args := clusteredArgs()
+	withCatchup(args).ContextCap = native.SessionContextsMaxIDs
+	m := runClusteredHub(t, args)
+	container := podContainer(t, deploymentPodTemplate(t, m, clusteredCatchupName), "catchup")
+	require.Equal(t, fmt.Sprint(native.SessionContextsMaxIDs), containerEnv(t, container)["ENVOY_CATCHUP_CONTEXT_CAP"])
+}
+
 // Every other catch-up input outside its rule is refused, naming it: an image not pinned by
 // digest, an identity's Secret name or key of another shape, a context cap below two, a duration
 // envoy-catchup would refuse, a page bound below one byte, and the sender limit core holds the
@@ -212,6 +222,8 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 			[]string{`catchup.answerIdentity.seedSecretKey "a/b"`}},
 		{"a context cap of one", func(a *A) { withCatchup(a).ContextCap = 1 }, "catchup.contextCap", []string{"catchup.contextCap 1 must be at least 2"}},
 		{"no context cap", func(a *A) { withCatchup(a).ContextCap = 0 }, "catchup.contextCap", []string{"catchup.contextCap 0 must be at least 2"}},
+		{"a context cap above the shared header bound", func(a *A) { withCatchup(a).ContextCap = native.SessionContextsMaxIDs + 1 }, "catchup.contextCap",
+			[]string{fmt.Sprintf("catchup.contextCap %d must be at most %d", native.SessionContextsMaxIDs+1, native.SessionContextsMaxIDs)}},
 		{"a clock skew that is no duration", func(a *A) { withCatchup(a).ClockSkew = str("five minutes") }, "catchup.clockSkew",
 			[]string{`catchup.clockSkew "five minutes" must be a Go duration`, "at least 0s"}},
 		{"a negative clock skew", func(a *A) { withCatchup(a).ClockSkew = str("-1s") }, "catchup.clockSkew", []string{`catchup.clockSkew "-1s"`}},

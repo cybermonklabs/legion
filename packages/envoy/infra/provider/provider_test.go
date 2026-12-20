@@ -258,7 +258,7 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	// The catch-up service's identities are each a Secret's name and key, never a seed, so no
 	// property of either is a secret; the replicas, the context cap, the image and the three
 	// soft-limit settings are required, and the hub's resolver holds the replicas to at least two
-	// and the cap to at least two.
+	// and the cap from two to native.SessionContextsMaxIDs.
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubCatchup", hub.InputProperties["catchup"].Ref)
 	catchup := s.Types["envoy-infra:gcp:ClusteredHubCatchup"]
 	require.ElementsMatch(t, []string{

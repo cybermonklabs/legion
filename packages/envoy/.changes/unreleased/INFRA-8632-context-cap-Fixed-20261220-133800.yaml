@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Catch-up's context cap must fit the shared mailbox-header limit. The program's environment
+  reader, hand-built service settings and ClusteredNatsHub input refuse a value above
+  native.SessionContextsMaxIDs, naming the setting or input. The maximum follows the generated
+  native-delivery contract; the minimum remains two and existing cap-eight deployments are unchanged.
+time: 2026-12-20T13:38:00Z
+custom:
+    Issue: INFRA-8632
