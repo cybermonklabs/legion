@@ -818,3 +818,78 @@ func TestAStoredApprovalAtNoHeadAfterTheCompletionIsToldOnce(t *testing.T) {
 		})
 	}
 }
+
+// A repeated reviewer's completion tells, once, a round that a person's approval stored with no
+// head held open untold, on a linked pull request or on the reviewer's own row: the completion
+// judges the round against the round as it stood with the approval stored, finds it stuck in a new
+// way and tells it, and the stored approval is written back, so a freshly started engine's later
+// sweeps tell nothing. The control runs the entry sweep before the repeated completion: the sweep
+// tells the round, and the completion tells nothing more.
+func TestARepeatedCompletionTellsAnUntoldStoredRoundOnce(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{true, false} {
+		for _, sweepFirst := range []bool{false, true} {
+			name := "on the reviewer's row"
+			if linked {
+				name = "on a linked pull request"
+			}
+			if sweepFirst {
+				name += ", the entry sweep first"
+			} else {
+				name += ", the repeated completion first"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				var pool *pgxpool.Pool
+				var engine *Engine
+				if linked {
+					var apply func(string, intake.Fact) intake.Result
+					pool, engine, apply, _ = reviewingWithLink(t)
+					mustTake(t, "a person's approval of the own head", apply("own", personApprovalAt(headOne, time.Date(2026, 11, 17, 9, 1, 0, 0, time.UTC))))
+				} else {
+					pool, engine = migratedPool(t), testEngine(config.DesignGateRootIssues, nil)
+					seedReviewOf(t, pool, headOne, "green")
+				}
+				mustTake(t, "the reviewer's completion", complete(t, pool, engine, "completion", reviewerCompletesAt(headOne)))
+				dropReviewStuckNotices(t, pool)
+				stored := `update phases set decision = $1::jsonb where issue = 'LEGION-208' and role = 'reviewer'`
+				var args []any
+				if linked {
+					stored = `update pull_requests set review_decision = $1::jsonb where lower(repo) = lower($2) and number = $3`
+					args = []any{deployLink.Repo, deployLink.Number}
+				}
+				if tag, err := pool.Exec(t.Context(), stored, append([]any{legacyHeadlessApproval}, args...)...); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("store the decision: %v, %d rows", err, tag.RowsAffected())
+				}
+				later := engine.now().Add(time.Hour)
+				engine.cfg.Clock = func() time.Time { return later }
+				if sweepFirst {
+					mustTake(t, "the entry sweep", applyFacts(t, pool, engine)("sweep-first", intake.EntrySweep{}))
+				}
+				repeated := reviewerCompletesAt(headOne)
+				repeated.HandoffRecord, repeated.Summary = "review-repeated", "review completion repeated"
+				mustTake(t, "the repeated completion", complete(t, pool, engine, "repeated-completion", repeated))
+				restarted := testEngine(config.DesignGateRootIssues, nil)
+				restarted.cfg.Clock = func() time.Time { return later.Add(time.Minute) }
+				for _, id := range []string{"sweep-after-1", "sweep-after-2"} {
+					mustTake(t, "a sweep after the completion", applyFacts(t, pool, restarted)(id, intake.EntrySweep{}))
+				}
+				told := reviewStuckNotices(t, pool)
+				if len(told) != 1 || told[0].Summary != setAsideRoundSummary || !strings.Contains(told[0].Reason, "set aside - a person's approval names no commit") ||
+					linked && !strings.Contains(told[0].Reason, linkedPR) {
+					t.Errorf("review-stuck notices %+v, want one naming the approval set aside", told)
+				}
+				if linked {
+					var cell string
+					if err := pool.QueryRow(t.Context(), `select coalesce(review_decision::text, '') from pull_requests where lower(repo) = lower($1) and number = $2`,
+						deployLink.Repo, deployLink.Number).Scan(&cell); err != nil {
+						t.Fatalf("read %s's stored decision: %v", linkedPR, err)
+					}
+					assertStoredHeadlessRefusal(t, cell, linkedPR+" after the sweeps")
+				} else {
+					assertStoredHeadlessRefusal(t, storedReviewerDecision(t, pool), "the reviewer's row after the sweeps")
+				}
+			})
+		}
+	}
+}
