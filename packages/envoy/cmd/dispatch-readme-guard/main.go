@@ -16,9 +16,12 @@
 // for each member of a train, or one merge of many, as `jj new main A B C`
 // makes) is not judged as one change: each such parent is, as that pull
 // request's own run judges it, from its merge base with the entry's first
-// parent and with any other such parent it holds, to that parent. A
-// merge of main into a branch, whose other parents the base's history holds, is
-// an entry as before. The last entry also holds the working tree's edits. Every
+// parent and with any other such parent it holds, to that parent. Such a parent
+// that is itself a merge of pull requests is one change, by design: a branch of
+// stacked pull requests merges others too, and is one pull request's change, so
+// an integration holds each pull request's head as a parent of its own. A merge
+// of main into a branch, whose other parents the base's history holds, is an
+// entry as before. The last entry also holds the working tree's edits. Every
 // other run (a pull request's merge commit, a train's dispatch, a branch tip
 // that a dispatch or a person checks) is one change, the working tree against
 // base, since its first-parent commits need not be changes of their own: a
