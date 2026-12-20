@@ -27,6 +27,8 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Backfills](../../../../docs/site/src/content/docs/dispatch/server/backfills.md)
 
+- [CI-results repair](../../../../docs/site/src/content/docs/dispatch/server/ci-results-repair.md)
+
 - [Dispatch store and migrations](../../internal/dispatch/store/README.md)
 
 - [Shared migration runner](../../internal/pgmigrate/doc.go) (`go doc ./internal/pgmigrate` from `packages/envoy`)
@@ -48,8 +50,6 @@ Each heading from here to "Build and run" is a section this README held, at the 
 ### [The decision journal](../../../../docs/site/src/content/docs/dispatch/server/merge-window.md#the-decision-journal)
 
 ## [Merge-group cancel](../../../../docs/site/src/content/docs/dispatch/server/merge-group-cancel.md)
-
-## [CI reconcile](../../../../docs/site/src/content/docs/dispatch/server/ci-reconcile.md)
 
 ## [Moving uploaded files to the bucket](../../../../docs/site/src/content/docs/dispatch/server/moving-uploaded-files.md)
 
