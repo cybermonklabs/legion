@@ -910,10 +910,12 @@ func (st *stepping) returnFailedInput(task string, place int64, id string, row R
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
-// Pass raised, entered moved back with carried, and the start its entry owes or holds carrying why.
-// returnAttested returns each revocable failed input so, and the settle's last pass (returnLacking)
-// each task whose own head's read lacks an input. An input that leaves its place for it leaves no
-// start owed there: each is mooted, no longer wanted.
+// Pass raised, entered moved back with carried, and the start its entry owes or holds there carrying
+// why. Where place is a member of a group of joined steps, the entry starts each member
+// (enterGroup), and why goes on the start at place, the implementation's, whichever member's
+// start the entry makes last. returnAttested returns each revocable failed input so, and the
+// settle's last pass (returnLacking) each task whose own head's read lacks an input. An input that
+// leaves its place for it leaves no start owed there: each is mooted, no longer wanted.
 func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Handoff) {
 	input := st.s.Tasks[ii]
 	if place != input.At {
@@ -924,10 +926,11 @@ func (st *stepping) returnInput(ii int, place int64, why FailedInput, carried Ha
 	owed := len(st.effects)
 	st.enter(input, true, carried, "", Notice{})
 	for i := len(st.effects) - 1; i >= owed; i-- {
-		if (st.effects[i].Kind == EffectOweTask || st.effects[i].Kind == EffectAwaitAgent) && st.effects[i].Owe.Task == input.ID {
-			st.effects[i].Owe.Failed = why
-			if st.effects[i].Kind == EffectAwaitAgent {
-				st.setAgentWaitFailure(st.effects[i].ID, why)
+		f := &st.effects[i]
+		if (f.Kind == EffectOweTask || f.Kind == EffectAwaitAgent) && f.Owe.Task == input.ID && f.Owe.Place == place {
+			f.Owe.Failed = why
+			if f.Kind == EffectAwaitAgent {
+				st.setAgentWaitFailure(f.ID, why)
 			}
 			break
 		}
