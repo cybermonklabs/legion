@@ -45,8 +45,8 @@ type OrderCheck struct {
 	// each migration of Added a fresh version in the order Added has them (freshVersions): a git mv
 	// of its file, and of its rollback script where it has one, joined by &&.
 	Rename string
-	// Offered is the highest version Rename gives a migration, 0 where Rename is "". The next check
-	// of the same store in the run passes it to CheckOrder as above.
+	// Offered is the highest version Rename gives a migration, 0 where Rename is "". Later checks
+	// of the same store in the run pass a floor of at least the highest Offered so far as above.
 	Offered int
 	// Unordered, where the change merges several members in one commit (HoldMembers) and more than
 	// one of them holds migrations it adds, names each such member and those migrations.
@@ -102,10 +102,11 @@ func (c *OrderCheck) HoldMembers(names []string, sets [][]Listed) {
 //
 // The remedy renames every migration the change adds, not only those refused, so they keep the
 // order their author gave them (freshVersions). dir is the set's directory below the repository's
-// root, which the git mv commands name. above is the highest version an earlier refusal of the
-// same run offered (OrderCheck.Offered), 0 for none: the rename starts above it too, so two
-// refusals of one run never offer one version, which the loaders would refuse once both authors
-// rename.
+// root, which the git mv commands name. above is a version the rename must also start above, 0
+// for none: the caller's floor of the highest version an earlier refusal of the same run offered
+// (OrderCheck.Offered) and of every version another entry of its range lands, so a refused change,
+// which lands again after them, never takes a version one of them holds, which the loaders would
+// refuse once both are on main.
 func CheckOrder(store, change, dir string, landed, head []Listed, fresh time.Time, above int) *OrderCheck {
 	check := &OrderCheck{Store: store, Change: change}
 	versions := make(map[int]bool, len(landed))

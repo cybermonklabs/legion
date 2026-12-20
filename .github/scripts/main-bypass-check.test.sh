@@ -1219,9 +1219,19 @@ deep() {
 args=$*
 case "$*" in
   "rev-parse --verify $HEAD_SHA^{tree}") cat "$dir/tree" ;;
-  "diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A $HEAD_SHA^ $HEAD_SHA -- packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations packages/envoy/internal/dispatch/telemetry/schema")
+  # The migrations a push adds: from the commit before the push, the added file, what every
+  # commit of the push adds; from the head's first parent, the added-top file, what the head alone
+  # adds. diff-from records which the step asked for.
+  "diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A "*" $HEAD_SHA -- packages/envoy/internal/dispatch/store/migrations packages/envoy/internal/cipher/store/migrations packages/envoy/internal/dispatch/telemetry/schema")
     [ ! -e "$dir/refuse-diff" ] || { echo "fatal: unable to read tree" >&2; exit 128; }
-    { tr '\n' '\0' < "$dir/added"; } 2> /dev/null || true ;;
+    from=${args#diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A }
+    from=${from%% *}
+    printf '%s\n' "$from" > "$dir/diff-from"
+    case $from in
+      "$BASE_SHA") { tr '\n' '\0' < "$dir/added"; } 2> /dev/null || true ;;
+      "$HEAD_SHA^") { tr '\n' '\0' < "$dir/added-top"; } 2> /dev/null || true ;;
+      *) echo "stand-in git: no tree for $from" >&2; exit 128 ;;
+    esac ;;
   "fetch --quiet --no-tags --filter=tree:0 --depth="*" origin "*)
     rest=${args#*--depth=}
     depth=${rest%% *}
@@ -1299,6 +1309,31 @@ check "starts ci.yaml on main, measured from the commit before the push" \
   "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$bot_before")"
 check "and its summary names the file as it is" \
   "$(contains "$(cat "$step_dir/summary")" "but it adds the migration(s) packages/envoy/internal/dispatch/store/migrations/20261219000000_caf$(printf '\303\251')[.]up[.]sql, and main can move")"
+
+echo "case: the workflow's step reads a migration a native stack's lower layer adds, from the commit before the push"
+# One push lands both layers, and rule C passes it on the top layer's pull request. The lower layer
+# adds the migration, so only the push's whole range holds it; the top layer adds none.
+printf '%s\n' packages/envoy/internal/dispatch/store/migrations/20261219100000_layer1.up.sql > "$step_dir/added"
+: > "$step_dir/added-top"
+step_run
+rm "$step_dir/added" "$step_dir/added-top"
+check "the step passes" "$(is "$status" 0)"
+check "diffs from the commit before the push, which the head's history holds" \
+  "$(is "$(cat "$step_dir/diff-from")" "$bot_before")"
+check "starts ci.yaml on main, measured from the commit before the push" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$bot_before")"
+check "and its summary names the lower layer's file" \
+  "$(contains "$(cat "$step_dir/summary")" "but it adds the migration(s) packages/envoy/internal/dispatch/store/migrations/20261219100000_layer1[.]up[.]sql, and main can move")"
+
+echo "case: where the head's history does not hold the commit before the push, the step diffs from the head's first parent"
+# A force-push's before can be a commit the head's history lacks; part 13 starts a run for it.
+step_before=$(printf 'f%.0s' {1..40})
+step_run
+step_before=$bot_before
+check "the step passes" "$(is "$status" 0)"
+check "diffs from the head's first parent" "$(is "$(cat "$step_dir/diff-from")" "$bot_landed^")"
+check "and starts ci.yaml, as part 13 does" \
+  "$(is "$dispatched" "workflow run ci.yaml --repo cybermonklabs/legion --ref main -f migration-base=$(printf 'f%.0s' {1..40})")"
 
 echo "case: the workflow's step starts ci.yaml for a head GitHub associates with no pull request"
 # The control of the case above: the same stand-ins record the dispatch an untested push gets.

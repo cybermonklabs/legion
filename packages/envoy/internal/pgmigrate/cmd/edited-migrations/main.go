@@ -255,28 +255,56 @@ func orderSteps(repository, base string, split bool) ([]orderStep, error) {
 // every migration the base and the steps below it hold: one a step below deletes stays landed,
 // since a database that ran it before that step has still run it, and a train's merge of main
 // lands nothing main had not landed at the base. A step that merges several members in one commit
-// is also held to adding migrations from one member at most (OrderCheck.HoldMembers). Each refusal
-// offers versions above those an earlier refusal of the run offered, so authors who each run their
-// rename never meet on one version. Each set is read from file names alone: a commit's from its
-// tree (listed), the working tree's from its directory.
+// is also held to adding migrations from one member at most (OrderCheck.HoldMembers). A refused
+// step lands again only after the rest of the range, so its rename offers versions above every
+// version of the range it does not add itself, and above those an earlier refusal of the run
+// offered: authors who each run their rename never meet on one version, nor on one a later entry
+// lands. Each set is read from file names alone: a commit's from its tree (listed), the working
+// tree's from its directory.
 func checkOrder(repository, base string, s store, steps []orderStep, fresh time.Time) ([]*pgmigrate.OrderCheck, error) {
 	landed, err := listed(repository, base, s.dir, s.former)
 	if err != nil {
 		return nil, err
 	}
-	checks := make([]*pgmigrate.OrderCheck, 0, len(steps))
-	offered := 0
-	for _, step := range steps {
-		var set []pgmigrate.Listed
+	sets := make([][]pgmigrate.Listed, len(steps))
+	inRange := make(map[int]bool)
+	for _, migration := range landed {
+		inRange[migration.Version] = true
+	}
+	for i, step := range steps {
 		if step.after == "" {
-			set, err = listedInTree(repository, s.dir)
+			sets[i], err = listedInTree(repository, s.dir)
 		} else {
-			set, err = listed(repository, step.after, s.dir, s.former)
+			sets[i], err = listed(repository, step.after, s.dir, s.former)
 		}
 		if err != nil {
 			return nil, err
 		}
-		check := pgmigrate.CheckOrder(s.name, step.change, s.dir, landed, set, fresh, offered)
+		for _, migration := range sets[i] {
+			inRange[migration.Version] = true
+		}
+	}
+	checks := make([]*pgmigrate.OrderCheck, 0, len(steps))
+	offered := 0
+	for i, step := range steps {
+		set := sets[i]
+		held := make(map[int]bool, len(landed))
+		for _, migration := range landed {
+			held[migration.Version] = true
+		}
+		adds := make(map[int]bool)
+		for _, migration := range set {
+			if !held[migration.Version] {
+				adds[migration.Version] = true
+			}
+		}
+		above := offered
+		for version := range inRange {
+			if !adds[version] && version > above {
+				above = version
+			}
+		}
+		check := pgmigrate.CheckOrder(s.name, step.change, s.dir, landed, set, fresh, above)
 		offered = max(offered, check.Offered)
 		if len(step.members) > 0 {
 			members := make([][]pgmigrate.Listed, len(step.members))

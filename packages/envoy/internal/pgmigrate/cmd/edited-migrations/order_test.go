@@ -486,3 +486,63 @@ func TestTwoRefusalsOfOneRangeOfferVersionsThatPassOnceBothRename(t *testing.T) 
 		t.Errorf("the range after both printed renames: exit %d, want 0", status)
 	}
 }
+
+// A refused entry lands again only after the rest of its range, so its rename offers versions
+// above every version a later entry of the range adds. In the broker's numbered set, whose base
+// holds 0001 and 0003, entry x adds 0002, below 0003, and entry y then adds 0004: x's rename gives
+// 0005, not 0004, which y takes. Once y lands and then the renamed x, the range passes, where 0004
+// would leave two files of one version.
+func TestARefusalOffersVersionsAboveALaterEntryOfItsRange(t *testing.T) {
+	var brokerDir string
+	for _, store := range stores {
+		if store.name == "broker" {
+			brokerDir = store.dir
+		}
+	}
+	if brokerDir == "" {
+		t.Fatal("stores holds no broker store")
+	}
+	commitBroker := func(root, subject, name string) {
+		t.Helper()
+		file := filepath.Join(root, filepath.FromSlash(brokerDir), name)
+		if err := os.WriteFile(file, []byte("-- "+name+"\nselect 1;\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		gitIn(t, root, "add", "-A")
+		gitIn(t, root, "commit", "-q", "-m", subject)
+	}
+	brokerRepository := func() (string, string) {
+		t.Helper()
+		root, _ := orderRepository(t)
+		commitBroker(root, "feat: broker 0003", "0003_third.up.sql")
+		return root, gitIn(t, root, "rev-parse", "HEAD")
+	}
+	const x, y = "0002_x.up.sql", "0004_y.up.sql"
+
+	root, base := brokerRepository()
+	commitBroker(root, "feat: x", x)
+	commitBroker(root, "feat: y", y)
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	status, output := runOrder(t, base)
+	if status != 1 {
+		t.Errorf("a range whose first entry adds 0002 below 0003: exit %d, want 1", status)
+	}
+	if strings.Contains(output, "REFUSED "+y) {
+		t.Errorf("%s, above every version landed before it, is refused", y)
+	}
+	rename := regexp.MustCompile(regexp.QuoteMeta("git mv "+path.Join(brokerDir, x)+" "+brokerDir+"/") + `(\d{4})_x\.up\.sql`).FindStringSubmatch(output)
+	if rename == nil {
+		t.Fatalf("output names no rename of %s", x)
+	}
+	if rename[1] != "0005" {
+		t.Errorf("the rename gives %s number %s, want 0005, above 0004, which a later entry of its range adds", x, rename[1])
+	}
+
+	root, base = brokerRepository()
+	commitBroker(root, "feat: y", y)
+	commitBroker(root, "feat: x", rename[1]+"_x.up.sql")
+	t.Setenv("MIGRATIONS_LAND", "entries")
+	if status, _ := runOrder(t, base); status != 0 {
+		t.Errorf("y, then x under its printed number: exit %d, want 0", status)
+	}
+}

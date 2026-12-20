@@ -132,7 +132,7 @@
 #   * a merge into main after the App posted, once main moved: a person's, a second pull
 #     request's at the same head (a check run belongs to the commit), or the bot's own when main
 #     moved between its post and its merge. GitHub merges on a success posted before main moved,
-#     and nothing here refuses it;
+#     and nothing here refuses it, unless the squash adds a migration (part 22);
 #   * a fast-forward push to main, which needs a ruleset bypass, whose head is the squash commit of
 #     a pull request merged into another branch and whose head carries the App's success. No base
 #     is read because a native stack's top layer keeps the layer under it as its base after the
@@ -186,12 +186,12 @@
 #     and a squash under these trailers can land its member in another order: a train's batch can
 #     merge several pull requests in one merge, and its landing need not follow its merges. C
 #     holds the bot's landing to it too, since main can move between the App's success and the
-#     bot's merge (below), and the staging the App's success read then judged the order against a
+#     bot's merge (above), and the staging the App's success read then judged the order against a
 #     main the squash did not land on. A squash that adds a migration is therefore left to the run
 #     this check starts, whose migration check (//packages/envoy:edited_migrations, on a dispatch
 #     of main) judges each pushed commit against main as the push found it, the order it landed in.
-#     Its migrations are read from the head's tree against its first parent's, since the squash is
-#     the pull request's change.
+#     Its migrations are read from the head's tree against that of the commit main pointed at
+#     before the push, so a native stack's lower layers, which one push lands, count too.
 # D trusts the trailers as far as GitHub's merge record and the run's own history bear them out:
 # the squash is the pull request's merge from the member head, and the run merged that head. It
 # does not read the squash commit's tree, so a squash that lands over commits the run never held
@@ -328,12 +328,14 @@
 #                 read either.
 #                 The decision parses the message's trailers again and holds the run to all of D,
 #                 so a run this read lets through counts only where it meets D.
-#   HEAD_ADDS_MIGRATIONS  a JSON array of the forward migration files HEAD_SHA adds to a store's set,
-#                 each a path below the repository's root, [] for a head that adds none (part 22).
-#                 From the head's tree against its first parent's, which git fetches, since the
-#                 history fetch above holds no tree:
-#                   git diff-tree -r --no-commit-id --name-only --no-renames --diff-filter=A \
-#                     "$HEAD_SHA^" "$HEAD_SHA" -- <each store's migrations directory>
+#   HEAD_ADDS_MIGRATIONS  a JSON array of the forward migration files the push adds to a store's
+#                 set, each a path below the repository's root, [] for a push that adds none
+#                 (part 22). From the head's tree against BASE_SHA's where HEAD_HISTORY_FILE holds
+#                 BASE_SHA below the head, else against the head's first parent's, which git
+#                 fetches, since the history fetch above holds no tree, each name NUL-separated and
+#                 unquoted:
+#                   git diff-tree -z -r --no-commit-id --name-only --no-renames --diff-filter=A \
+#                     <BASE_SHA or "$HEAD_SHA^"> "$HEAD_SHA" -- <each store's migrations directory>
 #                 keeping each path that ends in .up.sql.
 #
 # The runs and checks it reads are the push's head's alone, the merge-bot check runs of its pull

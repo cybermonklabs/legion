@@ -163,7 +163,8 @@
 // The refusal names the added file and its version, the newest landed file and its version, and a
 // git mv, run from the repository's root, that renames every migration the change adds to fresh
 // versions in their order, each rollback script beside its migration: in a timestamped set the
-// check's clock or the second after the newest landed one, in a numbered set the next numbers.
+// check's clock or the second after the newest landed one, in a numbered set the next numbers,
+// and in either above every version an earlier refusal of the same run offered.
 // It then names the old versions for git grep, since a file the rename does not move, such as a
 // rollback script that deletes its own version's row, can still name one.
 // Where the test leg marks the run MIGRATIONS_LAND=entries (the group route: a merge group, the
