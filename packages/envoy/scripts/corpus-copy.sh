@@ -581,17 +581,9 @@ restart_postgres() {
   started=true
 }
 
+# corpus-copy-probe.sh says what it checks and why it rolls back; its test runs it on a real server.
 probe_textsearch() {
-  psql_copy >> "$report" <<'SQL'
-BEGIN;
-CREATE EXTENSION pg_textsearch;
-CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
-SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
-  'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
-DROP INDEX public.copy_run_probe_bm25;
-DROP EXTENSION pg_textsearch;
-COMMIT;
-SQL
+  "$here/corpus-copy-probe.sh" "$pg_bin" "$database_url" >> "$report"
 }
 
 declare -A dumps=()

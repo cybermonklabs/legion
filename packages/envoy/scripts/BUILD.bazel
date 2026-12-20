@@ -146,6 +146,19 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: corpus-copy-probe.sh, the restore's last stage, against a real PostgreSQL 18
+# with pg_textsearch preloaded (the postgres service, LEGION_TEST_PG_DSN): where a migration
+# already created pg_textsearch, as on every current export night, the probe reports its version
+# and leaves the extension and the copy's own bm25 indexes as they were.
+harness_test(
+    name = "corpus_copy_probe_test",
+    src = "corpus-copy-probe.test.sh",
+    data = ["corpus-copy-probe.sh"],
+    deadline = 300,
+    services = ["postgres"],
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the verdict test for daemon-release-gate.sh (fakes gh and docker; no registry or
 # GitHub): harness.sh runs each group that --groups prints, over two shards. The --clients groups
 # find the real npm and node on PATH, as --real-npm does.
