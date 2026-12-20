@@ -306,11 +306,13 @@ func (r *replay) notificationSnapshot(j int) (testnats.StreamSnapshot, error) {
 
 // restoreNotifications restores ENVOY_NOTIFICATIONS alone to its first s model records under a new
 // identity, with its recovery record, while the arm's storage connections are held, as restore
-// does; ENVOY_MAILBOXES keeps its identity. Before any owner reads after the hold, the bucket's
-// source of the next epoch is attached, as a restore of either stream attaches it, and lands again
-// each context record the snapshot lost, the records the model lands again; with the model's
-// replace, the library registers N again first, so the source lands N's replacing registration
-// alone. The live owner then reads the restore and recovers in place (recover).
+// does; ENVOY_MAILBOXES keeps its identity. The restore retires the bucket's source it replaces
+// first, and before any owner reads after the hold attaches the next epoch's, as a restore of
+// either stream does: that source alone lands again each context record the snapshot lost, the
+// records the model lands again. With the model's replace, the library registers N again before
+// the source lands N's lost record, so the next epoch's source starts after the bucket's last
+// revision and lands N's replacing registration alone. The live owner then reads the restore and
+// recovers in place (recover).
 func (r *replay) restoreNotifications(before, after modelState) error {
 	j, err := after.pickInt("s")
 	if err != nil {
@@ -326,7 +328,7 @@ func (r *replay) restoreNotifications(before, after modelState) error {
 		replacing, landed = &landed[n-1], landed[:n-1]
 	}
 	if replacing != nil && len(landed) > 0 {
-		return fmt.Errorf("the model lands %d context records again besides %s's replacing registration, which the replay's library registers before the source lands any", len(landed), replacing.ctx)
+		return fmt.Errorf("the model lands %d context records again besides %s's replacing registration, which the replay's source lands only from the bucket's last revision", len(landed), replacing.ctx)
 	}
 	contexts := map[string]bool{}
 	for _, e := range landed {
@@ -336,12 +338,12 @@ func (r *replay) restoreNotifications(before, after modelState) error {
 		contexts[e.ctx] = true
 	}
 	r.arm.hold()
+	r.w.heads.DetachEpoch()
 	r.links = append(r.links, r.w.restore(bus.Stream, notifications, "restore-notifications"))
 	r.arm.heal()
 	if replacing != nil {
-		cut := r.w.register(replacing.ctx, replacing.topics)
-		r.w.heads.AttachNextEpoch()
-		r.addRecord(cut)
+		r.w.heads.AttachNextEpochAfterBucket()
+		r.addRecord(r.w.register(replacing.ctx, replacing.topics))
 	} else {
 		r.w.heads.AttachNextEpoch()
 		for _, e := range landed {
