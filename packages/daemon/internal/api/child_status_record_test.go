@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // statusRoot and statusChild are the live tree and the running child these tests move.
@@ -32,10 +33,11 @@ const (
 )
 
 // statusHarness is the architect's and the controller's status routes over the daemon's own handler
-// chain (daemon/workflow.go: the mirror, the engine, admission), with no Dispatch event consumer:
-// whatever moves the record moves it inside the route's own request. The tree LEGION-208 is live
-// (slotted, its design gate approved) and its child LEGION-209 is in planning at Dispatch event
-// sequence 4. The server is the daemon of testDispatchProject, and its log is the harness's
+// chain (daemon/workflow.go: the mirror, the engine, admission) and the workflow core's runner over
+// the same engine, which decides a completion (Options.Completions), with no Dispatch event
+// consumer: whatever moves the record moves it inside the route's own request. The tree LEGION-208
+// is live (slotted, its design gate approved) and its child LEGION-209 is in planning at Dispatch
+// event sequence 4. The server is the daemon of testDispatchProject, and its log is the harness's
 // (serverLog). Each of configure changes the server's options before it is built.
 func statusHarness(t *testing.T, configure ...func(*Options)) (*harness, []intake.Handler, *statusRecorder) {
 	t.Helper()
@@ -50,7 +52,7 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 	t.Helper()
 	h := newHarness(t)
 	records := record.NewStore()
-	handlers := statusHandlers(records, records)
+	handlers, engine := statusHandlers(records)
 	statuses := &statusRecorder{}
 	var served dispatch.Client = statuses
 	if over != nil {
@@ -60,7 +62,7 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, DispatchProject: testDispatchProject,
 		OperatorToken: testOperatorToken, Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
-		Handlers: handlers, Dispatch: served, PrepareRepository: testRepositories.prepare,
+		Handlers: handlers, Completions: workflowCompletions(h, records, engine), Dispatch: served, PrepareRepository: testRepositories.prepare,
 		Log: slog.New(slog.NewTextHandler(h.serverLog, nil)),
 	}
 	for _, change := range configure {
@@ -92,13 +94,12 @@ func statusHarnessOver(t *testing.T, over func(*statusRecorder) dispatch.Client,
 }
 
 // statusHandlers is the handler chain statusHarness serves (daemon/workflow.go): the blockers
-// mirror over records, the workflow engine over engineRecords, and admission over records with an
-// admission cap of 2, the engine and admission logging nowhere. engineRecords is records unless a
-// test gives the engine a store of its own, as legacyMergerHoldingItsUnreadMergeTask does.
-func statusHandlers(records, engineRecords record.Store) []intake.Handler {
+// mirror, the workflow engine and admission, all over records, with an admission cap of 2, the
+// engine and admission logging nowhere; and the engine, which the server's completion runner reuses.
+func statusHandlers(records record.Store) ([]intake.Handler, *workflow.Engine) {
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	engine := workflow.New(engineRecords, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet)
-	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}
+	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quiet, workflowtest.Core)
+	return []intake.Handler{blockers.NewMirror(records, testDispatchProject), engine, admit.New(records, engine, 2, testDispatchProject, quiet)}, engine
 }
 
 // statusEcho is the Dispatch event the daemon's own status write of the child makes, as the

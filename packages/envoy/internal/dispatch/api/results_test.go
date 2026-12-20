@@ -111,8 +111,8 @@ type issueResults struct {
 }
 
 // resultBody is a well-formed record body with the given check and verdict. It states a negative
-// control, since a pass of a before_merge check that states none is refused (recordCheckResult); a
-// test of a body without one deletes the field or sets it in fields.
+// control, since a pass that states none is refused (refuseMissingNegativeControl); a test of a
+// body without one deletes the field or sets it in fields.
 func resultBody(check, verdict, commit string, fields map[string]any) map[string]any {
 	body := map[string]any{
 		"check": check, "role": "implementer", "verdict": verdict, "commit": commit,
@@ -3668,7 +3668,9 @@ func TestResultAgainstACICheckHoldingAResultIsRecorded(t *testing.T) {
 // checkRunsFake is GitHub's listing of each commit's check runs, a hundred to a page, as the
 // read of a check CI proves asks for it, and the count of the pages asked for each commit. A
 // test sets the runs of a commit, a status and body every read answers in place of the listing,
-// or a hold that keeps every read waiting until its caller gives up (ciHeldRead).
+// or a hold that keeps every read waiting until its caller gives up (ciHeldRead). record is the
+// listener's CI record the server reads (Deps.CIRecords), which deliver writes, nil where the
+// server reads none.
 type checkRunsFake struct {
 	mu        sync.Mutex
 	runs      map[string][]map[string]any
@@ -3676,6 +3678,7 @@ type checkRunsFake struct {
 	faultBody string
 	hold      *ciHeldRead
 	asked     map[string]int
+	record    *ciRecordRig
 }
 
 func newCheckRunsFake() *checkRunsFake {
@@ -3687,6 +3690,17 @@ func (f *checkRunsFake) set(sha string, runs ...map[string]any) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.runs[sha] = runs
+}
+
+// deliver writes the runs GitHub lists for sha into the listener's record of acme/widgets' pull
+// request number at sha, as GitHub's check_run and workflow_run webhooks do (deliverCIRuns), each
+// GitHub Actions suite as a pull request's run of ciDefaultWorkflow.
+func (f *checkRunsFake) deliver(t *testing.T, number int, sha string) {
+	t.Helper()
+	f.mu.Lock()
+	runs := f.runs[sha]
+	f.mu.Unlock()
+	deliverCIRuns(t, f.record, "acme/widgets", number, sha, runs)
 }
 
 // failWith makes every read answer status with a message of GitHub's shape, and 0 ends it.
@@ -3768,7 +3782,8 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
-// resultsGitHubCheckRuns is resultsGitHub over acme/widgets whose check runs fake lists.
+// resultsGitHubCheckRuns is resultsGitHub over acme/widgets whose check runs fake lists, reading the
+// listener's CI record fake.record.
 func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
 	t.Helper()
 	handler, database, fake, _ := resultsGitHubCheckRunsServed(t)
@@ -3780,30 +3795,38 @@ func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRun
 func resultsGitHubCheckRunsServed(t *testing.T) (http.Handler, *store.Store, *checkRunsFake, *server) {
 	t.Helper()
 	fake := newCheckRunsFake()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
+	fake.record = newCIRecordRig(t)
+	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
+	options.ciRecords = fake.record.reader
+	handler, database, _, served := newRegisteredTestServer(t, options)
 	return handler, database, fake, served
 }
 
 // ciRunCompletedAt is when every concluded run of these tests concluded.
 const ciRunCompletedAt = "2026-11-12T10:00:00Z"
 
-// completedRun is a check run GitHub Actions concluded, with no output, as its own jobs carry.
+// completedRun is a check run GitHub Actions concluded, with no output, as its own jobs carry, in
+// a check suite of its own whose id is its own: a run of a pull request's workflow that GitHub
+// made after each run of a lower id, so of the runs of a name that count, the highest id decides.
 func completedRun(id int64, name, conclusion string) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "status": "completed", "conclusion": conclusion,
 		"completed_at": ciRunCompletedAt, "html_url": ciRunURL(id),
-		"output": map[string]any{"title": nil, "summary": nil},
-		"app":    map[string]any{"slug": "github-actions"},
+		"output":      map[string]any{"title": nil, "summary": nil},
+		"app":         map[string]any{"id": 15368, "slug": "github-actions"},
+		"check_suite": map[string]any{"id": id},
 	}
 }
 
-// pendingRun is a check run that has not concluded: no conclusion and no completion time.
+// pendingRun is a check run that has not concluded: no conclusion and no completion time, in a
+// check suite of its own as completedRun's is.
 func pendingRun(id int64, name, status string) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "status": status, "conclusion": nil, "completed_at": nil,
 		"html_url": ciRunURL(id), "output": map[string]any{"title": nil, "summary": nil},
-		"app": map[string]any{"slug": "github-actions"},
+		"app":         map[string]any{"id": 15368, "slug": "github-actions"},
+		"check_suite": map[string]any{"id": id},
 	}
 }
 
@@ -3919,6 +3942,7 @@ func TestCIResultReadsEachOutcomeOfTheNamedRun(t *testing.T) {
 			head := fmt.Sprintf("%040x", index+1)
 			writeHead(t, database, "acme/widgets", 100+index, head, "open", key)
 			fake.set(head, test.runs...)
+			fake.deliver(t, 100+index, head)
 
 			check := checkOf(t, readResults(t, handler, key), "c1")
 			if test.run == 0 {
@@ -4102,10 +4126,11 @@ func TestCIResultDetailNamesTheStatusAndMessageOfARateLimit(t *testing.T) {
 	}
 }
 
-// A head carries every attempt of a run, and the run of the highest id decides, in whichever
-// order GitHub lists them: a failure retried to a success is a pass, and a success retried to a
-// failure is a fail. The first case lists the lower id first and the second the higher, so
-// neither the first match nor the last answers both.
+// A head carries every attempt of a run, each here in a suite of its own of the pull request's
+// workflow, and the suite of the run of the highest id decides, in whichever order GitHub lists
+// them: a failure retried to a success is a pass, and a success retried to a failure is a fail.
+// The first case lists the lower id first and the second the higher, so neither the first match
+// nor the last answers both.
 func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 	t.Parallel()
 	handler, database, fake := resultsGitHubCheckRuns(t)
@@ -4114,11 +4139,13 @@ func TestCIResultIsTheRunOfTheHighestID(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 
 	fake.set(headCommit, completedRun(31, ciCheckRun, "failure"), completedRun(32, ciCheckRun, "success"))
+	fake.deliver(t, 7, headCommit)
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	assertCI(t, check, ciCheckRun, model.CIStatePass, "success", ciVerdictLineOf("c1", ciCheckRun, "pass", headCommit))
 	assertDerived(t, check, 32, ciCheckRun, "success", "pass", headCommit)
 
 	fake.set(headCommit, completedRun(34, ciCheckRun, "failure"), completedRun(33, ciCheckRun, "success"))
+	fake.deliver(t, 7, headCommit)
 	check = checkOf(t, readResults(t, handler, issue.Key), "c1")
 	assertCI(t, check, ciCheckRun, model.CIStateFail, "failure", ciVerdictLineOf("c1", ciCheckRun, "fail", headCommit))
 	assertDerived(t, check, 34, ciCheckRun, "failure", "fail", headCommit)
@@ -4155,6 +4182,7 @@ func TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames(t *testing.T
 		head := fmt.Sprintf("%040x", 0xa0d0+index)
 		writeHead(t, database, "acme/widgets", 500+index, head, "open", issue.Key)
 		fake.set(head, completedRun(int64(600+index), ciCheckRun, "success"))
+		fake.deliver(t, 500+index, head)
 		check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 		if check.CI == nil || check.CI.State != model.CIStatePass || len(check.Results) != 1 {
 			t.Fatalf("ci_check %q was stored and reads %+v with results %+v, want the pass of run %q at %s",
@@ -4177,6 +4205,7 @@ func TestCIResultReadsAPaddedCICheckAsTheRunItNames(t *testing.T) {
 		ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check=" `+ciCheckRun+`"`))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", padded)
 	fake.set(headCommit, completedRun(61, ciCheckRun, "success"))
+	fake.deliver(t, 7, headCommit)
 	check := checkOf(t, readResults(t, handler, padded), "c1")
 	if check.CICheck != " "+ciCheckRun {
 		t.Fatalf("c1 ci_check = %q, want %q as written", check.CICheck, " "+ciCheckRun)
@@ -4211,6 +4240,7 @@ func TestCIResultIsReadAtTheOpenHeadOverAnOlderMergedOne(t *testing.T) {
 	writeHead(t, database, "acme/widgets", 5, newHeadCommit, "open", issue.Key)
 	fake.set(headCommit, completedRun(41, ciCheckRun, "failure"))
 	fake.set(newHeadCommit, completedRun(42, ciCheckRun, "success"))
+	fake.deliver(t, 5, newHeadCommit)
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	assertDerived(t, check, 42, ciCheckRun, "success", "pass", newHeadCommit)
@@ -4241,6 +4271,7 @@ func TestCIResultReadsOneHeadOnceAndAnIssueWithoutOneNotAtAll(t *testing.T) {
 			ciCheckBlock("c3", `negative_control="`+ciCheckNegativeControl+`" ci_check="build"`))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	fake.set(headCommit, completedRun(51, ciCheckRun, "success"), completedRun(52, "lint", "failure"))
+	fake.deliver(t, 7, headCommit)
 
 	read := readResults(t, handler, issue.Key)
 	assertDerived(t, checkOf(t, read, "c1"), 51, ciCheckRun, "success", "pass", headCommit)
@@ -4273,6 +4304,7 @@ func TestCIResultCutsTheRunsOutputToTwoThousandRunes(t *testing.T) {
 	summary := strings.Repeat("é", 2500)
 	run["output"] = map[string]any{"title": "Tests", "summary": summary}
 	fake.set(headCommit, run)
+	fake.deliver(t, 7, headCommit)
 
 	result := checkOf(t, readResults(t, handler, issue.Key), "c1").Results
 	if len(result) != 1 {
@@ -4322,6 +4354,7 @@ func TestCIResultIsCurrentAtTheHeadAndOlderOnceTheHeadMoves(t *testing.T) {
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
 	fake.set(headCommit, completedRun(71, ciCheckRun, "success"))
+	fake.deliver(t, 7, headCommit)
 
 	read := readResults(t, handler, issue.Key)
 	stands := standsAt(t, read, "c1", "ci-run:71", "the derived result at the head", model.CommitAtBasis, false)

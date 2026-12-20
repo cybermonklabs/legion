@@ -57,7 +57,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|HeadWorkflowRuns|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds but one: the token mint
 // of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
@@ -95,13 +95,15 @@ import (
 //     the GitHub intake and the job intake; and delivery/ci_results.go, from the GitHub intake's
 //     read of a completed CI-results run (readCIResultsRun), whose row reads a push run as far as
 //     its caller's file (CIResults.readCaller's RepositoryToken and File).
-//   - architecture_import: architecture/importer.go and flight.go, from the leased pass and the
-//     import a push starts.
+//   - architecture_import: architecture/importer.go, flight.go and ci_checks_map.go (the CI checks
+//     map's read of the repository's default branch), from the leased pass and the import a push
+//     starts.
 //   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
 //     row leaves off.
-//   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go, from the leased pass,
+//   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go (a head's whole read, its
+//     listing of the head's workflow runs, HeadWorkflowRuns, among it), from the leased pass,
 //     start.go's from the start read of a process's first pass (readStart), whose query of the
 //     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
 //     the row makes it send with a second head that has no record; and delivery/ci_results.go,
@@ -109,8 +111,8 @@ import (
 //     from the pass's reads of the CI-results runs an event missed (readCIResultsRuns), whose row
 //     reads a scheduled run as far as its report's download (ReadArtifactFile's RepositoryToken
 //     and ArtifactZip).
-//   - ci_verify: cireconcile/verify.go and heads.go, from the verify loop's answers to a verify
-//     request and to a read request.
+//   - ci_verify: cireconcile/verify.go and heads.go (the whole read, HeadWorkflowRuns among it),
+//     from the verify loop's answers to a verify request and to a read request.
 //   - webhook_redelivery: redeliver/listing.go and sweep.go.
 //   - rate_reading: cmd/dispatch/ratereading.go.
 //   - merge_group_cancel: mergewindow/cancel/github.go and modes.go, from the cancel worker's pass
@@ -709,7 +711,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			reader := api.NewGateReader(appCtx.APIDeps(), nil)
 			ctx := githubrate.WithCaller(t.Context(), mergebot.GitHubCaller)
 			listed := checkRunListings.Load()
-			if _, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4, mergebot.SnapshotChecks{}); err != nil {
+			if _, err := reader.ResultsAt(ctx, botIssue.Key, botHead, "acme/results", "", 4); err != nil {
 				t.Fatalf("read the merge bot's results: %v", err)
 			}
 			if listings := checkRunListings.Load() - listed; listings != 0 {

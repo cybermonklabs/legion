@@ -6,7 +6,6 @@
 package api
 
 import (
-	"net/http"
 	"strconv"
 	"testing"
 	"time"
@@ -22,7 +21,8 @@ import (
 const ciOKTestHead = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 
 // ciOKRunStarted is a check run named name that GitHub Actions started at started and concluded
-// with conclusion ten minutes later, with no output, as its own jobs carry.
+// with conclusion ten minutes later, with no output, as its own jobs carry, in a check suite of
+// its own (completedRun).
 func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[string]any {
 	run := completedRun(id, name, conclusion)
 	run["started_at"] = started.Format(time.RFC3339)
@@ -30,13 +30,13 @@ func ciOKRunStarted(id int64, name, conclusion string, started time.Time) map[st
 	return run
 }
 
-// ciOKServed is a server, an issue of acme/widgets whose pull request #70 is open at
-// ciOKTestHead, and the GitHub that lists that head's check runs.
+// ciOKServed is a server reading the listener's CI record (resultsGitHubOfHeads), an issue of
+// acme/widgets whose pull request #70 is open at ciOKTestHead, and the GitHub that lists that
+// head's check runs and delivers them into that record.
 func ciOKServed(t *testing.T) (*server, *ciEachHeadGitHub, string) {
 	t.Helper()
 	github := newCIEachHeadGitHub()
-	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, served := resultsGitHubOfHeads(t, map[string]bool{"acme/widgets": true}, github)
 	issue := issueInRepository(t, handler, "CIOK", "acme/widgets", "A check CI proves after ci-ok's evidence ends")
 	writeHead(t, database, "acme/widgets", 70, ciOKTestHead, "open", issue.Key)
 	return served, github, issue.Key
@@ -48,10 +48,10 @@ func ciOKCheckOf(issue, ciCheck string) displaymodel.CheckBlock {
 		When: docs.CheckWhenBeforeMerge, NegativeControl: "Break the build.", CICheck: ciCheck, Version: 1, Results: []displaymodel.CheckResult{}}
 }
 
-// ciOKDerived is check as the results read derives it at the issue's heads (deriveCIResults): its
-// `ci` member and the results the read added to it. A Verification document cannot take a new
-// check naming ci-ok any more (docs' ciCheckRuleCIOK), so the check is built here as one a document
-// written before that refusal holds.
+// ciOKDerived is check as a route's results read derives it at the issue's heads
+// (deriveCIResults): its `ci` member and the results the read added to it. A Verification document
+// cannot take a new check naming ci-ok any more (docs' ciCheckRuleCIOK), so the check is built here
+// as one a document written before that refusal holds.
 func ciOKDerived(t *testing.T, served *server, issue string, check displaymodel.CheckBlock) displaymodel.CheckBlock {
 	t.Helper()
 	checks := []displaymodel.CheckBlock{check}
@@ -86,12 +86,15 @@ func ciOKWants(t *testing.T, what string, derived displaymodel.CheckBlock, state
 
 // From the end of ci-ok's evidence on, a ci-ok check run proves nothing: one that started at the
 // end or after it derives no result, the case absent, whatever its conclusion, and so do a run of
-// another name ci-ok's job posts its verdict under and a run GitHub gives no start. One that started
-// before the end derives as before, a pass or a fail, even where it completed after the end:
-// GitHub's started_at is when the run began, and a check run carries no created_at. Where the head
-// holds both, the newest run from before the end decides, though a later run of the name has the
-// higher id: the plain ci-ok a pull request's run posts at a head it tested before keeps that pass
-// standing. Another job's run after the end derives as before.
+// another name ci-ok's job posts its verdict under and a run GitHub gives no start. One that
+// started before the end derives as before, a pass or a fail, even where it completed after the
+// end: GitHub's started_at is when the run began, and a check run carries no created_at. Where the
+// head holds both, the newest run from before the end decides, though a later run of the name has
+// the higher id: the plain ci-ok a pull request's run posts at a head it tested before keeps that
+// pass standing. Another job's run after the end derives as before. Each run is GitHub Actions',
+// alone in a suite of its own, and its check_run and workflow_run deliveries are in #70's record,
+// a pull_request run whose attempt started before the run (deliver), so the selection holds the
+// facts it needs of each suite at the open pull request's current head.
 func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 	t.Parallel()
 	served, github, issue := ciOKServed(t)
@@ -161,6 +164,7 @@ func TestACIOKRunFromTheEvidenceEndOnDerivesNoResult(t *testing.T) {
 			state: model.CIStatePass, ciCase: "success", verdict: model.CIStatePass, runID: 107},
 	} {
 		github.set("acme/widgets", ciOKTestHead, row.runs...)
+		github.deliver(t, "acme/widgets", 70, ciOKTestHead)
 		ciOKWants(t, row.name, ciOKDerived(t, served, issue, ciOKCheckOf(issue, row.ciCheck)), row.state, row.ciCase, row.verdict, row.runID)
 	}
 }

@@ -288,6 +288,13 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 	case method == "POST" && path == runtimeRepoPath+"/check-runs":
 		var check runtimeCheck
 		_ = json.Unmarshal(body, &check)
+		// GitHub sets the status of a check run created with a conclusion to completed, and of one
+		// created with neither to queued, so a listing of it always names a status.
+		if check.Status == "" && check.Conclusion != "" {
+			check.Status = "completed"
+		} else if check.Status == "" {
+			check.Status = "queued"
+		}
 		h.nextCheck++
 		check.ID = h.nextCheck
 		// A check run posted with a token the broker issued is the broker's App's, and one posted

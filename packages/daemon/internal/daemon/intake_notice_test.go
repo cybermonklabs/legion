@@ -65,7 +65,7 @@ func TestTheIntakeGaveUpNoticeReachesTheControllersRoleTopic(t *testing.T) {
 	publisher.holds(legionController, "ses-controller")
 	runner := &outbox{pool: pool, records: records, notices: publisher, project: token, dispatchProject: project, log: quietLogger(),
 		// Past the minute the notice waits for the give-ups after its first to join it.
-		now: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }}
+		now: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return gaveUpAt.Add(2 * time.Minute) }}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the outbox: %v", err)
 	}

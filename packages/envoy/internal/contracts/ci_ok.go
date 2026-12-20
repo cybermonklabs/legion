@@ -23,9 +23,10 @@ func NamesCIOK(name string) bool {
 // and never on its own head (dispatch://INFRA-6469/ask/b2cd254b-6b29-4fc0-a624-058720bb4d12).
 // Dispatch reads CI for a check at pull-request heads alone, so a ci-ok check run (NamesCIOK) that
 // started at or after it proves no check, and one that started before it proves what it always
-// did: Dispatch's results read and its check states settler derive no result from the first, and
-// the newest of the second at a head decides, whatever later ci-ok runs that head holds. The CI
-// record keeps that run beside a later one (cistore's Check.BeforeCIOKEnd) for the settler.
+// did: Dispatch's selection of a check's runs (internal/dispatch/cichecks), which its results
+// read, its check states settler and its merge gate share, drops the first and decides among the
+// second, whatever later ci-ok runs that head holds. The CI record keeps every run of a name
+// (cistore's State.Runs), so a later run does not hide one from before the instant.
 //
 // The start is the check run's own, GitHub's started_at: a check run has no creation time, and
 // Dispatch reads no workflow run. ci-ok needs every other job of its run, so its check run starts

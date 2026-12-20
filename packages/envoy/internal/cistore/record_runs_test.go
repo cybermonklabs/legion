@@ -369,9 +369,10 @@ func TestANewerRunThatConcludesClearsTheConcludedRun(t *testing.T) {
 
 // A neutral run is a conclusion its job chose, not a skip: a neutral run newer than a failed run of
 // its name decides the check alone, as it did before checks kept concluded runs, in either order the
-// two arrive, and the failed run arriving after it changes nothing. The record keeps no concluded
-// run, and the settlement names the check in the skipped group, where classify puts a neutral run,
-// and in no concluded_runs.
+// two arrive, and the failed run arriving after it changes nothing the settlement reads: it is kept
+// among the name's other runs (State.Runs) and moves neither the snapshot nor the generation. The
+// record keeps no concluded run, and the settlement names the check in the skipped group, where
+// classify puts a neutral run, and in no concluded_runs.
 func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 	neutral := recordRunsCheck("go-tests", 300, "completed", "neutral", "2026-11-22T00:05:00Z")
 	for _, order := range []struct {
@@ -387,11 +388,11 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, order.first)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, order.second)
-			st, written := recordRunsStored(t, s)
-			if order.lateFailure && written != revision {
-				t.Fatalf("the failed run under the neutral run moved the record's revision from %d to %d", revision, written)
+			st, _ := recordRunsStored(t, s)
+			if order.lateFailure && (st.Hash() != before.Hash() || st.Generation != before.Generation || len(st.Runs["go-tests"]) != 1) {
+				t.Fatalf("the failed run under the neutral run moved the snapshot or the generation, or was not kept: before %+v, after %+v", before, st)
 			}
 			want := Check{Name: "go-tests", CheckRunID: 300, URL: neutral.URL, Status: "completed", Conclusion: "neutral", ObservedAt: neutral.ObservedAt}
 			if got := st.Checks["go-tests"]; got != want {
@@ -407,8 +408,8 @@ func TestANeutralRunIsNoSkippedRunForTheConcludedRun(t *testing.T) {
 
 // An older run that did not conclude is no concluded run: under a skipped run of its name, an older
 // run that is queued, in progress, completed with no conclusion (which classify reads as running)
-// or itself skipped changes nothing, so the record keeps no concluded run and the settlement names
-// none.
+// or itself skipped changes nothing the settlement reads, so the record keeps no concluded run and
+// the settlement names none. The run is kept among the name's other runs (State.Runs).
 func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -424,12 +425,15 @@ func TestAnOlderRunThatDidNotConcludeIsNoConcludedRun(t *testing.T) {
 			defer cleanup()
 			s := openStore(t, conn)
 			recordAll(t, s, concludedSkipped)
-			_, revision := recordRunsStored(t, s)
+			before, _ := recordRunsStored(t, s)
 			recordAll(t, s, tc.run)
-			st, written := recordRunsStored(t, s)
-			if written != revision || st.Checks["go-tests"].Concluded != (ConcludedRun{}) {
-				t.Fatalf("the %s run 200 moved the record's revision from %d to %d and left go-tests %+v; want no change",
-					tc.name, revision, written, st.Checks["go-tests"])
+			st, _ := recordRunsStored(t, s)
+			if st.Checks["go-tests"] != before.Checks["go-tests"] || st.Hash() != before.Hash() || st.Generation != before.Generation {
+				t.Fatalf("the %s run 200 changed go-tests from %+v to %+v; want no change of what the settlement reads",
+					tc.name, before.Checks["go-tests"], st.Checks["go-tests"])
+			}
+			if kept := st.Runs["go-tests"]; len(kept) != 1 || kept[0].CheckRunID != 200 {
+				t.Fatalf("the %s run 200 is kept as %+v, want it among the name's other runs", tc.name, kept)
 			}
 			if sum := SummaryOf(st); sum.ConcludedRuns != nil {
 				t.Fatalf("the settlement names concluded runs %+v, want none", sum.ConcludedRuns)

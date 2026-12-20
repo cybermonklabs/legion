@@ -171,14 +171,15 @@ func passStandsOf(check displaymodel.CheckBlock, compared comparison) displaymod
 // recorded results decide it. The runs of heads at other commits do not decide it, though a run at
 // the same commit in another repository among the check's heads counts there as at any head.
 //
-// A head whose `ci` the window's snapshot could not decide (ciCaseSnapshotUndecided) leaves the
-// commit unknown for snapshot_undecided instead, unless another head's read there failed.
+// A head whose `ci` the gate's read of the listener's record could not decide
+// (ciCaseRecordUndecided) leaves the commit unknown for record_undecided instead, unless another
+// head's read there failed.
 func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis model.CheckBasis, conflicted map[string]bool) displaymodel.CheckPassStands {
 	reason := ""
 	for head, ci := range compared.ci {
 		if head.commit == basis.Commit && ci.State == model.CIStateUnread {
-			// A read that failed decides over a run the snapshot could not decide, whichever
-			// head comes first.
+			// A read that failed decides over a run the record could not decide, whichever head
+			// comes first.
 			if reason = unreadReason(ci); reason == model.PassStandsReasonReadFailed {
 				break
 			}
@@ -195,19 +196,19 @@ func namedCommitStands(check displaymodel.CheckBlock, compared comparison, basis
 	return stands
 }
 
-// passStandsReasonSnapshotUndecided is why a check is unknown at a commit where the merge window's
-// snapshot, the gate's evidence (ciSnapshotEvidence), decides no run of it: unread, as a failed
-// read is, so no pass there stands and a run in another repository at that commit can still fail
-// it, but no read failed, so the gate keeps the results read (gateResultsOf). Only the gate's read
-// at a head holds a snapshot, so no route serves this reason.
-const passStandsReasonSnapshotUndecided = "snapshot_undecided"
+// passStandsReasonRecordUndecided is why a check is unknown at a commit where the merge gate's read
+// of the listener's record there (readCIRecordsAt) could not decide it: unread, as a failed read
+// is, so no pass there stands and a run in another repository at that commit can still fail it,
+// but no read failed, so the gate keeps the results read (gateResultsOf). Only the gate's read at
+// a commit answers it, so no route serves this reason.
+const passStandsReasonRecordUndecided = "record_undecided"
 
 // unreadReason is the reason an unread `ci` leaves a check or a subject unknown for:
-// snapshot_undecided where the window's snapshot decided no run (ciCaseSnapshotUndecided), and
-// read_failed for every other unread read.
+// record_undecided where the gate's read of the record could not decide (ciCaseRecordUndecided),
+// and read_failed for every other unread read.
 func unreadReason(ci *model.CheckCI) string {
-	if ci != nil && ci.Case == ciCaseSnapshotUndecided {
-		return passStandsReasonSnapshotUndecided
+	if ci != nil && ci.Case == ciCaseRecordUndecided {
+		return passStandsReasonRecordUndecided
 	}
 	return model.PassStandsReasonReadFailed
 }

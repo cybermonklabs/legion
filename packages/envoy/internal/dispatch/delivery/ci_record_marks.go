@@ -4,15 +4,17 @@ package delivery
 // issues holding a pull request. The record has no table, so no trigger marks for its writes, and
 // they mark through two paths. A settlement of a pull request's checks (pr.<n>.checks) marks in
 // the intake (handleChecksEnvelope). The writes that bring no settlement -- a job still running
-// beside one that ended, a suite that holds, an overflow, a verification the listener gave up --
-// mark here, from a watch of the record's keys in the CI bucket; and with no GitHub App key, where
-// no intake runs and so no settlement is read, every write that can change a state marks here
-// (markAll).
+// beside one that ended, a suite that holds, an overflow, a verification the listener gave up, a
+// suite's facts that a workflow_run delivery brought after the suite's runs, a run older than the
+// one the listener holds of its name -- mark here, from a watch of the record's keys in the CI
+// bucket; and with no GitHub App key, where no intake runs and so no settlement is read, every
+// write that can change a state marks here (markAll).
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"strconv"
 	"sync"
 	"time"
@@ -48,11 +50,17 @@ const (
 	recordWatchLastRetry  = 30 * time.Second
 )
 
+// recordWatchForgetEvery is how often the watch drops what it saw of the records the bucket's age
+// limit has expired (recordFacts.forget): the bucket removes such a record with no marker, so no
+// put tells the watch, and the age limit is days.
+const recordWatchForgetEvery = time.Hour
+
 // recordWatch is the watch of the CI record's keys (recordWatchKeys) in envoy_ci_state, on the
 // connection of a bus client, that marks the issues holding a pull request whose record a write
-// changed (recordOwesMark) and keeps when the head's record expires (ci_record_expires_at, which
-// the CI reconcile reads). It writes nothing to the bucket and reads no record for the settler: it
-// is a push subscription, so the settler polls nothing and gains no writer of CI evidence.
+// changed (recordOwesMark, recordFacts.see) and keeps when the head's record expires
+// (ci_record_expires_at, which the CI reconcile reads). It writes nothing to the bucket and reads
+// no record for the settler: it is a push subscription, so the settler polls nothing and gains no
+// writer of CI evidence.
 type recordWatch struct {
 	nats *bus.Client
 	pool *store.Pool
@@ -107,11 +115,12 @@ func (w *recordWatch) run(ctx context.Context) {
 var errRecordWatchNotConnected = errors.New("the NATS client is not connected")
 
 // watch attaches the watch on the client's connection and follows it until it ends: it opens the
-// bucket (bus.OpenKeyValue, which creates nothing), reads its age limit, starts the watch FIRST and
-// marks every issue with an open head SECOND (markOpenHeadsOwed), so a write that landed while no
-// watch ran -- before the bucket was made, while the connection was replaced, before this process
-// held the hold -- is marked, and one after the watch started is delivered to it. It then applies
-// each put the watch delivers (apply) until ctx ends, the watch's updates end, or the client's
+// bucket (bus.OpenKeyValue, which creates nothing), reads its age limit, starts the watch FIRST,
+// reads what every record the bucket holds says of its suites SECOND (refillRecordFacts), and marks
+// every issue with an open head THIRD (markOpenHeadsOwed), so a write that landed while no watch
+// ran -- before the bucket was made, while the connection was replaced, before this process held
+// the hold -- is marked, and one after the watch started is delivered to it. It then applies each
+// put the watch delivers (apply) until ctx ends, the watch's updates end, or the client's
 // connection is no longer the one the watch runs on, and answers nil then, for run to attach again.
 // It answers the error of a step that failed, and of a write that failed, after which run attaches
 // again and marks again what the failed write did not. changed is the client's connection event
@@ -143,6 +152,10 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		_ = watcher.Stop()
 		go bus.DrainWatcher(watcher)
 	}()
+	seen, err := refillRecordFacts(ctx, kv)
+	if err != nil {
+		return err
+	}
 	if hook := w.tuning.recordWatchAttached.Load(); hook != nil {
 		(*hook)()
 	}
@@ -150,6 +163,8 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 		return err
 	}
 	w.tuning.log.Info("dispatch delivery: the CI record watch attached and marked every issue with an open head", "mark_all", w.markAll)
+	forget := time.NewTicker(recordWatchForgetEvery)
+	defer forget.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -159,6 +174,8 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 			if w.nats.Connection() != conn {
 				return nil
 			}
+		case <-forget.C:
+			seen.forget(time.Now(), state.MaxAge)
 		case entry, open := <-watcher.Updates():
 			if !open {
 				return nil
@@ -166,7 +183,7 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 			if entry == nil {
 				continue
 			}
-			if err := w.apply(ctx, entry, state.MaxAge); err != nil {
+			if err := w.apply(ctx, entry, state.MaxAge, seen); err != nil {
 				return err
 			}
 		}
@@ -175,14 +192,19 @@ func (w *recordWatch) watch(ctx context.Context, changed <-chan struct{}) error 
 
 // recordWatchWrite is the one statement of a put of a record: it keeps when the record of the
 // head expires on the pull request's open row under every case spelling of its repository
-// (ci_record_expires_at, moved later only, as the CI reconcile and the settler move it, and
-// written only where it moves), and, where $5 says the write owes a mark, marks the issues that
-// hold the open pull request (check_states_owe_pull_request). $1 is the repository as the record
-// names it, $2 the pull request's number, $3 the head, $4 the expiry and $5 the mark.
+// (ci_record_expires_at), and, where $5 says the write owes a mark, marks the issues that hold the
+// open pull request (check_states_owe_pull_request). A head's first put sets the expiry, and a put
+// before it moves it later (greatest), written only where it moves. A put at or after it leaves it
+// as it is, for the CI reconcile to find passed and read the head whole (cireconcile's
+// checkExpired): the put may have made the record again after the bucket dropped it, whole
+// (cistore.State.RunsWhole) and holding only the runs written since. $1 is the repository as the
+// record names it, $2 the pull request's number, $3 the head, $4 the expiry, $5 the mark and $6
+// the put's time.
 const recordWatchWrite = `
 	with expiry as (
 		update pull_request_heads set ci_record_expires_at = greatest(ci_record_expires_at, $4::timestamptz)
 		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $3 and state = 'open'
+		  and (ci_record_expires_at is null or ci_record_expires_at > $6::timestamptz)
 		  and ci_record_expires_at is distinct from greatest(ci_record_expires_at, $4::timestamptz)
 	)
 	select check_states_owe_pull_request($1, $2) where $5::boolean`
@@ -191,9 +213,12 @@ const recordWatchWrite = `
 // (cistore.DecodeState, which drops a retired head and a record under another key than its
 // identity's), and writes recordWatchWrite for its pull request, under the repository the record
 // names, with the record's expiry, its put plus the bucket's age limit (infinity where the bucket
-// keeps records for ever), and the mark it owes (recordOwesMark). A put
-// that does not decode, or names no pull request number, is no record of a head and is skipped.
-func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration) error {
+// keeps records for ever), the mark it owes: recordOwesMark of the state written, or a put that
+// adds a suite, an attempt or a start to what the watch saw of the record, or changes its other
+// runs (recordFacts.see), and the put's time, against which the statement leaves an expiry that
+// had passed by the put as it is. A put that does not decode, or names no pull request number, is
+// no record of a head and is skipped.
+func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, maxAge time.Duration, seen recordFacts) error {
 	st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry))
 	if err != nil {
 		w.tuning.log.Warn("dispatch delivery: the CI record watch skipped a record that does not decode", "key", entry.Key(), "error", err)
@@ -211,7 +236,8 @@ func (w *recordWatch) apply(ctx context.Context, entry jetstream.KeyValueEntry, 
 		expires = pgtype.Timestamptz{Time: entry.Created().Add(maxAge), Valid: true}
 	}
 	repo := st.Owner + "/" + st.Repo
-	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll)); err != nil {
+	owes := seen.see(entry.Key(), st, entry.Created())
+	if _, err := w.pool.Exec(ctx, recordWatchWrite, repo, number, st.SHA, expires, recordOwesMark(st, w.markAll) || owes, entry.Created()); err != nil {
 		return fmt.Errorf("mark the issues of %s#%d for a write of its CI record at %s: %w", repo, number, st.SHA, err)
 	}
 	return nil
@@ -237,6 +263,125 @@ func recordOwesMark(st cistore.State, markAll bool) bool {
 		return !st.SettledEmitted && (st.Claim == nil || st.Claim.Generation != st.Generation)
 	}
 	return st.VerifyStopped != "" && st.VerifyStopped == st.Hash() && !st.SettledEmitted && st.Claim == nil
+}
+
+// recordFacts is what the record watch saw of each record that Dispatch's selection reads beside
+// the run of each name the listener settles from, under its key: the facts of each suite, and the
+// record's other runs (cistore.State.Runs), so a put that adds to them owes a mark (see).
+// recordOwesMark judges only the state written, which cannot tell a workflow_run delivery that
+// lands after the check runs of its suite, or a check run older than the one the listener holds
+// of its name, on a record the listener settles as it stands, from the listener's own
+// bookkeeping. A record with neither suite facts nor other runs has no entry.
+type recordFacts map[string]seenRecord
+
+// seenRecord is what the watch saw of one record: when the bucket put it, from which the bucket's
+// age limit expires it, its suites by id, and the digest of its other runs (runsDigest).
+type seenRecord struct {
+	put    time.Time
+	suites map[string]seenSuite
+	runs   uint64
+}
+
+// seenSuite is what the watch saw of one suite: whether the record knew its facts
+// (cistore.SuiteFacts.Known), and each attempt's number with whether it had a start.
+type seenSuite struct {
+	known    bool
+	attempts map[int]bool
+}
+
+// runsDigest is a fingerprint of runs, a record's other runs, the same in any order: the sum of
+// one hash of each run's name, id, status and conclusion, so a run added, or one that moved on,
+// moves it. It is 0 for no run.
+func runsDigest(runs map[string][]cistore.Check) uint64 {
+	var digest uint64
+	var buf []byte
+	h := fnv.New64a()
+	for name, held := range runs {
+		for _, run := range held {
+			buf = append(append(buf[:0], name...), 0)
+			buf = append(strconv.AppendUint(buf, uint64(run.CheckRunID), 10), 0)
+			buf = append(append(append(buf, run.Status...), 0), run.Conclusion...)
+			h.Reset()
+			_, _ = h.Write(buf)
+			digest += h.Sum64()
+		}
+	}
+	return digest
+}
+
+// refillRecordFacts reads what every record the bucket holds says of its suites and its other runs
+// (recordFacts.see), from a watch of the records' current values that it stops at the end of their
+// first delivery. A record put again during that delivery may come after it, and then reads as new
+// to the watch.
+func refillRecordFacts(ctx context.Context, kv bus.KeyValue) (recordFacts, error) {
+	reading, stop := context.WithCancel(ctx)
+	defer stop()
+	watcher, err := kv.WatchKeys(reading, recordWatchKeys, jetstream.IgnoreDeletes())
+	if err != nil {
+		return nil, fmt.Errorf("read the CI records' suites: %w", err)
+	}
+	defer func() {
+		_ = watcher.Stop()
+		go bus.DrainWatcher(watcher)
+	}()
+	seen := recordFacts{}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case entry, open := <-watcher.Updates():
+			if !open {
+				return nil, errors.New("the read of the CI records' suites ended before it had read every record")
+			}
+			if entry == nil {
+				return seen, nil
+			}
+			if st, kept, err := cistore.DecodeState(kvwatch.JetStreamEntry(entry)); err == nil && kept {
+				seen.see(entry.Key(), st, entry.Created())
+			}
+		}
+	}
+}
+
+// see takes st, the record under key that the bucket put at put, as what the watch saw of it, and
+// reports whether it adds to what the watch saw before: a suite, the facts of a suite, an attempt,
+// an attempt's start, or a change of the record's other runs.
+func (f recordFacts) see(key string, st cistore.State, put time.Time) bool {
+	before := f[key]
+	runs := runsDigest(st.Runs)
+	adds := runs != before.runs
+	if len(st.SuiteFacts) == 0 && runs == 0 {
+		delete(f, key)
+		return adds
+	}
+	suites := make(map[string]seenSuite, len(st.SuiteFacts))
+	for id, facts := range st.SuiteFacts {
+		suite := seenSuite{known: facts.Known(), attempts: make(map[int]bool, len(facts.Attempts))}
+		was, held := before.suites[id]
+		adds = adds || !held || (suite.known && !was.known)
+		for _, attempt := range facts.Attempts {
+			started := attempt.StartedAt != ""
+			suite.attempts[attempt.Number] = started
+			wasStarted, heldAttempt := was.attempts[attempt.Number]
+			adds = adds || !heldAttempt || (started && !wasStarted)
+		}
+		suites[id] = suite
+	}
+	f[key] = seenRecord{put: put, suites: suites, runs: runs}
+	return adds
+}
+
+// forget drops what the watch saw of each record whose put the bucket's age limit maxAge has
+// expired by now; with no age limit it keeps every record.
+func (f recordFacts) forget(now time.Time, maxAge time.Duration) {
+	if maxAge <= 0 {
+		return
+	}
+	for key, seen := range f {
+		if !seen.put.Add(maxAge).After(now) {
+			delete(f, key)
+		}
+	}
 }
 
 // heldRecordWatch is the CI record watch of the delivery intake, which runs it while it holds the

@@ -546,6 +546,112 @@ func TestTheRecordWatchMarksAWriteThatBringsNoSettlement(t *testing.T) {
 	})
 }
 
+// fold writes what a workflow_run delivery of suite 100 says at attempt of acme/tools#70 at watchH1
+// as the listener's webhook route does (cistore.Store.RecordSuiteEvent).
+func (r *recordWatchRig) fold(attempt int, startedAt string) {
+	r.t.Helper()
+	if err := r.listener.RecordSuiteEvent(r.ctx, contracts.SuiteEventObservation{Owner: "acme", Repo: "tools", Number: strconv.Itoa(watchedPull),
+		SHA: watchH1, SuiteID: "100", Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: "9001",
+		Attempt: attempt, RunStartedAt: startedAt}); err != nil {
+		r.t.Fatalf("fold attempt %d of suite 100 into acme/tools#%d: %v", attempt, watchedPull, err)
+	}
+}
+
+// TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun: a workflow_run delivery often lands
+// after the check runs of its suite, and a check_run delivery of a run older than the one Checks
+// holds after the newer one, each on a record the listener settles as it stands, so the record
+// watch marks the issues holding the pull request at a write that adds a suite, an attempt or an
+// attempt's start to what it saw of the record, or a run to the record's other runs (Runs), and at
+// no other write of a settlement-ready record. What it saw it reads again from the bucket at each
+// attach, before it marks every open head, so a write after an attach that adds nothing marks
+// nothing.
+func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	client := r.startKeyedIntake()
+	r.awaitAttaches(1)
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	r.barrier()
+	r.row("a delivery that adds a suite", true, func() { r.fold(1, "2026-12-10T23:00:35Z") })
+	var claimed cistore.State
+	r.row("the listener's claim, which adds nothing", false, func() { claimed = r.claim(watchedPull, watchH1) })
+	r.row("a delivery that adds a second attempt with no start", true, func() { r.fold(2, "") })
+	r.row("a delivery that gives the second attempt its start", true, func() { r.fold(2, "2026-12-10T23:21:56Z") })
+	r.row("a late run older than the one Checks holds", true, func() { r.record(watchedPull, watchH1, "job-a", 900, "completed", "success") })
+
+	client.Connection().Close()
+	r.awaitAttaches(2)
+	r.row("the settled record, whose facts the watch read again at its attach", false, func() { r.settle(watchedPull, watchH1, claimed) })
+}
+
+// A put the record watch applies at or after the expiry a head's row holds may have made the
+// record again after the bucket dropped the one before, so the watch leaves that passed expiry as
+// it was, for the CI reconcile to find and read the head whole; a put before the expiry moves it
+// later, and a head's first put sets it: #70's row held an expiry a minute past, #77's one half an
+// hour on, which the put's expiry, an hour on, replaces, and #79's, the barrier's, none before its
+// first put. The control is a watch that moves the expiry at every put, under which #70's moves an
+// hour on.
+func TestTheRecordWatchLeavesAnExpiryThatPassedBeforeThePut(t *testing.T) {
+	t.Parallel()
+	r := newRecordWatchRig(t, testnats.URL(t))
+	r.openBucket()
+	held := map[int]time.Time{}
+	for number, from := range map[int]string{watchedPull: "-1 minute", betweenPull: "30 minutes"} {
+		var at time.Time
+		if err := r.pool.QueryRow(r.ctx, `update pull_request_heads set ci_record_expires_at = now() + $3::interval where repo = $1 and number = $2 returning ci_record_expires_at`,
+			marksRepo, number, from).Scan(&at); err != nil {
+			t.Fatalf("set the expiry of acme/tools#%d: %v", number, err)
+		}
+		held[number] = at
+	}
+	if at, kept := r.expiresAt(sentinelPull); kept {
+		t.Fatalf("#79 keeps the expiry %s before its first put, want none", at)
+	}
+	r.startKeyedIntake()
+	r.awaitAttaches(1)
+	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
+	r.record(betweenPull, watchH1, "job-a", 771, "completed", "success")
+	r.barrier()
+	if at, kept := r.expiresAt(watchedPull); !kept || !at.Equal(held[watchedPull]) {
+		t.Errorf("#70's expiry is %s (kept %t), want the passed one it held, %s: a put after it leaves it", at, kept, held[watchedPull])
+	}
+	for _, number := range []int{betweenPull, sentinelPull} {
+		put, err := r.bucket().Get(testnats.Context(t), watchKey(number, watchH1))
+		if err != nil {
+			t.Fatalf("read the record of acme/tools#%d: %v", number, err)
+		}
+		want := put.Created().Add(time.Hour).Truncate(time.Microsecond)
+		if at, kept := r.expiresAt(number); !kept || !at.Equal(want) {
+			t.Errorf("#%d's expiry is %s (kept %t), want its latest put plus the bucket's hour, %s", number, at, kept, want)
+		}
+	}
+}
+
+// The record watch forgets what it saw of a record once the bucket's age limit has expired it, so
+// what it keeps follows the bucket, and a record written again after it expired is new to it.
+func TestTheRecordWatchForgetsTheFactsOfAnExpiredRecord(t *testing.T) {
+	t.Parallel()
+	st := cistore.State{
+		Checks:     map[string]cistore.Check{"job-a": {Name: "job-a", CheckRunID: 901, Status: "completed", Conclusion: "success"}},
+		Runs:       map[string][]cistore.Check{"job-a": {{Name: "job-a", CheckRunID: 900, Status: "completed", Conclusion: "success"}}},
+		SuiteFacts: map[string]cistore.SuiteFacts{"100": {Event: "push", Attempts: []cistore.Attempt{{Number: 1}}}},
+	}
+	put := time.Date(2026, 12, 10, 23, 0, 0, 0, time.UTC)
+	seen := recordFacts{}
+	if !seen.see("acme.tools.pr70.h1", st, put) {
+		t.Fatal("the first put of a suite's facts adds nothing")
+	}
+	seen.forget(put.Add(time.Hour-time.Second), time.Hour)
+	if seen.see("acme.tools.pr70.h1", st, put) {
+		t.Fatal("a put of the facts the watch saw before the record expired adds something")
+	}
+	seen.forget(put.Add(time.Hour), time.Hour)
+	if _, kept := seen["acme.tools.pr70.h1"]; kept {
+		t.Fatal("the watch keeps what it saw of a record the bucket's age limit expired")
+	}
+}
+
 // bucketConsumers is the filter subject of each consumer of the CI bucket's stream, each consumer
 // once: bus.ListConsumers lists it so, where nats.go's lister answers a consumer twice when another
 // closes while the server reads the page, as a watch's consumer does when a replaced connection

@@ -47,10 +47,12 @@ func githubSenderField(payload map[string]any, field string) string {
 	return s
 }
 
-// CIRecorder folds check-run and check-suite observations into CI state, each within ctx.
+// CIRecorder folds check-run and check-suite observations, and what a workflow_run delivery says of
+// its check suite, into CI state, each within ctx.
 type CIRecorder interface {
 	Record(context.Context, contracts.CIObservation) error
 	RecordSuite(context.Context, contracts.CIObservation) error
+	RecordSuiteEvent(context.Context, contracts.SuiteEventObservation) error
 }
 
 // githubMaxBody is the largest webhook body the handler reads: GitHub's documented payload cap,
@@ -226,6 +228,20 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			_, _ = w.Write([]byte("ok"))
 			return
 		}
+		// A workflow_run is the one delivery that names its check suite's event, workflow file and
+		// attempts, which Dispatch's selection reads from the record of each pull request the run
+		// lists, so they are recorded before the run is published; the fold publishes nothing.
+		recordedEvents := 0
+		for _, o := range contracts.GithubSuiteEventObservations(event, payload) {
+			if err := ci.RecordSuiteEvent(answer, o); err != nil {
+				failures.deliveryFailed(w, delivery, "github ci suite event record", err)
+				return
+			}
+			log.Printf("github recorded delivery=%q target_id=%q kind=%q repository=%q object_id=%q head_sha=%q pr=%q suite_id=%q workflow_event=%q attempt=%d",
+				delivery, targetID, event, githubLogBodyField(repository), githubLogBodyField(objectID),
+				githubLogBodyField(o.SHA), githubLogBodyField(o.Number), githubLogBodyField(o.SuiteID), githubLogBodyField(o.Event), o.Attempt)
+			recordedEvents++
+		}
 		trigger := mentionTrigger
 		if trigger == "" {
 			trigger = "@legion"
@@ -271,8 +287,11 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			return
 		}
 		effect := "ignored"
-		if len(items) > 0 || laneStored {
+		switch {
+		case len(items) > 0 || laneStored:
 			effect = "published"
+		case recordedEvents > 0:
+			effect = "ci-recorded"
 		}
 		log.Printf("github delivery outcome delivery=%q target_id=%q effect=%q", delivery, targetID, effect)
 		// Only a comment or a review that mentions the trigger is published more than once for

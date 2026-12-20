@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -210,6 +211,48 @@ func TestCommitStatusesReadsTheListingUnconditionally(t *testing.T) {
 	var none *Client
 	if _, err := none.CommitStatuses(ctx, "installation-token", "acme", "web", "c0ffee", 100, nil); !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("CommitStatuses without a client: %v, want ErrNoAppKey", err)
+	}
+}
+
+// HeadWorkflowRuns lists the GitHub Actions runs of one head commit, a hundred to a page and with
+// no ETag, and takes of each run its id, its check suite's id, the event that started it, its
+// workflow file, its attempt and when that attempt started. A token without Actions read is
+// answered 403, which is ErrRepositoryUnreadable.
+func TestHeadWorkflowRunsReadsTheHeadsRuns(t *testing.T) {
+	t.Parallel()
+	client, fake := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprint(w, checkObjects("workflow_runs", []map[string]any{
+			{"id": 48668131083, "name": "Pull request", "check_suite_id": 131569176232, "event": "pull_request", "status": "completed",
+				"conclusion": "success", "head_sha": "c0ffee", "path": ".github/workflows/pull-request.yaml", "run_attempt": 1,
+				"run_number": 562, "run_started_at": "2026-12-11T05:00:00Z", "workflow_id": 159038},
+			{"id": 48668178799, "name": "Run required jobs", "check_suite_id": 131569297724, "event": "workflow_dispatch", "status": "in_progress",
+				"conclusion": nil, "head_sha": "c0ffee", "path": ".github/workflows/run-required-jobs.yaml", "run_attempt": 2,
+				"run_number": 77, "run_started_at": "2026-12-11T06:30:00Z", "workflow_id": 159040},
+		}))
+	})
+
+	runs, err := client.HeadWorkflowRuns(t.Context(), "installation-token", "acme", "widgets", "c0ffee", 10, nil)
+	if err != nil {
+		t.Fatalf("HeadWorkflowRuns: %v", err)
+	}
+	sent := fake.last(t)
+	if sent.method != http.MethodGet || sent.path != "/repos/acme/widgets/actions/runs" || sent.query != "head_sha=c0ffee&page=1&per_page=100" || sent.sent {
+		t.Fatalf("HeadWorkflowRuns request = %+v, want GET of the repository's runs at head c0ffee, 100 a page, page 1 and no ETag", sent)
+	}
+	want := []HeadWorkflowRun{
+		{ID: 48668131083, CheckSuiteID: 131569176232, Event: "pull_request", Path: ".github/workflows/pull-request.yaml", RunAttempt: 1, RunStartedAt: "2026-12-11T05:00:00Z"},
+		{ID: 48668178799, CheckSuiteID: 131569297724, Event: "workflow_dispatch", Path: ".github/workflows/run-required-jobs.yaml", RunAttempt: 2, RunStartedAt: "2026-12-11T06:30:00Z"},
+	}
+	if !slices.Equal(runs, want) {
+		t.Fatalf("HeadWorkflowRuns = %+v, want %+v", runs, want)
+	}
+
+	refusing, _ := startPollGitHub(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = fmt.Fprint(w, `{"message":"Resource not accessible by integration"}`)
+	})
+	if _, err := refusing.HeadWorkflowRuns(t.Context(), "installation-token", "acme", "widgets", "c0ffee", 10, nil); !errors.Is(err, ErrRepositoryUnreadable) {
+		t.Fatalf("a listing GitHub answered 403: %v, want ErrRepositoryUnreadable", err)
 	}
 }
 

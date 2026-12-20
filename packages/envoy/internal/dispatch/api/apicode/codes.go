@@ -500,10 +500,9 @@ var (
 	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass of a
-	// before_merge check whose input carries an empty negative_control, or one of whitespace
-	// alone: a passing before_merge result states the negative control that would have caught its
-	// failure.
+	// NegativeControlRequired is the 400 a result's record and its dry run answer a pass whose
+	// input carries an empty negative_control, or one of whitespace alone, whatever its check's
+	// when: a pass states the negative control that would have caught its failure.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
@@ -990,6 +989,13 @@ var (
 	// slots of the reads one process runs at once within its wait, or whose read of the store, in a
 	// slot, did not end within its bound while its caller still waited. It carries Retry-After.
 	SourceMapsBusy = v2Only("SOURCE_MAPS_BUSY", http.StatusServiceUnavailable)
+	// OutageNotReady is an outage write (POST /api/v2/projects/{key}/legion-outages) the
+	// project's state does not take yet: a join of an item while another item's outage is open,
+	// and an end of an item whose join has not opened its issue. The same write lands once the
+	// other has: it is a 503 so the request key is released (storedStatus), and the daemon's
+	// repeat under the key of the effect that raised it runs the write again rather than being
+	// answered this refusal from the key for as long as the key is kept.
+	OutageNotReady = v2Only("OUTAGE_NOT_READY", http.StatusServiceUnavailable)
 )
 
 // The codes of the secrets broker's refusals on the routes Dispatch's /api/v2 credential routes

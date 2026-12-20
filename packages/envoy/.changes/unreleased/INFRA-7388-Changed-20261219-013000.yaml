@@ -1,0 +1,72 @@
+kind: Changed
+body: |-
+  One selection (`internal/dispatch/cichecks`, `Select`) now decides each check CI proves at a head,
+  for the results read (`GET /api/v1/issues/{key}/results`, `GET /api/v2/issues/{key}/checks`),
+  for the stored check states and for the merge bot's gate alike, so `dispatch results`, the
+  approval and the merge answer the same from the same runs and facts.
+  - Only the CI App's run counts: the App that `.dispatch/ci-checks.yaml` names for the name under
+    `apps`, else its `app_id`, else GitHub Actions (App 15368). A run of the same name by any
+    other App proves nothing, and where it is the only run, the check reads `absent` and its
+    detail names that run's App.
+  - A check whose `ci_check` names no run that the rules keep at the head resolves through the
+    map's `checks`, read from the version that the repository's head row names. The mapped names'
+    runs decide it, each by these same rules. The check fails where one of them failed. It reads
+    `ambiguous` where one of them is ambiguous, `unread` where the read failed, `not_completed`
+    where one has not concluded, and `absent` where one has no run, naming each missing name. It
+    has no result for the first `neutral`, `skipped` or `cancelled` conclusion in the file's
+    order, and passes only where each mapped name passed. A pass or a fail through the map derives
+    one result, `ci-run:` and the runs' ids joined with `+`. A head that holds a run of the
+    check's own name is decided by that run, so an old head reads the same answer before and
+    after a rename.
+  - Of GitHub Actions runs, only those GitHub counts for the pull request count: a run whose
+    workflow ran on `push`, `pull_request`, `pull_request_review`, `pull_request_target`,
+    `deployment` or `deployment_status`. A run of another event, such as a hand-dispatched run,
+    proves a name only where the map's new `workflows` member names its workflow file. That entry
+    holds at every head, and a run of any other workflow proves nothing there.
+  - A skipped run counts for nothing. A copy of a job that a partial re-run did not run counts for
+    nothing. Where the counting runs are of one workflow file, the suite of the latest run decides.
+    Within a suite, runs that concluded alike decide, and a re-run decides by the attempt it
+    belongs to.
+  - Runs that no rule decides, such as passing and failing runs of two workflow files, or two jobs
+    of one name that disagree, read `ambiguous` (state `no_result`, no derived result). The detail
+    names each run with its workflow file and URL, and the recovery: a `workflows` entry for runs
+    of two or more workflow files, distinct job names or a new head for two runs of the name in
+    one attempt, and a new head where earlier attempts are not recorded.
+  - A competing run not yet completed holds the name `not_completed`.
+  The facts come from the listener's CI record, and the results read sends GitHub no request for
+  them and lists no workflow runs. At an open pull request's current head, a check whose GitHub
+  Actions suite's event is missing from the record reads `unread` (`read_failed`) until the CI
+  reconcile fills it. At a closed or former head, only facts that can change the answer are
+  needed. A check whose record's runs are not whole reads `unread` in the stored state. Where a
+  writer's results read lists a GitHub Actions run whose suite has no run in the record at an
+  open pull request's current head, it asks the reconcile for a whole read
+  (`pull_request_heads.ci_read_whole_sha`), every such head of the read in one statement
+  (`delivery.RequestCIWholeReads`), as the settler asks for every head of a settle. A read-only
+  caller's read stores nothing. A record a webhook makes again after the bucket dropped the one
+  before starts whole with only the runs written since, so the CI record watch and the settler
+  leave a head's recorded expiry that has passed as it is, and the CI reconcile reads such a head
+  whole even where its record carries it; only that read, once its writes landed, moves the expiry
+  on.
+  The merge bot's gate reads each check CI proves at the head it judges from the listener's record
+  of each of the issue's pull requests there, through the settler's reader, in place of the merge
+  window's lists of the pull request's checks, and still asks GitHub for no check run there. A run
+  of another App that the window lists as successful no longer passes a check at the gate. Where the
+  record is missing, overflowed, not whole or lacks a needed suite's facts, the check fails with
+  the case and reason `record_undecided`, which replaces `snapshot_undecided`, and the results stay
+  read, so a lower pull request that conflicts is judged. A record gap is never `read_failed` at
+  the gate; a failed read of the record and the gate's other failed reads, of a commit's pull
+  requests and of branches, stay `read_failed`. The gate's read naming no commit, made where a
+  check names branches, decides from the record too and lists no check run, where it listed them
+  as the results routes do, and reads the record at the judged pull request's head alone, the one
+  subject the gate takes; a record gap there reads `record_undecided`. The gate logs each such
+  check at INFO, and each `ambiguous` one whose suite's earlier attempts the record does not hold,
+  with the fact the record lacks (`dispatch: merge gate: the listener's CI record cannot decide a
+  check`); each check a failed read decides, with the read and its cause (`dispatch: merge gate: a
+  read that failed decides a check, so the issue's results are not read`); and, for each read at a
+  head, the watches of a head's keys and gets of a key that the record's reader sent
+  (`dispatch: merge gate: read the listener's CI record at a head`). The window's snapshot no
+  longer carries `StatusContexts`, and `Bot.Results` and `GateReader.ResultsAt` take no checks.
+  While a release rolls, a process of the build before this one decides as before.
+time: 2026-12-19T01:30:00Z
+custom:
+    Issue: INFRA-7388

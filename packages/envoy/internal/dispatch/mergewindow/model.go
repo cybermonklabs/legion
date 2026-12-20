@@ -178,10 +178,8 @@ type StackPlace struct {
 // status there still running and none failed: delivery derives the three from one view of the
 // head's checks (windowCheckResults), so no name is in two. SuccessfulChecks holds the names
 // GitHub concluded success, excluding neutral and skipped runs. The merge bot requires these
-// strict successes. StatusContexts are the sorted contexts of the commit statuses at ChecksHead,
-// whose results the four lists merge with the check runs' of the same name, so a reader of check
-// runs alone can tell a name a status shares. StackKnown says the stack was read at Head and
-// BaseRef, and Stack nil then means no stack. Unread holds the facts' unread entries, and
+// strict successes. StackKnown says the stack was read at Head and BaseRef, and Stack nil then
+// means no stack. Unread holds the facts' unread entries, and
 // UnreadCauses, by the name of an entry, the answer of the read that left it unread, where that
 // read recorded one.
 // QueueHead is the head the last queue read found it queued at, "" where no read found it queued:
@@ -220,7 +218,6 @@ type PullRequest struct {
 	PassedChecks                      []string
 	RunningChecks                     []string
 	SuccessfulChecks                  []string
-	StatusContexts                    []string `json:",omitempty"`
 	ChecksHead                        string
 	Stack                             *StackPlace
 	StackKnown                        bool

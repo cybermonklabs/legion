@@ -66,6 +66,10 @@ const (
 	// Reconciliation re-indexes a version in place.
 	reasonUndatedBlockIndex = "The block index can be written after a version is saved, and no record gives the time of that write. " +
 		"So at a cut no record gives a check's version, its digest, or whether its words moved after a result."
+	// reasonCheckRepository applies to the repository of each check of an issue's results, which
+	// the issue resolves through its parent chain to its project's default repository.
+	reasonCheckRepository = "A migration filled each project's default repository with no event. " +
+		"So the records at a cut do not always give the repository that a check's issue resolved to."
 	// reasonAnchorOrphaned applies when the newest event at the cut gives the mark as present,
 	// but the record shows it gone before the next comment event with no refresh to date it
 	// (CommentAnchorsOrphanedNotGivenStatement). An accept or reject could record it gone before
@@ -129,7 +133,8 @@ const (
 // (documentFields), the place of an anchored block, and of the blocks that the text route gives,
 // the anchored counts and the ids of a table's rows and cells, which the block routes leave out
 // too (blockFields), whether a result of a check that reads the program's current deploy counts
-// (not_counted, reasonCurrentDeploy), and the rewrite of each ask (askFields, reasonRewrite). The
+// (not_counted, reasonCurrentDeploy), the repository that a check's issue resolves to (repo,
+// reasonCheckRepository), and the rewrite of each ask (askFields, reasonRewrite). The
 // list's snippet tree of a search result is here for an ask hit alone, whose wording at the cut no
 // record may give (searchFields): a past-time search draws every other snippet tree from the
 // headline of the text at the cut. A route that the plan lists with no field has an empty list. A
@@ -237,6 +242,7 @@ var AbsentFields = map[string][]AbsentField{
 		{"/checks/*/version", reasonUndatedBlockIndex},
 		{"/checks/*/sha256", reasonUndatedBlockIndex},
 		{"/checks/*/results/*/check_words_moved", reasonUndatedBlockIndex},
+		{"/checks/*/repo", reasonCheckRepository},
 	},
 
 	"GET /api/v1/search":         searchFields(),

@@ -286,8 +286,7 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	useTheNextReleasesManifest(t)
 	const one, two = "acme/one", "acme/two"
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{one: true, two: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{one: true, two: true}, github)
 	issue := issueInRepository(t, handler, "KEY", one, "A check CI proves in one repository beside a part in another")
 	work, part := "legion/"+issue.Key, "legion/"+issue.Key+"-y"
 	text := ciCheckBlock("r", ciCheckKept+` ci_repo="`+one+`"`) + "\n" +
@@ -309,7 +308,9 @@ func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	store(delivery.PullRequestHead{Repo: one, Number: 1, HeadRef: work, HeadSHA: eachHeadH1}, nil)
 	store(partInTwo, nil)
 	github.set(one, eachHeadH1, completedRun(61, ciCheckRun, "success"))
+	github.deliver(t, one, 1, eachHeadH1)
 	github.set(two, eachHeadH2, completedRun(62, ciCheckRun, "failure"))
+	github.deliver(t, two, 1, eachHeadH2)
 	recordStored(t, handler, issue.Key, "ordinary", eachHeadH1)
 
 	read := readResults(t, handler, issue.Key)
@@ -453,8 +454,7 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
 	github := newCIEachHeadGitHub()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{ciJobRepository: true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, github.serve)
+	handler, database, _ := resultsGitHubOfHeads(t, map[string]bool{ciJobRepository: true}, github)
 	issue := issueInRepository(t, handler, "ACME", ciJobRepository, "CI checks a part and the work as a whole")
 	rig := headRuleRig{handler: handler, database: database, issue: issue.Key}
 	text := ciCheckBlock("part", ciCheckKept+` branches="`+ciJobRepository+":"+partRef+`"`) + "\n" + ciCheckBlock("whole", ciCheckKept)
@@ -462,7 +462,9 @@ func TestACheckCIProvesUsesOnlyItsScopedSubjects(t *testing.T) {
 	writeBranchCheckHead(t, rig, 1, partRef, ciJobCommit, nil)
 	writeBranchCheckHead(t, rig, 2, wholeIssueRef, ciJobHead, nil)
 	github.set(ciJobRepository, ciJobCommit, completedRun(51, ciCheckRun, "success"))
+	github.deliver(t, ciJobRepository, 1, ciJobCommit)
 	github.set(ciJobRepository, ciJobHead, completedRun(52, ciCheckRun, "success"))
+	github.deliver(t, ciJobRepository, 2, ciJobHead)
 
 	read := readResults(t, handler, issue.Key)
 	part, whole := checkOf(t, read, "part"), checkOf(t, read, "whole")

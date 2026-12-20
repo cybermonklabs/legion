@@ -242,15 +242,18 @@ type rigDaemonRequest struct {
 	CaseRepository    string   `json:"caseRepository"`
 	DispatchURL       string   `json:"dispatchUrl"`
 	DispatchTokenFile string   `json:"dispatchTokenFile"`
-	EnvoyURL          string   `json:"envoyUrl"`
-	EnvoyTokenFile    string   `json:"envoyTokenFile"`
-	GHLog             string   `json:"ghLog"`
-	Omp               string   `json:"omp"`
-	Home              string   `json:"home"`
-	Profile           string   `json:"profile"`
-	PaneLogs          string   `json:"paneLogs"`
-	PaneDaemon        string   `json:"paneDaemon"`
-	RunDir            string   `json:"runDir"`
+	// BrokerURL is the run's secrets broker (rig.sh's e2e/fake-broker.ts), where the daemon trades
+	// its machine identity for its own Dispatch token, and which the run's Dispatch reads it back at.
+	BrokerURL      string `json:"brokerUrl"`
+	EnvoyURL       string `json:"envoyUrl"`
+	EnvoyTokenFile string `json:"envoyTokenFile"`
+	GHLog          string `json:"ghLog"`
+	Omp            string `json:"omp"`
+	Home           string `json:"home"`
+	Profile        string `json:"profile"`
+	PaneLogs       string `json:"paneLogs"`
+	PaneDaemon     string `json:"paneDaemon"`
+	RunDir         string `json:"runDir"`
 }
 
 // rigMomentRoles is the role the real pane runs at each moment of transfer.
@@ -275,7 +278,7 @@ func decodeRigDaemonRequest(data []byte) (rigDaemonRequest, error) {
 	}
 	fields := []struct{ name, value string }{
 		{"moment", req.Moment}, {"role", req.Role}, {"issue", req.Issue}, {"world", req.World}, {"dispatchUrl", req.DispatchURL},
-		{"dispatchTokenFile", req.DispatchTokenFile}, {"envoyUrl", req.EnvoyURL}, {"envoyTokenFile", req.EnvoyTokenFile},
+		{"dispatchTokenFile", req.DispatchTokenFile}, {"brokerUrl", req.BrokerURL}, {"envoyUrl", req.EnvoyURL}, {"envoyTokenFile", req.EnvoyTokenFile},
 		{"ghLog", req.GHLog}, {"omp", req.Omp}, {"home", req.Home},
 		{"profile", req.Profile}, {"paneLogs", req.PaneLogs}, {"paneDaemon", req.PaneDaemon}, {"runDir", req.RunDir},
 	}
@@ -883,9 +886,9 @@ func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 // results again and requires each named pass to stand at head. It judges every named pass before
 // it records any: a check the document lacks, one that is not a manual before_merge check, and one
 // whose block states no negative_control are refused, naming the check and the issue, and nothing
-// is recorded for the world. Dispatch refuses a pass of a before_merge check that states no
-// negative control (400 NEGATIVE_CONTROL_REQUIRED), so a world that names one is no valid case
-// under today's Dispatch rules. Checks not named in passes are left untouched.
+// is recorded for the world. Dispatch refuses a pass that states no negative control (400
+// NEGATIVE_CONTROL_REQUIRED), so a world that names one is no valid case under today's Dispatch
+// rules. Checks not named in passes are left untouched.
 func passAtHead(d rigDispatch, issue, head string, passes []string) error {
 	if len(passes) == 0 {
 		return nil
@@ -1110,7 +1113,7 @@ func TestTheInterceptingProxyAnswersOnlyTheReport(t *testing.T) {
 func rigOwnRequest() map[string]any {
 	return map[string]any{
 		"moment": "retro", "role": "implementer", "issue": "ACME-1", "steps": []string{"implementer", "reviewer", "acceptance:owner"},
-		"world": "/work/run/case-world", "dispatchUrl": "http://127.0.0.1:4100", "dispatchTokenFile": "/work/run/dispatch-token",
+		"world": "/work/run/case-world", "dispatchUrl": "http://127.0.0.1:4100", "dispatchTokenFile": "/work/run/dispatch-token", "brokerUrl": "http://127.0.0.1:4300",
 		"envoyUrl": "http://127.0.0.1:4200", "envoyTokenFile": "/work/services/envoy-token",
 		"ghLog": "/work/run/calls.jsonl", "omp": "/work/bin/omp",
 		"home": "/work/run/home", "profile": "rig-label", "paneLogs": "/work/run/panes", "paneDaemon": "label", "runDir": "/work/run",
@@ -1142,10 +1145,12 @@ func TestRigDaemonLiveRefusesAnUnknownField(t *testing.T) {
 	if _, err := decodeRigDaemonRequest(encode(guided)); err == nil || !strings.Contains(err.Error(), `"planGuidanceFile"`) {
 		t.Errorf("the request with planGuidanceFile is answered %v, want a refusal naming planGuidanceFile", err)
 	}
-	lacking := rigOwnRequest()
-	delete(lacking, "runDir")
-	if _, err := decodeRigDaemonRequest(encode(lacking)); err == nil || !strings.Contains(err.Error(), "runDir") {
-		t.Errorf("the request without runDir is answered %v, want a refusal naming runDir", err)
+	for _, field := range []string{"runDir", "brokerUrl"} {
+		lacking := rigOwnRequest()
+		delete(lacking, field)
+		if _, err := decodeRigDaemonRequest(encode(lacking)); err == nil || !strings.Contains(err.Error(), field) {
+			t.Errorf("the request without %s is answered %v, want a refusal naming %s", field, err, field)
+		}
 	}
 	relative := rigOwnRequest()
 	relative["paneLogs"] = "panes"
@@ -1193,8 +1198,8 @@ func TestRigDaemonLiveNeedsARequest(t *testing.T) {
 
 // rigResultsStandIn is the run's Dispatch as the passes of a world read it: the results of one
 // issue's checks, and the results route, which keeps each result it is sent on its check. As
-// Dispatch does, the route refuses a pass of a before_merge check whose negative_control is blank
-// with 400 NEGATIVE_CONTROL_REQUIRED, and keeps nothing of it.
+// Dispatch does, the route refuses a pass whose negative_control is blank with 400
+// NEGATIVE_CONTROL_REQUIRED, and keeps nothing of it.
 type rigResultsStandIn struct {
 	mu     sync.Mutex
 	checks []map[string]any
@@ -1217,10 +1222,7 @@ func (s *rigResultsStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if control, _ := result["negative_control"].(string); result["verdict"] == "pass" && strings.TrimSpace(control) == "" &&
-		slices.ContainsFunc(s.checks, func(check map[string]any) bool {
-			return check["block_id"] == result["check"] && check["when"] == "before_merge"
-		}) {
+	if control, _ := result["negative_control"].(string); result["verdict"] == "pass" && strings.TrimSpace(control) == "" {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":{"code":"NEGATIVE_CONTROL_REQUIRED","message":"negative_control is required"}}`)
 		return
