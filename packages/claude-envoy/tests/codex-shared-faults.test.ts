@@ -50,6 +50,7 @@ import { ThreadStartBackoff } from "../src/codex/codex-start-backoff"
 import { callSharedCodexTool, serveSharedCodexTools } from "../src/codex/codex-tool-link"
 import { processStarted } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
+import { runStops, type Stop } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
@@ -470,12 +471,12 @@ describe("the standby a shared app server's owner or hook starts", () => {
 })
 
 describe("a shared owner's standby startup failures", () => {
-  const stops: (() => Promise<void>)[] = []
+  const stops: Stop[] = []
   afterEach(async () => {
     // The preload's mark at the row body's end forgets the row's guard, so a stop that waits
     // through the shared wait (`waitFor`) ends by this hook's own 30 s, naming what it waited for.
     useRowGuard(30_000)
-    for (const stop of stops.splice(0).reverse()) await stop()
+    await runStops(stops)
   }, 30_000)
 
   type Mode = "throw" | "error-exit" | "exit" | "zero" | "signal" | "hold" | "recover"
@@ -1063,10 +1064,8 @@ describe("a shared owner's standby startup failures", () => {
 
 describe("a standby still waiting for ownership when Codex stops the app server", () => {
   const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
-  const stops: (() => Promise<void>)[] = []
-  afterEach(async () => {
-    for (const stop of stops.splice(0).reverse()) await stop()
-  }, 30_000)
+  const stops: Stop[] = []
+  afterEach(() => runStops(stops), 30_000)
 
   /** A stand-in app server with one loaded thread, whose registration an owner that stopped while
    *  the thread was loaded kept for its standby, and that standby, waiting for ownership while the
@@ -1346,10 +1345,8 @@ describe("a thread whose runtime ended in failure", () => {
 describe("cleanup of ended shared registrations", () => {
   isolatePaneEnvironment()
   restoreEnvironment(["ENVOY_URL", "ENVOY_NATS_URL", "ENVOY_INBOUND"])
-  const stops: (() => void)[] = []
-  afterEach(() => {
-    for (const stop of stops.splice(0).reverse()) stop()
-  })
+  const stops: Stop[] = []
+  afterEach(() => runStops(stops))
 
   async function cleanupFixture(name: string) {
     const directory = join(root, name)

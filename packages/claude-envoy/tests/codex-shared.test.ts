@@ -56,6 +56,7 @@ import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
 import { transcriptReader } from "../src/codex/codex-transcript"
 import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
+import { runStops, type Stop } from "./cleanup-sequence"
 import { FakeNatsServer } from "./fake-nats-server"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
@@ -64,16 +65,19 @@ import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
 
+/** Bun's timeout of the cleanup hook, and the row guard its waits end by: one value, so that each
+ *  wait gives up by name before Bun ends the hook. */
+const CLEANUP_GUARD_MS = 60_000
 // Registered before the directory makers: Bun runs a file's `afterEach` hooks in the order they
 // were registered, and a server still running when its directory is removed writes its state back
 // into it (`state/codex-servers/<pid>`), which outlives the row.
-const stops: (() => Promise<void>)[] = []
+const stops: Stop[] = []
 afterEach(async () => {
   // The preload's mark at the row body's end forgets the row's guard, so a stop that waits through
-  // the shared wait (`settled`, `until`) ends by this hook's own 60 s, naming what it waited for.
-  useRowGuard(60_000)
-  for (const stop of stops.splice(0).reverse()) await stop()
-}, 60_000)
+  // the shared wait (`settled`, `until`) ends by this hook's own guard, naming what it waited for.
+  useRowGuard(CLEANUP_GUARD_MS)
+  await runStops(stops)
+}, CLEANUP_GUARD_MS)
 
 const makeDirectory = temporaryDirectories("codex-shared")
 const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
@@ -304,78 +308,36 @@ async function startSharedAppServer(
   const serversDirectory = join(state, "codex-servers", String(app.pid))
   // The signal of every tool call a row makes through this fixture, aborted at its stop.
   const toolCalls = new AbortController()
-  // Set when one of this fixture's waits gave up (`failedWith`): its stop then ends its processes
-  // at once, rather than after the grace a healthy stop gives them.
+  // Set when a wait of this fixture gave up (`failedWith`): its stop kills its processes at once.
   let failed = false
-  stops.push(async () => {
-    let exitError: Error | undefined
-    // A failure after the exit's wait gave up goes with that error rather than replacing it.
-    const later: unknown[] = []
-    try {
-      toolCalls.abort()
-      app.stdin.end()
-      if (!failed) {
-        // Each plugin server reads the end of its MCP pipe and stops, and the stand-in exits once
-        // its input ends. A wait that fails at the row's deadline leaves it and its children
-        // running: the fixture has then failed, and they are killed.
-        exitError = await settled("the stand-in app server's exit", app.exited).then(
-          () => undefined,
-          failedWith,
-        )
-      }
-      killNow(app)
-      if (exitError !== undefined) {
-        // The row's deadline has passed, so a named wait here would give up at once and its error
-        // would hide the exit's. With the app server and its plugin servers killed, nothing starts
-        // another standby. A standby is no child of this process, so no promise settles at its end:
-        // /proc is read again at each turn of the event loop until SIGKILL has ended every one.
-        for (const standby of standbysOf(app.pid, started)) killExact(standby)
-        await app.exited
-        await appStderr.catch((error: unknown) => later.push(error))
-        while (standbysOf(app.pid, started).length > 0) {
-          const turn = Promise.withResolvers<void>()
-          setImmediate(turn.resolve)
-          await turn.promise
-        }
-      } else {
-        await settled("the stand-in app server's exit", app.exited)
-        // A standby a plugin server started ends only after the app server has, and writes its last
-        // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
-        // goes after it. With the app server gone nothing starts another, so /proc is read once and
-        // only those standbys are watched. One still running when the wait ends is killed, and the
-        // row fails.
-        const standbys = standbysOf(app.pid, started)
-        const running = (): number[] =>
-          standbys.filter((pid) => {
-            try {
-              const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
-              return args.includes("--codex-standby") && args.includes(started)
-            } catch {
-              return false
-            }
-          })
-        if (failed) for (const standby of running()) killExact(standby)
-        try {
-          await until(
-            "the standbys of the stand-in app server to end",
-            () => running().length === 0,
-          )
-        } finally {
-          for (const standby of running()) killExact(standby)
-        }
-        await settled("the stand-in app server's stderr to end", appStderr)
-      }
-    } finally {
-      listener.stop(true)
-      // Past the row's deadline the hub's named wait would give up at once in place of the exit's.
-      if (exitError === undefined) await settled("the stand-in NATS hub to stop", hub.stop())
-      else await hub.stop().catch((error: unknown) => later.push(error))
+  stops.push(async (cleanup) => {
+    const anyFailed = (): boolean => failed || cleanup.failed
+    toolCalls.abort()
+    app.stdin.end()
+    // Each plugin server reads the end of its MCP pipe and stops, and the stand-in exits once its
+    // input ends.
+    if (!anyFailed()) {
+      await cleanup.settled("the stand-in app server's exit", app.exited, describeState)
     }
-    if (exitError !== undefined) {
-      throw later.length === 0
-        ? exitError
-        : new AggregateError([exitError, ...later], exitError.message)
+    killNow(app)
+    await cleanup.settled("the stand-in app server's exit", app.exited, describeState)
+    // A standby a plugin server started ends only after the app server has, and writes its last
+    // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory goes
+    // after it. A standby is no child of this process, so no promise settles at its end: /proc is
+    // read at each look. Once anything has failed, each look kills every standby it finds, one that
+    // started after an earlier look included.
+    const standbysEnded = (): boolean => {
+      const left = standbysOf(app.pid, started)
+      if (anyFailed()) for (const standby of left) killExact(standby)
+      return left.length === 0
     }
+    const standbys = "the standbys of the stand-in app server to end"
+    if (!anyFailed()) await cleanup.until(standbys, standbysEnded, describeState)
+    // Reached too when that wait gave up, which leaves them running.
+    if (anyFailed()) await cleanup.until(standbys, standbysEnded, describeState)
+    await cleanup.settled("the stand-in app server's stderr to end", appStderr, describeState)
+    listener.stop(true)
+    await cleanup.settled("the stand-in NATS hub to stop", hub.stop(), describeState)
   })
 
   /** Records thread `thread`, working in a directory named `directory`, as `SessionStart` does. */
@@ -540,10 +502,10 @@ async function startSharedAppServer(
       },
     )
     const standbyStderr = read(standby.stderr)
-    stops.push(async () => {
+    stops.push(async (cleanup) => {
       killNow(standby)
-      await settled("a spawned standby's exit", standby.exited)
-      await settled("a spawned standby's stderr to end", standbyStderr)
+      await cleanup.settled("a spawned standby's exit", standby.exited)
+      await cleanup.settled("a spawned standby's stderr to end", standbyStderr)
     })
     return standby
   }
@@ -1422,10 +1384,10 @@ async function hookExit(
 ): Promise<HookExit> {
   const stderr = collected(hook.stderr)
   const exited = Promise.all([hook.exited, stderr.ended])
-  stops.push(async () => {
+  stops.push(async (cleanup) => {
     killNow(hook)
-    await settled(`${what}: its exit after its stop`, hook.exited)
-    await settled(`${what}: its stderr after its stop`, stderr.ended)
+    await cleanup.settled(`${what}: its exit after its stop`, hook.exited)
+    await cleanup.settled(`${what}: its stderr after its stop`, stderr.ended)
   })
   try {
     const [code] = await settled(`${what} to exit`, exited)
