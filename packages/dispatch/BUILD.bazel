@@ -1,7 +1,7 @@
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test", "same_test_script")
-load("//bazel/sh:defs.bzl", "step_test")
+load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":browser-groups.bzl", "BROWSER_REAL_GROUPS", "BROWSER_SPLIT_SPECS", "BROWSER_STUB_SECONDS")
 load(":browser-legs.bzl", "browser_legs")
@@ -73,7 +73,7 @@ _WEB_DATA = _LANE_DATA + glob([
 # copy (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 561.4 s
     srcs = glob(
         [
             "web/**/*.test.ts",
@@ -100,7 +100,7 @@ bun_test(
 # with the web lane's preloads, copy and generated texts.
 bun_test(
     name = "bun_test_web_sign_out",
-    timeout = "long",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = ["web/src/app-sign-out.test.tsx"],
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -142,6 +142,7 @@ _BLACKHOLE_TESTS = [
 # same reading.
 bun_test(
     name = "bun_test_harness_cached",
+    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = glob(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS,
@@ -176,7 +177,7 @@ bun_test(
         "//packages/envoy/internal/dispatch/pmdoc/gen:tsconfig.json",
     ],
     deadline = 1620,
-    git_index = True,
+    git_index = "objects",
     overlay = API_GENERATED,
     script = "test:harness",
     tags = ["cpu:8"],
@@ -192,7 +193,7 @@ bun_test(
 # rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
 bun_test(
     name = "bun_test_harness_blackhole",
-    timeout = "long",
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -283,6 +284,7 @@ chmod -R u+w .tsbuild
 # Job test-arm64: the app program, which references none.
 bun_script_test(
     name = "typecheck_app",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 172.8 s
     command = [
         "bun",
         "x",
@@ -299,6 +301,7 @@ bun_script_test(
 # Job test-arm64: the scripts program.
 bun_script_test(
     name = "typecheck_scripts",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 73.0 s
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -316,6 +319,7 @@ bun_script_test(
 # Job test-arm64: the unit tests' program.
 bun_script_test(
     name = "typecheck_test",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 257.9 s
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -333,6 +337,7 @@ bun_script_test(
 # Job test-arm64: the browser tests' program.
 bun_script_test(
     name = "typecheck_e2e",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 272.4 s
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -357,11 +362,12 @@ bun_script_test(
 # the checkout's does.
 bun_script_test(
     name = "check_programs",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 45.1 s
     data = _LANE_DATA + glob([
         "**/*.test.ts",
         "**/*.test.tsx",
     ]) + ["//packages/proof-editor:all_files"],
-    git_index = True,
+    git_index = "objects",
     script = "check:programs",
 )
 
@@ -371,6 +377,7 @@ bun_script_test(
 # among them, with the install's typescript, and reads nothing else.
 bun_script_test(
     name = "check_editor_imports",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bun",
         "packages/dispatch/web/scripts/check-editor-imports.ts",
@@ -385,8 +392,16 @@ bun_script_test(
 # the scripts group reads workflows, guides and both packages. Keep the whole tree and its index,
 # as the native census does, with the install, whose typescript the names group parses imports
 # with, in this test's private copy.
+# It reads the index (ls-files, a work-tree grep) and commits
+# nothing, so the index holds object ids alone (git_index = "ids"): git add's compressed object of
+# each of the tree's 36,836 files took 232 s of a CPU-starved run where the ids took 21 s. A copy of
+# the tree and three groups that read all of it are the check's own work, and they grow with a leg's
+# load (a loaded arm64 leg ran out of 300 s in the scripts group, INFRA-7852), so it has the 900 s
+# deadline of the other tests that walk the whole tree: textcheck's walks, the api repository walk,
+# the daemon's api census and the models runner.
 bun_script_test(
     name = "census_structure",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 197.5 s
     bun_args = [
         "--group",
         "guidance",
@@ -396,7 +411,8 @@ bun_script_test(
         "scripts",
     ],
     data = ["//:tree"],
-    git_index = True,
+    deadline = 900,
+    git_index = "ids",
     script = "census:structure",
 )
 
@@ -406,6 +422,7 @@ bun_script_test(
 # a change elsewhere reuses its result.
 bun_script_test(
     name = "census_design",
+    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
     data = glob([
         "web/scripts/census/**",
         "web/design-pending/**",
@@ -414,13 +431,14 @@ bun_script_test(
         "//packages/design:srcs",
         "//packages/proof-editor:srcs",
     ],
-    git_index = True,
+    git_index = "objects",
     script = "census:ui",
 )
 
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "packages/dispatch/scripts/check-clones-ci.test.sh",
@@ -441,6 +459,7 @@ bun_script_test(
 # is the declared tool, first on PATH.
 bun_script_test(
     name = "check_clones",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 30.8 s
     command = [
         "bash",
         "scripts/check-clones-ci.sh",
@@ -470,6 +489,7 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glo
 # check and its asset-size check, in that order (scripts/build-checks.sh).
 bun_script_test(
     name = "build",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 225.9 s
     command = [
         "bash",
         "scripts/build-checks.sh",
@@ -551,16 +571,17 @@ filegroup(
 )
 
 # What a browser group's closure action may walk (e2e/import-closure.bzl): each file of this package
-# with a module's extension, as e2e/browser-imports.ts resolves them, and the pmdoc files the web
-# app imports by relative path. Not the specs (each group declares its own), the test files, the
-# harness's own tests and their fixtures (e2e/__tests__), the recordings and the screenshots: no
-# harness module imports one, so a change to one of them reaches no group's closure, unless
-# e2e/browser-reads.bzl lists it. An import of a file outside this list fails the action. A file a
-# module opens by path is in the group's reads (e2e/browser-reads.bzl), and every file that list
-# names is an input of every group's closure action, except e2e/shard-weights.json: a group whose
-# modules do not read the file writes the same directory and keeps its key. The row-time table,
-# e2e/shard-weights.json, is a read of the split groups alone (the closures below), and no module
-# imports it, so it is left out here, and a new table selects those groups alone.
+# with a module's extension, as e2e/browser-imports.ts resolves them, the tsconfig files whose
+# programs it resolves them under among them, and the pmdoc files the web app imports by relative
+# path. Not the specs (each group declares its own), the test files, the harness's own tests and
+# their fixtures (e2e/__tests__), the recordings and the screenshots: no harness module imports
+# one, so a change to one of them reaches no group's closure, unless e2e/browser-reads.bzl lists
+# it. An import of a file outside this list fails the action. A file a module opens by path is in
+# the group's reads (e2e/browser-reads.bzl), and every file that list names is an input of every
+# group's closure action, except e2e/shard-weights.json: a group whose modules do not read the
+# file writes the same directory and keeps its key. The row-time table, e2e/shard-weights.json, is
+# a read of the split groups alone (the closures below), and no module imports it, so it is left
+# out here, and a new table selects those groups alone.
 # allow_empty: the package has no file of some of these extensions (.cts today), and each pattern of
 # a glob that allows no empty answer must match one.
 filegroup(
@@ -867,6 +888,7 @@ e2e_import_closure(
 
 bun_script_test(
     name = "import_closure_fixture_test",
+    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "bash",
         "e2e/__tests__/fixtures/import-closure/check-closure.sh",
@@ -946,7 +968,14 @@ _REAL_BROWSER_DATA = [
             lane.replace("-", "_"),
             group["number"],
         ),
-        timeout = "long",
+        # This package changed after the measurement, and no run has passed the current tree, so
+        # the pull-request lane's groups keep main's long. CI's passing runs of
+        # 2026-12-13 to 18: the full lane's real-stack groups and the stub group (both lanes) up to
+        # 845.2 s (e2e_full_shard_20), so eternal; the full lane's split groups up to 412.8 s, so
+        # long.
+        timeout = "long" if group["split"] else (
+            "eternal" if lane == "full" or group["mode"] == "stub" else "long"
+        ),
         args = [shell.quote(word) for word in [
             "--in",
             "packages/dispatch",
@@ -1085,7 +1114,7 @@ test_suite(
 # which .github/scripts/ci-targets/targets.py reads from the tag).
 step_test(
     name = "e2e_multiprocess",
-    timeout = "long",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 685.8 s
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
@@ -1123,7 +1152,7 @@ step_test(
 # :e2e_multiprocess.
 step_test(
     name = "e2e_verified_github",
-    timeout = "long",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 313.3 s
     command = [_RUN_IDENTITY] + _VERIFIED_GITHUB_BUILT + [
         "bash",
         "-c",
@@ -1181,7 +1210,10 @@ step_test(
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
-        timeout = "long",
+        # This package changed after the measurement, and no run has passed the current tree,
+        # so both keep main's eternal; previous ran up to 168.7 s and first-rollout up to 108.0 s in
+        # CI's passing runs of 2026-12-13 to 18.
+        timeout = "eternal",
         command = [_RUN_IDENTITY] + _BUILT + [
             "e2e/cross-build-run.sh",
             build,
@@ -1223,12 +1255,12 @@ step_test(
 # rows outside witness mode (e2e/concurrent-witness.multiprocess.e2e.ts), with both processes
 # serving this tree's web app (:web_dist, which _BUILT exports). e2e/playwright.config.ts runs that
 # file only in a run that names it (DISPATCH_E2E_TWO_PROCESS_WITNESS=1) or in witness mode, so
-# :e2e_multiprocess leaves it out. "eternal", not "long": its rows can take long enough that their
-# run can pass Bazel's 900 s. merge-group-placement keeps it off pull requests, as main held the
-# job back from them.
+# :e2e_multiprocess leaves it out. Its rows ran up to 480.3 s in CI's passing runs of 2026-12-13 to
+# 18, so it takes eternal, which holds twice that. merge-group-placement keeps it off
+# pull requests, as main held the job back from them.
 step_test(
     name = "e2e_multiprocess_witness",
-    timeout = "eternal",
+    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 480.3 s
     command = [_RUN_IDENTITY] + _BUILT + [
         "bash",
         "-c",
@@ -1263,7 +1295,7 @@ step_test(
 # counting embedder", against the harness's Postgres in Docker.
 step_test(
     name = "e2e_embedder",
-    timeout = "moderate",
+    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 31.1 s
     command = [_RUN_IDENTITY] + _BUILT + [
         "bun",
         "run",
@@ -1299,7 +1331,7 @@ step_test(
 # merge-group-excluded: it runs on pull requests and on the schedule, never in a merge group.
 step_test(
     name = "e2e_ask_card",
-    timeout = "moderate",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 203.1 s
     command = _BUILT + [
         "bun",
         "run",
@@ -1334,7 +1366,7 @@ step_test(
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(
     name = "e2e_visual",
-    timeout = "moderate",
+    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 161.4 s
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-visual-suite.sh",
     ],
@@ -1545,6 +1577,29 @@ exports_files(
 exports_files(
     ["e2e/visual-run.sh"],
     visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The tests of the production looks of INFRA-6722's write path, each next to its look: a log
+# fixture in place of `gcloud logging read`, and a stand-in `dispatch` command, so neither reaches
+# past the host. INFRA-7756 (#7089) moves the acceptance targets to //packages/envoy/scripts; these
+# move with them.
+harness_test(
+    name = "writes_production_test",
+    src = "e2e/acceptance/writes-production.test.sh",
+    data = [
+        "e2e/acceptance/fixtures/writes-production-lines.txt",
+        "e2e/acceptance/lib.sh",
+        "e2e/acceptance/writes-production.sh",
+    ],
+)
+
+harness_test(
+    name = "near_copy_production_test",
+    src = "e2e/acceptance/near-copy-production.test.sh",
+    data = [
+        "e2e/acceptance/lib.sh",
+        "e2e/acceptance/near-copy-production.sh",
+    ],
 )
 
 # After every target: loading fails when a target that takes :e2e_harness_data does not declare a
