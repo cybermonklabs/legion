@@ -734,6 +734,26 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
 			t.Fatalf("the tester's starts of the held %s = %+v, want none until the version that ends the hold", root.Key, starts)
 		}
+		// A boot during the hold opens no run of d's step (OpenUncountedRuns): an open run there
+		// would read as d's start made, and the version below would start nothing.
+		rebooted(t, pool)
+		joinFactSpent(t, "a boot during the hold", apply("boot-held", intake.DaemonBooted{Boot: 2}))
+		var dRuns int
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			runs, err := record.NewStore().OpenRuns(t.Context(), tx, []string{root.Key})
+			for _, run := range runs {
+				if run.Ref.Place().Task == "d" {
+					dRuns++
+				}
+			}
+			return err
+		})
+		if dRuns != 0 {
+			t.Fatalf("a boot during the hold opened %d runs of d's step, want none: the version that ends the hold makes d's start", dRuns)
+		}
+		if starts := roleStartsOf(t, pool, root.Key, claim.RoleTester); len(starts) != 0 {
+			t.Fatalf("the tester's starts of the held %s after a boot = %+v, want none until the version", root.Key, starts)
+		}
 		mustTake(t, "the version that ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
 			keyed(t, "c", "", []string{"reviewer"}), keyed(t, "m", "", []string{"implementer:k"}), keyed(t, "y", "", []string{"implementer:k"}),
 			keyed(t, "d", "", []string{"tester"}, "c"), keyed(t, "z", "", []string{"implementer"}, "m", "y", "d"))))
@@ -741,7 +761,7 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 			t.Fatalf("%s after the version stands %s, want the hold ended", root.Key, sinksSeen(t, pool, engine, root.Key))
 		}
 		rebooted(t, pool)
-		joinFactSpent(t, "a boot after the version", apply("boot-2", intake.DaemonBooted{Boot: 2}))
+		joinFactSpent(t, "a boot after the version", apply("boot-3", intake.DaemonBooted{Boot: 3}))
 		starts := roleStartsOf(t, pool, root.Key, claim.RoleTester)
 		if len(starts) != 1 {
 			t.Fatalf("the tester's starts of %s after the version and a boot = %+v, want d's one", root.Key, starts)
@@ -762,32 +782,46 @@ func TestAStartOfAHeldIssueWaitsForTheVersionThatEndsTheHold(t *testing.T) {
 
 // Each agent's call that moves the work of an issue, or records an act of it, is refused up front
 // on an issue held for its plan's tasks that no task needs (sinksHeldCall): 409 PLAN_SINKS_HELD,
-// unspent, with the hold's words, and nothing of it written, no start among it. Before, a worker's
-// move back reached its handler, which moved the task and handed a start the core refused, and the
-// fact failed: the worker was answered 500. The control is the same call on a plan of one such task,
-// which the hold does not answer, whatever its handler makes of it.
+// unspent, with the hold's words and an instruction that fits the call, and nothing of it written,
+// no start among it. No such call is told to send a completion again, which is the completion's
+// instruction alone: a worker's call is told to keep its work and wait, an architect's to register
+// the version first, and each that the call changed nothing and sending it again changes nothing
+// while the hold stands. Before, a worker's move back reached its handler, which moved the task and
+// handed a start the core refused, and the fact failed: the worker was answered 500. The control
+// is the same call on a plan of one such task, which the hold does not answer, whatever its handler
+// makes of it.
 func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 	t.Parallel()
+	const (
+		changedNothing = "This call changed nothing, and sending it again changes nothing while the hold stands"
+		workerWaits    = "keep your work, end this turn, and wait for the architect to register the version of the plan that ends the hold"
+		architectFirst = "the issue's architect registers the version of the plan that ends the hold first (register_plan)"
+		completionOnly = "send this same completion again"
+	)
 	calls := []struct {
 		name string
+		says string
 		fact func(root record.Issue, run record.StepRef) intake.Fact
 	}{
-		{"phase_backward", func(root record.Issue, _ record.StepRef) intake.Fact {
-			return intake.BackwardMove{Issue: root.Key, To: phase.Implementing, Reason: "the review found a defect"}
+		{"phase_backward", workerWaits, func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.BackwardMove{Issue: root.Key, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the review found a defect"}
 		}},
-		{"signoff", func(root record.Issue, _ record.StepRef) intake.Fact { return intake.SignOff{Issue: root.Key} }},
-		{"retro_report", func(root record.Issue, _ record.StepRef) intake.Fact { return intake.RetroReport{Issue: root.Key} }},
-		{"stop_task", func(root record.Issue, _ record.StepRef) intake.Fact {
+		{"phase_backward by the architect", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
+			return intake.BackwardMove{Issue: root.Key, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "the acceptance found a gap"}
+		}},
+		{"signoff", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact { return intake.SignOff{Issue: root.Key} }},
+		{"retro_report", workerWaits, func(root record.Issue, _ record.StepRef) intake.Fact { return intake.RetroReport{Issue: root.Key} }},
+		{"stop_task", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
 			return intake.TaskStopped{Issue: root.Key, Task: "a", Generation: root.Generation}
 		}},
-		{"report_defect", func(root record.Issue, _ record.StepRef) intake.Fact {
+		{"report_defect", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
 			return intake.DefectReport{Issue: root.Key, Text: "a defect"}
 		}},
-		{"withdraw_defect", func(root record.Issue, _ record.StepRef) intake.Fact {
+		{"withdraw_defect", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact {
 			return intake.DefectWithdrawal{Issue: root.Key, Defect: 1, Reason: "not a defect"}
 		}},
-		{"close_root", func(root record.Issue, _ record.StepRef) intake.Fact { return intake.CloseRoot{Issue: root.Key} }},
-		{"wait_for", func(_ record.Issue, run record.StepRef) intake.Fact {
+		{"close_root", architectFirst, func(root record.Issue, _ record.StepRef) intake.Fact { return intake.CloseRoot{Issue: root.Key} }},
+		{"wait_for", workerWaits, func(_ record.Issue, run record.StepRef) intake.Fact {
 			return intake.WaitDeclared{Run: run, ID: "w1", WaitingOn: "a person", WakeAt: stepClock.Add(time.Hour), At: stepClock}
 		}},
 	}
@@ -811,13 +845,17 @@ func TestAnAgentsCallOnAPlanOfTwoSinksIsRefusedUpFront(t *testing.T) {
 				return err
 			})
 			started := startsWritten(t, pool, root.Key)
-			for _, call := range calls {
-				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "call-"+call.name, call.fact(root, run), engine, admissionStub{})
+			for i, call := range calls {
+				result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", fmt.Sprintf("call-%d", i), call.fact(root, run), engine, admissionStub{})
 				refused := err == nil && result.Refusal != nil && result.Refusal.Code == sinksHeldCode
 				switch {
 				case tc.held && (!refused || !result.Unspent || !strings.Contains(result.Refusal.Message, sinksVersionWords)):
 					t.Errorf("%s on the held %s answered %+v (refusal %+v, error %v), want refused %s unspent with the words that name the version",
 						call.name, root.Key, result, result.Refusal, err, sinksHeldCode)
+				case tc.held && (!strings.Contains(result.Refusal.Message, changedNothing) || !strings.Contains(result.Refusal.Message, call.says) ||
+					strings.Contains(result.Refusal.Message, completionOnly)):
+					t.Errorf("%s on the held %s was told %q, want %q and %q, and never %q, the completion's own instruction",
+						call.name, root.Key, result.Refusal.Message, changedNothing, call.says, completionOnly)
 				case !tc.held && refused:
 					t.Errorf("%s on the one-sink %s was refused %+v, want no answer of the hold", call.name, root.Key, result.Refusal)
 				}

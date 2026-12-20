@@ -3558,10 +3558,11 @@ func RetryOfStoppedTask(issue, task, reason string) *Refusal {
 // escalation, the operator's restart of a role — where the issue is held for the tasks of its plan
 // that no task needs (record.HoldPlanSinks): code is record.PlanSinksHeldCode and words are the
 // hold's own (record.PlanSinksWords), the words its architect was told and its agents' completions
-// are refused with, which name the version that ends the hold. Only that version ends it: a
+// are refused with, which name the version that ends the hold, and then that the call changed
+// nothing and that only that version ends the hold (record.PlanSinksArchitectCallInstruction): a
 // person's todo on the root keeps it too (workflow's releaseHeldRoot).
 func RetryOfPlanSinksHold(code, words string) *Refusal {
-	return &Refusal{Status: 409, Code: code, Message: words + " This call changed nothing."}
+	return &Refusal{Status: 409, Code: code, Message: words + " " + record.PlanSinksArchitectCallInstruction}
 }
 
 // stoppedSentence is the sentence that says why task of issue was stopped, from reason, the stop

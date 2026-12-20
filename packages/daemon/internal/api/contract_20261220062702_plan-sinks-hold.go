@@ -25,7 +25,13 @@ import "github.com/sjawhar/legion/daemon/internal/record"
 // registered (record.PlanSinksHeldInstruction, which `plan-sinks-held.json` gives the plugins' tool
 // text); it records nothing. Its shape is the one every refusal has, so a caller below this entry is
 // answered the code as any other refusal code, which no plugin enumerates. The issue's architect is
-// told the same words once, in a `held` notice whose `reason` is `plan-sinks`.
+// told the same words once, in a `held` notice whose `reason` is `plan-sinks`. Every other call that
+// moves such an issue's work or records an act of it (phase backward, signoff, retro report, stop
+// task, report and withdraw defect, close root, wait, retry or escalate, restart) is answered the
+// same code with the same words, then an instruction of its own that tells its caller the call
+// changed nothing and that sending it again changes nothing while the hold stands
+// (record.PlanSinksWorkerCallInstruction, record.PlanSinksArchitectCallInstruction); only the
+// completion is told to send itself again.
 // `register_plan` takes a later version of the held issue's plan as it takes one of any issue, and
 // intake holds every version to one task that no task needs, so each version it takes ends the
 // hold. No request or answer shape changes.

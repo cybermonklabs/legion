@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,22 +49,29 @@ const sinksEndStartsLine = "workflow: the version that ends the hold of its issu
 // close of a root (CloseRoot) and a worker's declaration of a wait (WaitDeclared). Each moves the
 // issue's work or records an act of it, and the core steps none of that work: a move would hand a
 // start the core refuses, and the start would wait for the version while the caller read the call
-// as taken. So each is answered 409 PLAN_SINKS_HELD, unspent, with the hold's words and what the
-// caller does (record.PlanSinksHeldInstruction), as a completion is (workflowcore's
-// Completion), and logs one line. Every other call either is refused on the hold where it is made
-// (the retry, the escalation and the operator's restart: planHoldRefusal and restartPhase; the
-// person's todo, which keeps the hold: releaseHeldRoot), ends the hold (PlanGiven), or is of an
-// issue past its merge, which the hold never holds (CheckReport: record.ChangeMerged). It answers
-// nil for every other fact and an issue the hold does not hold.
+// as taken. So each is answered 409 PLAN_SINKS_HELD, unspent, with the hold's words and what its
+// caller does, and logs one line. A completion's refusal tells the worker to send that completion
+// again (workflowcore's Completion, record.PlanSinksHeldInstruction); these are no completion, so a
+// worker's call is told to keep its work and wait (record.PlanSinksWorkerCallInstruction) and an
+// architect's to register the version first (record.PlanSinksArchitectCallInstruction), each told
+// that the call changed nothing and that sending it again changes nothing while the hold stands.
+// Every other call either is refused on the hold where it is made (the retry, the escalation and
+// the operator's restart: planHoldRefusal and restartPhase; the person's todo, which keeps the
+// hold: releaseHeldRoot), ends the hold (PlanGiven), or is of an issue past its merge, which the
+// hold never holds (CheckReport: record.ChangeMerged). It answers nil for every other fact and an
+// issue the hold does not hold.
 func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact) (*intake.Refusal, error) {
-	var key, call string
+	key, call, instruction := "", "", record.PlanSinksArchitectCallInstruction
 	switch fact := fact.(type) {
 	case intake.BackwardMove:
 		key, call = fact.Issue, "phase_backward"
+		if fact.Requester != claim.RoleArchitect {
+			instruction = record.PlanSinksWorkerCallInstruction
+		}
 	case intake.SignOff:
 		key, call = fact.Issue, "signoff"
 	case intake.RetroReport:
-		key, call = fact.Issue, "retro_report"
+		key, call, instruction = fact.Issue, "retro_report", record.PlanSinksWorkerCallInstruction
 	case intake.TaskStopped:
 		key, call = fact.Issue, "stop_task"
 	case intake.DefectReport:
@@ -73,7 +81,7 @@ func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 	case intake.CloseRoot:
 		key, call = fact.Issue, "close_root"
 	case intake.WaitDeclared:
-		key, call = fact.Run.Issue(), "wait_for"
+		key, call, instruction = fact.Run.Issue(), "wait_for", record.PlanSinksWorkerCallInstruction
 	default:
 		return nil, nil
 	}
@@ -93,8 +101,8 @@ func (e *Engine) sinksHeldCall(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 		return nil, nil
 	}
 	e.logOnCommit(ctx, sinksCallRefusedLine, "call", call, "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version)
-	return &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode, Message: record.PlanSinksWords(issue.Key, stored, sinks) +
-		" Nothing of this call was recorded; " + record.PlanSinksHeldInstruction}, nil
+	return &intake.Refusal{Status: 409, Code: record.PlanSinksHeldCode, Message: record.PlanSinksWords(issue.Key, stored, sinks) + " " +
+		instruction}, nil
 }
 
 // HoldForSinks holds issue, as the record holds it in tx, for the tasks of its plan in force at its

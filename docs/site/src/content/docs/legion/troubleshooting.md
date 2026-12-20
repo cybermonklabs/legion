@@ -2467,9 +2467,12 @@ These arrive as messages on the Dispatch issue:
   Every other call of an agent that moves the issue's work or records an act of it (a move back,
   a sign-off, a retro report, a stop of a task, a report or withdrawal of a defect, a close of a
   root, a declared wait, the architect's retry or escalation and an operator's `legion claims
-  retry`) is refused the same way, 409 `PLAN_SINKS_HELD` with the hold's words, and logs
-  `workflow: a call of an agent on an issue held for its plan's tasks that no task needs is
-  refused` once for each call. A person's todo on such a root is taken and keeps the hold. A
+  retry`) is refused the same way, 409 `PLAN_SINKS_HELD` with the hold's words, then told that the
+  call changed nothing and that sending it again changes nothing while the hold stands (a worker to
+  keep its work and wait, the architect to register the version first; only a completion is told
+  to send itself again), and logs `workflow: a call of an agent on an issue held for its plan's
+  tasks that no task needs is refused` once for each call. A person's todo on such a root is taken
+  and keeps the hold. A
   GitHub, Dispatch or daemon fact whose move would start a step of the held issue (a merge, a
   review, a join's end) is applied, and the start waits: the daemon logs `workflow: a start of an
   issue held for its plan's tasks that no task needs waits for the version that ends the hold`,

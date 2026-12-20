@@ -158,10 +158,27 @@ func PlanSinksNoticeWords(words string) string {
 // and then what its worker does (PlanSinksHeldInstruction).
 const PlanSinksHeldCode = "PLAN_SINKS_HELD"
 
-// PlanSinksHeldInstruction is what a PLAN_SINKS_HELD refusal tells the worker after the hold's
-// words: the one text the plugins' PLAN_SINKS_HELD_INSTRUCTION holds.
+// PlanSinksHeldInstruction is what a PLAN_SINKS_HELD refusal of a completion tells the worker after
+// the hold's words: the one text the plugins' PLAN_SINKS_HELD_INSTRUCTION holds. It is the
+// completion's alone; another call refused for the hold is told PlanSinksWorkerCallInstruction or
+// PlanSinksArchitectCallInstruction.
 const PlanSinksHeldInstruction = "do not give up and keep your work: end this turn without completing, and send this same " +
 	"completion again once the architect has registered the new version of the plan"
+
+// PlanSinksWorkerCallInstruction is what a PLAN_SINKS_HELD refusal of a worker's call other than a
+// completion (a move back, a retro report, a declared wait) tells it after the hold's words: the
+// call changed nothing, sending it again changes nothing while the hold stands, and the issue is
+// held until the version its architect registers ends the hold.
+const PlanSinksWorkerCallInstruction = "This call changed nothing, and sending it again changes nothing while the hold " +
+	"stands: keep your work, end this turn, and wait for the architect to register the version of the plan that ends the hold."
+
+// PlanSinksArchitectCallInstruction is what a PLAN_SINKS_HELD refusal of an architect's call tells
+// it after the hold's words (a sign-off, a stop of a task, a report or withdrawal of a defect, a
+// close of a root, a move back from the acceptance): the call changed nothing, sending it again
+// changes nothing while the hold stands, and the one thing that ends the hold is the version its
+// architect registers.
+const PlanSinksArchitectCallInstruction = "This call changed nothing, and sending it again changes nothing while the hold " +
+	"stands: the issue's architect registers the version of the plan that ends the hold first (register_plan)."
 
 // TaskStanding is where an issue stands for one task alone, whose place's phase is at (PhaseAt)
 // and whose state is state: at itself, and for a held task held from at for its hold's reason

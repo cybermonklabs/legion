@@ -79,13 +79,13 @@ func TestAKeyedClaimsBackwardMoveUsesItsStepsRoleAndServedEntry(t *testing.T) {
 			ctx, records := context.Background(), record.NewStore()
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-" + key, Source: record.PlanSourceOwner,
 				GivenBy: "owner", GivenAt: time.Date(2026, 11, 17, 6, 0, 0, 0, time.UTC)}
-			// Task z, needing a and b and never started, is the plan's one task that no task needs,
-			// as intake requires (record.HoldPlanSinks): without it the plan holds its issue, and
-			// the backward move's start of b's implementer is refused for the hold.
+			// Task z, needing a, b and the seed's default task and never started, is the plan's one
+			// task that no task needs, as intake requires (record.HoldPlanSinks): without it the
+			// plan holds its issue, and the backward move is refused for the hold.
 			tasks := []record.PlanTask{
 				{Issue: key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting},
 				{Issue: key, Generation: 1, Task: "b", PlanVersion: 1, BlockText: "Task b.", State: record.TaskWaiting},
-				{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", Needs: []string{"a", "b"}, State: record.TaskWaiting},
+				{Issue: key, Generation: 1, Task: "z", PlanVersion: 1, BlockText: "Task z.", Needs: []string{"a", "b", plan.DefaultTask}, State: record.TaskWaiting},
 			}
 			steps := []record.PlanStep{
 				{Issue: key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"},

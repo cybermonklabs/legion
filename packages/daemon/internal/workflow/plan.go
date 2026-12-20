@@ -462,6 +462,8 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, s TaskScope) (*
 		return nil, nil
 	}
 	if sinks, held := record.SinksHold(issue, s.plan); held {
+		e.logOnCommit(ctx, sinksCallRefusedLine, "call", "retry_or_escalate", "issue", issue.Key, "generation", issue.Generation,
+			"version", s.plan.Version.Version)
 		return intake.RetryOfPlanSinksHold(record.PlanSinksHeldCode, record.PlanSinksWords(issue.Key, s.plan, sinks)), nil
 	}
 	if !planHold(s) {
