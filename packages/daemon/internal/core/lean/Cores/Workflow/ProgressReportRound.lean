@@ -204,7 +204,8 @@ theorem clearReruns_keepsEx {P : List (String × Int64)} {st : Stepping} (h : Pr
   have hc := (invAt_iff.mp hI).1
   have hN := hc.contract.nodup
   refine core_task (u := { st.s.tasks.getD ti default with reruns := [] }) hc hi rfl (by same_rfl) rfl rfl rfl
-    (hc.noHolds.2.2.2.2.1 _ hT) (fun hp => absurd (hrun.symm.trans hp) (by decide)) ?_ (fun x hx _ => hx)
+    (hc.noHolds.2.2.2.2.1 (st.s.tasks.getD ti default) hT) (fun hp => absurd (hrun.symm.trans hp) (by decide)) ?_
+    (fun x hx _ => hx)
     (Or.inl ⟨List.mem_cons_self, ?_⟩) (Or.inr fun p hp => by simp at hp)
   · intro o ho hot
     obtain ⟨u, hu, huid, hcase⟩ := hc.occupants.2 o ho
@@ -216,11 +217,11 @@ theorem clearReruns_keepsEx {P : List (String × Int64)} {st : Stepping} (h : Pr
   · intro _ hwa
     obtain ⟨w, hw, h1, h2, h3, h4, h5, h6⟩ := heldStart_iff.mp (Ledger.waits hc.ledger _ hT hrun hwa)
     have hti : (taskIndex st.s.tasks w.task).1 = ti := by rw [h1, C5Frames.taskIndex_nodup hN hi]
-    refine heldStart_iff.mpr ⟨w, hw, h1, h2, h3, h4,
-      (invalidAgentWait_reruns rfl rfl (map_id_set' rfl) w [] ?_ ?_ ?_).trans h5, h6⟩
-    · rw [hti]; exact getD_putTask_self hi
-    · rw [hti]; exact hwa
-    · rw [hti]; exact h2.symm
+    have hv : invalidAgentWait (clearReruns st ti).s w = invalidAgentWait st.s w :=
+      invalidAgentWait_reruns (a := st.s) (b := (clearReruns st ti).s) rfl rfl
+        (map_id_set' (l := st.s.tasks) (i := ti) rfl) w [] (by rw [hti]; exact getD_putTask_self hi)
+        (by rw [hti]; exact hwa) (by rw [hti]; exact h2.symm)
+    exact heldStart_iff.mpr ⟨w, hw, h1, h2, h3, h4, hv.trans h5, h6⟩
 
 /-- The return out of the merge's reruns (`returnWork` after `clearReruns`, a rerun's failing report, `C5Reach.ReachAt`'s
 `rerunReturn`) keeps the invariant: the cleared task is exempt between the clear and the return, and the return
@@ -306,18 +307,22 @@ theorem settleRound_keeps_of
   obtain ⟨ab, A2⟩ := A
   dsimp only at frj fra ⊢
   repeat' split
-  all_goals first
-    | with_reducible exact hP _ (fr_tellRejection _ _ _ _) (hstand ‹_›) _ _
-    | with_reducible exact hM _ (fr_tellRejection _ _ _ _) _ _ _
-    | with_reducible exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_roundOpens _ _ _ _))
-    | with_reducible exact hB _ frj _
-    | with_reducible exact hRt _ frj _
-    | with_reducible exact hP _ (Fr.refl _) (hstand ‹_›) _ _
-    | with_reducible exact (h.fr fra).fr (fr_roundOpens _ _ _ _)
-    | with_reducible exact hM _ fra _ _ _
-    | with_reducible exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-    | with_reducible exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-    | with_reducible exact h.fr (fr_roundOpens _ _ _ _)
+  -- a rejection on work on main: the pass of its rerun, or the move on, after the reviewer is told
+  · exact hP _ (fr_tellRejection _ _ _ _) (hstand ‹_›) _ _
+  · exact hM _ (fr_tellRejection _ _ _ _) _ _ _
+  -- a rejection that returns nothing tells the reviewer; one that returns work returns the task, at a rerun out of the
+  -- merge's reruns first
+  · exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_roundOpens _ _ _ _))
+  · exact hB _ frj _
+  · exact hRt _ frj _
+  -- an approval: the pass of a rerun, or the wait, or the move on
+  · exact hP _ (Fr.refl _) (hstand ‹_›) _ _
+  · exact (h.fr fra).fr (fr_roundOpens _ _ _ _)
+  · exact hM _ fra _ _ _
+  -- a stuck round tells; any other round opens
+  · exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
+  · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
+  · exact h.fr (fr_roundOpens _ _ _ _)
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_of

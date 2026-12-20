@@ -9044,6 +9044,11 @@
       "test": "TestLean_Progress_Close_returnLacking_keeps"
     },
     {
+      "name": "Workflow.Progress.Close.frame_rerun_rows_witness",
+      "module": "Cores.Workflow.ProgressCloseAvail",
+      "test": "TestLean_Progress_Close_frame_rerun_rows_witness"
+    },
+    {
       "name": "Workflow.Progress.Close.Cx.closeCx_static",
       "module": "Cores.Workflow.ProgressCloseCx",
       "test": "TestLean_Progress_Close_Cx_closeCx_static"

@@ -252,7 +252,8 @@ func TestLean_Progress_Close_ActsControl_preFix_refuted(t *testing.T) {
 var progressModProgressCloseAvail = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseAvail",
 	"Workflow.Progress.Close.agentAvailable_frame",
 	"Workflow.Progress.Close.agentAvailable_fields",
-	"Workflow.Progress.Close.returnLacking_keeps")
+	"Workflow.Progress.Close.returnLacking_keeps",
+	"Workflow.Progress.Close.frame_rerun_rows_witness")
 
 func TestLean_Progress_Close_agentAvailable_frame(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.agentAvailable_frame")
@@ -264,6 +265,10 @@ func TestLean_Progress_Close_agentAvailable_fields(t *testing.T) {
 
 func TestLean_Progress_Close_returnLacking_keeps(t *testing.T) {
 	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.returnLacking_keeps")
+}
+
+func TestLean_Progress_Close_frame_rerun_rows_witness(t *testing.T) {
+	progressModProgressCloseAvail.Check(t, "Workflow.Progress.Close.frame_rerun_rows_witness")
 }
 
 var progressModProgressCloseCx = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressCloseCx",
