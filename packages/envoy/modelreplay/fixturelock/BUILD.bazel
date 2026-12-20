@@ -1,5 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
-load("//bazel/sh:defs.bzl", "step_test")  # keep
+load("//bazel/tools:defs.bzl", "tool_step_test")  # keep
 
 go_library(
     name = "fixturelock",
@@ -31,9 +31,11 @@ go_test(
 # root: Quint's tests, simulation and exhaustive check, the replay of the model against this
 # package's lock, and the fault patch, which must break its property, in a copy of the tree. Its
 # data are fixturelock_test, the manifest and models under tests/models and the models command;
-# exclusive, so it runs alone, with a 25-minute deadline.
+# exclusive, so it runs alone, with a 25-minute deadline. The models command installs Quint with
+# .github/actions/install-model-tools/install.sh, which reads .github/ci-tools.yaml through
+# .github/scripts/ci-tools.sh with the declared PyYAML.
 # keep
-step_test(
+tool_step_test(
     name = "formal_model_fixture",
     command = [
         "bash",
@@ -44,7 +46,9 @@ step_test(
     ],
     data = [
         ":fixturelock_test",
+        "//:.github/ci-tools.yaml",
         "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
         "//:go_work",
         "//tests/models:matrix-leg.sh",
         "//tests/models:tree",
@@ -56,14 +60,15 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["pyyaml"],
 )
 
 # Job test-arm64: the fixture simulation as in a pod, run from the root:
 # `models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`, with the tools in a
-# directory of the test's own (MODELS_TOOLS_DIR). `env` runs the command by its runfiles path, which
-# checkout.sh expands.
+# directory of the test's own (MODELS_TOOLS_DIR), installed as formal_model_fixture's are, with
+# the declared PyYAML. `env` runs the command by its runfiles path, which checkout.sh expands.
 # keep
-step_test(
+tool_step_test(
     name = "formal_model_fixture_sim",
     timeout = "long",
     command = [
@@ -83,7 +88,9 @@ step_test(
     ],
     data = [
         ":fixturelock_test",
+        "//:.github/ci-tools.yaml",
         "//.github/actions/install-model-tools:all_files",
+        "//.github/scripts:ci-tools.sh",
         "//:go_work",
         "//tests/models:tree",
         "//tools/models/cmd/models",
@@ -92,6 +99,7 @@ step_test(
         "no-sandbox",
         "requires-network",
     ],
+    tools = ["pyyaml"],
 )
 
 # The all_files of every package under this directory, for the tests that read the whole tree:

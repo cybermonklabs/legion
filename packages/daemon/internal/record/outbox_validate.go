@@ -676,6 +676,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	case GatewayClass:
+		if err := value.Validate(); err != nil {
+			return err
+		}
 	case PullRequestLinkRead:
 		if value.Repo == "" || value.Number < 1 {
 			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",

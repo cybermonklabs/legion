@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
@@ -30,7 +31,8 @@ repositoryParser();
 // Each row seeds a fake Dispatch from this process and reads and writes its files, which a loaded
 // machine stretches: each test and hook gets the limit test-limit.ts computes from the bounds of
 // what they wait for, set before the hooks below.
-setDefaultTimeout(fileRowLimit());
+const FILE_LIMIT_MS = fileRowLimit();
+setDefaultTimeout(FILE_LIMIT_MS);
 
 // The seed modules call e2e/api.ts, which reads its port when it loads. A static import would
 // bind the API client before beforeAll selects the test port and clears PLAYWRIGHT_BASE_URL.
@@ -54,9 +56,10 @@ beforeAll(async () => {
   delete process.env.PLAYWRIGHT_BASE_URL;
   // The one hook of this file that does real work: it loads seed.ts, seed-dispatch.ts,
   // owner-walk-seed.ts and what they import (dispatch's e2e/api.ts and its harness modules,
-  // @legion/contracts, zod). Each load is waited for through the shared wait, so a load that
-  // outlasts the row's deadline fails here, naming it, rather than as Bun's unnamed "a
-  // beforeEach/afterEach hook timed out".
+  // @legion/contracts, zod). Each load is waited for through the shared wait, which ends by the
+  // hook's own limit (`useRowGuard`), so a load that outlasts it fails here, naming it, rather
+  // than as Bun's unnamed "a beforeEach/afterEach hook timed out".
+  useRowGuard(FILE_LIMIT_MS);
   seed = await settled("seed.ts and the modules it imports to load", import("./seed"));
   seedDispatch = await settled(
     "seed-dispatch.ts and the modules it imports to load",

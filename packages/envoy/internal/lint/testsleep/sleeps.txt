@@ -101,7 +101,6 @@ internal/dispatch/docs/xid_window_test.go 2
 internal/dispatch/duty/woken_test.go 1
 internal/dispatch/embedqueue/pace_claim_test.go 1
 internal/dispatch/envoy/identity_unchecked_test.go 1
-internal/dispatch/events/horizon_test.go 1
 internal/dispatch/githubapp/limit_record_context_test.go 2
 internal/dispatch/graphcensus/priority_members_test.go 1
 internal/dispatch/horizontest/horizontest.go 1

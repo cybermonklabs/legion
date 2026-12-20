@@ -71,6 +71,11 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly write?: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
   /** Names the surface subject each press belongs to (`KeyedWriteOptions.subject`). */
   readonly subject?: (variables: TVariables) => string;
+  /** Whether a refusal stays in the app's write store, under the press's `subject`, until the
+   *  reader makes the write again or gives it up: Pending changes lists it, and every surface
+   *  drawn for the ask reads it back, so the words it carried outlive the surface and the Inbox
+   *  that pressed it. Left out, the surface shows a refusal itself and the store lets it go. */
+  readonly keepsRefusal?: boolean;
   /** Whether a press takes its ask's row out of the Inbox: false for one that leaves it alone.
    *  Read as each press goes - for its hold on the Inbox's reads, then for the removal, in the
    *  one step - so a refusal restores exactly what that press took out. Every press does by
@@ -135,7 +140,8 @@ export interface OutstandingAnswerWrite<TVariables> extends SubjectWrites {
  * write of these reads the reader's ask counts again once it settles (`myAsksKey`): an answer, a
  * decline or a question back moves whose turn the ask is, which the Inbox number counts, and the
  * counts hold no row to take out at once. The write is inline: the surface shows a refusal itself,
- * over what the reader wrote, so the shell's indicator carries the write only while it is out.
+ * over what the reader wrote, so the shell's indicator carries the write only while it is out -
+ * but for a surface whose refusal the store keeps (`keepsRefusal`), which the indicator lists.
  * Each press keeps the press it began under (`pressOfWrite`), which its landing hands on.
  */
 function outstandingAnswerWrite<TData, TVariables extends AskPress>(
@@ -148,7 +154,7 @@ function outstandingAnswerWrite<TData, TVariables extends AskPress>(
       endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
       keys: removes(press) ? [inboxQuery().queryKey] : [],
     }),
-    inline: true,
+    inline: (press) => surfaceOf(press).keepsRefusal !== true,
     mutationKey: OUTSTANDING_ANSWER_KEY,
     label: (press) => surfaceOf(press).label(press),
     made: (press) => surfaceOf(press).made,

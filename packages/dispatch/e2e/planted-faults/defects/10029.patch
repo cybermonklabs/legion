@@ -55,18 +55,18 @@ index 3a0c9a9083f99..dc8f675ebb946 100644
  
      await page.goto(`/issues/${issue.key}/comments/${newest.id}`);
 diff --git a/packages/dispatch/web/src/main.tsx b/packages/dispatch/web/src/main.tsx
-index 460b16e25f5df..1b684a8c83b4d 100644
+index 14a5f8d91be46..4c5d760db3609 100644
 --- a/packages/dispatch/web/src/main.tsx
 +++ b/packages/dispatch/web/src/main.tsx
-@@ -18,7 +18,6 @@ import {
- import { ErrorBoundary } from "./features/shell/ErrorBoundary";
- import { observeBrowserTimings } from "./lib/browser-timings";
+@@ -20,7 +20,6 @@ import { observeBrowserTimings } from "./lib/browser-timings";
+ import { observeFirstLoadPresses } from "./lib/first-load";
+ import { observeResourceReads } from "./lib/read-observation";
  import { loadRum, readRumConfig } from "./lib/rum";
 -import { preloadRouteAt } from "./route-table";
  import "./styles.css";
  
  // TanStack Query tells each query's observers in a timer of its own, so each can force a React
-@@ -37,12 +36,6 @@ if (root === null) {
+@@ -39,12 +38,6 @@ if (root === null) {
  
  installChunkFailureRecovery();
  
@@ -76,6 +76,6 @@ index 460b16e25f5df..1b684a8c83b4d 100644
 -// one (`preloadRouteAt`, `route-table.tsx`).
 -void preloadRouteAt(window.location.pathname);
 -
- const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
- if (rumConfig !== undefined) {
-   observeBrowserTimings();
+ // A first load's record is written whether or not RUM tracks, and starts at the press that
+ // opened its tab, so the page keeps its presses, and counts the answers its elements fetch,
+ // before it reads RUM's config.

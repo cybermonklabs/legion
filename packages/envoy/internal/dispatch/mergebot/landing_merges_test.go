@@ -55,6 +55,54 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 	})
 }
 
+// The bot's merge of a group's first unit that it finds done, after main moved before that merge
+// to another commit holding the staging's tree, is journalled on the commit the bot read before its
+// post, the parent of its squash commit, and not on the staging's base. Here main stands at such a
+// commit, and either GitHub refused the bot's merge of #1 and the bot's failure post on its head
+// did not go out, so another token merged #1 on the success standing there; or the outcome of the
+// bot's merge call was unknown, the bot read #1 unmerged and posted failure on it, and GitHub then
+// applied the merge.
+func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
+	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
+		t.Run(tc, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			g.commits["same-tree"] = mergebot.Commit{Tree: "base-tree", Parents: []string{"base"}}
+			g.main = "same-tree"
+			if tc == "a refused merge another token made" {
+				g.refuse[1] = "Base branch was modified. Review and try the merge again."
+				g.failPostFor["failure"] = true
+			} else {
+				g.fail[1] = true
+			}
+			r.step(t)
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) || g.pulls[1].merged || landingFailure(t, r) != "" {
+				t.Fatalf("setup: merges=%v merged=%t failure=%q", got, g.pulls[1].merged, landingFailure(t, r))
+			}
+			delete(g.refuse, 1)
+			delete(g.failPostFor, "failure")
+			g.mergeOutside(1)
+			r.step(t)
+			if !landed(t, r) {
+				t.Fatalf("setup: the group did not land: failure=%q journal=\n%s", landingFailure(t, r), strings.Join(journal(t, r), "\n"))
+			}
+			rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := slices.IndexFunc(rows, func(a mergebot.MergeAction) bool {
+				return !a.ConfirmedAt.IsZero() && len(a.Layers) > 0 && a.Layers[0].Number == 1
+			})
+			if i < 0 {
+				t.Fatalf("no confirmed row of #1: journal=\n%s", strings.Join(journal(t, r), "\n"))
+			}
+			commit := g.commits[rows[i].Layers[0].Commit]
+			if rows[i].Main != "same-tree" || len(commit.Parents) != 1 || commit.Parents[0] != rows[i].Main {
+				t.Fatalf("#1's confirmed row names main_before %q, want same-tree, the parent %v of its merge %s", rows[i].Main, commit.Parents, rows[i].Layers[0].Commit)
+			}
+		})
+	}
+}
+
 // The bot's own merge that GitHub made onto another commit than the one the bot read, after a push
 // moved main between the bot's read and its merge call, is the bot's merge, and the group stops
 // there: no later member merges onto that untested base.

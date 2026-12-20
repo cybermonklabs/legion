@@ -144,7 +144,7 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 		count = `(select count(*) from (` + nodeTuples("n.kind", "n.id") + `) own)`
 	}
 	rows, err := q.Query(ctx, `
-		select t.to_id, n.id, n.attributes, `+count+`
+		select t.to_id, n.id, n.attributes, n.made_by, `+count+`
 		from workflow_tuples t
 		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
@@ -157,12 +157,12 @@ func readSteps(ctx context.Context, q store.Queryer, keys []string, counted bool
 	runs := map[string]IssueRuns{}
 	for rows.Next() {
 		var issue, id string
-		var attributes []byte
+		var attributes, madeBy []byte
 		var tuples int64
-		if err := rows.Scan(&issue, &id, &attributes, &tuples); err != nil {
+		if err := rows.Scan(&issue, &id, &attributes, &madeBy, &tuples); err != nil {
 			return nil, fmt.Errorf("read the steps of %d issues: %w", len(keys), err)
 		}
-		step, err := stepFrom(id, attributes)
+		step, err := stepFrom(id, attributes, madeBy)
 		if err != nil {
 			return nil, err
 		}
@@ -342,7 +342,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			limit $5::int
 		)
 		select (select count(*) from kept), (select count(*) from finished),
-			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_at
+			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at
 		from (values (1)) as answer (one)
 		left join (listed l
 			left join (workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id)
@@ -368,8 +368,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	for rows.Next() {
 		var key, title, kind, id *string
 		var closed, made *time.Time
-		var attributes []byte
-		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &made); err != nil {
+		var attributes, madeBy []byte
+		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made); err != nil {
 			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
 		}
 		if key == nil {
@@ -382,7 +382,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		switch {
 		case kind == nil:
 		case *kind == KindStep:
-			step, err := stepFrom(*id, attributes)
+			step, err := stepFrom(*id, attributes, madeBy)
 			if err != nil {
 				return PlansRead{}, err
 			}

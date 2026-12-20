@@ -169,6 +169,7 @@ func (s *Store) listing(id string, opts secretstore.ReadOptions) secretstore.Lis
 		tags = map[string]string{}
 	}
 	ls := secretstore.Listing{ID: id, Source: Source(id), Tags: tags, HasCurrentValue: secret.Value != ""}
+	ls.KeyReference = strconv.FormatBool(secret.OffKey)
 	onKey := !secret.OffKey
 	ls.OnKey = func(context.Context) (bool, error) { return onKey, nil }
 	if ls.HasCurrentValue {

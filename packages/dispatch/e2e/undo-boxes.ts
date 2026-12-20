@@ -3,6 +3,7 @@
  *  row's document editor, a box Quote reply writes into, a list item selected for its Tab, a
  *  trigger typed before text, and a decision block's answer beside its Other. */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
+import { COMPOSER_WORDS } from "../web/src/features/conversation/composer-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   createAsk,
@@ -77,10 +78,10 @@ export async function refusedIssueComposer(page: Page): Promise<Locator> {
   const form = composerForm(page);
   const send = form.getByRole("button", { exact: true, name: "Send" });
   await send.click({ force: true });
-  const line = form.getByText("Type a message first.", { exact: true });
+  const line = form.getByText(COMPOSER_WORDS.refusals.empty, { exact: true });
   await expect(line).toBeVisible();
   await expect(line).not.toHaveClass(/\bsr-only\b/);
-  await expect(send).toHaveAccessibleDescription("Type a message first.");
+  await expect(send).toHaveAccessibleDescription(COMPOSER_WORDS.refusals.empty);
   return field;
 }
 

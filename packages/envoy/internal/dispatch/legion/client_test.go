@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // capSizedReads lets one read of a body of ResponseLimit or more run at a time: each such read
@@ -130,9 +131,8 @@ func TestAStateOverTheOldCapIsReadWhole(t *testing.T) {
 }
 
 // TestTheStateReadIsBoundedByTheRequestTimeout: the window is the daemon's own bound on the read,
-// sixty seconds (dispatch://INFRA-3931's D9), and New gives it to every client it builds, so a
-// daemon that accepts a connection and never answers ends one whole read rather than holding its
-// project's runner for good.
+// sixty seconds, and New gives it to every client it builds, so a daemon that accepts a connection
+// and never answers ends one whole read rather than holding its project's runner for good.
 func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
 	t.Parallel()
 	if RequestTimeout != 60*time.Second {
@@ -223,13 +223,8 @@ func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
 			if over.sentBelow == 0 {
 				return
 			}
-			select {
-			case sent := <-written:
-				if sent >= over.sentBelow {
-					t.Errorf("the daemon wrote %d bytes before the client hung up, want fewer than %d: the read stops at the cap", sent, over.sentBelow)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("the daemon was still writing 30s after the read ended: the client did not hang up")
+			if sent := testwait.Receive(t, "the daemon to stop writing after the read ended and the client hung up", written); sent >= over.sentBelow {
+				t.Errorf("the daemon wrote %d bytes before the client hung up, want fewer than %d: the read stops at the cap", sent, over.sentBelow)
 			}
 		})
 	}
@@ -309,11 +304,10 @@ func TestANineMiBStateIsReadWhole(t *testing.T) {
 	}
 }
 
-// newFieldsState is a state document as a daemon on dispatch://INFRA-980 serves it: every issue
-// holding a slot in admission.active, children included; waiting ordered by tree root; a blocked
-// parent waiting for its children; a new admission.trees; a new per-issue tree; and a higher
-// contract version. Every one of those is a field this package names nowhere, except tree, which
-// it keeps optional.
+// newFieldsState is a state document as a newer daemon serves it: every issue holding a slot in
+// admission.active, children included; waiting ordered by tree root; a blocked parent waiting for
+// its children; a new admission.trees; a new per-issue tree; and a higher contract version. Every
+// one of those is a field this package names nowhere, except tree, which it keeps optional.
 const newFieldsState = `{
   "daemon": {"project": "INFRA", "contract": 47, "schema": 212},
   "admission": {
@@ -345,8 +339,8 @@ const newFieldsState = `{
 }`
 
 // TestAStateWithTheNewAdmissionFieldsParses: the decode is loose, so a daemon that grows the route
-// under dispatch://INFRA-980 is still read. Nothing here assumes a slot holder is a root: INFRA-2
-// is a child of INFRA-1 and holds slot 1, and its slot is read from its own record.
+// is still read. Nothing here assumes a slot holder is a root: INFRA-2 is a child of INFRA-1 and
+// holds slot 1, and its slot is read from its own record.
 func TestAStateWithTheNewAdmissionFieldsParses(t *testing.T) {
 	t.Parallel()
 	server := stateServer(t, newFieldsState)
@@ -400,8 +394,8 @@ func TestAStateFromTodaysDaemonParses(t *testing.T) {
 // contract, which carries `admission.p0Holders` (the daemon's api.contractsFor; the daemon's own
 // row, TestACallerInNoPodStatingNoContractIsServedTheP0Holders, pins that side). The decode keeps
 // the number and the read's admission observation records it, which is what the board's header
-// copies (dispatch://INFRA-5636). A read that stated a contract below the P0 start's entry would
-// be served no number, and every board would give null.
+// copies. A read that stated a contract below the P0 start's entry would be served no number, and
+// every board would give null.
 func TestTheStateReadStatesNoContractAndKeepsP0Holders(t *testing.T) {
 	t.Parallel()
 	const body = `{"admission":{"cap":2,"p0Holders":3,"active":["ACME-1","ACME-2","ACME-3","ACME-4","ACME-5"]},

@@ -1,6 +1,6 @@
 import { expect, jest, spyOn, test } from "bun:test";
-
 import { realClock } from "../__tests__/fake-clock";
+import { spyOnTimingMarks } from "../__tests__/first-screen-timing";
 import type * as BrowserTimings from "./browser-timings";
 import * as rum from "./rum";
 
@@ -25,7 +25,7 @@ test.each([
     // A static import would share the page-lifetime observer across cases.
     const timings: typeof BrowserTimings = await import(`./browser-timings.ts?remounted-${first}`);
     const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
-    const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+    const mark = spyOnTimingMarks();
     const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
     const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
     const originalURL = location.href;

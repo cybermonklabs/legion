@@ -1,0 +1,10 @@
+# claim-from-pass-clock: a later chunk persists a deadline from the pass start, allowing a competing reader to acquire it.
+--- a/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
++++ b/tests/models/stall-notice-envoy/stall_notice_envoy.qnt
+@@ -28,5 +28,5 @@
+   pure val noClaimClock: ClaimClock = { enabled:false,phase:0,now:0,passAt:0,owner:Map("A"->0,"B"->0),until:Map("A"->0,"B"->0) }
+-  pure def chunkClaimUntil(passStarted: int, claimAt: int): int = claimAt + 3
++  pure def chunkClaimUntil(passStarted: int, claimAt: int): int = passStarted + 3
+   val freshChunkClaims = not(watch.bad.contains("freshChunkClaims"))
+   // ---------------------------------------------------------------------------------------------
+   // Bounds. Each instance fixes them (stall_notice_envoy_checks.qnt); the README gives each reason.
