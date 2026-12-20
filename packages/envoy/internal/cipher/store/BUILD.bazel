@@ -49,6 +49,7 @@ go_test(
         "dispatch_scopes_writes_test.go",
         "dsn_refusal_test.go",
         "earlier_texts_test.go",
+        "github_write_keys_test.go",
         "grantlog_test.go",
         "guards_search_path_test.go",
         "iam_test.go",
