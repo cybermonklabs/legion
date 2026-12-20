@@ -91,7 +91,7 @@ func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
-		t.Fatal(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
 	}
 	return raw
 }
