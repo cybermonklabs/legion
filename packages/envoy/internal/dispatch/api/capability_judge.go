@@ -12,6 +12,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
@@ -136,9 +138,34 @@ func declareTargetsReadByJudge(route string) bool {
 	return true
 }
 
+// hiddenTargetRefusal is the step's answer for a target of a project caller does not read, as the
+// call answers it: nil, so the step is at-call TARGET_NOT_READABLE, but on a route whose handler
+// hides the row (rowsHiddenByHandler), for a credential that names a project, the refusal the
+// handler gives that caller (hiddenRowRefusal), which is the scope gate's for an id no row has, so
+// its step for a hidden row is the denial its step for a missing id is. The gate refuses such a
+// caller a row of a private project it does not read first (projectScopeRefusal), so what reaches
+// here is a row of a public project it does not read, as a restricted member's token meets one.
+func hiddenTargetRefusal(caller ruleCaller, route *apiRoute) error {
+	if caller.project == "" || !rowsHiddenByHandler[route.Method+" "+route.Pattern] {
+		return nil
+	}
+	return outsideScopeRefusal(caller.project, caller.delegated())
+}
+
 // errStepTargetUnreadable is a judge's answer that a target of its step is missing or unreadable
 // to the caller, which judgeStep answers at-call TARGET_NOT_READABLE.
 var errStepTargetUnreadable = errors.New("a target of the step is missing or unreadable to its caller")
+
+// missingRowAtCall is a judge's answer to its read of a row keyed from a row it already read, made
+// as the call's write makes it: the read's pgx.ErrNoRows, which the write answers 404 NOT_FOUND,
+// is atCall, the read named at-call, since the call reads the row again on its own transaction;
+// any other error stands.
+func missingRowAtCall(err error, atCall *ruleAtCall) (*ruleAtCall, error) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return atCall, nil
+	}
+	return nil, err
+}
 
 // stepTargetsReadable is the read of step's targets (readStepTargets) for a judge of
 // targetsReadByJudge, at the place its handler first reads: errStepTargetUnreadable where the
@@ -158,7 +185,8 @@ func (s *server) stepTargetsReadable(ctx context.Context, q queryer, caller rule
 // The first refusal is the step's denial, with the code and message the call answers, in the
 // version of r, the capability request (handlerRefusalOf); a refusal of the call's body is at-call
 // INPUT_REFUSED, and a target the call would answer as not found, or that the caller cannot read,
-// at-call TARGET_NOT_READABLE. A refusal of 500 or more is no verdict but the check's own failure,
+// at-call TARGET_NOT_READABLE, or the denial the call answers such a target with
+// (hiddenTargetRefusal). A refusal of 500 or more is no verdict but the check's own failure,
 // and so is a judge that answers both a rule at call and an error.
 func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, caller ruleCaller, planned plannedStep, judge capabilityJudge) (verdict stepVerdict, err error) {
 	defer func() {
@@ -275,7 +303,7 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 	if !targetsReadByJudge[route.Method+" "+route.Pattern] {
 		readable, err = s.readStepTargets(ctx, q, caller, step)
 		if err != nil {
-			return stepVerdict{}, err
+			return refused(err)
 		}
 		if !readable {
 			return unreadableTargetStep(), nil
@@ -315,8 +343,12 @@ var stepTargetPaths = map[string]projectPath{
 // one of a project the caller does not read now (viewerReads) is unreadable: for a document, the
 // hidden-document rule (withinSeenDocument), before any read that could answer 410 or 400. Then
 // whether the object exists is read through its handler's own read (stepTargetHeld), and one no
-// row holds is unreadable as well. An object of no project is readable here, and the rules its
-// handler holds it to are its judge's. A failed read is its error, and it answers nothing else.
+// row holds is unreadable as well. A route whose write is appended to a second project
+// (secondProjectResolverFor: a retraction's, to its check's issue) is unreadable where the caller
+// does not read that project either, as its handler answers it (requireReadResultV2). A target of a
+// project the caller does not read is answered hiddenTargetRefusal's denial where it gives one. An
+// object of no project is readable here, and the rules its handler holds it to are its judge's. A
+// failed read is its error.
 func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCaller, step ruleStep) (readable bool, err error) {
 	segments := strings.Split(step.route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
@@ -331,11 +363,20 @@ func (s *server) readStepTargets(ctx context.Context, q queryer, caller ruleCall
 			return false, err
 		}
 		if project != "" && !viewerReads(caller.viewer, project) {
-			return false, nil
+			return false, hiddenTargetRefusal(caller, step.route)
 		}
 		held, err := s.stepTargetHeld(ctx, q, of, step.path.PathValue(strings.TrimSuffix(name, "}")))
 		if err != nil || !held {
 			return false, err
+		}
+	}
+	if second := s.secondProjectResolverFor(*step.route); second != nil {
+		project, _, err := second(ctx, q, step.path)
+		if err != nil {
+			return false, err
+		}
+		if project != "" && !viewerReads(caller.viewer, project) {
+			return false, hiddenTargetRefusal(caller, step.route)
 		}
 	}
 	if read, declared := stepBodyTargets[step.route.Method+" "+step.route.Pattern]; declared && step.decoded != nil {

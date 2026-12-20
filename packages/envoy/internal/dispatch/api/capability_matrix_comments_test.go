@@ -33,7 +33,11 @@ func matrixCommentsIssue(number int) string {
 // one by brokerTestPerson, one by the session the broker-issued tokens prove, one by the session
 // the classes that prove none name (capabilityActingSession), one by a session no class proves, one
 // its author deleted and two open ones; on matrixClosedCommentIssue one brokerTestPerson resolved
-// before the issue closed; and on the project document one with no anchor.
+// before the issue closed; on the project document one with no anchor; and, by brokerTestPerson
+// with an anchor the fill writes as its own text, on matrixAnchorIssue one whose anchor names a
+// document no row holds, a resolved root whose anchor names that document too, and a resolved root
+// whose anchor names matrixAnchorIssue's document, and on the project document a resolved root
+// whose anchor names the project document and one whose anchor names the document no row holds.
 const (
 	matrixPersonsComment       = "c0aa0000-0000-4000-8000-000000000001"
 	matrixBrokerSessionComment = "c0aa0000-0000-4000-8000-000000000002"
@@ -44,6 +48,11 @@ const (
 	matrixOpenCommentForActor  = "c0aa0000-0000-4000-8000-000000000007"
 	matrixResolvedOnClosed     = "c0aa0000-0000-4000-8000-000000000008"
 	matrixDocumentComment      = "c0aa0000-0000-4000-8000-000000000009"
+	matrixGoneAnchorComment    = "c0aa0000-0000-4000-8000-00000000000a"
+	matrixGoneAnchorRoot       = "c0aa0000-0000-4000-8000-00000000000b"
+	matrixResolvedAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000c"
+	matrixDocumentAnchoredRoot = "c0aa0000-0000-4000-8000-00000000000d"
+	matrixDocumentGoneRoot     = "c0aa0000-0000-4000-8000-00000000000e"
 )
 
 // The text of matrixAnchorIssue's document, whose sentences the fill's anchors quote, one each.
@@ -232,9 +241,11 @@ func TestAReplyIsJudgedOnItsNamedOwner(t *testing.T) {
 
 // fillCapabilityMatrixComments files the comments family's states: matrixComments and its issues,
 // matrixAnchorIssue's document, the project document and the one marked deleted, the comments of
-// the constants above, matrixClosedCommentIssue closed, and the anchored comment and the two
-// suggestions on matrixAnchorIssue's document, the second accepted. Each case's lookup is read
-// last, so one that finds no row fails the template naming its case.
+// the constants above, matrixClosedCommentIssue closed, the anchored comment and the two
+// suggestions on matrixAnchorIssue's document, the second accepted, and the five comments whose
+// anchors it writes itself, three on matrixAnchorIssue and two on the project document, every root
+// resolved. Each case's lookup is read last, so one that finds no row fails the template naming
+// its case.
 func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error {
 	requireTaken(t, "create project "+matrixComments, fill.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": matrixComments, "name": matrixComments}), http.StatusCreated)
 	for number, title := range []string{
@@ -338,6 +349,35 @@ func fillCapabilityMatrixComments(t *testing.T, fill capabilityMatrixFill) error
 		return err
 	}
 	requireTaken(t, "accept the suggestion", fill.asPerson(t, http.MethodPost, "/api/v1/comments/"+accepted+"/accept", nil), http.StatusOK)
+	for _, anchored := range []struct {
+		id, artifact, body   string
+		onDocument, resolved bool
+	}{
+		{matrixGoneAnchorComment, capabilityMissingID, "A comment anchored to a document no row holds.", false, false},
+		{matrixGoneAnchorRoot, capabilityMissingID, "A resolved root anchored to a document no row holds.", false, true},
+		{matrixResolvedAnchoredRoot, issueDocument, "A resolved root anchored to the anchors' document.", false, true},
+		{matrixDocumentAnchoredRoot, projectDocument, "A resolved root of the project document anchored to it.", true, true},
+		{matrixDocumentGoneRoot, capabilityMissingID, "A resolved root of the project document anchored to a document no row holds.", true, true},
+	} {
+		// A comment names exactly one owner (comments_one_owner).
+		var issue, document any = matrixCommentsIssue(matrixAnchorIssue), nil
+		if anchored.onDocument {
+			issue, document = nil, projectDocument
+		}
+		if err := fill.exec("comment "+anchored.id, `
+			insert into comments (id, issue_key, artifact_id, author, body, anchor)
+			values ($1::uuid, $2::text, $3::uuid, $4::jsonb, $5, jsonb_build_object('artifact_id', $6::text, 'mark_id', $7::text, 'quote', $5::text, 'version', 1, 'orphaned', false))`,
+			anchored.id, issue, document, person, anchored.body, anchored.artifact, "matrix-mark-"+anchored.id); err != nil {
+			return err
+		}
+		if !anchored.resolved {
+			continue
+		}
+		if err := fill.exec("resolve "+anchored.id, `update comments set resolved = true, resolved_by = $2::jsonb, resolved_at = now() where id = $1::uuid`,
+			anchored.id, person); err != nil {
+			return err
+		}
+	}
 	for _, each := range capabilityMatrixCommentsCases {
 		for name, statement := range each.lookup {
 			var id string
@@ -372,6 +412,11 @@ var (
 // check (cli-design-md, section 5.2).
 var matrixWithheldBody = map[string]any{"body": "The prose the client never sends to a check."}
 
+// matrixGoneAnchorAtCall is the step of a write that reads the document its comment's anchor names
+// where no row holds that document: at-call, since no foreign key holds the anchor's key, and the
+// call answers its own read's missing row (commentArtifactName) 404 NOT_FOUND (writeHandlerError).
+var matrixGoneAnchorAtCall = wantRuleAtCallAnswering("NOT_FOUND", http.StatusNotFound)
+
 // capabilityMatrixCommentsCases are the comments family's cases: a comment and a suggestion on an
 // issue and on a document, the corrections of a comment, and its resolve, each on the states the
 // census's rules of their routes refuse on.
@@ -397,6 +442,22 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_comment", state: "reply-to-an-anchored-root",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, lookup: map[string]string{"reply_to": matrixAnchoredID}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
+	// A reply reopens a resolved root, whose anchor's document its write reads
+	// (commentAnchorDocument), on an issue and on the project document alike: standing, the reply
+	// is at-call at the root's margin record, as any reply to an anchored root is; gone, at the
+	// read.
+	{tool: "dispatch_comment", state: "reply-reopening-an-anchored-root",
+		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, policy: map[string]any{"reply_to": matrixResolvedAnchoredRoot},
+		withheld: matrixWithheldBody, want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
+	{tool: "dispatch_comment", state: "reply-reopening-a-root-whose-anchored-document-is-gone",
+		targets: map[string]string{"issue": matrixCommentsIssue(matrixAnchorIssue)}, policy: map[string]any{"reply_to": matrixGoneAnchorRoot},
+		withheld: matrixWithheldBody, want: matrixIssuesWant(matrixGoneAnchorAtCall, nil)},
+	{tool: "dispatch_comment", state: "reply-reopening-an-anchored-root-of-the-project-document",
+		lookup: map[string]string{"artifact": matrixProjectDocumentID}, policy: map[string]any{"reply_to": matrixDocumentAnchoredRoot},
+		withheld: matrixWithheldBody, want: matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
+	{tool: "dispatch_comment", state: "reply-reopening-a-root-of-the-project-document-whose-anchored-document-is-gone",
+		lookup: map[string]string{"artifact": matrixProjectDocumentID}, policy: map[string]any{"reply_to": matrixDocumentGoneRoot},
+		withheld: matrixWithheldBody, want: matrixIssuesWant(matrixGoneAnchorAtCall, nil)},
 	{tool: "dispatch_comment", state: "turn-outside-an-ask",
 		targets: map[string]string{"issue": matrixCommentsIssue(matrixCommentedIssue)}, policy: map[string]any{"turn": "agent"}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantDenied("TURN_REQUIRES_ASK"), nil)},
@@ -484,6 +545,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_comment", state: "persons-comment",
 		targets: map[string]string{"comment": matrixPersonsComment}, withheld: matrixWithheldBody,
 		want: matrixAuthorWant(matrixPersonWriters)},
+	{tool: "dispatch_edit_comment", state: "private-comment",
+		targets: map[string]string{"comment": capabilityPrivateComment}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_edit_comment", state: "broker-sessions-comment",
 		targets: map[string]string{"comment": matrixBrokerSessionComment}, policy: map[string]any{"body": "The broker's session rewords its comment."},
 		want: matrixAuthorWant(matrixBrokerSessionWriters)},
@@ -496,6 +560,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_comment", state: "anchored-comment",
 		lookup: map[string]string{"comment": matrixAnchoredID}, withheld: matrixWithheldBody,
 		want: matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": wantRuleAtCall("REQUEST_TOO_LARGE")})},
+	{tool: "dispatch_edit_comment", state: "anchored-to-a-gone-document",
+		targets: map[string]string{"comment": matrixGoneAnchorComment}, withheld: matrixWithheldBody,
+		want: matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": matrixGoneAnchorAtCall})},
 	{tool: "dispatch_edit_comment", state: "body-holding-an-ask-block",
 		targets: map[string]string{"comment": matrixOpenComment}, policy: map[string]any{"body": theDecisionBlock},
 		want: matrixIssuesWant(wantDenied("DECISION_BLOCK_IN_BODY"), nil)},
@@ -519,6 +586,9 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 	{tool: "dispatch_delete_comment", state: "anchored-comment",
 		lookup: map[string]string{"comment": matrixAnchoredID},
 		want:   matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": wantRuleAtCall("REQUEST_TOO_LARGE")})},
+	{tool: "dispatch_delete_comment", state: "anchored-to-a-gone-document",
+		targets: map[string]string{"comment": matrixGoneAnchorComment},
+		want:    matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": matrixGoneAnchorAtCall})},
 	{tool: "dispatch_delete_comment", state: "pending-suggestion",
 		lookup: map[string]string{"comment": matrixPendingID},
 		want:   matrixIssuesWant(wantDenied("NOT_AUTHOR"), map[string]matrixWant{"browser": wantRuleAtCall("INVALID_OP")})},
@@ -526,13 +596,27 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		targets: map[string]string{"comment": matrixOtherSessionComment}, policy: map[string]any{"actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},
 		want:  matrixIssuesWant(wantAllowed(), matrixWithProvingSession(map[string]matrixWant{"browser": wantDenied("NOT_AUTHOR")}))},
+	{tool: "dispatch_delete_comment", state: "missing-comment",
+		targets: map[string]string{"comment": capabilityMissingID},
+		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"project-scoped": wantDenied("PROJECT_SCOPE")})},
+	// capabilityPrivateComment is brokerTestPerson's comment of capabilityPrivateIssue: the browser
+	// sign-in, its author, alone reads it, and every other class's step is a missing comment's.
+	{tool: "dispatch_delete_comment", state: "private-comment",
+		targets: map[string]string{"comment": capabilityPrivateComment},
+		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
 
 	{tool: "dispatch_resolve_comment", state: "open-comment",
 		targets: map[string]string{"comment": matrixOpenComment},
 		want:    matrixIssuesWant(wantAllowed(), nil)},
+	{tool: "dispatch_resolve_comment", state: "private-comment",
+		targets: map[string]string{"comment": capabilityPrivateComment},
+		want:    matrixIssuesWant(wantTargetHidden(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_resolve_comment", state: "anchored-comment",
 		lookup: map[string]string{"comment": matrixAnchoredID},
 		want:   matrixIssuesWant(wantRuleAtCall("REQUEST_TOO_LARGE"), nil)},
+	{tool: "dispatch_resolve_comment", state: "anchored-to-a-gone-document",
+		targets: map[string]string{"comment": matrixGoneAnchorComment},
+		want:    matrixIssuesWant(matrixGoneAnchorAtCall, nil)},
 	{tool: "dispatch_resolve_comment", state: "resolved-on-a-closed-issue",
 		targets: map[string]string{"comment": matrixResolvedOnClosed},
 		want:    matrixIssuesWant(wantDenied("ISSUE_CLOSED"), map[string]matrixWant{"browser": wantAllowed()})},

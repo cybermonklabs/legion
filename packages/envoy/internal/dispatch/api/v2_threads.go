@@ -361,29 +361,68 @@ func (s *server) requireMessageV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 // requireReadMessageV2 is requireMessageV2 for a correction of the message: one of a project its
-// caller does not read answers as a missing one too, before any rule over what the message holds,
-// so a writer that may not read it learns nothing of it, its author included.
+// caller does not read answers as a missing one too (requireCallerReads).
 func (s *server) requireReadMessageV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	if !s.requireMessageV2(w, r, id) {
-		return false
-	}
+	return s.requireMessageV2(w, r, id) &&
+		s.requireCallerReads(w, r, errorf(apicode.MessageNotFound, "no message has the id %s", id), s.projectOfMessage)
+}
+
+// requireReadCommentV2 is requireCommentV2 for a write of the comment: one of a project its caller
+// does not read answers as a missing one too (requireCallerReads).
+func (s *server) requireReadCommentV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireCommentV2(w, r, id) &&
+		s.requireCallerReads(w, r, errorf(apicode.CommentNotFound, "no comment has the id %s", id), s.projectOfComment)
+}
+
+// requireCallerReads answers whether the caller reads each project of the object the path names,
+// read through projects in turn; where it does not read one, it writes what the caller is answered
+// for an id no object has (hiddenRowRefusal), so a writer that may not read the object learns
+// nothing of it, its author included. Each route asks it where it would find a missing object,
+// with missing its own refusal of one, before any rule over what the object holds, and before it
+// opens a transaction, since the caller's projects are read on the pool. A resolver that finds no
+// project holds the caller to none, and the caller's projects are read once, at the first project
+// found.
+func (s *server) requireCallerReads(w http.ResponseWriter, r *http.Request, missing error, projects ...projectResolver) bool {
 	caller, _, err := s.optionalActor(r)
 	if err != nil {
 		s.writeAuthenticationError(w, r, err)
 		return false
 	}
-	project, _, err := s.projectOfMessage(r.Context(), s.deps.Store.Pool, r)
-	if err == nil && project != "" {
-		var reads bool
-		if reads, err = s.callerReads(r.Context(), caller, project); err == nil && !reads {
-			err = errorf(apicode.MessageNotFound, "no message has the id %s", id)
+	var viewer *model.Viewer
+	for _, project := range projects {
+		var key string
+		key, _, err = project(r.Context(), s.deps.Store.Pool, r)
+		if err == nil && key != "" && viewer == nil {
+			var read model.Viewer
+			if read, err = s.viewerOf(r.Context(), caller); err == nil {
+				viewer = &read
+			}
+		}
+		if err == nil && key != "" && !viewerReads(*viewer, key) {
+			err = s.hiddenRowRefusal(r, missing)
+		}
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return false
 		}
 	}
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return false
-	}
 	return true
+}
+
+// hiddenRowRefusal is what the caller of r is answered for a row of a project it does not read:
+// what it is answered for an id no row has. That is missing, the route's own refusal, for a
+// credential that names no project. For one that names a project it is the route layer's refusal
+// (withinProjectScope, outsideScopeRefusal), which answers such a credential an id no row has
+// before the route reads anything, and a row of a private project it names that its caller does
+// not read there too (rowsHiddenByHandler); the writes that ask it are none a delegation reads
+// (DelegationRead), so a delegated token is refused as the delegation refuses a write.
+func (s *server) hiddenRowRefusal(r *http.Request, missing error) error {
+	covers, scoped := s.callerProject(r)
+	if !scoped {
+		return missing
+	}
+	token := resolvedCredential(r.Context())
+	return outsideScopeRefusal(covers, token != nil && token.Delegated)
 }
 
 // requireBearerCaller answers whether the request carries a bearer credential, and where it does
@@ -438,7 +477,7 @@ func (s *server) getCommentV2(w http.ResponseWriter, r *http.Request) {
 // editCommentV2 answers PATCH /api/v2/comments/{id}: the edit PATCH /api/v1/comments/{id} makes
 // (editCommentAs), by the caller correctionActor resolves from the body's actor.
 func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	input := v2Body[editCommentInput](r)
@@ -453,7 +492,7 @@ func (s *server) editCommentV2(w http.ResponseWriter, r *http.Request) {
 // makes (deleteCommentAs), by the caller correctionActor resolves from the body's actor, a body
 // the request may leave out.
 func (s *server) deleteCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireCommentV2(w, r, r.PathValue("id")) {
+	if !s.requireAuthenticated(w, r) || !s.requireReadCommentV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok := s.correctionActor(w, r, v2Body[actorInput](r).Actor)
@@ -608,7 +647,7 @@ func (s *server) putCommentStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireCommentV2(w, r, id) {
+	if !s.requireReadCommentV2(w, r, id) {
 		return
 	}
 	var actor model.Actor

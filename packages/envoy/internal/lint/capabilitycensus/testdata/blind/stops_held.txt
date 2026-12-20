@@ -11,6 +11,7 @@ walk api.visibleProjects	caller api.server.handleA	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
 writer api.server.writeClaimError	api.server.writeClaimError 403 PROJECT_SCOPE	1
 writer api.server.writeClaimError	api.server.writeClaimError 409 ISSUE_CLAIMED	1
+writer api.server.writeDeepError	api.server.writeDeepError 400 PARENT_INPUT	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 ARTIFACT_LINKED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 LABELS_INPUT	2
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 PARENT_INPUT	1
@@ -19,5 +20,3 @@ writer api.server.writeHandlerError	api.server.writeHandlerError 409 ISSUE_CLOSE
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 PRECONDITION_FAILED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 409 SPEC_FORM	1
 writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1
-writer api.writeError	api.writeError a code it cannot read	1
-writer api.writeErrorAt	api.writeErrorAt a code it cannot read	1

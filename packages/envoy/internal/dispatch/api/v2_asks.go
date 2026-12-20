@@ -592,6 +592,13 @@ func (s *server) requireAskV2(w http.ResponseWriter, r *http.Request, id string)
 	return s.requireHeldV2(w, r, id, "ask", askHeldRead, askNotFoundV2(id))
 }
 
+// requireReadAskV2 is requireAskV2 for a write of the ask: one of a project its caller does not
+// read answers as a missing one too (requireCallerReads), before any rule over what the stored
+// ask holds.
+func (s *server) requireReadAskV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireAskV2(w, r, id) && s.requireCallerReads(w, r, askNotFoundV2(id), s.projectOfAsk)
+}
+
 // requireIssueV2 answers whether the issue key names exists (issueHeld), and where it does not
 // writes 404 ISSUE_NOT_FOUND (dispatch://INFRA-4071/spec R7).
 func (s *server) requireIssueV2(w http.ResponseWriter, r *http.Request, key string) bool {
@@ -844,7 +851,7 @@ func (s *server) editAskV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	input := v2Body[editAskV2Input](r)
@@ -893,7 +900,7 @@ func (s *server) putAskStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireAskV2(w, r, id) {
+	if !s.requireReadAskV2(w, r, id) {
 		return
 	}
 	ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, id)

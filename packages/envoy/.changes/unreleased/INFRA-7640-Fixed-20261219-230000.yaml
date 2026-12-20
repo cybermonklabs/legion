@@ -1,8 +1,23 @@
 kind: Fixed
 body: |-
-  `PATCH` and `DELETE /api/v2/messages/{id}` answer a message of a project the caller does not
-  read `404 MESSAGE_NOT_FOUND`, as for an id no message has, before the author rule. They answered
-  `403 NOT_AUTHOR`, which named the message's author to a caller that may not read it.
+  A write to a comment, a message, an ask or a check result of a project the caller does not
+  read answers as for an id no such row has, before any rule over what the row holds, on
+  `/api/v1` and `/api/v2` alike. Those rules told such a caller of the row: `403 NOT_AUTHOR`
+  named a post's author, `403 RETRACTION_FORBIDDEN` named a result's issue, the state refusals
+  told a comment's or an ask's state and kind, and a success returned the row.
+  On `/api/v2` that answer is `404 MESSAGE_NOT_FOUND` for `PATCH` and `DELETE
+  /api/v2/messages/{id}`; `404 COMMENT_NOT_FOUND` for `PATCH` and `DELETE
+  /api/v2/comments/{id}`, `PUT /api/v2/comments/{id}/body` and `PUT /api/v2/comments/{id}/state`;
+  `404 ASK_NOT_FOUND` for `PATCH /api/v2/asks/{id}` and `PUT /api/v2/asks/{id}/state`, before
+  `403 APPROVE_ONLY_TOKEN` too; and `404 RESULT_NOT_FOUND` for `PUT /api/v2/results/{id}/state`,
+  where the result's own issue or its check's issue is of such a project.
+  On `/api/v1` it is `404 NOT_FOUND` for `PATCH` and `DELETE /api/v1/comments/{id}`, `POST
+  /api/v1/comments/{id}/resolve`, `/accept`, `/reject` and `/reopen`, `PATCH` and `DELETE
+  /api/v1/messages/{id}`, `PATCH /api/v1/asks/{id}`, `POST /api/v1/asks/{id}/answer`, `/resolve`
+  and `/decline` and `PUT /api/v1/asks/{id}/asked-of`; and `404 RESULT_NOT_FOUND` for `POST
+  /api/v1/results/{id}/retract`. A credential that names a project is answered `403 PROJECT_SCOPE`
+  on both versions, as for an id no row has; for a row of a private project it names, the project
+  check answers it before the body is read, where it answers that id.
 time: 2026-12-19T23:00:00Z
 custom:
     Issue: INFRA-7640

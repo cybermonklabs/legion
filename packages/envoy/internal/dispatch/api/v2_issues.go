@@ -1263,6 +1263,15 @@ func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id stri
 		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
 }
 
+// requireReadResultV2 is requireResultV2 for a retraction of the result: one of a project its
+// caller does not read answers as a missing one too (requireCallerReads), the project of the
+// issue it was recorded on (projectOfCheckResult) and that of its check's issue, which the
+// retraction is appended to (projectOfRetractedCheck).
+func (s *server) requireReadResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireResultV2(w, r, id) &&
+		s.requireCallerReads(w, r, errorf(apicode.ResultNotFound, "no check result has the id %s", id), s.projectOfCheckResult, projectOfRetractedCheck)
+}
+
 // putResultStateV2 answers PUT /api/v2/results/{id}/state: the retraction POST
 // /api/v1/results/{id}/retract records (retractCheckResultAs), answered as the result with its
 // retraction rather than the retraction alone (the route map's row 173). A retraction already
@@ -1274,7 +1283,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireResultV2(w, r, id) {
+	if !s.requireReadResultV2(w, r, id) {
 		return
 	}
 	body := v2Body[retractResultStateInput](r)

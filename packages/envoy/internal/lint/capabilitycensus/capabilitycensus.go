@@ -11,11 +11,14 @@
 // The comparison is per route and static. A predicate that a shared helper runs for some calls of
 // a route counts for every call of it, and a rule the handler makes inline is reached from the
 // handler alone, so it is reported until it moves into a predicate that the handler and the judge
-// both call. It counts no not-found: a read that finds no row (pgx.ErrNoRows, answered 404) is a
-// target's answer, which judgeStep reads itself, so the census leaves that error out of the
-// refusals of other packages too; an access predicate's not-found counts as a rule except where it
-// is the read of a target readStepTargets judges, and a function's own 404 for a body-named row
-// readStepTargets judges is left out too, each a site stop of Stops with that reason.
+// both call. A refusal is read where its status is written and where an error reaches a refusal
+// writer (sink.go): a status the census cannot read, and an error it cannot follow to where it
+// was made, is a refusal with an unread code. A read's not-found is a refusal too: each function
+// that returns the error of a pgx read of one row, or hands it a writer itself, makes a 404 of the
+// code the writers answer pgx.ErrNoRows with, which the judge reaches by calling the same read,
+// or a site stop of Stops pins by function with its reason (a path target, or a body-named row
+// readStepTargets judges). An access predicate's not-found counts as a rule except where it is the
+// read of a target readStepTargets judges, a site stop with that reason too.
 //
 // The rule is judged in the pass of package api whose files hold its test files: that pass holds
 // the package's non-test files, which the census reads from their syntax, and the verdict matrix's
@@ -30,11 +33,14 @@
 // a site stop those of its code its function makes; one that holds another number is reported, so
 // a refusal added beneath a stop is a fault until a judge reaches it or the stop counts it. A walk
 // or a route stop whose reason is that the refusals beneath it never reach the answer (Drops)
-// holds besides only while its function's signature can carry no error out (drops), and pins each
-// panic and channel send of a value that can hold an error in its function's own body (leaves).
+// holds besides only while its function's signature can carry no error out (drops), pins each
+// panic and channel send of a value that can hold an error in its function's own body (leaves),
+// and counts each refusal its own body makes at a sink as a rule all the same, since a status it
+// writes is the answer.
 package capabilitycensus
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -54,7 +60,9 @@ import (
 
 // Analyzer reports, in the test pass of package api, each rule a write the capability route
 // answers for runs that the route's judge does not reach, each covered route no judge names, each
-// fault of an at-call name or of a stop, and each such rule with no state in the verdict matrix.
+// fault of an at-call name or of a stop, and each such rule with no state in the verdict matrix;
+// and, in the pass of the server's main package, each fault of the module-wide checks in the
+// packages the server links besides package api's program (servedPass).
 var Analyzer = newAnalyzer(Stops)
 
 func newAnalyzer(table Census) *analysis.Analyzer {
@@ -63,7 +71,8 @@ func newAnalyzer(table Census) *analysis.Analyzer {
 		Doc: "reports, in the test pass of internal/dispatch/api, each rule a write the capability route answers for runs (a refusal of 403, 409, 410, " +
 			"or of another 4xx over a stored row, reached from the route's handler or from routeLayers) that the route's judge (declareCapabilityJudge) " +
 			"or judgeStep does not reach and no stop of capabilitycensus.Stops names, each covered route no judge names, each fault of an at-call name " +
-			"(ruleAtCallOf) or a stop, and each such rule with no state in a capabilityMatrixStates literal",
+			"(ruleAtCallOf) or a stop, and each such rule with no state in a capabilityMatrixStates literal; and, in the pass of cmd/dispatch, each " +
+			"fault of the module-wide checks in the packages the server links besides package api's program",
 		Requires: []*analysis.Analyzer{program.Analyzer, routes.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, judgePass(pass, table) },
 	}
@@ -100,7 +109,14 @@ const (
 )
 
 func judgePass(pass *analysis.Pass, table Census) error {
-	if pass.Pkg.Path() != apiPath {
+	switch pass.Pkg.Path() {
+	case serverPath:
+		if slices.ContainsFunc(pass.Files, func(file *ast.File) bool { return strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") }) {
+			return nil
+		}
+		return servedPass(pass)
+	case apiPath:
+	default:
 		return nil
 	}
 	var files, tests []*ast.File
@@ -119,7 +135,7 @@ func judgePass(pass *analysis.Pass, table Census) error {
 	}
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	c := &checker{
-		reader: newReader(pass, result.Program(), files),
+		reader: newReader(pass, result.Program(), files, table),
 		files:  files, tests: tests,
 		read: pass.ResultOf[routes.Analyzer].(*routes.Result),
 	}
@@ -141,6 +157,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	findings = append(findings, c.problems...)
 	resolved, faults := c.stops(table)
 	findings = append(findings, faults...)
+	findings = append(findings, c.sinkFaults()...)
 	rows, unread := c.rows()
 	findings = append(findings, unread...)
 	judges, faults := c.judges()
@@ -160,6 +177,7 @@ func (c *checker) judge(table Census) ([]finding, holdings) {
 	reaches, faults := r.judgeReach(judges, step)
 	findings = append(findings, faults...)
 	findings = append(findings, r.unknown(inventory)...)
+	findings = append(findings, r.sameReadFaults(table.SameRead, reaches)...)
 	held, faults := r.holdings(table)
 	findings = append(findings, faults...)
 	findings = append(findings, r.drops(table)...)
@@ -178,26 +196,22 @@ func (c *checker) apiNode(name string) *node {
 	return nil
 }
 
-// stops resolves census over the program: the writers' walk stops, the table's walk stops, and
-// each literal stop as a site stop of the one literal that makes its code, with the writers whose
-// holdings Census.Held pins; and the faults of a form or a literal stop the program no longer
-// holds, and of a site stop that counts none, or other than the refusals of its code its function
-// or literal makes.
+// stops resolves census over the program: the error and fixed writers' walk stops, the table's
+// walk stops, and each literal stop as a site stop of the one literal that makes its code, with the
+// writers whose holdings Census.Held pins; and the faults of a form or a literal stop the program
+// no longer holds, and of a site stop that counts none, or other than the refusals of its code its
+// function or literal makes.
 func (c *checker) stops(table Census) (stops, []finding) {
 	var faults []finding
-	for _, name := range append(append(slices.Sorted(maps.Keys(codeWriters)), fixedWriters...), program.AccessPredicates...) {
+	for _, name := range append(append(slices.Sorted(maps.Keys(table.StatusAnswerers)), fixedWriters...), program.AccessPredicates...) {
 		if len(c.named[name]) == 0 && !c.declaredElsewhere(name) {
 			faults = append(faults, c.staleAt(name, checkInput, "a function the census reads a refusal by, is gone: point the census at its replacement"))
 		}
 	}
+	faults = append(faults, c.staleServeHTTP(table)...)
 	walk := map[string]string{}
 	for _, name := range c.errorWriters {
 		walk[name] = "it answers an error made elsewhere, whose maker the census counts"
-	}
-	for _, name := range slices.Sorted(maps.Keys(codeWriters)) {
-		if len(c.named[name]) > 0 && name != "api.refusalPair" {
-			walk[name] = "it writes the code it is given, so its caller makes the refusal"
-		}
 	}
 	for _, name := range fixedWriters {
 		if len(c.named[name]) > 0 {
@@ -205,11 +219,10 @@ func (c *checker) stops(table Census) (stops, []finding) {
 		}
 	}
 	writers := slices.Sorted(maps.Keys(walk))
-	if len(c.named["api.refusalPair"]) > 0 {
-		writers = append(writers, "api.refusalPair")
-	}
+	dropped := map[string]bool{}
 	for name, stop := range table.Walk {
 		walk[name] = stop.Reason
+		dropped[name] = stop.Kind == Drops
 	}
 	site := map[string]map[string]string{}
 	for name, codes := range table.Sites {
@@ -240,7 +253,89 @@ func (c *checker) stops(table Census) (stops, []finding) {
 		site[named[0].name] = map[string]string{stop.Code: stop.Reason}
 		faults = append(faults, c.miscounted(named[0], stop.Code, stop.Count)...)
 	}
-	return stops{walk: walk, site: site, route: table.Routes, writers: writers}, faults
+	faults = append(faults, c.staleOneRow(table.OneRow)...)
+	faults = append(faults, c.staleBuilt(table.Built)...)
+	faults = append(faults, c.staleSameRead(table.SameRead)...)
+	faults = append(faults, c.staleSiteCode(table.Sites)...)
+	return stops{walk: walk, site: site, route: table.Routes, writers: writers, dropped: dropped}, faults
+}
+
+// staleOneRow is the fault of each one-row stop whose hash none of its function's statements a
+// one-row stop can pin has (program.StatementPin's OneRow), and of each that names another table
+// than its INSERT inserts into, at the function: a stop holds only the statement whose reading its
+// reason gives, so an edit of the statement fails until it is read again.
+func (c *checker) staleOneRow(oneRow map[string]map[string]OneRowStop) []finding {
+	var faults []finding
+	for _, name := range slices.Sorted(maps.Keys(oneRow)) {
+		pins := map[string]program.StatementPin{}
+		var held []string
+		for _, pin := range c.rowPins(name) {
+			pins[pin.Hash] = pin
+			if pin.OneRow {
+				held = append(held, pin.Hash)
+			}
+		}
+		fault := func(message string) {
+			if named := c.named[name]; len(named) > 0 {
+				faults = append(faults, c.findingAt(named[0], checkStop, message))
+				return
+			}
+			faults = append(faults, c.staleAt(name, checkStop, message))
+		}
+		for _, hash := range slices.Sorted(maps.Keys(oneRow[name])) {
+			pin, ok := pins[hash]
+			switch {
+			case ok && !pin.OneRow:
+				fault("its one-row stop pins the statement " + hash + ", which a one-row stop cannot hold: only a SELECT, or an INSERT ... RETURNING of one " +
+					"VALUES row with no ON CONFLICT, answers its row whatever the stored rows hold: answer the read from the judge, or hold it with a same-read " +
+					"stop (capabilitycensus.Stops) where an earlier read of the judge finds its row")
+			case !ok:
+				fault("its one-row stop pins the statement " + hash + ", which no read of one row in it runs; the statements of its reads a one-row stop can pin " +
+					"(a SELECT, or an INSERT ... RETURNING of one VALUES row with no ON CONFLICT) hash to " + orNone(held) + ": read the statement again and pin its hash " +
+					"(capabilitycensus.Stops) where the stop's reason holds for it, or take the stop off")
+			case pin.Insert != oneRow[name][hash].Insert:
+				fault(fmt.Sprintf("its one-row stop of the statement %s names the table %q, and the statement inserts into %q: name the table it inserts into "+
+					"(capabilitycensus.Stops), whose triggers and rules the stop's reason leans on, and none for a SELECT", hash, oneRow[name][hash].Insert, pin.Insert))
+			}
+		}
+	}
+	return faults
+}
+
+// rowPins is each statement of the function name's reads of one row a stop can pin
+// (program.StatementPin): an api function's read from its syntax, any other's from its summary
+// (program.Function.RowStatements).
+func (c *checker) rowPins(name string) []program.StatementPin {
+	var pins []program.StatementPin
+	for _, n := range c.named[name] {
+		pins = append(pins, c.rowStatements(n)...)
+	}
+	return pins
+}
+
+// rowStatements is each statement of n's reads of one row a stop can pin: package api's read from
+// its syntax, any other's from its summary.
+func (r *reader) rowStatements(n *node) []program.StatementPin {
+	switch {
+	case n.api:
+		return r.sinkOf(n).RowStatements()
+	case n.fn != nil:
+		var pins []program.StatementPin
+		for _, each := range n.fn.Function.RowStatements {
+			pins = append(pins, program.StatementPin{Hash: n.fn.Package.Strings[each.Hash], Insert: n.fn.Package.Strings[each.Insert], OneRow: each.OneRow})
+		}
+		return pins
+	}
+	return nil
+}
+
+// pinHashes is the hash of each of pins.
+func pinHashes(pins []program.StatementPin) []string {
+	var held []string
+	for _, pin := range pins {
+		held = append(held, pin.Hash)
+	}
+	return held
 }
 
 // miscounted is the fault of a site stop of n's refusals of key that counts count where n's own

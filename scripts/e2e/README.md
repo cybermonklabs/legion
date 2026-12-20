@@ -121,6 +121,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-capability-checks.sh](docs/dispatch-capability-checks.md)
 
+## [dispatch-unreadable-rows.sh](docs/dispatch-unreadable-rows.md)
+
 ## [dispatch-two-builds.sh](docs/dispatch-two-builds.md)
 
 ## [dispatch-search-two-builds.sh](docs/dispatch-search-two-builds.md)
