@@ -160,28 +160,9 @@ func (p *deliveryRankProof) readersEdit() {
 		{a, a1, 1}, {a, a2, 3}, {a, a1, 3}, {a, a2, 1},
 		{b, b1, 3}, {a, e1, 3}, {a, c1, 1}, {a, e2, 1},
 	} {
-		if edit.level == 0 {
-			p.t.Fatal("a reader edit must not write P0")
-		}
 		started := time.Now()
-		written := edit.r.patch(edit.issue.Key, asPerson, map[string]any{"priority": edit.level})
-		var read struct {
-			Priority *int `json:"priority"`
-		}
-		dispatchCall(p.t, board.server.base, http.MethodGet, "/api/v1/issues/"+written.Key, nil, &read)
-		if read.Priority == nil || *read.Priority != edit.level {
-			p.t.Fatalf("%s's numeric level after the edit is %v, want P%d", written.Key, read.Priority, edit.level)
-		}
-		// The event's applied row commits with the daemon's changed-input processing. For a
-		// line member, also require a current decision read after the write began.
-		var events []scratchEvent
-		dispatchCall(p.t, board.server.base, http.MethodGet,
-			fmt.Sprintf("/api/v1/issues/%s/events?after=%d", written.Key, written.LastSeq-1), nil, &events)
-		i := slices.IndexFunc(events, func(e scratchEvent) bool { return e.Seq == written.LastSeq && e.Type == "issue.updated" })
-		if i < 0 {
-			p.t.Fatalf("no issue.updated event at %s sequence %d: %+v", written.Key, written.LastSeq, events)
-		}
-		edit.r.applied(fmt.Sprintf("dispatch-%d", events[i].ID))
+		written := edit.r.setLevel(edit.issue, edit.level)
+		// For a line member, also require a current decision read after the write began.
 		a.waitWithin(60*time.Second, "the unchanged line after "+written.Key+"'s numeric-level edit", func(s api.State) bool {
 			if !rankCurrent(s, lineKeys...) {
 				return false
@@ -204,6 +185,33 @@ func (p *deliveryRankProof) readersEdit() {
 			}
 		}
 	}
+}
+
+// setLevel writes issue's numeric level, never P0, as the person, reads the level back from
+// Dispatch, and waits until r's daemon has applied the write's issue.updated event: the applied
+// row commits with the daemon's changed-input processing.
+func (r *rankProject) setLevel(issue scratchIssue, level int) scratchIssue {
+	r.t.Helper()
+	if level == 0 {
+		r.t.Fatal("a reader edit must not write P0")
+	}
+	base := r.board.server.base
+	written := r.patch(issue.Key, asPerson, map[string]any{"priority": level})
+	var read struct {
+		Priority *int `json:"priority"`
+	}
+	dispatchCall(r.t, base, http.MethodGet, "/api/v1/issues/"+written.Key, nil, &read)
+	if read.Priority == nil || *read.Priority != level {
+		r.t.Fatalf("%s's numeric level after the edit is %v, want P%d", written.Key, read.Priority, level)
+	}
+	var events []scratchEvent
+	dispatchCall(r.t, base, http.MethodGet, fmt.Sprintf("/api/v1/issues/%s/events?after=%d", written.Key, written.LastSeq-1), nil, &events)
+	i := slices.IndexFunc(events, func(e scratchEvent) bool { return e.Seq == written.LastSeq && e.Type == "issue.updated" })
+	if i < 0 {
+		r.t.Fatalf("no issue.updated event at %s sequence %d: %+v", written.Key, written.LastSeq, events)
+	}
+	r.applied(fmt.Sprintf("dispatch-%d", events[i].ID))
+	return written
 }
 
 // readersChain gives B two occupied slots and frees one at a time. N keeps its first slot while
@@ -249,23 +257,29 @@ func (p *deliveryRankProof) readersChain() {
 
 // readersBot runs the merge bot in print mode over the window's admission list, with a group size
 // N of 2. Its four pull requests conflict with nothing, so the window frees each one, and the
-// bot's own order alone decides which two it takes. Their issues are of two projects, and their
-// numeric levels, their pull request numbers and the order in which they became ready each run
-// against the one board order. E's own place is the lowest, and it inherits T's, the highest.
+// bot's own order alone decides which two it takes. Their issues are of two projects. Dispatch's
+// order, E, G1, G2, G3, is #2, #4, #1, #3, which no sort by pull request number, by the order in
+// which they became ready, by numeric level, by creation time or by own place gives, either way
+// round: E's own place is the lowest, and it inherits T's, the highest. Each numeric-level edit
+// then leaves the bot's order Dispatch's: the step waits until the bot has judged a window pass
+// that began after the edit, since an unchanged group writes no row.
 func (p *deliveryRankProof) readersBot() {
 	board, win := p.windowBoard()
 	a, b := board.project("A", 1), board.project("B", 1)
 	board.boot(a, b)
-	g3 := a.file("G3: P1 at place 30", 1, nil)
-	g2 := b.file("G2: P2 at place 20", 2, nil)
+	g2 := b.file("G2: P1 at place 20", 1, nil)
+	e := b.file("E: P2 at place 90, waited on by T", 2, nil)
+	g3 := a.file("G3: P2 at place 30", 2, nil)
 	g1 := a.file("G1: P3 at place 10", 3, nil)
-	e := b.file("E: P3 at place 90, waited on by T", 3, nil)
 	top := a.file("T: place 5, waits on E", 2, map[string]any{"blocked_by": []string{e.Key}})
 	board.order(top, g1, g2, g3, e)
-	answer, _ := board.across(signedInAsThePerson, g3.Key, g2.Key, g1.Key, e.Key)
-	board.ordered(answer, []scratchIssue{e, g1, g2, g3}, map[string]string{e.Key: top.Key})
+	readAcross := func() rankAcross {
+		answer, _ := board.across(signedInAsThePerson, g2.Key, e.Key, g3.Key, g1.Key)
+		board.ordered(answer, []scratchIssue{e, g1, g2, g3}, map[string]string{e.Key: top.Key})
+		return answer
+	}
 
-	issues := map[int]scratchIssue{1: g3, 2: g2, 3: g1, 4: e}
+	issues := map[int]scratchIssue{1: g2, 2: e, 3: g3, 4: g1}
 	var pulls []rankWindowPull
 	for _, number := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[number]
@@ -276,7 +290,18 @@ func (p *deliveryRankProof) readersBot() {
 	win.verdicts("all four free, as none conflicts with another", func(v map[int]rankVerdict) bool {
 		return v[1].free() && v[2].free() && v[3].free() && v[4].free()
 	}, pulls...)
-	board.botFollows(answer, win.botOrder(2, issues), issues)
+	board.botFollows(readAcross(), win.botOrder(2, issues), issues)
+
+	for _, edit := range []struct {
+		r     *rankProject
+		issue scratchIssue
+		level int
+	}{{a, g3, 1}, {b, e, 3}} {
+		written := edit.r.setLevel(edit.issue, edit.level)
+		win.botJudgesAgain()
+		p.note("after %s=P%d:", written.Key, edit.level)
+		board.botFollows(readAcross(), win.botOrder(2, issues), issues)
+	}
 }
 
 // rankBotGroup is one group the merge bot recorded at a pass of the window, as GET
@@ -301,7 +326,8 @@ type rankBotGroup struct {
 // botOrder waits until the newest group the bot recorded is one of print mode at size, fewer than
 // the pull requests of issues, that takes size of them, each with its rank read and naming its
 // issue, and leaves each other one out beyond the group's size. It answers the bot's order over
-// the window's admission list: the group's members, then the pull requests it left out, by number.
+// the window's admission list as pull request numbers: the group's members, then the pull
+// requests it left out, in the order the group records them.
 // The read takes the UTC day of ten minutes ago too, so a pass just before midnight is not missed.
 func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue) []int {
 	w.t.Helper()
@@ -337,7 +363,7 @@ func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue) []int {
 			}
 			order = append(order, left.Number)
 		}
-		return len(order) == len(issues) && slices.Equal(slices.Sorted(slices.Values(order)), slices.Sorted(maps.Keys(issues)))
+		return slices.Equal(slices.Sorted(slices.Values(order)), slices.Sorted(maps.Keys(issues)))
 	}
 	if !testwait.Holds(rankWindowWait, 200*time.Millisecond, judged) {
 		w.t.Fatalf("waited %s for a group of the merge bot that takes %d of #%v and leaves the others out beyond its size: it recorded %+v",
@@ -347,28 +373,31 @@ func (w *rankWindow) botOrder(size int, issues map[int]scratchIssue) []int {
 	return order
 }
 
-// botFollows holds that the bot's order, by pull request number, puts no pair of the pull requests
-// of issues otherwise than answer, Dispatch's rank across projects of their issues, which is the
-// order mergewindow.CompareRank gives their ranks, and fails the step naming the first pair it
-// puts otherwise.
+// botFollows holds that the bot's order, by pull request number, lists the issues of those pull
+// requests exactly as answer does, Dispatch's rank across projects of the issues, which is the
+// order mergewindow.CompareRank gives their ranks. Where it does not, the step fails naming the
+// first pair the bot puts otherwise, or, where no such pair exists, both orders alone.
 func (b *rankBoardRig) botFollows(answer rankAcross, order []int, issues map[int]scratchIssue) {
 	b.t.Helper()
-	place := make(map[string]int, len(answer.Order))
-	for i, key := range answer.keys() {
-		place[key] = i
-	}
+	keys := make([]string, len(order))
 	shown := make([]string, len(order))
 	for i, number := range order {
-		shown[i] = fmt.Sprintf("#%d of %s", number, issues[number].Key)
+		keys[i] = issues[number].Key
+		shown[i] = fmt.Sprintf("#%d of %s", number, keys[i])
+	}
+	ranked := answer.keys()
+	if slices.Equal(keys, ranked) {
+		b.note("the merge bot's order %s is Dispatch's rank across projects %v", strings.Join(shown, ", "), ranked)
+		return
 	}
 	for i, first := range order {
 		for _, later := range order[i+1:] {
-			x, y := issues[first], issues[later]
-			if place[y.Key] < place[x.Key] {
+			x, y := issues[first].Key, issues[later].Key
+			if at, above := slices.Index(ranked, x), slices.Index(ranked, y); at >= 0 && above >= 0 && above < at {
 				b.t.Fatalf("the merge bot takes #%d of %s before #%d of %s, but Dispatch's rank across projects puts %s above %s: the bot's order is %s, Dispatch's %v",
-					first, x.Key, later, y.Key, y.Key, x.Key, strings.Join(shown, ", "), answer.keys())
+					first, x, later, y, y, x, strings.Join(shown, ", "), ranked)
 			}
 		}
 	}
-	b.note("the merge bot's order %s follows Dispatch's rank across projects %v on every pair", strings.Join(shown, ", "), answer.keys())
+	b.t.Fatalf("the merge bot's order %s is not Dispatch's rank across projects %v", strings.Join(shown, ", "), ranked)
 }
