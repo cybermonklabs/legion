@@ -35,8 +35,7 @@ func retentionDurableName(generation int) string {
 func retentionFilters(subjects []string) []string {
 	var filters []string
 	for _, subject := range subjects {
-		if subject == contracts.GithubTopicPrefix+">" {
-			filters = append(filters, contracts.GithubFiltersWithoutCI(contracts.GithubTopicPrefix+"*.*")...)
+		if subject == contracts.GithubTopicPrefix+">" || subject == "notifications.dispatch.>" {
 			continue
 		}
 		filters = append(filters, subject)
