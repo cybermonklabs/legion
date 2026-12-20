@@ -695,12 +695,18 @@ func refuseUnwritableRetry(fork *crdt.Doc, valid pmdoc.ValidDocument, held *pmdo
 	if fork == nil {
 		return errors.New("a placement retry has no live document to write over")
 	}
+	if err := refuseUndecodable(fork); err != nil {
+		return err
+	}
 	copied := fork.Clone(documentCopyOptions(maxUpdateItems)...)
 	// GetXmlFragment takes the document lock, which the transaction holds.
 	fragment := copied.GetXmlFragment(fragmentName)
-	return copied.TransactE(func(transaction *crdt.Transaction) error {
+	if err := copied.TransactE(func(transaction *crdt.Transaction) error {
 		return pmdoc.UpdateDocument(transaction, fragment, valid, held)
-	})
+	}); err != nil {
+		return err
+	}
+	return refuseUndecodable(copied)
 }
 
 // ErrUnkeptBlockIDs is why a placement refusal names no anchor: the tree the request read holds a
