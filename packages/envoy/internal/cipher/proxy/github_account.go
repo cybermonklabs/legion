@@ -350,10 +350,14 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 		// broker's record of the subscription says (chooseBySubscription). The list names none
 		// either, and goes to the grant's one installation where it holds one.
 		if id, byID := eventSubscriptionIDOf(r); byID {
-			return s.chooseBySubscription(ctx, id, routed)
+			picked, refusal := s.chooseBySubscription(ctx, id, routed)
+			if refusal != nil {
+				return githubAccount{}, refusal
+			}
+			return s.holdToStoredToken(r, graphql, nil, picked, routed)
 		}
 		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
-			return only, nil
+			return s.holdToStoredToken(r, graphql, nil, only, routed)
 		}
 	}
 	// The node ids the GraphQL body holds are names too, read beside the names it spells, so a
@@ -412,7 +416,7 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 	if first.repository != "" {
 		picked.Repository = githubname.Entry(first.account, first.repository)
 	}
-	return picked, nil
+	return s.holdToStoredToken(r, graphql, names, picked, routed)
 }
 
 // notServed is GITHUB_REPOSITORY_NOT_SERVED for name, naming the grant's routed secrets.
