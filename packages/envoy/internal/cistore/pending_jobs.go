@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nats-io/nats.go"
 
@@ -26,6 +27,21 @@ const pendingJobsKind = "pending-jobs"
 // pendingJobsCap is how many jobs the pending entry of one commit holds at most; a job past it is
 // not kept, with one WARN line naming it (notePending).
 const pendingJobsCap = 1000
+
+// pendingJobsAttempts is how many times one write of a commit's pending entry is tried against
+// another replica's writes of it (notePending).
+const pendingJobsAttempts = 20
+
+// pendingLock takes this process's lock of the pending entry key, and answers the call that gives
+// it up: every job of one head reaches one listener, so without it they race each other for the
+// entry and lose (notePending). The map holds one mutex per key for the life of the process; a
+// key is a commit of a head this listener took a re-run job of before any record of it.
+func (s *Store) pendingLock(key string) func() {
+	held, _ := s.pendingJobs.LoadOrStore(key, &sync.Mutex{})
+	mu := held.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 // pendingJobs is the pending entry of one commit (pendingJobsKind): the attempt each job ran in,
 // under its id.
@@ -48,12 +64,24 @@ func pendingJobsKey(owner, repo, sha string) string {
 // the bucket does not hold yet: the write that makes such a record takes the entry's attempts in
 // (takePendingJobs), so a re-run job all of whose deliveries came before the record is still placed,
 // whichever listener makes the record and across a restart. A job the entry already holds in that
-// attempt is no write, and a job past pendingJobsCap is not kept, with one WARN line naming it. A
-// write that loses a race for the entry is tried again, a few times.
+// attempt is no write, and a job past pendingJobsCap is not kept, with one WARN line naming it.
+//
+// One commit's entry is written by one goroutine of this process at a time (pendingLock), since
+// every job of a head arrives at the same listener and they would otherwise race each other for
+// it: at ten times the busiest hour, 1,185 of 671,975 workflow_job deliveries were answered 503
+// for lost races before this lock. A race another replica wins is tried again, up to
+// pendingJobsAttempts times, each after a CAS backoff.
 func (s *Store) notePending(ctx context.Context, job contracts.JobAttempt) error {
 	key := pendingJobsKey(job.Owner, job.Repo, job.SHA)
 	id := checkRunID(job.JobID)
-	for range 5 {
+	unlock := s.pendingLock(key)
+	defer unlock()
+	for attempt := range pendingJobsAttempts {
+		if attempt > 0 {
+			if err := s.clock.Sleep(ctx, casBackoff(attempt-1)); err != nil {
+				return err
+			}
+		}
 		kv := s.kv()
 		entry, err := kvCall(ctx, s.logger, s.nextRewatch(), func() (nats.KeyValueEntry, error) { return kv.Get(key) })
 		pending := pendingJobs{Kind: pendingJobsKind, Owner: job.Owner, Repo: job.Repo, SHA: job.SHA}

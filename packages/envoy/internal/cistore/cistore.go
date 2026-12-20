@@ -771,6 +771,9 @@ type Store struct {
 	// run and takes no run for a change: a test waits on it for a caller to have queued
 	// (waitQueued) rather than asking the queue at a pace. Nil in every store but a test's.
 	queueHook func(key string)
+	// pendingJobs holds one mutex for each commit whose pending job attempts this process has
+	// written (pendingLock), so its own writes of one entry do not race each other.
+	pendingJobs sync.Map
 }
 
 type openOpts struct {
