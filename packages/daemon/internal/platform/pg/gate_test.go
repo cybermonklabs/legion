@@ -529,29 +529,35 @@ func TestNoTransactionOnTheDaemonsDatabaseTakesSQLTextFromItsOptions(t *testing.
 	injectedLevel := pgx.TxIsoLevel("read committed read write; set transaction read write; --")
 	commitThenInsert := func(id int) string { return fmt.Sprintf("commit; insert into statement_probe values (%d)", id) }
 	before := len(sent.with(""))
-	for _, refusal := range []struct {
-		name    string
-		on      BeginPool
-		options pgx.TxOptions
-		body    func(context.Context, pgx.Tx) error
-		id      int
+	// Each row's probe id is its index plus one: its body inserts that id, or, where commitInserts is
+	// set, its CommitQuery does after the COMMIT, and the count reads that id.
+	for i, refusal := range []struct {
+		name          string
+		on            BeginPool
+		options       pgx.TxOptions
+		commitInserts bool
 	}{
-		{"a read-only transaction with BeginQuery \"begin\"", begins{pool}, readOnly(pgx.TxOptions{BeginQuery: "begin"}), insert(1), 1},
-		{"a write with a BeginQuery", begins{pool}, pgx.TxOptions{BeginQuery: "begin isolation level serializable"}, insert(2), 2},
-		{"a dialled connection's read-only transaction with BeginQuery \"begin\"", dialled, readOnly(pgx.TxOptions{BeginQuery: "begin"}), insert(3), 3},
-		{"a read-only transaction with DeferrableMode \"read write\"", begins{pool}, readOnly(pgx.TxOptions{DeferrableMode: "read write"}), insert(4), 4},
-		{"a dialled connection's read-only transaction with DeferrableMode \"read write\"", dialled, readOnly(pgx.TxOptions{DeferrableMode: "read write"}), insert(5), 5},
-		{"a read-only transaction with an IsoLevel outside pgx's constants", begins{pool}, readOnly(pgx.TxOptions{IsoLevel: injectedLevel}), insert(6), 6},
-		{"a dialled connection's read-only transaction with an IsoLevel outside pgx's constants", dialled, readOnly(pgx.TxOptions{IsoLevel: injectedLevel}), insert(7), 7},
-		{"a read-only transaction with a CommitQuery", begins{pool}, readOnly(pgx.TxOptions{CommitQuery: commitThenInsert(8)}), nothing, 8},
-		{"a dialled connection's read-only transaction with a CommitQuery", dialled, readOnly(pgx.TxOptions{CommitQuery: commitThenInsert(9)}), nothing, 9},
-		{"a write with a CommitQuery", begins{pool}, pgx.TxOptions{CommitQuery: commitThenInsert(10)}, nothing, 10},
-		{"a write with an AccessMode outside pgx's constants", begins{pool}, pgx.TxOptions{AccessMode: "read write, deferrable"}, insert(11), 11},
+		{"a read-only transaction with BeginQuery \"begin\"", begins{pool}, readOnly(pgx.TxOptions{BeginQuery: "begin"}), false},
+		{"a write with a BeginQuery", begins{pool}, pgx.TxOptions{BeginQuery: "begin isolation level serializable"}, false},
+		{"a dialled connection's read-only transaction with BeginQuery \"begin\"", dialled, readOnly(pgx.TxOptions{BeginQuery: "begin"}), false},
+		{"a read-only transaction with DeferrableMode \"read write\"", begins{pool}, readOnly(pgx.TxOptions{DeferrableMode: "read write"}), false},
+		{"a dialled connection's read-only transaction with DeferrableMode \"read write\"", dialled, readOnly(pgx.TxOptions{DeferrableMode: "read write"}), false},
+		{"a read-only transaction with an IsoLevel outside pgx's constants", begins{pool}, readOnly(pgx.TxOptions{IsoLevel: injectedLevel}), false},
+		{"a dialled connection's read-only transaction with an IsoLevel outside pgx's constants", dialled, readOnly(pgx.TxOptions{IsoLevel: injectedLevel}), false},
+		{"a read-only transaction with a CommitQuery", begins{pool}, readOnly(pgx.TxOptions{}), true},
+		{"a dialled connection's read-only transaction with a CommitQuery", dialled, readOnly(pgx.TxOptions{}), true},
+		{"a write with a CommitQuery", begins{pool}, pgx.TxOptions{}, true},
+		{"a write with an AccessMode outside pgx's constants", begins{pool}, pgx.TxOptions{AccessMode: "read write, deferrable"}, false},
 	} {
-		if err := TransactRaw(ctx, refusal.on, refusal.options, refusal.body); !errors.Is(err, ErrOptionsText) {
+		id := i + 1
+		options, body := refusal.options, insert(id)
+		if refusal.commitInserts {
+			options.CommitQuery, body = commitThenInsert(id), nothing
+		}
+		if err := TransactRaw(ctx, refusal.on, options, body); !errors.Is(err, ErrOptionsText) {
 			t.Errorf("%s, before the take = %v, want ErrOptionsText", refusal.name, err)
 		}
-		if n := rowsOf(t, dsn, refusal.id); n != 0 {
+		if n := rowsOf(t, dsn, id); n != 0 {
 			t.Errorf("%s committed %d probe rows with no leader gate, want 0", refusal.name, n)
 		}
 	}
