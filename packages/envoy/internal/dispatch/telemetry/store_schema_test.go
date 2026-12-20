@@ -251,10 +251,11 @@ func newReadBarrier(t *testing.T, target string, runners int) string {
 // project's; every typed table but the version table, which it reads only through the views that
 // leave a private project's rows out (laneViews, repositoryViews, dispatch_events_public,
 // dispatch_records_public, bus_freshness); each project's visibility; and the sets of public
-// projects and private repositories those views read.
+// projects and private repositories those views read. events.github_rate's malformed count,
+// events.github_rate_malformed, names no project, and legion_reader reads it.
 var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_records", "project_visibility", "public_projects",
 	"private_repositories", "legion_state_events", "legion_worker_events", "github_deliveries", "envoy_delivery_ends",
-	"ci_jobs", "ci_runs", "ci_markers"}
+	"ci_jobs", "ci_runs", "ci_markers", "github_rate"}
 
 // The reader roles' grants and limits. legion_dispatch_reader reads every table and view of the
 // migrations; legion_reader reads each but readerWithheld, the views among them, and is refused
@@ -267,7 +268,7 @@ var readerWithheld = []string{"bus", "bus_in", "dispatch_events", "dispatch_reco
 func TestTheReaderRolesReadTheStoreUnderTheirLimits(t *testing.T) {
 	store := migratedStore(t)
 	tables := strings.Fields(store.Query(t, telemetrytest.Admin, "SELECT name FROM system.tables WHERE database = 'events' AND engine != 'MaterializedView' ORDER BY name"))
-	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions"},
+	made := slices.Concat([]string{"dispatch_events_public", "dispatch_records_public", "bus_freshness", "legion_schema_versions", "github_rate_malformed"},
 		readerWithheld, slices.Collect(maps.Keys(telemetrytest.TypedTables)))
 	for _, lane := range laneViews {
 		made = append(made, lane.view)
