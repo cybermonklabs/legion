@@ -33,9 +33,20 @@ func TestAPatchWaitsForAPassBatchsOwnerHoldOutsideItsTransaction(t *testing.T) {
 		t.Fatalf("begin the batch's stand-in: %v", err)
 	}
 	defer batch.Rollback(ctx)
-	if taken, err := store.TryLockOwners(ctx, batch, store.IssueOwner(issue.Key)); err != nil || len(taken) != 1 {
-		t.Fatalf("hold %s's owner as a batch does: %v, %v", issue.Key, taken, err)
-	}
+	// Work the create leaves behind its answer can hold the issue's owner for a moment, so the
+	// stand-in tries again, as a batch tries a held owner again at a later step.
+	refused := false
+	testwait.Until(t, "the batch's stand-in to take "+issue.Key+"'s owner", func() ([]store.Owner, bool) {
+		taken, err := store.TryLockOwners(ctx, batch, store.IssueOwner(issue.Key))
+		if err != nil {
+			t.Fatalf("hold %s's owner as a batch does: %v", issue.Key, err)
+		}
+		if len(taken) == 0 && !refused {
+			refused = true
+			t.Logf("%s's owner refused the stand-in; its advisory lock is held by %v", issue.Key, readIssueOwnerLockHolder(t, database, issue.Key))
+		}
+		return taken, len(taken) == 1
+	})
 	stop := sampleTransactionAge(t, database, pid)
 	request := newDispatchRequest(t, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"title": "After the batch"}, "alice")
 	answered := make(chan *httptest.ResponseRecorder, 1)
