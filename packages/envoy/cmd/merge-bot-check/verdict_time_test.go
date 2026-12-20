@@ -97,8 +97,8 @@ type standInShape struct {
 // activity comes in two cursor pages; a fork's activity comes in one page. The journal answers
 // each day's rows alone. The event log answers newest first, at most limit events below before. An
 // issue's pull request is a member of GET /api/v1/issues/{key} alone, as Dispatch answers it: GET
-// /api/v2/issues/{key} (IssueReadV2) carries none. Main's rules are what GitHub answers today, the
-// rules of each ruleset's newest version; each ruleset's history holds all its versions.
+// /api/v2/issues/{key} (IssueReadV2) carries none. Each ruleset is listed with its newest version's
+// time and answers that version as it stands; its history holds all its versions.
 func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape, byEnded *atomic.Int64) *httptest.Server {
 	t.Helper()
 	activity := fixture["activity"].([]any)
@@ -179,15 +179,6 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 				Artifacts    []any          `json:"artifacts"`
 			}{Key: key, Progress: map[string]any{}, ReviewState: "open", PullRequest: fixture["issue_pulls"].(map[string]any)[key], CommentCount: 2, Artifacts: []any{}}
 			write(answer)
-		case path == "/repos/acme/widgets/rules/branches/main":
-			rules := []any{}
-			for _, rs := range rulesets {
-				versions := rs.(map[string]any)["versions"].([]any)
-				if state := versions[len(versions)-1].(map[string]any)["state"].(map[string]any); state["enforcement"] == "active" {
-					rules = append(rules, state["rules"].([]any)...)
-				}
-			}
-			write(rules)
 		case path == "/repos/acme/widgets/rulesets":
 			if query.Get("includes_parents") != "true" || query.Get("targets") != "branch" {
 				t.Errorf("the rulesets are read with %q, want includes_parents=true and targets=branch", r.URL.RawQuery)
@@ -195,20 +186,26 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			list := []any{}
 			for _, rs := range rulesets {
 				rs := rs.(map[string]any)
+				versions := rs["versions"].([]any)
 				list = append(list, map[string]any{"id": rs["id"], "name": "main", "target": "branch", "enforcement": "active",
-					"source_type": rs["source_type"], "source": rs["source"], "created_at": rs["created_at"]})
+					"source_type": rs["source_type"], "source": rs["source"], "created_at": rs["created_at"],
+					"updated_at": versions[len(versions)-1].(map[string]any)["updated_at"]})
 			}
 			write(list)
 		case strings.HasPrefix(path, "/repos/acme/widgets/rulesets/"):
-			ruleset, version, _ := strings.Cut(strings.TrimPrefix(path, "/repos/acme/widgets/rulesets/"), "/history")
+			ruleset, version, history := strings.Cut(strings.TrimPrefix(path, "/repos/acme/widgets/rulesets/"), "/history")
 			versions := versionsOf(ruleset)
+			if !history {
+				write(versions[len(versions)-1].(map[string]any)["state"])
+				return
+			}
 			if version == "" {
-				history := []any{}
+				list := []any{}
 				for i := len(versions) - 1; i >= 0; i-- {
 					v := versions[i].(map[string]any)
-					history = append(history, map[string]any{"version_id": v["version_id"], "updated_at": v["updated_at"], "actor": map[string]any{"id": 1, "type": "User"}})
+					list = append(list, map[string]any{"version_id": v["version_id"], "updated_at": v["updated_at"], "actor": map[string]any{"id": 1, "type": "User"}})
 				}
-				write(history)
+				write(list)
 				return
 			}
 			for _, v := range versions {
@@ -335,22 +332,24 @@ func withMidnightRows(fixture map[string]any) {
 		row(13, "h13a", "ready_for_review", "2026-12-08T00:00:01Z", "2026-12-08T00:00:02Z"))
 }
 
-// withRulesChangedAfterTheDay adds a version of the fixture's ruleset, written three days after the
-// day, that also requires lint. #12's lint run completed during the day, when no rule required it,
-// so the journal holds no row of it: main's rules today are no reading of that day.
-func withRulesChangedAfterTheDay(fixture map[string]any) {
-	ruleset := fixture["rulesets"].([]any)[0].(map[string]any)
-	versions := ruleset["versions"].([]any)
-	var state map[string]any
-	b, _ := json.Marshal(versions[len(versions)-1].(map[string]any)["state"])
-	_ = json.Unmarshal(b, &state)
-	for _, rule := range state["rules"].([]any) {
-		if rule := rule.(map[string]any); rule["type"] == "required_status_checks" {
-			parameters := rule["parameters"].(map[string]any)
-			parameters["required_status_checks"] = append(parameters["required_status_checks"].([]any), map[string]any{"context": "lint"})
+// withLintRequiredFrom adds a version of the fixture's ruleset, written at at, that also requires
+// lint. #12's lint run completed at 10:41 on the day, so the journal must hold a row of it only
+// where the rules required lint by then.
+func withLintRequiredFrom(at string) func(map[string]any) {
+	return func(fixture map[string]any) {
+		ruleset := fixture["rulesets"].([]any)[0].(map[string]any)
+		versions := ruleset["versions"].([]any)
+		var state map[string]any
+		b, _ := json.Marshal(versions[len(versions)-1].(map[string]any)["state"])
+		_ = json.Unmarshal(b, &state)
+		for _, rule := range state["rules"].([]any) {
+			if rule := rule.(map[string]any); rule["type"] == "required_status_checks" {
+				parameters := rule["parameters"].(map[string]any)
+				parameters["required_status_checks"] = append(parameters["required_status_checks"].([]any), map[string]any{"context": "lint"})
+			}
 		}
+		ruleset["versions"] = append(versions, map[string]any{"version_id": float64(2), "updated_at": at, "state": state})
 	}
-	ruleset["versions"] = append(versions, map[string]any{"version_id": float64(2), "updated_at": "2026-12-10T00:00:00Z", "state": state})
 }
 
 func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
@@ -368,17 +367,20 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		{"an event log answer with no list", "pass", standInShape{eventsWithoutList: true}, nil, 3, "Dispatch events: the answer holds no items list"},
 		{"a rank row on GitHub's clock on the event log's second page", "rank-on-github-clock", standInShape{pagedEvents: true}, nil, 1, "dispatch rank row of #12"},
 		{"rows journalled on the days either side of the day's midnights", "pass", standInShape{}, withMidnightRows, 0, "PASS"},
-		{"main's rules changed after the day", "pass", standInShape{}, withRulesChangedAfterTheDay, 0, "PASS"},
+		{"main's rules changed after the day", "pass", standInShape{}, withLintRequiredFrom("2026-12-10T00:00:00Z"), 0, "PASS"},
+		{"main's rules required lint from before the day's lint run", "pass", standInShape{}, withLintRequiredFrom("2026-12-07T10:30:00Z"), 1, "no journal row for github check_run of #12"},
+		{"main's rules required lint only after the day's lint run", "pass", standInShape{}, withLintRequiredFrom("2026-12-07T10:45:00Z"), 0, "PASS"},
+		{"a ruleset written before the day is read without its history", "pass", standInShape{refuse: map[string]int{"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden}}, nil, 0, "PASS"},
 		{"the label writer had not merged when the day ended", "pass", standInShape{refuse: map[string]int{"/api/v2/merge-window/labels": http.StatusNotFound}},
 			func(fixture map[string]any) { fixture["label_writer"].(map[string]any)["merged_at"] = nil }, 0, "#11123, had not merged when the day ended"},
 		{"the labels route answers 404 after the label writer merged", "pass", standInShape{refuse: map[string]int{"/api/v2/merge-window/labels": http.StatusNotFound}},
 			nil, 3, "Dispatch merge-window/labels: HTTP 404"},
 		{"every source that cannot be read is named", "pass", standInShape{refuse: map[string]int{
-			"/api/v2/merge-window/labels":                   http.StatusNotFound,
-			"/api/v2/workflow-changes":                      http.StatusNotFound,
-			"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden,
-			"/repos/acme/widgets/issues/13/events":          http.StatusGone,
-		}}, nil, 3, "Dispatch merge-window/labels: HTTP 404|Dispatch workflow-changes: HTTP 404|rulesets/12331919/history|HTTP 403|issues/13/events|HTTP 410|rulesets unread"},
+			"/api/v2/merge-window/labels":           http.StatusNotFound,
+			"/api/v2/workflow-changes":              http.StatusNotFound,
+			"/repos/acme/widgets/rulesets/12331919": http.StatusForbidden,
+			"/repos/acme/widgets/issues/13/events":  http.StatusGone,
+		}}, nil, 3, "Dispatch merge-window/labels: HTTP 404|Dispatch workflow-changes: HTTP 404|rulesets/12331919: HTTP 403|issues/13/events|HTTP 410|rulesets unread"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)

@@ -121,13 +121,17 @@ Both help forms accept `-h` and exit successfully without reading an API.
   `GET /api/v1/issues/{key}` names, the issue's newest open one, else its newest merged or closed
   one (`GET /api/v2/issues/{key}` names none): where the issue holds other open pull requests, or
   a pull request only its links name, the journal's rows of those go unchecked. The required
-  checks come from GitHub's history of each ruleset (`GET .../rulesets/{id}/history`): the
-  version in force when the day began and each one written during it. That history needs a token
-  that can read the rulesets' administration: a GitHub App token without it was refused (HTTP 403,
-  2026-12-20), and such a token reads every day as UNKNOWN. A ruleset deleted since the day is in
-  no list, so the check cannot see it. A plan or acceptance write's time comes from Dispatch's
-  process and its row's time from the database's clock, so a skew between them larger than the
-  write itself reads as a row on another clock. The
+  checks are those of the version of each branch ruleset in force at a run's time. A ruleset last
+  written at or before the day began is read as it stands (`GET .../rulesets/{id}`), which a
+  GitHub App token may read. A ruleset written later is read from its history
+  (`GET .../rulesets/{id}/history`), which GitHub keeps for 180 days and gives only to a token that
+  can read the repository's administration: a GitHub App token without it was refused (HTTP 403,
+  2026-12-20), and such a run reads the day as UNKNOWN. A ruleset deleted since the day, or an
+  organization's ruleset that no longer applies to the repository, is in no list, so the check
+  cannot see it. A pattern with `**` reads as UNKNOWN, since GitHub matches it across path
+  segments. A plan or acceptance write's time comes from Dispatch's process and its row's time
+  from the database's clock, so a skew between them larger than the write itself reads as a row on
+  another clock. The
   design-gate and workflow reads leave out projects the caller does not see, so run the check with
   a Dispatch token that sees every project: a narrower one reads a subset as the whole day.
 

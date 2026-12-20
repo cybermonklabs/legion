@@ -14,12 +14,14 @@ import (
 
 // dayRuleset is a ruleset of the repository with the versions of it that a day needs: the one in
 // force when the day began and each one written during the day. The rules GitHub answers for main
-// today are no reading of a past day, so the check reads each ruleset's history.
+// today are no reading of a past day, so a ruleset written after the day began is read from its
+// history, and one last written before is read as it stands.
 type dayRuleset struct {
 	ID         int64            `json:"id"`
 	SourceType string           `json:"source_type"`
 	Source     string           `json:"source"`
 	CreatedAt  time.Time        `json:"created_at"`
+	UpdatedAt  time.Time        `json:"updated_at"`
 	Versions   []rulesetVersion `json:"versions"`
 }
 
@@ -51,8 +53,12 @@ type nameCondition struct {
 }
 
 // dayRulesets reads each branch ruleset GitHub lists for the repository, its own and those it
-// takes from its organization, with the versions of it that the day needs. A ruleset deleted
-// since the day is in no list, so the check cannot see it.
+// takes from its organization, with the versions of it that the day needs. A ruleset last written
+// at or before the day began is read as it stands, its one version that day. Only a ruleset
+// written later needs its history, which GitHub keeps for 180 days and gives only to a token that
+// can read the repository's administration. A ruleset deleted since the day, or an
+// organization's ruleset that no longer applies to the repository, is in no list, so the check
+// cannot see it.
 func (c *apiClient) dayRulesets(ctx context.Context, repo string, day, end time.Time) ([]dayRuleset, error) {
 	listed, err := pageList[dayRuleset](ctx, c, "/repos/"+repo+"/rulesets?includes_parents=true&targets=branch", "")
 	if err != nil {
@@ -63,6 +69,15 @@ func (c *apiClient) dayRulesets(ctx context.Context, repo string, day, end time.
 		history, err := rs.historyPath(repo)
 		if err != nil {
 			return nil, err
+		}
+		if !rs.UpdatedAt.After(day) {
+			var state rulesetState
+			if err := c.get(ctx, strings.TrimSuffix(history, "/history"), &state); err != nil {
+				return nil, err
+			}
+			rs.Versions = []rulesetVersion{{UpdatedAt: rs.UpdatedAt, State: &state}}
+			rulesets = append(rulesets, rs)
+			continue
 		}
 		versions, err := pageList[rulesetVersion](ctx, c, history, "")
 		if err != nil {
@@ -188,8 +203,9 @@ func (c nameCondition) takes(name, alias string) (bool, error) {
 			if p == "~ALL" || p == alias {
 				return true, nil
 			}
+			// GitHub reads ** across path segments, which path.Match cannot.
 			ok, err := path.Match(p, name)
-			if err != nil {
+			if err != nil || strings.Contains(p, "**") {
 				return false, fmt.Errorf("its pattern %q is one the check cannot read", p)
 			}
 			if ok {

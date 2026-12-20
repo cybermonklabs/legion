@@ -127,6 +127,8 @@ func TestOnMainAppliesTheConditions(t *testing.T) {
 			"its conditions name repository ids or properties, which the check cannot apply"},
 		{"a pattern the check cannot read", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/["}, nil)}}, false,
 			`its pattern "refs/heads/[" is one the check cannot read`},
+		{"a pattern across path segments", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/**/*"}, nil)}}, false,
+			`its pattern "refs/heads/**/*" is one the check cannot read`},
 	} {
 		on, err := tc.state.onMain("acme/widgets")
 		if on != tc.on || errorText(err) != tc.err {
