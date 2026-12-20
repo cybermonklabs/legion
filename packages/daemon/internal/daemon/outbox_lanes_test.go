@@ -426,6 +426,27 @@ func outboxRowsOfKind(t *testing.T, pool *store.Pool, issue string, kind record.
 	return rows
 }
 
+// outboxRowsOfKindAnywhere is how many rows of kind the outbox holds, of every issue.
+func outboxRowsOfKindAnywhere(t *testing.T, pool *store.Pool, kind record.OutboxKind) int {
+	t.Helper()
+	var rows int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where kind = $1", string(kind)).Scan(&rows); err != nil {
+		t.Fatalf("count the %s rows: %v", kind, err)
+	}
+	return rows
+}
+
+// noticesOf is how many notice rows are queued for issue.
+func noticesOf(t *testing.T, pool *store.Pool, issue string) int {
+	t.Helper()
+	var notices int
+	if err := pool.QueryRow(context.Background(), "select count(*) from outbox where issue = $1 and kind = $2",
+		issue, string(record.OutboxKindNotice)).Scan(&notices); err != nil {
+		t.Fatalf("count the notices of %s: %v", issue, err)
+	}
+	return notices
+}
+
 // rowState is what a row's claim, renewal and settle left on it.
 type rowState struct {
 	leaseToken string

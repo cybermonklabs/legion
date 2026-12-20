@@ -352,8 +352,8 @@ type outboxNotices interface {
 // that check's read is sent (readIssueWorkspace) and the decline that check can record, the read
 // and the use of a person's confirmation that the workspace of a pod no path can read may go, a
 // finished issue's drop of the record of its pods' disks, a stop's wait for a stored claim's
-// machine, a workflow tree close's cleanup, the reopen of a tree past its
-// linger for a retro after a close, a delivery wake and the open resume that refuses one, a
+// machine, a workflow tree close's cleanup, the reopen of a closed tree's lifecycle for a retro
+// after a close, a delivery wake and the open resume that refuses one, a
 // project pause's stop of a role and which pause stopped a role, and the end of a pause's hold of
 // a pod a deletion took. The delivery wake's take waits for any release of the issue that still
 // stands, not only for one that recorded the role (store.Store.TakeDeliveryWake): the delivery
@@ -733,14 +733,10 @@ const messageRefusedLine = "outbox row's message refused by the listener and dro
 // so the row retries on its own backoff and nothing here runs. The architect is told what
 // Dispatch refused and which of the two writes stand (the kind's own refused rule), since
 // nothing else would say that the reason is on no issue, or that Dispatch and the daemon's own
-// record hold different statuses from here on. A hand-over's row drops its fence instead: the
-// write that would hand the child to Legion never lands, so no admission consumes the fence, and
-// one left behind would keep naming the child's own tree as its Sandbox's home
-// (store.IssueSandboxHome) for good. The child stays where it is until a person labels it, which
-// admits it as an orphan. A message row Dispatch refused tells the architect that owns the issue
-// (noticeArchitect) what was not posted and Dispatch's own refusal (messagePostRefused), since
-// nothing else would: the message is the daemon's only word on the issue for what it carries. A
-// hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
+// record hold different statuses from here on. A message row Dispatch refused tells the
+// architect that owns the issue (noticeArchitect) what was not posted and Dispatch's own refusal
+// (messagePostRefused), since nothing else would: the message is the daemon's only word on the
+// issue for what it carries. A hook prompt that ends undelivered (keptRoleMessageEnded) is named in the message on the issue
 // for its role's undelivered prompts, one held for an hour from the first of them
 // (tellHookPromptUndelivered), since their words reach no session otherwise. An issue's branch row
 // GitHub refused for good records the refusal as its issue's refusal of its generation
@@ -1104,8 +1100,7 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, w
 }
 
 // statusRefusalTold is the architect's notice of a status row Dispatch refused for good, which
-// every kind but the hand-over makes: the hand-over has a fence to drop and nothing to report,
-// and each of the others leaves the architect to settle what the issue holds now
+// every kind makes: each leaves the architect to settle what the issue holds now
 // (statusWriteRefused). Which of the row's two writes stand is known only to the run that made
 // them, so the status executor carries that back on the failure it ends with
 // (statusWriteFailure); a cause carrying none ended the run before either write — the issue read
@@ -1131,8 +1126,8 @@ func statusRefusalTold(r *outbox, row record.OutboxRow, payload record.StatusWri
 
 // retry returns row to the outbox, due again after its backoff, or after the wait GitHub asks for
 // when cause carries GitHub's rate limit and asks for longer, or at the moment cause names when it
-// is a wait that knows when it ends (wait.Until) and that moment is still ahead: a lingering
-// tree's close waiting for a member's production check names the check's bound, and the row runs
+// is a wait that knows when it ends (wait.Until) and that moment is still ahead: a tree's close
+// waiting for a member's production check names the check's bound, and the row runs
 // again then rather than climbing its backoff for days. A named moment already past is the backoff's.
 func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) error {
 	now := r.nowFor(row.Kind)
@@ -1408,7 +1403,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 			return err
 		}
 		// Whatever the row made of itself — a task delivered, an earlier generation, a phase left,
-		// a lingering tree — the decisions it named are settled here (settleKept), reading from the
+		// a closed tree — the decisions it named are settled here (settleKept), reading from the
 		// claim what became of the task: the run itself is over, and what it did is on the claim.
 		return r.settleKept(ctx, row, value, false)
 	case record.GateSeed:
@@ -1583,7 +1578,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	}
 	// Somebody moved the issue after the row read it, so the write this row carries is
 	// superseded and the row finishes having written nothing. A kind with something of its own
-	// to settle when that happens — a hand-over's fence — has just settled it above, which is
+	// to settle when that happens settles it in its rule's first attempt above, which is
 	// why the shared answer is taken after the rule rather than before it. A set-back finishes
 	// with the seeds the move may owe (finishUnwrittenReading).
 	if statusMoved(payload, issue) {
@@ -1654,7 +1649,7 @@ const statusWriteReads = 3
 // never who wrote it, so the engine would have to take every change it shows for a person's, and
 // two of the daemon's own rows exist precisely because a change was not a person's: a session's
 // own close or park, which the re-assert undoes, would be taken for a person ending the tree,
-// lingering it and freeing its slot. A change Dispatch recorded reaches the engine through its
+// closing it and freeing its slot. A change Dispatch recorded reaches the engine through its
 // own event, with its actor (dispatch://INFRA-714/spec R4); this read decides one thing, whether
 // to write.
 //
@@ -2094,7 +2089,7 @@ func (r *outbox) finishUnwritten(ctx context.Context, row record.OutboxRow, even
 // queueWaitingSeeds queues, in tx, the pending-basis seed of each step of another root that waits,
 // closed, on a request of issue (workflow.PendingOn), as the boot queues them (queueBasisSeeds): each
 // carries its root's generation, read from the root's record in this daemon's own project, and a
-// root of another project, or one out of the workflow or whose tree lingers (record.Stopped), gets
+// root of another project, or one out of the workflow (record.Stopped), gets
 // none, as queueBasisSeedsOfOtherProjects reads them. It answers how many it queued.
 func (r *outbox) queueWaitingSeeds(ctx context.Context, tx pgx.Tx, issue string) (int, error) {
 	gates, err := workflow.PendingOn(ctx, r.records, tx, issue)
@@ -2171,7 +2166,7 @@ func (closeRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxR
 // required Dispatch to show the status the row observed, so nobody has moved the issue since, and
 // what is left is whether the close is still owed. The ordinary rule cannot be asked here — it
 // drops a row whose issue has left the workflow, which is every close, so one refusal would leave
-// the issue open in Dispatch for good while the tree lingered behind a close nobody ever wrote.
+// the issue open in Dispatch for good while its tree stood closed behind a close nobody ever wrote.
 // That is the reason this kind exists.
 func (closeRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, _ dispatch.Issue) (bool, error) {
 	return closeStands(ctx, r, row, payload)
@@ -2574,7 +2569,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // and every other notice to the architect that owns its issue. Every notice kind is for an
 // architect, and no claim subscribes to an issue topic (packages/pi-legion/src/claim-session.ts),
 // so no issue topic carries one. The architect, the earlier notices it waits behind, and whether
-// its tree lingers are read from one snapshot of the tree (notice_routing.go). A notice waits
+// its tree has closed are read from one snapshot of the tree (notice_routing.go). A notice waits
 // behind an earlier notice of its tree that is held for the same architect, so each architect is
 // told in the order the notices were written: on its backoff (errNoticeWaits), or, when the
 // earlier row is itself due at a moment still ahead, at that moment and once (wait.Until). A role
@@ -2585,7 +2580,7 @@ func (r *outbox) messageArtifact(ctx context.Context, row record.OutboxRow, arti
 // or the architect of a catch-up's own issue suspended while that issue is in the workflow, which
 // its next start, or the resume that lifts a hold over it, starts again — the row is held for it;
 // once nobody will hold that role for this notice — the claim has failed or retired, or its tree
-// lingers or has closed — the row finishes
+// has closed — the row finishes
 // undelivered with one log line. So does a row whose architect cannot be resolved from the record
 // (errNoticeUnroutable), which holds back no later notice either, and, before any publish, a
 // changes request the person's approval followed while it waited (changesSuperseded), a row whose
@@ -3102,7 +3097,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 //     the daemon's and a root's own exit among them;
 //  3. a failure;
 //  4. a retirement;
-//  5. the issue leaving the workflow, a lingering tree included: a released claim is owed only
+//  5. the issue leaving the workflow, or its tree root leaving it: a released claim is owed only
 //     while its issue can be woken (wakeableIssue), as the workflow's wake of a released role
 //     reads it (workflow.wakeReleased).
 //
@@ -4084,7 +4079,7 @@ func (r *outbox) awaitFirstMessageTurn(row record.OutboxRow, issue string, token
 // owedRowDropped tells the workflow core that the outbox is done with the start payload carries for
 // it (record.SuperviseRequest.OwedEffect, an owe_task's or owe_entry's effect), where the row
 // finishes without acting before it reaches a claim: of an earlier generation, a phase or an entry
-// its role has left, an issue out of the workflow, a stopped task's role, a lingering tree, a stale
+// its role has left, an issue out of the workflow, a stopped task's role, a closed tree, a stale
 // wait-time, or an issue that left while its claim was stored. Such a start is no longer live, but
 // the core still owes it until the outbox reports it (the core's queue: an owe leaves by delivery,
 // a report or a withdrawal), and a later start of the same task at that place, role and claim (a
@@ -4147,7 +4142,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A check start (CheckLook) is fenced on the open check — the instance the row names — its look
 	// and the look's id (checkLookHolds), where a phase start is fenced on the generation and the
 	// phase. An ordinary check's look may run while its issue verifies, or after it is done.
-	// Its issue may have entered another run and its tree may linger. A checker's wake or a
+	// Its issue may have entered another run and its tree may have closed. A checker's wake or a
 	// cancelled release's resume between looks (checkWaitStart) names the open check and no look:
 	// it is fenced on that check and its worker claim (workflow.CheckWakeOf), and on the claim's
 	// state (checkerWakeEnded). The two starts of the retro Legion runs after a close are fenced on
@@ -4164,7 +4159,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 	// A claim no start has run against, of an issue that no longer stands in the workflow, is
 	// retired here, before the fences below finish that start's retry and every later start of the
 	// issue without acting (retireUnstartedOfLeftIssue, which says why). A check start is fenced on
-	// its check instead, and starts its look in a lingering tree, and so is a checker's resume
+	// its check instead, and starts its look in a closed tree, and so is a checker's resume
 	// between looks, and a retro's start on its retro, which starts the retro's agent after the
 	// close.
 	if payload.Op == "start" && workflowStart(payload) {
@@ -4308,7 +4303,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// StartedBy, so it records no start against the claim (decision 10 of dispatch://INFRA-3759).
 		// A wake of the retro after a close (afterCloseStart: its agent's, or the tree root's architect
 		// for a finding of it) is the one wake of a claim the daemon took over: the close or the
-		// linger suspended that claim, and the retro's open record, which fenced the row above, is
+		// tree's stop suspended that claim, and the retro's open record, which fenced the row above, is
 		// what says it is wanted back. The wake of a tree root's architect its own exit suspended
 		// (record.SuperviseRequest.ExitWake) finishes here too, once the claim is no longer
 		// suspended by its exit: another start or a delivery's exitWake resumed it, or another
@@ -4344,7 +4339,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// Engine.keepStatus writes DispatchStatus and keeps Status for a status the daemon sets
 		// back, which leaves the issue in the workflow and its start a start. It is the issue's own
 		// status and not its root's, because a child carried into a tree of its own stands in the
-		// workflow while the tree it left lingers, and the tree is what the guard below reads. A
+		// workflow while the tree it left is closed, and the tree is what the guard below reads. A
 		// production check's look is exempt — it is a start an issue out of the workflow
 		// still runs — which the enclosing workflowStart(payload) gives it, and so are a checker's
 		// resume between looks (checkWaitStart) and the starts of the retro after a close
@@ -4497,9 +4492,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			startAt = runtime.StartAt{Bookmark: at.Bookmark, Base: at.Base, MergedHead: head}
 		}
-		// A retro's start in a tree past its linger reopens the tree's lifecycle first, once the
-		// linger's cleanup is confirmed, so the claim it resumes, relaunches or creates below binds
-		// the reopened epoch (reopenTreeForRetro).
+		// A retro's start in a closed tree reopens the tree's lifecycle first, once the close's
+		// cleanup is confirmed, so the claim it resumes, relaunches or creates below binds the
+		// reopened epoch (reopenTreeForRetro).
 		if afterCloseStart(payload) {
 			if err := r.reopenTreeForRetro(ctx, row, issue); err != nil {
 				return err
@@ -4544,9 +4539,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			if err != nil {
 				return fmt.Errorf("create claim %s: %w", token, err)
 			}
-			// The create may race a leave or a linger, so the issue is read again now
+			// The create may race a leave or a tree's close, so the issue is read again now
 			// (retireUnstartedOfLeftIssue, which says why): the new claim, and any other no start
-			// has run against, is retired where the issue has left the workflow or its tree lingers.
+			// has run against, is retired where the issue or its tree root has left the workflow.
 			// A check start is fenced by its check instead, and a retro's start by its retro.
 			if workflowStart(payload) {
 				left, err := r.retireUnstartedOfLeftIssue(ctx, row, issue.Key)
@@ -4617,9 +4612,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// its backoff until that turn has ended. A task of news alone the worker has not taken
 		// gives way to a start of an entry, whose own task carries that same news (supervise's
 		// Machine.supersedes), so the start that StartedBy is told of below reads it too.
-		// A retro wake of a closed, lingering tree's root architect (record.SuperviseRequest.RetroWake)
-		// names no run and holds no decisions: its delivery passes generation 0 (a task of no run)
-		// so supervise's asksRoot does not hold it behind Deps.RootHears while the tree lingers. Its
+		// A retro wake of a closed tree's root architect (record.SuperviseRequest.RetroWake) names
+		// no run and holds no decisions: its delivery passes generation 0 (a task of no run) so
+		// supervise's asksRoot does not hold it behind Deps.RootHears while the tree is closed. Its
 		// id is marked as such a wake's (supervise.RetroWakeTaskID), the one record of what it is: the
 		// send drops it once its tree takes the wake no more (Deps.RetroWakeHolds), and the end of
 		// the tree's last retro after a close leaves its architect to it (workflow's retroWakeOwed).
@@ -4726,10 +4721,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			// The role owns the issue's phase this start is for: the rule resumes it, unless the
 			// operator or the controller suspended it meanwhile (supervise's
 			// Claim.RuleHolds), when the task's delivery below waits instead. A check start resumes
-			// the role the check records the close or the linger suspended, in a Sandbox the resume
-			// relaunches (runtime/sandbox's relaunch), and a retro's start resumes the retro's
-			// agent the close, the linger or an idle release suspended, or the root's architect the
-			// tree's close did.
+			// the role the check records the close or the tree's stop suspended, in a Sandbox the
+			// resume relaunches (runtime/sandbox's relaunch), and a retro's start resumes the
+			// retro's agent the close, the tree's stop or an idle release suspended, or the root's
+			// architect the tree's stop did.
 			reason := fmt.Sprintf("start row %d of %s (phase %q)", row.ID, issue.Key, payload.Phase)
 			switch {
 			case payload.CheckLook > 0:
@@ -4788,12 +4783,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		case supervise.StateRetired:
 			// A retired claim was closed with its issue (a child closed as done) or with its tree
-			// (whose linger also removed the workspace), its agent reported its own exit (a phase
+			// (whose close also removed the workspace), its agent reported its own exit (a phase
 			// worker or a child's own architect, which supervise's exit retires), or an operator
-			// stopped it. So the workspace is provisioned, which brings back one a linger removed,
-			// before the agent is launched again on the kept session (a new one once supervise's
-			// Machine.forgetSession has dropped it). A check start and a retro's start relaunch so
-			// the role their record names, in a tree past its linger in the lifecycle reopened
+			// stopped it. So the workspace is provisioned, which brings back one a tree's close
+			// removed, before the agent is launched again on the kept session (a new one once
+			// supervise's Machine.forgetSession has dropped it). A check start and a retro's start
+			// relaunch so the role their record names, in a closed tree in the lifecycle reopened
 			// above.
 			retry := startRetry(token, payload, work)
 			if err := r.provisionWorkspace(ctx, issue); err != nil {
@@ -4933,8 +4928,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start that finds an architect running is a return of its issue while its session
 		// lived on: a tree's re-admission for a root's architect; for a child's own, the tree's
 		// re-admission while the child stands past admitted (admit's startMidPhaseMembers) or the
-		// child's next first phase start (a rerun, or a person's move back to todo). The linger
-		// suspends every claim of the tree, and a child's leave suspends or closes the child's
+		// child's next first phase start (a rerun, or a person's move back to todo). A root's
+		// leave suspends every claim of the tree, and a child's leave suspends or closes the child's
 		// architect. After either, this happens only when the claim was mid-launch when the
 		// suspend ran (the machine ignores a suspend while launching), or the start ran before
 		// it. A running child that a person sets back to todo goes through no leave, so its
@@ -5018,9 +5013,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, Reason: payload.Reason, By: supervise.SuspendedByDaemon}); err != nil {
 			return fmt.Errorf("suspend claim %s: %w", token, err)
 		}
-		// A linger, a park, a hand-over, a close and a stopped task all stop a claim through this
-		// one body, and each takes a released claim over: the machine re-stamps the suspension's
-		// source and cancels only that claim's backstop. Other claims keep their wakes.
+		// A tree's stop at its root's leave, a member leaving its tree, a close and a stopped
+		// task all stop a claim through this one body, and each takes a released claim over: the
+		// machine re-stamps the suspension's source and cancels only that claim's backstop. Other
+		// claims keep their wakes.
 		r.takeOverRelease(ctx, row.Issue, token)
 		return nil
 	case "release":
@@ -5069,7 +5065,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// session kept, since the issue is finished and its next run, should a person set it todo
 		// again, resumes that session on a pod and a disk of its own (a new one once supervise's
 		// Machine.forgetSession has dropped it). It is fenced as a suspend is, not as a tree
-		// close: no linger is involved, and a newer start means a person set the child todo again,
+		// close: no tree's close is involved, and a newer start means a person set the child todo again,
 		// whose run the close must not end.
 		if !found {
 			return r.stopWithoutMachine(ctx, row, token)
@@ -5184,7 +5180,7 @@ func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bo
 
 // retireUnstartedOfLeftIssue retires each claim of issue that no start has run against since it
 // was stored (supervise.Claim.Unstarted), where issue no longer asks a claim no start has run
-// against to stand (store.StandsForUnstartedClaim). A leave or a linger closes the claims it reads
+// against to stand (store.StandsForUnstartedClaim). A leave or a tree's close closes the claims it reads
 // of the issue, so one that
 // read them before such a claim was stored names it in no close row, and the tree's cleanup would
 // wait for it; each is retired as a tree close retires a claim, but only while it is still unstarted,
@@ -5277,14 +5273,15 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 // reaches no claim finishes (newsOnlyRefusal). The news stays owed on the record, and the
 // reconcile the entry sweep queues (queueOwedDesignNews) tells it once a claim holds the role, since
 // the start that creates or revives a child's architect (workflow's childArchitectStart) carries no
-// news. Read as a first start it would wait on its backoff while the tree lingers, its root waits
-// in the line, or the child's branch row is queued, where it should finish.
+// news. Read as a first start it would wait on its backoff while its tree's root is out of the
+// workflow or waits in the line, or the child's branch row is queued, where it should finish.
 //
-// The first start waits on the row's backoff, where every other start of a member of a tree that
-// lingers finishes without acting, for as long as the tree lingers (record.Issue.Lingers) or its
-// root waits in the line for the tree to be opened again (record.QueuedRoot), and then for as long
-// as a branch row of the child is still queued, which the re-admission queues newer than this start
-// (startRoot). Finishing it would leave the child with no architect of its own for the rest of its
+// The first start waits on the row's backoff, where every other start of a member of a closed
+// tree finishes without acting, for as long as the tree's root is out of the workflow
+// (record.InWorkflow) or waits in the line for the tree to be opened again (record.QueuedRoot),
+// and then for as long as a branch row of the child is still queued, which the re-admission
+// queues newer than this start (startRoot). Finishing it would leave the child with no architect
+// of its own for the rest of its
 // run, because nothing queues the start again: a re-admission brings back a member's own architect
 // only where it holds a claim (admit's startMidPhaseMembers), and the child's later phase starts
 // revive only a claim that failed (workflow's reviveArchitect). The child's notices would go to the
@@ -5292,20 +5289,16 @@ func (r *outbox) startAgent(ctx context.Context, issue string, token claim.Token
 // only for a child started before that change (plan D9), and this child's first phase start did
 // queue the start.
 //
-// The linger is read as Lingers reads it, a deadline armed, and not as one still running at the
-// moment (record.Lingering), since a tree can run again after its deadline: a root past it is
-// re-admitted all the same (record.Issue.Readmittable reads Lingers), even before the expiry
-// applies, which itself waits for any open production check of the tree (workflow's
-// lingerExpired); and a parked root whose expiry closed the tree hands over only its merging
-// members, so its later re-admission resumes every other member where it stood. The root waiting
-// in the line is read beside it because a re-admission clears the linger at once (admit's
-// readmit) while the tree is opened only by the promotion that gives the root its slot.
+// The root is read by its own place in the workflow (record.InWorkflow): a closed root holds the
+// row until a re-admission puts it back. The root waiting in the line is read beside it because a
+// re-admission puts the root back in the workflow at once (admit's readmit) while the tree is
+// opened only by the promotion that gives the root its slot.
 //
 // So the row ends in one of three ways: the tree runs again and the child's branch row finishes,
 // and the start creates and spawns the claim as every first start of a child's architect does; the
-// child is handed over, adopted into a live tree or taken as a root of its own, each of which moves
-// it to a later generation, and supervise's generation fence finishes the start; or the child
-// leaves the workflow, and the fence on its own status finishes it. Its one cost is a parked tree
+// child is adopted into a live tree or taken as a root of its own by a person's label, each of
+// which moves it to a later generation, and supervise's generation fence finishes the start; or
+// the child leaves the workflow, and the fence on its own status finishes it. Its one cost is a parked tree
 // that is never re-admitted: the row retries at the backoff's 64-second cap for as long as it
 // stands, two reads each try (the child and its root), and only a child whose tree left the
 // workflow between its first phase start and that start's run ever has such a row.
@@ -5550,16 +5543,16 @@ func (r *outbox) backgroundWorkStopped(ctx context.Context, issue record.Issue) 
 
 // startRoot is root for a start and, when first asks, what the first start of a child's own
 // architect that found no claim (childArchitectFirstStart) still waits for, "" for nothing: the
-// tree of root to run again, while root lingers or waits in the line for its tree to be opened
+// tree of root to run again, while root is out of the workflow or waits in the line for its tree to be opened
 // (record.QueuedRoot, under the design-gate steps the project gates); then the branch of issue,
 // while a branch row of it is still in the outbox (record.Store.BranchQueued). The ordering rule
 // holds a start behind an older branch row of its issue alone (record's outboxInOrder), and a
 // re-admission queues the child's branch row again, newer than this start, which may have waited
-// out the whole linger: so the wait on the row keeps the order the child's first phase start
+// out the whole time the tree was closed: so the wait on the row keeps the order the child's first phase start
 // queued the two in (workflow's gateOpened), and no role of the issue starts before its branch
 // exists. It is all read in one read-only repeatable-read transaction, so the rule judges one state
 // of the root, its gate and the outbox, once per try and for that start alone: the gate is not read
-// of a root that lingers, nor the branch row of a tree that does not run.
+// of a root out of the workflow, nor the branch row of a tree that does not run.
 func (r *outbox) startRoot(ctx context.Context, issue record.Issue, first bool) (*record.Issue, string, error) {
 	var root *record.Issue
 	waitsFor := ""
@@ -5610,7 +5603,7 @@ func (r *outbox) stopWithoutMachine(ctx context.Context, row record.OutboxRow, t
 	return nil
 }
 
-// suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a linger or
+// suspendIssue is the issue_suspend executor, the durable effect of a close, a park, a tree's stop or
 // the close of an issue's last production check: the runtime suspends the issue's Sandbox under
 // its pod lock once the store authorizes the close (store.IssueSuspension), waits its pod out and deletes it
 // (runtime.IssueSuspender). A pod the runtime deleted, or found gone, once the store authorized
@@ -5653,7 +5646,7 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		return err
 	}
 	if authorized {
-		if err := r.podDeleted(ctx, row.Issue, "the issue's close, park, linger or production check deleted its pod"); err != nil {
+		if err := r.podDeleted(ctx, row.Issue, "the issue's close, park, root's leave or production check deleted its pod"); err != nil {
 			return err
 		}
 	}
@@ -5761,7 +5754,7 @@ func (r *outbox) podDeleted(ctx context.Context, issue, why string) error {
 //   - a cancel for store.ReleaseCauseOvertaken, where the pod was given work after the mark,
 //     records workflow.IdleHoldOvertaken, the hold the changed answer records too;
 //   - a cancel for store.ReleaseCauseUnauthorized, where the run the release was taken against
-//     moved on, the issue left the workflow, its tree lingers or its cleanup is reserved, records
+//     moved on, the issue or its tree root left the workflow, or its tree's cleanup is reserved, records
 //     workflow.IdleHoldUnauthorized;
 //   - store.ReleaseActs for a mark that is committed or recorded acts, since an earlier attempt was
 //     authorized to take that pod, and the teardown finishes the release as above.
@@ -5987,7 +5980,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 // now is a row its lane runs later, where a resume held in memory alone was lost with the
 // daemon that was running it, and the mark it had already deleted said nothing was owed.
 //
-// A cancel whose issue has left the workflow, or whose tree lingers, queues no resume and
+// A cancel whose issue has left the workflow, or whose tree root has, queues no resume and
 // deletes the mark all the same (store.CancelIssueRelease): that pod is a close's to stop, and a
 // resume queued above the close's own rows would supersede them and leave the roles of a done
 // issue running in a Sandbox nothing deletes.
@@ -6007,7 +6000,7 @@ func (r *outbox) issueSandboxName(issue string) string {
 // the cancel drops that wake and its start instead, and the role's resume carries what the role
 // must still read of it (releaseResume). Two kinds of role the release stopped keep their wake's
 // start, whose task becomes the task of the same wake in the words of a release that did not
-// finish (workflow.TakenOverWakeTask), paused or not: a role whose claim a close, a linger or an
+// finish (workflow.TakenOverWakeTask), paused or not: a role whose claim a close, a tree's stop or an
 // operator took over, which no cancel resumes, and a role whose stop the release's mark does not
 // record, which that start brings back. A role of that second kind with no start queued, as where
 // no wake of it was taken, is resumed, or recorded stopped by the pause, as a role the mark
@@ -6114,7 +6107,7 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // The cancel hands this the marks of a retro Legion runs after a close (store.DroppedWake.RetroRun
 // and RetroWake) where that retro alone holds the pod: the retro's run, on the resume of its agent,
 // and the mark of a retro's wake of the tree root's architect for a finding of it, which the start
-// the cancel dropped carried. The issue has left the workflow or its tree lingers, so the outbox
+// the cancel dropped carried. The issue or its tree root has left the workflow, so the outbox
 // finishes a start of it without acting unless the retro's record fences the start (retroHolds,
 // retroWakeHolds), and the role would stay `released` in the pod that stayed. The resume carries
 // the marks. The wake of a root architect is a start with a wake's kind (record's validation of
@@ -6398,7 +6391,7 @@ func (r *outbox) seedGateDocument(ctx context.Context, row record.OutboxRow, pay
 	// gate above any version Dispatch wrote (a daemon that registered the caller's version unchecked
 	// could record one), so the seed resets the gate to Dispatch's version with what it read there
 	// (intake.GateAboveDispatch). A review also names its reviewer, since the seed is not fenced on
-	// the tree's linger and its review may meet a parked tree.
+	// the tree's close and its review may meet a parked tree.
 	//
 	// The fact is a read (intake.DispatchArtifact.Latest), so a row in hash mode that a Dispatch
 	// sending no digest field reads returns to version mode (R3 of dispatch://INFRA-6065). What it
@@ -6859,7 +6852,7 @@ func outboxStartStands(ctx context.Context, tx pgx.Tx, records record.Store, iss
 //     entry's start, which carries its summary. It never creates a claim, revives one or resumes an
 //     agent such a suspension holds, and one it may not reach finishes it, since the start that
 //     brings that agent back carries the news. The generation, the phase, the workflow and the
-//     linger have fenced it before this, as they fence any start.
+//     tree root's place in it have fenced it before this, as they fence any start.
 //  2. A start the design gate holds waits while the gate reads closed, on the record or in a read
 //     of Dispatch (designGateHoldsStart), after the refusal, so a news-only start that reaches no
 //     claim finishes rather than waits: a merger's start waits too while its news is not recorded
@@ -7442,11 +7435,11 @@ func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload r
 // the run the architect's start serves on the issue (record.Issue.GenerationOf), which for a tree
 // root's architect is the tree's run, so a root's next change, which raises the root's own
 // generation alone, leaves the wake standing; and the wake stands (workflow.RetroWakeStands): the
-// issue is its tree's root, the tree has left the workflow or lingers (record.Stopped), and it
+// issue is its tree's root, the tree has left the workflow (record.Stopped), and it
 // takes such a wake, a retro after the close of an issue of the tree open or the last one ended
 // within the hour Envoy keeps the finding's message (pods.RetroWakeWindow). That hour is what
 // keeps the wake standing behind the retro's own report, which can end the tree's last open retro
-// the moment after its agent published the finding, in a tree past its linger too, whose close
+// the moment after its agent published the finding, in a closed tree too, whose close
 // waits that hour out. A tree re-admitted since (its root running again, at a later run of its
 // tree) starts its architect itself, and a tree past that hour has nothing more for it to hear:
 // either leaves the row nothing to start, and it finishes without acting, logged with why.
@@ -7470,10 +7463,10 @@ func (r *outbox) retroWakeHolds(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // reopenTreeForRetro reopens the lifecycle of issue's tree for a start of a retro after a close
-// that a fence let through (retroHolds, retroWakeHolds), where the tree is past its linger and its
-// cleanup confirmed: that linger's end retired every claim of the tree, so no claim launches there
-// until a lifecycle is open again (store.Store.ReopenTreeForRetro). A tree still open changes
-// nothing — one whose linger has not ended, and one whose linger ended while a retro after a close
+// that a fence let through (retroHolds, retroWakeHolds), where the tree is closed and its cleanup
+// confirmed: that close retired every claim of the tree, so no claim launches there until a
+// lifecycle is open again (store.Store.ReopenTreeForRetro). A tree still open changes nothing —
+// one whose close has not run, and one whose root left the workflow while a retro after a close
 // of it was open, which reserves no cleanup — and a cleanup reserved and not yet confirmed is a
 // wait (treelifecycle.ErrCleanupReserved): the row runs again once the release confirms, and
 // reopens then. The workflow closes the tree again the hour after the last retro after a close of
@@ -7484,7 +7477,7 @@ func (r *outbox) reopenTreeForRetro(ctx context.Context, row record.OutboxRow, i
 		return fmt.Errorf("reopen the lifecycle of tree %s for the retro start of row %d: %w", issue.Tree, row.ID, err)
 	}
 	if reopened {
-		r.log.Info("outbox retro start reopened the lifecycle of a tree past its linger", "row", row.ID, "issue", issue.Key,
+		r.log.Info("outbox retro start reopened the lifecycle of a closed tree", "row", row.ID, "issue", issue.Key,
 			"tree", issue.Tree, "epoch", lifecycle.Epoch)
 	}
 	return nil
@@ -7807,7 +7800,7 @@ func (r *outbox) signOffCarriedOn(ctx context.Context, key string, generation ui
 // finishRefused), so the roles start without the write. A create that ends with no error clears
 // the issue's refusals (record.Store.ClearBranchRefusals), the branch made or found standing
 // ("Reference already exists"): GitHub then holds the branch under the issue's name. A row of a
-// generation the issue has left, or of a tree that lingers, finishes without acting: the starts it
+// generation the issue has left, or of a tree whose root or other ancestor left the workflow, finishes without acting: the starts it
 // held back act on neither. So does a row of a generation that is no next change
 // (record.OnNextChange) while the record holds the issue's own merge: a merged pull request of the
 // issue's own branch (claim.IssueBranch) in the issue's own repository, the branch the row makes

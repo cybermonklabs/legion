@@ -412,20 +412,6 @@ func routeTodo(seq int64, requester claim.Role) intake.DispatchIssue {
 	return fact
 }
 
-// readmittedRoot is what main gives a todo that re-admits key at generation 3 by its event at seq,
-// as a root of its own tree, which admission's pass promotes at once: admitted on its slot with
-// in_progress, its architect started with its task, the change and its earlier suspends as before
-// listed in suspended.
-func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcome {
-	return changeMoveOutcome{generation: 3, changes: 1, phase: phase.Admitted, status: "in_progress", shown: "todo", seq: seq, tree: key,
-		readmitted: fmt.Sprintf("3@%d", seq), queued: append(suspended,
-			key+" design_gates_publish",
-			statusRow(key, record.OrdinaryStatusWrite("in_progress", "todo", "")),
-			key+" issue_branch",
-			superviseRow(key, "start", claim.RoleArchitect, "", 3, true),
-		)}
-}
-
 // keptChange is what a todo at seq gives a child whose next change runs in its live tree (the
 // workflow's keepNextChange, in ReenterChild). before is the child's outcome before the todo. The
 // child stands as it stood: at its generation, on its change, in its phase and its tree, with its
@@ -490,9 +476,6 @@ func (r *ncwRig) phases(key string) []record.PhaseRow {
 //   - the controller's set_status todo and an architect's rerun_child, each with the route's own
 //     fact before its event and with its event before the route's fact: whichever comes first keeps
 //     the change as the person's todo does, and the other finds its sequence applied;
-//   - the hand-over of the child of a closed tree (record.HandOverStatusWrite), with its fence,
-//     while the change's own todo row has not finished: the child is re-admitted as a root of its
-//     own at generation 3, as on main;
 //   - a person's hand-over (record.PersonHandoverStatusWrite) of a root whose work merged, which a
 //     person parked on its next change, which dropped the change's todo row after its identity was
 //     kept, as a row dropped mid-send leaves it: the hand-over's todo is a request for new work on a
@@ -533,18 +516,6 @@ func TestTodoFactsWithoutWriteIDsKeepOrStartWorkWithoutMatchingTheNextChangeWrit
 				r.apply("dispatch", childTodo(4, true))
 				r.apply("api", routeTodo(4, claim.RoleArchitect))
 			}, kept: true},
-		{name: "hand-over", key: ncwChild, setup: func(r *ncwRig) int64 {
-			r.childOnChange()
-			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
-			apply(r.t, r.pool, r.admission, "root-done", mnwMove(ncwRoot, "", record.DoneStatus, 3, "person"), r.admission.engine)
-			rcApply(r.t, r.pool, r.admission, "linger", intake.TreeCloseDue{Issue: ncwRoot, Generation: 1})
-			r.handOverWaits()
-			return r.lastRow()
-		}, move: func(r *ncwRig) {
-			handover := mnwMove(ncwChild, ncwRoot, "todo", 10, "")
-			handover.DaemonActor = true
-			apply(r.t, r.pool, r.admission, "child-handed-over", handover, r.admission.engine)
-		}, want: readmittedRoot(ncwChild, 10, suspendsOf(ncwChild, 2)...)},
 		{name: "person-handover", key: ncwRoot, setup: func(r *ncwRig) int64 {
 			r.rootOnChange()
 			apply(r.t, r.pool, r.admission, "root-backlog", mnwMove(ncwRoot, "", "backlog", 2, "person"), r.admission.engine)
@@ -607,25 +578,6 @@ func (r *ncwRig) nextChangeRows(key string) int {
 		r.t.Fatalf("count %s's next change todo rows: %v", key, err)
 	}
 	return count
-}
-
-// handOverWaits fails the test unless the close of the root's linger left the child's hand-over
-// waiting, with its fence, beside the change's own todo row, which has not finished.
-func (r *ncwRig) handOverWaits() {
-	r.t.Helper()
-	var fence *record.Handover
-	inTx(r.t, r.pool, func(tx pgx.Tx) {
-		var err error
-		if fence, err = record.NewStore().Handover(context.Background(), tx, ncwChild); err != nil {
-			r.t.Fatalf("read the hand-over fence of %s: %v", ncwChild, err)
-		}
-	})
-	if fence == nil || fence.Tree != ncwRoot || fence.Cancelled {
-		r.t.Fatalf("the hand-over fence of %s = %+v, want one of %s's closed tree", ncwChild, fence, ncwRoot)
-	}
-	if rows := r.nextChangeRows(ncwChild); rows != 1 {
-		r.t.Fatalf("%s holds %d next change todo rows, want its change's own unfinished", ncwChild, rows)
-	}
 }
 
 // reconcile is the boot's reconcile of listed, facts of the listing as the daemon's preparation

@@ -76,7 +76,7 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 // populatedRecord is the populated record's issues. Each comment says what the case is there for
 // and which writer of the daemon leaves such a record.
 //
-//   - LEGION-207 merged and closed; its tree lingers until 10:10:12, its production check is open
+//   - LEGION-207 merged and closed; its tree's close waits on its production check, which is open
 //     at its second look, and its spec stands open on a person's approval of its ancestor
 //     LEGION-200's.
 //   - LEGION-208, the tree root at work in implementing, carries every optional a claim view has
@@ -133,10 +133,9 @@ func populatedRecord(s *seeding) {
 		return reading
 	}
 
-	// LEGION-207: merged, its tree lingering; a todo on it before the deadline takes the tree back
-	// without a re-admission. The close that lingered it (workflow's leave) set LingerUntil.
+	// LEGION-207: merged and closed; its tree's close waits on its open production check
+	// (workflow's closeTreeIfDue), and a todo on it re-admits it at its next generation.
 	merged := issue("LEGION-207", "LEGION-207", phase.Done, "done", "acme/widgets", 2, 3)
-	lingerUntil := at(22, 10, 10, 12)
 	// LEGION-207 has no priority of its own, and Dispatch resolves it to P2 from OTHER-5, an
 	// ancestor in another project (record.Resolved, which intake's dispatchResolved writes).
 	merged.Resolved = record.Resolved{Priority: record.P2, From: "OTHER-5", Known: true}
@@ -149,14 +148,15 @@ func populatedRecord(s *seeding) {
 	child.Parent = new("LEGION-208")
 
 	// LEGION-210: held from implementing when its architect escalated the failed implementer
-	// (workflow's retryOrEscalate). A hand-over out of LEGION-200's tree made it a root of its
-	// own, and its promotion cleared the hand-over's mark (admit's promotion). It was recorded on
+	// (workflow's retryOrEscalate). A person's labelled todo carried it out of LEGION-200's tree as
+	// a root of its own (admit's orphan carry), and its promotion cleared the carry's mark (admit's
+	// promotion). It was recorded on
 	// acme/widgets, which the correction below moves it off.
 	escalated := issue("LEGION-210", "LEGION-210", phase.Held, "in_progress", "acme/widgets", 1, 6)
 	escalated.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 
-	// LEGION-211: a root LEGION-200's tree handed over with the phase it ran there (admit's
-	// hand-over, admit.go's HandedOverFrom). Its own tree has not been opened. Dispatch shows it at
+	// LEGION-211: a root a person's labelled todo carried out of LEGION-200's tree with the phase
+	// it ran there (admit's orphan carry, HandedOverFrom). Its own tree has not been opened. Dispatch shows it at
 	// P1, which the record keeps from the observation that carried its rank (admit's
 	// recordObservation).
 	handed := issue("LEGION-211", "LEGION-211", phase.Implementing, "todo", "acme/widgets", 2, 7)
@@ -335,8 +335,8 @@ func populatedRecord(s *seeding) {
 		s.in("the slot of "+slot.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutSlot(ctx, tx, slot) })
 	}
 	// The promotion of each root it started opened that root's tree (record.Store.OpenTreeLifecycle).
-	// LEGION-207's stays open while its tree lingers: the outbox reserves its cleanup when the linger
-	// ends (outbox's reservedTreeClose).
+	// LEGION-207's stays open while its tree's close waits on its open production check: the close
+	// reserves its cleanup once it comes (outbox's reservedTreeClose).
 	s.openTrees("LEGION", "LEGION-207", "LEGION-208", "LEGION-210", "LEGION-212", "LEGION-218", "LEGION-219", "LEGION-240", "LEGION-241")
 	// LEGION-200's tree, which an operator opened for a root the daemon keeps no record of
 	// (store.Store.OpenOperatorTreeLifecycle, the operator's spawn), handed LEGION-210 and LEGION-211

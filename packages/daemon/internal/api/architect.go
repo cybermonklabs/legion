@@ -315,8 +315,8 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 //     refused, and an architect that owns it retries the hold (retry_or_escalate), whose reason
 //     reaches the role the retry starts again, which then moves it back.
 //
-// Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root that
-// closes lingers, and a lingering tree runs no child again (rerun_child's TREE_LINGERING).
+// Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root's
+// close closes its tree, and a closed tree runs no child again.
 func childUnderAcceptedParent(child string, ancestor record.Issue, operation string) string {
 	key, at := ancestor.Key, record.StandsAt(ancestor)
 	worker := "worker"
@@ -1668,8 +1668,8 @@ func runsPhase(issue *record.Issue) bool {
 // tree beneath it (workflow's AdoptionRefusal says which). The children are applied as one
 // ChildAdoption fact, under the Dispatch parent the release read, and admission adopts them all
 // or refuses the fact, writing nothing: a refusal is the release's answer, naming the child and
-// why, and nothing more is written, Dispatch included. A member of a live tree, or of a tree still
-// in its linger, refuses it 409 CHILD_IN_OTHER_TREE. A wave with no such child applies no fact.
+// why, and nothing more is written, Dispatch included. A member of a live tree, or one past
+// admitted in a tree closed as done, refuses it 409 CHILD_IN_OTHER_TREE. A wave with no such child applies no fact.
 // An adopted child that waits on an unfinished Dispatch issue joins the tree and is held there,
 // never started (blockers.Holds); releaseOutcome names it held.
 func (s *server) adoptReleasedChildren(w http.ResponseWriter, r *http.Request, tree string, children []releasedChild) bool {

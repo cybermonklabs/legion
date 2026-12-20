@@ -60,7 +60,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"stopIssueAfterRetro spares the second claim that works an open check's step", retroEndSparesSecondClaim},
 		{"StopLeftTree names the second claim of a role left in the old tree in its suspend row", stopLeftTreeReachesSecondClaim},
 		{"leave names the second claim of a role of a leaving issue in its suspend row", leaveReachesSecondClaim},
-		{"closeTreeRows names the second claim of a role of a lingering tree's member in its tree_close row", lingerCloseReachesSecondClaim},
+		{"closeTreeRows names the second claim of a role of a closed tree's member in its tree_close row", treeCloseReachesSecondClaim},
 		{"suspendedPhaseOwners starts the second claim that works a suspended owner's step", suspendedOwnerReachesSecondClaim},
 		{"wakeOnSettlement wakes the second claim of a role that works its own task's step", settlementWakeReachesSecondClaim},
 		{"claimTargets names the second claim that works a role's step before any claim of it is stored", claimTargetsFallbackReachesSecondClaim},
@@ -490,10 +490,11 @@ func leaveReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// lingeringTreeOfTwoClaims seeds a root in merging and its member in implementing, holding two
-// claims of its implementer role (seedTwoImplementerClaims), and closes the root. It answers the
-// pool, the engine, the root, the member and the numbered agent's token.
-func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.Issue, claim.Token) {
+// closedTreeOfTwoClaims seeds a root in merging and its member in implementing, holding two
+// claims of its implementer role (seedTwoImplementerClaims), and closes the root by writing it
+// out of the workflow, which writes no close rows. It answers the pool, the engine, the root, the
+// member and the numbered agent's token.
+func closedTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue, record.Issue, claim.Token) {
 	t.Helper()
 	ctx := context.Background()
 	pool := migratedPool(t)
@@ -519,7 +520,7 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 	return pool, engine, root, member, second
 }
 
-// lingerCloseReachesSecondClaim applies the close of the tree lingeringTreeOfTwoClaims stops
+// treeCloseReachesSecondClaim applies the close of the tree closedTreeOfTwoClaims stops
 // (intake.TreeCloseDue, under the event id the outbox's tree close row applies it by) and
 // checks that the tree's close (closeTreeRows) queues, for the root generation
 // whose close it belongs to, a tree_close of the member's second claim beside the one of the role's
@@ -527,12 +528,12 @@ func lingeringTreeOfTwoClaims(t *testing.T) (*pgxpool.Pool, *Engine, record.Issu
 // the claim where it is not its role's own token. A close whose rows named the role's own token
 // for every target would close the own claim twice and leave the numbered agent's claim running
 // in the tree the close deletes.
-func lingerCloseReachesSecondClaim(t *testing.T) {
+func treeCloseReachesSecondClaim(t *testing.T) {
 	t.Parallel()
-	pool, engine, root, member, second := lingeringTreeOfTwoClaims(t)
+	pool, engine, root, member, second := closedTreeOfTwoClaims(t)
 	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "outbox", TreeCloseEventID(root.Key, root.Generation, 1),
 		intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation}, engine, admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the expiry of the linger of %s: %v", root.Key, err)
+		t.Fatalf("ApplyFact the close of the tree of %s: %v", root.Key, err)
 	}
 	closes := superviseRowsOf(t, pool, member.Key, "tree_close")
 	closed := func(want claim.Token) bool {
@@ -544,11 +545,11 @@ func lingerCloseReachesSecondClaim(t *testing.T) {
 		return false
 	}
 	if !closed(second) {
-		t.Fatalf("no tree_close row of %s for the linger of generation %d names the second claim %s (rows %+v): closeTreeRows must reach every claim of the role",
+		t.Fatalf("no tree_close row of %s for the close of generation %d names the second claim %s (rows %+v): closeTreeRows must reach every claim of the role",
 			member.Key, root.Generation, second, closes)
 	}
 	if own := claim.Token(treeRoleToken(t, member.Key, claim.RoleImplementer)); !closed(own) {
-		t.Fatalf("no tree_close row of %s for the linger of generation %d names the role's own claim %s beside the second claim %s: the close reaches each claim of the role by a row of its own",
+		t.Fatalf("no tree_close row of %s for the close of generation %d names the role's own claim %s beside the second claim %s: the close reaches each claim of the role by a row of its own",
 			member.Key, root.Generation, own, second)
 	}
 }

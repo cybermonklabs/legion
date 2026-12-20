@@ -15,12 +15,12 @@ import (
 )
 
 // readmitRequest is admission's door of a request for new work (D17) on an issue a re-admission
-// would take: a root at done or lingering, a labelled child at done or in verifying of a tree that
-// does not run (an orphan, readmitOrphan), and a child at done that a hand-over makes a root of its
-// own. The record decides (workflow's RouteRequest). Where the work merged, the issue's next change
-// starts in readmit's continuation mode (continueChange). Where the request waits for its merge
-// read, the observation is recorded with the status todo and nothing else moves. Otherwise the
-// re-admission runs as today, its whole clear included (readmit).
+// would take: a closed root at done, and a labelled child at done or in verifying of a tree that
+// does not run (an orphan, readmitOrphan). The record decides (workflow's RouteRequest). Where the
+// work merged, the issue's next change starts in readmit's continuation mode (continueChange).
+// Where the request waits for its merge read, the observation is recorded with the status todo
+// and nothing else moves. Otherwise the re-admission runs as today, its whole clear included
+// (readmit).
 func (a *Admission) readmitRequest(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, request workflow.Request) error {
 	route, err := a.engine.RouteRequest(ctx, tx, stored, request)
 	if err != nil {
@@ -58,7 +58,7 @@ func (a *Admission) readmitOrphan(ctx context.Context, tx pgx.Tx, stored record.
 	return a.readmitHanded(ctx, tx, stored, o, request)
 }
 
-// requestOn is the request observation brings to stored at admission's hand-over and orphan doors
+// requestOn is the request observation brings to stored at admission's orphan door
 // (workflow.RequestOf). Where the record already took stored's todo, its door may have kept the
 // request then (strandedRequest, workflow's KeepRequest), or queued a merge read that holds it, so
 // this request reaches a todo the record took (workflow.Request.Recorded), and the change carries
@@ -74,8 +74,8 @@ func requestOn(stored record.Issue, observation intake.DispatchIssue) workflow.R
 // next change starts there (workflow's StartRequestedChange), which raises its own generation once
 // and keeps its design gate.
 //
-// A root ends its linger and the generation that ended, as readmit does (endTreeGeneration). A
-// child already handed stays its own root. The members are owed their return (OweMembers), which
+// A root ends the generation that ended, as readmit does (endTreeGeneration). A child already
+// handed stays its own root. The members are owed their return (OweMembers), which
 // the promotion or the pass that finds the tree running makes. It writes no generation of its own
 // and keeps no stale approval, since the gate stays, and it calls no StartHandout, no
 // RestartCaughtUp and no ClearTreeGeneration. The change waits in the admission line at admitted,
@@ -253,8 +253,8 @@ func (a *Admission) strandedRequest(ctx context.Context, tx pgx.Tx, stored recor
 
 // applyMergeRead is admission's half of the merge read's answer (intake.MergeRead), after the
 // workflow's, which saved the merge and placed an issue whose change starts in place (workflow's
-// RequestInPlace): where the request still stands (workflow's MergeReadRequest), a root at done or
-// lingering, and a labelled child of a tree that does not run, start their next change in readmit's
+// RequestInPlace): where the request still stands (workflow's MergeReadRequest), a closed root at
+// done, and a labelled child of a tree that does not run, start their next change in readmit's
 // continuation mode with the request as the row stands now. An unlabelled child of such a tree
 // stays where it stands and keeps that request with who asked (workflow's KeepRequest), and its
 // tree's run starts its change carrying it (reenterStrandedChildren). The row ends either way: the

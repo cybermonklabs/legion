@@ -200,8 +200,8 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 	parent := "LEGION-400"
 	// The issue record with every field set. It stands in another project than the pass's, so
 	// the admission line — which is no part of the issue record — puts nothing of its own on the
-	// view, and under a root of its own tree, so the hold's reason is served: the reason is
-	// suppressed by its tree's linger, not by its own. It stands in awaiting_person, so its view
+	// view, and under a root of its own tree, so the hold's reason is served. It stands in
+	// awaiting_person, so its view
 	// serves no `stepRole`: the role of a running step is served only where the issue stands at step
 	// (record.StandsAt, record.ObservationOf), and that key is read off the issue at step below.
 	issue := record.Issue{
@@ -227,8 +227,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		ClaimLeft: &record.ClaimLeft{Holder: "user:alice", Reason: record.ClaimLeftPerson,
 			At: projectedAt.Add(-15 * time.Minute).In(time.FixedZone("UTC-5", -5*60*60))},
 	}
-	// The root the child reads its tree's facts from. It does not linger, a linger of the tree
-	// being what suppresses the hold's reason. It runs the implementer's step of today's line
+	// The root the child reads its tree's facts from. It runs the implementer's step of today's line
 	// (record.RunningOf of a run with no plan rows), the step whose role its view serves the entries
 	// of the claim below by: a role is read from a step the issue runs (record.Issue.RunWorkerAt),
 	// never from its phase alone.

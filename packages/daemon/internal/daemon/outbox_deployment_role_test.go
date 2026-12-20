@@ -49,7 +49,6 @@ func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 	t.Run("a tmux workspace removal", func(t *testing.T) {
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
-		until := time.Now().Add(-time.Minute)
 		issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208",
 			Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done"}
 		putOutboxIssue(t, pool, records, issue)
@@ -63,7 +62,7 @@ func TestTheOldTreeAndTheWorkspaceTakeADeploymentRolesClaim(t *testing.T) {
 		runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, supervisor: sup, project: "legion", log: quietLogger(), stateDir: t.TempDir(),
 			acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removed = true; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
-		err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now()))
+		err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.WorkspaceRemove{RootGeneration: issue.Generation}, time.Now()))
 
 		if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(checker)) || removed {
 			t.Fatalf("the workspace removal = %v (removed %t), want a wait naming the checker's claim %s and the workspace kept", err, removed, checker)

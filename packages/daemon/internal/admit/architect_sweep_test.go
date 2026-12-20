@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -649,8 +648,8 @@ func TestTheArchitectSweepsResendOfALostResumeTellsTheApprovalThatSupersededItsR
 // (workflow.ArchitectCarried) — so the task says what holds of a root in its carried phase and
 // of one that has moved on in that same run, and never that the phase it stands in is the one
 // the carry put it in. The gate clause is the hand-over row's own
-// (record.HandedOverRoot.GateCarried): a child handed over from a tree whose root was reopened in
-// its linger comes with no gate.
+// (record.HandedOverRoot.GateCarried): a child carried out of a tree whose root was re-admitted
+// before its close comes with no gate.
 func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

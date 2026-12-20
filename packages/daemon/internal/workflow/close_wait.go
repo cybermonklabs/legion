@@ -1882,7 +1882,7 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 // closeMerged's take makes the move (takeMerge) with that task's walk set at its line's merge,
 // wherever its stop left it. So the task is done at its merge, and the child waits in verifying
 // with its stored wait written and a read of its checks queued, as after a merge in merging, a
-// lingering tree's member included. Every other task of its plan must be done, left, or stand as
+// closed tree's member included. Every other task of its plan must be done, left, or stand as
 // merged (inputDone) already, since the child stands where its tasks put it. A child that awaits
 // its merge never comes here: its merge moves it (closeMerged). The move's status write, testing,
 // observes the done Dispatch shows, so it is the done's set-back (architectsDoneSetBack).

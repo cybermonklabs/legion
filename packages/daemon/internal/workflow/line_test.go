@@ -183,7 +183,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		return issue
 	}
 
-	t.Run("a root walked to done through its linger", func(t *testing.T) {
+	t.Run("a root walked to done through its leave", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
@@ -192,10 +192,6 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		leaveAs(t, pool, engine, root.Key, "done")
 		if err := taskStands(t, pool, engine, root.Key, merge, record.TaskDone, phase.Done); err != nil {
 			t.Fatal(err)
-		}
-		var lingers bool
-		if err := pool.QueryRow(t.Context(), "select linger_until is not null from issues where key = $1", root.Key).Scan(&lingers); err != nil || !lingers {
-			t.Fatalf("the root lingers = %t (%v), want true: its leave as done is its linger", lingers, err)
 		}
 	})
 
@@ -226,7 +222,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		}
 	})
 
-	t.Run("a root parked at backlog in the middle of its first step, through its linger", func(t *testing.T) {
+	t.Run("a root parked at backlog in the middle of its first step, through its leave", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		root := stepRoot(t, pool, phase.Admitted)
@@ -238,9 +234,9 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 		}
 	})
 
-	// A merge that lands while the tree lingers runs no transition: the move writes the issue into
-	// verifying itself, with its task done at its merge (closeMerged).
-	t.Run("a member of a lingering tree waits in verifying at its merge", func(t *testing.T) {
+	// A merge that lands in a tree whose root closed runs no transition: the move writes the issue
+	// into verifying itself, with its task done at its merge (closeMerged).
+	t.Run("a member of a closed tree waits in verifying at its merge", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := stepEngine(nil)
 		issue := child(t, pool)

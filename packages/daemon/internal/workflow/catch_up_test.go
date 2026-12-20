@@ -229,7 +229,7 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 			}
 			if !tc.named {
 				if got.Decided != "" || got.Kept != nil {
-					t.Fatalf("the catch-up names %q (kept %#v): the person's approval at %#v came after the decision at %#v", got.Decided, got.Kept, tc.mark)
+					t.Fatalf("the catch-up names %q (kept %#v): the person's approval at %#v came after the decision at %#v", got.Decided, got.Kept, approved, tc.mark)
 				}
 				if len(kept) != 0 {
 					t.Fatalf("kept %#v after the catch-up dropped it: a decision a later approval superseded is deleted, not asked again", kept)
@@ -342,16 +342,11 @@ func TestACatchUpStatesARegisteredVerificationDocumentAsAGatedStep(t *testing.T)
 	}
 }
 
-// Only a live tree's architects are told their issues. A tree that lingers or has left the
-// workflow is told nothing, nor is a phase worker on the root; a child's own architect is told
+// Only a live tree's architects are told their issues. A tree whose root a person moved out of
+// the workflow is told nothing, nor is a phase worker on the root; a child's own architect is told
 // the child and the issues under it, with no gate.
 func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 	t.Parallel()
-	// A closed root set back to todo is out of the workflow until admission takes it again: its
-	// done phase, not its status, says the tree has left the workflow.
-	lingering := func(root *record.Issue) {
-		root.Phase, root.Status = phase.Done, "todo"
-	}
 	for _, tc := range []struct {
 		name  string
 		root  func(*record.Issue)
@@ -359,7 +354,6 @@ func TestOnlyALiveTreesArchitectsAreToldTheirIssues(t *testing.T) {
 		role  claim.Role
 		want  []string
 	}{
-		{"a lingering tree set back to todo", lingering, "LEGION-1", claim.RoleArchitect, nil},
 		{"a tree moved to backlog", func(root *record.Issue) { root.Status = "backlog" }, "LEGION-1", claim.RoleArchitect, nil},
 		{"a sub-architect", func(*record.Issue) {}, "LEGION-2", claim.RoleArchitect, []string{
 			"gen=1 launch=1 gates= issues=LEGION-2 reason=the issues under LEGION-2, which you own, at generation 1 as the daemon records them now; start or resume your issue as your role says"}},

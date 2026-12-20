@@ -131,8 +131,8 @@ type noticeRoute struct {
 }
 
 // treeSnapshot is one read of a notice's tree: its route, and the fence, the tree's unfinished
-// notices written before the row, oldest first. The owner walk, the fence, and the linger check
-// all see this one state, so a reparent committing meanwhile cannot show them half of itself.
+// notices written before the row, oldest first. The owner walk, the fence, and the read of the
+// root's close all see this one state, so a reparent committing meanwhile cannot show them half of itself.
 type treeSnapshot struct {
 	noticeRoute
 	earlier []record.OutboxRow
@@ -439,7 +439,7 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 
 // architectComing says whether the owning architect named by token, whose claim has ended at
 // state (record.ClaimEnded: this daemon supervises none, or it failed or retired), is coming all
-// the same: its tree does not linger, and a start of it that brings work is still queued
+// the same: its tree has not closed, and a start of it that brings work is still queued
 // (workflow.ArchitectStartPending, read with no claim, which asks the same question of the sweep:
 // is the addressee coming, not is it here). A failed child architect is such a case: its child's
 // next phase start brings it back (workflow's reviveArchitect). For a claim this daemon supervises
@@ -487,8 +487,8 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 }
 
 // stoppedWithTree says whether the owning architect of a notice, its claim held, has stopped with
-// its finished tree: the tree lingers or has closed (lingers), and the claim holds its role no
-// longer (holdsRole), as the close suspended it, or is suspending it now, or it failed or retired.
+// its finished tree: the tree has closed, its root at done (lingers, issueTree's closed), and the
+// claim holds its role no longer (holdsRole), as the close suspended it, or is suspending it now, or it failed or retired.
 // Nothing more is sent to such an architect, not even through the Envoy registration its stopped
 // session left behind: re-admission starts it with the tree's record rather than the notices of its
 // close.

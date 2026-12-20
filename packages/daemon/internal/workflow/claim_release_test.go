@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -20,30 +19,31 @@ import (
 )
 
 // Dispatch releases an issue's claim when the issue closes and at no other departure, so a park —
-// a root's tree lingering for backlog, icebox or triage, a root released for want of a slot, a
+// a root's tree stopped for backlog, icebox or triage, a root released for want of a slot, a
 // child parked alone — leaves the claim of the session the daemon just stopped standing on the
 // board. The one claim_release row each park queues is what clears it, and a close queues none:
 // the close released it already. The row carries nothing of the holder, which it reads with the
 // issue's own record when it runs.
 //
 // Each parking row asserts the whole set of rows the departure queued, not the release alone: the
-// park suspends every role of what it parks, and queues the suspension and, for a root, the
-// linger's close. That set is how the test shows the release was added to the park and replaced
+// park suspends every role of what it parks, and queues the suspension and, for a root whose tree
+// runs nothing the close would stop, the tree's close (closeTreeIfDue): a tree_close of every role
+// and a workspace removal of each member. That set is how the test shows the release was added to the park and replaced
 // nothing. No row disarms a pull request, since the daemon changes no merge setting of any
 // (dispatch://INFRA-714 R2).
 func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 	t.Parallel()
-	// A root's park acts on its whole tree: six suspends and an IssueSuspend for each of its two
-	// members, and the one row that closes the linger.
-	parkedTree := map[string]int{"supervise": 12, "issue_suspend": 2, "linger_close": 1}
+	// A root's park acts on its whole tree: six suspends, six tree_closes, an IssueSuspend and a
+	// workspace removal for each of its two members.
+	parkedTree := map[string]int{"supervise": 24, "issue_suspend": 2, "workspace_remove": 2}
 	// A child's park ends the child alone, and tells the architect above it (here the tree's) which
 	// child left.
 	parkedChild := map[string]int{"supervise": 6, "issue_suspend": 1, "notice": 1}
 	for _, tc := range []struct {
 		name string
-		// lingers seeds a root whose tree already lingers, and operator one whose tree the
-		// operator holds.
-		lingers  bool
+		// left seeds a root already out of the workflow, and operator one whose tree the operator
+		// holds.
+		left     bool
 		operator bool
 		leave    func(ctx context.Context, tx pgx.Tx, engine *Engine, root, child record.Issue) error
 		// releases is the issue of each claim_release row the departure queued, oldest first.
@@ -107,10 +107,10 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds: parkedChild,
 		},
 		{
-			// The first leave of this tree queued its release; a root that already lingers leaves
-			// no second time and queues nothing at all.
-			name:    "a root whose tree already lingers",
-			lingers: true,
+			// The first leave of this tree queued its release; a root already out of the workflow
+			// leaves no second time and queues nothing at all.
+			name: "a root already out of the workflow",
+			left: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
@@ -135,12 +135,13 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			pool := migratedPool(t)
 			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
-			if tc.lingers {
+			if tc.left {
+				root.Phase, root.Status = phase.Done, "backlog"
 			}
 			parent := root.Key
 			child := record.Issue{Key: "LEGION-209", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 				Tree: "LEGION-208", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Implementing, Generation: 7, Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
-			seedAt(t, pool, root, phase.Implementing)
+			seedAt(t, pool, root, root.Phase)
 			seedAt(t, pool, child, phase.Implementing)
 			seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implementer"})
 			seedPhase(t, pool, record.PhaseRow{Issue: child.Key, Role: claim.RoleImplementer, Claim: "child-implementer"})
@@ -250,7 +251,7 @@ func claimReleases(t *testing.T, pool *pgxpool.Pool) []string {
 // worker's start is one row and carries its task (StartOrOwe); a child's own architect's plain
 // start carries none (gateOpened, reviveArchitect), and the task-less starts admission brings back
 // are written in internal/admit, never here. A step record is left out: the tests of the step sites
-// (step_sites_test.go, step_sites_linger_test.go) read those rows exactly (stepWrites), so every
+// (step_sites_test.go, step_sites_leave_test.go) read those rows exactly (stepWrites), so every
 // row of any other kind is still counted here.
 func queuedKinds(t *testing.T, pool *pgxpool.Pool) map[string]int {
 	t.Helper()

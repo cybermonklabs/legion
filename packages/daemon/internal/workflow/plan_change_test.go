@@ -320,22 +320,6 @@ func TestAPlanGivenIsStoredWhereItsTaskHasNotStarted(t *testing.T) {
 			t.Fatalf("the refused plan wrote the plan %+v at generation 2, want none", now.plan)
 		}
 	})
-
-	t.Run("a plan given to a member of a lingering tree is refused", func(t *testing.T) {
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		member := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
-		// The root's leave as done begins the tree's linger (beginLinger), which writes the root
-		// done and keeps the member admitted, where a plan of its own would be stored.
-		leaveAs(t, pool, engine, root.Key, "done")
-		id := planID(member.Key, member.Generation, 1)
-		before := planStandingOf(t, pool, engine, member.Key, member.Generation)
-
-		result := applyFacts(t, pool, engine)(id, ownersPlan(t, member.Key, member.Generation, 1, givenTask(t, "Build the widget.", "implementer", "reviewer")))
-
-		assertPlanRefusal(t, pool, engine, member.Key, member.Generation, id, result, lingeringPlan(), before)
-	})
 }
 
 // runningRefusal is the refusal of a version that removes task a while it runs, or changes its

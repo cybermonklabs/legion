@@ -20,7 +20,7 @@ import (
 
 // TestARootsTodoQueuesTheRetirementOfItsLooksTask is the root row of the R4/R5 retirement
 // inventory (see workflow/look_task_retire_test.go's TestEveryEndOfALooksTaskQueuesItsRetirement):
-// a todo on a lingering root that holds an open production check queues one supervise
+// a todo on a closed root that holds an open production check queues one supervise
 // `retire_look` row (Reported false) in the todo's transaction, naming the check's role, current
 // look and opening time. The todo takes either door of a request for new work on a closed issue
 // (D17), a row each:
@@ -49,16 +49,14 @@ func TestARootsTodoQueuesTheRetirementOfItsLooksTask(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{
-				Project:      testProject,
-				Repositories: testRepositories,
-				Steps:        config.DesignGateRootIssues.Steps(),
-
+				Project:              testProject,
+				Repositories:         testRepositories,
+				Steps:                config.DesignGateRootIssues.Steps(),
 				ProductionCheckRole:  claim.RoleTester,
 				ProductionCheckBound: 48 * time.Hour,
 				Clock:                func() time.Time { return fixedNow },
 			}, nil, workflowtest.Core)
 
-			until := fixedNow.Add(time.Hour)
 			root := record.Issue{
 				Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Project: testProject, Title: "root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1,

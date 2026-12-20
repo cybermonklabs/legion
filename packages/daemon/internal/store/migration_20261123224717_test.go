@@ -151,6 +151,12 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		t.Fatalf("the marks after the migration = %v, want %v", got, want)
 	}
 
+	// A rollback past the linger removal undoes it first: it adds back issues.linger_until, which
+	// this migration reads when the roll forward applies it again. None of the roots stands done,
+	// so the way back gives none a deadline.
+	if _, err := store.Pool().Exec(ctx, wayBackOf(t, noLingerVersion, noLingerRelease)); err != nil {
+		t.Fatalf("undo the linger removal: %v", err)
+	}
 	if _, err := store.Pool().Exec(ctx, wayBackOf(t, membersOwedVersion, membersOwedRelease)); err != nil {
 		t.Fatalf("run the way back: %v", err)
 	}

@@ -445,7 +445,7 @@ func liveReadCalls(ctx context.Context, st *Store) map[string]func() error {
 		}),
 		recentClaimIssues: tx(func(ctx context.Context, tx pgx.Tx) error {
 			now := time.Now().UTC()
-			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now)
+			_, err := record.NewStore().RecentClaimIssues(ctx, tx, "ALPHA", now.Add(-time.Hour))
 			return err
 		}),
 	}

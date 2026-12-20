@@ -212,7 +212,7 @@ func admissionPassHolding(t *testing.T, pool *pgxpool.Pool, engine *Engine, held
 		for _, slot := range slots {
 			issue, recorded := byKey[slot.Issue]
 			_, running := live[issue.Tree]
-			if recorded && record.NeedsSlot(issue, byKey[issue.Tree], running) {
+			if recorded && record.NeedsSlot(issue, running) {
 				continue
 			}
 			if err := store.ReleaseSlot(scoped, tx, slot.Issue); err != nil {

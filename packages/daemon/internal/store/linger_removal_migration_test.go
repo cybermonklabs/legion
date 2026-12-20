@@ -5,7 +5,10 @@ import (
 	"testing"
 )
 
-const noLingerVersion = 20261219224228
+const (
+	noLingerVersion = 20261219224228
+	noLingerRelease = "the linger removal"
+)
 
 // The old expiry row must become due on upgrade, while the existing post-retro wake window
 // remains intact. A pending hand-over must not be decoded by the new daemon.
@@ -45,7 +48,7 @@ func TestLingerRemovalWayBackCanRollForwardAgain(t *testing.T) {
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	wayBack := wayBackOf(t, noLingerVersion, "the linger removal")
+	wayBack := wayBackOf(t, noLingerVersion, noLingerRelease)
 	if _, err := st.Pool().Exec(ctx, wayBack); err != nil {
 		t.Fatalf("restore the old schema: %v", err)
 	}

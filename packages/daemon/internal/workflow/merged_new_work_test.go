@@ -777,7 +777,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	})
 
 	// keptBy stands the child todo where it stands and keeps the request of todo, a-person's, as
-	// admission's door of a child its lingering tree cannot place does (admit's strandedRequest,
+	// admission's door of a child its closed tree cannot place does (admit's strandedRequest,
 	// KeepRequest), and answers that request.
 	keptBy := func(t *testing.T, rig *waitRig, todo intake.DispatchIssue) requestSeen {
 		t.Helper()
@@ -801,11 +801,10 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		}
 		return request[0]
 	}
-	// lingeringRoot seeds the root at done, its tree lingering, so no request of its child starts a
+	// closedRoot seeds the root at done, its tree closed, so no request of its child starts a
 	// change in place (RequestInPlace).
-	lingeringRoot := func(t *testing.T, rig *waitRig) {
+	closedRoot := func(t *testing.T, rig *waitRig) {
 		t.Helper()
-		until := rig.now.Add(time.Hour)
 		seedIssue(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
 			Title: "root", Phase: phase.Done, Generation: waitGeneration, Status: "done", DispatchStatus: "done", Rank: "U", LastDispatchSeq: 1})
 	}
@@ -822,7 +821,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
-			lingeringRoot(t, rig)
+			closedRoot(t, rig)
 			rig.seedChild(waitChild, phase.Done, "done")
 			approvedGate(t, rig, waitChild)
 			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
@@ -851,7 +850,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 	t.Run("after another person's done the asker's icebox, then done ends the request and starts no change", func(t *testing.T) {
 		t.Parallel()
 		rig := newWaitRig(t, claim.RoleTester)
-		lingeringRoot(t, rig)
+		closedRoot(t, rig)
 		rig.seedChild(waitChild, phase.Merging, "retro")
 		rig.mergeChild()
 		rig.stands(waitChild, phase.Verifying, "testing")
@@ -916,7 +915,7 @@ func TestAPersonsRequestDoesNotEndOnTheOwnersWithdrawal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, claim.RoleTester)
-			lingeringRoot(t, rig)
+			closedRoot(t, rig)
 			rig.seedChild(waitChild, phase.Merging, "retro")
 			rig.mergeChild()
 			rig.stands(waitChild, phase.Verifying, "testing")

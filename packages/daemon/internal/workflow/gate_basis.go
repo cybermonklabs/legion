@@ -203,7 +203,7 @@ func (e *Engine) tellOpened(ctx context.Context, tx pgx.Tx, root string, gate re
 // ancestor's architect of the pending registration. A registration that leaves no basis on the
 // ancestor a pending row of the step waited on ends that wait, and the ancestor's architect is told;
 // the root's own architect made that registration, so no basis-ended notice tells it what it did.
-// A root out of the workflow, or whose tree lingers, takes no basis (gateRegistered), and its
+// A root out of the workflow takes no basis (gateRegistered), and its
 // leave told each ancestor's architect that it left, so the end of such a wait on it is told to
 // nobody, as at the leave (endPendingUntold), and only logged.
 func (e *Engine) tellRegisteredBasis(ctx context.Context, tx pgx.Tx, root record.Issue, before *record.DesignGate, gate record.DesignGate, stood bool) error {
@@ -414,7 +414,7 @@ func servesOpening(root, ancestor string) string {
 // root of the tree its record names is live (record.TreeLive). It is where a notice keyed by key
 // reaches an architect, and every notice of a root's rest on key asks it (queueRestingRoot,
 // tellBasisChanges) but the end of a pending wait that Dispatch's state made (endedByRead), which
-// reaches an ancestor root whose tree lingers as well (queueRestingEnded). An issue of another
+// reaches an ancestor root that has left the workflow as well (queueRestingEnded). An issue of another
 // project than the daemon's own is in none, whatever a record shared with that project's daemon
 // says: that daemon runs its tree, and this daemon's outbox takes no row keyed by it, so the
 // ancestor's architect hears no notice of a root of this project (no resting-root, no
@@ -453,7 +453,7 @@ func (e *Engine) ofAnotherProject(key string) bool {
 // person's approval of the ancestor's version, by the pending-basis seed's read of it, which its
 // live event queues and the boot queues for every step still waiting: the ancestor's architect
 // would hear that root rests on it again, root's issue would get the message of the basis, and
-// root's architect design-approved, which a lingering tree parks as a person's decision for its
+// root's architect design-approved, which a closed tree parks as a person's decision for its
 // next start, though a re-admission keeps nothing of the basis (R3). Any other act that ends a
 // wait would tell both architects of a step nobody runs, but for the check each end makes of the
 // root (openPendingBasis, tellPendingEnded), which ends a wait a release that ended none at the
@@ -786,8 +786,8 @@ func ancestorVerdictEndsBasis(gate record.DesignGate, fact intake.DispatchArtifa
 // gate is (putGatePublished), which tells the tree the close. The root's architect is told the end
 // as a basis-ended notice that names the ancestor's document, the version and the verdict, and no
 // actor: the verdict is Dispatch's, no person's. The step still rests on the ancestor (RestsOn),
-// so the ancestor's architect is told nothing. A root out of the workflow, or whose tree lingers
-// (record.Stopped), has nobody to tell, so the end is only logged, as tellPendingEnded logs it.
+// so the ancestor's architect is told nothing. A root out of the workflow (record.Stopped) has
+// nobody to tell, so the end is only logged, as tellPendingEnded logs it.
 func (e *Engine) endOpenBasis(ctx context.Context, tx pgx.Tx, root record.Issue, gate record.DesignGate, fact intake.DispatchArtifact) error {
 	step := gate.Step.OrSpec()
 	basis := *gate.Basis
@@ -1041,7 +1041,7 @@ func (e *Engine) readBasisLater(ctx context.Context, tx pgx.Tx, root record.Issu
 // (record.OpenOnBasis) stays pending too, and the fact that settles that window queues the seed
 // again (applyArtifact), whose read then opens it.
 //
-// A root out of the workflow, or whose tree lingers (record.Stopped), opens nothing: its leave
+// A root out of the workflow (record.Stopped) opens nothing: its leave
 // ended the waits of its steps (leaveBases), and a registration after the leave takes no basis
 // (gateRegistered). A step that still waits there, written before a leave ended such waits, ends
 // its wait as the leave would have, with nobody told (endPendingUntold), and is returned as it
@@ -1143,7 +1143,7 @@ func (e *Engine) logEndedUntold(ctx context.Context, key string, step record.Des
 // ancestor's architect is told as a resting-root notice, once per request (queueRestingRoot):
 // where Dispatch's state ended the wait (endedByRead: the pending-basis seed's read, or a person's
 // event of the ancestor's issue while the copy of Dispatch shows it in retro), also when the
-// ancestor is a root whose tree lingers after its close (queueRestingEnded). A root waiting on a
+// ancestor is a root that has left the workflow (queueRestingEnded). A root waiting on a
 // person keeps that wait beside its step's, so the end answers it, as a changes request does, with
 // no notice beside it: the answer's detail says what ended the step's wait (basisEndedAnswer). An
 // act on the root's own document (endedByOwnDocument) that meets a wait already answered is named
@@ -1154,7 +1154,7 @@ func (e *Engine) logEndedUntold(ctx context.Context, key string, step record.Des
 // ancestor is named to the fact's settle, which starts the retro of one held before it that
 // nothing holds any longer (restEnded).
 //
-// The end of the wait of a root out of the workflow, or whose tree lingers (record.Stopped), is
+// The end of the wait of a root out of the workflow (record.Stopped) is
 // told to nobody, as the end the root's leave makes (endPendingUntold): the leave ended every such
 // wait, so one still standing there was left by a release that ended none at a leave (a rollback,
 // then this release again), and the root's tree runs nothing for either architect to hear of.
@@ -1491,7 +1491,7 @@ func (e *Engine) eachWaitingRoot(ctx context.Context, tx pgx.Tx, gates []record.
 // (openPendingBasis), whose place in the ancestor's event log the open step keeps as its approval,
 // so a changes request older than it passes nothing on (BasisChangesRequest); it ends the wait
 // (endPendingBasis), and the end reaches the ancestor's architect even where the ancestor is a
-// root whose tree lingers (queueRestingEnded); or it logs why it changes nothing. The daemon's own
+// root that has left the workflow (queueRestingEnded); or it logs why it changes nothing. The daemon's own
 // store is read for the ancestor's acceptance only where the verdict asks it, as the seed reads it
 // (record.SeedAcceptance), and a status the daemon has queued a set-back of its own over accepts
 // nothing, as Dispatch's read of it or as the copy's (record.ReassertedStatuses): the daemon

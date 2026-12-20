@@ -267,7 +267,6 @@ func relayOfParked(t *testing.T, pool *pgxpool.Pool, steps []record.DesignStep, 
 	if !ok {
 		t.Fatalf("a %s notice is no spec decision", notice.Kind)
 	}
-	until := time.Date(2026, 9, 24, 0, 0, 0, 0, time.UTC)
 	parked := record.Issue{Key: issue, Tree: issue, Project: "LEGION", Title: "parked", Phase: phase.Done, Generation: 4, Status: "backlog",
 		DispatchStatus: "backlog", Rank: "U"}
 	var outcome record.RelayOutcome

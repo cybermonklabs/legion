@@ -411,8 +411,7 @@ func TestTheBoundsHoldAcrossARestartOfTheDaemon(t *testing.T) {
 	}
 }
 
-// An issue the daemon does not record, and one whose tree lingers after leaving the workflow,
-// write nothing: there is nobody in such a tree to act on the notice.
+// An issue the daemon does not record writes nothing: there is nobody to act on the notice.
 func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newVolumeRig(t)
@@ -420,17 +419,6 @@ func TestAVolumeReportOfAnIssueNobodyRunsWritesNothing(t *testing.T) {
 	rig.apply("volume-unknown", intake.VolumeNearFull{Issue: "LEGION-999", PodUID: volumePod, Report: fullSweep()})
 	if rows := outboxRows(t, rig.pool); rows != 0 {
 		t.Fatalf("the outbox holds %d rows for an issue the daemon does not record, want none", rows)
-	}
-
-	// The tree's own linger, as the close writes it: the root is done and holds a linger_until,
-	// which is what record.TreeLingers reads.
-	lingering := issueRecord(t, rig.pool, "LEGION-208")
-	until := volumeAt.Add(time.Hour)
-	lingering.Status, lingering.LingerUntil = "done", &until
-	seedAt(t, rig.pool, *lingering, phase.Done)
-	rig.report(t, fullSweep())
-	if rows := outboxRows(t, rig.pool); rows != 0 {
-		t.Fatalf("the outbox holds %d rows for a lingering tree, want none", rows)
 	}
 }
 

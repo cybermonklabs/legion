@@ -27,8 +27,8 @@ import (
 // marks of what the attestation told, the open children, the work
 // beneath and the resting roots that hold its retro, and, for the task the event names, its pull
 // request, the issue's linked pull requests, its implementer and a merger's receipt; the issue's
-// open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
-// than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
+// open runs of every generation (OpenRuns), whether its tree runs nothing yet (TreeWaits, read from
+// the tree's root at each Load, never kept), its waits for an
 // agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
 // its task held before its retro (settleSubject); and,
 // from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left

@@ -218,11 +218,11 @@ func TestApplyFactReleasesSlotWhenDispatchLeavesActiveSetAndPromotesHead(t *test
 	}
 }
 
-// A lingering or closed root set back to todo is re-admitted as a new generation. It runs through
-// the real workflow engine, which applies every Dispatch issue fact before admission sees it: an
-// engine that records the todo itself leaves admission nothing to re-admit, and the old tree's
-// linger deadline then stops the new architect.
-func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
+// A closed root set back to todo is re-admitted as a new generation. It runs through the real
+// workflow engine, which applies every Dispatch issue fact before admission sees it: an engine that
+// records the todo itself leaves admission nothing to re-admit, and a tree close of the old
+// generation then stops the new architect.
+func TestApplyFactReadmitsAClosedRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -253,9 +253,9 @@ func TestApplyFactReadmitsLingeringRootAndIgnoresOwnStatusEcho(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: lingering.Key, Index: 0, AdmittedAt: fixedNow}})
 	assertEffects(t, pool, readmittedEffects)
 
-	// The previous generation's linger deadline is stale: it stops nothing in the new tree.
-	if _, err := applyRankedFact(t, context.Background(), pool, "timer", "old-linger", intake.TreeCloseDue{Issue: lingering.Key, Generation: 3}, engine, admission); err != nil {
-		t.Fatalf("ApplyFact old linger expiry: %v", err)
+	// A tree close of the previous generation is stale: it stops nothing in the new tree.
+	if _, err := applyRankedFact(t, context.Background(), pool, "timer", "old-close", intake.TreeCloseDue{Issue: lingering.Key, Generation: 3}, engine, admission); err != nil {
+		t.Fatalf("ApplyFact old tree close: %v", err)
 	}
 	assertEffects(t, pool, readmittedEffects)
 }
@@ -376,9 +376,9 @@ func TestAResumedMergerIsToldNoApprovedHeadAcrossGenerations(t *testing.T) {
 	})
 }
 
-// A tree's linger disarms every member's open pull request, and its re-admission clears the old
-// generation's handoffs, the merger's READY among them. A child the tree left awaiting its merge
-// would then wait with nothing armed and no READY to arm, and nothing would move it, so
+// A tree's close stops every member, and its re-admission clears the old generation's handoffs,
+// the merger's READY among them. A child the tree left awaiting its merge would then wait with no
+// READY to act on, and nothing would move it, so
 // re-admission sends it back to merging and starts its merger there, to build a READY for the new
 // run.
 func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
@@ -424,12 +424,12 @@ func TestReadmissionSendsAnAwaitingChildWithNoREADYBackToMerging(t *testing.T) {
 }
 
 // A merge is the one fact GitHub never sends again, and a child whose READY was posted can be
-// merged after its root closed. The lingering tree starts no phase worker, and the merge stands
-// the child in verifying, where it waits for the checks of its goal: it is not done, no worker or
-// look starts, and it retires nobody. Re-admission, which clears the tree's generation (merged
-// pull requests, gates, handoffs) and starts a role only for a phase one works, starts nobody for
-// the child, since no role works verifying.
-func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
+// merged after its root closed. The closed tree starts no phase worker, and the merge stands the
+// child in verifying, where it waits for the checks of its goal: it is not done, no worker or look
+// starts, and it retires nobody. Re-admission, which clears the tree's generation (merged pull
+// requests, gates, handoffs) and starts a role only for a phase one works, starts nobody for the
+// child, since no role works verifying.
+func TestAMergeAfterTheTreeClosedStandsTheChildInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -467,10 +467,10 @@ func TestAMergeWhileTheTreeLingersStandsTheChildInVerifying(t *testing.T) {
 		t.Fatalf("ApplyFact merge: %v", err)
 	}
 	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || got.Status != "testing" || len(starts) != 0 {
-		t.Fatalf("the merged child while its tree lingers = %s/%s with starts %v, want verifying/testing with none", got.Phase, got.Status, starts)
+		t.Fatalf("the merged child after its tree closed = %s/%s with starts %v, want verifying/testing with none", got.Phase, got.Status, starts)
 	}
 	if got := superviseOps(t, pool, "LEGION-209", "issue_close"); got != 0 {
-		t.Fatalf("issue_close rows of the lingering member = %d, want none: the tree's close retires its claims", got)
+		t.Fatalf("issue_close rows of the closed tree's member = %d, want none: the tree's close retires its claims", got)
 	}
 	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: root.Rank, HandedOver: handed}, engine)
 	if got, starts := issue(t, pool, "LEGION-209"), childStarts(); got.Phase != phase.Verifying || len(starts) != 0 {
@@ -488,9 +488,10 @@ func superviseOps(t *testing.T, pool *pgxpool.Pool, issue, op string) int {
 	return count
 }
 
-// A re-admitted root that waits for a slot no longer lingers, so a fact in that window can move a
-// child and start its worker. The root's promotion then starts its mid-phase children: a child's
-// worker is started unless the newest of its role's operations that will still act is a start.
+// A re-admitted root that waits for a slot is in the workflow again, so a fact in that window can
+// move a child and start its worker. The root's promotion then starts its mid-phase children: a
+// child's worker is started unless the newest of its role's operations that will still act is a
+// start.
 // Each row is the child tester's outbox and claim when the root is promoted, and how many starts
 // the promotion adds: a second start would give the same task twice, and a missing one leaves the
 // child mid-phase with nobody working it once a queued stop suspends its worker.
@@ -535,7 +536,7 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 			s.enqueue("suspend", 1)
 			s.enqueue("start", 1)
 		}, want: 0},
-		{name: "a live claim with the ended linger's tree close still queued", setup: func(s seed) {
+		{name: "a live claim with the closed generation's tree close still queued", setup: func(s seed) {
 			s.claim("working", 1, 0)
 			s.enqueue("tree_close", 1)
 		}, want: 0},
@@ -646,7 +647,7 @@ func TestPromotionStartsAChildUnlessItsWorkerIsStartedForTheRun(t *testing.T) {
 					case "start":
 						payload.Phase, payload.Task = child.Phase, resumeTaskOf(t, pool, engine, child.Key)
 					case "tree_close":
-						// The close of the linger the re-admission ended: the root's generation 1.
+						// The close of the tree the re-admission reopened: the root's generation 1.
 						payload.RootGeneration = 1
 					}
 					return enqueueRequest(payload)
@@ -864,23 +865,23 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 // tree (decision 11; the shipped admitOnTodo) and needs no label of its own. The workflow
 // re-enters it, and the waiting line starts the child's next generation under the open gate once
 // a slot of its own is free, and with it the child's own architect, which every child's first
-// phase start starts (workflow.Engine.StartFirstPhase); its tree stays the tree's. Under a
-// lingering tree the child is an orphan, and admission admits it as a root of its own, as the
-// shipped daemon does — handed to Legion by its label, as every root is.
+// phase start starts (workflow.Engine.StartFirstPhase); its tree stays the tree's. Under a closed
+// tree the child is an orphan, and admission admits it as a root of its own, as the shipped daemon
+// does — handed to Legion by its label, as every root is.
 //
 // The tree's architect hears twice about the live-tree re-entry, and the two sentences are
 // different: the re-entry says the child is todo and runs again (workflow.ChildReenteredNotice),
 // and the start says it has begun its first phase (workflow.ChildStartedNotice). They are two
 // events now that a child starts at its slot rather than at its re-entry, and each is told once.
-func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *testing.T) {
+func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfAClosedOne(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
-		lingering  bool
+		closed     bool
 		handedOver bool
 	}{
 		{name: "live tree"},
-		{name: "lingering tree", lingering: true, handedOver: handed},
+		{name: "closed tree", closed: true, handedOver: handed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -896,7 +897,7 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 					t.Fatalf("read root: %v", err)
 				}
 				rootIssue.Phase = phase.Implementing
-				if tc.lingering {
+				if tc.closed {
 					rootIssue.Phase, rootIssue.Status = phase.Done, "done"
 					if err := records.ReleaseSlot(ctx, tx, root); err != nil {
 						t.Fatalf("release root slot: %v", err)
@@ -929,7 +930,7 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfALingeringOne(t *test
 					told++
 				}
 			}
-			if !tc.lingering {
+			if !tc.closed {
 				if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 2 {
 					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning again in tree %s as the child's generation 2, its own architect started with its first phase, and the tree's architect told of the re-entry and of the start", reopened, architectStarts, told, root)
 				}
@@ -1016,9 +1017,9 @@ func TestReconcileNeverReadmitsAChildAsARoot(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: "LEGION-1", Index: 0, AdmittedAt: fixedNow}})
 }
 
-// The boot read re-admits a lingering root the human set back to todo while the daemon was down,
-// exactly as the live event does: a new generation, admitted, its linger cleared.
-func TestReconcileReadmitsALingeringRootSetBackToTodo(t *testing.T) {
+// The boot read re-admits a closed root the human set back to todo while the daemon was down,
+// exactly as the live event does: a new generation, admitted.
+func TestReconcileReadmitsAClosedRootSetBackToTodo(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))

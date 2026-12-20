@@ -679,7 +679,7 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
 // replaced by this merge (closeEarlierCheck). Both entries into verifying from a merge take it, the
-// table's (enterVerifying) and a lingering tree's (closeMerged). It answers the change's end
+// table's (enterVerifying) and a merge GitHub reports (closeMerged). It answers the change's end
 // (changeMerged), nil where the merge ended no open change.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue

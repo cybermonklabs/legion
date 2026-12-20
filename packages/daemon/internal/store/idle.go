@@ -321,12 +321,12 @@ func issueKeys(rows pgx.Rows) ([]string, error) {
 //
 // outOfWorkflow is the workflow's list of statuses that take an issue out of it
 // (record.OutOfWorkflowStatuses), which the store does not restate: the gate every other path
-// reads is a Go predicate (pods.InWorkflowNotLingering) and a select cannot call one, so the
-// rule arrives as a list and the filter is this statement's three conditions per row — the
-// status outside that list, the phase short of done, and no linger — or a pod still used by
-// an open production check or eligible retro.
+// reads is a Go predicate (pods.StillTheWorkflows) and a select cannot call one, so the
+// rule arrives as a list and the filter is this statement's conditions per row — the issue's
+// status and its root's outside that list, and both their phases short of done — or a pod still
+// used by an open production check or eligible retro.
 //
-// Those three conditions are what the filter is for, since the claim states alone would answer
+// Those conditions are what the filter is for, since the claim states alone would answer
 // every issue of the deployment whose roles ever stopped. Every candidate costs one read-only
 // snapshot of ReleaseIdleIssue, and a candidate whose decision writes rows also one transaction
 // under the daemon's global fact serializer (treelifecycle.Serialize,

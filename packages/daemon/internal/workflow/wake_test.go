@@ -1119,18 +1119,16 @@ func TestAnArchitectGetsNoBackstop(t *testing.T) {
 	}
 }
 
-// R8: a linger, a park and a close each take the issue out of the workflow or stop its tree, and
-// a wake of any kind then does nothing.
+// R8: a park and a close each take the issue out of the workflow and stop its tree, and a wake of
+// any kind then does nothing.
 func TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow(t *testing.T) {
 	t.Parallel()
-	lingerUntil := wakeAt.Add(time.Hour)
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
 	}{
 		{name: "a park", issue: record.Issue{Status: "backlog", Phase: phase.Implementing}},
 		{name: "a close", issue: record.Issue{Status: "done", Phase: phase.Done}},
-		{name: "a linger", issue: record.Issue{Status: "in_progress", Phase: phase.Done}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -1168,7 +1166,7 @@ func TestAWakeDoesNothingOnceAnOperatorTookTheClaimOver(t *testing.T) {
 	}
 }
 
-// R8: a daemon suspension — a linger, a park, a close or a hand-over — takes a released claim
+// R8: a daemon suspension — a park or a close — takes a released claim
 // over the same way, and a wake then does nothing either.
 func TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver(t *testing.T) {
 	t.Parallel()
@@ -1545,13 +1543,11 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 		})
 	}
 
-	lingerUntil := wakeAt.Add(time.Hour)
 	for _, tc := range []struct {
 		name  string
 		issue record.Issue
 	}{
 		{"its issue left the workflow", record.Issue{Status: "backlog", Phase: phase.Implementing}},
-		{"its tree lingers", record.Issue{Status: "in_progress", Phase: phase.Done}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newWakeRig(t)
@@ -1597,8 +1593,8 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 	})
 
 	architectToken := treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
-	// closedTree is the root LEGION-208 closed with its tree lingering and its own retro after the
-	// close open, its architect's claim suspended by source.
+	// closedTree is the root LEGION-208 closed with its own retro after the close open, its
+	// architect's claim suspended by source.
 	closedTree := func(t *testing.T, source supervise.SuspendSource) *retroRig {
 		t.Helper()
 		r := newRetroRig(t)
@@ -1606,7 +1602,7 @@ func TestARoleMessageWakesARootArchitectItsOwnExitSuspended(t *testing.T) {
 		r.root(t, phase.Admitted)
 		r.runTo(t, "LEGION-208", phase.Implementing)
 		r.person(t, "LEGION-208", "done")
-		lingering(t, r.pool, "LEGION-208")
+		rootLeft(t, r.pool, "LEGION-208")
 		seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", string(source), "session-architect")
 		return r
 	}

@@ -77,8 +77,8 @@ func lastStartRow(run record.RoleRun) int64 {
 // first, so past one only a newer queued start for current counts. With none, a queued start for
 // current counts, and so does a claim of root's tree that may have a process: a live one, or one
 // whose launch is uncertain holding current's task for generation undelivered or unconfirmed (the
-// task its start gave it). No start acts while the tree lingers, and the tree's close queues a
-// suspend of every claim, so such a claim was started since the tree ran again. A claim still in
+// task its start gave it). No start acts while the tree is closed, and the root's leave queues a
+// suspend of every claim (stopTree), so such a claim was started since the tree ran again. A claim still in
 // another tree was not: a carried child's role whose turn in its old tree has not ended is live
 // there, and promotion starts it, a start that waits until the claim has stopped in that tree (the
 // outbox's stopElsewhere) and then resumes it in this one. A failed, retired, suspended or queued

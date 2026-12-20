@@ -1,25 +1,15 @@
 package admit
 
 import (
-	"context"
-	"io"
-	"log/slog"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A fact built from what Dispatch sent replaces the stored priority, null included; a fact the
-// daemon builds from its own record keeps it. These are the two daemon-built paths of admission:
-// the outbox's consumption of a hand-over, and the held summary a newer event refreshes.
-
-// The outbox's consumption of a hand-over re-admits the child from its own record, which no
-// Dispatch observation of this run brought, so the child keeps the priority that record holds.
+// daemon builds from its own record keeps it. The daemon-built path of admission these tests read
+// is the held summary a newer event refreshes.
 
 // A held, unrecorded key's summary is what release applies, and a newer event that creates no
 // record refreshes it (refreshHeldSummary): the summary takes that event's priority, a newer event
@@ -51,10 +41,10 @@ func TestAHeldSummaryTakesANewerEventsPriorityAndKeepsItsOwnAgainstAnOlderOne(t 
 	}
 }
 
-// The two daemon-built paths of admission keep the resolved priority, with its source, for an issue
+// The daemon-built path of admission keeps the resolved priority, with its source, for an issue
 // whose own priority is null, and a newer event's resolved priority replaces the held summary's,
 // a present null included (C1 of dispatch://INFRA-5636).
-func TestTheDaemonBuiltPathsOfAdmissionKeepAnInheritedPriority(t *testing.T) {
+func TestTheDaemonBuiltPathOfAdmissionKeepsAnInheritedPriority(t *testing.T) {
 	t.Parallel()
 	inherited := record.Resolved{Priority: record.P0, From: "OTHER-7", Known: true}
 	for _, tc := range []struct {

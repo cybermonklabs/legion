@@ -698,8 +698,8 @@ func TestATreeTakenBackIsNeitherHeldNorReportedBlockedOnALaterPass(t *testing.T)
 }
 
 // The whole path, with nothing seeded but a root in its slot: the opening of its design gate starts
-// its first phase, which marks it as having run; a person then moves it out of the workflow, and
-// its tree lingers; and set back to todo while Dispatch says it waits on an unfinished issue, it
+// its first phase, which marks it as having run; a person then moves it out of the workflow, which
+// closes its tree; and set back to todo while Dispatch says it waits on an unfinished issue, it
 // is re-admitted into a slot at once. Re-admission wrote no mark: the one the root's own run earned
 // is what exempts it.
 func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
@@ -726,16 +726,16 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 	}
 
 	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
-	if got := issue(t, pool, root); got.Phase != phase.Done || !got.Lingers() || !got.TakenBack {
-		t.Fatalf("the root out of the workflow = %#v, want it done, lingering and still marked", got)
+	if got := issue(t, pool, root); got.Phase != phase.Done || !got.TreeClosedAt(1) || !got.TakenBack {
+		t.Fatalf("the root out of the workflow = %#v, want it done, its tree closed at generation 1, and still marked", got)
 	}
 	assertSlots(t, pool, nil)
 
 	seedMirror(t, pool, blocker, "in_progress")
 	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo", blocker), admission.engine)
 
-	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack || got.Lingers() {
-		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked, not lingering", got)
+	if got := issue(t, pool, root); got.Generation != 2 || got.Phase != phase.Admitted || !got.TakenBack {
+		t.Fatalf("the tree taken back = %#v, want its next generation at admitted, still marked", got)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	assertWaiting(t, pool, nil)

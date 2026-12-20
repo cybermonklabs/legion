@@ -93,9 +93,8 @@ type DispatchIssue struct {
 	// or a listing's recovered status-change actor. The status change's sequence is at or below
 	// the listing's Seq; a later title edit by another author can advance that Seq without changing
 	// the status source. True means the source is the issue's daemon session, which tells the
-	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
-	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
-	// authority to confirm never-merged work.
+	// daemon's own status write from a user's or an untyped actor's. It supplies neither
+	// PersonActor nor authority to confirm never-merged work.
 	DaemonActor bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
 	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
@@ -3532,9 +3531,10 @@ func RetryOfHeldParentUntilTreeRuns(issue string, from phase.Phase, tree string,
 
 // HeldParentWaitsForTree says why issue, a parent held before its retro that no issue holds any
 // longer, still waits: what it waits before (HeldParentWaitsBefore, by from, the phase its hold is
-// from) waits only for its tree, tree, to run. The tree lingers after its root left the workflow,
-// where lingers says so, and otherwise its root waits in the line for the tree to be opened. The
-// reopen or the promotion that runs the tree starts what the hold holds.
+// from) waits only for its tree, tree, to run. Where lingers says so, the message says the tree
+// lingers after its root left the workflow; its one source, record.TreeLingers, answers false, so
+// the message says the root waits in the line for the tree to be opened. The reopen or the
+// promotion that runs the tree starts what the hold holds.
 func HeldParentWaitsForTree(issue string, from phase.Phase, tree string, lingers bool) string {
 	before := HeldParentWaitsBefore(from)
 	waits := fmt.Sprintf("its tree %s waits in the line to be opened, and Legion starts %s once the tree runs", tree, before)

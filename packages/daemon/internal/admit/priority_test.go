@@ -95,7 +95,7 @@ func TestTheBootListingRecordsTheIssuesPriority(t *testing.T) {
 	}
 }
 
-// A lingering root a person sets back to todo is re-admitted as a new generation that takes the
+// A closed root a person sets back to todo is re-admitted as a new generation that takes the
 // priority its todo shows, as it takes the todo's rank.
 func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	t.Parallel()
@@ -103,7 +103,6 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := priorityEngine()
 	const key = "LEGION-LINGER"
-	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
 		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LastDispatchSeq: 1})
 	// The root closed with no merge in its record: a person confirmed that its work never merged

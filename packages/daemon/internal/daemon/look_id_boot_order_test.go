@@ -115,7 +115,7 @@ func TestTheBootGivesTheChecksTheirGenerationsBeforeTheListingsLeaves(t *testing
 	}
 	records := record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	opened, lingers, wake := now.Add(-72*time.Hour), now.Add(24*time.Hour), now.Add(24*time.Hour)
+	opened, wake := now.Add(-72*time.Hour), now.Add(24*time.Hour)
 	issue := func(key, tree string, parent *string, at phase.Phase, generation uint64, status, rank string) record.Issue {
 		return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: project, Tree: tree, Parent: parent,
 			Title: key, Phase: at, Generation: generation, Status: status, DispatchStatus: status, HandedOver: parent == nil, Rank: rank, LastDispatchSeq: 2}

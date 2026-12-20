@@ -1,14 +1,11 @@
 package admit
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"reflect"
-	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -110,8 +107,8 @@ func TestAMergedRootWaitsForItsChildrenAndClosesWhenTheLastLeaves(t *testing.T) 
 }
 
 // Every phase carries into the tree of its own a person's labelled todo gives a closed tree's
-// child. The child is a new root generation, but its gate,
-// pull request head, phase rows and phase itself stay intact; promotion starts the architect and the
+// child. The child is a new root generation, but its gate, pull request head, phase rows and phase
+// itself stay intact; promotion starts the architect and the
 // role that owns a worked phase. A child in accepting waits on its architect, now its own tree's,
 // which promotion starts with no phase named, and no phase worker. Every phase resumes as itself
 // (workflow.ResumePhase): the merger merges, so a carried merging child's merger is started again
@@ -144,7 +141,6 @@ func TestAHandedOverChildCarriesItsPhaseGateAndPullRequest(t *testing.T) {
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child, artifact = "LEGION-208", "LEGION-209", "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			until := fixedNow.Add(time.Hour)
 			parent := root
 			var reviewedClaim claim.Token
 			inTx(t, pool, func(tx pgx.Tx) {
@@ -312,7 +308,7 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 			const otherHead = "2222222222222222222222222222222222222222"
 			const role claim.Role = "critic"
 			ownerA, ownerB := agentToken(t, child, "p"), agentToken(t, child, "q")
-			until, parent := fixedNow.Add(time.Hour), root
+			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "carried-plan",
 					Source: record.PlanSourceOwner, GivenBy: architectToken(t, root), GivenAt: fixedNow.Add(-time.Hour)}
@@ -472,18 +468,17 @@ func TestAHandedOverLegacyReviewHistoryKeepsItsProvenTask(t *testing.T) {
 	}
 }
 
-// A child carries its old root's gate when the root has one. A root reopened in its linger has its
-// gate cleared with the generation, so a second close hands its children over with none. Such a
-// child still carries its phase and pull request, but is not marked carried: its architect's
-// catch-up does not forbid register_gate, so it registers its own spec as a fresh root's does, the
-// gate its READY needs.
+// A child carries its old root's gate when the root has one. A root re-admitted after its close has
+// its gate cleared with the generation, so a child a person labels out of its next close carries
+// none. Such a child still carries its phase and pull request, but is not marked carried: its
+// architect's catch-up does not forbid register_gate, so it registers its own spec as a fresh
+// root's does, the gate its READY needs.
 func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -520,8 +515,8 @@ func TestAHandedOverChildWithNoGateToCarryIsNotMarkedCarried(t *testing.T) {
 	}
 }
 
-// A root a hand-over created is told so in its architect's catch-up, whether or not it carried a
-// gate: `handed_over`, since its workers already run their phases and the architect must not
+// A root a carried orphan became is told so in its architect's catch-up, whether or not it carried
+// a gate: `handed_over`, since its workers already run their phases and the architect must not
 // decompose the tree anew (section 2 of its skill). `carried` says the gate came with it, so it
 // registers no spec; a root without it registers its own, and still starts nothing on that gate's
 // approval.
@@ -541,7 +536,6 @@ func TestAHandedOverRootsCatchUpSaysHandedOverAndWhetherItCarriedAGate(t *testin
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -595,7 +589,6 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
 			const root, child = "LEGION-208", "LEGION-209"
-			until := fixedNow.Add(time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
@@ -667,15 +660,11 @@ func phaseStarts(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role
 	return starts
 }
 
-// A root's reopen can commit after the outbox handed its child to Dispatch but before the daemon
-// consumes that event. The durable hand-over fence then rejects the stale daemon todo inside intake:
-// the child stays in the reopened root's tree, and the daemon reasserts its phase status instead of
-// re-entering it or making it an orphan.
-// A child left mid-run by a root that closed before hand-overs existed has no fence: its tree's
-// cleanup confirmed with it still in retro, its pull request open. A person handing it to Legion
-// (todo with the label) admits it as an orphan, and that orphan carries its state as a hand-over
-// does: its own tree at a new generation, still in retro with the pull request, its implementer
-// started there and its architect told it is carried. A child that never started a phase (still
+// A child left mid-run by a closed root: its tree's cleanup confirmed with it still in retro, its
+// pull request open. A person handing it to Legion (todo with the label) admits it as an orphan,
+// and that orphan carries its state: its own tree at a new generation, still in retro with the pull
+// request, its implementer started there and its architect told it is carried. A child that never
+// started a phase (still
 // admitted under the old root's unopened gate) has nothing to carry: it is admitted fresh, with no
 // copied gate and no carried mark, so its architect registers its own spec.
 func TestAStrandedMidRunChildHandedToLegionByAPersonCarriesItsState(t *testing.T) {

@@ -17,9 +17,9 @@ import (
 // operator's, and its generation started a run) gets an open run there
 // (record.Store.OpenUncountedStep), with the claim and the moment its start would have named
 // (upgradedStart). Each task of an issue's run is read on its own scope (scopesOn), each
-// task's step its own. So a member of a lingering or closed tree, and every issue of a tree whose
-// root waits for the promotion that opens it — a root a hand-over carried in, and the members of a
-// tree admitted again — get none. It queues no record: the run reaches Dispatch with its end,
+// task's step its own. So every issue of a tree whose root waits for the promotion that opens it
+// — a root a carry brought in, and the members of a tree admitted again — gets none. It queues
+// no record: the run reaches Dispatch with its end,
 // as an uncounted run's end does (endStep). A merge GitHub made before any merger started gets no
 // run, as at its move into merging (startNamedStep): the boot writes the whole record of such a
 // merge the release before left in merging, and nothing for one into another issue's branch
@@ -55,7 +55,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		}
 	}
 	read := func(key string) (*record.Issue, error) { return e.store.Issue(ctx, tx, key) }
-	// No fact runs at the boot, so no linger is closed by one (mergeCanLand).
+	// No fact runs at the boot, so the end rule reads the runs of none (booting).
 	booting := &factRuns{}
 	opened := 0
 	for _, issue := range issues {

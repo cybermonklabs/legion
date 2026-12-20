@@ -5,7 +5,6 @@ import (
 	"io"
 	"log/slog"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -91,16 +90,15 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	})
 }
 
-// A hand-over carries a copy of every step of its old root's gate, each keeping its own step, so
-// a tree gated on several steps arrives approved on each of them as the old root was, and the new
-// root's phases run on from where the old tree left them.
-func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
+// A carried orphan takes a copy of every step of its old root's gate, each keeping its own step,
+// so a tree gated on several steps arrives approved on each of them as the old root was, and the
+// new root's phases run on from where the old tree left them.
+func TestGatedStepsCarryEveryStepToACarriedOrphan(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	const root, child = "LEGION-208", "LEGION-209"
-	until := fixedNow.Add(time.Hour)
 	parent := root
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()
@@ -114,7 +112,6 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 				ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(2)}),
 			records.PutGate(context.Background(), tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec,
 				ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)}),
-			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 		} {
 			if put != nil {
 				t.Fatalf("seed: %v", put)
@@ -122,11 +119,11 @@ func TestGatedStepsCarryEveryStepToAHandedOverChild(t *testing.T) {
 		}
 	})
 
-	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true}, admission.engine)
 
 	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Merging {
-		t.Fatalf("the handed-over child = %#v, want its own tree at generation 2, still merging", got)
+		t.Fatalf("the labelled child = %#v, want its own tree at generation 2, still merging", got)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
 		records := record.NewStore()

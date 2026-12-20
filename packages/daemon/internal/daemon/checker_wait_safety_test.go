@@ -14,13 +14,13 @@ import (
 )
 
 // TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod keeps a waiting checker's pod for
-// another role's turn and for unpushed work, in each standing. In a done issue and a lingering
-// tree only the open check makes the pod the release's, so a suspension the operator or the
-// controller holds over that other role keeps the pod too, until its holder resumes the role, and
-// the release takes the pod after that.
+// another role's turn and for unpushed work, in each standing. In a done issue only the open check
+// makes the pod the release's, so a suspension the operator or the controller holds over that
+// other role keeps the pod too, until its holder resumes the role, and the release takes the pod
+// after that.
 func TestAWaitingCheckerKeepsUnpushedWorkAndAnotherActiveRolesPod(t *testing.T) {
 	t.Parallel()
-	names := []string{"verifying", "done", "lingering", "done-controller", "lingering-controller"}
+	names := []string{"verifying", "done", "done-controller"}
 	plans := map[string]idleRigPlan{}
 	for _, name := range names {
 		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}

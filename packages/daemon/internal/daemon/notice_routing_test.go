@@ -143,14 +143,13 @@ func (p *holderPublisher) keptCopies() []outboxPublish {
 }
 
 // noticeTree records a root, its child and the child's child, all of tree LEGION-1, and returns
-// the root's record as it wrote it.
-func noticeTree(t *testing.T, pool *store.Pool, records record.Store, lingers bool) record.Issue {
+// the root's record as it wrote it. closed records the root closed, out of the workflow.
+func noticeTree(t *testing.T, pool *store.Pool, records record.Store, closed bool) record.Issue {
 	t.Helper()
 	root, child := "LEGION-1", "LEGION-2"
 	rootIssue := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Title: "Root", Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-	if lingers {
-		until := time.Now().Add(time.Hour)
-		rootIssue.Phase, rootIssue.Status, rootIssue.LingerUntil = phase.Done, "done", &until
+	if closed {
+		rootIssue.Phase, rootIssue.Status = phase.Done, "done"
 	}
 	putOutboxIssue(t, pool, records, rootIssue)
 	putOutboxIssue(t, pool, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root, Parent: &root, Title: "Child", Phase: phase.Planning, Generation: 1, Status: "in_progress"})

@@ -2084,7 +2084,7 @@ func TestLoadForValidationRefusesTheOperatorRouteWithItsAccountUnfilled(t *testi
 
 // A daemon outside the cluster, with placeholder hosts for Dispatch, the Envoy listener, and NATS,
 // drives namespace legion from a private address through the restricted role's kubeconfig and
-// context, with the gate off, a linger of 0.3 hours, and pods routed to middleman by the operator
+// context, with the gate off, and pods routed to middleman by the operator
 // pod fixture. Its sessions are in the session database every `runtime: kubernetes` deployment
 // names (session_store, session_dsn_secret). No node selector and no requests: the pool's floor
 // sizes the node.

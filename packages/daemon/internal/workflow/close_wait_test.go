@@ -391,8 +391,9 @@ func TestAMergeInRetroWaitsWhenTheIssueReachesMerging(t *testing.T) {
 }
 
 // From verifying, a fresh read of all passes, with the production check of the issue's generation
-// recorded at the newest merge, closes the issue: done in Dispatch, its tree lingers, and the close
-// is marked as one on its checks.
+// recorded at the newest merge, closes the issue: done in Dispatch, and the close is marked as one
+// on its checks. The root's leave queues no tree close row: no linger is armed, and the check,
+// closed already, queues none (checkClosed).
 func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
@@ -401,8 +402,8 @@ func TestAReadOfAllPassesClosesTheIssue(t *testing.T) {
 	rig.seedCheck(waitRoot, waitGeneration, waitRootMerge, record.CheckRecorded)
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	closedOnChecks(t, rig, waitRoot)
-	if got := rig.rows(waitRoot, "linger_close"); got != 1 {
-		t.Fatalf("linger_close rows = %d, want the root's tree lingering", got)
+	if got := rig.rows(waitRoot, "linger_close"); got != 0 {
+		t.Fatalf("tree close rows = %d, want none: the root's close arms no deadline", got)
 	}
 }
 
@@ -455,26 +456,19 @@ func TestAMergeWithNothingToWaitForClosesAtTheRead(t *testing.T) {
 // entry into verifying: the architect withdraws a defect in merging, which stores the withdrawal
 // and queues nothing because a row already waits, the pull request merges before that row runs,
 // and the entry builds the wait afresh (waitOf). The entry keeps it, so the one version the row
-// writes names the withdrawn defect and its reason, and so does a lingering tree's merge, which
-// writes the wait on a path of its own (closeMerged).
+// writes names the withdrawn defect and its reason.
 func TestAWithdrawalMadeBeforeAMergeIsSaidInTheVersionAfterIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
-		linger  bool
 		merging func(rig *waitRig)
 	}{
 		{name: "a merge in merging", merging: func(rig *waitRig) { rig.seedRoot(phase.Merging, "retro") }},
-		{name: "a lingering tree's merge", linger: true, merging: func(rig *waitRig) { rig.seedRoot(phase.Merging, "retro") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newWaitRig(t, "")
 			tc.merging(rig)
-			if tc.linger {
-				issue := rig.issue(waitRoot)
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue) })
-			}
 			withdrawn := record.WaitWithdrawal{ID: 7, Text: "the retry never stops", Reason: "the retro fixed it", At: rig.now}
 			rig.withdrew(waitRoot, withdrawn)
 			rig.mergeRoot()
@@ -724,10 +718,9 @@ func TestTheLastChildsLeaveQueuesARead(t *testing.T) {
 	})
 }
 
-// A member of a lingering tree whose merge stood it in verifying closes on its checks there: the
-// close writes the member's done directly, as the lingering branch does, with child-closed to the
-// architect above it.
-func TestAMemberOfALingeringTreeClosesOnItsChecks(t *testing.T) {
+// A member of a tree whose root closed, whose merge stood it in verifying, closes on its checks
+// there: the close writes the member's done, with child-closed to the architect above it.
+func TestAMemberOfAClosedTreeClosesOnItsChecks(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
 	seedAt(t, rig.pool, record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",

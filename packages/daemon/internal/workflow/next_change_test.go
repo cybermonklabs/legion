@@ -2994,7 +2994,7 @@ func TestAProductionClaimFailureKeepsItsPendingWorkIdentity(t *testing.T) {
 // A delayed failure of look 1 cannot charge look 2 of the same opening or hold a later phase.
 // Nor can a failure naming a closed assessment, another merge's check, the check the change
 // started from, an unknown opening or another claim. Each leaves the assessment and phase alone.
-// The active issue's architect is told which look failed, but parked and lingering exits stay silent.
+// The active issue's architect is told which look failed, but a parked exit stays silent.
 // Pending non-look work owns its failure; a served phase also owns it with no pending delivery.
 func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 	t.Parallel()
@@ -3062,11 +3062,6 @@ func TestAReassessmentFailureCannotBeAttributedToOtherWork(t *testing.T) {
 		{name: "a parked change", want: phase.Done, quiet: true,
 			pending: func(_ *testing.T, rig *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
 				rig.standIn(waitRoot, phase.Done, "done")
-				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
-			}},
-		{name: "a lingering tree", want: phase.Planning, quiet: true,
-			pending: func(t *testing.T, rig *waitRig, origin record.ProductionCheck, _ supervise.CheckLook) *supervise.Delivery {
-				lingerTree(t, rig)
 				return &supervise.Delivery{CheckLook: supervise.CheckLook{Look: origin.Looks, OpenedAt: origin.OpenedAt}}
 			}},
 		{name: "a served phase with no pending delivery", want: phase.Held,

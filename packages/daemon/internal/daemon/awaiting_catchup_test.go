@@ -1735,6 +1735,7 @@ func TestAReadmittedRootsCatchUpReadsFromItsReadmission(t *testing.T) {
 	pool, w := catchUpRig(t, client, 1)
 	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		root := captureRoot(phase.Done, nil)
+		root.Status, root.DispatchStatus = "done", "done"
 		if _, err := seedIssueAt(ctx, tx, records, root, root.Phase); err != nil {
 			return err
 		}

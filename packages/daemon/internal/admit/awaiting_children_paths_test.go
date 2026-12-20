@@ -175,11 +175,11 @@ func TestTheMeasureReadsAWaitingParentAsAFirstPhaseChildrenWait(t *testing.T) {
 	})
 }
 
-// A root that waited in awaiting_children and that a person moved to the backlog lingers at done
-// with nothing held (workflow's leave), and a person's todo then re-admits it as a new generation
-// at admitted with no held start: the start it held went with the generation that held it. Its
-// first phase waits on its still open child under the children-first rule, as any re-admitted
-// root's does.
+// A root that waited in awaiting_children and that a person moved to the backlog leaves the
+// workflow at done with nothing held and its tree closed (workflow's leave), and a person's todo
+// then re-admits it as a new generation at admitted with no held start: the start it held went
+// with the generation that held it. Its first phase waits on its still open child under the
+// children-first rule, as any re-admitted root's does.
 func TestARootReadmittedFromTheBacklogHoldsNoStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -720,8 +720,8 @@ type Admission struct {
 	// stands in both lists until the pass that promotes it, which takes no second row.
 	Waiting []string `json:"waiting"`
 	// Trees is the root of every live tree the daemon judges (record.TreeLive), sorted by key: a
-	// tree whose lifecycle stands open under the workflow and does not linger, one whose root
-	// waits in the line, and one whose root waits on a person. A slot is no longer one per tree,
+	// tree whose root is in the workflow and whose lifecycle stands open under the workflow, one
+	// whose root waits in the line, and one whose root waits on a person. A slot is no longer one per tree,
 	// so a live tree can hold no slot at all — a root still waiting in the line for its tree to
 	// be opened holds none, and neither does a child of it — and `active` alone no longer tells
 	// a reader such as the controller which trees run. Never null; empty when no tree is live.
@@ -847,7 +847,7 @@ type Issue struct {
 	// Tree is the key of the root of the issue's tree, which equals Key on a root. Since a child
 	// holds a slot of its own, neither `admission.active` nor `admission.waiting` says any more
 	// which tree an issue belongs to, and a reader needs it to tell a child from a root and to
-	// find the members of a tree that lingers. Absent on an issue the workflow does not record
+	// find the members of a closed tree. Absent on an issue the workflow does not record
 	// (an operator's claim, Unrecorded), which stands in no tree.
 	Tree string `json:"tree,omitempty"`
 	// Rank is the issue's Dispatch board rank (record.Issue.Rank) and RootRank its tree root's.
@@ -856,7 +856,7 @@ type Issue struct {
 	RootRank string `json:"rootRank,omitempty"`
 	// TreeRuns is whether the tree this root roots is running under the workflow, as the daemon's
 	// own rule answers it (record.TreeRuns): its lifecycle stands open under the workflow, the
-	// root does not linger, and the root does not wait in the line for that tree to be opened
+	// root is in the workflow, and the root does not wait in the line for that tree to be opened
 	// (record.QueuedRoot). It is on every root the record holds of this daemon's project and on
 	// no other issue, since no other field of the record decides it in every case: a root a
 	// re-admission left at todo waiting for a slot runs nothing whatever its architect's claim

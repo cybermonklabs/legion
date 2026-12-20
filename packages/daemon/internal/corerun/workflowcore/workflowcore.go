@@ -116,12 +116,12 @@ type Engine interface {
 	// EndRun ends run, an open run of issue the core's settle found over, with the end the fact
 	// named for it, else stopped.
 	EndRun(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.Run) error
-	// TreeWaits says whether the issue's tree runs nothing yet for a cause other than its linger:
-	// its root waits in the line for the promotion that opens its tree, or the record holds no root.
+	// TreeWaits says whether the issue's tree runs nothing yet: its root is out of the workflow or
+	// waits in the line for the promotion that opens its tree, or the record holds no root.
 	TreeWaits(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
-	// MergeCannotLand says whether the issue's own merge can no longer land in its tree's linger
-	// (the engine's mergeCanLand false, from the fact the settle follows): the core reads it only
-	// for a merge run while the tree lingers (State.MergeCannotLand).
+	// MergeCannotLand is the core's read, for a merge run while its tree's Lingers input holds
+	// (State.MergeCannotLand), of whether the issue's own merge can no longer land. That input is
+	// false for every tree (record.TreeLingers), so the engine answers true and reads nothing more.
 	MergeCannotLand(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error)
 	// OpenFact and SettleFact hold an apply to the engine's rules over a whole fact, the end of each
 	// step's run it leaves over among them, without which the engine starts no step.

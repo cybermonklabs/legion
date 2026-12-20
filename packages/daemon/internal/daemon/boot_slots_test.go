@@ -203,10 +203,16 @@ const issueSlotsMigration = 20261103183833
 // database that lacks that column.
 const dispatchValueSequencesMigration = 20261120055717
 
+// noLingerMigration drops issues.linger_until and the handovers table
+// (20261219224228_no_linger), which earlier migrations read (issueSlotsMigration,
+// legacyReviewerRunsMigration). A store of a release before one of those is a store before it
+// too, so a test that withholds one withholds it as well, and Store.Migrate applies it last.
+const noLingerMigration = 20261219224228
+
 // preReleaseStore is a database of this test's own carrying every embedded migration except
-// issueSlotsMigration and dispatchValueSequencesMigration, each applied as Store.Migrate applies
-// it — the migration's SQL, the widening of schema_version for a timestamped version, and the
-// version row.
+// issueSlotsMigration, dispatchValueSequencesMigration and noLingerMigration, each applied as
+// Store.Migrate applies it — the migration's SQL, the widening of schema_version for a timestamped
+// version, and the version row.
 //
 // It withholds issueSlotsMigration rather than cutting the series at its version because the two
 // halves of a pre-release store are wanted at once: the schema must take this release's own
@@ -228,7 +234,7 @@ const dispatchValueSequencesMigration = 20261120055717
 // it from the schema that precedes it.
 func preReleaseStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, _ := storeWithholding(t, "legion_first_boot", issueSlotsMigration, dispatchValueSequencesMigration)
+	st, _ := storeWithholding(t, "legion_first_boot", issueSlotsMigration, dispatchValueSequencesMigration, noLingerMigration)
 	return st
 }
 
@@ -288,8 +294,10 @@ func applyMigrationsByHand(t *testing.T, st *store.Store, set []migrations.Migra
 // keeps working: the migration grants each of them the slot the new cap will ask it to hold,
 // even where that puts the project above its cap, so no turn is stopped by a deploy.
 //
-// What it must not grant is as much of the rule as what it must: an issue of a tree that
-// lingers has left the workflow and is started by nothing but its re-admission. The root that
+// What it must not grant is as much of the rule as what it must: an issue of a tree whose root
+// has closed has left the workflow and is started by nothing but its re-admission. The pre-release
+// store marks such a tree as its release did, with a linger deadline on its root, which the
+// release's last migration drops (noLingerMigration). The root that
 // waits in accepting while its children work, and the two in merging, are each granted a row,
 // because that is the rule the migration was written for — a merger merges the pull request
 // itself, so its phase is work — and the boot's own first pass takes those three rows back: an
@@ -314,8 +322,9 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	lingers := time.Now().UTC().Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		// A root whose architect is writing its spec, a running tree whose own root waits in
-		// accepting while its children work, and a tree that lingers after its close. Each
-		// root holds the one slot its tree held before the release, and no child holds any.
+		// accepting while its children work, and a tree whose root closed, which the release
+		// before marks with a linger deadline. Each root holds the one slot its tree held before
+		// the release, and no child holds any.
 		seeded := []record.Issue{
 			bootIssue(spec, spec, "in_progress", phase.Admitted),
 			bootIssue(running, running, "needs_review", phase.Accepting),

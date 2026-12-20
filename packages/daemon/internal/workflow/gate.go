@@ -1163,7 +1163,7 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // than the park: a person who approves a parked labelled root's spec wants it run, whoever parked
 // it and whether or not it ran before. An unrecorded root is queued by the write; a recorded root
 // whose tree finished is re-admitted by it as a new generation, as a person's own todo re-admits
-// one today, and its tree lingering or long closed makes no difference. A root whose tree is live
+// one today, however long its tree has been closed. A root whose tree is live
 // — its lifecycle stands open under the workflow, or it waits in the line for its tree to be
 // opened, or it waits on a person — is no handover, whatever Dispatch shows: its gate takes the
 // approval as today, and the park's own event, when the daemon applies it, takes the tree out
@@ -1202,9 +1202,9 @@ func gateFactOf(fact intake.DispatchArtifact) classify.GateFact {
 // event, a rename say, changes no status and leaves the approval queuing the root.
 //
 // dispatchArtifact ties its skip of the root's own gate to this decision, any outcome but
-// handoverNone, rather than to the tree being live: a lingering root that is not parked — closed
-// as done, or still in triage — is no handover and keeps today's behaviour, its gate taking the
-// event, so a reopen inside the linger sees the approvals given while it lingered.
+// handoverNone, rather than to the tree being live: a closed root that is not parked — closed as
+// done, or still in triage — is no handover and keeps today's behaviour, its gate taking the
+// event, so a reopen sees the approvals given while it was closed.
 func (e *Engine) personHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) (handoverDecision, error) {
 	if !fact.MayQueueHandover() {
 		return handoverDecision{}, nil

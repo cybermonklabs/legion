@@ -137,7 +137,7 @@ func TestOnlyAChildsOwnP0StartsItUnderARootOfEachPriority(t *testing.T) {
 
 // Every hold on a start but the cap stays for a P0 issue: a root without the legion label, a root
 // not in todo, a blocked_by link to an open issue, a closed design gate, an ancestor's hold, a
-// lingering tree and a paused project each keep a P0 issue out of a slot. Each case holds a free
+// closed tree and a paused project each keep a P0 issue out of a slot. Each case holds a free
 // P0 root beside the held one, which does start, so a case in which nothing started would read as
 // a pass that never ran; the paused project starts nothing, and starts both once its pause ends.
 func TestEveryHoldButTheCapStaysForAP0Issue(t *testing.T) {
@@ -167,10 +167,9 @@ func TestEveryHoldButTheCapStaysForAP0Issue(t *testing.T) {
 		{name: "an ancestor's hold", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			p0Queued(t, pool, held, "C", record.P0, func(issue *record.Issue) { issue.Ancestry = []string{"LEGION-1"} })
 		}},
-		{name: "a lingering tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
-			until := fixedNow.Add(time.Hour)
+		{name: "a closed tree", seed: func(t *testing.T, pool *pgxpool.Pool) {
 			putIssue(t, pool, record.Issue{Key: "LEGION-40", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Project: testProject, Title: "a lingering root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
+				Project: testProject, Title: "a closed root", Tree: "LEGION-40", Phase: phase.Done, Generation: 1, Status: "done",
 				Rank: "Bz", HandedOver: true, LastDispatchSeq: 1})
 			p0Member(t, pool, "LEGION-40", held, "C", phase.Admitted, "todo", record.P0)
 		}},
@@ -277,7 +276,6 @@ func TestAP0IssueThatComesBackTakesItsSlotAtAFullCap(t *testing.T) {
 		admission := quiet(t, 2)
 		p0Holder(t, pool, "LEGION-1", "A", record.P1)
 		p0Holder(t, pool, "LEGION-2", "B", record.P2)
-		until := fixedNow.Add(time.Hour)
 		putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
 			Title: key, Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "C", Priority: record.P0,
 			LastDispatchSeq: 1, HandedOver: true})

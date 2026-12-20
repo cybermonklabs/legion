@@ -5,7 +5,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -17,8 +16,8 @@ import (
 )
 
 // The tree a release here takes a member out of and the tree that takes it: closedTree's root is
-// finished with no linger left to run, which is the tree C4 of dispatch://INFRA-3107 calls
-// closed, and liveTree is the tree whose architect releases its members.
+// finished, which is the tree C4 of dispatch://INFRA-3107 calls closed, and liveTree is the tree
+// whose architect releases its members.
 const liveTree, liveTreeChild, closedTree = "LEGION-168", "LEGION-169", "LEGION-500"
 
 // closedTreeRepo is the repository the closed tree ran on, which is not the live tree's: an
@@ -27,13 +26,7 @@ const liveTree, liveTreeChild, closedTree = "LEGION-168", "LEGION-169", "LEGION-
 const closedTreeRepo, closedTreeBranch = "acme/tools", "release/v7.1"
 
 // closedRoot is a tree root the daemon starts no issue of again: finished (record.DoneStatus) at
-// the generation it closed on, with a linger deadline that has run out, which is the root whose
-// members another tree may take.
-//
-// The deadline is set rather than left nil because that is the shape every closed root has: the
-// close arms it (workflow's beginLinger) and nothing but a re-admission clears it, so a root
-// carrying none is one no close ever made. The route reads whether that linger is still running
-// (record.Lingering) rather than whether one was ever armed, and this is the case that proves it.
+// the generation it closed on, which is the root whose members another tree may take.
 func closedRoot(key string, generation uint64) record.Issue {
 	return record.Issue{Key: key, Repo: closedTreeRepo, DefaultBranch: closedTreeBranch, GitHubRepo: closedTreeRepo,
 		Project: testProject, Title: key, Tree: key, Phase: phase.Done, Generation: generation,
@@ -148,11 +141,10 @@ func seedClosedTreeAndItsTaker(t *testing.T, pool *pgxpool.Pool) string {
 // with the word tree_closed.
 //
 // The refusals the route keeps are read beside it: a member of a tree that is live is another
-// architect's work, in any phase, a member of a tree still in its linger, parked or closed, is its
-// own tree's to answer, a member that already started a phase is not covered, a member the
-// linger's hand-over made a root of its own stays one, and a member holding an admission slot is
-// work the daemon started, as is a parked tree's member with a record beneath it that holds one.
-// Each refuses the whole wave it stands in, which writes nothing at all.
+// architect's work, in any phase, a member that already started a phase is not covered, a member
+// an orphan's re-admission made a root of its own stays one, and a member holding an admission
+// slot is work the daemon started, as is a parked tree's member with a record beneath it that
+// holds one. Each refuses the whole wave it stands in, which writes nothing at all.
 func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("the release takes the members the architect named", func(t *testing.T) {
@@ -294,9 +286,9 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 					started.Phase, started.Status, started.DispatchStatus = phase.Implementing, "in_progress", "in_progress"
 					putIssue(t, pool, started)
 				}},
-			{name: "a member the hand-over made a root of its own", code: "CHILD_NOT_ADOPTABLE", reason: "it was handed over as a root of its own",
+			{name: "a member an orphan's re-admission made a root of its own", code: "CHILD_NOT_ADOPTABLE", reason: "it was handed over as a root of its own",
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					// The linger's hand-over made this one a tree of its own, which its
+					// A person's labelled todo made this one a tree of its own, which its
 					// re-admission recorded (record.Issue.HandedOverFrom); C4 leaves it one.
 					handed := treeMember(refused, refused, closedTree, "E1", 3)
 					handed.HandedOverFrom = closedTree
@@ -342,14 +334,14 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 	})
 }
 
-// A tree a person parked, its root in backlog with no linger left to run, gives up to another
-// tree's release the member the architect released, in any phase, with every record of the parked
-// tree beneath it, and keeps the rest of its records where they stand. Each record moved takes the
-// generation it had raised by one in the taking tree: one that is not todo stands parked at done,
-// which a todo runs again (the release writes that todo, past this fact), and a todo one enters
-// admitted. Each keeps the parent its own record carries, but the released member, which takes the
-// parent the release read. Nothing but the release moves them: until it comes, a pass leaves each
-// where it stands, held with the word tree_parked, and writes nothing to Dispatch.
+// A tree a person parked, its root in backlog, gives up to another tree's release the member the
+// architect released, in any phase, with every record of the parked tree beneath it, and keeps the
+// rest of its records where they stand. Each record moved takes the generation it had raised by one
+// in the taking tree: one that is not todo stands parked at done, which a todo runs again (the
+// release writes that todo, past this fact), and a todo one enters admitted. Each keeps the parent
+// its own record carries, but the released member, which takes the parent the release read.
+// Nothing but the release moves them: until it comes, a pass leaves each where it stands, held with
+// the word tree_parked, and writes nothing to Dispatch.
 func TestAParkedTreesMemberIsAdoptedWithTheRecordsBeneathIt(t *testing.T) {
 	t.Parallel()
 	const parkedTree, member, child, grandchild, sibling = "LEGION-700", "LEGION-701", "LEGION-702", "LEGION-703", "LEGION-704"

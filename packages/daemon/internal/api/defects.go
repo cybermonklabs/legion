@@ -79,7 +79,7 @@ func defectCheckInvalid(check string) string {
 // full commit id (DEFECT_HEAD_REQUIRED), and a check that is no block id (DEFECT_CHECK_INVALID).
 // The controller reports nothing, and a phase worker reports only on its own issue
 // (DEFECT_CALLER_NOT_ALLOWED). Who may report and when is judged under the fact lock
-// (DEFECT_BEFORE_LAST_STEP, DEFECT_CALLER_NOT_ALLOWED, DEFECT_ISSUE_CLOSED, TREE_LINGERING).
+// (DEFECT_BEFORE_LAST_STEP, DEFECT_CALLER_NOT_ALLOWED, DEFECT_ISSUE_CLOSED).
 func (s *server) reportDefect(w http.ResponseWriter, r *http.Request) {
 	var req DefectReportRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {

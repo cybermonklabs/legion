@@ -28,6 +28,27 @@ func seedMirror(t *testing.T, pool *pgxpool.Pool, key, status string, waits ...s
 	})
 }
 
+// seedMirrorChild writes what Dispatch says of a child filed under parent: its status and the
+// parent that makes it one of parent's open children (record.ChildWaitsOf's judgement reads the
+// pair).
+func seedMirrorChild(t *testing.T, pool *pgxpool.Pool, key, status, parent string) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: key, Project: "LEGION", Seq: 1,
+			Status: record.Carry(status), Parent: record.Carry(parent), Blockers: record.Carry[[]string](nil)})
+	})
+}
+
+// recordTheStatusAMoveShows records on the issue the status a person's move shows, which
+// admission writes when it runs behind the workflow handler (its recordObservation): a test that
+// drives the engine alone writes it itself.
+func recordTheStatusAMoveShows(t *testing.T, pool *pgxpool.Pool, key, status string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), "update issues set status = $2, dispatch_status = $2 where key = $1", key, status); err != nil {
+		t.Fatalf("record the status %s's move shows: %v", key, err)
+	}
+}
+
 // applyMirrored applies fact through the daemon's own handler order (daemon/workflow.go): the
 // mirror first, so the engine behind it reads the row this very event writes.
 func applyMirrored(t *testing.T, pool *pgxpool.Pool, engine *Engine, eventID string, fact intake.Fact) {
@@ -281,8 +302,8 @@ func TestAnUnblockedChildWaitsForItsTreesGate(t *testing.T) {
 // release for a wait takes the row its architect wrote the design in back (admit's
 // releaseSlotsForWaits, judged by blockers.waitsOf), marks it (record.Issue.ReleasedForWaitAt),
 // and the root stands in the line as an issue whose work came back, which nothing starts while
-// its blocker is open (record.LineWaitingOnIssue). A tree Legion took back after it finished and
-// lingered is no exception: blockers.Exempt, which names it, is the promotion's rule about what
+// its blocker is open (record.LineWaitingOnIssue). A tree Legion took back after it finished is
+// no exception: blockers.Exempt, which names it, is the promotion's rule about what
 // a candidate may start in spite of its links, and the release does not read it. Only three
 // roots keep their slot through such a wait, and neither case here is one of them
 // (blockers.waitsOf). This replaces an older test that said the root's first phase starts
@@ -294,7 +315,7 @@ func TestTheGateOpeningLeavesARootWaitingOnItsBlockerWithItsSlotGivenBack(t *tes
 		takenBack bool
 	}{
 		{name: "a root that took its slot before a blocker was added"},
-		{name: "a tree taken back after it finished and lingered", takenBack: true},
+		{name: "a tree taken back after it finished", takenBack: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -371,55 +392,10 @@ func TestThePhaseFinishedNoticeOutOfAdmittedCarriesNoRole(t *testing.T) {
 	}
 }
 
-// A child still waiting on an unfinished issue when its tree finishes is handed to Legion as a
-// root of its own, though it never started under its tree's design: its blockers outlive the
-// tree, and leaving it admitted inside a closed tree would park it for good. Its sibling, also
-// admitted but waiting on nothing, goes with it: the expiry decides by the member's own state —
-// in the workflow and never started — and not by what held it there (unfinishedHandOvers),
-// because nothing would start either of them where they stand. The sibling was waiting for a
-// slot its tree will never offer again, which the cap leaves an ordinary member doing because
-// it counts issues; left behind it would stand todo at admitted in a closed tree for good.
-func TestALingerHandsOverTheAdmittedChildThatStillWaits(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "a finished root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U"}, phase.Done)
-	seedAdmittedChild(t, pool, "LEGION-209")
-	seedAdmittedChild(t, pool, "LEGION-210")
-	seedMirror(t, pool, "LEGION-209", "todo", "LEGION-300")
-	seedMirror(t, pool, "LEGION-210", "todo", "LEGION-301")
-	seedMirror(t, pool, "LEGION-300", "in_progress")
-	seedMirror(t, pool, "LEGION-301", "done")
-
-	if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "timer", "linger:LEGION-208:4",
-		intake.TreeCloseDue{Issue: "LEGION-208", Generation: 4}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("ApplyFact the linger's expiry: %v", err)
-	}
-
-	if got := handoverFences(t, pool); len(got) != 2 || got[0] != "LEGION-209" || got[1] != "LEGION-210" {
-		t.Fatalf("hand-over fences = %v, want both admitted children's: neither would ever start where it stands", got)
-	}
-	// Each hand-over's one Dispatch write puts the child todo under the fence of this linger, as
-	// the outbox's drop guard and intake.Handover read it.
-	for _, child := range []string{"LEGION-209", "LEGION-210"} {
-		var writes int
-		if err := pool.QueryRow(t.Context(), `select count(*) from outbox where kind = 'dispatch_status' and issue = $1
-			and payload->>'status' = 'todo' and payload->>'observedStatus' = 'todo' and payload->>'kind' = 'hand-over'
-			and payload->>'handOverTree' = 'LEGION-208' and payload->>'handOverLinger' = '4'`, child).Scan(&writes); err != nil || writes != 1 {
-			t.Fatalf("%s's hand-over writes = %d, %v; want one fenced on LEGION-208's linger 4", child, writes, err)
-		}
-	}
-	var others int
-	if err := pool.QueryRow(t.Context(),
-		`select count(*) from outbox where kind = 'dispatch_status' and issue not in ('LEGION-209', 'LEGION-210')`).Scan(&others); err != nil || others != 0 {
-		t.Fatalf("status writes for another member = %d, %v; want none: the tree holds nobody else in the workflow", others, err)
-	}
-}
-
 // An issue's run earns its mark (record.Issue.TakenBack) as it moves into a phase of its own, and
 // the mark belongs to that run: a child's re-entry into its next generation in its own tree opens a
 // new run, which starts without it — held there by a blocker, it is checked like any child that
-// never ran — while the root's leave into a linger opens no run, and its record keeps it. So the record
+// never ran — while the root's leave opens no run, and its record keeps it. So the record
 // a tree that ran leaves for its taken-back root is already one promotion exempts
 // (blockers.Exempt), whatever re-admission later writes of its phase and generation, which keeps
 // the mark of a root whose own tree comes back — while a member that never started carries none.
@@ -483,7 +459,7 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 			got, generation, marked("LEGION-209"))
 	}
 
-	// The root leaves the workflow: its tree lingers, its run over, and its record keeps the mark.
+	// The root leaves the workflow: its tree closes, its run over, and its record keeps the mark.
 	applyMirrored(t, pool, engine, "root-backlog", intake.DispatchIssue{
 		Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated", Status: "backlog",
 		Title: "root", Rank: "U", HandedOver: true})
@@ -506,28 +482,6 @@ func TestTheRunMarkIsWrittenAsAPhaseStartsAndBelongsToThatRun(t *testing.T) {
 	if waits := blockers.WaitsOn(map[string]blockers.Row{"LEGION-208": {Status: "todo", Blockers: []string{"LEGION-300"}}}, taken); len(waits) != 0 {
 		t.Fatalf("the root taken back waits on %v, want nothing: it ran", waits)
 	}
-}
-
-// handoverFences is every issue the linger fenced for hand-over, in key order.
-func handoverFences(t *testing.T, pool *pgxpool.Pool) []string {
-	t.Helper()
-	rows, err := pool.Query(t.Context(), "select issue from handovers order by issue")
-	if err != nil {
-		t.Fatalf("read the hand-over fences: %v", err)
-	}
-	defer rows.Close()
-	var issues []string
-	for rows.Next() {
-		var issue string
-		if err := rows.Scan(&issue); err != nil {
-			t.Fatalf("scan a hand-over fence: %v", err)
-		}
-		issues = append(issues, issue)
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate the hand-over fences: %v", err)
-	}
-	return issues
 }
 
 func phaseOf(t *testing.T, pool *pgxpool.Pool, key string) phase.Phase {

@@ -243,8 +243,8 @@ func TestAMembersCreditCountsNothingOnceItsTreesRootIsSetBackToTodo(t *testing.T
 	r.wantTold("after the reviewer's turn confirmed the news of version 5", pathChild, record.AudienceHolder, 5, false)
 
 	r.statusEvent(pathRoot, record.DoneStatus)
-	if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
-		t.Fatalf("%s = %+v after a person closed it, want its tree lingering: the case's own premise", pathRoot, root)
+	if root := readIssue(t, r.pool, pathRoot); root.Phase != phase.Done {
+		t.Fatalf("%s = %+v after a person closed it, want it closed at done: the case's own premise", pathRoot, root)
 	}
 	// The root closed with no merge in its record: a person's confirmation that its work never
 	// merged (D17) is what lets the todo take today's re-admission.
@@ -288,9 +288,8 @@ func TestACreditOfTheTreeAnIssueLeftCountsNothingInTheTreeThatTakesIt(t *testing
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
-	// The closed tree: its root finished, on its third generation, with no linger left to run, and
-	// a member that never started a phase.
-	ended := time.Now().Add(-time.Hour)
+	// The closed tree: its root finished, on its third generation, and a member that never started
+	// a phase.
 	putOutboxIssue(t, r.pool, r.records, record.Issue{Key: closedRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Title: closedRoot, Tree: closedRoot, Phase: phase.Done, Generation: 3,
 		Status: record.DoneStatus, DispatchStatus: record.DoneStatus, Rank: "C", HandedOver: true, LastDispatchSeq: 1})

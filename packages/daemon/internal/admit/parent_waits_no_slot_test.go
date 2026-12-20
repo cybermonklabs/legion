@@ -110,9 +110,9 @@ func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {
 	return admission
 }
 
-// pnLingering is a workflow engine of the test project under a one-hour linger, as the daemon's
-// engine applies a person's or a hand-over's Dispatch event to a tree that lingers.
-func pnLingering() *workflow.Engine {
+// pnEngine is a workflow engine of the test project, as the daemon's engine applies a person's
+// Dispatch event to a closed tree.
+func pnEngine() *workflow.Engine {
 	return workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }},
 		slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
@@ -631,8 +631,8 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 // children that merged named (dispatch://INFRA-3320 R11, R12, R13, and its check
 // dispatch://INFRA-3320/artifact/verification-md#b-k13, of which this package proves the wait, the
 // returns, the tester's rule for every round of a parent, the blocked_by order, the grandparent,
-// the hand-over, the held list and the stalled measure). Every case runs through the workflow
-// engine and the admission pass as the daemon runs them.
+// the carry of an orphan, the held list and the stalled measure). Every case runs through the
+// workflow engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
 	// The first case is the check's own run of the wait. Its first read is what the negative
@@ -1416,9 +1416,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		}
 	})
 
-	// The hand-over ends the old generation's wait and applies the admission guard again.
-	// Its fresh wait keeps the carried task slotless until its last open child is done.
-	t.Run("a linger's hand-over carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
+	// A person's labelled todo of a closed tree's child ends the old generation's wait and applies
+	// the admission guard again. Its fresh wait keeps the carried task slotless until its last open
+	// child is done.
+	t.Run("a labelled orphan carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
 		const (
 			root       = "LEGION-208"
 			child      = "LEGION-209"
@@ -1430,7 +1431,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pnAdmission(t, pool, 1)
 		seedStarted(t, pool, spFiller, phase.Implementing, nil)
-		until, waited := fixedNow.Add(time.Hour), fixedNow.Add(-2*time.Hour)
+		waited := fixedNow.Add(-2 * time.Hour)
 		held := record.ChildrenWait{Start: phase.Implementing, Task: task, Reason: reason, Since: waited}
 		parent := root
 		inTx(t, pool, func(tx pgx.Tx) {
@@ -1445,7 +1446,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
 					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
 				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: pwRoleToken(t, child, claim.RoleImplementer)}),
-				records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
 			} {
 				if put != nil {
 					t.Fatalf("seed: %v", put)
@@ -1459,8 +1459,8 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("the old child wait = %+v, want its generation-1 owner", oldWait)
 		}
 
-		apply(t, pool, admission, "handover", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true}, pnLingering())
+		apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
+			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true}, pnEngine())
 
 		got := issue(t, pool, child)
 		if got.Tree != child || got.Generation != 2 || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
@@ -1468,10 +1468,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			got.ChildrenWait.Owner.String() != oldWait.Owner.String() || got.ChildrenWait.Owner == oldWait.Owner ||
 			got.ChildrenWait.Start != phase.Implementing || got.ChildrenWait.Task != task || !got.ChildrenWait.Since.Equal(fixedNow) ||
 			got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
-			t.Fatalf("the handed-over child = %+v; want its own tree at generation 2, with a fresh wait of its carried task at the hand-over, not %+v", got, oldWait)
+			t.Fatalf("the carried child = %+v; want its own tree at generation 2, with a fresh wait of its carried task at the carry, not %+v", got, oldWait)
 		}
 		if got.Status != "in_progress" || got.HandedOverFrom != "" || holdsSlot(t, pool, child) {
-			t.Fatalf("the handed-over child = status %s, handed over from %q, slots %v; want it promoted in_progress holding no slot",
+			t.Fatalf("the carried child = status %s, handed over from %q, slots %v; want it promoted in_progress holding no slot",
 				got.Status, got.HandedOverFrom, pnSlotted(t, pool))
 		}
 		written := false
@@ -1485,10 +1485,10 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 			t.Fatalf("status writes of %s = %+v, want exactly one in_progress over todo from its promotion", child, writes)
 		}
 		if retired := spRetired(t, pool, child); len(retired) != 0 {
-			t.Fatalf("task retirements of %s = %+v, want none: its worker was already stopped before the hand-over", child, retired)
+			t.Fatalf("task retirements of %s = %+v, want none: its worker was already stopped before the carry", child, retired)
 		}
 		if ended := pwPayloads[record.PhaseEnded](t, pool, child); len(ended) != 0 {
-			t.Fatalf("phase-ended messages of %s = %+v, want none: no worker took the phase at the hand-over", child, ended)
+			t.Fatalf("phase-ended messages of %s = %+v, want none: no worker took the phase at the carry", child, ended)
 		}
 		if starts := pwWorkerStarts(t, pool, child); len(starts) != 0 || architectStarts(t, pool, child) != 1 {
 			t.Fatalf("starts of %s = %+v, want its architect's alone", child, startsOf(t, pool, child))
@@ -1549,7 +1549,7 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 		confirmNeverMerged(t, pool, root)
 
 		apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnLingering())
+			Status: "todo", Title: "root", Rank: "A", HandedOver: true}, pnEngine())
 
 		runBranchRows(t, pool, member)
 		if starts := startsOf(t, pool, member); len(starts) != 0 {

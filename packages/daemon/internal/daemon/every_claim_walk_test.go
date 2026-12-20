@@ -251,7 +251,6 @@ func pauseStopRowReachesSecondClaim(t *testing.T) {
 // agent's claim running in the old tree, and the start would launch the new tree's pod beside it.
 func stopElsewhereReachesSecondClaim(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	until := now.Add(-time.Minute)
 	const oldRoot, issueKey = "LEGION-207", "LEGION-208"
 	root := record.Issue{Key: oldRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Tree: oldRoot, Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A"}
@@ -386,7 +385,7 @@ func retireLookReachesSecondClaim(t *testing.T) {
 	}
 }
 
-// removeWorkspaceWaitsForSecondClaim seeds a lingering tree whose child holds two implementer
+// removeWorkspaceWaitsForSecondClaim seeds a closed tree whose child holds two implementer
 // claims — the role's own, retired, and a numbered agent's, still running — and checks that the
 // workspace removal's guard (removeWorkspace, claimsOfIssue) waits while the second claim is not
 // retired and removes nothing. A guard narrowed to the role's own claim would see only the retired
@@ -395,7 +394,6 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	until := now.Add(2 * time.Hour)
 	const root, child = "LEGION-208", "LEGION-209"
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -424,7 +422,7 @@ func removeWorkspaceWaitsForSecondClaim(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		trees: outboxTreeStore(t, pool, root), tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
 		acts: outboxActs{remove: func(context.Context, workspace.Workspace, sync.Locker) error { removals++; return nil }}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	payload := record.WorkspaceRemove{Linger: 4, Tree: root}
+	payload := record.WorkspaceRemove{RootGeneration: 4, Tree: root}
 	err = runner.removeWorkspace(ctx, mustOutboxRow(t, child, payload, now), payload)
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("removeWorkspace = %v, want it to wait for the second claim %s to be retired", err, second)

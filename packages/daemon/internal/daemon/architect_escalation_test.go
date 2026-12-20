@@ -50,13 +50,7 @@ func TestAnArchitectsEscalationReachesTheControllerOnce(t *testing.T) {
 		handler.ServeHTTP(recorder, httptest.NewRequestWithContext(ctx, http.MethodPost, "/legion/v1/escalations", bytes.NewReader(body)))
 		return recorder
 	}
-	queued := func() int {
-		var n int
-		if err := runner.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = $1`, string(record.OutboxKindControllerNotice)).Scan(&n); err != nil {
-			t.Fatalf("count controller notices: %v", err)
-		}
-		return n
-	}
+	queued := func() int { return outboxRowsOfKindAnywhere(t, runner.pool, record.OutboxKindControllerNotice) }
 	drain := func() { drainControllerNotices(t, runner) }
 	const first, second = "0b6f3c1e-4a2d-4f8b-9c7e-1d2a3b4c5d6e", "7d1e2f3a-5b6c-4d7e-8f90-a1b2c3d4e5f6"
 

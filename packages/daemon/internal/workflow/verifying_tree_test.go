@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -160,7 +159,7 @@ func TestTheCloseWaitsForAFiledChildInBacklog(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
-// A child's next change waits at admitted in a tree whose root is done and no longer lingers.
+// A child's next change waits at admitted in a tree whose root is done.
 // Another tree's release_children names it, and it is refused: its generation and its gate stand
 // as they were, since an adoption would clear the change the daemon started. The control is the
 // same member on the generation its tree left it at, which the release takes.
@@ -180,7 +179,6 @@ func TestANextChangeInAClosedTreeIsNotAdopted(t *testing.T) {
 			rig.seedRoot(phase.Done, "done")
 			rig.seedChild(waitChild, phase.Admitted, "todo")
 			closed := rig.issue(waitRoot)
-			lingered := rig.now.Add(-time.Hour)
 			seedIssue(t, rig.pool, closed)
 			member := rig.issue(waitChild)
 			member.Generation, member.NextChange = changeGeneration, tc.nextChange

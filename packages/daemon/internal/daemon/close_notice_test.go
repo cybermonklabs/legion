@@ -382,14 +382,14 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 
 	t.Run("1 a person's done of a root while its implementer's phase turn runs tells that turn once", func(t *testing.T) {
 		t.Parallel()
-		// The root's close keeps the implementer for the retro while its tree lingers.
+		// The root's close keeps the implementer for the retro, whose end the tree's close waits for.
 		r := newCloseNoticeRig(t, workflow.Config{}, pathMember{key: pathRoot, at: phase.Planning})
 		r.markRunStarted(pathRoot)
 		turn := r.implementingTurn(pathRoot)
 		mark := r.markFor(turn.token)
 		_, moved := r.personMoves(pathRoot, record.DoneStatus, "close-"+pathRoot)
-		if root := readIssue(t, r.pool, pathRoot); !root.Lingers() {
-			t.Fatalf("%s after the done = %+v, want its tree lingering: the root's close this case is about never happened", pathRoot, root)
+		if root := readIssue(t, r.pool, pathRoot); root.Phase != phase.Done || root.Status != record.DoneStatus {
+			t.Fatalf("%s after the done = %+v, want it closed at done: the root's close this case is about never happened", pathRoot, root)
 		}
 		r.toldTurnStops(mark, turn.token, pathRoot, record.DoneStatus, moved, true)
 	})

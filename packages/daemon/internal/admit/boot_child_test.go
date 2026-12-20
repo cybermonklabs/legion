@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -182,7 +181,7 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 		labelled bool
 	}{
 		{name: "no label"},
-		{name: "labelled"},
+		{name: "labelled", labelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -197,7 +196,7 @@ func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
 			got := maybeIssue(t, pool, bootChild)
 			if !tc.labelled {
 				if got != nil {
-					t.Fatalf("%s after the boot read = %#v, want no record: its tree lingers", bootChild, *got)
+					t.Fatalf("%s after the boot read = %#v, want no record: its tree is closed", bootChild, *got)
 				}
 				assertSlots(t, pool, nil)
 				return

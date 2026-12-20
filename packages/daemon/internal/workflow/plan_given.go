@@ -628,7 +628,7 @@ func (e *Engine) closeRemovedPullRequests(ctx context.Context, tx pgx.Tx, fact i
 // version removes (removed), one row for each (record.TaskCopyRemove), in the version's
 // transaction: the deletion of the task's rows (DeleteTasks) leaves the jj workspace on its branch
 // beside the issue's own working copy, and nothing else removes it before the issue's own removal
-// at its linger's expiry (the daemon's removeWorkspace). The branch is read from stored, the plan
+// at its tree's close (the daemon's removeWorkspace). The branch is read from stored, the plan
 // in force, before the tasks go. A task that never started holds no branch and has no working
 // copy, and the task that holds the issue's own branch (record.PlanTask.BranchOf) works in the
 // issue's own working copy, which goes only with the issue: neither queues a row, so a plan of one

@@ -40,7 +40,7 @@ func TestAReAdmissionStartsOnlyRolesThatHaveRun(t *testing.T) {
 	readmission := intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 		Status: "todo", Title: "root", Rank: "A", HandedOver: handed}
 
-	// seedTree records the tree a re-admission opens: the root its linger closed at generation 1,
+	// seedTree records the tree a re-admission opens: the root closed at generation 1,
 	// and, where stands names a phase, one member of it left standing there by the close. The
 	// root closed with no merge in its record, and a person confirmed that its work never merged
 	// (D17), so the re-admission is today's.

@@ -173,9 +173,6 @@ const (
 	runsItsPass passRule = iota
 	// owesItsPass: the fact reads nothing of the project, admits nothing and owes one pass.
 	owesItsPass
-	// judgesTheBlock: the linger deadline reads the project to judge the block, promotes nothing
-	// and owes nothing.
-	judgesTheBlock
 	// sweepsTheEntries: the entry sweep reads the project for its own work, promotes nothing and
 	// owes nothing.
 	sweepsTheEntries
@@ -193,10 +190,9 @@ const inventoryRoot = "LEGION-101"
 // that runs its pass (the facts the pass rule runs a pass for in their own transaction, Apply)
 // admits the root at its own commit, reads the project, and pays the pass the push owed; every
 // other kind reads nothing of the project, admits nothing, and owes one more pass, which
-// intake.OwedPass pays by admitting the root. Four kinds take an arrangement of their own: a rank
+// intake.OwedPass pays by admitting the root. Three kinds take an arrangement of their own: a rank
 // read answers an ask the admission holds out, the Dispatch consumer's position reaches a held
-// root's target, a hand-over consumes its fence, and the owed pass itself runs the pass and pays.
-// Two take a rule of their own: the linger deadline judges the block and promotes nothing, and the
+// root's target, and the owed pass itself runs the pass and pays. One takes a rule of its own: the
 // entry sweep makes its own read and owes nothing.
 func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 	t.Parallel()
@@ -227,7 +223,6 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 		"ControllerTick": {rule: runsItsPass, arrange: waiting(intake.ControllerTick{})},
 		"SignalDeadline": {rule: runsItsPass, arrange: waiting(intake.SignalDeadline{})},
 		"P0BoundChanged": {rule: runsItsPass, arrange: waiting(intake.P0BoundChanged{Change: store.P0BoundChange{Mode: store.P0BoundUnbounded, By: store.PauseActor{Kind: store.PauseByOperator}, Reason: "runaway"}})},
-		"LingerDeadline": {rule: judgesTheBlock, arrange: waiting(intake.ControllerTick{})},
 		"EntrySweep":     {rule: sweepsTheEntries, arrange: waiting(intake.EntrySweep{})},
 		"MergeRead":      {rule: runsItsPass, arrange: waiting(intake.MergeRead{})},
 		"RankDecisionRead": {rule: runsItsPass, arrange: func(t *testing.T, pool *pgxpool.Pool, a *Admission) intake.Fact {
@@ -341,7 +336,7 @@ func TestEveryFactKindRunsItsOwnPassOrOwesOne(t *testing.T) {
 				if owed, paid := owedCounts(admission); owed != 2 || paid != 2 {
 					t.Fatalf("the owed pass after %s left the owed count %d and the count paid %d, want both 2", kind, owed, paid)
 				}
-			case judgesTheBlock, sweepsTheEntries:
+			case sweepsTheEntries:
 				if holdsSlot(t, pool, root) {
 					t.Fatalf("%s admitted %s, want it to promote nothing", kind, root)
 				}
@@ -1089,10 +1084,9 @@ func TestAQueuedRootMovedUnderALiveTreeAndBackWithinOneRestKeepsTheFirstEventsAd
 
 // A newer Dispatch event that changes a queued root's parent joins that root to the live tree its
 // new parent runs in at the event's own commit, also where the workflow records the observation and
-// consumes the event before its sequence fence: the event of a next change's own todo write, marked
-// with the write's UUID (workflow's ownNextChangeWrite), and a daemon-authored todo of a hand-over
-// whose fence names another tree than the root's own (rejectStaleHandover). Each writes the observed
-// parent and sequence with the record's status kept (keepStatus), so admission, which runs after the
+// consumes the event before its sequence fence: the event of a next change's own todo write,
+// marked with the write's UUID (workflow's ownNextChangeWrite). It writes the observed parent and
+// sequence with the record's status kept (keepStatus), so admission, which runs after the
 // workflow, finds the record level with the observation. The event still runs its pass in its own
 // transaction, through the daemon's handler order: the pass reads the project, adopts the root and
 // pays the pass an ordinary fact before it owed, and a person's move back before any owed pass

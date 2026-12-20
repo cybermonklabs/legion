@@ -232,7 +232,7 @@ var ClaimRecordFields = []RecordFieldDecision{
 var IssueRecordFields = []RecordFieldDecision{
 	{Field: "Key", Column: ColumnAgents, Keys: []string{"key"}, Reason: "the issue the whole view is about"},
 	{Field: "Tree", Column: ColumnAgents, Keys: []string{"tree"},
-		Reason: "the root of the issue's tree, which tells a child from a root and finds the members of a tree that lingers"},
+		Reason: "the root of the issue's tree, which tells a child from a root and finds the members of a closed tree"},
 	{Field: "Project", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Title", Column: ColumnWithheld, Reason: BookkeepingReason},
 	{Field: "Parent", Column: ColumnWithheld, Reason: BookkeepingReason},

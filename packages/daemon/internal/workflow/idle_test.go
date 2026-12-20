@@ -178,8 +178,12 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{
-			name:  "the tree root lingers",
-			view:  func() pods.IdleView { v := idleChild(); v.Root.LingerUntil = &idleNow; return v }(),
+			name: "the tree root has left the workflow",
+			view: func() pods.IdleView {
+				v := idleChild()
+				v.Root.Phase, v.Root.Status = phase.Done, "done"
+				return v
+			}(),
 			image: runtime.PodImageConfigured, want: IdleHoldTreeNotLive,
 		},
 		{

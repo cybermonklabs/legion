@@ -500,11 +500,10 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 	}
 	r.wantPublished("a person's approval of the registered spec", r.published())
 
-	// 3. A finished root that lingers, gated on both its steps, and a child of it mid-run. The
-	// person hands the child to Legion while the tree is done, so admission admits it as a root of
-	// its own and carries the old root's rows onto it.
+	// 3. A finished root, gated on both its steps, and a child of it mid-run. The person hands the
+	// child to Legion while the tree is done, so admission admits it as a root of its own and
+	// carries the old root's rows onto it.
 	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
-	until := r.clock().Add(time.Hour)
 	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
@@ -642,7 +641,6 @@ func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 	t.Run("a re-admission clears every member of the tree that starts again", func(t *testing.T) {
 		const root, member, ungated = "LEGION-300", "LEGION-301", "LEGION-302"
 		r := newGatePublishRig(t, 3, gatePublishSteps)
-		until := r.clock().Add(time.Hour)
 		r.inTx(func(ctx context.Context, tx pgx.Tx) error {
 			_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main",
 				GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: root, Tree: root, Phase: phase.Done,

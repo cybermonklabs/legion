@@ -211,12 +211,11 @@ func (r *lookEndsRig) seedChildCheckOf(opened time.Time, number int) (claim.Toke
 	return token, machine, conn, check
 }
 
-// seedRootCheck creates the lingering root, closed at generation 1, its tree open, with
-// an open look 1 production check of pull request number (0 names none, so the check is no
-// evidence of a merge) carrying lookEndsFirstLookID, and answers that check.
+// seedRootCheck creates the closed root, closed at generation 1, its tree open, with an open look 1
+// production check of pull request number (0 names none, so the check is no evidence of a merge)
+// carrying lookEndsFirstLookID, and answers that check.
 func (r *lookEndsRig) seedRootCheck(opened time.Time, number int) record.ProductionCheck {
 	r.t.Helper()
-	until := opened.Add(2 * time.Hour)
 	r.openTree(lookEndsRoot)
 	putOutboxIssue(r.t, r.pool, r.records, record.Issue{
 		Key: lookEndsRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",

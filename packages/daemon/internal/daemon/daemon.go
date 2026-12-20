@@ -800,7 +800,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The catch-up of check states is a probe of its own after it: it reads the event log of
-		// every issue the workflow records that is not done and does not linger, after the issue's
+		// every issue the workflow records that is not done, after the issue's
 		// cursor, a page at a time, and applies the check.state_changed events it finds
 		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
 		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a

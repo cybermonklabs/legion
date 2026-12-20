@@ -50,7 +50,7 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	names := []string{"running-tree"}
 	plans := map[string]idleRigPlan{}
 	parents := map[string]string{}
-	for _, standing := range []string{"verifying", "done", "lingering"} {
+	for _, standing := range []string{"verifying", "done", "closed"} {
 		for _, ending := range []string{"pending", "pass", "fail"} {
 			name := standing + "-" + ending
 			names = append(names, name)
@@ -101,7 +101,7 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 			checkerWaitReport(t, rig, issue, first, "pending", &wake)
 			if ending != "pending" {
 				// The second check's look is still open: a verifying issue's pod is kept for it,
-				// and a done or lingering issue's is its close's while the look runs.
+				// and a done issue's or a closed root's is its close's while the look runs.
 				held := workflow.IdleHoldTreeNotLive.String()
 				if standing == "verifying" {
 					held = workflow.IdleHoldCheckLookOpen.String()
@@ -259,10 +259,8 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 				if turns := rig.agents.role(issue.key, string(issue.role)).Turns; len(turns)%2 != 0 {
 					t.Fatalf("%s has an unfinished role turn: %+v", issue.key, turns)
 				}
-				if strings.HasPrefix(issue.name, "lingering-") {
-					endLinger(t, rig.pool, issue.key, func(what string, cond func() bool) { idleRigEventually(t, what, cond) })
-				}
-				if strings.HasPrefix(issue.name, "lingering-") || strings.HasPrefix(issue.name, "done-") {
+				// A closed root's tree closes once its last check closed (workflow's checkClosed).
+				if strings.HasPrefix(issue.name, "closed-") || strings.HasPrefix(issue.name, "done-") {
 					idleRigEventually(t, "closed-check tree cleanup of "+issue.key, func() bool {
 						checkerWaitEffectsDue(t, rig, issue.key)
 						return rig.api.claim(rig.token(issue)).State == string(supervise.StateRetired) && !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil
@@ -277,16 +275,15 @@ func TestAWaitingProductionCheckerReceivesMessagesAndReleasesItsPod(t *testing.T
 	rig.kube.requireServed(t)
 }
 
+// checkerWaitStanding stands issue as standing names it: verifying, done as a child of the running
+// tree, or closed, a root that left the workflow, whose tree's close waits for the checks the
+// caller opens (workflow's checksTheCloseWaitsOn) and comes once the last of them closes
+// (checkClosed).
 func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, standing string) {
 	t.Helper()
-	status := "done"
-	var until *time.Time
+	at, status := phase.Done, "done"
 	if standing == "verifying" {
 		at, status = phase.Verifying, "testing"
-	}
-	if standing == "lingering" {
-		value := r.clock.Now().Add(idleRigLinger)
-		until = &value
 	}
 	if issue.key == issue.tree {
 		r.board.show(issue.key, status)
@@ -299,12 +296,8 @@ func checkerWaitStanding(t *testing.T, r *idleWakeRig, issue idleRigIssue, stand
 	}
 	r.board.unreadChecks[issue.key] = standing == "verifying"
 	r.board.mu.Unlock()
-	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3, linger_until = $4 where key = $1`, issue.key, string(at), status, until); err != nil {
+	if _, err := r.pool.Exec(t.Context(), `update issues set phase = $2, status = $3 where key = $1`, issue.key, string(at), status); err != nil {
 		t.Fatal(err)
-	}
-	if until != nil {
-		read := readIssue(t, r.pool, issue.key)
-		enqueueOutbox(t, r.pool, r.records, mustOutboxRow(t, issue.key, record.TreeClose{Generation: read.Generation}, *until))
 	}
 }
 
@@ -592,9 +585,8 @@ func checkerWaitReceipt(t *testing.T, r *idleWakeRig, issue idleRigIssue, messag
 }
 
 // checkerWaitUnchanged requires the check before as it was, and the issue as stored before the
-// delivery (stored): its phase, status and generation, and the exact moment its linger ends, read
-// back through the same store, so the store's own precision is no difference. Its phase and status
-// are also the ones the issue's standing names.
+// delivery (stored): its phase, status and generation, read back through the same store. Its phase
+// and status are also the ones the issue's standing names.
 func checkerWaitUnchanged(t *testing.T, r *idleWakeRig, before record.ProductionCheck, stored record.Issue) {
 	t.Helper()
 	if got := readCheckOpenedAt(t, r.pool, r.records, before); !reflect.DeepEqual(got, before) {
@@ -602,12 +594,12 @@ func checkerWaitUnchanged(t *testing.T, r *idleWakeRig, before record.Production
 	}
 	issue := checkerWaitIssue(r, before.Issue)
 	standing, _, _ := strings.Cut(issue.name, "-")
-	status := "done"
+	at, status := phase.Done, "done"
 	if standing == "verifying" {
 		at, status = phase.Verifying, "testing"
 	}
 	got := readIssue(t, r.pool, before.Issue)
-	if !checkerWaitSameLifecycle(got, &stored) {
+	if got.Phase != at || got.Status != status || got.Generation != before.Generation || !checkerWaitSameLifecycle(got, &stored) {
 		t.Fatalf("message changed the issue's lifecycle: %+v -> %+v", stored, *got)
 	}
 }
@@ -635,8 +627,10 @@ func checkerWaitDue(t *testing.T, r *idleWakeRig, check record.ProductionCheck, 
 }
 
 // checkerWaitEffectsDue lets the outbox run immediate effects the advanced workflow clock
-// queued, including the look's start, its task retirement and the closed issue's cleanup.
-// Named timers keep their own driver, and no retry's backoff or live lease is changed.
+// queued, including the look's start, its task retirement and the closed issue's cleanup, the
+// close of a closed root's tree among them (record.TreeClose with no RetrosEnded, which
+// checkClosed queues due at once). Named timers keep their own driver, the close of the hour
+// after a tree's retros ended among them, and no retry's backoff or live lease is changed.
 func checkerWaitEffectsDue(t *testing.T, r *idleWakeRig, issue string) {
 	t.Helper()
 	clock, advancing := r.clock.(*checkerWaitClock)
@@ -645,7 +639,8 @@ func checkerWaitEffectsDue(t *testing.T, r *idleWakeRig, issue string) {
 	}
 	if _, err := r.pool.Exec(t.Context(), `update outbox set next_at = now()
 		where issue = $1 and attempts = 0 and lease_token = '' and next_at > now() and next_at <= $2
-		and kind not in ('check_wake', 'check_look', 'check_bound', 'linger_close')`, issue, clock.Now()); err != nil {
+		and kind not in ('check_wake', 'check_look', 'check_bound')
+		and not (kind = $3 and payload ? 'retrosEnded')`, issue, clock.Now(), string(record.OutboxKindTreeClose)); err != nil {
 		t.Fatalf("bring the immediate effects of %s due on the outbox's wall clock: %v", issue, err)
 	}
 }

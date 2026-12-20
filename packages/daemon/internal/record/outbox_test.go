@@ -447,7 +447,7 @@ func TestEveryStatusRowKindHasAConstructorThatSetsIt(t *testing.T) {
 
 // A person's handover is one dispatch_status row of kind PersonHandoverStatusRow: while it is
 // pending, the issue has a person's handover pending, and no second row is queued for it. The
-// workflow's other status rows suppress nothing, so a hand-over row (also a todo) on another
+// workflow's other status rows suppress nothing, so a re-assertion (another marked kind) on another
 // issue, and an ordinary todo on the same issue, count for nothing; a finished row is deleted, so
 // once the person's handover is gone nothing is pending.
 func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
@@ -477,7 +477,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	}
 
 	enqueue("LEGION-208", PersonHandoverStatusWrite("todo", "triage"))
-	enqueue("LEGION-209", OrdinaryStatusWrite("todo", "backlog", ""))
+	enqueue("LEGION-209", ReassertStatusWrite("todo", "backlog", 3))
 	enqueue("LEGION-210", OrdinaryStatusWrite("todo", "triage", ""))
 	enqueue("LEGION-210", ControllerNotice{Kind: TriageNotice})
 
@@ -485,7 +485,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 		t.Fatalf("PersonHandoverPending(LEGION-208) = false, want true while its marked row is in the outbox")
 	}
 	if pending("LEGION-209") {
-		t.Fatalf("PersonHandoverPending(LEGION-209) = true, want false for an issue whose only pending row is an ordinary status")
+		t.Fatalf("PersonHandoverPending(LEGION-209) = true, want false for an issue whose only pending row is a re-assertion, another marked kind")
 	}
 	if pending("LEGION-210") {
 		t.Fatalf("PersonHandoverPending(LEGION-210) = true, want false for an unmarked todo and a triage wake")

@@ -835,7 +835,7 @@ type RequestStop struct {
 	Asked bool
 }
 
-// RequestTreeClose is the workflow closing a tree: every claim of a tree whose linger expired,
+// RequestTreeClose is the workflow closing a tree: every claim of a tree whose root left the workflow,
 // the root's included. It is the workflow's own decision and is not put to TreeClosable — the
 // workflow still holds the issue record of the tree it is closing, which is the very record
 // TreeClosable refuses on, so asking would refuse exactly the closes it is entitled to make.
@@ -864,7 +864,7 @@ type RequestIssueClose struct{ Claim claim.Token }
 // RequestOperatorClose is the operator closing a tree through the API, through its root claim; the
 // tree's other claims are stopped, not closed (api.closeTree). It is put to TreeClosable: an
 // operator may close a tree no workflow issue backs, and a tree one does back closes when its
-// linger expires, never by hand.
+// root leaves the workflow, never by hand.
 type RequestOperatorClose struct{ Claim claim.Token }
 
 // RequestRetry relaunches a failed or retired claim with fresh budgets. It has two callers: the
@@ -4263,7 +4263,7 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the
-// workflow's own decision: it stops every claim of a tree whose linger expired, and the issue
+// workflow's own decision: it stops every claim of a tree whose root left the workflow, and the issue
 // record it still holds for that tree is exactly what TreeClosable refuses on, so it is not asked.
 func treeClose(m *Machine, ctx context.Context, ev Event) error {
 	if ev.(RequestTreeClose).IfUnstarted && !m.claim.Unstarted() {
@@ -4449,7 +4449,7 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 // rootStopRefusal is ErrRootStop with what stops the root's process in state instead: a suspension,
 // which takes a registered agent, and nothing where no process runs. A tree no workflow issue backs
 // (closable) ends by the operator's close, which the refusal names; a workflow issue's tree ends
-// when its linger expires.
+// when its root leaves the workflow.
 func rootStopRefusal(state ClaimState, closable bool) error {
 	var err error
 	switch {

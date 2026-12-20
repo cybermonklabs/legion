@@ -251,9 +251,9 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	}
 	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
 	issue := issueOf(t, pool, engine, root.Key)
-	if issue.Phase != phase.Testing || issue.Hold != nil || issue.Status == "done" || issue.Lingers() {
-		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, lingering %t; want testing, where task c waits for its final-head read, with no done and no linger",
-			root.Key, issue.Phase, issue.Hold, issue.Status, issue.Lingers())
+	if issue.Phase != phase.Testing || issue.Hold != nil || issue.Status == "done" {
+		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q; want testing, where task c waits for its final-head read, with no done",
+			root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
 	for _, write := range statusWrites(t, pool, root.Key) {
 		if write.Status == "done" {

@@ -71,9 +71,7 @@ func TestOutboxDropsSupersededStatusWrite(t *testing.T) {
 // only while the issue still shows the status the row answered and still carries the label: a
 // person who parked the root since is let stand silently, as any superseded status write is, and
 // one who took the label off withdrew the handover, which is dropped with one log line (R4 of
-// dispatch://LEGION-755 and the plan's D2). A hand-over row of the workflow
-// (record.HandOverStatusRow) is not held to the label:
-// TestAHandOverWritesTheStatusAndTheLabelTogether's unlabelled cases PATCH it on.
+// dispatch://LEGION-755 and the plan's D2).
 func TestOutboxWritesAPersonsHandoverOnlyWhileItsLabelAndStatusStand(t *testing.T) {
 	t.Parallel()
 	const dropped = "outbox: a person's handover is not written; the label is gone"
@@ -132,14 +130,12 @@ func TestOutboxFinishesMessageAlreadyPostedBeforeCrash(t *testing.T) {
 
 type outboxDispatch struct {
 	noArtifacts
-	issue        dispatch.Issue
-	statuses     []string
-	handOvers    []string
-	handOverHook func() error
-	bodies       []string
-	messages     []string
-	getErr       error
-	statusErr    error
+	issue     dispatch.Issue
+	statuses  []string
+	bodies    []string
+	messages  []string
+	getErr    error
+	statusErr error
 	// statusApplied makes a SetStatusAt take the status and advance LastSeq on the issue the
 	// fake's reads answer with, whatever statusErr then answers: the committed write, its answer lost.
 	statusApplied  bool
@@ -271,13 +267,6 @@ func (d *outboxDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Iss
 		d.eventLog = append(d.eventLog, markedStatusEvent(d.issue.Key, d.issue.LastSeq, status, writeID))
 	}
 	return d.issue, answer.err
-}
-func (d *outboxDispatch) HandOver(_ context.Context, issue dispatch.Issue, status string) error {
-	d.handOvers = append(d.handOvers, fmt.Sprintf("%s %s %v", issue.Key, status, issue.Labels))
-	if d.handOverHook != nil {
-		return d.handOverHook()
-	}
-	return d.statusErr
 }
 func (d *outboxDispatch) ReleaseClaim(context.Context, string) error { return nil }
 func (d *outboxDispatch) PostMessage(_ context.Context, _ string, body, _ string) error {
@@ -442,465 +431,6 @@ func TestOutboxStatusWriteCallsDispatchOnlyForItsObservedStatus(t *testing.T) {
 	client.getErr = errors.New("Dispatch unavailable")
 	if err := (&outbox{pool: pool, records: records, dispatch: client, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err == nil || !strings.Contains(err.Error(), "Dispatch unavailable") {
 		t.Fatalf("status write failure = %v, want Dispatch read failure", err)
-	}
-}
-
-// A hand-over writes its status and the legion label together, in one Dispatch write that keeps
-// the labels the issue carries, and still writes the label where Dispatch already shows the status.
-// An issue that already carries the label takes the plain status write, and one a person moved
-// since the write was queued takes none. The write is fenced on the linger that ended: a root a
-// person set todo again before it runs, re-admitted at its next generation, keeps its child, and so
-// does a child no longer that tree's — neither is written.
-func TestAHandOverWritesTheStatusAndTheLabelTogether(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-207", "LEGION-208"
-	until := time.Date(2026, 9, 24, 12, 0, 0, 0, time.UTC)
-	parent := root
-	lingering := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 3, Status: "done"}
-	reopened := lingering
-	reopened.Generation, reopened.LingerUntil, reopened.Phase, reopened.Status = 4, nil, phase.Admitted, "in_progress"
-	member := record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress"}
-	orphaned := member
-	orphaned.Tree = child
-	row := mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 3), time.Now())
-	for _, tc := range []struct {
-		name                string
-		root, child         record.Issue
-		shown               dispatch.Issue
-		statuses, handOvers []string
-	}{
-		{name: "unlabelled, mid-run", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "in_progress", Labels: []string{"repo:x"}},
-			handOvers: []string{"LEGION-208 todo [repo:x]"}},
-		{name: "unlabelled, already todo", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "todo"},
-			handOvers: []string{"LEGION-208 todo []"}},
-		{name: "labelled, mid-run", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "in_progress", Labels: []string{"Legion"}, HandedOver: true},
-			handOvers: []string{"LEGION-208 todo [Legion]"}},
-		{name: "labelled, already todo", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "todo", Labels: []string{"legion"}, HandedOver: true}},
-		{name: "moved by a person", root: lingering, child: member, shown: dispatch.Issue{Key: child, Status: "backlog"}},
-		{name: "root reopened since", root: reopened, child: member, shown: dispatch.Issue{Key: child, Status: "in_progress"}},
-		{name: "child no longer the tree's", root: lingering, child: orphaned, shown: dispatch.Issue{Key: child, Status: "in_progress"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				if _, err := seedIssueAt(ctx, tx, records, tc.root, tc.root.Phase); err != nil {
-					return err
-				}
-				if _, err := seedIssueAt(ctx, tx, records, tc.child, tc.child.Phase); err != nil {
-					return err
-				}
-				return records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 3})
-			}); err != nil {
-				t.Fatalf("seed the tree: %v", err)
-			}
-			client := &outboxDispatch{issue: tc.shown}
-			if err := (&outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), leasedOutboxRow(t, pool, records, row)); err != nil {
-				t.Fatalf("execute the hand-over: %v", err)
-			}
-			if !slices.Equal(client.statuses, tc.statuses) || !slices.Equal(client.handOvers, tc.handOvers) {
-				t.Fatalf("status writes %v and hand-overs %v, want %v and %v", client.statuses, client.handOvers, tc.statuses, tc.handOvers)
-			}
-		})
-	}
-}
-
-// The outbox can verify a hand-over fence, then lose the root to a reopen before its PATCH reaches
-// Dispatch. The daemon event from that late PATCH is still fenced in intake: re-admission cancels
-// the persistent hand-over, so the child stays in the reopened root's tree rather than restarting
-// there or becoming an orphan.
-func TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-207", "LEGION-208"
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	until := time.Now().Add(time.Hour)
-	parent := root
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		seed := func(issue record.Issue) error {
-			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
-			return err
-		}
-		for _, put := range []error{
-			seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
-			seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}),
-			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
-		} {
-			if put != nil {
-				return put
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed hand-over: %v", err)
-	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	// The root closed with no merge in its record: its todo runs as today only on a person's
-	// confirmation that its work never merged (D17), which re-admits it and cancels the hand-over.
-	confirmOutboxNeverMerged(t, pool, root)
-	reopen := func() error {
-		_, err := intake.ApplyFact(context.Background(), pool, "dispatch", "root-reopened", intake.DispatchIssue{
-			Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: root, Rank: "A", HandedOver: true,
-		}, engine, admission)
-		return err
-	}
-	client := &outboxDispatch{issue: dispatch.Issue{Key: child, Status: "in_progress"}, handOverHook: reopen}
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 1), time.Now()))
-	if err := (&outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("write the hand-over: %v", err)
-	}
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "late-handover", intake.DispatchIssue{
-		Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true,
-	}, engine, admission); err != nil {
-		t.Fatalf("consume the late hand-over: %v", err)
-	}
-	var got *record.Issue
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		got, err = records.Issue(context.Background(), tx, child)
-		return err
-	}); err != nil {
-		t.Fatalf("read child: %v", err)
-	}
-	if got.Tree != root || got.Phase != phase.Planning || got.Generation != 1 || got.Status != "in_progress" {
-		t.Fatalf("child after reopen race = %#v, want its live root's planning run", got)
-	}
-}
-
-// When Dispatch already shows both todo and legion, PATCH would make no event. The status executor
-// consumes the durable fence through an intake.Handover fact instead; the child still becomes its
-// own carried-state root and the row finishes.
-func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-207", "LEGION-208"
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	until := time.Now().Add(time.Hour)
-	parent := root
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		seed := func(issue record.Issue) error {
-			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
-			return err
-		}
-		for _, put := range []error{
-			seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
-			seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
-			records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
-		} {
-			if put != nil {
-				return put
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed hand-over: %v", err)
-	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-	client := &outboxDispatch{issue: dispatch.Issue{Key: child, Status: "todo", HandedOver: true, Labels: []string{"legion"}}}
-	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 1), time.Now()))
-	if err := (&outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
-		t.Fatalf("consume already-todo hand-over: %v", err)
-	}
-	drainFixtureRank(t, pool, admission, client, engine, admission)
-	var got *record.Issue
-	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		got, err = records.Issue(context.Background(), tx, child)
-		return err
-	}); err != nil {
-		t.Fatalf("read child: %v", err)
-	}
-	if got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
-		t.Fatalf("already-todo hand-over child = %#v, want its own carried planning root", got)
-	}
-}
-
-// A hand-over write Dispatch takes is consumed by the outbox at once, with the same intake.Handover
-// fact the already-todo path applies, rather than only by the event the write makes. That event can
-// be lost to a restart: a boot read records the sequence before the live event arrives, and the
-// event then stops at the sequence fence. This holds for both writes a hand-over can make: the PATCH
-// that adds the label to an unlabelled child, and the status write alone for a child a person
-// already labelled, each on the issue's sequence. The fact is idempotent, so the event, when it does
-// come, changes nothing more.
-func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name                string
-		shown               dispatch.Issue
-		handOvers, statuses int
-	}{
-		{name: "unlabelled: the hand-over PATCH", shown: dispatch.Issue{Key: "LEGION-208", Status: "in_progress", LastSeq: 4}, handOvers: 1},
-		{name: "already labelled: the hand-over's status write", shown: dispatch.Issue{Key: "LEGION-208", Status: "in_progress", Labels: []string{"legion"}, HandedOver: true, LastSeq: 4}, handOvers: 1},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const root, child = "LEGION-207", "LEGION-208"
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			until := time.Now().Add(time.Hour)
-			parent := root
-			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				seed := func(issue record.Issue) error {
-					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
-					return err
-				}
-				for _, put := range []error{
-					seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
-					seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
-					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
-				} {
-					if put != nil {
-						return put
-					}
-				}
-				return nil
-			}); err != nil {
-				t.Fatalf("seed hand-over: %v", err)
-			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
-			client := &outboxDispatch{issue: tc.shown}
-			row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 1), time.Now()))
-			if err := (&outbox{pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine, admission}, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), row); err != nil {
-				t.Fatalf("write the hand-over: %v", err)
-			}
-			drainFixtureRank(t, pool, admission, client, engine, admission)
-			if len(client.handOvers) != tc.handOvers || len(client.statuses) != tc.statuses {
-				t.Fatalf("hand-over PATCHes %v and status writes %v, want %d and %d", client.handOvers, client.statuses, tc.handOvers, tc.statuses)
-			}
-			read := func() *record.Issue {
-				t.Helper()
-				var got *record.Issue
-				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-					var err error
-					got, err = records.Issue(context.Background(), tx, child)
-					return err
-				}); err != nil {
-					t.Fatalf("read child: %v", err)
-				}
-				return got
-			}
-			if got := read(); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
-				t.Fatalf("child after its hand-over write = %#v, want its own carried planning root without waiting for the event", got)
-			}
-			// The write's own event, arriving afterward, changes nothing more.
-			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "handover-event", intake.DispatchIssue{
-				Key: child, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true,
-			}, engine, admission); err != nil {
-				t.Fatalf("apply the hand-over's event: %v", err)
-			}
-			drainFixtureRank(t, pool, admission, client, engine, admission)
-			if got := read(); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
-				t.Fatalf("child after the hand-over's event = %#v, want it unchanged", got)
-			}
-		})
-	}
-}
-
-// A person's status move after the executor read the issue is caught by Dispatch's expected
-// sequence under its row lock, on either hand-over write: the PATCH that adds the label, and the
-// status write for a child a person already labelled. The outbox keeps the row for that transient
-// conflict, then observes the person's status and drops the hand-over fence without overwriting it.
-func TestAPersonMoveBetweenTheHandOverReadAndPatchStands(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name   string
-		labels []string
-	}{
-		{name: "unlabelled: the hand-over PATCH"},
-		{name: "already labelled: the hand-over's status write", labels: []string{"legion"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const root, child = "LEGION-207", "LEGION-208"
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			now := time.Now()
-			until := now.Add(time.Hour)
-			parent := root
-			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				seed := func(issue record.Issue) error {
-					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
-					return err
-				}
-				for _, put := range []error{
-					seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
-					seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B"}),
-					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
-				} {
-					if put != nil {
-						return put
-					}
-				}
-				row, err := record.NewOutboxRow(child, record.HandOverStatusWrite("todo", "testing", root, 1), now)
-				if err != nil {
-					return err
-				}
-				return records.Enqueue(context.Background(), tx, row)
-			}); err != nil {
-				t.Fatalf("seed hand-over: %v", err)
-			}
-			client := &outboxDispatch{issue: dispatch.Issue{Key: child, Status: "testing", Labels: tc.labels, HandedOver: tc.labels != nil, LastSeq: 7}}
-			client.handOverHook = func() error {
-				client.issue.Status, client.issue.LastSeq = "backlog", 8
-				return &dispatch.Error{Status: http.StatusConflict, Code: "ISSUE_CHANGED", Message: "issue changed"}
-			}
-			runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: client, now: func() time.Time { return now }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
-			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("the sequence conflict is retried, not a tick failure: %v", err)
-			}
-			if rows := outboxRows(t, pool); rows != 1 {
-				t.Fatalf("rows after the sequence conflict = %d, want the hand-over retained", rows)
-			}
-			client.handOverHook = nil
-			runner.now = func() time.Time { return now.Add(time.Minute) }
-			if err := runner.RunOnce(context.Background()); err != nil {
-				t.Fatalf("observe the person's move: %v", err)
-			}
-			if rows := outboxRows(t, pool); rows != 0 {
-				t.Fatalf("rows after the person's move = %d, want the hand-over finished", rows)
-			}
-			if len(client.handOvers) != 1 || len(client.statuses) != 0 {
-				t.Fatalf("hand-over writes %v and unconditional status writes %v, want the one conditional attempt alone", client.handOvers, client.statuses)
-			}
-			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				handover, err := records.Handover(context.Background(), tx, child)
-				if err != nil || handover != nil {
-					t.Fatalf("hand-over fence after the person move = %#v, %v, want none", handover, err)
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-// A hand-over row only ever removes its own fence. A row from an earlier linger (a root that came
-// back, then closed and lingered out again) still in the outbox meets the newer linger's fence on
-// the same child. Whether Dispatch shows a person's move, or the newer fence is itself cancelled
-// (its own row's to clear), the stale row finishes without deleting the newer fence.
-func TestAStaleHandOverRowLeavesANewerLingersFence(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-207", "LEGION-208"
-	for _, tc := range []struct {
-		name      string
-		shown     dispatch.Issue
-		cancelled bool
-	}{
-		{name: "a person moved the child", shown: dispatch.Issue{Key: child, Status: "backlog"}},
-		{name: "the newer fence is cancelled", shown: dispatch.Issue{Key: child, Status: "in_progress"}, cancelled: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := isolatedOutboxPool(t)
-			records := record.NewStore()
-			until := time.Now().Add(time.Hour)
-			parent := root
-			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				seed := func(issue record.Issue) error {
-					_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
-					return err
-				}
-				for _, put := range []error{
-					seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 2, Status: "done"}),
-					seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B"}),
-					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 2}),
-					func() error {
-						if !tc.cancelled {
-							return nil
-						}
-						return records.CancelTreeHandovers(context.Background(), tx, root, 2)
-					}(),
-				} {
-					if put != nil {
-						return put
-					}
-				}
-				return nil
-			}); err != nil {
-				t.Fatalf("seed the newer linger's fence: %v", err)
-			}
-			client := &outboxDispatch{issue: tc.shown}
-			stale := leasedOutboxRow(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 1), time.Now()))
-			if err := (&outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}).execute(context.Background(), stale); err != nil {
-				t.Fatalf("execute the stale hand-over row: %v", err)
-			}
-			if len(client.handOvers) != 0 || len(client.statuses) != 0 {
-				t.Fatalf("stale row wrote hand-overs %v and statuses %v, want none", client.handOvers, client.statuses)
-			}
-			if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-				fence, err := records.Handover(context.Background(), tx, child)
-				if err != nil || fence == nil || fence.Generation != 2 || fence.Cancelled != tc.cancelled {
-					t.Fatalf("newer linger's fence after the stale row = %#v, %v; want it left at generation 2 (cancelled %t)", fence, err, tc.cancelled)
-				}
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-		})
-	}
-}
-
-// A hand-over Dispatch refuses permanently (the child is gone from Dispatch) never lands, so no
-// admission ever consumes its fence. The refused row is finished as any refused status write is,
-// and its fence goes with it in the same transaction: left behind, the fence would name the child's
-// own tree as its Sandbox's home for good, and the orphan sweep would keep that Sandbox forever.
-func TestAPermanentlyRefusedHandOverDropsItsFence(t *testing.T) {
-	t.Parallel()
-	const root, child = "LEGION-207", "LEGION-208"
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	until := time.Now().Add(time.Hour)
-	parent := root
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		seed := func(issue record.Issue) error {
-			_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
-			return err
-		}
-		for _, put := range []error{
-			seed(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: root, Phase: phase.Done, Generation: 3, Status: "done"}),
-			seed(record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: "LEGION", Title: child, Parent: &parent, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "B"}),
-			records.PutHandover(ctx, tx, record.Handover{Issue: child, Tree: root, Generation: 3}),
-		} {
-			if put != nil {
-				return put
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the hand-over: %v", err)
-	}
-	if home, err := st.IssueSandboxHome(ctx, "legion", child); err != nil || home != child {
-		t.Fatalf("the child's Sandbox home while its hand-over is pending = %q, %v; want %s", home, err, child)
-	}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 3), time.Now()))
-	client := &outboxDispatch{issue: dispatch.Issue{Key: child, Status: "in_progress"}, handOverHook: func() error {
-		return &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "issue not found"}
-	}}
-	runner := &outbox{pool: pool, records: records, dispatchProject: "LEGION", dispatch: client, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run: %v", err)
-	}
-	if len(client.handOvers) != 1 || outboxRows(t, pool) != 0 {
-		t.Fatalf("hand-over writes %v, %d rows left; want the one refused write and its row finished", client.handOvers, outboxRows(t, pool))
-	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		fence, err := records.Handover(ctx, tx, child)
-		if err != nil || fence != nil {
-			t.Fatalf("the fence after its refused hand-over = %#v, %v; want none", fence, err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if home, err := st.IssueSandboxHome(ctx, "legion", child); err != nil || home == child {
-		t.Fatalf("the child's Sandbox home after its refused hand-over = %q, %v; want it no longer its own tree", home, err)
 	}
 }
 
@@ -2311,7 +1841,7 @@ func TestEveryOutboxKindIsClassifiedForTheRoleWait(t *testing.T) {
 		record.OutboxKindPendingBasisSeed: false,
 		record.OutboxKindReparentSeed:     false,
 		// Issue and workspace lifecycle rows change records or resources, not role topics.
-		record.OutboxKindLingerClose:     false,
+		record.OutboxKindTreeClose:       false,
 		record.OutboxKindIssueSuspend:    false,
 		record.OutboxKindWorkspaceRemove: false,
 		record.OutboxKindIssueBundle:     false,
@@ -2824,7 +2354,7 @@ func TestTheGateSeedResetsAGateAboveTheVersionDispatchHolds(t *testing.T) {
 	}
 }
 
-func TestOutboxLingerAppliesExpirationAndReturnsHandlerFailure(t *testing.T) {
+func TestOutboxTreeCloseAppliesTheCloseAndReturnsHandlerFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	handler := &outboxFactHandler{}
@@ -2832,16 +2362,16 @@ func TestOutboxLingerAppliesExpirationAndReturnsHandlerFailure(t *testing.T) {
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", handlers: []intake.Handler{handler}, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 
 	if err := runner.execute(context.Background(), row); err != nil {
-		t.Fatalf("execute linger close: %v", err)
+		t.Fatalf("execute tree close: %v", err)
 	}
 	if got := handler.facts(); len(got) != 1 || got[0] != (intake.TreeCloseDue{Issue: "LEGION-208", Generation: 7}) {
-		t.Fatalf("linger facts = %#v, want expiration", got)
+		t.Fatalf("tree close facts = %#v, want the close due", got)
 	}
 
 	runner.handlers = []intake.Handler{&outboxFactHandler{err: errors.New("record unavailable")}}
 	failingRow := mustOutboxRow(t, "LEGION-208", record.TreeClose{Generation: 8}, time.Now())
 	if err := runner.execute(context.Background(), failingRow); err == nil || !strings.Contains(err.Error(), "record unavailable") {
-		t.Fatalf("linger failure = %v, want handler failure", err)
+		t.Fatalf("tree close failure = %v, want handler failure", err)
 	}
 }
 
@@ -2849,12 +2379,11 @@ func TestOutboxWorkspaceRemovalUsesDeterministicLocationAndReturnsFailure(t *tes
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	// A workspace removal is the expiry of the tree's linger, so the tree lingers when it runs.
-	until := time.Now().Add(-time.Minute)
+	// A workspace removal belongs to its tree's close, so the root is out of the workflow when it runs.
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 2, Status: "done"}
 	putOutboxIssue(t, pool, records, issue)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())
+	row := mustOutboxRow(t, issue.Key, record.WorkspaceRemove{RootGeneration: issue.Generation}, time.Now())
 	var removed workspace.Workspace
 	var runner *outbox
 	runner = &outbox{
@@ -2947,9 +2476,8 @@ func TestOutboxSuperviseStartsResumesSuspendsStopsAndDeduplicatesDelivery(t *tes
 	if len(runtime.CallsOf("Resume")) != 1 {
 		t.Fatalf("resume calls = %d, want one", len(runtime.CallsOf("Resume")))
 	}
-	// A tree's close is the expiry of its linger.
-	until := time.Now().Add(-time.Minute)
-	issue.Phase, issue.Status, issue.LingerUntil = phase.Done, "done", &until
+	// A tree's close comes once its root has left the workflow.
+	issue.Phase, issue.Status = phase.Done, "done"
 	putOutboxIssue(t, pool, records, issue)
 	if err := runner.execute(context.Background(), mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "tree_close", Tree: issue.Tree, Role: claim.RolePlanner, Generation: issue.Generation, RootGeneration: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("close the planner's tree: %v", err)
@@ -3027,16 +2555,16 @@ func TestAStepStopSuspendsTheClaimAsTheDaemonAndKeepsItsSession(t *testing.T) {
 }
 
 // A start queued before its tree closed, backing off, reaches its claim after the close's suspend.
-// Linger holds the member where it stood, so the start finishes without resuming the worker, and
-// records no start, so the close's suspend still applies if it runs later. Once re-admission ends
-// the linger, the same start resumes the worker.
-func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
+// The close holds the member where it stood, so the start finishes without resuming the worker
+// (workflow.StoppedAncestor: its root is out of the workflow), and records no start, so the
+// close's suspend still applies if it runs later. Once re-admission brings the root back, the same
+// start resumes the worker.
+func TestAStartOnAClosedTreeResumesNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	until := time.Now().Add(time.Hour)
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U"}
+	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "U", HandedOver: true}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "V"}
@@ -3056,12 +2584,13 @@ func TestAStartOnALingeringTreeResumesNothing(t *testing.T) {
 	start.ID = 57
 
 	if err := runner.execute(ctx, start); err != nil {
-		t.Fatalf("start on the lingering tree = %v, want finished without acting", err)
+		t.Fatalf("start on the closed tree = %v, want finished without acting", err)
 	}
 	if got := machine.Claim(); got.State != supervise.StateSuspended || got.LastStartRow != 0 || len(rt.CallsOf("Resume")) != 0 {
-		t.Fatalf("tester after a start on the lingering tree = %s with last start %d and %d resumes, want suspended, no start recorded, none",
+		t.Fatalf("tester after a start on the closed tree = %s with last start %d and %d resumes, want suspended, no start recorded, none",
 			got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
 	}
+	root.Generation, root.Phase, root.Status = 2, phase.Admitted, "in_progress"
 	putOutboxIssue(t, pool, records, root)
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("start once the tree runs again: %v", err)
@@ -3318,11 +2847,11 @@ func TestAResumeStartHoldsBackItsTaskForTheTurnTheClaimIsWorking(t *testing.T) {
 	}
 }
 
-// A tree's close and its workspace removal belong to the linger they expired. A row still backing
-// off when re-admission ends the linger (a release the runtime refused) finishes without acting:
-// it neither retires the claim the tree's new run relaunched, with the task it holds, nor removes
-// the workspace that run works in.
-func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
+// A tree's close and its workspace removal belong to the close of the root generation they name.
+// A row still backing off when re-admission brings the root back (a release the runtime refused)
+// finishes without acting: it neither retires the claim the tree's new run relaunched, with the
+// task it holds, nor removes the workspace that run works in.
+func TestACloseRowAfterReadmissionActsOnNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
@@ -3357,7 +2886,7 @@ func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
 	if got := machine.Claim(); got.State != supervise.StateLaunching || got.Pending == nil || len(rt.CallsOf("Release")) != 0 {
 		t.Fatalf("tester after the late tree close = %s holding %+v with %d releases, want launching with its task, none", got.State, got.Pending, len(rt.CallsOf("Release")))
 	}
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: 1}, time.Now())); err != nil {
+	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.WorkspaceRemove{RootGeneration: 1}, time.Now())); err != nil {
 		t.Fatalf("the late workspace removal = %v, want it finished without acting", err)
 	}
 	if removals != 0 {
@@ -3365,16 +2894,15 @@ func TestALingerExpiryRowAfterReadmissionActsOnNothing(t *testing.T) {
 	}
 }
 
-// A child keeps its generation across re-admission, so a linger's expiry rows name the root
-// generation whose linger they expire. When the re-admitted tree is closed again, a row the first
-// linger's expiry wrote, still backing off, acts on nothing in the second linger: it neither
-// retires the relaunched worker nor removes its workspace. The second linger's own rows do.
-func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
+// A child keeps its generation across re-admission, so a close's rows name the root generation
+// whose close they carry out. When the re-admitted tree is closed again, a row the first close
+// wrote, still backing off, acts on nothing in the second close: it neither retires the relaunched
+// worker nor removes its workspace. The second close's own rows do.
+func TestAnEarlierClosesRowsActOnNothingInALaterClose(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	until := time.Now().Add(2 * time.Hour)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U"}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
@@ -3395,41 +2923,40 @@ func TestAnEarlierLingersRowsActOnNothingInALaterLinger(t *testing.T) {
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		now: time.Now,
 	}
-	closeOf := func(linger uint64) record.OutboxRow {
-		return mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleTester, Generation: child.Generation, RootGeneration: linger}, time.Now())
+	closeOf := func(rootGeneration uint64) record.OutboxRow {
+		return mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleTester, Generation: child.Generation, RootGeneration: rootGeneration}, time.Now())
 	}
-	removalOf := func(linger uint64) record.OutboxRow {
-		return mustOutboxRow(t, child.Key, record.WorkspaceRemove{Linger: linger}, time.Now())
+	removalOf := func(rootGeneration uint64) record.OutboxRow {
+		return mustOutboxRow(t, child.Key, record.WorkspaceRemove{RootGeneration: rootGeneration}, time.Now())
 	}
 
 	for _, row := range []record.OutboxRow{closeOf(3), removalOf(3)} {
 		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("the first linger's %s row in the second linger = %v, want it finished without acting", row.Kind, err)
+			t.Fatalf("the first close's %s row in the second close = %v, want it finished without acting", row.Kind, err)
 		}
 	}
 	if got := machine.Claim().State; got != supervise.StateQueued || removals != 0 || len(rt.CallsOf("Release")) != 0 {
-		t.Fatalf("after the first linger's rows: tester %s, %d removals, %d releases; want it untouched", got, removals, len(rt.CallsOf("Release")))
+		t.Fatalf("after the first close's rows: tester %s, %d removals, %d releases; want it untouched", got, removals, len(rt.CallsOf("Release")))
 	}
 	for _, row := range []record.OutboxRow{closeOf(4), removalOf(4)} {
 		if err := runner.execute(ctx, row); err != nil {
-			t.Fatalf("the second linger's %s row: %v", row.Kind, err)
+			t.Fatalf("the second close's %s row: %v", row.Kind, err)
 		}
 	}
 	if got := machine.Claim().State; got != supervise.StateRetired || removals != 1 {
-		t.Fatalf("after the second linger's rows: tester %s, %d removals; want retired and the workspace removed", got, removals)
+		t.Fatalf("after the second close's rows: tester %s, %d removals; want retired and the workspace removed", got, removals)
 	}
 }
 
 // A queued root that never ran joins the live tree it is made a child of. A workspace removal its
-// own former tree's linger queued, still backing off, names that tree, and finishes without acting
-// even when its new tree lingers at the same root generation: the adopted work goes on in its
-// workspace. A removal its new tree's linger queued removes it.
+// own former tree's close queued, still backing off, names that tree, and finishes without acting
+// even when its new tree is closed at the same root generation: the adopted work goes on in its
+// workspace. A removal its new tree's close queued removes it.
 func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	until := time.Now().Add(2 * time.Hour)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 4, Status: "done", Rank: "U"}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
@@ -3443,13 +2970,13 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 		now: time.Now,
 	}
 
-	if err := runner.execute(ctx, mustOutboxRow(t, adopted.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: adopted.Key}, time.Now())); err != nil {
+	if err := runner.execute(ctx, mustOutboxRow(t, adopted.Key, record.WorkspaceRemove{RootGeneration: root.Generation, Tree: adopted.Key}, time.Now())); err != nil {
 		t.Fatalf("the former tree's removal = %v, want it finished without acting", err)
 	}
 	if removals != 0 {
 		t.Fatalf("workspace removals after the former tree's row = %d, want none", removals)
 	}
-	if err := runner.execute(ctx, mustOutboxRow(t, adopted.Key, record.WorkspaceRemove{Linger: root.Generation, Tree: root.Key}, time.Now())); err != nil {
+	if err := runner.execute(ctx, mustOutboxRow(t, adopted.Key, record.WorkspaceRemove{RootGeneration: root.Generation, Tree: root.Key}, time.Now())); err != nil {
 		t.Fatalf("the new tree's removal: %v", err)
 	}
 	if removals != 1 {
@@ -3457,10 +2984,10 @@ func TestAWorkspaceRemovalOfATreeTheIssueLeftActsOnNothing(t *testing.T) {
 	}
 }
 
-// A linger's workspace removal waits until the close has retired every claim of the issue. A
+// A close's workspace removal waits until the close has retired every claim of the issue. A
 // worker whose release the runtime refused still runs in that workspace. The close reserved the
 // tree's cleanup before its release failed, so the tree's re-admission waits for that cleanup: the
-// removal of the ended linger then finishes without acting, and the retried close retires the
+// removal of the earlier close then finishes without acting, and the retried close retires the
 // worker and confirms the cleanup, after which the tree's next run relaunches the retired worker
 // and provisions its workspace again.
 func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
@@ -3468,7 +2995,6 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U"}
 	putOutboxIssue(t, pool, records, root)
 	parent := root.Key
@@ -3495,7 +3021,7 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 		now: time.Now,
 	}
 	closeRow := mustOutboxRow(t, child.Key, record.SuperviseRequest{Op: "tree_close", Tree: root.Key, Role: claim.RoleTester, Generation: 1, RootGeneration: 3}, time.Now())
-	removal := mustOutboxRow(t, child.Key, record.WorkspaceRemove{Linger: 3}, time.Now())
+	removal := mustOutboxRow(t, child.Key, record.WorkspaceRemove{RootGeneration: 3}, time.Now())
 
 	if err := runner.execute(ctx, closeRow); err == nil {
 		t.Fatal("the close with the release refused = nil, want the refusal so the row retries")
@@ -3503,13 +3029,13 @@ func TestAWorkspaceIsRemovedOnlyOnceTheCloseRetiredEveryClaim(t *testing.T) {
 	if err := runner.execute(ctx, removal); err == nil || removals != 0 {
 		t.Fatalf("the removal with the tester still %s = %v after %d removals, want it waiting for the close", machine.Claim().State, err, removals)
 	}
-	root.Generation, root.Phase, root.Status, root.LingerUntil = 4, phase.Admitted, "in_progress", nil
+	root.Generation, root.Phase, root.Status = 4, phase.Admitted, "in_progress"
 	putOutboxIssue(t, pool, records, root)
 	if _, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		t.Fatalf("re-admission while the close's cleanup is reserved = %v, want the reservation's wait", err)
 	}
 	if err := runner.execute(ctx, removal); err != nil || removals != 0 {
-		t.Fatalf("the ended linger's removal = %v after %d removals, want it finished without acting", err, removals)
+		t.Fatalf("the earlier close's removal = %v after %d removals, want it finished without acting", err, removals)
 	}
 	rt.FailReleaseOf(token, nil)
 	if err := runner.execute(ctx, closeRow); err != nil {
@@ -4866,7 +4392,7 @@ func newOutboxSupervisor(t *testing.T, project, stateDir string) (*supervisor, *
 	return sup, rt
 }
 
-// A closed tree set back to todo runs again. Its linger expiry retired every claim and removed the
+// A closed tree set back to todo runs again. Its close retired every claim and removed the
 // workspaces; admission re-admits the root, and the architect's start must provision the workspace
 // again and relaunch the kept session. Before, the start met a retired claim and finished having
 // done nothing: the tree held a slot, in_progress, with no architect.
@@ -4913,18 +4439,17 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 		t.Fatalf("register the architect: %v", err)
 	}
 
-	// The tree closes and lingers, then its linger expires: every claim stops and the workspace goes.
-	until := time.Now().Add(-time.Minute)
-	root.Phase, root.Status, root.LingerUntil = phase.Done, "done", &until
+	// The tree closes: every claim stops and the workspace goes.
+	root.Phase, root.Status = phase.Done, "done"
 	putOutboxIssue(t, pool, records, root)
-	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-208:3", intake.TreeCloseDue{Issue: root.Key, Generation: 3}, engine, admission); err != nil {
-		t.Fatalf("apply linger expiry: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", "tree-close:LEGION-208:3", intake.TreeCloseDue{Issue: root.Key, Generation: 3}, engine, admission); err != nil {
+		t.Fatalf("apply the tree's close: %v", err)
 	}
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the linger effects: %v", err)
+		t.Fatalf("run the close's effects: %v", err)
 	}
 	if got := machine.Claim().State; got != supervise.StateRetired || removed != 1 {
-		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want retired and one", got, removed)
+		t.Fatalf("after the tree's close the architect is %s with %d workspace removals, want retired and one", got, removed)
 	}
 
 	// The root closed with no merge in its record: a person's confirmation that its work never
@@ -4952,17 +4477,16 @@ func TestAClosedTreeSetBackToTodoRelaunchesItsArchitect(t *testing.T) {
 	}
 }
 
-// A tree's workspace removal serves the generation whose linger expired. One still waiting out its
+// A tree's workspace removal serves the generation whose close queued it. One still waiting out its
 // backoff when the tree is re-admitted finishes without acting: the workspace there now is the next
 // generation's, just provisioned for the relaunched architect. That holds even when the re-admitted
-// generation has closed and lingers in turn before the old removal retries (its backoff can reach
-// 64 seconds): the tree lingers again, but the removal serves the earlier generation.
+// generation has closed in turn before the old removal retries (its backoff can reach 64 seconds):
+// the tree is closed again, but the removal serves the earlier generation.
 func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	ctx := context.Background()
-	until := time.Now().Add(-time.Minute)
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Done, Generation: 3, Status: "done", Rank: "U", LastDispatchSeq: 5}
 	putOutboxIssue(t, pool, records, root)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
@@ -4989,11 +4513,11 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 		},
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return clock },
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "outbox", "linger:LEGION-208:3", intake.TreeCloseDue{Issue: root.Key, Generation: 3}, engine, admission); err != nil {
-		t.Fatalf("apply linger expiry: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "outbox", "tree-close:LEGION-208:3", intake.TreeCloseDue{Issue: root.Key, Generation: 3}, engine, admission); err != nil {
+		t.Fatalf("apply the tree's close: %v", err)
 	}
 	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the linger effects: %v", err)
+		t.Fatalf("run the close's effects: %v", err)
 	}
 	if removals != 1 || workspaceRemovals(t, pool) != 1 {
 		t.Fatalf("after a failed removal: %d attempts, %d rows, want one attempt and its row waiting", removals, workspaceRemovals(t, pool))
@@ -5014,8 +4538,7 @@ func TestAnEarlierGenerationsWorkspaceRemovalLeavesTheReadmittedTreesWorkspace(t
 		if readmitted.Generation != 4 {
 			t.Errorf("re-admitted generation = %d, want 4", readmitted.Generation)
 		}
-		lingering := time.Now().Add(time.Hour)
-		readmitted.Status, readmitted.LingerUntil = "done", &lingering
+		readmitted.Status = "done"
 		_, err = seedIssueAt(ctx, tx, records, *readmitted, phase.Done)
 		return err
 	}); err != nil {
@@ -5061,17 +4584,18 @@ func TestARuntimeThatProvisionsInItsPodsLeavesTheHostWithoutWorkspaces(t *testin
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, start, time.Now())); err != nil {
 		t.Fatalf("start the architect: %v", err)
 	}
-	// The tree's linger expires: its close and its workspace removal run while it lingers.
-	until := time.Now().Add(-time.Minute)
+	// The root leaves the workflow and its tree closes: its close and its workspace removal run.
+	running := issue
+	issue.Phase, issue.Status = phase.Done, "done"
 	putOutboxIssue(t, pool, records, issue)
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "tree_close", Tree: issue.Tree, Role: claim.RoleArchitect, Generation: issue.Generation, RootGeneration: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("close the tree: %v", err)
 	}
-	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.WorkspaceRemove{Linger: issue.Generation}, time.Now())); err != nil {
+	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, record.WorkspaceRemove{RootGeneration: issue.Generation}, time.Now())); err != nil {
 		t.Fatalf("remove the workspace: %v", err)
 	}
-	// Re-admission ends the linger, and the retired architect is relaunched.
-	putOutboxIssue(t, pool, records, issue)
+	// The root runs again, and the retired architect is relaunched.
+	putOutboxIssue(t, pool, records, running)
 	if err := runner.execute(ctx, mustOutboxRow(t, issue.Key, start, time.Now())); err != nil {
 		t.Fatalf("relaunch the retired architect: %v", err)
 	}
@@ -5095,11 +4619,11 @@ func workspaceRemovals(t *testing.T, pool *store.Pool) int {
 	return count
 }
 
-// A re-admission starts the root's architect again. The linger suspended it, so the start normally
-// resumes it and the resume's ready tells it its tree. It is still running in two cases: its claim
-// was mid-launch when the linger's suspend ran, which the machine ignores while launching, so it
-// came up during the linger and was told nothing; or the re-admission's start ran before the
-// linger's suspend. Then the start finds it working and only records itself: no ready follows, and
+// A re-admission starts the root's architect again. The root's close suspended it, so the start
+// normally resumes it and the resume's ready tells it its tree. It is still running in two cases:
+// its claim was mid-launch when the close's suspend ran, which the machine ignores while launching,
+// so it came up after the close and was told nothing; or the re-admission's start ran before the
+// close's suspend. Then the start finds it working and only records itself: no ready follows, and
 // without a catch-up the architect would sit through the new generation untold. The start tells
 // it, as a ready would, for the launch that runs. A start that launches the claim tells nothing:
 // its ready will.
@@ -5197,7 +4721,7 @@ func TestADispatchRowForAnIssueClosedAfterItWasQueuedEndsAfterOneAttempt(t *test
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	now := time.Now().UTC()
-	// The root LEGION-1 lingers (its tree has finished) and its architect is suspended with it,
+	// The root LEGION-1 is closed (its tree has finished) and its architect is suspended with it,
 	// the pair stoppedWithTree reads. LEGION-2's notices are that root architect's, since
 	// LEGION-2 has no sub-architect of its own running.
 	noticeTree(t, pool, records, true)

@@ -307,9 +307,10 @@ func TestAQueuedRootThatWaitsOnAnUnfinishedIssueJoinsTheLiveTreeAndIsHeldThere(t
 // root back to todo with the label: the old root's re-admission adopts nothing back. The child
 // keeps its tree, its generation and its place in the waiting line, held there only by the blocker
 // Dispatch names (#2188's rule), never by the old root's tree on its chain, and is admitted into a
-// slot of its own when that blocker closes. Both ways out of a tree are covered: a child still
-// held on its blocker that its finished tree handed over without a run, and a child that closed in
-// its tree which a person set back to todo once the tree had finished, admitted as an orphan.
+// slot of its own when that blocker closes. Both ways out of a tree are covered: a child its closed
+// tree left at admitted, held on its blocker, which a person labels as a root of its own, and a
+// child that closed in its tree which a person set back to todo once the tree had finished, both
+// admitted as an orphan.
 func TestAHandedOverChildStaysItsOwnTreeWhenItsOldRootIsReadmitted(t *testing.T) {
 	t.Parallel()
 	const old, child, blocker = "LEGION-208", "LEGION-209", "LEGION-BLOCKER"
@@ -470,7 +471,7 @@ func TestAQueuedRootUnderAnUnreleasedChildOfALiveTreeTakesNoSlot(t *testing.T) {
 // A labelled todo issue whose Dispatch chain runs through a queued root to a live tree stays held
 // when admission's sweep adopts that queued root into the live tree its recorded parent runs in:
 // the live tree's root is on the issue's chain, so the issue takes no slot with one free. Once that
-// tree lingers, no live root is left on the chain, and the issue waits as its own root again and
+// tree closes, no live root is left on the chain, and the issue waits as its own root again and
 // takes the slot.
 func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(t *testing.T) {
 	t.Parallel()
@@ -506,7 +507,7 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 		t.Fatalf("%s = %#v, want it done after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
-		t.Fatalf("%s = %#v, want it promoted as its own root once %s lingers", child, got, tree)
+		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 	if starts := architectStarts(t, pool, child); starts != 1 {
@@ -518,8 +519,8 @@ func TestAnAncestryHoldStandsWhileAQueuedRootOnItsChainIsAdoptedIntoTheLiveTree(
 // the workflow (INFRA-214's state: a once-queued root a person moved under the live tree and did
 // not release) is held under the live tree, whose release would reach it, not passed by the parked
 // root, which is not live: it takes no slot and no architect with one free. Once the live tree
-// lingers, no live root is left on its chain, and it waits as its own root and takes the slot.
-func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T) {
+// closes, no live root is left on its chain, and it waits as its own root and takes the slot.
+func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -542,11 +543,11 @@ func TestARootHeldPastAParkedRootOnItsChainQueuesOnceTheTreeLingers(t *testing.T
 
 	apply(t, pool, admission, "tree-done", intake.DispatchIssue{Key: tree, ResolvedRepo: "acme/widgets", Seq: 1, Type: "issue.updated", Status: "done",
 		Title: tree, Rank: "A", HandedOver: handed}, admission.engine)
-	if got := issue(t, pool, tree); !got.Lingers() {
-		t.Fatalf("%s = %#v, want it lingering after its close", tree, got)
+	if got := issue(t, pool, tree); got.Phase != phase.Done || got.Status != "done" {
+		t.Fatalf("%s = %#v, want it done after its close", tree, got)
 	}
 	if got := issue(t, pool, child); got.Tree != child || got.Status != "in_progress" {
-		t.Fatalf("%s = %#v, want it promoted as its own root once %s lingers", child, got, tree)
+		t.Fatalf("%s = %#v, want it promoted as its own root once %s left the workflow", child, got, tree)
 	}
 	assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 }

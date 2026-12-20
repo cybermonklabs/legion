@@ -232,7 +232,7 @@ func basisSeedOf(gate record.DesignGate, generation uint64) (record.OutboxPayloa
 // project's close does (readObserved). It queues none for a step a seed of its kind still in the
 // outbox reads (record.Store.QueuedSeedSteps), as one waiting out its backoff while Dispatch is
 // down does, so the rows do not pile up on the roots' lanes, and none for a root out of the
-// workflow or whose tree lingers (record.Stopped), whose tree runs nothing a seed could open or
+// workflow (record.Stopped), whose tree runs nothing a seed could open or
 // tell: its leave ended its steps' waits, and a re-admission keeps nothing of a basis. A read that
 // fails is logged, and the next tick reads again.
 func (w *workflowRuntime) queueBasisSeedsOfOtherProjects(ctx context.Context) {

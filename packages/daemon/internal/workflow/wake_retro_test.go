@@ -21,7 +21,7 @@ import (
 // no run, whose task names the topic the message was published to. Once no retro of the tree is
 // open the same message wakes nothing, as before (s19: TestAWakeDoesNothingOnceTheDaemonTookTheClaimOver
 // and TestAWakeDoesNothingOnceTheIssueHasLeftTheWorkflow). A root a person moved to backlog, which
-// leaves the workflow and lingers as a close does but does not close, is woken the same way, and
+// leaves the workflow and stops its tree as a close does but is no close, is woken the same way, and
 // the wake's task does not say that its tree closed.
 func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *testing.T) {
 	t.Parallel()
@@ -49,7 +49,7 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 			}
 			r.person(t, "LEGION-209", "done")
 			r.person(t, "LEGION-208", tc.rootTo)
-			lingering(t, r.pool, "LEGION-208")
+			rootLeft(t, r.pool, "LEGION-208")
 			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
 
 			mark := lastOutboxID(t, r.pool)
@@ -88,30 +88,26 @@ func TestAMessageToTheRootArchitectOfAClosedTreeWakesItWhileARetroIsOpen(t *test
 // the message for an hour (pods.RetroWakeWindow), and for that hour after the tree's last retro
 // after a close ended, the root architect the tree's close suspended is woken for it as while a
 // retro is open: one start of the architect marked as a retro's wake. Here the root's own retro is
-// the tree's only one. A message more than that hour after the end wakes nothing. A tree past its
-// linger is woken within that hour as well: its close waits that hour out (closeTreeAfterRetros).
+// the tree's only one. A message more than that hour after the end wakes nothing.
 func TestARetroWakeStandsForTheHourAfterTheTreesLastRetroEnded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
-		// linger is the root's linger, and after how long after the retro's end the message comes.
-		linger, after time.Duration
-		wakes         bool
+		// after is how long after the retro's end the message comes.
+		after time.Duration
+		wakes bool
 	}{
-		{name: "the tree's last retro ended a minute before the message", linger: 3 * time.Hour, after: time.Minute, wakes: true},
-		{name: "the tree's last retro ended more than an hour before the message", linger: 3 * time.Hour, after: time.Hour + time.Minute},
-		{name: "the tree is past its linger, its last retro ended within the hour", linger: 30 * time.Minute, after: 31 * time.Minute, wakes: true},
-		{name: "the tree is past its linger, its last retro ended more than an hour before the message", linger: 30 * time.Minute, after: time.Hour + time.Minute},
+		{name: "the tree's last retro ended a minute before the message", after: time.Minute, wakes: true},
+		{name: "the tree's last retro ended more than an hour before the message", after: time.Hour + time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
 			r.engine.cfg.Pods = wakePods(t, r.pool)
-			r.engine.cfg.Linger = tc.linger
 			r.root(t, phase.Admitted)
 			r.runTo(t, "LEGION-208", phase.Implementing)
 			r.person(t, "LEGION-208", "done")
-			lingering(t, r.pool, "LEGION-208")
+			rootLeft(t, r.pool, "LEGION-208")
 			seedRunClaim(t, r.pool, "LEGION-208", claim.RoleArchitect, 1, "suspended", "daemon", "session-architect")
 			if result := r.report(t, "LEGION-208", 1); result.Refusal != nil {
 				t.Fatalf("the report of the root's retro was refused: %+v", result.Refusal)

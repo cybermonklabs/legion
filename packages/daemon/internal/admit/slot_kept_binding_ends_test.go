@@ -176,8 +176,8 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			t.Fatalf("member's queued retro start %d was not marked before the reset", id)
 		}
 		pwApplied(t, pool, admission, "dispatch", "reset-tree", status(pathsRoot, "todo", 3))
-		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-			t.Fatalf("re-admitted tree root = generation %d at %s, lingering %t; want generation 2 at admitted, no linger", got.Generation, got.Phase, got.Lingers())
+		if got := issue(t, pool, pathsRoot); got.Generation != 2 || got.Phase != phase.Admitted {
+			t.Fatalf("re-admitted tree root = generation %d at %s; want generation 2 at admitted", got.Generation, got.Phase)
 		}
 		assertEndedApproval(t, pool, work, "the tree reset, even though only its root was set to todo")
 		if got, marked := keptWorkerStart(t, pool, work, claim.RoleImplementer); got != id || marked {
@@ -193,18 +193,18 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			standsIn(t, pool, work, phase.Done, "the issue left the workflow")
 			assertEndedApproval(t, pool, work, "the issue left, before the rerun clears its generation")
 			pwApplied(t, pool, admission, "dispatch", "rerun-approved-issue", status(work, "todo", 3))
-			if got := issue(t, pool, work); got.Generation != 2 || got.Phase != phase.Admitted || got.Lingers() {
-				t.Fatalf("rerun = generation %d at %s, lingering %t; want generation 2 at admitted, no linger", got.Generation, got.Phase, got.Lingers())
+			if got := issue(t, pool, work); got.Generation != 2 || got.Phase != phase.Admitted {
+				t.Fatalf("rerun = generation %d at %s; want generation 2 at admitted", got.Generation, got.Phase)
 			}
 			assertEndedApproval(t, pool, work, "the rerun has not had a new review")
 			takesSlot(t, pool)
 		})
 		for _, tc := range []struct {
-			name    string
-			lingers bool
+			name   string
+			closed bool
 		}{
 			{"a member merges in a running tree", false},
-			{"a member merges in a lingering tree", true},
+			{"a member merges in a closed tree", true},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				pool, admission, binding, _ := setup(t, false, true)
@@ -213,7 +213,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 				completeKeptRetro(t, pool, admission, work)
 				standsIn(t, pool, work, phase.Merging, "the approved member is ready to merge")
 				assertBindingEndsStart(t, pool, work, phase.Merging, true)
-				if tc.lingers {
+				if tc.closed {
 					pwApplied(t, pool, admission, "dispatch", "park-tree-before-merge", status(pathsRoot, "backlog", 2))
 				}
 				assertLiveApproval(t, pool, work, binding)
@@ -290,10 +290,10 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			signOffForKeptSlot(t, pool, admission, work)
 			runStart(t, pool, work)
 			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
-			handover := status(work, "todo", 2)
-			handover.Parent, handover.DaemonActor = pathsRoot, true
-			pwApplied(t, pool, admission, "dispatch", "carry-orphan", handover)
+			pwApplied(t, pool, admission, "timer", "source-tree-close", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
+			labelled := status(work, "todo", 2)
+			labelled.Parent = pathsRoot
+			pwApplied(t, pool, admission, "dispatch", "carry-orphan", labelled)
 			assertCarriedOrphan(t, pool, phase.Retro, nil)
 			binding.Tree, binding.Generation = work, 2
 			assertLiveApproval(t, pool, work, binding)
@@ -307,7 +307,7 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		t.Run("the task does not carry", func(t *testing.T) {
 			pool, admission, binding, _ := setup(t, false, true)
 			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-linger-ended", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
+			pwApplied(t, pool, admission, "timer", "source-tree-close", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
 			// The release only takes members that stand at admitted in the closed tree.
 			child := issue(t, pool, work)
 			child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"

@@ -1734,7 +1734,7 @@ func TestABackwardMoveOfOneTaskReadsTheRoleOfItsOwnStep(t *testing.T) {
 // below comes after the merge: a merged child's close on its checks retires the checker's claim
 // with the six; a person's done of a merged child whose production check is still to open retires
 // it with the six but the tester, whose claim that check spares; a child moved to backlog suspends
-// it; and a root's close, a person's done after its merge, suspends it as its tree lingers.
+// it; and a root's close, a person's done after its merge, suspends it as the stop of its tree.
 func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	merged := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43"}
@@ -1769,7 +1769,7 @@ func TestAClosedIssueReachesItsDeploymentRolesClaim(t *testing.T) {
 			intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.closed", Status: "done", Title: "root", Rank: "U"})
 		wantEachRole(t, superviseRequests(t, pool, "suspend"), root.Key, "")
 		if closed := superviseRequests(t, pool, "issue_close"); len(closed) != 0 {
-			t.Fatalf("issue_close rows %v, want none for a root, whose tree lingers", closed)
+			t.Fatalf("issue_close rows %v, want none for a root, whose tree the stop suspends", closed)
 		}
 	})
 }
@@ -1798,22 +1798,20 @@ func TestAClosedIssueReachesTheClaimOfARoleOfARemovedTask(t *testing.T) {
 	}
 }
 
-// A linger's end closes the claim of a role the deployment defines of each member, beside the six.
-// The root's close on its checks after its merge begins the linger.
-func TestALingersEndClosesADeploymentRolesClaim(t *testing.T) {
+// A tree's close closes the claim of a role the deployment defines of each member, beside the six.
+// A person's park of the root owes no retro (retroAtClose), and with no production check nothing
+// keeps the close out of the root's leave (closeTreeIfDue).
+func TestATreesCloseClosesADeploymentRolesClaim(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	root := stepRoot(t, pool, phase.Merging)
 	seedAt(t, pool, root, phase.Merging)
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleMerger, Claim: "merger", HandoffCommit: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: "checker", Claim: "root-checker", Verdict: "pass"})
-	// No production check, which would hold the tree's close open past the linger.
 	engine := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateOff.Steps(), Repositories: testRepositories,
 		Clock: func() time.Time { return stepClock }}, nil, testCore)
-	applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-42"},
-		passingRead(root.Key, root.Generation))
-
-	applyRefusingNothing(t, pool, engine, intake.TreeCloseDue{Issue: root.Key, Generation: root.Generation})
+	applyRefusingNothing(t, pool, engine, intake.DispatchIssue{Key: root.Key, ResolvedRepo: "sjawhar/legion", Seq: 2, Type: "issue.updated",
+		Status: "backlog", Title: "root", Rank: "U"})
 
 	wantEachRole(t, superviseRequests(t, pool, "tree_close"), root.Key, "")
 }
