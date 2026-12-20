@@ -100,7 +100,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "go_vet_live",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 233.8 s
     args = [
         "--in",
         "packages/envoy/infra",
@@ -125,7 +125,7 @@ with_tools_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 37.8 s
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],
@@ -150,7 +150,7 @@ sh_binary(
 # keep
 with_tools_test(
     name = "plugin_schema",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 85.9 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 85.9 s
     data = [
         ":pulumi-resource-envoy-infra_stamped",
         "//:bazel_pins",

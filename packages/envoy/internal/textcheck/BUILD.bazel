@@ -9,7 +9,7 @@ go_library(
 
 go_test(
     name = "textcheck_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 47.9 s
     srcs = [
         "agent_secrets_env_analyzer_test.go",
         "agent_secrets_env_reads_test.go",
@@ -59,7 +59,7 @@ go_test(
 # keep
 go_test_part(
     name = "textcheck_go_list_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 74.1 s
     of = "textcheck_test",
     args = [
         "-test.run",
@@ -81,7 +81,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "textcheck_packages_walk_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 15.8 s
     of = "textcheck_test",
     args = [
         "-test.run",

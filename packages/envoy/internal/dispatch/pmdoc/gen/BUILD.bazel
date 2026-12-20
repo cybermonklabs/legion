@@ -8,7 +8,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 46.3 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 47.3 s
     data = glob(["**"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:reads_pmdoc_gen",
@@ -28,7 +28,7 @@ bun_script_test(
 # packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 47.6 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 47.6 s
     command = [
         "bun",
         "x",
@@ -83,7 +83,7 @@ harness_test(
 # Bun install.
 step_test(
     name = "differential",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 112.0 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 112.0 s
     command = [
         "bash",
         "gen/differential.sh",

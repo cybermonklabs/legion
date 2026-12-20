@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "texttrees_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 38.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 38.8 s
     srcs = ["texttrees_test.go"],
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],

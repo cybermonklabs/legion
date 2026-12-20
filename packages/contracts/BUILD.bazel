@@ -32,7 +32,7 @@ _GENERATED = [
 # the copy holds it, built once from the committed entries (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 185.5 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 185.5 s
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -62,7 +62,7 @@ filegroup(
 # Job test-arm64: the typecheck (`bun run typecheck`: gen-api.ts, then tsc over src/).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 54.0 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 54.0 s
     data = [":typecheck_files"],
 )
 
@@ -70,7 +70,7 @@ bun_script_test(
 # own copy first (BUILD_CONTRACTS of bazel/bun/defs.bzl).
 bun_script_test(
     name = "build",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.8 s
     data = glob(
         ["**"],
         exclude = _GENERATED,
@@ -82,7 +82,7 @@ bun_script_test(
 # pipes each through the host's gofmt (on PATH) and compares it with the committed file.
 bun_script_test(
     name = "check_go",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.4 s
     data = glob(
         ["**"],
         exclude = _GENERATED,

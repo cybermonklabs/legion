@@ -64,7 +64,7 @@ go_library(
 
 go_test(
     name = "config_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 12.4 s
     srcs = [
         "admission_p0_bound_test.go",
         "age_bound_test.go",

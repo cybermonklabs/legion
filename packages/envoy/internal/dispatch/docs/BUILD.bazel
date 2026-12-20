@@ -202,7 +202,7 @@ _EDIT_REBUILD_TESTS = [
 
 go_test(
     name = "docs_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 905.0 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 905.0 s
     srcs = [
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
@@ -669,7 +669,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_group1_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 644.8 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 644.8 s
     of = "docs_test",
     args = [
         "-test.run",
@@ -685,7 +685,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_group2_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 509.5 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 509.5 s
     of = "docs_test",
     args = [
         "-test.run",
@@ -705,7 +705,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_block_path_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 309.6 s
     of = "docs_test",
     args = [
         "-test.run",
@@ -731,7 +731,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_alone_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 11.6 s
     of = "docs_test",
     args = [
         "-test.run",
@@ -752,7 +752,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_norace_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 256.1 s
     of = "docs_test",
     args = [
         "-test.run",
@@ -784,6 +784,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_bench_test",
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 288.6 s
     of = "docs_test",
     args = BENCH_ONCE,
     deadline = 600,
@@ -800,6 +801,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "docs_edit_rebuild_test",
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 89.5 s
     of = "docs_test",
     args = [
         "-test.run",

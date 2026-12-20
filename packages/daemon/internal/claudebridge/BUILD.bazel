@@ -30,7 +30,7 @@ go_library(
 
 go_test(
     name = "claudebridge_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 111.3 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 111.3 s
     srcs = [
         "background_result_test.go",
         "bridge_stop_test.go",

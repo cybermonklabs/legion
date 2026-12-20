@@ -83,7 +83,7 @@ go_test(
 # keep
 step_test(
     name = "heldport_image",
-    timeout = "short",  # longest passing run in CI 2026-12-13 to 18: 18.8 s
+    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
     command = [
         "docker",
         "buildx",

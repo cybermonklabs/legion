@@ -23,7 +23,7 @@ go_library(
 
 go_test(
     name = "ompsessions_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 115.4 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 115.4 s
     srcs = [
         "bound_test.go",
         "left_test.go",
@@ -72,7 +72,7 @@ go_test(
 # keep
 go_test_part(
     name = "ompsessions_left_settings_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 575.4 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 575.4 s
     of = "ompsessions_test",
     args = [
         "-test.run",

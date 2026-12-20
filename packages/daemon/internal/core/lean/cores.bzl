@@ -404,6 +404,10 @@ def _runner(name, mode_args, entry, data, go_tests, fuzz_binary, tags, deadline)
         data = data + [":" + fuzz_binary]
     with_tools_test(
         name = name,
+        # One timeout for every runner: moderate, as the step entries ran up to 90.7 s
+        # (step_daemon_test) in run 50622632621, of main c2d56297, and the harness 19.5 s. A deep
+        # run is manual, so deadline_timeout raises it to cover its deadline (bazel/timeouts.bzl).
+        timeout = "moderate",
         test = ":entry-test.sh",
         tools = [
             "go",

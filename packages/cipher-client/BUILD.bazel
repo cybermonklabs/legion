@@ -3,7 +3,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # Job test-arm64: the package's test script (`bun run test`).
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 76.0 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 76.0 s
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -44,7 +44,7 @@ filegroup(
 # src/, test/ and scripts/).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 44.6 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 44.6 s
     data = [":typecheck_files"],
 )
 

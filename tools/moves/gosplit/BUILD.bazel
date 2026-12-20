@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "gosplit_test",
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 47.5 s
     srcs = [
         "carry_test.go",
         "gosplit_test.go",

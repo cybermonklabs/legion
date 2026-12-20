@@ -22,7 +22,7 @@ go_library(
 
 go_test(
     name = "natsgrant_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.9 s
     srcs = [
         "ci_lane_grant_test.go",
         "clickhouse_test.go",
@@ -103,7 +103,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "natsgrant_natslive_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 18.0 s
     of = "natsgrant_test",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],

@@ -32,7 +32,7 @@ go_library(
 
 go_test(
     name = "oauthstore_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 66.7 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 66.7 s
     srcs = [
         "access_lifetime_test.go",
         "exchange_test.go",

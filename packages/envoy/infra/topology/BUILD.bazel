@@ -22,7 +22,7 @@ go_library(
 
 go_test(
     name = "topology_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 141.6 s
     srcs = [
         "command_test.go",
         "export_test.go",

@@ -1002,7 +1002,7 @@ go_test(
     name = "api_test",
     # 2655.0 s in the scheduled run of 2026-12-14, more than half of eternal's 4200 s, so it can
     # time out on a loaded runner; ShardApiTests splits it at its cause.
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 2730.5 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 2730.5 s
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "access_log_bench_test.go",
@@ -2367,7 +2367,7 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # keep
 go_test_part(
     name = "api_group1_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1609.1 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 1609.1 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2392,7 +2392,7 @@ go_test_part(
     name = "api_group2_test",
     # 3853.8 s in the scheduled run of 2026-12-13, near eternal's 4200 s, so it can time out on a
     # loaded runner; ShardApiTests splits it at its cause.
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 3853.8 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 3853.8 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2418,7 +2418,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_access_plan_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 490.0 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 490.0 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2438,7 +2438,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_dispatch_cli_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 24.7 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2504,7 +2504,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_no_database_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 348.3 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 348.3 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2528,7 +2528,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_alone_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 185.4 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 185.4 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2545,7 +2545,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_pg_stat_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 407.5 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 407.5 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2574,7 +2574,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 394.7 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 394.7 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2596,7 +2596,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_norace_counted_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 445.6 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 445.6 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2617,7 +2617,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_claim_model_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 330.2 s
     of = "api_test",
     args = [
         "-test.run",
@@ -2641,7 +2641,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "api_source_guards_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 391.5 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 391.5 s
     of = "api_test",
     args = [
         "-test.run",

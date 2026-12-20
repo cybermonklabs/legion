@@ -71,7 +71,7 @@ go_test_part(
 # keep
 step_test(
     name = "airlock_model",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 88.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 88.8 s
     command = [
         "bash",
         "-c",
@@ -102,7 +102,7 @@ go_srcs(
 # keep
 with_tools_test(
     name = "formal_model_airlock",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 243.2 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 243.2 s
     args = [
         "--",
         "bash",

@@ -334,7 +334,7 @@ _ROW_PROGRAMS_ENV = dict(
 # programs, so a change to those alone serves it from the cache.
 bun_test(
     name = "bun_test_plugin",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 194.2 s
     srcs = _PLUGIN_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
@@ -371,7 +371,7 @@ bun_test(
 # so data names the file once.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1094.9 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 1094.9 s
     srcs = _GO_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--update-timings"],
@@ -405,7 +405,7 @@ bun_test(
 # (SKILL_SCENARIOS_PREBUILT_KEY, in the copy's git index).
 bun_test(
     name = "bun_test_controller_p0",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 87.4 s
     srcs = _CONTROLLER_P0_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _CONTROLLER_P0_TESTS,
@@ -430,7 +430,7 @@ bun_test(
 # the docs package's sources alone, whose ask glue a captured-ask row selects.
 bun_test(
     name = "bun_test_replay",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 158.1 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 158.1 s
     srcs = _REPLAY_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = ["--parallel=4"] + _REPLAY_TESTS,
@@ -460,7 +460,7 @@ bun_test(
 # sandbox reaches. Its file is in no other lane's copy.
 bun_test(
     name = "bun_test_external",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 40.7 s
     srcs = _EXTERNAL_TESTS,
     before = _LANES_BEFORE + "\n",
     bun_args = _EXTERNAL_TESTS,
@@ -483,7 +483,7 @@ bun_test(
 # the two ends it.
 bun_test(
     name = "bun_test_score",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 48.4 s
     srcs = ["scripts/skill-scenarios/score.test.ts"],
     before = _LANES_BEFORE,
     data = _RIG_DATA,
@@ -503,7 +503,7 @@ bun_test(
 # with the check's status, a failing command runs no check, and a run with no check is unchanged.
 harness_test(
     name = "dispatch_stack_rows_check_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 5.7 s
     src = "scripts/dispatch-stack-rows-check.test.sh",
     data = [
         "scripts/dispatch-stack-rows-check.py",
@@ -514,7 +514,7 @@ harness_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 133.7 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 133.7 s
     data = _PACK_DATA + _COMPILED + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
         # replay-writes.test.ts imports this schema during the typecheck.
@@ -526,7 +526,7 @@ bun_script_test(
 # guard: no --parallel worker).
 bun_test(
     name = "bun_test_skills_guard",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 3.0 s
     srcs = ["src/skills-guard.test.ts"],
     bun_args = ["src/skills-guard.test.ts"],
     data = _PACK_DATA + _GUARD_DATA,
@@ -537,7 +537,7 @@ bun_test(
 # Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 8.0 s
     command = [
         "bash",
         "scripts/pack-check.sh",
@@ -636,7 +636,7 @@ exports_files(
 # keep
 harness_test(
     name = "gofmt_skill_scenarios",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.4 s
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/pi-legion/scripts/skill-scenarios"],
     data = glob(["scripts/skill-scenarios/**/*.go"]) + ["//:go_work"],

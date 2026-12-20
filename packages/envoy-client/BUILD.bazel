@@ -51,7 +51,7 @@ _LONG = [
 # assembles from the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 612.1 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 612.1 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _LONG,
@@ -75,7 +75,7 @@ bun_test(
 # sandbox with the network blocked and its result is cached.
 bun_test(
     name = "bun_test_long",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 38.7 s
     srcs = _LONG,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
@@ -87,7 +87,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 79.3 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 79.3 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -96,7 +96,7 @@ bun_script_test(
 # Job test-arm64: the build (`bun run build`).
 bun_script_test(
     name = "build",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 3.5 s
     data = _PACKAGE + [
         "//packages/cipher-client:srcs",
         "//packages/contracts:srcs",
@@ -133,7 +133,7 @@ _STALL_TAGS = [
 # sized).
 bun_test(
     name = "bun_test_nats_stall",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 105.0 s
     srcs = ["src/__tests__/nats-stall.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -148,7 +148,7 @@ bun_test(
 # script runs it by path).
 bun_test(
     name = "bun_test_session_stall",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 84.2 s
     srcs = ["test/session-stall.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -161,7 +161,7 @@ bun_test(
 # Job test-arm64: a CI job's result through the real broker and a real Dispatch.
 bun_test(
     name = "bun_test_ci_results",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 262.4 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 262.4 s
     srcs = ["src/__tests__/ci-results.live.test.ts"],
     bun_args = [
         "--preload",
@@ -180,7 +180,7 @@ bun_test(
 # which starts the auth callout service beside the hub.
 bun_test(
     name = "bun_test_nats_credential",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 37.3 s
     srcs = ["src/__tests__/nats-credential.test.ts"],
     bun_args = [
         "src/__tests__/nats-credential.test.ts",
@@ -200,7 +200,7 @@ bun_test(
 # test/route-answers.ts, so the copy holds the API document (API_GENERATED).
 bun_test(
     name = "bun_test_ci_report",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 256.9 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 256.9 s
     srcs = [
         "src/__tests__/ci-report.live.test.ts",
         "src/__tests__/ci-report-long-output.live.test.ts",
@@ -223,7 +223,7 @@ bun_test(
 # how it was sized); its stack is test/envoy-stack.ts's natsd and listener.
 bun_test(
     name = "bun_test_newer_subject_delivery",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 5.6 s
     srcs = ["src/__tests__/newer-subject-delivery.test.ts"],
     data = _STALL_DATA,
     deadline = 900,
@@ -238,9 +238,9 @@ bun_test(
 [
     bun_test(
         name = "bun_test_" + lane,
-        # Every lane keeps main's long: this package changed after the measurement, and no run has
-        # passed the current tree (the lanes ran up to 216.1 s, moved_approval_advice, before it).
-        timeout = "long",
+        # Every lane takes moderate: the lanes ran up to 37.0 s (comment_mention) in run
+        # 50622632621, of main c2d56297.
+        timeout = "moderate",
         srcs = [test],
         bun_args = [test],
         data = _STALL_DATA,
@@ -287,7 +287,7 @@ bun_test(
 # glob leaves it out and this target runs it by path.
 bun_test(
     name = "stack_commands_bundle",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.5 s
     srcs = ["test/stack-commands-bundle.ts"],
     bun_args = [
         "--timeout",

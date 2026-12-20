@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "seed-issue-shape_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 79.9 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 79.9 s
     srcs = [
         "seed_test.go",
         "shape_file_test.go",

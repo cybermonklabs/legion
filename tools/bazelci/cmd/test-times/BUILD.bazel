@@ -2,7 +2,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_test(
     name = "test-times_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.3 s
     srcs = ["table_test.go"],
     embed = [":test-times_lib"],
 )

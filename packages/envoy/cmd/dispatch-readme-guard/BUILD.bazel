@@ -43,7 +43,7 @@ go_test(
 # keep
 step_test(
     name = "readme_guard",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 586.5 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 586.5 s
     command = [
         "env",
         "$${TEST_SRCDIR}/_main/$(rootpath :dispatch-readme-guard)",

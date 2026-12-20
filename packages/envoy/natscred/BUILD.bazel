@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "natscred_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 39.7 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 39.7 s
     srcs = [
         "export_test.go",
         "keeper_test.go",

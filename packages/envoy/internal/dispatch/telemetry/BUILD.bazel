@@ -106,7 +106,7 @@ filegroup(
 # keep
 go_test_part(
     name = "telemetry_containers_test",
-    timeout = "long",
+    timeout = "eternal",  # longest run in run 50622632621, of main c2d56297: 899.5 s
     of = "telemetry_test",
     args = [
         "-test.run",

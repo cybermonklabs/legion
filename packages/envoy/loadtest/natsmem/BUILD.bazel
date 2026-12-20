@@ -27,7 +27,7 @@ go_binary(
 
 go_test(
     name = "natsmem_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 18.2 s
     srcs = [
         "natsmem_test.go",
         "parallel_rule_test.go",

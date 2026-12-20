@@ -9,7 +9,7 @@ go_library(
 
 go_test(
     name = "startgate_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.2 s
     srcs = [
         "parallel_rule_test.go",
         "startgate_live_test.go",
@@ -31,7 +31,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "startgate_natslive_test",
-    timeout = "long",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 5.6 s
     of = "startgate_test",
     deadline = 600,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],

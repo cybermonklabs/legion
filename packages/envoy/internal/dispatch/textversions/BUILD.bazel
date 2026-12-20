@@ -39,7 +39,7 @@ go_library(
 
 go_test(
     name = "textversions_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 111.4 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 111.4 s
     srcs = [
         "ask_scope_payload_test.go",
         "bodies_test.go",

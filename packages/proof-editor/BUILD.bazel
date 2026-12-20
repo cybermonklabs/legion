@@ -11,7 +11,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # the timeout its line gives.
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 461.8 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 461.8 s
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -37,7 +37,7 @@ bun_test(
 # tsconfig.json, which takes src/, tests/ and scripts/).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 59.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 59.8 s
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/contracts:fixtures/minutes-attribute-values.json",

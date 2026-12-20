@@ -29,7 +29,7 @@ filegroup(
 # files whose rules reach that directory are in its data.
 harness_test(
     name = "autodeploy_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 118.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 118.8 s
     src = "autodeploy_test.sh",
     data = [
         ":files",
@@ -51,7 +51,7 @@ harness_test(
 # compose, which resolves the compose file): no-sandbox, requires-network, as above.
 harness_test(
     name = "up_dispatch_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 111.7 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 111.7 s
     src = "up-dispatch_test.sh",
     data = [
         ":files",

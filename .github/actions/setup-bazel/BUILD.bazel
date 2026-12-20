@@ -7,7 +7,7 @@ load("//bazel/sh:defs.bzl", "harness_test")
 # that imports the standard library alone.
 harness_test(
     name = "remote_cache_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 78.7 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 78.7 s
     src = "remote-cache.test.sh",
     data = [
         "remote-cache.sh",
@@ -39,7 +39,7 @@ harness_test(
 # network.
 harness_test(
     name = "downloader_config_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 304.9 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 304.9 s
     src = "downloader-config.test.sh",
     data = [
         "home-rc.sh",

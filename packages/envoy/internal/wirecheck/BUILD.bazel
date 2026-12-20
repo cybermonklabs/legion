@@ -10,7 +10,7 @@ go_library(
 
 go_test(
     name = "wirecheck_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 41.3 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 41.3 s
     srcs = ["wirecheck_test.go"],
     deadline = 600,  # keep
     # Its tests run the declared go and module proxy (go list -deps -export) over fixture modules

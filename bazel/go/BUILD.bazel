@@ -48,7 +48,7 @@ exports_files(
 # deadline's TERM is kept, and the seconds left of a deadline the inner reads as TEST_TIMEOUT.
 harness_test(
     name = "wrapper_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 10.0 s
     src = "wrapper.test.sh",
     data = [
         "wrapper.sh",
@@ -62,7 +62,7 @@ harness_test(
 # without GO_TEST_WRAP_TESTV=1 in and outside CI; and the calls it cannot judge.
 harness_test(
     name = "required_cases_check_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.8 s
     src = "required-cases-check.test.sh",
     data = ["required-cases-check.sh"],
 )

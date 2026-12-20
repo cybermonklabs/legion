@@ -19,7 +19,7 @@ go_binary(
 
 go_test(
     name = "edited-migrations_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.6 s
     srcs = [
         "main_test.go",
         "statement_rule_test.go",

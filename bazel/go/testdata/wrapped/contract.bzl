@@ -85,7 +85,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "network_cacheable_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["requires-network"],
@@ -108,7 +108,7 @@ def wrapper_contract_tests():
     # test binary alone, as this part is, though workflow_test has a check.
     go_test(
         name = "deadline_base_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestNoTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
@@ -117,7 +117,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "no_deadline_part_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "deadline_base_test",
         args = ["-test.run", "^TestNoTools$$"],
         deadline = 0,
@@ -145,7 +145,7 @@ def wrapper_contract_tests():
     )
     go_test(
         name = "no_deadline_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
@@ -156,8 +156,7 @@ def wrapper_contract_tests():
     for name, deadline in [("fixed_plain_test", None), ("fixed_wrapped_test", 65)]:
         go_test(
             name = name,
-            # main's timeout kept: its package changed after the measurement, and no run has passed
-            # the current tree.
+            # main's timeout kept: a wrapper-contract fixture, left as main gives it.
             timeout = "moderate",
             srcs = ["pipeline_test.go"],
             args = ["-test.run", "^TestFixedServiceVariables$$"],
@@ -174,7 +173,7 @@ def wrapper_contract_tests():
         _require("LEGION_TEST_PG_DSN" in public["env_inherit"], name + " lost unrelated job service inputs")
     go_test_part(
         name = "fixed_part_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "fixed_wrapped_test",
         args = ["-test.run", "^TestFixedServiceVariables$$"],
     )
@@ -184,7 +183,7 @@ def wrapper_contract_tests():
     _require("LEGION_TEST_PG_DSN" in fixed_part["env_inherit"], "part lost unrelated job service inputs")
     go_test(
         name = "service_pipeline_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         srcs = ["pipeline_test.go"],
         args = ["-test.run", "^TestServicesTools$$"],
         env = {"WRAPPER_USER_ENV": "kept"},
@@ -196,7 +195,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "service_part_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
@@ -204,7 +203,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "network_service_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["requires-network"],
@@ -212,7 +211,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "cacheable_service_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["local"],
@@ -220,7 +219,7 @@ def wrapper_contract_tests():
     )
     go_test_part(
         name = "external_service_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
@@ -232,7 +231,7 @@ def wrapper_contract_tests():
     # makes it external.
     go_test_part(
         name = "job_service_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "service_pipeline_test",
         args = ["-test.run", "^TestServicesTools$$"],
         tools = ["go"],
@@ -245,7 +244,7 @@ def wrapper_contract_tests():
     # cacheable_service_test) still runs in the sandbox, as every owner without no-sandbox does.
     go_test_part(
         name = "no_sandbox_service_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoTools$$"],
         tags = ["no-sandbox"],
@@ -254,14 +253,14 @@ def wrapper_contract_tests():
     _owner_outside("no_sandbox_service_test", "an owner tagged no-sandbox keeps it, and cacheable does not lift its external")
     go_test_part(
         name = "no_service_part_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         of = "service_pipeline_test",
         args = ["-test.run", "^TestNoServices$$"],
         tags = ["no-test-services"],
     )
     go_test(
         name = "tagged_service_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # main's timeout kept: a wrapper-contract fixture, left as main gives it
         srcs = ["pipeline_test.go", "service_tagged_test.go"],
         env = {"WRAPPER_USER_ENV": "kept"},
         services = ["postgres"],

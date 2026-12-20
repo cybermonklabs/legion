@@ -24,6 +24,7 @@ go_binary(
 
 go_test(
     name = "intake-receiver_test",
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 68.7 s
     srcs = [
         "cli_test.go",
         "contract_test.go",

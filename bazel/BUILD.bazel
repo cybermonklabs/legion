@@ -24,7 +24,7 @@ exports_files(
 # checkouts the harness writes.
 harness_test(
     name = "coverage_list_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 74.3 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 74.3 s
     src = "coverage-list.test.sh",
     data = [
         "bazel_patterns.py",
@@ -44,7 +44,7 @@ harness_test(
 # each wrapper held as what it runs.
 harness_test(
     name = "coverage_list_bep_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.1 s
     src = "coverage-list-bep.test.sh",
     data = [
         "bazel_patterns.py",
@@ -61,7 +61,7 @@ harness_test(
 # architecture, each filled over its own class population.
 harness_test(
     name = "cache_fill_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.8 s
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
@@ -87,7 +87,7 @@ harness_test(
 # holds the inputs through a filegroup and a rule's output passes.
 harness_test(
     name = "test_inventory_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 57.6 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 57.6 s
     src = "test-inventory.test.sh",
     data = [
         "bazel_patterns.py",
@@ -103,7 +103,7 @@ harness_test(
 # holds refused.
 harness_test(
     name = "change_base_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.0 s
     src = "change-base.test.sh",
     data = [
         "change-base.sh",

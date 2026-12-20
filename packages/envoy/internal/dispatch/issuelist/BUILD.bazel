@@ -12,7 +12,7 @@ go_library(
 
 go_test(
     name = "issuelist_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 10.4 s
     srcs = [
         "issuelist_test.go",
         "parallel_rule_test.go",

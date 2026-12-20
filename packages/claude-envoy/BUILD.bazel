@@ -69,7 +69,7 @@ tar -xf "$TEST_TMPDIR/claude-envoy-built.tar" -C packages/claude-envoy --no-same
 # Biome must read to run under it, so the plugin is.
 bun_script_test(
     name = "lint",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.2 s
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -81,7 +81,7 @@ bun_script_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 91.3 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 91.3 s
     data = _TEST_DATA + glob(["**/*.test.ts"]) + [
         "//packages/contracts:api_documents",
     ],
@@ -93,7 +93,7 @@ bun_script_test(
 # $TEST_TMPDIR/claude-envoy-built.tar.
 bun_script_test(
     name = "verify_build",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 11.3 s
     bun_args = ["../../../claude-envoy-built.tar"],
     data = _BUILD_DATA,
     script = "verify-build",
@@ -135,7 +135,7 @@ _ALONE = [
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 408.8 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 408.8 s
     srcs = glob(
         ["**/*.test.ts"],
         # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
@@ -176,7 +176,7 @@ bun_test(
 # sandbox's mounts, so the target runs outside it. None of the five reads LEGION_E2E.
 bun_test(
     name = "bun_test_alone",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 279.7 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 279.7 s
     srcs = _ALONE,
     before = _SAME_TEST_SCRIPT,
     data = _TEST_DATA,
@@ -203,7 +203,7 @@ bun_test(
 # refuse the store's hard links, the runner copies the store.
 bun_test(
     name = "bun_test_build_inputs",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 116.9 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 116.9 s
     srcs = ["tests/build-inputs.test.ts"],
     bun_args = ["tests/build-inputs.test.ts"],
     data = _BUILD_DATA + _PACKS + ["//packages/test-fixtures:srcs"],
@@ -218,7 +218,7 @@ bun_test(
 # (.github/scripts/leg-evidence.sh).
 bun_script_test(
     name = "pack",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 18.1 s
     before = _BUILT,
     command = [
         "bash",
@@ -245,7 +245,7 @@ bun_script_test(
 # in the one claim directory under /tmp.
 bun_test(
     name = "bun_test_stall",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 78.3 s
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
     deadline = 900,

@@ -144,7 +144,7 @@ go_library(
 
 go_test(
     name = "workflow_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 728.0 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 728.0 s
     srcs = [
         "accepted_child_handover_test.go",
         "accepted_parent_test.go",
@@ -673,7 +673,7 @@ required_cases_check(
 # keep
 harness_test(
     name = "workflow_required_cases_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.0 s
     src = "workflow-required-cases.test.sh",
     args = ["$(rootpath :held_merge_close_check)"],
     data = [

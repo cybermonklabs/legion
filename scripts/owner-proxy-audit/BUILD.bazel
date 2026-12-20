@@ -15,7 +15,7 @@ _DATA = glob(
 # directories from @legion/test-fixtures, a workspace package, so the target installs.
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 18.2 s
     srcs = glob(["**/*.test.ts"]),
     bun_args = ["scripts/owner-proxy-audit"],
     data = _DATA,
@@ -27,7 +27,7 @@ bun_test(
 # --diagnostic-level=warn --max-diagnostics=none scripts/owner-proxy-audit` from the root).
 bun_script_test(
     name = "lint",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.1 s
     command = [
         "bun",
         "x",
@@ -46,7 +46,7 @@ bun_script_test(
 # scripts/owner-proxy-audit` from the root), its tests included.
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.3 s
     command = [
         "bun",
         "x",

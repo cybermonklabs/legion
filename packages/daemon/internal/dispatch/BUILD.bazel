@@ -30,7 +30,7 @@ APPROVAL_SCAN = ["TestEveryDaemonFileThatDecodesAnApprovalIsInTheInventory"]
 
 go_test(
     name = "dispatch_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 3.6 s
     srcs = [
         "approval_readers_test.go",
         "artifact_changes_test.go",
@@ -89,7 +89,7 @@ go_test(
 # keep
 go_test_part(
     name = "dispatch_approval_scan_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.6 s
     of = "dispatch_test",
     args = [
         "-test.run",

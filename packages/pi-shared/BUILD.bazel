@@ -34,7 +34,7 @@ _LANE_DATA = glob(["**"]) + [
 # src/jj-attribution.test.ts).
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 73.6 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 73.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["src/jj-attribution.test.ts"],
@@ -52,7 +52,7 @@ bun_test(
 # shorter ends it.
 bun_test(
     name = "bun_test_jj_attribution",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.4 s
     srcs = ["src/jj-attribution.test.ts"],
     before = _SAME_TEST_SCRIPT,
     data = _LANE_DATA,
@@ -62,7 +62,7 @@ bun_test(
 # Job test-arm64: the typecheck (`bun run typecheck`: contracts' gen-api.ts, then tsc).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 75.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 75.8 s
     data = glob(["**"]) + [
         "//packages/contracts:api_documents",
         "//packages/envoy-client:test_support",

@@ -16,7 +16,7 @@ go_library(
 
 go_test(
     name = "process_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 3.6 s
     srcs = [
         "export_linux_test.go",
         "report_linux_test.go",

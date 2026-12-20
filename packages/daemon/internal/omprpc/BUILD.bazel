@@ -17,7 +17,7 @@ go_library(
 
 go_test(
     name = "omprpc_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 10.4 s
     srcs = ["omprpc_test.go"],
     embed = [":omprpc"],
     # The pinned Oh My Pi its real-binary test runs (testbin.OMP): the path names the bytes, and its

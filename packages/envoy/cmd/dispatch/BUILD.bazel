@@ -361,7 +361,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "dispatch_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 836.9 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 836.9 s
     # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
@@ -531,7 +531,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "dispatch_memory_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 851.7 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 851.7 s
     of = "dispatch_test",
     deadline = 3600,
     tag = "memory",
@@ -544,7 +544,7 @@ go_tagged_test(
 # keep
 go_tagged_test(
     name = "dispatch_multiprocess_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 242.2 s
     of = "dispatch_test",
     deadline = 1200,
     tag = "multiprocess",
@@ -555,7 +555,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "dispatch_alone_test",
-    timeout = "eternal",  # main's timeout kept: #8940 added seven HNSW freeze rows after the measurement, and moderate failed them in run 50319847239
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 167.6 s
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -612,7 +612,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "dispatch_checkout_builds_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 484.5 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 484.5 s
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -642,7 +642,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1046.4 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 1046.4 s
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -676,6 +676,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 147.1 s
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -704,7 +705,7 @@ go_test_part(
 # The runner resolves the checkout from the declared pin, and refuses missing or copied pins.
 harness_test(
     name = "dispatch_build_runner_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.1 s
     src = "dispatch-build-runner.test.sh",
     data = ["//packages/envoy/scripts:dispatch-build-test.sh"],
 )
@@ -748,7 +749,7 @@ go_tagged_inner(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_previous_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 912.8 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 988.4 s
     builds = {
         "DISPATCH_FIRST_ROLLOUT_BUILD": "first-rollout",
         "DISPATCH_PREVIOUS_BUILD": "previous",
@@ -775,7 +776,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_first_rollout_gate_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 205.1 s
     builds = {"DISPATCH_PREVIOUS_BUILD": "first-rollout"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -797,7 +798,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_basebuild_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 136.8 s
     base = True,
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -820,7 +821,7 @@ dispatch_build_test(
 # keep
 dispatch_build_test(
     name = "dispatch_twobuild_same_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 1528.6 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 1528.6 s
     builds = {"DISPATCH_PREVIOUS_BUILD": "same"},
     data = _TWO_BUILD_DATA,
     deadline = 1800,
@@ -927,7 +928,7 @@ go_srcs(
 # keep
 harness_test(
     name = "openapi_check",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.3 s
     src = "//bazel/sh:harness.sh",
     args = [
         "$(rootpath :dispatch)",

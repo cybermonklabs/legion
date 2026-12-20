@@ -53,7 +53,7 @@ go_library(
 
 go_test(
     name = "graphcensus_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 390.1 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 390.1 s
     srcs = [
         "backfill_address_bound_test.go",
         "backfill_ask_event_reads_plan_test.go",

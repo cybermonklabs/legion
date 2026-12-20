@@ -13,7 +13,7 @@ go_library(
 
 go_test(
     name = "apicode_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.6 s
     srcs = ["codes_test.go"],
     embed = [":apicode"],
 )

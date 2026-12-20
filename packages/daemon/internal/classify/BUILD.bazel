@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "classify_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 195.7 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 195.7 s
     srcs = [
         "conflict_needs_merge_test.go",
         "decisions_export_test.go",

@@ -18,7 +18,7 @@ go_library(
 
 go_test(
     name = "vcs_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 79.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 79.8 s
     srcs = [
         "conflict_trees_test.go",
         "detect_test.go",

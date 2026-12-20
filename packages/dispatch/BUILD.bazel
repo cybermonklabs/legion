@@ -74,7 +74,7 @@ _WEB_DATA = _LANE_DATA + glob([
 # copy (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 561.4 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 561.4 s
     srcs = glob(
         [
             "web/**/*.test.ts",
@@ -99,7 +99,7 @@ bun_test(
 # with the web lane's preloads, copy and generated texts.
 bun_test(
     name = "bun_test_web_sign_out",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 17.1 s
     srcs = ["web/src/app-sign-out.test.tsx"],
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -146,7 +146,7 @@ _POPULATION_TEST = "e2e/__tests__/population.test.ts"
 # same reading.
 bun_test(
     name = "bun_test_harness_cached",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 151.1 s
     srcs = glob(
         ["e2e/**/*.test.ts"],
         exclude = _BLACKHOLE_TESTS + [_POPULATION_TEST],
@@ -192,7 +192,7 @@ bun_test(
 # rather than skipping the reach rows or exercising the edge row's immediate-refusal path.
 bun_test(
     name = "bun_test_harness_blackhole",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 34.5 s
     srcs = _BLACKHOLE_TESTS,
     before = _SAME_TEST_SCRIPT,
     bun_args = [
@@ -300,7 +300,7 @@ chmod -R u+w .tsbuild
 # Job test-arm64: the app program, which references none.
 bun_script_test(
     name = "typecheck_app",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 172.8 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 172.8 s
     command = [
         "bun",
         "x",
@@ -330,6 +330,7 @@ bun_script_test(
 # leg that run passed its 300 s timeout (run 50613743207).
 bun_script_test(
     name = "e2e_planted_faults_apply",
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 166.8 s
     command = [
         "bash",
         "packages/dispatch/e2e/tools/apply-planted-faults.sh",
@@ -354,7 +355,7 @@ bun_script_test(
 # Job test-arm64: the scripts program.
 bun_script_test(
     name = "typecheck_scripts",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 73.0 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 73.0 s
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -372,7 +373,7 @@ bun_script_test(
 # Job test-arm64: the unit tests' program.
 bun_script_test(
     name = "typecheck_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 257.9 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 257.9 s
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -390,7 +391,7 @@ bun_script_test(
 # Job test-arm64: the browser tests' program.
 bun_script_test(
     name = "typecheck_e2e",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 272.4 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 272.4 s
     before = _WITH_DECLARATIONS,
     command = [
         "bun",
@@ -415,7 +416,7 @@ bun_script_test(
 # the checkout's does.
 bun_script_test(
     name = "check_programs",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 45.1 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 45.1 s
     data = _LANE_DATA + glob([
         "**/*.test.ts",
         "**/*.test.tsx",
@@ -430,7 +431,7 @@ bun_script_test(
 # among them, with the install's typescript, and reads nothing else.
 bun_script_test(
     name = "check_editor_imports",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 26.9 s
     command = [
         "bun",
         "packages/dispatch/web/scripts/check-editor-imports.ts",
@@ -447,7 +448,7 @@ bun_script_test(
 # with, in this test's private copy.
 bun_script_test(
     name = "census_structure",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 197.5 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 197.5 s
     bun_args = [
         "--group",
         "guidance",
@@ -467,7 +468,7 @@ bun_script_test(
 # a change elsewhere reuses its result.
 bun_script_test(
     name = "census_design",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 24.1 s
     data = glob([
         "web/scripts/census/**",
         "web/design-pending/**",
@@ -483,7 +484,7 @@ bun_script_test(
 # The wrapper's own test runs from the workspace root, where it finds the wrapper it exercises.
 bun_script_test(
     name = "check_clones_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.6 s
     command = [
         "bash",
         "packages/dispatch/scripts/check-clones-ci.test.sh",
@@ -503,7 +504,7 @@ bun_script_test(
 # test reads no history or index of the checkout's.
 bun_script_test(
     name = "check_clones",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 30.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 30.8 s
     command = [
         "bash",
         "scripts/check-clones-ci.sh",
@@ -532,7 +533,7 @@ _BUILD_DATA = [path for path in _LANE_DATA if not path.startswith("e2e/")] + glo
 # check and its asset-size check, in that order (scripts/build-checks.sh).
 bun_script_test(
     name = "build",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 225.9 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 225.9 s
     command = [
         "bash",
         "scripts/build-checks.sh",
@@ -973,7 +974,7 @@ e2e_import_closure(
 
 bun_script_test(
     name = "import_closure_fixture_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.2 s
     command = [
         "bash",
         "e2e/__tests__/fixtures/import-closure/check-closure.sh",
@@ -1059,11 +1060,11 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
             lane.replace("-", "_"),
             group["number"],
         ),
-        # This package changed after the measurement, and no run has passed the current tree, so
-        # the pull-request lane's groups keep main's long. CI's passing runs of
-        # 2026-12-13 to 18: the full lane's real-stack groups and the stub group (both lanes) up to
-        # 845.2 s (e2e_full_shard_20), so eternal; the full lane's split groups up to 412.8 s, so
-        # long.
+        # The full lane's real-stack groups ran up to 845.2 s (e2e_full_shard_20) in CI's passing
+        # runs of 2026-12-13 to 18 and 531.9 s (e2e_full_shard_15) in run 50622632621, of main
+        # c2d56297, and the stub group (both lanes) up to 274.6 s there, so eternal; the split
+        # groups up to 412.8 s and 221.1 s, so long. The pull-request lane's real-stack groups keep
+        # main's long: no merge group runs them, and no run has passed the current tree.
         timeout = "long" if group["split"] else (
             "eternal" if lane == "full" or group["mode"] == "stub" else "long"
         ),
@@ -1213,7 +1214,7 @@ test_suite(
 # runs does either.
 step_test(
     name = "e2e_multiprocess",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 685.8 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 685.8 s
     command = [_RUN_IDENTITY] + _BUILT + ["e2e/multiprocess-run.sh"],
     data = _BUILT_DATA + [
         _RUN_IDENTITY_DATA,
@@ -1262,7 +1263,7 @@ step_test(
 # request whose change reaches it runs it, as it runs :e2e_multiprocess.
 bun_script_test(
     name = "e2e_verified_github",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 313.3 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 313.3 s
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
@@ -1311,10 +1312,9 @@ bun_script_test(
 [
     step_test(
         name = "e2e_cross_build_%s" % build.replace("-", "_"),
-        # This package changed after the measurement, and no run has passed the current tree,
-        # so both keep main's eternal; previous ran up to 168.7 s and first-rollout up to 108.0 s in
-        # CI's passing runs of 2026-12-13 to 18.
-        timeout = "eternal",
+        # Both take long: previous ran up to 168.7 s in CI's passing runs of 2026-12-13 to 18 and
+        # 144.5 s in run 50622632621, of main c2d56297; first-rollout up to 108.0 s and 105.4 s.
+        timeout = "long",
         command = [_RUN_IDENTITY] + _BUILT + [
             "e2e/cross-build-run.sh",
             build,
@@ -1369,7 +1369,7 @@ bun_script_test(
 # them.
 bun_script_test(
     name = "e2e_multiprocess_witness",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 480.3 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 480.3 s
     before = _HOST_BROWSER_BEFORE,
     command = [
         "../../.github/scripts/dispatch-browser-run-identity.sh",
@@ -1405,7 +1405,7 @@ bun_script_test(
 # counting embedder", against the harness's Postgres in Docker.
 step_test(
     name = "e2e_embedder",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 31.1 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 31.1 s
     command = [_RUN_IDENTITY] + _BUILT + [
         "bun",
         "run",
@@ -1476,7 +1476,7 @@ step_test(
 # Playwright in the pinned container (e2e/visual-run.sh).
 step_test(
     name = "e2e_visual",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 161.4 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 161.4 s
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-visual-suite.sh",
     ],
@@ -1514,6 +1514,7 @@ _LAYOUT_PROJECT = "chromium-layout"
 # why: .github/ci-notes/dispatch-browser.md#layout-budget
 step_test(
     name = "e2e_layout",
+    timeout = "eternal",  # longest run in run 50622632621, of main c2d56297: 554.1 s
     command = [_RUN_IDENTITY] + _BUILT + [
         "../../.github/scripts/dispatch-browser-alone-suite.sh",
         _LAYOUT_PROJECT,

@@ -4,7 +4,7 @@ load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
 # row writes, compiled against checks/fixtures/app.css with the install's Tailwind.
 bun_test(
     name = "bun_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.6 s
     srcs = glob(["**/*.test.ts"]),
     data = glob(
         ["**"],
@@ -15,7 +15,7 @@ bun_test(
 # Job test-arm64: the package's typecheck (`bun run typecheck`).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 3.9 s
     data = glob(["**"]),
 )
 

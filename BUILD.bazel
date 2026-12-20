@@ -51,7 +51,7 @@ gazelle(name = "gazelle")
 # keep
 gazelle_test(
     name = "gazelle_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 35.1 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 35.1 s
     data = [":tree"],
     workspace = "//:BUILD.bazel",
 )

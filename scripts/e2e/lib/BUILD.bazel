@@ -15,7 +15,7 @@ load("//bazel/sh:defs.bzl", "harness_test")  # keep
 # the committed entries, so the copy holds it (API_GENERATED).
 bun_test(
     name = "bun_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 157.6 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 157.6 s
     srcs = glob(
         ["**/*.test.ts"],
         exclude = ["worker-tar.test.ts"],
@@ -69,7 +69,7 @@ bun_test(
 # @legion/test-fixtures.
 bun_test(
     name = "bun_test_worker_tar",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.7 s
     srcs = ["worker-tar.test.ts"],
     bun_args = ["scripts/e2e/lib/worker-tar.test.ts"],
     data = glob(["testdata/worker-tar/**"]) + [
@@ -85,7 +85,7 @@ bun_test(
 # scripts/e2e/lib` from the root), whose tsconfig.json includes the drivers of scripts/e2e.
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 71.7 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 71.7 s
     command = [
         "bun",
         "x",
@@ -126,7 +126,7 @@ bun_script_test(
 # keep
 harness_test(
     name = "gofmt",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.4 s
     src = "//.github/scripts:gofmt-check.sh",
     args = ["scripts/e2e/lib"],
     data = glob(["*.go"]) + ["//:go_work"],

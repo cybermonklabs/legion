@@ -10,7 +10,7 @@ go_library(
 
 go_test(
     name = "modelpace_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.2 s
     srcs = ["modelpace_test.go"],
     embed = [":modelpace"],
     deps = ["//packages/envoy/internal/dispatch/modeltest"],

@@ -36,7 +36,7 @@ go_binary(
 
 go_test(
     name = "merge-bot-check_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.5 s
     srcs = [
         "evidence_test.go",
         "failed_targets_symlink_test.go",

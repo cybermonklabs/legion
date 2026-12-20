@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "stream_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 132.8 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 132.8 s
     srcs = [
         "conn_test.go",
         "helpers_test.go",

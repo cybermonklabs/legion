@@ -19,6 +19,7 @@ exports_files(
 # go-module-pinned.sh's cases: an empty sums file, a pinned zip, and two zips no h1: line pins.
 harness_test(
     name = "go_module_pinned_test",
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.2 s
     size = "small",
     src = "go-module-pinned.test.sh",
     data = ["go-module-pinned.sh"],
@@ -304,7 +305,7 @@ filegroup(
 # and a publication that fails partway leaves no staging directory.
 harness_test(
     name = "bun_checkout_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.1 s
     src = "bun-checkout.test.sh",
     data = ["bun-checkout.sh"],
 )

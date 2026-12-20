@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "deliveryaudit_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 59.4 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 59.4 s
     srcs = ["deliveryaudit_test.go"],
     data = glob(["testdata/**"]),
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).

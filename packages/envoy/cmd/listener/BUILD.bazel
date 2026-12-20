@@ -334,7 +334,7 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
 
 go_test(
     name = "listener_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 634.7 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 634.7 s
     srcs = [
         "absence_census_live_test.go",
         "absence_census_test.go",
@@ -842,7 +842,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "listener_natslive_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 112.3 s
     of = "listener_test",
     deadline = 600,
     env = {},
@@ -862,7 +862,7 @@ go_tagged_test(
 # keep
 go_tagged_test(
     name = "listener_serverchange_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 146.7 s
     of = "listener_test",
     deadline = 900,
     services = [],
@@ -875,7 +875,7 @@ go_tagged_test(
 # keep
 go_test_part(
     name = "listener_group1_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 130.5 s
     of = "listener_test",
     args = [
         "-test.run",
@@ -888,6 +888,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_group2_test",
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 114.1 s
     of = "listener_test",
     args = [
         "-test.run",
@@ -912,6 +913,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "listener_group4_test",
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 197.3 s
     of = "listener_test",
     args = [
         "-test.run",
@@ -929,6 +931,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "event_store_containers_test",
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 116.7 s
     of = "listener_test",
     args = [
         "-test.run",
@@ -961,7 +964,7 @@ go_test_part(
 # keep
 go_test(
     name = "listener_source_guards_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 8.3 s
     srcs = [
         "edge_link_guard_test.go",
         "inbox_prefix_test.go",

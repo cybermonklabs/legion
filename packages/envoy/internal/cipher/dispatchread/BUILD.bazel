@@ -13,7 +13,7 @@ go_library(
 
 go_test(
     name = "dispatchread_test",
-    timeout = "short",  # longest passing run in CI 2026-12-13 to 18: 0.3 s
+    timeout = "short",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 0.3 s
     srcs = ["dispatchread_test.go"],
     deps = [
         ":dispatchread",

@@ -78,7 +78,7 @@ exports_files(
 # still lost, and version 9 over the same reports is each case's control.
 harness_test(
     name = "kept_v10_test",
-    timeout = "short",  # longest passing run in CI 2026-12-13 to 18: 2.5 s
+    timeout = "short",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 2.5 s
     src = "//bazel/sh:python-unittest.sh",
     args = [
         "tools/bazelci/cmd/ci-test-results",

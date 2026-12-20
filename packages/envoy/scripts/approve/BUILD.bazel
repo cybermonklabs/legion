@@ -22,7 +22,7 @@ bun_test(
 # the Dispatch client of envoy-client, whose Dispatch API types the copy holds (API_GENERATED).
 bun_script_test(
     name = "typecheck",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 37.7 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 37.7 s
     command = [
         "bun",
         "x",

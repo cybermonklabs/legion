@@ -21,7 +21,7 @@ go_binary(
 
 go_test(
     name = "coldmigration_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 13.3 s
     srcs = [
         "cold_migration_time_test.go",
         "main_test.go",

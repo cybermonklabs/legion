@@ -13,7 +13,7 @@ go_library(
 
 go_test(
     name = "dpopreplay_test",
-    timeout = "moderate",  # no passing run in CI 2026-12-13 to 18: main's timeout kept
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 39.0 s
     srcs = [
         "dpop_proofs_test.go",
         "main_test.go",

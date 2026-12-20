@@ -37,7 +37,7 @@ go_binary(
 
 go_test(
     name = "quality_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 52.7 s
     srcs = [
         "git_environment_test.go",
         "main_test.go",

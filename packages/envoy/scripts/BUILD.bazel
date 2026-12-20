@@ -31,7 +31,7 @@ filegroup(
 # Its two control edits copy this tree's airlock.go and anthropicfederation.go.
 harness_test(
     name = "airlock_check_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 8.0 s
     src = "airlock-check.test.sh",
     data = [
         ":files",
@@ -47,7 +47,7 @@ harness_test(
 # to the files it mutates.
 harness_test(
     name = "airlock_mutants_apply_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.8 s
     src = "airlock-mutants-apply.test.sh",
     data = [
         "//packages/envoy/internal/cipher/policy:all_files",
@@ -63,7 +63,7 @@ harness_test(
 # database or model).
 harness_test(
     name = "airlock_mutants_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 5.0 s
     src = "airlock-mutants.test.sh",
     data = [":files"],
     deadline = 900,
@@ -75,7 +75,7 @@ harness_test(
 # tree holds: the broker's minted-token and DPoP sources and Dispatch's API server.
 harness_test(
     name = "approve_check_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.4 s
     src = "approve-check.test.sh",
     data = [
         ":files",
@@ -92,7 +92,7 @@ harness_test(
 # backends the counter names from the secret store's backend list.
 harness_test(
     name = "backend_count_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.0 s
     src = "backend-count.test.sh",
     data = [
         ":files",
@@ -106,7 +106,7 @@ harness_test(
 # bun and go; no install or compile).
 harness_test(
     name = "build_dispatch_build_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.0 s
     src = "build-dispatch-build.test.sh",
     data = [":files"],
 )
@@ -122,7 +122,7 @@ harness_test(
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
 harness_test(
     name = "callout_check_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 28.9 s
     src = "callout-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -134,6 +134,7 @@ harness_test(
 # harness does, through scripts/e2e/lib's held-port.py and port-file.sh.
 harness_test(
     name = "card_questions_test",
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 59.0 s
     src = "card-questions.test.sh",
     data = [
         ":files",
@@ -147,7 +148,7 @@ harness_test(
 # Docker commands.
 harness_test(
     name = "corpus_copy_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.1 s
     src = "corpus-copy.test.sh",
     data = [":files"],
     deadline = 900,
@@ -159,7 +160,7 @@ harness_test(
 # find the real npm and node on PATH, as --real-npm does.
 harness_test(
     name = "daemon_release_gate_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 215.9 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 215.9 s
     src = "daemon-release-gate.test.sh",
     data = [":files"],
     deadline = 900,
@@ -172,7 +173,7 @@ harness_test(
 # network or Go build).
 harness_test(
     name = "dev_airlock_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 15.2 s
     src = "dev-airlock.test.sh",
     data = [":files"],
     deadline = 900,
@@ -183,7 +184,7 @@ harness_test(
 # network).
 harness_test(
     name = "dev_broker_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 38.8 s
     src = "dev-broker.test.sh",
     data = [":files"],
     deadline = 900,
@@ -195,7 +196,7 @@ harness_test(
 # PostgreSQL 18, which DEV_POSTGRES_SERVER names, so the tree is an input of its key.
 harness_test(
     name = "dev_postgres_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 40.4 s
     src = "dev-postgres.test.sh",
     data = [
         ":files",
@@ -211,7 +212,7 @@ harness_test(
 # no real Postgres or network), one run of the driver.
 harness_test(
     name = "dev_stack_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 5.6 s
     src = "dev-stack.test.sh",
     data = [
         ":files",
@@ -225,7 +226,7 @@ harness_test(
 # related-recall.sh share (the real curl against a fake Dispatch in Python on 127.0.0.1; no stack).
 harness_test(
     name = "dispatch_export_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.0 s
     src = "dispatch-export.test.sh",
     data = [":files"],
     deadline = 900,
@@ -237,7 +238,7 @@ harness_test(
 # listener).
 harness_test(
     name = "e2e_refill_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.1 s
     src = "e2e-refill.test.sh",
     data = [
         "e2e-refill.sh",
@@ -253,7 +254,7 @@ harness_test(
 # stack). A case reads the policy loader's source.
 harness_test(
     name = "judge_check_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.3 s
     src = "judge-check.test.sh",
     data = [
         ":files",
@@ -268,7 +269,7 @@ harness_test(
 # the hub's authorization callout golden of infra/core.
 harness_test(
     name = "legacy_subjects_gate_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 82.5 s
     src = "legacy-subjects-gate.test.sh",
     data = [
         ":files",
@@ -284,7 +285,7 @@ harness_test(
 # or bus).
 harness_test(
     name = "legacy_subjects_purge_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 7.3 s
     src = "legacy-subjects-purge.test.sh",
     data = [":files"],
     deadline = 900,
@@ -295,7 +296,7 @@ harness_test(
 # 127.0.0.1 and 127.0.0.2).
 harness_test(
     name = "listener_deploy_probe_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 30.3 s
     src = "listener-deploy-probe.test.sh",
     data = [":files"],
     deadline = 900,
@@ -306,7 +307,7 @@ harness_test(
 # agent-secrets, bun and psql).
 harness_test(
     name = "project_secrets_check_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 44.6 s
     src = "project-secrets-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -317,7 +318,7 @@ harness_test(
 # s_client-shaped transcript, the clock file, the report; no stack).
 harness_test(
     name = "proxy_chain_check_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.8 s
     src = "proxy-chain-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -328,7 +329,7 @@ harness_test(
 # real Postgres).
 harness_test(
     name = "restore_dispatch_dump_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.6 s
     src = "restore-dispatch-dump.test.sh",
     data = [":files"],
     deadline = 900,
@@ -340,7 +341,7 @@ harness_test(
 # no network or Go build).
 harness_test(
     name = "scrub_github_fixture_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 25.2 s
     src = "scrub-github-fixture.test.sh",
     data = [
         ":files",
@@ -354,7 +355,7 @@ harness_test(
 # network).
 harness_test(
     name = "store_live_check_test",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.8 s
     src = "store-live-check.test.sh",
     data = [":files"],
     deadline = 900,
@@ -381,7 +382,7 @@ harness_test(
 # The no-database API skip check, exercised against passing, skipped and unreadable reports.
 harness_test(
     name = "api_no_database_skips_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.2 s
     src = "api-no-database-skips.test.sh",
     data = [
         "api-no-database-skips.sh",
@@ -393,7 +394,7 @@ harness_test(
 # fixtures/database-skips/ (no go command, database or network).
 harness_test(
     name = "database_skips_report_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 5.0 s
     src = "database-skips-report.test.sh",
     data = ["database-skips.sh"] + glob(["fixtures/database-skips/*.jsonl"]),
 )
@@ -407,7 +408,7 @@ harness_test(
 # here.
 harness_test(
     name = "go_test_checks_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.9 s
     src = "go-test-checks.test.sh",
     data = [
         ":backend_count_check",
@@ -426,7 +427,7 @@ harness_test(
     name = "forced_order_test",
     # 33 s on an empty Go cache (.github/ci-notes/forced-order.md), which short's 60 s would not
     # hold twice.
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 21.3 s
     src = "forced-order.test.sh",
     checkout = True,
     data = [
@@ -466,7 +467,7 @@ sh_binary(
 
 with_tools_test(
     name = "e2e_local",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 37.7 s
     args = ["$(rootpath :e2e_local_binaries)"],
     data = [
         "e2e-local.sh",
@@ -506,7 +507,7 @@ static_binaries(
 # keep
 harness_test(
     name = "e2e_refill",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 661.2 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 661.2 s
     src = "e2e-refill.sh",
     args = [
         "--binaries",
@@ -704,7 +705,7 @@ exports_files(
 # keep
 harness_test(
     name = "forced_order_daemon_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 175.5 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 175.5 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -730,7 +731,7 @@ harness_test(
 # keep
 harness_test(
     name = "forced_order_linked_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 602.8 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 602.8 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -772,7 +773,7 @@ harness_test(
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 320.1 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 320.1 s
     src = "forced-order.sh",
     args = [
         "-C",
@@ -831,7 +832,7 @@ go_srcs(
 # keep
 harness_test(
     name = "callout_check_stack_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 210.9 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 210.9 s
     src = "callout-check.sh",
     checkout = True,
     data = [
@@ -882,7 +883,7 @@ _COUNT_FILTERS_DATA = glob(["count-filters/**"]) + [
 # main's executor gave it (--test_timeout=900).
 bun_script_test(
     name = "count_filters_typecheck",
-    timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 15.5 s
     command = [
         "bun",
         "x",
@@ -908,7 +909,7 @@ bun_script_test(
 # 900-second deadline.
 bun_script_test(
     name = "count_filters",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 207.1 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 207.1 s
     command = [
         "bun",
         "packages/envoy/scripts/count-filters/run.ts",
@@ -998,10 +999,9 @@ sh_binary(
 [
     step_test(
         name = "dispatch_%s_build" % build.replace("-", "_"),
-        # This package changed after the measurement, and no run has passed the current tree, so
-        # both keep main's eternal; previous ran up to 348.7 s and first-rollout up to 213.0 s in
-        # CI's passing runs of 2026-12-13 to 18.
-        timeout = "eternal",
+        # Both take long: previous ran up to 397.3 s in run 50622632621, of main c2d56297, and up to
+        # 348.7 s in CI's passing runs of 2026-12-13 to 18; first-rollout up to 213.0 s and 196.0 s.
+        timeout = "long",
         command = [
             "packages/envoy/scripts/dispatch-build-prepare.sh",
             "builder",

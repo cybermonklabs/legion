@@ -69,7 +69,7 @@ go_library(
 
 go_test(
     name = "launcher_test",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 713.5 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 713.5 s
     srcs = [
         "childstarts_test.go",
         "claude_opening_test.go",
@@ -219,7 +219,7 @@ go_test(
 # keep
 go_test_part(
     name = "launcher_norace_test",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 113.4 s
     of = "launcher_test",
     args = [
         "-test.run",

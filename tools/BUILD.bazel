@@ -206,7 +206,7 @@ tree_files(
 # keep
 harness_test(
     name = "gofmt",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.8 s
     src = "//.github/scripts:gofmt-check.sh",
     args = ["tools"],
     data = [

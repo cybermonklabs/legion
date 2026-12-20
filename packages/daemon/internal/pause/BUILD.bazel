@@ -17,7 +17,7 @@ go_library(
 
 go_test(
     name = "pause_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 30.3 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 30.3 s
     srcs = [
         "commit_outcome_test.go",
         "main_test.go",

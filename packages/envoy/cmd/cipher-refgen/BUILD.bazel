@@ -25,7 +25,7 @@ go_binary(
 
 go_test(
     name = "cipher-refgen_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.7 s
     srcs = [
         "auth_test.go",
         "codes_test.go",

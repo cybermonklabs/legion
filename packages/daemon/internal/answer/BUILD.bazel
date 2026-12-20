@@ -36,7 +36,7 @@ go_library(
 
 go_test(
     name = "answer_test",
-    timeout = "long",  # no passing run in CI 2026-12-13 to 18: main's timeout kept, which its 900 s deadline sets
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 326.7 s
     srcs = [
         "bounds_test.go",
         "command_test.go",

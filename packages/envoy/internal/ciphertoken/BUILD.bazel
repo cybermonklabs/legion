@@ -36,7 +36,7 @@ go_library(
 
 go_test(
     name = "ciphertoken_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 56.6 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 56.6 s
     srcs = [
         "approve_only_test.go",
         "brokertoken_address_test.go",

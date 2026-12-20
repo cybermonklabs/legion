@@ -193,7 +193,7 @@ def tree_checks_targets():
     # (fetch-main-history.sh) made whole.
     harness_test(
         name = "check_private_names_test",
-        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 169.7 s
+        timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 169.7 s
         src = "check-private-names.test.sh",
         data = [
             "check-pr-text.sh",
@@ -214,7 +214,7 @@ def tree_checks_targets():
     # (bazel/bun/runner.sh), so they read the files bun.lock pins.
     bun_script_test(
         name = "check_private_names_terms_test",
-        timeout = "moderate",
+        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 68.4 s
         command = [
             "bash",
             ".github/scripts/check-private-names-terms.test.sh",
@@ -249,7 +249,7 @@ def tree_checks_targets():
     # Job test-arm64: the plugin-name check.
     harness_test(
         name = "check_plugin_names_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 17.3 s
         src = "check-plugin-names.test.sh",
         data = [
             "check-plugin-names.sh",
@@ -260,7 +260,7 @@ def tree_checks_targets():
     # Job test-arm64: the kept-for-one-release list check.
     harness_test(
         name = "check_kept_for_one_release_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.2 s
         src = "check-kept-for-one-release.test.sh",
         data = [
             "check-kept-for-one-release.sh",
@@ -272,7 +272,7 @@ def tree_checks_targets():
     # app's own TypeScript.
     harness_test(
         name = "check_fireevent_reasons_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 5.6 s
         src = "check-fireevent-reasons.test.sh",
         data = [
             "check-fireevent-reasons.sh",
@@ -285,7 +285,7 @@ def tree_checks_targets():
     # own, and its last over the TypeScript of the Dispatch web app and the proof editor.
     harness_test(
         name = "check_readers_place_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 6.5 s
         src = "check-readers-place.test.sh",
         data = [
             "check-readers-place.sh",
@@ -300,7 +300,7 @@ def tree_checks_targets():
     # install's inputs, and runs its Biome.
     bun_script_test(
         name = "check_biome_tree_test",
-        timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 41.1 s
+        timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 41.1 s
         command = [
             "bash",
             ".github/scripts/check-biome-tree.test.sh",
@@ -316,7 +316,7 @@ def tree_checks_targets():
     # Job test-arm64: the daemon API contract number check.
     harness_test(
         name = "check_daemon_api_contract_test",
-        timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 215.7 s
+        timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 215.7 s
         src = "check-daemon-api-contract.test.sh",
         data = [
             "check-daemon-api-contract.sh",
@@ -328,7 +328,7 @@ def tree_checks_targets():
     # Job test-arm64: the private-names sweep.
     harness_test(
         name = "private_names_sweep_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 7.0 s
         src = "private-names-sweep.test.sh",
         data = [
             "private-names-sweep.sh",
@@ -339,7 +339,7 @@ def tree_checks_targets():
     # Job test-arm64: the repository path derivation.
     harness_test(
         name = "repo_paths_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.5 s
         src = "repo-paths.test.sh",
         data = [
             "repo-paths.sh",
@@ -351,7 +351,7 @@ def tree_checks_targets():
     # repositories; a stand-in Squawk).
     harness_test(
         name = "squawk_migrations_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.7 s
         src = "squawk-migrations.test.sh",
         data = [
             "squawk-migrations.sh",
@@ -363,7 +363,7 @@ def tree_checks_targets():
     # GitHub): dispatch-modules-mode.sh, which the boundary check (:dispatch_boundary) runs first.
     harness_test(
         name = "dispatch_modules_mode_test",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 4.9 s
         src = "dispatch-modules-mode.test.sh",
         data = [
             "dispatch-modules-mode.sh",
@@ -378,8 +378,8 @@ def tree_checks_targets():
     # is //:gazelle_test, the gofmt check is one target a Go module (gofmt-check.sh says which), and
     # the names census and the editor import check are targets of //packages/dispatch.
 
-    # One timeout for every check of the loop: moderate, as the slowest of them
-    # (check_release_credentials) ran 77.3 s at most in CI's passing runs of 2026-12-13 to 18.
+    # One timeout for every check of the loop, which holds none now: moderate, as main's file and
+    # walk checks below, which ran up to 7.7 s in run 50622632621 (check_ci_tools), take short.
     for name, command in _TREE_CHECKS.items():
         tool_harness_test(
             name = name,
@@ -438,7 +438,7 @@ def tree_checks_targets():
     # (PRIVATE_NAME_PUBLIC_ONLY): no test holds the deployment's term list.
     harness_test(
         name = "check_private_names",
-        timeout = "moderate",
+        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 55.6 s
         src = "check-private-names.sh",
         checkout = True,
         data = ["//:tree"],
@@ -453,7 +453,7 @@ def tree_checks_targets():
     # packages/claude-envoy and packages/test-fixtures with the root configuration.
     harness_test(
         name = "check_biome_tree",
-        timeout = "moderate",
+        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 95.9 s
         src = "check-biome-tree.sh",
         checkout = True,
         data = ["//:tree"],
@@ -472,6 +472,7 @@ def tree_checks_targets():
     # four.
     harness_test(
         name = "check_biome_sleeps",
+        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 61.6 s
         size = "medium",
         src = "with-legion-base.sh",
         args = [
@@ -500,7 +501,7 @@ def tree_checks_targets():
     # install writes into the checkout, and reads every Dockerfile of the tree.
     harness_test(
         name = "check_image_build_inputs",
-        timeout = "long",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "moderate",  # longest run in run 50622632621, of main c2d56297: 35.9 s
         src = "check-image-build-inputs.sh",
         checkout = True,
         data = ["//:tree"],
@@ -513,7 +514,7 @@ def tree_checks_targets():
     # registry to resolve what the lockfile does not hold: requires-network.
     bun_script_test(
         name = "check_bun_lock",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 0.3 s
         command = [
             "bash",
             ".github/scripts/check-bun-lock.sh",
@@ -537,7 +538,7 @@ def tree_checks_targets():
     # CI_COMPARISON_KIND=none, which the daemon API contract check reads for its head-only rules.
     harness_test(
         name = "check_daemon_api_contract",
-        timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+        timeout = "short",  # longest run in run 50622632621, of main c2d56297: 1.1 s
         src = "with-legion-base.sh",
         args = [
             "DAEMON_API_CONTRACT_BASE",
@@ -566,7 +567,7 @@ def tree_checks_targets():
     # whole tree peaked at 2.8 GB on an arm runner (run 49608249571, job 152772040538).
     harness_test(
         name = "shellcheck_changed",
-        timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 730.7 s
+        timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 730.7 s
         src = "with-legion-base.sh",
         args = [
             "BASE",

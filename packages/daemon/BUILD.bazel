@@ -55,7 +55,7 @@ rig_binaries_guard_test(name = "rig_binaries_guard_test")
 # keep
 step_test(
     name = "worker_image",
-    timeout = "eternal",  # longest passing run in CI 2026-12-13 to 18: 925.1 s
+    timeout = "eternal",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 925.1 s
     command = [
         "bash",
         "packages/daemon/worker-image.sh",
@@ -150,7 +150,7 @@ sh_library(
 # keep
 harness_test(
     name = "worker_image_test",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 2.2 s
     src = "worker-image.test.sh",
     data = [
         "worker-image.sh",
@@ -169,7 +169,7 @@ harness_test(
 # keep
 bun_script_test(
     name = "codegraph_text_test",
-    timeout = "long",  # longest passing run in CI 2026-12-13 to 18: 156.4 s
+    timeout = "long",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 156.4 s
     command = [
         "bash",
         "docker/omp-plugins/codegraph-text-test.sh",
@@ -202,7 +202,7 @@ bun_script_test(
 # keep
 step_test(
     name = "go_vet_e2e",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 153.0 s
     command = [
         "go",
         "vet",
@@ -230,7 +230,7 @@ step_test(
 # keep
 go_vet_darwin(
     name = "go_vet_darwin",
-    timeout = "eternal",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "long",  # longest run in run 50622632621, of main c2d56297: 180.7 s
     data = ["//packages/envoy:tree"],
     deadline = 1800,
     tags = ["exclusive"],
@@ -253,7 +253,7 @@ tree_files(
 # keep
 harness_test(
     name = "gofmt",
-    timeout = "moderate",  # main's timeout kept: its package changed after the measurement, and no run has passed the current tree
+    timeout = "short",  # longest run in run 50622632621, of main c2d56297: 8.7 s
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
     data = [

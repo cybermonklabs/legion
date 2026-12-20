@@ -30,7 +30,7 @@ go_binary(
 
 go_test(
     name = "models_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 42.9 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 42.9 s
     srcs = [
         "buildgo_test.go",
         "ci_test.go",

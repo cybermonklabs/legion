@@ -28,7 +28,7 @@ go_library(
 
 go_test(
     name = "cancel_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 67.5 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 67.5 s
     srcs = [
         "attempt_ack_test.go",
         "attempt_lock_test.go",

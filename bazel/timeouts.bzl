@@ -1,9 +1,9 @@
 """The Bazel timeout of each test the repository's test macros declare.
 
 A test that no tag manual takes out of CI runs under the timeout its BUILD call gives: the shortest
-of Bazel's categories whose seconds hold twice its longest passing attempt in CI's runs (one the
-cache served counts, with the time of the run that stored it), and, for a test those runs did not
-pass, the timeout it had before. A test whose call gives
+of Bazel's categories whose seconds hold twice its longest attempt in the CI runs its line names
+(one the cache served counts, with the time of the run that stored it), and, for a test those runs
+did not measure, the timeout it had before. A test whose call gives
 neither a timeout nor a size runs under short (60 s), not Bazel's
 moderate, so a new test that runs longer fails by name as Bazel's TIMEOUT. A deadline (deadline.sh,
 bazel/sh/defs.bzl) never raises the timeout: deadline.sh runs the test under the lesser of its

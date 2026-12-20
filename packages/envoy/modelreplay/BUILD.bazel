@@ -19,7 +19,7 @@ go_library(
 
 go_test(
     name = "modelreplay_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 59.5 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 59.5 s
     srcs = [
         "cache_key_test.go",
         "cache_lock_test.go",

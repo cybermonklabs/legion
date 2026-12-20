@@ -33,7 +33,7 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
-    timeout = "moderate",  # longest passing run in CI 2026-12-13 to 18: 43.0 s
+    timeout = "moderate",  # longest run in CI 2026-12-13 to 18 and run 50622632621: 43.0 s
     srcs = [
         "generation_test.go",
         "main_test.go",
