@@ -2,10 +2,12 @@ kind: Added
 body: |-
   The merge bot runner's image seeds its bazelisk home with the Bazel that `.bazelversion` pins,
   the `.github/ci-tools.yaml` row of the architecture it is built for, and the runner reads that
-  one digest from the home: every Bazel command of a run carries `BAZELISK_HOME` and
-  `BAZELISK_VERIFY_SHA256`, so a download bazelisk would make after all is held to the pinned
-  digest and fails rather than runs, and a runner whose seeded Bazel is missing or is not those
-  bytes refuses to start.
+  one digest and its version from the home: every Bazel command of a run carries `BAZELISK_HOME`
+  and `BAZELISK_VERIFY_SHA256`, so a download bazelisk would make after all is held to the pinned
+  digest and fails rather than runs; a runner whose seeded Bazel is missing or is not those bytes
+  refuses to start; and a staging whose `.bazelversion` names another version ends
+  `unavailable: bazel_version` before its first Bazel command, so a Bazel bump waits for a runner
+  image on that version rather than reading as the staging's failure.
 time: 2026-12-20T06:30:35Z
 custom:
   Issue: INFRA-6469

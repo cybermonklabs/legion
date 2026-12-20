@@ -50,15 +50,22 @@ func environment(t *testing.T) (env map[string]string, workdir string) {
 		t.Fatal(err)
 	}
 	workdir = t.TempDir()
-	// The bazelisk home the image seeds: the pinned Bazel under its own digest.
+	// The bazelisk home the image seeds: the pinned Bazel under its own digest, and the metadata
+	// file that names that digest for its version.
 	home := t.TempDir()
 	pinned := []byte("#!/bin/sh\nexit 2\n")
 	sum := sha256.Sum256(pinned)
 	digest := hex.EncodeToString(sum[:])
-	if err := os.MkdirAll(filepath.Dir(runner.SeededBazel(home, digest)), 0o700); err != nil {
-		t.Fatal(err)
+	metadata := runner.BazelMetadata(home, "8.9.0", arch(false))
+	for _, dir := range []string{filepath.Dir(runner.SeededBazel(home, digest)), filepath.Dir(metadata)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.WriteFile(runner.SeededBazel(home, digest), pinned, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(metadata, []byte(digest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	key := filepath.Join(t.TempDir(), "url.key")
@@ -119,7 +126,7 @@ func TestTheRunnerRefusesToStart(t *testing.T) {
 			env["MERGE_BOT_RUNNER_PROJECT_TOKEN"] = "infra.legion"
 		}, "is not 1 to 64 letters"},
 		"with a Bazel that is not the pinned bytes": {func(env map[string]string, _ string) {
-			pinned, err := runner.PinnedBazel(env["BAZELISK_HOME"])
+			_, pinned, err := runner.PinnedBazel(env["BAZELISK_HOME"])
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -130,6 +137,11 @@ func TestTheRunnerRefusesToStart(t *testing.T) {
 		"with no seeded Bazel": {func(env map[string]string, _ string) {
 			env["BAZELISK_HOME"] = t.TempDir()
 		}, "the bazelisk home holds no seeded Bazel"},
+		"with a version that names another Bazel": {func(env map[string]string, _ string) {
+			if err := os.WriteFile(runner.BazelMetadata(env["BAZELISK_HOME"], "8.9.0", arch(false)), []byte(strings.Repeat("0", 64)), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, "names the Bazel " + strings.Repeat("0", 64) + ", not the seeded"},
 		"with a checkout that names a remote executor": {func(_ map[string]string, workdir string) {
 			checkout := filepath.Join(workdir, arch(false), "checkout")
 			if err := os.MkdirAll(checkout, 0o700); err != nil {

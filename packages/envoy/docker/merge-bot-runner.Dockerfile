@@ -233,10 +233,11 @@ RUN set -eu; \
     python3 -c 'import sys, yaml; print("python3", sys.version.split()[0], "PyYAML", yaml.__version__)'; \
     gcc --version | sed -n 1p
 
-# The bazelisk home the runner's commands read: the pinned Bazel alone, owned by the runner's user
-# so bazelisk writes its own files beside it. The runner reads the one digest under it, holds any
-# download bazelisk would still make to that digest (BAZELISK_VERIFY_SHA256 of every command of a
-# run), and refuses to start when these bytes are not it.
+# The bazelisk home the runner's commands read: the pinned Bazel alone, under its digest, and the
+# metadata file that names that digest for its version. The runner reads both, refuses to start
+# when these bytes are not that digest, runs no Bazel command of a tree whose .bazelversion names
+# another version, and gives every command BAZELISK_VERIFY_SHA256 of that digest. In the pod the
+# root filesystem is read-only, so bazelisk could not write a download here in any case.
 COPY --from=tools --chown=10001:10001 /out/bazelisk /opt/bazelisk
 ENV BAZELISK_HOME=/opt/bazelisk
 RUN set -eu; \

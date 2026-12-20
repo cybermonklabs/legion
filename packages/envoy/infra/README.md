@@ -1428,7 +1428,7 @@ environment:
 | `MERGE_BOT_RUNNER_PUBLIC_LISTEN` | `:8791` |
 | `MERGE_BOT_RUNNER_PROJECT_TOKEN` | `mergeBotRunnerProjectToken` |
 | `MERGE_BOT_RUNNER_NATS_TOKEN_FILE` | `/var/run/secrets/envoy/nats-token`: the projected token of `<hostname>-merge-bot-runner` for `natsAudience`, which lives an hour and which the kubelet rewrites before it lapses |
-| `NATS_URLS`, `ENVOY_ALLOW_REMOTE_NATS` and `ENVOY_NATS_SOCKS5_PROXY` | the app's own: `natsUrl`, `1`, and the front door's proxy, which is not rendered with `natsInCluster` |
+| `NATS_URLS` and `ENVOY_NATS_SOCKS5_PROXY` | the app's own: `natsUrl`, and the front door's proxy, which is not rendered with `natsInCluster`. The runner's publisher allows the remote bus in its own connection's environment, so the pod gets no `ENVOY_ALLOW_REMOTE_NATS` |
 | `BAZELISK_HOME` | `/opt/bazelisk`, the image's own setting, not the component's: the image seeds it with the Bazel `.bazelversion` pins, and the runner reads that one digest and gives every Bazel command of a run `BAZELISK_HOME` and `BAZELISK_VERIFY_SHA256`, so no command downloads a Bazel |
 
 The component renders neither `MERGE_BOT_RUNNER_DETECT_BOUND` nor `MERGE_BOT_RUNNER_RUN_BOUND`, so
@@ -1439,11 +1439,11 @@ The inputs:
 | Input | Default | What it is |
 | --- | --- | --- |
 | `mergeBotRunnerImage` | unset | The image the `x86_64` runner runs, pinned by digest. It needs `natsAudience`, since each runner publishes its run events as its own NATS identity, the projected token above; the component refuses it without `natsAudience`. |
-| `mergeBotRunnerArm64Image` | unset | The image the `arm64` runner runs, pinned by digest: the release's index once the release workflow's arm64 job has built its arm64 image, which no check before the merge builds. Unset, the component registers no `arm64` runner, so no StatefulSet rolls an image that may hold no arm64 build, and `mergeBotRunnerPublicURLs` names `x86_64` alone; an `arm64` URL is then refused. Refused without `mergeBotRunnerImage`. |
+| `mergeBotRunnerArm64Image` | unset | The image the `arm64` runner runs, pinned by digest: an index that holds the arm64 build the release workflow's `merge bot runner docker (arm64)` job makes. Unset, the component registers no `arm64` runner, so no StatefulSet rolls an image that may hold no arm64 build, and `mergeBotRunnerPublicURLs` names `x86_64` alone; an `arm64` URL is then refused. Refused without `mergeBotRunnerImage`. |
 | `mergeBotRunnerRepo` | required with the image | The repository the runners test, `owner/name`, held to GitHub's rule for each part. |
 | `mergeBotRunnerBazelrcSecret` | required with the image | The name of the Kubernetes Secret, in Dispatch's namespace, whose key `bazelrc` holds the operator's file. |
 | `mergeBotRunnerURLKeySecret` | required with the image | The name of the Kubernetes Secret, in Dispatch's namespace, whose key `key` holds the key the runners sign their archive URLs with. |
-| `mergeBotRunnerPublicURLs` | required with the image | A map with exactly the keys `x86_64` and `arm64`: each runner's public base URL, an `https` origin, a host and an optional port, with no path, a trailing `/` included, since the public listener serves `/a/<digest>` at its root, and no user, password, query or fragment. The two must differ. A refusal never quotes a URL. |
+| `mergeBotRunnerPublicURLs` | required with the image | A map with the key `x86_64`, and the key `arm64` exactly when `mergeBotRunnerArm64Image` is set: each running runner's public base URL, an `https` origin, a host and an optional port, with no path, a trailing `/` included, since the public listener serves `/a/<digest>` at its root, and no user, password, query or fragment. Any other key is refused, and the two URLs must differ. A refusal never quotes a URL. |
 | `mergeBotRunnerArchivePeer` | required with the image | Exactly one of `namespace`, a DNS label, whose every pod the policy admits to port 8791, and `cidrs`, a load balancer's ranges, each written as the network it names and longer than `/0`, one `ipBlock` source each. |
 | `mergeBotRunnerProjectToken` | required with the image | The Legion project token of the runners' event subjects, `notifications.legion.<token>.mergebot.run.<event>`: lowercase letters and digits. |
 | `mergeBotRunnerExcludeTags` | empty | The Bazel tags of the tests the runners leave out, each not empty and with no comma, whitespace or control character. |

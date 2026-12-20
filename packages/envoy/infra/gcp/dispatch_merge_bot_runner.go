@@ -389,8 +389,10 @@ func (r *dispatchMergeBotRunner) pod(s dispatchSettings, a dispatchMergeBotRunne
 		valueEnv("MERGE_BOT_RUNNER_PUBLIC_LISTEN", ":"+strconv.Itoa(dispatchMergeBotRunnerPublicPort)),
 		valueEnv("MERGE_BOT_RUNNER_PROJECT_TOKEN", r.projectToken),
 		valueEnv("MERGE_BOT_RUNNER_NATS_TOKEN_FILE", natsCredentialDir+"/"+natsTokenFile),
+		// The runner reads NATS_URLS and ENVOY_NATS_SOCKS5_PROXY; its publisher allows the remote
+		// bus in the environment of its own connection, so the pod needs no
+		// ENVOY_ALLOW_REMOTE_NATS.
 		corev1.EnvVarArgs{Name: pulumi.String("NATS_URLS"), Value: natsURL},
-		valueEnv("ENVOY_ALLOW_REMOTE_NATS", "1"),
 	)
 	if socks5Proxy != "" {
 		env = append(env, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))

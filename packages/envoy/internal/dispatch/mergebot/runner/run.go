@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -58,6 +59,9 @@ type Settings struct {
 	// architecture, which the runner's commands read as BAZELISK_VERIFY_SHA256: a download
 	// bazelisk would make after all is held to it, so it fails rather than runs.
 	BazelDigest string
+	// BazelVersion is that Bazel's version, the one a tree's .bazelversion must name: bazelisk
+	// would fetch any other, which BAZELISK_VERIFY_SHA256 refuses.
+	BazelVersion string
 	// URLKey signs the public archive listener's URLs: at least 32 bytes.
 	URLKey []byte
 	// PublicURL is the base URL the deployment routes to the public archive listener.
@@ -114,13 +118,18 @@ const recordsKept = 30 * 24 * time.Hour
 // row's digest: 64 lower-case hex digits.
 var bazelDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// PinnedBazel is the digest of the one Bazel the image seeded in home, the name of the single
-// directory under its downloads/sha256: the image computes it for the architecture it builds, so
-// nothing but the home has to name it.
-func PinnedBazel(home string) (string, error) {
+// bazelMetadata is the name of bazelisk's metadata file of a Bazel release for Linux, which holds
+// the digest of that version's binary: bazel-<version>-linux-<machine>.
+var bazelMetadata = regexp.MustCompile(`^bazel-([0-9A-Za-z.+_-]+)-linux-(x86_64|arm64)$`)
+
+// PinnedBazel is the version and digest of the one Bazel the image seeded in home: the digest is
+// the name of the single directory under its downloads/sha256, and the version is the one of the
+// single metadata file under downloads/metadata/bazelbuild, which must name that digest. The image
+// computes both for the architecture it builds, so nothing but the home has to name them.
+func PinnedBazel(home string) (version, digest string, err error) {
 	entries, err := os.ReadDir(filepath.Join(home, "downloads", "sha256"))
 	if err != nil {
-		return "", fmt.Errorf("the bazelisk home holds no seeded Bazel: %w", err)
+		return "", "", fmt.Errorf("the bazelisk home holds no seeded Bazel: %w", err)
 	}
 	var digests []string
 	for _, entry := range entries {
@@ -129,15 +138,41 @@ func PinnedBazel(home string) (string, error) {
 		}
 	}
 	if len(digests) != 1 {
-		return "", fmt.Errorf("the bazelisk home %s holds %d seeded Bazels, want the one the image pinned", home, len(digests))
+		return "", "", fmt.Errorf("the bazelisk home %s holds %d seeded Bazels, want the one the image pinned", home, len(digests))
 	}
-	return digests[0], nil
+	metadata := filepath.Join(home, "downloads", "metadata", "bazelbuild")
+	if entries, err = os.ReadDir(metadata); err != nil {
+		return "", "", fmt.Errorf("the bazelisk home holds no Bazel version: %w", err)
+	}
+	var names []string
+	for _, entry := range entries {
+		if bazelMetadata.MatchString(entry.Name()) {
+			names = append(names, entry.Name())
+		}
+	}
+	if len(names) != 1 {
+		return "", "", fmt.Errorf("the bazelisk home %s names %d Bazel versions, want the one the image pinned", home, len(names))
+	}
+	named, err := os.ReadFile(filepath.Join(metadata, names[0]))
+	if err != nil {
+		return "", "", fmt.Errorf("the bazelisk home's Bazel version cannot be read: %w", err)
+	}
+	if got := strings.TrimSpace(string(named)); got != digests[0] {
+		return "", "", fmt.Errorf("the bazelisk home's %s names the Bazel %s, not the seeded %s", names[0], got, digests[0])
+	}
+	return bazelMetadata.FindStringSubmatch(names[0])[1], digests[0], nil
 }
 
 // SeededBazel is where bazelisk finds a Bazel of that digest without downloading one, the layout
 // setup-bazel seeds on a GitHub runner and the runner's image seeds in its bazelisk home.
 func SeededBazel(home, digest string) string {
 	return filepath.Join(home, "downloads", "sha256", digest, "bin", "bazel")
+}
+
+// BazelMetadata is bazelisk's metadata file of version on arch in home, which holds the digest
+// of that version's binary: bazelisk reads it to find a seeded Bazel of the version a tree names.
+func BazelMetadata(home, version, arch string) string {
+	return filepath.Join(home, "downloads", "metadata", "bazelbuild", "bazel-"+version+"-linux-"+arch)
 }
 
 // checkSeededBazel refuses a start whose seeded Bazel is missing or is not the pinned bytes: the
@@ -181,6 +216,8 @@ func Open(s Settings) (*Runner, error) {
 		return nil, fmt.Errorf("the bazelisk home %q is not an absolute path without a quote", s.BazeliskHome)
 	case !bazelDigest.MatchString(s.BazelDigest):
 		return nil, fmt.Errorf("the pinned Bazel's digest %q is not a 64-hex SHA-256", s.BazelDigest)
+	case s.BazelVersion == "":
+		return nil, errors.New("no version of the pinned Bazel")
 	case strings.ContainsRune(s.Bazelrc, '\''):
 		return nil, fmt.Errorf("the operator's file %q holds a quote", s.Bazelrc)
 	case len(s.URLKey) < 32:
@@ -659,7 +696,7 @@ func (p *pass) execute(ctx context.Context) {
 		p.unavailable("runner_setup", "the run's working directory: "+err.Error())
 		return
 	}
-	if !p.history(ctx) || ctx.Err() != nil {
+	if !p.history(ctx) || ctx.Err() != nil || !p.bazelVersion() {
 		return
 	}
 	p.watchStart(ctx, p.stopRun)
@@ -796,6 +833,27 @@ func (p *pass) serverPID() string {
 		return ""
 	}
 	return strings.TrimSpace(string(data))
+}
+
+// bazelVersion holds the tree to the Bazel the image seeded: bazelisk runs the version the tree's
+// .bazelversion names and would fetch any other, which BAZELISK_VERIFY_SHA256 then refuses. A tree
+// on another version, a Bazel bump, ends the run unavailable before its first Bazel command, so
+// the bump waits for a runner image on that version rather than reading as the staging's failure.
+func (p *pass) bazelVersion() bool {
+	data, err := os.ReadFile(filepath.Join(p.checkout.dir, ".bazelversion"))
+	tree := strings.TrimSpace(string(data))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		p.unavailable("bazel_version", "the tree has no .bazelversion, and this runner's seeded Bazel is "+p.r.s.BazelVersion)
+		return false
+	case err != nil:
+		p.unavailable("runner_setup", "the tree's .bazelversion cannot be read: "+err.Error())
+		return false
+	case tree != p.r.s.BazelVersion:
+		p.unavailable("bazel_version", "the tree's .bazelversion is "+tree+", and this runner's seeded Bazel is "+p.r.s.BazelVersion)
+		return false
+	}
+	return true
 }
 
 // downloaderScript is setup-bazel's script that writes the ~/.bazelrc of every Bazel command of a

@@ -184,6 +184,7 @@ func newRunFixture(t *testing.T) runFixture {
 		return strings.NewReplacer("@REC@", rec, "@NAME@", name).Replace(body)
 	}
 	o := newOrigin(t, map[string]string{
+		".bazelversion": testBazelVersion + "\n",
 		".github/scripts/edited-migrations-base.sh": script(t, ".github/scripts/edited-migrations-base.sh"),
 		downloaderScript:                        script(t, downloaderScript),
 		".github/scripts/go-tests.sh":           script(t, ".github/scripts/go-tests.sh"),
@@ -651,5 +652,27 @@ func TestAMismatchedBazelRefusesTheStartAndEachCommandReadsThePin(t *testing.T) 
 	}
 	if _, err := Open(r.s); err == nil || !strings.Contains(err.Error(), "the pinned Bazel is not in the bazelisk home") {
 		t.Fatalf("a runner with no seeded Bazel started: %v", err)
+	}
+}
+
+// A staging whose .bazelversion is not the version of the Bazel the image seeded ends unavailable
+// before its first Bazel command, naming both versions: bazelisk would fetch the tree's version,
+// which BAZELISK_VERIFY_SHA256 refuses, so a Bazel bump would otherwise read as the staging's own
+// failure until the runner's image moves to it.
+func TestAStagingOnAnotherBazelIsUnavailableAndRunsNoBazel(t *testing.T) {
+	f := newRunFixture(t)
+	r := f.runner(t, "arm64")
+	main := f.origin.tip(t, "main")
+	staged := f.origin.commit(t, "automation/merge-bot-run/"+stagingA+"/1", main, map[string]string{".bazelversion": "8.8.0\n"})
+	result := start(t, r, testRequest("bumped", "automation/merge-bot-run", stagingA, 1, staged, main))
+	if result.Verdict != Unavailable || result.Reason != "bazel_version" {
+		t.Fatalf("the run on another Bazel is %s %q, want unavailable bazel_version", result.Verdict, result.Reason)
+	}
+	want := "the tree's .bazelversion is 8.8.0, and this runner's seeded Bazel is " + testBazelVersion
+	if !slices.ContainsFunc(result.Checks, func(c CheckResult) bool { return c.ID == "runner" && c.Detail == want }) {
+		t.Errorf("the result's checks %+v do not say %q", result.Checks, want)
+	}
+	if ran := f.read(t, "arm64.bazel"); len(ran) != 0 {
+		t.Errorf("the run on another Bazel ran Bazel commands: %q", ran)
 	}
 }

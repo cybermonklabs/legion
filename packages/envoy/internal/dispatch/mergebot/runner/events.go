@@ -56,8 +56,9 @@ type Event struct {
 	FailedTargetsDigest string
 
 	// unavailable: the reason (runner_lost, cancelled, run_bound, bazel_exit_34/36/37,
-	// runner_setup, or no_executor_started with the start signal's reason as Detail), and the
-	// failures the run saw before it ended, their count and the digest of their file.
+	// runner_setup, bazel_version, or no_executor_started with the start signal's reason as
+	// Detail), and the failures the run saw before it ended, their count and the digest of their
+	// file.
 	Reason             string
 	Detail             string
 	FailuresSeen       int

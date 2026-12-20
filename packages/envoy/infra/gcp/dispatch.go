@@ -285,11 +285,11 @@ type DispatchArgs struct {
 	// projected token of ServiceAccount <hostname>-merge-bot-runner for that audience. Refused
 	// with clusterOnly.
 	MergeBotRunnerImage string `pulumi:"mergeBotRunnerImage,optional"`
-	// MergeBotRunnerArm64Image is the image the arm64 runner runs, pinned by digest: the
-	// release's multi-architecture index once the release workflow's arm64 job has built its arm64
-	// image, which no check before the merge builds. Unset, the component runs no arm64 runner, so
-	// no StatefulSet rolls an image that may hold no arm64 build; mergeBotRunnerPublicURLs then
-	// names x86_64 alone. Refused without mergeBotRunnerImage, and with clusterOnly.
+	// MergeBotRunnerArm64Image is the image the arm64 runner runs, pinned by digest: an index that
+	// holds the arm64 build the release workflow's merge bot runner docker (arm64) job makes.
+	// Unset, the component runs no arm64 runner, so no StatefulSet rolls an image that may hold no
+	// arm64 build; mergeBotRunnerPublicURLs then names x86_64 alone. Refused without
+	// mergeBotRunnerImage, and with clusterOnly.
 	MergeBotRunnerArm64Image string `pulumi:"mergeBotRunnerArm64Image,optional"`
 	// MergeBotRunnerRepo is the repository the runners test, owner/name, rendered as
 	// MERGE_BOT_RUNNER_REPO. Required with mergeBotRunnerImage.
@@ -304,10 +304,12 @@ type DispatchArgs struct {
 	// namespace, whose key key holds the key the runners sign their archive URLs with, mounted
 	// read-only at MERGE_BOT_RUNNER_URL_KEY_FILE. Required with mergeBotRunnerImage.
 	MergeBotRunnerURLKeySecret string `pulumi:"mergeBotRunnerURLKeySecret,optional"`
-	// MergeBotRunnerPublicURLs is each architecture's public base URL, keyed x86_64 and arm64:
-	// the https origin, a host and an optional port with no path, that the deployment routes from
-	// the internet to that runner's public archive listener, rendered as its
-	// MERGE_BOT_RUNNER_PUBLIC_URL. Both are required with mergeBotRunnerImage, and they differ.
+	// MergeBotRunnerPublicURLs is each running architecture's public base URL, keyed x86_64, and
+	// arm64 only with mergeBotRunnerArm64Image: the https origin, a host and an optional port with
+	// no path, that the deployment routes from the internet to that runner's public archive
+	// listener, rendered as its MERGE_BOT_RUNNER_PUBLIC_URL. The x86_64 URL is required with
+	// mergeBotRunnerImage, the arm64 URL with mergeBotRunnerArm64Image and refused without it, and
+	// the two differ.
 	MergeBotRunnerPublicURLs map[string]string `pulumi:"mergeBotRunnerPublicURLs,optional"`
 	// MergeBotRunnerArchivePeer is the source each runner's NetworkPolicy admits to its public
 	// archive listener: the deployment's entrance, which serves mergeBotRunnerPublicURLs. Required

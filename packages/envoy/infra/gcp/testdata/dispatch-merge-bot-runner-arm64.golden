@@ -158,10 +158,6 @@
                   "value": "nats://example-hub.example-tailnet.ts.net:4222"
                 },
                 {
-                  "name": "ENVOY_ALLOW_REMOTE_NATS",
-                  "value": "1"
-                },
-                {
                   "name": "ENVOY_NATS_SOCKS5_PROXY",
                   "value": "example-dispatch-tailnet.dispatch.svc.cluster.local:1055"
                 }

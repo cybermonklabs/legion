@@ -80,15 +80,15 @@ func settings(getenv func(string) string) (runner.Settings, addresses, error) {
 		}
 	}
 	s.PublicURL = getenv("MERGE_BOT_RUNNER_PUBLIC_URL")
-	// The image seeds one Bazel in its bazelisk home and names it by its digest, so the
-	// deployment sets only the home; BAZELISK_VERIFY_SHA256, which every command of a run reads,
-	// is that digest.
+	// The image seeds one Bazel in its bazelisk home and names it by its digest and version, so
+	// the deployment sets only the home; BAZELISK_VERIFY_SHA256, which every command of a run
+	// reads, is that digest, and a tree whose .bazelversion names another version is not run.
 	s.BazeliskHome = getenv("BAZELISK_HOME")
-	digest, err := runner.PinnedBazel(s.BazeliskHome)
+	version, digest, err := runner.PinnedBazel(s.BazeliskHome)
 	if err != nil {
 		return s, none, err
 	}
-	s.BazelDigest = digest
+	s.BazelVersion, s.BazelDigest = version, digest
 	key, err := os.ReadFile(getenv("MERGE_BOT_RUNNER_URL_KEY_FILE"))
 	if err != nil {
 		return s, none, fmt.Errorf("MERGE_BOT_RUNNER_URL_KEY_FILE cannot be read: %w", err)
