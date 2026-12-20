@@ -147,6 +147,7 @@ test("an SVG file draws as a picture and its script does not run @firefox @webki
 });
 
 // Each engine's own SVG decoding, from the page's typed copy and from an untyped answer.
+// SLOW(>=2s): Firefox and WebKit take 3 to 4 s to open a file page in the browser suite's image.
 test("an SVG file uploaded as application/octet-stream draws from the page's typed copy @firefox @webkit", async ({
   browser,
 }) => {
@@ -172,6 +173,7 @@ test("an SVG file uploaded as application/octet-stream draws from the page's typ
 });
 
 // Each engine's own BMP decoding.
+// SLOW(>=2s): Firefox and WebKit take 3 to 4 s to open a file page in the browser suite's image.
 test("a BMP file draws as a picture @firefox @webkit", async ({ browser }) => {
   const issue = await newIssue("BMP pictures");
   const pixel = await uploadFixture(issue, "pixel.bmp");
