@@ -9,6 +9,10 @@ A repair answer with no body about an object the record lacks leaves a stub row 
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
 
+Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
+So the check states settler reads that head's record again once the batch commits, and reads it committed; a batch that changes nothing a reader serves marks nothing.
+The results routes, the settler and the merge bot's gate read CI only from this record: none of them asks GitHub for a check run, a suite or a status.
+
 The record keeps one row per check suite (`ci_check_suites`) and one per attempt of a workflow run (`ci_workflow_runs`, the newest 100 attempts of a run).
 A suite's or an attempt's state changes only to a state with a later GitHub `updated_at` (then a later status), whatever order the deliveries and repair answers arrive in; an attempt keeps the first `run_started_at` any message gave it.
 A suite's attempts are the attempts whose own `check_suite_id` is the suite's id.
