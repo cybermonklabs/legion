@@ -34,6 +34,10 @@ import (
 //   - a takeover copy stored first under the frame's arbitration id answers the fact a duplicate,
 //     which the lane reads back and judges by the record it names: the copy stands, no fact is
 //     stored and the successor gets nothing beside it;
+//   - a record stored first under that id that matches the frame's takeover copy in every field
+//     but its empty topic is no copied envelope, as the reader holds (takenRoleFrameOutcome): the
+//     withdrawal stays unsettled, the message held and pinned, with no fact, no forward to the
+//     successor and no move of the role's kept-lane cursor;
 //   - a fact that cannot be stored leaves the withdrawal unsettled: the message stays held, pinned,
 //     with no keep and no forward to the successor, and is judged again until the fact stores.
 func TestPromptWithdrawalWriterPreservesStoredFrameEligibility(t *testing.T) {
@@ -42,6 +46,7 @@ func TestPromptWithdrawalWriterPreservesStoredFrameEligibility(t *testing.T) {
 	t.Run("stored KeptAt frame gets no mark", storedKeptAtFrameGetsNoMark)
 	t.Run("late frame keeps its kept lane mark", lateFrameKeepsItsKeptLaneMark)
 	t.Run("takeover copy stored first stands", takeoverCopyStoredFirstStands)
+	t.Run("takeover copy without a topic stays unsettled", takeoverCopyWithoutATopicStaysUnsettled)
 	t.Run("unsettled fact keeps the message pinned", unsettledFactKeepsTheMessagePinned)
 }
 
@@ -232,6 +237,80 @@ func takeoverCopyStoredFirstStands(t *testing.T) {
 	}
 	if atSecond := r.storedFor(t, second); atSecond != 0 {
 		t.Fatalf("%s: the successor holds %d copies beside the takeover copy, want none: the copy stands as the message's delivery:\n%s", prefix, atSecond, r.harness.logs.String())
+	}
+}
+
+func takeoverCopyWithoutATopicStaysUnsettled(t *testing.T) {
+	t.Parallel()
+	const prefix = "takeover_copy_without_a_topic_stays_unsettled"
+	const second = "ses_prompt_writer_topicless_second"
+	r := newPinRig(t, "prompt-writer-topicless", "ses_prompt_writer_topicless_first")
+	var receipts atomic.Int32
+	setTakeoverFaults(t, r.harness.config, takeoverFaultSet{keptMarkRead: func(role string, _ uint64) error {
+		if role == r.role {
+			receipts.Add(1)
+		}
+		return nil
+	}})
+	var copied atomic.Uint64
+	var forwards atomic.Int32
+	cfg := r.harness.config
+	cfg.forwardRole = forwardLosingTheFirstAcknowledgement(r.harness.client, &forwards, func() {
+		promptWriterGone(t, r, second)
+		// The takeover copy keepTakenRoleFrame stores, but with no topic, stores first under the
+		// frame's arbitration id; the frame's role mark still names the role.
+		stored, err := r.harness.client.NextStoredMessage(testwait.Context(t), contracts.LegacyAgentSubject(r.first), 1)
+		if err != nil {
+			t.Errorf("%s: read the first holder's frame before its copy: %v", prefix, err)
+			return
+		}
+		frame, err := readRoleFrame(stored.Data)
+		if err != nil {
+			t.Errorf("%s: decode the first holder's frame before its copy: %v", prefix, err)
+			return
+		}
+		topicless := frame.envelope()
+		topicless.Topic = ""
+		if role := storedFrameRole(topicless, ""); role != r.role {
+			t.Errorf("%s: the copy without a topic names role %q, want %s by its role mark, so that it differs from the takeover copy in its topic alone", prefix, role, r.role)
+			return
+		}
+		ack, err := keepTakenRoleFrame(testwait.Context(t), r.harness.config, r.role, topicless, stored.Sequence, stored.Keep)
+		if err != nil {
+			t.Errorf("%s: store the copy without a topic: %v", prefix, err)
+			return
+		}
+		copied.Store(ack.Sequence)
+	})
+	cfg = wireTestRoleForwarder(t, cfg)
+	item, msg := laneMessage(t, r.role, "prompt-writer-topicless")
+	item.Role = r.role
+	msg.Data = marshalListenerEnvelope(t, item)
+	coreNATSDeliveryHandler(cfg)(msg)
+	// A second read of the record the fact's duplicate names is the message's next judgement, so
+	// the message was held, not ended, after the first.
+	testwait.Until(t, prefix+": a second judgement of the frame's withdrawal, or the lane's end of the message", func() (string, bool) {
+		read, held := receipts.Load(), cfg.roleForwards.outstanding()
+		return fmt.Sprintf("receipt reads %d, held %d", read, held), read >= 2 || held == 0
+	})
+	if held := cfg.roleForwards.outstanding(); held != 1 {
+		t.Fatalf("%s: the lane holds %d messages after the copy without a topic answered the fact, want the one pinned message: such a copy is no copied envelope, so it settles nothing:\n%s", prefix, held, r.harness.logs.String())
+	}
+	if facts, marks := len(indexFactsOf(t, r, r.role)), legacyWithdrawalMarks(t, r.streamOf(t), r.role, item.EventID); facts != 0 || marks != 0 {
+		t.Fatalf("%s: the frame got %d index facts and %d kept-lane marks, want none: the copy's id answered the fact:\n%s", prefix, facts, marks, r.harness.logs.String())
+	}
+	if kept := keptCopiesOf(t, r.streamOf(t), r.role, item.EventID); kept != 1 {
+		t.Fatalf("%s: the kept lane holds %d copies, want only the copy without a topic", prefix, kept)
+	}
+	if atSecond := r.storedFor(t, second); atSecond != 0 {
+		t.Fatalf("%s: the successor holds %d copies while the withdrawal is unsettled, want none:\n%s", prefix, atSecond, r.harness.logs.String())
+	}
+	cursor, err := r.harness.client.ReadKeptRoleCursor(testwait.Context(t), r.role)
+	if err != nil {
+		t.Fatalf("%s: read role %s's kept-lane cursor: %v", prefix, r.role, err)
+	}
+	if seq := copied.Load(); seq == 0 || cursor.Cursor.Kept >= seq {
+		t.Fatalf("%s: role %s's kept-lane cursor is at kept %d with the copy without a topic at %d, want it short of the copy", prefix, r.role, cursor.Cursor.Kept, seq)
 	}
 }
 
