@@ -37,6 +37,7 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 			return read, nil
 		}
 		if round == settlementSpellingRounds {
+			zzTrace("ZZDEFER after %d repair rounds", round)
 			st.deferred = true
 			return read, nil
 		}
@@ -67,6 +68,7 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 			}
 			st.repaired = append(st.repaired, repair.written...)
 		}
+		zzTrace("ZZREPAIR round=%d written=%d capped=%v stored=%v", round, len(repair.written), repair.capped, slot != nil)
 		if read, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
 			return read, err
 		}
@@ -106,6 +108,7 @@ func (st *settlement) spelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error)
 	spelling, err := st.spellings.Spell(settlementForm, tree)
 	if st.spellings.Spelled() > spelled {
 		countDocumentSpelling(spelling.Markdown)
+		zzTraceSpelling(spelling, err)
 	}
 	return spelling, err
 }
