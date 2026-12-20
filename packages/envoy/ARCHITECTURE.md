@@ -118,6 +118,9 @@ The three share one module, which pins their dependency versions, and one image;
   A write held across a drop then ends with its connection and stores nothing, where on a connection that reconnects in place it could land after a restore of the bucket, at a revision the restore reused.
   Work that writes no context record, such as the queue's pull, frames and admission's readings, stays on the reconnecting storage client.
 
+- Context-history scans use positive source progress and a consistent recovery epoch to prove their end: a missing message alone authorizes no replacement or repeated change.
+  A mailbox read completes by reaching its captured tail or proving that all messages through it have expired, never from a consumer's pending count, which can lag the stream.
+
 - Dispatch's server reaches Envoy only through public packages, the contracts and published bus operations, and each of its packages imports only what its module note allows, except where `.golangci-boundaries.yml` lists an exclusion: those files still import Envoy's internals, use the bus client's raw NATS handles or break the module order.
   CI's lint refuses a new break, in an excluded file as in any other; to change the order, change a note and run `go run ./cmd/dispatch-modules write`.
   `internal/dispatch/text` is a leaf: it imports no other package of the server.

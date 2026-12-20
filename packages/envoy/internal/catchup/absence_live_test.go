@@ -22,8 +22,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// answerPinnedReads makes answer answer each stream message get replica a makes on its pinned
-// connection, until the function it returns, or the test's end, puts the leader back.
 func answerPinnedReads(t *testing.T, a *replica, answer bus.StreamReadAnswer) func() {
 	t.Helper()
 	pinned := catchup.PinnedClientForTest(a.service)
@@ -37,10 +35,6 @@ func answerPinnedReads(t *testing.T, a *replica, answer bus.StreamReadAnswer) fu
 	return put
 }
 
-// missPinnedReads answers each stream message get replica a makes on its pinned connection that
-// miss matches with "no message", as a leader that lost its quorum answers it, and every other with
-// the leader's answer, until the function it returns, or the test's end, puts the leader back. It
-// counts the reads it answered so.
 func missPinnedReads(t *testing.T, a *replica, miss func(bus.StreamRead) bool) (*atomic.Int64, func()) {
 	t.Helper()
 	missed := &atomic.Int64{}
@@ -54,14 +48,12 @@ func missPinnedReads(t *testing.T, a *replica, miss func(bus.StreamRead) bool) (
 	return missed, put
 }
 
-// recordsAt matches a read of ENVOY_NOTIFICATIONS by sequence alone (MessageAt) at one of seqs.
 func recordsAt(seqs ...uint64) func(bus.StreamRead) bool {
 	return func(read bus.StreamRead) bool {
 		return read.Stream == bus.Stream && read.Subject == "" && slices.Contains(seqs, read.Seq)
 	}
 }
 
-// recordsOf is the sequence of each record of c's head subject whose head names change.
 func recordsOf(t *testing.T, r *rig, c *contextClient, change string) []uint64 {
 	t.Helper()
 	var seqs []uint64
@@ -76,7 +68,6 @@ func recordsOf(t *testing.T, r *rig, c *contextClient, change string) []uint64 {
 	return seqs
 }
 
-// untilWallClock waits until the wall clock reaches at.
 func untilWallClock(t *testing.T, at time.Time) {
 	t.Helper()
 	testwait.Until(t, "the wall clock to reach "+at.Format(time.StampMilli), func() (bool, bool) {
@@ -104,10 +95,6 @@ func firstSequenceAboveOne(t *testing.T, r *rig) {
 	}
 }
 
-// C4: a registration's retry whose indexed records answer "no message" answers unavailable and
-// commits nothing over the registration that replaced it, since "no message" proves no absence.
-// Once the stream's first sequence, read after the miss, is above each of its records, the retry is
-// not committed, and it is applied against the registration in force.
 func TestARegistrationRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -156,16 +143,10 @@ func TestARegistrationRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T
 	}
 }
 
-// C5: a follow's, an unfollow's or a retirement's retry whose own record answers "no message"
-// answers unavailable and is not applied again: a follow does not bring back a topic a later
-// unfollow took away, and a retirement does not retire the registration that came after it.
 func TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
 	for _, row := range []struct {
-		name string
-		// change commits a change of c, then a later change that a retry applied again would undo,
-		// and answers the change's id and its retry.
+		name   string
 		change func(t *testing.T, c *contextClient) (string, func() (*native.ContextCommitAnswer, *native.ContextRefusal))
-		// undone reports how the retry applied again would leave c's head.
 		undone func(h catchuptest.StoredHead) bool
 	}{
 		{"a follow that a later unfollow took away", func(t *testing.T, c *contextClient) (string, func() (*native.ContextCommitAnswer, *native.ContextRefusal)) {
@@ -210,10 +191,6 @@ func TestAChangeRetryWhoseRecordAnswersNoMessageIsUnavailable(t *testing.T) {
 	}
 }
 
-// C1: a fenced store of a context's key whose read of the head key, after the bucket stream's last
-// sequence G, answers "no message" stores nothing: the bus has no atomic batch to store the key
-// with a rewrite of the head, so the store refuses where the head read proves no live head. A
-// follow's text store is the fenced store, and the follow is refused with the text unstored.
 func TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -240,10 +217,6 @@ func TestAFencedStoreWhoseHeadReadAnswersNoMessageStoresNothing(t *testing.T) {
 	committedNothing(t, r, c, "the follow whose fenced store read no head", revision, before)
 }
 
-// C9: an owner's retirement whose read of the head key answers "no message", or the answer of a
-// copy that is behind, at a revision below the one it names, is retried: it is void only on a
-// revision above the named one, or on the named one holding no registration. Once the read answers
-// the leader's head, the retirement commits.
 func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *testing.T) {
 	for _, row := range []struct {
 		name   string
@@ -296,12 +269,6 @@ func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *te
 	}
 }
 
-// K8 and the expiry fallback's bypass: a landing that reads no record of a head proves it landed and
-// names no position, never one that is gone. An unconfirmed registration whose landing reads no
-// record, and whose own record answers "no message" at its sequence, is confirmed at the pair the
-// resolver gives from the head subject's records, its own record with a witness, and never at the
-// stream's first sequence, which only the resolver's sixth row gives. Admission's count of a new
-// sibling context confirms it.
 func TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResolversPair(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	u := r.contextOf(1, rigSession, 0)
@@ -332,11 +299,6 @@ func TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResol
 	}
 }
 
-// The first watermark: a registration's earlier context whose head records answer "no message" is
-// not left out, and the computation answers unavailable. E registers, N registers, E registers
-// again, so E's head key names a registration after N's but E's head subject holds a head stored
-// before N's pair, and E's watermark is older than N's captured one. N's retry, whose reads of E's
-// head subject answer no message, is unavailable; once they answer, it takes E's watermark.
 func TestAFirstWatermarkWhoseEarlierContextAnswersNoMessageIsUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	a := r.start("a", 0, replicaConfig{})
@@ -365,11 +327,6 @@ func TestAFirstWatermarkWhoseEarlierContextAnswersNoMessageIsUnavailable(t *test
 	}
 }
 
-// K9: a landing reads both streams' recovery chains again after its record read, and any change
-// answers unavailable, so no record decides under a chain the streams no longer hold. The bucket's
-// recovery record is written after the landing's first read of the chains and before its read of
-// the head subject; that landing is unavailable, and the next, under the chain it then reads before
-// and after, lands at the record.
 func TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	var watched atomic.Uint64
@@ -443,14 +400,6 @@ func TestALandingWhoseRecoveryChainChangesAcrossItsRecordReadIsUnavailable(t *te
 	}
 }
 
-// G2: admission's count leaves a young retirement whose record reads answer "no message". A context
-// is registered, and retired more than a few seconds later, and the replica's clock moved so its
-// authority part is more than 72 hours old and its retirement less; ENVOY_NOTIFICATIONS's first
-// sequence is above 1. A new sibling's registration runs the count, whose reads of the retired
-// context's head subject answer no message, so it collects that context in a pass of its own. That
-// pass dates the retirement only by a record it finds or by the head key's own last message, so it
-// keeps the head and the part. The sibling's first watermark reads the same head subject, so its
-// answer may be unavailable.
 func TestAdmissionsCountKeepsAYoungRetirementWhoseRecordAnswersNoMessage(t *testing.T) {
 	const apart = 8 * time.Second
 	r := newRig(t, rigConfig{})
@@ -490,12 +439,6 @@ func TestAdmissionsCountKeepsAYoungRetirementWhoseRecordAnswersNoMessage(t *test
 	collectionPresent(t, r, authority)
 }
 
-// G3: a pass dates a retirement whose record reads answer "no message" only by the head key's own
-// last message, never by ENVOY_NOTIFICATIONS's first sequence, which says nothing of a record a
-// read missed. On a collector whose deletion age is 4 seconds, a context's keys are older than that
-// and its retirement younger, and the stream's first sequence is above 1: the pass keeps the keys
-// and the head. Once the head key's own last message is older than the deletion age, a pass whose
-// reads still miss collects the context.
 func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testing.T) {
 	const deleteAge = 4 * time.Second
 	r := newRig(t, rigConfig{})
@@ -532,11 +475,6 @@ func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testin
 	headMarked(t, r, c.ctx)
 }
 
-// G4: the read of the topics a commit of the last 72 hours touched reaches the head subject's last
-// record, read first. A context follows a topic, and unfollows it some seconds later; with the
-// replica's clock moved, the topic's text is more than 72 hours old and the unfollow less, so the
-// unfollow keeps the text. A pass whose read of the head subject answers "no message" past the
-// follow's record does not reach the unfollow, and keeps the text.
 func TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText(t *testing.T) {
 	const apart = 8 * time.Second
 	r := newRig(t, rigConfig{})
@@ -561,10 +499,6 @@ func TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText(t *testing.T) {
 	collectionPresent(t, r, collectionTopic(t, c.ctx, betaTopic))
 }
 
-// G8: the head delete counts a listed key whose read answers "no message" as holding a value, so the
-// head stays. A retired context's keys are collected, and a key is stored under it after the pass's
-// scan; the head delete's read of that key answers no message, and the head keeps its collection
-// record.
 func TestAHeadDeleteWhoseKeyReadAnswersNoMessageKeepsTheHead(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	clock := &collectionClock{}

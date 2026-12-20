@@ -62,6 +62,12 @@ go_library(
 go_test(
     name = "catchup_test",
     srcs = [
+        "absence_anchor_live_test.go",
+        "absence_creation_live_test.go",
+        "absence_index_anchor_live_test.go",
+        "absence_live_test.go",
+        "absence_reads_live_test.go",
+        "absence_scans_live_test.go",
         "admission_live_test.go",
         "challenge_live_test.go",
         "classify_export_test.go",

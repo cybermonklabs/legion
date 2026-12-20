@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// A retirement is dated by its record, or, once a pass proves ENVOY_NOTIFICATIONS no longer holds
-// it, by one of two readings: the head key's own last message older than the deletion age, or the
-// stream's first sequence above restored_through + 1 of its latest restore, restored_through
-// counting as 0 with no recovery record. A record the pass neither found nor proved gone, which a
-// read may have answered "no message" for, dates it by the first reading alone. Otherwise the head
-// waits. One row for each line of the state table "how a pass dates a retirement in force".
 func TestARetirementIsDatedByItsRecordOrByOneOfTwoReadings(t *testing.T) {
 	const deleteAge = 72 * time.Hour
 	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
