@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"slices"
@@ -41,6 +42,15 @@ func pullRequestBody(action, state, base string) map[string]any {
 	}
 }
 
+// observeBody tells l of event with body encoded as GitHub sends a delivery's body.
+func observeBody(ctx context.Context, l *Listener, event string, body map[string]any) error {
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	return l.Observe(ctx, event, raw)
+}
+
 func readRecord(t *testing.T, b *memBucket, p PullRequest) (Record, bool) {
 	t.Helper()
 	value, _, err := b.Get(Key(p))
@@ -78,7 +88,7 @@ func TestAPullRequestDeliveryOwesAReadOnlyWithASubscriber(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l, b, _ := newTestListener(tc.subs)
-			if err := l.Observe(context.Background(), "pull_request", tc.body); err != nil {
+			if err := observeBody(context.Background(), l, "pull_request", tc.body); err != nil {
 				t.Fatal(err)
 			}
 			r, kept := readRecord(t, b, testPR)
@@ -107,7 +117,7 @@ func TestABasePushEnablesReadsOnlyForSubscribedPullRequestsOnThatBase(t *testing
 		}
 	}
 	push := map[string]any{"ref": "refs/heads/main", "repository": map[string]any{"name": "legion", "owner": map[string]any{"login": "cybermonklabs"}}}
-	if err := l.Observe(context.Background(), "push", push); err != nil {
+	if err := observeBody(context.Background(), l, "push", push); err != nil {
 		t.Fatal(err)
 	}
 	for p, want := range map[PullRequest]bool{onMain: true, onRelease: false, closed: false, gone: false} {

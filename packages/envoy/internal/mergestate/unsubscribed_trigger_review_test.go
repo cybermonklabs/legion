@@ -89,7 +89,7 @@ func TestReviewUnsubscribedObservedReopenCancelsRetirement(t *testing.T) {
 	listener.Now = func() time.Time { return now }
 	seedRetirementRecord(t, listener, bucket)
 	observeRetirementClose(t, listener, false)
-	if err := listener.Observe(context.Background(), "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
+	if err := observeBody(context.Background(), listener, "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
 		t.Fatal(err)
 	}
 	r, kept := readRecord(t, bucket, testPR)

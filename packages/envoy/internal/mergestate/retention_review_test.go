@@ -124,7 +124,7 @@ func TestReviewRetirementCompactsClosedStateWithoutDeletingAnObservedReopen(t *t
 				subs[testPR] = []string{"s1"}
 				race := &retirementRaceBucket{Bucket: bound}
 				race.beforeRetire = func() {
-					if err := listener.Observe(context.Background(), "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
+					if err := observeBody(context.Background(), listener, "pull_request", pullRequestBody("reopened", "open", "main")); err != nil {
 						t.Fatal(err)
 					}
 				}

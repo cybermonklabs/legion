@@ -75,28 +75,68 @@ type webhookTrigger struct {
 	closed, merged bool
 }
 
-func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
-	p := PullRequest{Owner: str(body, "repository", "owner", "login"), Repo: str(body, "repository", "name")}
+// webhookBody is the part of a GitHub delivery's signed body that a merge-state trigger reads. A
+// field of another JSON type than the one declared here reads as empty, as the route's own reads
+// of a body take it (contracts.GithubNumber for the number), and never refuses the delivery.
+type webhookBody struct {
+	Action     string `json:"action"`
+	Ref        string `json:"ref"`
+	Repository struct {
+		Name  string `json:"name"`
+		Owner struct {
+			Login string `json:"login"`
+		} `json:"owner"`
+	} `json:"repository"`
+	PullRequest struct {
+		Number contracts.GithubNumber `json:"number"`
+		State  string                 `json:"state"`
+		Merged bool                   `json:"merged"`
+		Base   struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	} `json:"pull_request"`
+	Changes struct {
+		Base json.RawMessage `json:"base"`
+	} `json:"changes"`
+}
+
+// baseChanged says an edit's changes name the base: the body carried a value other than null
+// under changes.base.
+func (b webhookBody) baseChanged() bool {
+	return len(b.Changes.Base) > 0 && string(b.Changes.Base) != "null"
+}
+
+func parseTrigger(event string, raw []byte) (webhookTrigger, bool) {
+	if event != "pull_request" && event != "push" {
+		return webhookTrigger{}, false
+	}
+	var body webhookBody
+	// A field of another type is left empty and the rest is read (encoding/json goes on past an
+	// UnmarshalTypeError); a body that is no JSON object holds no trigger.
+	var typeErr *json.UnmarshalTypeError
+	if err := json.Unmarshal(raw, &body); err != nil && !errors.As(err, &typeErr) {
+		return webhookTrigger{}, false
+	}
+	p := PullRequest{Owner: body.Repository.Owner.Login, Repo: body.Repository.Name}
 	if p.Owner == "" || p.Repo == "" {
 		return webhookTrigger{}, false
 	}
 	switch event {
 	case "pull_request":
-		action := str(body, "action")
-		if !headActions[action] && action != "closed" && !(action == "edited" && nested(body, "changes", "base") != nil) {
+		action := body.Action
+		if !headActions[action] && action != "closed" && !(action == "edited" && body.baseChanged()) {
 			return webhookTrigger{}, false
 		}
-		if str(body, "pull_request", "state") != "open" && action != "closed" {
+		if body.PullRequest.State != "open" && action != "closed" {
 			return webhookTrigger{}, false
 		}
-		p.Number = contracts.GithubPRNumber(nested(body, "pull_request", "number"))
+		p.Number = body.PullRequest.Number.Whole()
 		if p.Number == "" {
 			return webhookTrigger{}, false
 		}
-		merged, _ := nested(body, "pull_request", "merged").(bool)
-		return webhookTrigger{pull: p, base: str(body, "pull_request", "base", "ref"), closed: action == "closed", merged: merged}, true
+		return webhookTrigger{pull: p, base: body.PullRequest.Base.Ref, closed: action == "closed", merged: body.PullRequest.Merged}, true
 	case "push":
-		branch, ok := strings.CutPrefix(str(body, "ref"), "refs/heads/")
+		branch, ok := strings.CutPrefix(body.Ref, "refs/heads/")
 		if ok && branch != "" {
 			return webhookTrigger{pull: p, base: branch}, true
 		}
@@ -104,8 +144,9 @@ func parseTrigger(event string, body map[string]any) (webhookTrigger, bool) {
 	return webhookTrigger{}, false
 }
 
-// Observe records a tracked delivery when the merge-state store is ready.
-func (l *Listener) Observe(ctx context.Context, event string, body map[string]any) error {
+// Observe records a tracked delivery, event with its signed body as GitHub sent it, when the
+// merge-state store is ready.
+func (l *Listener) Observe(ctx context.Context, event string, body []byte) error {
 	trigger, ok := parseTrigger(event, body)
 	if !ok || l.Subscribers == nil {
 		return nil
@@ -571,21 +612,4 @@ func NamesPullRequest(pattern string) (PullRequest, bool) {
 		}
 	}
 	return PullRequest{Owner: tokens[2], Repo: tokens[3], Number: tokens[5]}, true
-}
-
-func nested(body map[string]any, keys ...string) any {
-	var v any = body
-	for _, k := range keys {
-		m, ok := v.(map[string]any)
-		if !ok {
-			return nil
-		}
-		v = m[k]
-	}
-	return v
-}
-
-func str(body map[string]any, keys ...string) string {
-	s, _ := nested(body, keys...).(string)
-	return s
 }

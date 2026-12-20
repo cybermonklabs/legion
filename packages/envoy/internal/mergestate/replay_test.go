@@ -253,12 +253,12 @@ func (w *world) step(state modelreplay.State) error {
 			"repository":   map[string]any{"name": replayRepo, "owner": map[string]any{"login": replayOwner}},
 			"pull_request": map[string]any{"number": number(name), "state": state, "merged": w.github[name].state == "merged", "head": map[string]any{"sha": sha(toInt(heads[0]))}, "base": map[string]any{"ref": replayBase}},
 		}
-		if err := w.listener.Observe(ctx, "pull_request", body); err != nil {
+		if err := observeBody(ctx, w.listener, "pull_request", body); err != nil {
 			return fmt.Errorf("Observe(pull_request %s): %w", name, err)
 		}
 	case "applyBaseEvent":
 		body := map[string]any{"ref": "refs/heads/" + replayBase, "repository": map[string]any{"name": replayRepo, "owner": map[string]any{"login": replayOwner}}}
-		if err := w.listener.Observe(ctx, "push", body); err != nil {
+		if err := observeBody(ctx, w.listener, "push", body); err != nil {
 			return fmt.Errorf("Observe(push): %w", err)
 		}
 	case "scan":

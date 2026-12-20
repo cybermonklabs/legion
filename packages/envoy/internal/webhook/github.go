@@ -28,11 +28,12 @@ type CIRecorder interface {
 	RecordSuite(context.Context, contracts.CIObservation) error
 }
 
-// MergeStateObserver is told of each delivery the GitHub route published, as GitHub sent it
-// (mergestate.Listener.Observe). Its error fails the delivery, so GitHub's redelivery records the
-// read that a push owed again.
+// MergeStateObserver is told of each delivery the GitHub route published, with its event and the
+// signed body as GitHub sent it (mergestate.Listener.Observe, which decodes only the fields it
+// reads). Its error fails the delivery, so GitHub's redelivery records the read that a push owed
+// again.
 type MergeStateObserver interface {
-	Observe(ctx context.Context, event string, body map[string]any) error
+	Observe(ctx context.Context, event string, body []byte) error
 }
 
 // WithMergeState tells observer of each delivery the route published; a nil observer is none.
@@ -271,7 +272,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			log.Printf("github mention detected delivery=%q trigger=%s", delivery, strings.TrimSpace(trigger))
 		}
 		if options.mergeState != nil {
-			if err := options.mergeState.Observe(answer, event, payload); err != nil {
+			if err := options.mergeState.Observe(answer, event, body); err != nil {
 				failures.deliveryFailed(w, delivery, "github merge state record", err)
 				return
 			}

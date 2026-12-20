@@ -104,7 +104,7 @@ func TestRereviewReadinessGapMustRefreshStanding(t *testing.T) {
 				body["ref"] = "refs/heads/main"
 			}
 			if tc.event != "restart" {
-				if err := gate.Observe(t.Context(), tc.event, body); err != nil {
+				if err := gate.Observe(t.Context(), tc.event, mustJSON(t, body)); err != nil {
 					t.Fatalf("webhook before or after readiness: %v", err)
 				}
 			}
@@ -157,7 +157,7 @@ func TestMergeStateNotReadyKeepsWebhooksServing(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"action": tc.action, "ref": tc.ref, "repository": map[string]any{"owner": map[string]any{"login": "acme"}, "name": "widgets"}, "pull_request": map[string]any{"state": "open", "number": float64(7)}}
-			err := gate.Observe(t.Context(), tc.event, body)
+			err := gate.Observe(t.Context(), tc.event, mustJSON(t, body))
 			if err != nil {
 				t.Fatalf("webhook while the merge-state store is opening: %v", err)
 			}

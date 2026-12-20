@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"strings"
@@ -17,10 +18,13 @@ type recordingObserver struct {
 	err    error
 }
 
-func (o *recordingObserver) Observe(_ context.Context, event string, body map[string]any) error {
+func (o *recordingObserver) Observe(_ context.Context, event string, body []byte) error {
 	o.events = append(o.events, event)
-	ref, _ := body["ref"].(string)
-	o.refs = append(o.refs, ref)
+	var delivery struct {
+		Ref string `json:"ref"`
+	}
+	_ = json.Unmarshal(body, &delivery)
+	o.refs = append(o.refs, delivery.Ref)
 	return o.err
 }
 

@@ -2,7 +2,6 @@ package mergestate
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
 	"time"
 )
@@ -45,9 +44,5 @@ func TestReviewBaseTriggerRenewsReadInterest(t *testing.T) {
 }
 
 func observeReviewJSON(listener *Listener, kind, body string) error {
-	var value map[string]any
-	if err := json.Unmarshal([]byte(body), &value); err != nil {
-		return err
-	}
-	return listener.Observe(context.Background(), kind, value)
+	return listener.Observe(context.Background(), kind, []byte(body))
 }
