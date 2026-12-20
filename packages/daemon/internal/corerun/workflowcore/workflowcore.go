@@ -229,7 +229,10 @@ func (Core) Spent(e workflow.Event, _, next workflow.State) bool {
 // Carry hands it to the one carrier of its kind (carriers), or refuses it where no carrier takes
 // it, so a kind nothing names fails its apply rather than vanishing. An owed task is also kept
 // until its delivery or the close or moot of its wait settles it, but for an owed entry a stale
-// refusal sends again (Owe.Resent), which opens no wait and is carried alone.
+// refusal sends again (Owe.Resent), which opens no wait and is carried alone. An await_agent is
+// also kept until the close or moot of the start obligation it opened settles it: the loader reads a
+// joined step's wait for its agent back from it whole (workflow.WaiterOfAwait), since the record
+// keeps no row of that wait.
 func (Core) Effect(f workflow.Effect) corerun.Effect {
 	view := corerun.Effect{ID: f.ID, Kind: string(f.Kind)}
 	switch f.Kind {
@@ -237,12 +240,12 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		view.Keep = true
 	case workflow.EffectClose:
 		view.Keep = true
-		if f.Close.Kind == workflow.ObligationStep {
+		if f.Close.Kind == workflow.ObligationStep || f.Close.Kind == workflow.ObligationStart {
 			view.Ends = core.EffectID(f.Close.Episode)
 		}
 	case workflow.EffectMoot:
 		view.Keep = true
-		if f.Moot.Kind == workflow.ObligationStep {
+		if f.Moot.Kind == workflow.ObligationStep || f.Moot.Kind == workflow.ObligationStart {
 			view.Ends = core.EffectID(f.Moot.Episode)
 		}
 	case workflow.EffectRefuse:
@@ -251,6 +254,8 @@ func (Core) Effect(f workflow.Effect) corerun.Effect {
 		// is opened on one, so the round sends nothing.
 	case workflow.EffectOweTask, workflow.EffectOweEntry:
 		view.Carry, view.Keep = true, !f.Owe.Resent
+	case workflow.EffectAwaitAgent:
+		view.Carry, view.Keep = true, true
 	default:
 		view.Carry = true
 	}

@@ -144,7 +144,7 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.MergeCannotLand, err = c.flow.MergeCannotLand(ctx, tx, *issue); err != nil {
 		return workflow.State{}, err
 	}
-	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
+	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s, kept.Effects); err != nil {
 		return workflow.State{}, err
 	}
 	switch e.Kind {

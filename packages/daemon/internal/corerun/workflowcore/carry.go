@@ -114,10 +114,20 @@ var carriers = map[workflow.EffectKind]carrier{
 	}},
 }
 
-// awaitAgent carries an await_agent: the busy start the engine handed the core (Events.AwaitAgent)
-// keeps that start on the task's row (keepAgentWait); every other await_agent is the start of a
-// move's entry, which the engine's start keeps as it finds the agent busy.
+// awaitAgent carries an await_agent. A joined step's wait for its agent (the core's waitMember) is
+// the core's own: the runner keeps its await_agent and the project's table its start obligation,
+// and the record keeps no row of it, so the task's own row neither waits nor keeps a start. Else the
+// busy start the engine handed the core (Events.AwaitAgent) keeps that start on the task's row
+// (keepAgentWait); every other await_agent is the start of a move's entry, which the engine's start
+// keeps as it finds the agent busy.
 func (c Core) awaitAgent(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+	on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
+	if err != nil {
+		return err
+	}
+	if on.line.groupPlaces(f.Owe.Place) != nil {
+		return nil
+	}
 	if h, ok := handedOff(ctx, subject, f.Owe); ok {
 		return c.keepAgentWait(ctx, tx, subject, f, h.begun)
 	}

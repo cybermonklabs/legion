@@ -247,10 +247,10 @@ func WaiterOfAwait(f Effect) AgentWaiter {
 
 // startMemberWait starts the member whose wait is the agent queue's at i, a member of the group of
 // the task at ti: its wait ends as started, and its task is owed from the wait at its own place,
-// carrying the start's report, reason, failed input and the group's reports, as agentAvailable
-// starts a free waiter of a step of its own. A wait the record kept carries no report (its row
-// keeps the move back and the reason alone): its member then reads the work its group reads
-// (workFromHandoff), as a member started in the group's entry does.
+// carrying the start the wait kept whole (its report, reason, failed input and the group's reports),
+// as agentAvailable starts a free waiter of a step of its own. The runner keeps the await_agent that
+// opened the wait, and the loader reads the wait back from it (WaiterOfAwait), so the start is the
+// one waitMember held.
 func (st *stepping) startMemberWait(ti, i int) {
 	w := st.s.AgentWaiters[i]
 	t := st.s.Tasks[ti]
@@ -258,12 +258,9 @@ func (st *stepping) startMemberWait(ti, i int) {
 	st.emit(Effect{Kind: EffectClose, Close: core.Close{Kind: "start", Subject: agentWaitSubject(st.s.Issue, w),
 		Episode: int64(w.Episode), Outcome: core.Started}})
 	st.removeAgentWait(i)
-	report := w.Start.Report
-	if report == (Handoff{}) {
-		report = workFromHandoff(st.s, t)
-	}
 	st.carry = w.Start.GroupReports
-	st.enterReady(memberView(t, w.Place), step, w.Claim, w.Start.MovedBack, report, w.Start.Reason, Notice{}, true, w.Start.Failed)
+	st.enterReady(memberView(t, w.Place), step, w.Claim, w.Start.MovedBack, w.Start.Report, w.Start.Reason, Notice{}, true,
+		w.Start.Failed)
 	st.carry = nil
 }
 
@@ -422,7 +419,8 @@ func groupHead(s State, t Task) string {
 
 // readMember is the member of t at p as settleGroup reads it. A report that names no commit is of
 // the head its run started on, and where the record holds no start head of its run, of the commit
-// the step whose work the group reads reported (workFromHandoff), as the engine's join read it. The
+// the step whose work the group reads reported (workFromHandoff), as the engine's join read it. A
+// member that is no reviewer passed where its row completed with no fail (rowPasses). The
 // reviewer's report is its round, read again now (reviewRound): the head its decision read,
 // approved or not; an approval that stands and waits only on GitHub's merge state passes (waiting),
 // and a round that no longer ends needs the reviewer again (invalidated), unless a push is on its
@@ -435,7 +433,7 @@ func (st *stepping) readMember(t Task, p int64) memberReport {
 	m := memberReport{place: p, step: step, row: row, entry: entry,
 		head: cmp.Or(row.Commit, entry.StartHead, workFromHandoff(st.s, t).Head)}
 	if step.Phase != Reviewing {
-		m.passed = row.Verdict == VerdictPass
+		m.passed = rowPasses(row)
 		return m
 	}
 	m.reviewer = true
@@ -451,6 +449,13 @@ func (st *stepping) readMember(t Task, p int64) memberReport {
 		m.head = row.Decision.Head
 	}
 	return m
+}
+
+// rowPasses says whether the row of a member that is no reviewer holds a pass for its group: it
+// completed with no fail. A completion that carries no verdict, the planner's or the implementer's,
+// passes.
+func rowPasses(row Row) bool {
+	return row.Completed != 0 && row.Verdict != VerdictFail
 }
 
 // approvalWaits says, of the round of view's reviewer at its place, whether an approval stands on
@@ -555,7 +560,7 @@ func unreadyEarlier(s State, t Task, head string) int64 {
 		}
 		step := t.Line[p-1]
 		row := rowAt(s.Rows, t.ID, p, step.Role)
-		pass := row.Verdict == VerdictPass
+		pass := rowPasses(row)
 		reported := row.Commit
 		if step.Phase == Reviewing {
 			pass, reported = row.Decision.State == DecisionApproved, row.Decision.Head
