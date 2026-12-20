@@ -595,6 +595,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "component_depends_kind_check: a build edge, and an edge with a null kind, as every edge stored before the kinds holds",
 		rows:  []map[string]string{{"kind": "'build'"}, {}},
 	},
+	"core_outage_effects.operation": {meets: "core_outage_effects_operation_check", literal: "'join'"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{

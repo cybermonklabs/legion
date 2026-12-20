@@ -141,6 +141,7 @@ fixture() {
     "$root/packages/daemon/internal/ompsessions" \
     "$root/packages/envoy/internal/testnats" "$root/packages/envoy/internal/testpg" \
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
+    "$root/packages/envoy/internal/eventstoreimage" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
     "$root/tools/quality/internal/tools" "$root/bazel/images"
@@ -240,6 +241,7 @@ YAML
   for go_file in packages/daemon/internal/ompsessions/searchpath_test.go \
     packages/envoy/internal/testnats/nats.go packages/envoy/internal/testpg/testpg.go \
     packages/envoy/internal/tests3/seaweedfs.go \
+    packages/envoy/internal/eventstoreimage/main.go \
     tools/quality/internal/tools/shellcheck.go tools/quality/internal/tools/sqruff.go; do
     cat > "$root/$go_file" <<YAML
 package testimage
@@ -329,14 +331,6 @@ YAML
 default_image=$REGISTRY@$NATS
 nginx_image=\$default_image
 docker pull -q "\$nginx_image" >/dev/null
-YAML
-  # The controller exchange proof starts its own Postgres, and runs the worker image of the
-  # commit under test, which IMAGE_FROM covers.
-  cat > "$root/scripts/e2e/controller-exchange.sh" <<YAML
-#!/usr/bin/env bash
-pg_image=$REGISTRY@$NATS
-docker run -d "\$pg_image" postgres
-docker run --rm --entrypoint /bin/sh "\$image" -c true
 YAML
   # MODULE.bazel, which CI's reach names: one oci.pull, at a digest the rows hold, which the
   # loader below loads.
