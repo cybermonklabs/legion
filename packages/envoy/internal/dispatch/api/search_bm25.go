@@ -1244,9 +1244,15 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 // quotes. websearch_to_tsquery reads each dash as an exclusion, so a flag such as
 // --as=2147483648 otherwise makes the query an operator query and drops the number from the text
 // ranked by BM25. Quoting the word lets websearch_to_tsquery read it as phraseto_tsquery reads the
-// same word, while a single-dash exclusion such as -beta keeps its meaning. A run of dashes with
-// no following word is left alone.
-const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(])(--[-]*[^- \t\n\r\f\v"][^ \t\n\r\f\v"]*)', '\1"\2"', 'g')`
+// same word, while a single-dash exclusion such as -beta keeps its meaning. A flag begins at the
+// start of the query, after white space, or after any of the marks ( ! & | <, whatever comes before
+// that mark, and marks may stand between its dashes and its first other character (`--!flag`). The
+// marks websearch_to_tsquery drops from the edges of a word stay outside the quotes, as they do for
+// a word with a colon (searchColonWordsText): the mark before the flag, and ( ) ! & | < after it,
+// so `alpha !--flag`, `(--https://…)` and `while(--n)` read the flag alone. The flag must hold a
+// character that is no dash and no such mark, so a run of dashes and marks with no other character
+// (`--`, `--)`, `!--`) is left alone.
+const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`
 
 // searchColonWordsText is the query as searchFlagWordsText gives it, with each word outside the
 // person's double quotes that holds a colon put in double quotes of its own. websearch_to_tsquery

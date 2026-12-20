@@ -23,7 +23,7 @@ body: |-
   them, read in that order through the btree index `search_items_kind_written_at` and stopped at
   each kind's 100, so on a copy of production's shape (701,617 items) `the -spec` read its
   candidates in 12 ms to 14 ms warm and 1.1 s from a cold cache; and one Postgres's parser cannot
-  hold (more than about 30 dashes written apart, before a quoted phrase or after a mark) is refused `400 INVALID_QUERY`. The keyword lists
+  hold (more than about 30 dashes written apart, before a quoted phrase, or after a `)` or a closing quote) is refused `400 INVALID_QUERY`. The keyword lists
   and the meaning list are fused by reciprocal rank (k = 60); an issue the query names by key
   leads, in project order. Search no longer runs a second, broadened statement over a query's
   rarest words, so `query.broadened` is false in every

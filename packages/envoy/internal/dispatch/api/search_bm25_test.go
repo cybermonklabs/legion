@@ -484,6 +484,17 @@ func TestSearchReadsAQueryAsPostgresReadsIt(t *testing.T) {
 		// meaning, and the flag's positive terms stay in the ranked text.
 		{`alpha --as=2147483648 -beta`, `alpha 2147483648`, `'alpha' & '2147483648' & !'beta'`, []string{"exclude"}},
 		{`alpha --flag OR beta`, `alpha flag beta`, `'alpha' & 'flag' | 'beta'`, []string{"or"}},
+		// A flag after a mark is a word too, and the marks stay outside its quotes, as they do for a
+		// word with a colon: the mark before it, any of ( ! & | <, and ( ) ! & | < after it. So a run of
+		// dashes joined to a word after a mark holds no NOT, past the parser's 32 as well.
+		{`alpha !--flag`, `alpha !--flag`, ``, []string{}},
+		{`(--https://example.com/a)`, `example.com /a)`, `'example.com/a' <-> 'example.com' <-> '/a'`, []string{"phrase"}},
+		{"!" + strings.Repeat("-", 33) + "w", "!" + strings.Repeat("-", 33) + "w", ``, []string{}},
+		// A flag joined to the mark before it, with marks between its dashes and its word, or with
+		// marks after it, is a word as well.
+		{`while(--n)`, `while(--n)`, ``, []string{}},
+		{`--!flag`, `--!flag`, ``, []string{}},
+		{`--flag)(`, `--flag)(`, ``, []string{}},
 		// A full-width space, which a Japanese input method types, is inside a word to
 		// websearch_to_tsquery, as an em space is: a plain word, not a phrase.
 		{"日本語\u3000テスト", "日本語\u3000テスト", ``, []string{}},

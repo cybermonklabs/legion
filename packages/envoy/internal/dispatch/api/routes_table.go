@@ -566,7 +566,7 @@ func searchRefusalDescription() string {
 		fmt.Sprintf("or 503 SEARCH_BUSY with Retry-After: %d where that keyword search found nothing, since its meaning half never ran and its result is unknown. ", searchBusyRetryAfterSeconds) +
 		"A search of the present asked while the search table is still filling with the items written before it existed, or while the fill's record of its progress is missing, returns 503 SEARCH_ITEMS_NOT_FILLED; try again in a few minutes. " +
 		fmt.Sprintf("While the table's search indexes are still being built after a deploy, which can take over an hour at production's size, a search of the present answers from the indexes that are built and returns its hits with degraded=%s, unless its meaning half already marked them: its keywords may then miss the items of a kind whose index is not built yet, the title list, the exact count or the ranking across kinds. ", contracts.SearchDegradedIndexesBuilding) +
-		"A q that puts more dashes before one word than Postgres's query parser can hold, more than about 30 written apart, before a quoted phrase or after a mark such as !, returns 400 INVALID_QUERY."
+		"A q that puts more dashes before one word than Postgres's query parser can hold, more than about 30 written apart, before a quoted phrase, or after a ) or a closing quote, returns 400 INVALID_QUERY."
 }
 
 // searchOwnWindowBudgetDescription is the paragraph the two search rows, their /api/v2 successor

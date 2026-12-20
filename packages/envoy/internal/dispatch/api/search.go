@@ -2696,10 +2696,11 @@ func searchTextProblem(searchText string) *apiError {
 // that word, so more than about 30 dashes before one word or phrase is refused XX000 "tsquery stack
 // too small" by PostgreSQL 18 and 54000 "tsquery is too complex" by the release that renamed it.
 // An exclusion of each of many words holds one NOT only until the next word, so any number of
-// those is read, and a word that begins with two or more dashes reads as the word
-// (searchFlagWordsText) and holds none, so only dashes written apart, before a quote or after a
-// mark reach the limit. The query is the person's to shorten, so search answers 400 rather than a
-// failure of its own (searchAnswer).
+// those is read, and a word that begins with two or more dashes, at the start, after white space
+// or after any of the marks ( ! & | <, reads as the word (searchFlagWordsText) and holds none, so
+// only dashes written apart, before a quote, or after a ) or a closing quote reach the limit. The
+// query is the person's to shorten, so search answers 400 rather than a failure of its own
+// (searchAnswer).
 func searchQueryTooComplex(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) &&
