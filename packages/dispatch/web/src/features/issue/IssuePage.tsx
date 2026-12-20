@@ -639,7 +639,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       >
         {foldsSidebar ? (
           <SidebarFold onOpenChange={setSidebarOpen} open={sidebarOpen} slot={setSidebar} />
-        ) : marginSidebarComing || marginSidebar !== null ? null : (
+        ) : marginSidebarComing || marginSidebar !== null || phoneLayout ? null : (
           // On a phone (under 761 px) the aside is first in the document but drawn after the
           // column (`order-last`), and kept out of scroll anchoring so the column's growth above
           // it does not move the reader. From 80rem, with the margin collapsed to its rail, it
@@ -825,6 +825,14 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           </div>
           <IssueReferencedBy issue={issue.data} />
         </div>
+        {phoneLayout && !marginSidebarComing && marginSidebar === null ? (
+          <aside
+            aria-label="Issue properties"
+            className={`order-last border-t pt-4 [overflow-anchor:none] ${borderDefault}`}
+            data-issue-sidebar-slot=""
+            ref={setSidebar}
+          />
+        ) : null}
       </div>
     </section>
   );
