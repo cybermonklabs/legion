@@ -65,6 +65,7 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
+import { CONTROL } from "../../components/control-names";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
@@ -4051,6 +4052,40 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     await user.click(within(composer()).getByRole("button", { name: "Send to 2" }));
     await waitFor(() => expect(page.createBroadcast).toHaveBeenCalledTimes(1));
     expect(posted(page, 0).session_ids).toEqual(["planner-session", "reviewer-session"]);
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+// #3729 draws each recipient with `Chip` (the pill census's row 7): the recipient stays a
+// button named by its words and the ✕, Tab reaches it, and its size keeps the 44 px touch target
+// on a narrow or short screen, which a 390 px window is.
+test("a recipient keeps its name, Tab and Chip shape", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents();
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Planner for broadcast" })
+    );
+    await user.click(
+      within(region).getByRole("checkbox", { name: "Select Reviewer for broadcast" })
+    );
+    const recipients = within(within(region).getByRole("region", { name: "Broadcast" })).getByRole(
+      "list",
+      { name: "Selected agents" }
+    );
+    const reviewer = within(recipients).getByRole("button", { name: "Reviewer ✕" });
+    expect(reviewer.tagName).toBe("BUTTON");
+    act(() =>
+      within(recipients).getByRole("link", { name: "Open live conversation with Planner" }).focus()
+    );
+    await user.tab();
+    expect(document.activeElement).toBe(reviewer);
+    expect(reviewer).toHaveAttribute("data-control", CONTROL.chip);
+    expect(reviewer).toHaveClass("narrow-or-short:min-h-11");
   } finally {
     page.view.unmount();
     page.restore();

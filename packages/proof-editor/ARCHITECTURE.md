@@ -19,6 +19,9 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark (
 
 - The promises over IndexedDB's requests and transactions (`./indexed-db`), which the store of unsent edits and the web app's kept upload files share.
 
+- The list item at a line (`./list-items`): the CommonMark list item that starts on a given line of a Markdown text, with its list, the item before it, its parent item and how many quotes hold it.
+  The web app's list Tab in a plain text box (`packages/dispatch/web/src/features/conversation/textarea-list-tab.ts`) builds its edit from it, because the rule `markdown-parsers-only-in-readers` of the root `.dependency-cruiser.json` keeps the web app's `mdast-util-*` and `micromark-*` imports to its stored-text reader and its Markdown engine.
+
 - The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
 
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.

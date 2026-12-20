@@ -47,6 +47,11 @@ import type { DocumentBlocks } from "./issue-tree";
  * no decision waits on it (`decisionChanges`), so a decision whose every change was deleted waits
  * for review again.
  *
+ * A decision the read sent no reading of is read by the stored-text reader, which loads lazily
+ * (`change-anchor.ts`'s `decisionWords`). Until it has, which of its Changes a decision holds is
+ * not known, so it is `unread`: placed nothing, it is counted neither waiting nor reviewed, by the
+ * tree, the Decisions filter and the header's count alike, until they read it again.
+ *
  * What a decision's block holds is every block of its document whose markdown range lies inside
  * the decision's own (`ArtifactBlock.from`, `to`), the decision's block itself among them, in the
  * document's blocks (`DocumentBlocks`). The block an anchor was written in (`Anchor.block_id`) is
@@ -92,6 +97,17 @@ export function inReviewList(
       (link) => link.to.ref !== undefined && isCoverageStatement(link.to.ref)
     )
   );
+}
+
+/** Each change a person asked of a decision, placed by `decisionChangeComments`, and the
+ *  decisions whose changes cannot be told yet (`unread`). */
+export interface ChangePlacements {
+  /** The decision each change comment asked to change, by the comment's id, to the decision's
+   *  own address. */
+  readonly placed: ReadonlyMap<string, string>;
+  /** The decisions, by their own addresses, whose words the stored-text reader has not read yet
+   *  (`decisionWords`), and each decision a Change whose place waits on those words may be of. */
+  readonly unread: ReadonlySet<string>;
 }
 
 /**
@@ -150,24 +166,30 @@ export function changeDocumentIds(
  * document whose words hold it. A block no decision's block holds belongs to no decision, and a
  * comment anchored there is no change. Every comment it holds is drawn under its decision; one
  * older than the decision's words is no change and is not held.
+ *
+ * A decision whose words are not read yet is `unread`, and a change whose decision those words
+ * decide is placed under none: neither under it nor under a later decision of that document
+ * whose words hold the quote, which is `unread` too, since the change may be of either.
  */
 export function decisionChangeComments(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly ChangeComment[] | undefined,
   issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined
-): ReadonlyMap<string, string> {
-  const changes = new Map<string, string>();
+): ChangePlacements {
+  const placed = new Map<string, string>();
+  const unread = new Set<string>();
   const byDocument = changeableByDocument(issue, decisions);
   // A decision's whole words as a quote is matched against them (`decisionWords`), for each one a
-  // change can be asked of.
-  const words = new Map(
-    [...byDocument.values()]
-      .flat()
-      .filter((row) => !row.replaced)
-      .map((row) => [row.ref, flat(decisionWords(row))])
-  );
-  if (words.size === 0) return changes;
+  // change can be asked of; none yet for one whose words are not read, which is `unread`.
+  const words = new Map<string, string | undefined>();
+  for (const row of [...byDocument.values()].flat()) {
+    if (row.replaced) continue;
+    const read = decisionWords(row);
+    words.set(row.ref, read === undefined ? undefined : flat(read));
+    if (read === undefined) unread.add(row.ref);
+  }
+  if (words.size === 0) return { placed, unread };
   const holds = (row: ChangedDecision, quote: string): boolean =>
     words.get(row.ref)?.includes(quote) === true;
   // The decision each block sits in, by document, read once for the first comment of each.
@@ -179,22 +201,28 @@ export function decisionChangeComments(
     if (rows === undefined) continue;
     const quote = flat(anchor.quote);
     if (quote === "") continue;
-    let placed = sections.get(anchor.artifact_id);
-    if (placed === undefined) {
-      placed = sectionsOf(
+    let documentSections = sections.get(anchor.artifact_id);
+    if (documentSections === undefined) {
+      documentSections = sectionsOf(
         rows,
         documents?.find((one) => one.artifactId === anchor.artifact_id)?.blocks
       );
-      sections.set(anchor.artifact_id, placed);
+      sections.set(anchor.artifact_id, documentSections);
     }
-    const section = anchor.block_id ? placed.get(anchor.block_id) : undefined;
-    const row =
-      section === undefined
-        ? rows.find((one) => holds(one, quote))
-        : rows.find((one) => one.ref === section && holds(one, quote));
-    if (row !== undefined && after(comment.created_at, row)) changes.set(comment.id, row.ref);
+    const section = anchor.block_id ? documentSections.get(anchor.block_id) : undefined;
+    const candidates = section === undefined ? rows : rows.filter((one) => one.ref === section);
+    // The first decision that holds the quote, unless one before it is not read yet.
+    const at = candidates.findIndex((one) => unread.has(one.ref) || holds(one, quote));
+    const row = candidates[at];
+    if (row === undefined) continue;
+    if (unread.has(row.ref)) {
+      const later = candidates.slice(at).find((one) => holds(one, quote));
+      if (later !== undefined) unread.add(later.ref);
+      continue;
+    }
+    if (after(comment.created_at, row)) placed.set(comment.id, row.ref);
   }
-  return changes;
+  return { placed, unread };
 }
 
 /**
@@ -225,38 +253,42 @@ function sectionsOf(
   return sections;
 }
 
+/** The change each decision waits on (`decisionChanges`), and the decisions whose changes cannot
+ *  be told yet (`ChangePlacements.unread`), which every reader skips before it reads `changes`. */
+export interface DecisionChanges<Change extends ChangeComment> {
+  readonly changes: ReadonlyMap<string, Change>;
+  readonly unread: ReadonlySet<string>;
+}
+
 /**
  * The change each decision waits on, by the decision's own address (`DecisionEntry.ref`): the
- * newest of the changes a person asked of it (`decisionChangeComments`, which `placed` holds where
- * the caller has read it already) that its author has not deleted. A deleted change keeps its
- * place under the decision (`decisionChangeComments` still holds it), but asks nothing any more: a
- * decision whose every change was deleted waits for review again, as it did before the first.
- * `documents` are the blocks of the issue's documents the page has read, `undefined` where it has
- * read none. A decision with none is not held. Each change is the comment as `comments` holds it,
- * so a caller reads whatever else its read gave of it.
+ * newest of the changes a person asked of it (`decisionChangeComments`, which `placement` holds
+ * where the caller has read it already) that its author has not deleted. A deleted change keeps
+ * its place under the decision (`decisionChangeComments` still holds it), but asks nothing any
+ * more: a decision whose every change was deleted waits for review again, as it did before the
+ * first. `documents` are the blocks of the issue's documents the page has read, `undefined`
+ * where it has read none. A decision with none is not held. Each change is the comment as
+ * `comments` holds it, so a caller reads whatever else its read gave of it. Beside them go the
+ * decisions whose changes cannot be told yet (`unread`), which a caller counts neither waiting
+ * nor reviewed.
  */
 export function decisionChanges<Change extends ChangeComment>(
   decisions: Pick<IssueDecisions, "entries"> | undefined,
   comments: readonly Change[] | undefined,
   issue: DecisionDocuments,
   documents: readonly DocumentBlocks[] | undefined,
-  placed: ReadonlyMap<string, string> = decisionChangeComments(
-    decisions,
-    comments,
-    issue,
-    documents
-  )
-): ReadonlyMap<string, Change> {
+  placement: ChangePlacements = decisionChangeComments(decisions, comments, issue, documents)
+): DecisionChanges<Change> {
   const changes = new Map<string, Change>();
   for (const comment of comments ?? []) {
-    const ref = placed.get(comment.id);
+    const ref = placement.placed.get(comment.id);
     if (ref === undefined || postDeletion(comment) !== null) continue;
     const held = changes.get(ref);
     if (held === undefined || compareTimestamps(comment.created_at, held.created_at) > 0) {
       changes.set(ref, comment);
     }
   }
-  return changes;
+  return { changes, unread: placement.unread };
 }
 
 /** Whether a comment made at `at` is newer than the decision's words and its last Keep. */

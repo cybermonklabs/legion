@@ -12,7 +12,8 @@ import {
 } from "react";
 import type { Actor, DisplayTree } from "../../api/types";
 import { type AgentText, actorLabelText } from "./AgentName";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import type { ReferenceNaming } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import { type CitedPost, citedPostName, citesPost } from "./post-citation";
 import type { PostDeletion } from "./post-marks";
 import { type DispatchReferenceRoute, parseNodeReference } from "./routes";

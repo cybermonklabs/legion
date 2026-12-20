@@ -6,6 +6,7 @@ import {
 import type { ReactNode } from "react";
 
 import type { SearchOperator } from "../../api/types";
+import { pillShapeClassName } from "../../components/Pill";
 import { badgeLow } from "../../theme/classes";
 import { surfaceMutedBg, textMutedOnSurface } from "../../theme/shell-classes";
 
@@ -43,7 +44,7 @@ export function SearchOperators({ inUse }: { inUse: readonly SearchOperator[] })
             <span>{what}</span>
             {used ? (
               <span
-                className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
+                className={`${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`}
                 data-testid={`search-operator-in-use-${name}`}
               >
                 in use

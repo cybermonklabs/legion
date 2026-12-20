@@ -1,0 +1,54 @@
+{
+  "priorities": [
+    {
+      "id": "serve-every-page-from-both-builds",
+      "title": "Serve every page from both builds",
+      "description": "Every **page** is served from either build while a release overlaps the two.",
+      "description_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Every " },
+              {
+                "type": "text",
+                "text": "page",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              {
+                "type": "text",
+                "text": " is served from either build while a release overlaps the two."
+              }
+            ]
+          }
+        ]
+      },
+      "description_tree_exact": true,
+      "owner": "alice",
+      "rank": "U",
+      "state": "live",
+      "made_at": "2026-12-04T10:34:27.529387Z",
+      "made_by": { "kind": "user", "id": "alice", "proven": true },
+      "work": {
+        "by_status": {
+          "backlog": 0,
+          "done": 0,
+          "icebox": 0,
+          "in_progress": 0,
+          "needs_review": 0,
+          "retro": 0,
+          "testing": 0,
+          "todo": 0,
+          "triage": 0
+        },
+        "claimed": 0,
+        "open_asks": 0,
+        "closed_last_7_days": 0,
+        "newest_event_at": null
+      }
+    }
+  ],
+  "work_under_no_priority": { "count": 0, "by_project": {}, "issues": [] },
+  "priority_work_parked": { "count": 0, "by_priority": {}, "issues": [] }
+}

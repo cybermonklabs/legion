@@ -141,7 +141,7 @@ function PagedList({ items }: { items: readonly WaitingItem[] | undefined }) {
       drawn={drawn}
       issue={ISSUE}
       items={items}
-      names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+      names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
       onMore={() => setDrawn((count) => count + WAITING_STEP)}
       page="today"
       viewer="alice"

@@ -5,10 +5,11 @@ import type { ReactNode } from "react";
 import { api, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
+import { pillClassName, pillShapeClassName } from "../../components/Pill";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
-import { badgeLow, pageLabelChip } from "../../theme/classes";
+import { badgeLow } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
@@ -271,7 +272,11 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           them does. */}
       {state === undefined ? null : (
         <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+          className={
+            page === null
+              ? `${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`
+              : pillClassName("label", true)
+          }
           {...page?.authorText}
         >
           {state}
@@ -282,7 +287,11 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
           (dispatch://INFRA-5200). */}
       {isPullRequest && (checks.isError || checks.data !== undefined) ? (
         <span
-          className={`${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 py-0.5 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`}
+          className={
+            page === null
+              ? `${pillShapeClassName} ${badgeLow.bg} ${badgeLow.text}`
+              : `${pillClassName("label", true)} gap-1`
+          }
           {...page?.pageChrome}
         >
           {page === null ? (

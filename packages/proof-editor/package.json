@@ -84,6 +84,7 @@
       "default": "./src/transport.ts"
     },
     "./block-nesting": "./src/block-nesting.ts",
+    "./list-items": "./src/list-items.ts",
     "./list-tab-exit": "./src/list-tab-exit.ts",
     "./task-check-outside-item": "./src/task-check-outside-item.ts",
     "./task-form-comment": "./src/task-form-comment.ts",

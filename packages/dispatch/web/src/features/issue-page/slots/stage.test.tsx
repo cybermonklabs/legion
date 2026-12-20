@@ -567,7 +567,7 @@ test("switching from Dashboard to Threads blurs an ask item's DOM focus but keep
         drawn={5}
         issue={issue}
         items={items}
-        names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+        names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
         onMore={() => {}}
         page="new"
         viewer="alice"

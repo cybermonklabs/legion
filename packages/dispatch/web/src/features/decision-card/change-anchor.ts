@@ -13,10 +13,10 @@ import type {
 } from "../../api/types";
 import { decisionBlockOf, ownTree } from "../issue/decision-text";
 import { ownWords } from "../issue/decision-words";
+import { storedTextReading } from "../refs/display-reading";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
 import { DECISION_ACT_WORDS } from "./decision-card-words";
-import { storedReading } from "./stored-reading";
 
 /**
  * Where a Change of a decision is anchored, and the document it is anchored in
@@ -125,28 +125,29 @@ export function decisionBlockId(
  * reading of that block alone: the server matches an anchor quote against the document's own
  * text (`pmdoc.FindQuote`), never its markdown, so a list or a hard break quoted as markdown
  * would anchor on nothing. It is read from the decision's reading (`readingOf`), whose top-level
- * blocks are the blocks of the decision's own content: the tree Go read the decision's text into
- * (`DecisionEntry.text_tree`), and where the read carried none that holds blocks - a pod of the
- * build before during a rolling deploy - the reading of its stored text (`storedReading`).
- * Undefined for a decision whose headings are all it holds. The Change draws this block's
- * plain-text projection (`issue-page/DecisionActions.tsx`), and anchors to its words
+ * blocks are the blocks of the decision's own content. Undefined for a decision whose headings
+ * are all it holds, and for one whose words are not read: while the stored-text reader loads,
+ * and after its load failed, so no Change is offered or written then. The Change draws this
+ * block's plain-text projection (`issue-page/DecisionActions.tsx`), and anchors to its words
  * (`anchorQuote`).
  */
 export function anchorBlock(
   decision: Pick<DecisionEntry, "text" | "text_tree">
 ): DisplayTree | undefined {
   const reading = readingOf(decision);
-  const blocks = reading.content;
+  const blocks = reading?.content;
   const block = Array.isArray(blocks)
     ? (blocks as DisplayTree[]).find((node) => node.type !== "heading")
     : undefined;
-  return block === undefined ? undefined : { ...reading, content: [block] };
+  return reading === undefined || block === undefined
+    ? undefined
+    : { ...reading, content: [block] };
 }
 
 /** The words a change is anchored to: the words of the decision's first block that is no heading
  *  (`anchorBlock`), as the document's own text holds them, so a decision's quote is the words of
  *  its text either way, never its markdown. Undefined for a decision whose headings are all it
- *  holds. */
+ *  holds, and for one whose words are not read (`anchorBlock`). */
 export function anchorQuote(
   decision: Pick<DecisionEntry, "text" | "text_tree">
 ): string | undefined {
@@ -173,7 +174,8 @@ export interface ChangeAnchor {
  * heading. Two decisions can open with the same sentence, and the spec's text around a decision
  * can hold it too, and the server refuses a quote that matches more than one place unless the
  * write names its zero-based occurrence (409, "matches 2 places; pass a zero-based occurrence");
- * so a Change names it. Undefined for a decision whose headings are all it holds.
+ * so a Change names it. Undefined for a decision whose headings are all it holds, and for one
+ * whose words are not read (`anchorQuote`).
  *
  * The server counts the quote's places over the whole document (`docs.MarkQuote`,
  * `pmdoc.FindQuote`), so this counts over it too: the text before the decision's block, every
@@ -383,21 +385,26 @@ function before(node: DisplayTree, path: readonly number[]): DisplayTree {
 }
 
 /** A decision's whole words, as a Change's quote is matched against them: the words of its
- *  reading (`readingOf`), which `anchorQuote` reads its first block from too. */
-export function decisionWords(row: Pick<DecisionEntry, "text" | "text_tree">): string {
-  return wordsOf(readingOf(row));
+ *  reading (`readingOf`), which `anchorQuote` reads its first block from too. Undefined where
+ *  there is no reading, while the stored-text reader loads and after its load failed alike: a
+ *  decision with no reading stays unread, counted neither waiting nor reviewed, and no Change is
+ *  matched to it (`issue-page/decision-review.ts`). */
+export function decisionWords(row: Pick<DecisionEntry, "text" | "text_tree">): string | undefined {
+  const reading = readingOf(row);
+  return reading === undefined ? undefined : wordsOf(reading);
 }
 
-/** The reading a decision is read by, the one rule this module reads a decision by: the server's
+/** The reading a decision is read by, the one rule this module reads a decision by, which the
+ *  reading module makes (`features/refs/display-reading.ts`'s `storedTextReading`): the server's
  *  reading of its own content (`decisionContent`) where the read carried one that holds blocks,
- *  and otherwise the reading of its own stored words (`storedReading`), which the row holds, so it
- *  is remembered while the row lives. A reading with no `content` holds no blocks and is none, so
- *  a decision whose read sent one is read by its stored words. */
-function readingOf(row: Pick<DecisionEntry, "text" | "text_tree">): DisplayTree {
+ *  and otherwise the stored-text reader's reading of its own stored words, remembered for the
+ *  row. A reading with no `content` holds no blocks and is none, so a decision whose read sent
+ *  one is read by its stored words. Undefined while that reader loads and after its load failed:
+ *  a decision is never read from its characters, which a Change would quote as markdown the
+ *  document's own text holds nowhere. */
+function readingOf(row: Pick<DecisionEntry, "text" | "text_tree">): DisplayTree | undefined {
   const own = decisionContent(row);
-  return own.tree !== undefined && Array.isArray(own.tree.content)
-    ? own.tree
-    : storedReading(own.text, row);
+  return storedTextReading(own.text, own.tree, "decision-change", row, { onFailure: "none" });
 }
 
 /** How many places of `text` hold `quote` and start before `end`, overlapping ones included, as

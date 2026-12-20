@@ -54,7 +54,8 @@ import { useAgentText } from "./AgentName";
 import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { isDocumentBlock, itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
-import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
+import type { ReferenceNaming } from "./markdown-engine";
+import { useMarkdownHeadline } from "./markdown-headline";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
@@ -1404,12 +1405,11 @@ export function useReferenceTarget(
       break;
   }
   // The tree is the reading Go made of this text, and where there is one nothing here parses
-  // markdown. An answer that carries none still has a title: a server that has not rolled yet,
-  // or any caller that did not ask for trees, answers the markdown alone, and a deploy serving
-  // two builds has a dashboard reading both at once. `useMarkdownHeadline` reads the fallback
-  // only where `tree` is undefined, so a stored text that came with its tree is still parsed
-  // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so each
-  // `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
+  // markdown. `useMarkdownHeadline` (`features/refs/markdown-headline.ts`) takes the
+  // tree-or-markdown choice from `features/refs/display-reading.ts` and parses a text that came
+  // with no tree itself, with the engine, so a stored text that came with its tree is parsed
+  // nowhere (`e2e/parse-count.e2e.ts`). The title reads none of the references in it, so
+  // each `dispatch://` one reads as its short form with either reading (`TITLE_NAMING`).
   const headline = useMarkdownHeadline(
     authoredTree,
     linkTitleMax(route),

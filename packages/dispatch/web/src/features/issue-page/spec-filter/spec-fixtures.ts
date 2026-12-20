@@ -1,6 +1,7 @@
 import type {
   Actor,
   Artifact,
+  CheckBlock,
   Decision,
   DecisionEntry,
   DecisionLink,
@@ -21,12 +22,18 @@ import {
   specRef,
 } from "../decisions-filter/decisions-fixtures";
 import type { TreeAsk, TreeNode } from "../issue-tree";
+import type { LineNames } from "../one-line";
+import { presetView } from "../presets";
+import { lineNamesOf } from "../projection-fixture";
+import { treeContext } from "../target-naming";
+import { type SpecGroup, specDecidedBy } from "./spec-decided-by";
 
 /**
- * What the Spec filter's two unit tests are given: one issue, one tree and one decisions read,
+ * What the Spec filter's unit tests are given: one issue, one tree and one decisions read,
  * built by hand, so the model and the body are read without a server
- * (`spec-decided-by.test.ts`, `SpecFilterBody.drawn.test.tsx`). A case that needs the tree as
- * the page's model places its nodes builds it with `buildIssueTree` from the reads below
+ * (`spec-decided-by.test.ts`, `spec-decided-by.reading.test.ts`, `SpecFilterBody.drawn.test.tsx`),
+ * and the body read over such a tree as the page reads it (`bodyOf`). A case that needs the tree
+ * as the page's model places its nodes builds it with `buildIssueTree` from the reads below
  * (`askRead`, `coverageRead`) instead.
  *
  * The issue's key is the decision card's fixture (`decision-card/decision-fixture.ts`), and the
@@ -48,6 +55,35 @@ import type { TreeAsk, TreeNode } from "../issue-tree";
  *  document to the list. */
 export function issueDetails(): IssueDetails & { artifacts: Artifact[] } {
   return { ...decisionsIssueDetails(), artifacts: [SPEC_DOCUMENT] };
+}
+
+/** How this issue addresses a node, which is how a tie finds the statement it names. Only the
+ *  context's addresses are read here. */
+export const { nodeIdOf } = treeContext({ issue: issueDetails() });
+
+/** A page that has published no name, so `referenceStandIns` names a reference as its author
+ *  wrote it. */
+export const NO_NAMES = lineNamesOf(KEY);
+
+/** The Spec filter's body over `tree`, as the page reads it once the asks read holds its answer;
+ *  `lineNames` is what a reference a plain line cites is named by (`useIssueNames`). */
+export function bodyOf(
+  tree: TreeNode,
+  made: readonly Decision[] = [],
+  reader: string | undefined = READER,
+  checks: readonly CheckBlock[] = [],
+  lineNames: LineNames = NO_NAMES
+): readonly SpecGroup[] {
+  return specDecidedBy({
+    asksHeld: true,
+    checks,
+    decisions: decisionsRead(made),
+    lineNames,
+    nodeIdOf,
+    reader,
+    root: tree,
+    view: presetView(tree, "spec", "").root,
+  }).groups;
 }
 
 /** One `shaped` tie, from a decision to the node its link names. */

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
 import type {
   Artifact,
@@ -13,6 +13,7 @@ import type {
 } from "../../api/types";
 import { waitingItems } from "../dashboard/useWaitingItems";
 import { anchorQuote, changeAnchor } from "../decision-card/change-anchor";
+import { forgetStoredTextReader, loadStoredTextReader } from "../refs/display-reading";
 import { wordsOf } from "../refs/tree-fragment";
 import { changeDocumentIds, decisionChangeComments, decisionChanges } from "./decision-review";
 import { buildIssueTree, type DocumentBlocks, isStatement, type TreeNode } from "./issue-tree";
@@ -33,6 +34,13 @@ import { nodesInOrder } from "./tree-keys";
  * read names it by that block's address and answers its text as that one block, and a Change of
  * it is a comment anchored in the spec.
  */
+
+// A decision the read sent no reading of is read by the stored-text reader, which loads lazily,
+// and most decisions here carry none; the rows run in random order, so the file loads the reader
+// before its first row, whichever row that is.
+beforeAll(async () => {
+  await loadStoredTextReader();
+});
 
 const KEY = "CORE-1";
 
@@ -552,7 +560,7 @@ test("a decision's document is the one the read names, before the issue read lis
   };
   const read: IssueDecisions = { ...decisions, entries: [asked, ...(decisions.entries ?? [])] };
 
-  expect(decisionChangeComments(read, [change], unlisted, undefined)).toEqual(
+  expect(decisionChangeComments(read, [change], unlisted, undefined).placed).toEqual(
     new Map([[change.id, `dispatch://${KEY}/spec#b-changed`]])
   );
   expect(changeDocumentIds(unlisted, read)).toEqual(new Set([spec.id]));
@@ -586,8 +594,8 @@ test("a person's comment on a decision block a person decided asks no change of 
   };
   const read: IssueDecisions = { ...decisions, entries: [decided] };
 
-  expect(decisionChangeComments(read, [change], issue, undefined)).toEqual(new Map());
-  expect(decisionChanges(read, [change], issue, undefined)).toEqual(new Map());
+  expect(decisionChangeComments(read, [change], issue, undefined).placed).toEqual(new Map());
+  expect(decisionChanges(read, [change], issue, undefined).changes).toEqual(new Map());
   expect(changeDocumentIds(issue, read)).toEqual(new Set());
   const root = buildIssueTree({
     comments: [change],
@@ -672,22 +680,22 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
 
   expect(waitingDecisions).toEqual([]);
   expect(parentsOf(root, moved.id)).toEqual(["spec#b-d2"]);
-  expect(decisionChangeComments(both, [moved], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [moved], issue, documents).placed).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const onBlock: Comment = { ...moved, anchor: { ...anchor, block_id: "d2" } };
-  expect(decisionChangeComments(both, [onBlock], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [onBlock], issue, documents).placed).toEqual(
     new Map([["c-change", second.ref]])
   );
 
   const unplaced: Comment = { ...moved, anchor: { ...anchor, block_id: null } };
-  expect(decisionChangeComments(both, [unplaced], issue, documents)).toEqual(
+  expect(decisionChangeComments(both, [unplaced], issue, documents).placed).toEqual(
     new Map([["c-change", first.ref]])
   );
 
   const outside: Comment = { ...moved, anchor: { ...anchor, block_id: "intro" } };
-  expect(decisionChangeComments(both, [outside], issue, documents)).toEqual(new Map());
+  expect(decisionChangeComments(both, [outside], issue, documents).placed).toEqual(new Map());
 
   const unread = buildIssueTree({
     comments: [moved],
@@ -698,6 +706,58 @@ test("a Change goes under the decision whose block holds its anchor, and the cou
   });
   expect(specDecisions(waitingIn(unread))).toEqual(["spec#b-d2"]);
   expect(counted).toEqual(["decision:d2"]);
+});
+
+// R3, R7 and R13: a decision the read sent no reading of is read by the stored-text reader, which
+// loads lazily, and a Change is matched to the decision whose words hold its quote. Until the
+// reader has loaded, the decision a Change asks to change is not known, so the Change is placed
+// under no decision and is drawn where any other comment of the issue is; once it has loaded, the
+// Change goes under the decision it changes.
+test("a Change of a decision with no reading is placed under no decision until the stored-text reader has loaded", async () => {
+  forgetStoredTextReader();
+  const changed = waitingDecision("changed", ["r1"]);
+  const read = decisionsRead([changed]);
+  const reads = { comments: [change], coverage, decisions: read, issue, viewer: "alice" };
+  try {
+    expect(decisionChangeComments(read, [change], issue, undefined).placed).toEqual(new Map());
+    const before = buildIssueTree(reads);
+    expect(parentsOf(before, change.id)).toEqual([before.id]);
+    await loadStoredTextReader();
+    expect(decisionChangeComments(read, [change], issue, undefined).placed).toEqual(
+      new Map([[change.id, changed.ref]])
+    );
+    expect(parentsOf(buildIssueTree(reads), change.id)).toEqual(["spec#b-changed"]);
+  } finally {
+    await loadStoredTextReader();
+  }
+});
+
+// R3, R7 and R13, and `decision-review.ts`'s rule for a decision not read yet: once the
+// stored-text reader's chunk has failed to load, which is kept for the life of the page, a
+// decision the read sent no reading of is never read. It stays unread: a Change of it is placed
+// under no decision, and neither the tree nor the count counts the decision waiting.
+test("a decision with no reading stays unread after the stored-text reader failed to load", async () => {
+  forgetStoredTextReader();
+  const changed = waitingDecision("changed", ["r1"]);
+  const read = decisionsRead([changed]);
+  const reads = { comments: [change], coverage, decisions: read, issue, viewer: "alice" };
+  try {
+    await loadStoredTextReader(() => Promise.reject(new Error("the reader chunk did not load")));
+    const review = decisionChangeComments(read, [change], issue, undefined);
+    expect(review.placed).toEqual(new Map());
+    expect([...review.unread]).toEqual([changed.ref]);
+    const root = buildIssueTree(reads);
+    expect(parentsOf(root, change.id)).toEqual([root.id]);
+    expect(specDecisions(waitingIn(root))).toEqual([]);
+    expect(
+      waitingOf("alice", issue, read, coverage, [change]).filter((one) =>
+        one.startsWith("decision:")
+      )
+    ).toEqual([]);
+  } finally {
+    forgetStoredTextReader();
+    await loadStoredTextReader();
+  }
 });
 
 // R7, R13 and R35: a statement is a requirement the coverage read holds, as the header's count is
@@ -1168,7 +1228,7 @@ test("a decision whose reading holds no blocks is read by its stored markdown", 
     },
     id: "c-quoted",
   };
-  expect(decisionChangeComments(decisionsRead(rows), [quoted], issue, undefined)).toEqual(
+  expect(decisionChangeComments(decisionsRead(rows), [quoted], issue, undefined).placed).toEqual(
     new Map([["c-quoted", first.ref]])
   );
 });

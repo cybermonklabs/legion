@@ -16,6 +16,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
+import { pillCompactShapeClassName } from "../../components/Pill";
 import {
   backdrop50,
   focusVisibleRing,
@@ -180,7 +181,7 @@ function OpenAgentRow({
           </span>
           {unread > 0 ? (
             <span
-              className={`shrink-0 rounded-full px-1.5 text-xs ${railBadgeBg} ${railBadgeText}`}
+              className={`${pillCompactShapeClassName} ${railBadgeBg} ${railBadgeText}`}
               title={unreadRepliesLabel(unread)}
             >
               {unread}

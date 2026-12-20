@@ -1195,8 +1195,8 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 	t.Helper()
 	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.refKey+"#") }
 	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
-	into := func(link model.DecisionLink) bool {
-		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
+	into := func(to model.GraphNode) bool {
+		return ofDocument(to.ID) || ofAddress(to.Document) || ofAddress(to.Ref)
 	}
 	var rows []string
 	view := readIssueDecisions(t, handler, issue)
@@ -1210,7 +1210,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 			}
 		}
 		for _, link := range entry.Shaped {
-			if into(link) {
+			if into(link.To.GraphNode) {
 				rows = append(rows, "v1 shaped "+link.To.ID+" of "+entry.Node.ID)
 			}
 		}
@@ -1220,7 +1220,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 			rows = append(rows, "v1 decision "+decision.Ref)
 		}
 		for _, link := range decision.Links {
-			if into(link) {
+			if into(link.To) {
 				rows = append(rows, "v1 decision link "+link.To.ID+" of "+decision.Ref)
 			}
 		}
@@ -1236,7 +1236,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 			rows = append(rows, "v2 item "+item.Ref)
 		}
 		for _, link := range item.Links {
-			if into(link) {
+			if into(link.To) {
 				rows = append(rows, "v2 item link "+link.To.ID+" of "+item.Ref)
 			}
 		}

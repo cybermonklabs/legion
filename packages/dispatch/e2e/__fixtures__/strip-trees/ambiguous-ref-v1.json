@@ -1,0 +1,54 @@
+{
+  "candidates": [
+    {
+      "kind": "comment",
+      "id": "803a20f3-1111-4111-8111-111111111111",
+      "ref": "dispatch://CORE-1/comment/803a20f3-1111-4111-8111-111111111111",
+      "issue_key": "CORE-1",
+      "first_line": "The **twin** of that comment.",
+      "first_line_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "The " },
+              {
+                "type": "text",
+                "text": "twin",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " of that comment." }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "kind": "comment",
+      "id": "803a20f3-b524-4492-bb1b-aa9103dc922c",
+      "ref": "dispatch://CORE-1/comment/803a20f3-b524-4492-bb1b-aa9103dc922c",
+      "issue_key": "CORE-1",
+      "first_line": "A **comment** body, beside the target.",
+      "first_line_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "comment",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " body, beside the target." }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "code": "ID_AMBIGUOUS",
+  "error": "the id prefix \"803a20f3\" names 2 items; write more of the id"
+}

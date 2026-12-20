@@ -10,6 +10,8 @@
  * reads the module that holds its names.
  */
 
+import { secondaryButtonCompactShape } from "../components/control-names";
+
 // Tailwind scans literal classes. Keep their spacing steps tied to the width calculation.
 export const SHELL_MAIN_INSET_STEPS = 6;
 export const SHELL_RAIL_INSET_STEPS = 20;
@@ -104,12 +106,9 @@ export function inputClasses(recessed: boolean): string {
     ? "border-line-strong bg-surface-recessed focus:border-focus"
     : "border-line-strong bg-surface focus:border-focus";
 }
-/** The shape of both compact secondary buttons: a 44 px tap target through phone widths, 28 px
- *  from `sm`. */
-const secondaryButtonCompactShape =
-  "min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2";
 /** The compact secondary button the Architecture lists, the component picker and the broadcast
- *  Sends strip share. */
+ *  Sends strip share: `secondaryButtonCompactShape`, a 44 px tap target through phone widths and
+ *  28 px from `sm`, in the secondary button's colours. */
 export const secondaryButtonCompact = `${secondaryButtonCompactShape} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`;
 /** `secondaryButtonCompact` with `dangerText` in place of `secondaryButtonText`, for a compact
  *  destructive action (e.g. removing a row) without composing two `text-` utilities. */

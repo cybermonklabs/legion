@@ -3,6 +3,7 @@ import { isPersonDecision } from "../issue/decision-entries";
 import { decisionHeading } from "../issue/decision-heading";
 import { blocksBelowHeading, holdsUnsureParagraph, pieceMarkdown } from "../issue/decision-text";
 import { blockFragment } from "../refs/block-reference";
+import { EMPTY_READING, storedTextChoice } from "../refs/display-reading";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath, parseDispatchReference, referenceHref } from "../refs/routes";
 import { decisionContent } from "./change-anchor";
@@ -35,7 +36,8 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
  * left to the text where the text still holds its `Unsure:` paragraph, so a doubt is never drawn
  * twice: the entry's own text is read for that paragraph with its extent, an ask's question whole
  * and a decision block's markdown as a piece (`holdsUnsureParagraph`). A Keep names its person by
- * login. Only a tie to a block is a statement it shaped, and whether its statement changed since
+ * login. Only a tie to a block is a statement it shaped, drawn by the words and the reading the
+ * read gives its target (`to.text`, `to.text_tree`), and whether its statement changed since
  * the tie is the read's own word (`changed_since_tie`). An ask's text, its answer or the labels
  * chosen, is read as a whole stored text, as the server reads an ask's parts, and an agent's
  * decision's own content as a piece cut from inside its document (`whole_text`).
@@ -64,6 +66,7 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
               ref: link.to.ref,
               stale: link.stale,
               text: link.to.text,
+              ...(link.to.text_tree === undefined ? {} : { text_tree: link.to.text_tree }),
             },
           ]
     ),
@@ -80,9 +83,9 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
   };
 }
 
-/** `card` with the words of each statement it shaped that the decision's read holds none for -
- *  the bare read sends none today - from the caller's one batched read of the statements' names
- *  (`statementOf`: `useStatementExcerpts`, or Dashboard's names read), which gives none until it
+/** `card` with the words of each statement it shaped that the decision's read holds none for,
+ *  from the caller's one batched read of the statements' names (`statementOf`:
+ *  `useStatementExcerpts`, or Dashboard's names read), which gives none until it
  *  answers for one, so the card reads no statement of its own and draws the card's word for a
  *  statement it shaped (`DECISION_LINK_WORDS.statement`) until then. */
 export function withStatementTexts(
@@ -101,12 +104,14 @@ export function withStatementTexts(
 
 /** A decision's text as a card's host draws it below the heading the card draws (R21): its
  *  top-level blocks by the rule the Decisions tab draws them by (`blocksBelowHeading`), over its
- *  reading, or over its markdown where the answer carried no reading. The margin and the
- *  Dashboard read it, so a decision's name is drawn once, in the card's own heading. Below a
- *  reading the text keeps its whole markdown, which its references are read from, and its extent
- *  (`wholeText`). With none it is the blocks kept of the markdown read with that extent, joined,
- *  each a piece of the text, since a whole text's one leading byte order mark is dropped before
- *  the split: so the joined blocks are a piece too, and carry no `wholeText`. A host parses that
+ *  reading, or over its markdown, as the reading module chooses between the two
+ *  (`features/refs/display-reading.ts`'s `storedTextChoice`): a reading with no `content` is no
+ *  reading, and an empty text holds no block. The margin and the Dashboard read it, so a
+ *  decision's name is drawn once, in the card's own heading. Below a reading the text keeps its
+ *  whole markdown, which its references are read from, and its extent (`wholeText`). Read from
+ *  its markdown it is the blocks kept of the markdown read with that extent, joined, each a
+ *  piece of the text, since a whole text's one leading byte order mark is dropped before the
+ *  split: so the joined blocks are a piece too, and carry no `wholeText`. A host parses that
  *  markdown to draw it, and the parse reads a whole text, so the joined blocks are spelled as the
  *  piece they are (`pieceMarkdown`), which keeps a U+FEFF they start with as their first
  *  character. */
@@ -114,16 +119,21 @@ export function textBelowHeading(
   { markdown, tree, wholeText }: DecisionText,
   name: string | undefined
 ): DecisionText {
-  if (tree === undefined) {
+  const choice = storedTextChoice(markdown, tree);
+  if ("markdown" in choice) {
     return {
-      markdown: pieceMarkdown(blocksBelowHeading(markdown, name, { wholeText }).join("\n\n")),
+      markdown: pieceMarkdown(
+        blocksBelowHeading(choice.markdown, name, { wholeText }).join("\n\n")
+      ),
     };
   }
-  const content = tree.content;
-  if (!Array.isArray(content)) return { markdown, tree, wholeText };
+  if ("none" in choice || choice.tree === EMPTY_READING) return { markdown: "" };
   return {
     markdown,
-    tree: { ...tree, content: blocksBelowHeading(content as DisplayTree[], name) },
+    tree: {
+      ...choice.tree,
+      content: blocksBelowHeading(choice.tree.content as DisplayTree[], name),
+    },
     wholeText,
   };
 }

@@ -4,7 +4,9 @@
 // agent subscriptions it holds (`web/src/api/live-socket.ts`). The snapshot is a word and two
 // numbers per session; it holds nothing anyone wrote and changes no behaviour. The switch below
 // is the other half: set before the page loads, it turns the sleep rule off, which is the
-// negative control of the check that counts what an open view costs.
+// negative control of the check that counts what an open view costs. It also holds what a row
+// needs to scroll a view's thread back: a replay long enough to scroll (`longReplay`), and a
+// reader's scroll of the thread (`scrollThreadTo`).
 import type { Locator, Page } from "@playwright/test";
 
 import type { LiveViewSnapshot } from "../web/src/features/agent-view/live-views";
@@ -68,6 +70,50 @@ export const FRONT_LIVE_VIEW = '[data-testid="agent-live-view"][data-front="true
  *  this, or through `FRONT_LIVE_VIEW` where the read is a `page.evaluate` of its own. */
 export function frontLiveView(page: Page): Locator {
   return page.locator(FRONT_LIVE_VIEW);
+}
+
+/** A replay long enough that the thread must scroll at any viewport: forty turns of prose. */
+export function longReplay(sessionID: string): Record<string, unknown> {
+  const frames = Array.from({ length: 40 }, (_, index) => ({
+    kind: "message",
+    message: {
+      at: 1_000 + index * 1_000,
+      id: `m${index}`,
+      parts: [
+        {
+          text: `Turn ${index}: ${"the relay carries this turn to the viewer. ".repeat(4)}`,
+          type: "text",
+        },
+      ],
+      role: index % 2 === 0 ? "user" : "assistant",
+      streaming: false,
+    },
+    seq: index + 1,
+    v: 1,
+  }));
+  return { frames, session_id: sessionID, v: 1 };
+}
+
+/** Scrolls the thread the way a reader does, and waits for the scroll event to be delivered
+ *  before going on. The thread follows its bottom only once that event has told it the reader is
+ *  there, and WebKit delivers scroll events a frame later than Chromium: a keyboard raised before
+ *  delivery raced the event and left the newest turn behind in about half of WebKit's runs. */
+export async function scrollThreadTo(page: Page, top: number | "bottom"): Promise<void> {
+  await frontLiveView(page)
+    .getByTestId("agent-thread")
+    .evaluate(
+      (thread, target) =>
+        new Promise<void>((resolve) => {
+          const to = target === "bottom" ? thread.scrollHeight - thread.clientHeight : target;
+          if (Math.abs(thread.scrollTop - to) < 1) {
+            resolve();
+            return;
+          }
+          thread.addEventListener("scroll", () => resolve(), { once: true });
+          thread.scrollTo(0, to);
+        }),
+      top
+    );
 }
 
 /**

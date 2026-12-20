@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `DecisionLinkWithTrees` and `DecisionLinkTargetWithTrees`: each link of a Decisions entry's
+  `shaped` names its target as `DecisionLinkTargetWithTrees`, the graph node with an optional
+  `text_tree`, the display tree of its `text`, answered to a caller that sent `Dispatch-Trees: 1`.
+time: 2026-12-14T10:00:00Z
+custom:
+    Issue: INFRA-7678

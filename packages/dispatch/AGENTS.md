@@ -17,10 +17,13 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   It refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
   It also refuses a page's own list filter: an `<input>` with `role="combobox"` or `aria-autocomplete`, or a text-taking `<input>` with `aria-controls`.
   It also refuses a page's own chip, a `<button>` whose opening tag holds `rounded-full` and `aria-pressed`: a page draws `components/Chip.tsx`.
-  The chip mark's one exception is the contents panel's Focus branch switch in `features/issue-page/IssueContents.tsx`, a switch with a knob and not a chip, excepted as that one element (`CHIP_EXCEPTIONS`).
+  The chip mark has no exception: the contents panel's Focus branch switch, a switch with a knob, takes the one-line pill of `components/Pill.tsx` and writes no `rounded-full` of its own.
   It also refuses, with no exception, a page's own menu of radio or check items and its own radio group, the role `menuitemradio`, `menuitemcheckbox` or `radiogroup` wherever the page names it: a page draws `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`.
   It reads an `<input>`'s or a `<button>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
   In the features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
+
+- Pills: a pill takes its shape from `components/Pill.tsx` or `components/Chip.tsx`.
+  `components/pill-shapes.test.ts` refuses a string or template literal with `rounded-full` and a horizontal padding anywhere in `web/src/` outside `components/` and `theme/`; its exempt list holds only shapes that are not pills (a dot, an avatar, a switch track), each with its reason.
 
 - One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.
 

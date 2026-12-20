@@ -25,6 +25,7 @@ import { anchorQuote, decisionBlockId } from "../decision-card/change-anchor";
 import { decisionHeading } from "../issue/decision-heading";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
+import { forgetStoredTextReader, loadStoredTextReader } from "../refs/display-reading";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { PublishedReferenceNames } from "../refs/reference-names";
@@ -420,6 +421,79 @@ test("K7: a decision leaves once a Change lands and the comment event refreshes 
     expect(mismatches).toEqual([]);
   } finally {
     view.unmount();
+  }
+});
+
+// R4, R7 and R13: a decision the read sent no reading of is read by the stored-text reader, which
+// loads lazily, and a Change is matched to the decision whose words hold its quote. Until that
+// reader has loaded, whether such a decision waits is not known, so the list and the count leave
+// it out; once it has loaded they count it by the rule, here one waiting and one a Change of the
+// reader's has left, and after its load failed its words are never read, so the list and the
+// count still leave both out (`issue-page/decision-review.ts`).
+test("a decision whose text came with no tree is counted neither waiting nor reviewed until the stored-text reader has loaded, nor after its load failed", async () => {
+  const store = questions(1);
+  store.decisions = {
+    ...store.decisions,
+    entries: (fixtures().decisions.entries ?? []).map(({ text_tree: _tree, ...row }) => row),
+  };
+  const waiting = (store.decisions.entries ?? []).filter((row) => row.waiting_review);
+  const quote = store.changes[0]?.anchor?.quote;
+  const asked = waiting.find((row) => quote !== undefined && row.text.includes(quote));
+  const open = waiting.find((row) => row !== asked);
+  if (asked === undefined || open === undefined) {
+    throw new Error(
+      "the decisions fixture holds no waiting decision with a Change and one without"
+    );
+  }
+  const item = (row: DecisionEntry) =>
+    `dashboard-item-decision-${decisionBlockId(row) ?? row.node.id}`;
+  // Draws the store while the reader's load is held, waits for every read to answer, and gives
+  // the load's answer: the reader itself, or a refusal.
+  const settle = async (answer: "loaded" | "failed"): Promise<{ unmount: () => void }> => {
+    forgetStoredTextReader();
+    const held = Promise.withResolvers<void>();
+    const loading = loadStoredTextReader(async () => {
+      await held.promise;
+      if (answer === "failed") throw new Error("the reader's chunk failed");
+      return import("../decision-card/stored-reading");
+    });
+    const { client, view } = draw(store);
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    await expectCount(1);
+    expect(drawnIds(), "a decision its words were not read for was counted").toEqual([
+      "dashboard-item-question-q-0",
+    ]);
+    await act(async () => {
+      held.resolve();
+      await loading;
+    });
+    return view;
+  };
+  try {
+    const loaded = await settle("loaded");
+    try {
+      await expectCount(2);
+      expect(drawnIds()).toContain(item(open));
+      expect(drawnIds()).not.toContain(item(asked));
+      expect(mismatches).toEqual([]);
+    } finally {
+      loaded.unmount();
+      // The second draw serves the store again, on spies of its own.
+      for (const spy of spies.splice(0)) spy.mockRestore();
+    }
+    const failed = await settle("failed");
+    try {
+      await expectCount(1);
+      expect(drawnIds(), "a decision whose reader failed to load was counted").toEqual([
+        "dashboard-item-question-q-0",
+      ]);
+      expect(mismatches).toEqual([]);
+    } finally {
+      failed.unmount();
+    }
+  } finally {
+    forgetStoredTextReader();
+    await loadStoredTextReader();
   }
 });
 

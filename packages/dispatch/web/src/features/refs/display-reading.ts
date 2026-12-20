@@ -1,0 +1,329 @@
+/**
+ * The one module that owns the choice between a stored text's display tree and its Markdown on
+ * render paths (`storedTextChoice`, which every export here applies first).
+ *
+ * The choice: a tree the answer carries, whose `content` is an array, is the reading, and nothing
+ * is parsed; an empty stored text (`""`), for which the server builds no tree, reads as
+ * `EMPTY_READING` with no parse and no reader loaded; a text with no Markdown and no tree reads
+ * as nothing. Only a non-empty text whose answer carries no tree is read from its Markdown: a
+ * pod of the build before the server sent these trees answers some stored texts so, and this
+ * module reads them until that fallback is deleted. It reads them by one of its two lazy
+ * readers, each loaded through a dynamic import and each parse counted by the surface that asked
+ * (`storedTextParses`):
+ * - the stored-text reader (`features/decision-card/stored-reading.ts`), in a chunk of its own
+ *   that only the one `import()` below loads, for a view that reads a text's words: the Contents
+ *   line (`issue-page/issue-tree.ts`), a target's name (`issue-page/target-naming.ts`), a change
+ *   anchor (`decision-card/change-anchor.ts`) and the spec filter's quote
+ *   (`issue-page/spec-filter/spec-decided-by.ts`) (`storedTextReading`; each reading is
+ *   remembered for its holder in a `WeakMap`, and `useStoredTextReader` draws again once the
+ *   reader lands or fails);
+ * - the Markdown engine's parse (`features/refs/markdown-engine.ts`, which loads
+ *   `@legion/proof-editor/headless` lazily), for a view that draws the text: a row
+ *   (`issue-page/RowText.tsx`), a node's first line (`issue-page/node-line.tsx`) and the
+ *   change-mark baseline (`doc/change-marks.ts`) (`useDrawnStoredText`, `storedTextDocument`).
+ * The renderer (`features/refs/useRenderedMarkdown.tsx`), the headline hook
+ * (`features/refs/markdown-headline.ts`, `useMarkdownHeadline`) and the read-only editors
+ * (`doc/VersionView.tsx`, `priorities/PriorityDescription.tsx`) take only the choice from this
+ * module and keep their own engine's parse for a `{ markdown }` choice, which is also the
+ * parse of a text Dispatch never stores. Comment mention titles
+ * (`features/conversation/mention-titles.ts`) take only the choice from this module and read
+ * the chosen tree or Markdown through the renderer's own engine.
+ * Decision names and doubts (`issue/decision-text.ts`), the Decisions tab's blocks
+ * (`issue/DecisionsPanel.tsx`) and the text below a card's heading (`decision-card/adapters.ts`)
+ * also take only the choice: they read the chosen tree, or split the chosen Markdown into lines
+ * and pieces with no parse, and the renderer parses a piece only when it draws it. A reference
+ * target's name carries its tree (`ReferenceTarget.name_tree`) under `Dispatch-Trees: 1`.
+ *
+ * Files that may still parse Markdown outside this module:
+ * - the stored-text reader: `features/decision-card/stored-reading.ts`
+ * - the Markdown engine's own files: `features/refs/markdown-engine.ts`,
+ *   `features/refs/parsed-references.ts`, `features/refs/useRenderedMarkdown.tsx`, and the parse
+ *   worker `features/refs/markdown-parse.worker.ts`
+ * - edit paths: `features/conversation/draft-pills.tsx` and a draft's preview
+ * The repository's `.dependency-cruiser.json` defines two rules for that boundary:
+ * `stored-reading-only-from-reading-module` (no other production file imports the stored-text
+ * reader) and `markdown-parsers-only-in-readers` (no other production file imports a
+ * `mdast-util-*` or `micromark-*` package). A run of dependency-cruiser with that config reports
+ * a violation of either, where TypeScript is installed beside it as `tools/quality/npm` pins the
+ * two; one run through `bunx` alone loads no TypeScript and reads no `.ts` file. The quality
+ * tool (`tools/quality/internal/tools/depcruise.go`) records only `no-circular` violations, so
+ * no CI job enforces the two rules.
+ */
+
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { useMemo, useSyncExternalStore } from "react";
+
+import type { DisplayTree } from "../../api/types";
+import { loadedEngine, type SoftBreaks } from "./markdown-engine";
+import { useLoadedEngine } from "./parsed-references";
+
+/** The closed set of render-path surfaces whose missing-tree parses this module counts. */
+export type ReadingSurface =
+  | "issue-contents"
+  | "target-name"
+  | "decision-change"
+  | "spec-decided-by"
+  | "row-text"
+  | "node-line"
+  | "change-marks";
+
+/** The reading of an empty stored text (`""`): no blocks, no parse and no reader load. */
+export const EMPTY_READING: DisplayTree = Object.freeze({ type: "doc" });
+
+/** What `storedTextChoice` decides for a `(markdown, tree)` pair. */
+type StoredTextChoice =
+  | { readonly tree: DisplayTree }
+  | { readonly none: true }
+  | { readonly markdown: string };
+
+/** The minimal shape of the lazily loaded stored-text reader module. */
+interface StoredTextReaderModule {
+  readonly storedReading: (markdown: string) => DisplayTree;
+}
+
+/** The lifecycle state of the lazy stored-text reader chunk. */
+type StoredTextReaderState = "idle" | "loading" | "ready" | "failed";
+
+/** What `useDrawnStoredText` returns for a text drawn through the Markdown engine. */
+type DrawnStoredText =
+  | { readonly status: "loading" }
+  | { readonly status: "failed" }
+  | { readonly status: "refused" }
+  | { readonly status: "ready"; readonly tree: DisplayTree };
+
+/** Per-surface parse counts across both readers in this process. */
+const parseCounts: Record<ReadingSurface, number> = {
+  "change-marks": 0,
+  "decision-change": 0,
+  "issue-contents": 0,
+  "node-line": 0,
+  "row-text": 0,
+  "spec-decided-by": 0,
+  "target-name": 0,
+};
+
+function countParse(surface: ReadingSurface): void {
+  parseCounts[surface] += 1;
+}
+
+/** How many parses this module ran in this process, for one surface or across all surfaces. */
+export function storedTextParses(surface?: ReadingSurface): number {
+  if (surface !== undefined) return parseCounts[surface];
+  return Object.values(parseCounts).reduce((total, count) => total + count, 0);
+}
+
+let readerState: StoredTextReaderState = "idle";
+let readerModule: StoredTextReaderModule | undefined;
+let readerLoad: Promise<void> | undefined;
+let readerGeneration = 0;
+const readerListeners = new Set<() => void>();
+
+/** Per-holder memo for the words route: each entry lives only as long as its holder object. */
+let heldReadings = new WeakMap<
+  object,
+  { readonly markdown: string; readonly reading: DisplayTree }
+>();
+
+function notifyReaderListeners(): void {
+  for (const listener of [...readerListeners]) {
+    listener();
+  }
+}
+
+function subscribeStoredTextReader(listener: () => void): () => void {
+  readerListeners.add(listener);
+  return () => {
+    readerListeners.delete(listener);
+  };
+}
+
+/** The lazy stored-text reader's load state now, the snapshot `useStoredTextReader` reads. */
+function storedTextReaderState(): StoredTextReaderState {
+  return readerState;
+}
+
+/** Subscribes a component or hook to the lazy stored-text reader's load state so memos that read
+ *  through `storedTextReading` re-run when the chunk resolves or fails. */
+export function useStoredTextReader(): StoredTextReaderState {
+  return useSyncExternalStore(
+    subscribeStoredTextReader,
+    storedTextReaderState,
+    storedTextReaderState
+  );
+}
+
+/** Starts loading the stored-text reader chunk once and settles when it resolves or fails. A failed
+ *  load is kept for the life of the page without retrying. */
+export function loadStoredTextReader(
+  load: () => Promise<StoredTextReaderModule> = () => import("../decision-card/stored-reading")
+): Promise<void> {
+  if (readerLoad !== undefined) {
+    return readerLoad;
+  }
+  readerState = "loading";
+  const generation = readerGeneration;
+  let loading: Promise<StoredTextReaderModule>;
+  try {
+    loading = load();
+  } catch (error) {
+    loading = Promise.reject(error);
+  }
+  const pending = loading.then(
+    (loaded) => {
+      if (readerGeneration !== generation) return;
+      readerModule = loaded;
+      readerState = "ready";
+      notifyReaderListeners();
+    },
+    () => {
+      if (readerGeneration !== generation) return;
+      readerModule = undefined;
+      readerState = "failed";
+      notifyReaderListeners();
+    }
+  );
+  readerLoad = pending;
+  return pending;
+}
+
+/** Resets the stored-text reader load state to `"idle"`, for tests exercising cold or failed
+ *  loads. */
+export function forgetStoredTextReader(): void {
+  readerGeneration += 1;
+  readerState = "idle";
+  readerModule = undefined;
+  readerLoad = undefined;
+  heldReadings = new WeakMap();
+}
+
+/** Whether `tree` is a display tree carrying a `content` array. A tree with no `content` array
+ *  holds no blocks and is treated as absent. */
+function isValidTree(tree: DisplayTree | undefined): tree is DisplayTree {
+  return tree !== undefined && Array.isArray(tree.content);
+}
+
+/** A one-paragraph display tree holding `text`'s literal characters as one run, used when a reader
+ *  fails to load so words are not lost. */
+function charactersReading(text: string): DisplayTree {
+  return {
+    content: [{ content: [{ text, type: "text" }], type: "paragraph" }],
+    type: "doc",
+  };
+}
+
+/**
+ * The central tree-or-Markdown choice applied by every export in this module:
+ * 1. A supplied tree whose `content` is an array always wins, even if `markdown` is `undefined` or `""`.
+ * 2. Without a valid tree and with `markdown === undefined`, there is nothing to read (`{ none: true }`).
+ * 3. Without a valid tree and with `markdown === ""`, it reads as `EMPTY_READING` with no load or parse.
+ * 4. Otherwise (non-empty Markdown and no valid tree), it must be read from its Markdown.
+ */
+export function storedTextChoice(
+  markdown: string | undefined,
+  tree: DisplayTree | undefined
+): StoredTextChoice {
+  if (isValidTree(tree)) return { tree };
+  if (markdown === undefined) return { none: true };
+  if (markdown === "") return { tree: EMPTY_READING };
+  return { markdown };
+}
+
+/**
+ * The words route: returns a valid display tree or `EMPTY_READING` immediately; for non-empty
+ * Markdown with no valid tree, returns the reading remembered for `holder` when unchanged, else
+ * reads through the lazily loaded stored-text reader (counted under `surface`). While the chunk
+ * loads, returns `undefined` and starts the load once; after a failed load, returns the literal
+ * characters reading (or `undefined` under `{ onFailure: "none" }`).
+ */
+export function storedTextReading(
+  markdown: string | undefined,
+  tree: DisplayTree | undefined,
+  surface: ReadingSurface,
+  holder?: object,
+  { onFailure = "characters" }: { readonly onFailure?: "characters" | "none" } = {}
+): DisplayTree | undefined {
+  const choice = storedTextChoice(markdown, tree);
+  if ("tree" in choice) return choice.tree;
+  if ("none" in choice) return undefined;
+  if (holder !== undefined) {
+    const own = heldReadings.get(holder);
+    if (own?.markdown === choice.markdown) return own.reading;
+  }
+  if (readerState === "ready" && readerModule !== undefined) {
+    countParse(surface);
+    // Keep the property call `.storedReading(` intact: `e2e/parse-counting.ts` rewrites it.
+    const reading = readerModule.storedReading(choice.markdown);
+    if (holder !== undefined) {
+      heldReadings.set(holder, { markdown: choice.markdown, reading });
+    }
+    return reading;
+  }
+  if (readerState === "failed") {
+    return onFailure === "none" ? undefined : charactersReading(choice.markdown);
+  }
+  void loadStoredTextReader();
+  return undefined;
+}
+
+/**
+ * The drawing route for views that need full display-tree fidelity (heading levels, images, code
+ * languages, directives, soft-break mode): returns a valid tree or `EMPTY_READING` immediately
+ * with zero loads and zero parses, and otherwise subscribes to the lazy Markdown engine and parses
+ * once per `(markdown, softBreaks, surface)` counted under `surface`.
+ */
+export function useDrawnStoredText(
+  markdown: string,
+  tree: DisplayTree | undefined,
+  surface: ReadingSurface,
+  softBreaks?: SoftBreaks
+): DrawnStoredText;
+export function useDrawnStoredText(
+  markdown: string | undefined,
+  tree: DisplayTree | undefined,
+  surface: ReadingSurface,
+  softBreaks?: SoftBreaks
+): DrawnStoredText | { readonly status: "none" };
+export function useDrawnStoredText(
+  markdown: string | undefined,
+  tree: DisplayTree | undefined,
+  surface: ReadingSurface,
+  softBreaks: SoftBreaks = "space"
+): DrawnStoredText | { readonly status: "none" } {
+  const choice = storedTextChoice(markdown, tree);
+  const choiceTree = "tree" in choice ? choice.tree : undefined;
+  const parsedMarkdown = "markdown" in choice ? choice.markdown : undefined;
+  const needsEngine = parsedMarkdown !== undefined;
+
+  // Only a text that must be parsed asks for the engine, and only while no load has resolved, so
+  // a text that carries its tree, or an empty one, starts no load.
+  const loaded = useLoadedEngine(needsEngine && loadedEngine() === undefined);
+  const engine = needsEngine ? (loaded.engine ?? loadedEngine()) : undefined;
+
+  return useMemo<DrawnStoredText | { readonly status: "none" }>(() => {
+    if (choiceTree !== undefined) return { status: "ready", tree: choiceTree };
+    if (parsedMarkdown === undefined) return { status: "none" };
+    if (engine === undefined) return { status: loaded.failed ? "failed" : "loading" };
+    countParse(surface);
+    const parsed = engine.parse(parsedMarkdown, softBreaks)?.toJSON() as DisplayTree | undefined;
+    return parsed === undefined ? { status: "refused" } : { status: "ready", tree: parsed };
+  }, [choiceTree, engine, loaded.failed, parsedMarkdown, softBreaks, surface]);
+}
+
+/**
+ * The synchronous document route for callers that have already warmed the Markdown engine: draws a
+ * valid display tree with zero parses, or parses non-empty Markdown counted under `surface`.
+ * Returns `undefined` when no engine is loaded or when neither tree nor Markdown is given.
+ */
+export function storedTextDocument(
+  markdown: string | undefined,
+  tree: DisplayTree | undefined,
+  surface: ReadingSurface
+): ProseMirrorNode | undefined {
+  const choice = storedTextChoice(markdown, tree);
+  if ("none" in choice) return undefined;
+  const engine = loadedEngine();
+  if (engine === undefined) return undefined;
+  if ("tree" in choice) return engine.draw(choice.tree);
+  countParse(surface);
+  return engine.parse(choice.markdown);
+}

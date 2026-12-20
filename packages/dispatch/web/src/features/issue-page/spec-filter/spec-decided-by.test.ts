@@ -1,29 +1,29 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { renderHook } from "@testing-library/react";
 
-import type { CheckBlock, Decision } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
+import { loadStoredTextReader } from "../../refs/display-reading";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
-import type { TreeNode } from "../issue-tree";
 import { CHIP_LIMIT } from "../node-row-chip";
-import { type LineNames, useIssueNames } from "../one-line";
+import { useIssueNames } from "../one-line";
 import { presetView } from "../presets";
 import { lineNamesOf, publishingNames } from "../projection-fixture";
 import { SENTENCE_TABLE } from "../sentence-table";
-import { treeContext } from "../target-naming";
 import {
   check,
   checkNode,
   OTHER_COMMIT,
   result,
 } from "../verification-filter/verification-fixtures";
-import { firstSentenceOf, type SpecGroup, specDecidedBy } from "./spec-decided-by";
+import { firstSentenceOf, specDecidedBy } from "./spec-decided-by";
 import {
   answeredAsk,
+  bodyOf,
   decision,
   decisionNode,
   decisionsRead,
-  issueDetails,
+  NO_NAMES,
+  nodeIdOf,
   shaped,
   statement,
   statementRef,
@@ -39,34 +39,12 @@ import {
  * own (`treeContext`), so a `shaped` tie is resolved here exactly as the tree resolves one.
  */
 
-/** How this issue addresses a node, which is how a tie finds the statement it names. Only the
- *  context's addresses are read here. */
-const { nodeIdOf } = treeContext({ issue: issueDetails() });
-
-/** A page that has published no name, so `referenceStandIns` names a reference as its author
- *  wrote it. */
-const NO_NAMES = lineNamesOf(KEY);
-
-/** The Spec filter's body over `tree`, as the page reads it once the asks read holds its answer;
- *  `lineNames` is what a reference a plain line cites is named by (`useIssueNames`). */
-function bodyOf(
-  tree: TreeNode,
-  made: readonly Decision[] = [],
-  reader: string | undefined = READER,
-  checks: readonly CheckBlock[] = [],
-  lineNames: LineNames = NO_NAMES
-): readonly SpecGroup[] {
-  return specDecidedBy({
-    asksHeld: true,
-    checks,
-    decisions: decisionsRead(made),
-    lineNames,
-    nodeIdOf,
-    reader,
-    root: tree,
-    view: presetView(tree, "spec", "").root,
-  }).groups;
-}
+// A quote, a question and a group's heading are read from a node's stored text where it carries
+// no reading of it, by the stored-text reader, which loads lazily; the rows run in random order,
+// so the file loads it before its first row, whichever row that is.
+beforeAll(async () => {
+  await loadStoredTextReader();
+});
 
 // R5: the first sentence is word for word, and a sentence as long as the person wrote it: the
 // row's 100-character cut is R1's, and no cut of an answer.

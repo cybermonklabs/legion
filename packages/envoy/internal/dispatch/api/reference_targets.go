@@ -271,20 +271,24 @@ func unreadProjectTargets(viewer model.Viewer, names map[refs.Target]refs.Target
 	return unread
 }
 
-// nameTreeKinds are the kinds of node a reference names by the node's own id in the store (text's
+// nameTreeKinds are the kinds of node whose name a reader is shown in place of its text
+// (refs.TargetNames): the kinds a reference names by the node's own id in the store (text's
 // uuidAddressedKinds, and a lens kind) - an interaction, a lens, a risk, a constraint and a lens
-// kind - each named by the head of its stored text: a run's words, a lens's verdict or its kind's
-// words, a risk's heading, a constraint's standard or measurement, a lens kind's words
-// (refs.TargetNames).
+// kind - each named by the head of its stored text (a run's words, a lens's verdict or its kind's
+// words, a risk's heading, a constraint's standard or measurement, a lens kind's words); and the
+// posts - an ask, named by its question, and a comment or a message, named by its body.
 var nameTreeKinds = []string{
 	graphstore.KindInteraction, graphstore.KindLens, graphstore.KindRisk, graphstore.KindConstraint, graphstore.KindLensKind,
+	graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage,
 }
 
 // referenceTargetNameTrees gives each member that names a node of nameTreeKinds and is not gone
-// the tree of its name, for a caller that asked for the trees. A name is the head of the node's
-// text, cut as an edge's excerpt is, which no writer stores a tree of, so it is read where it
-// stands (shapeBuilt), in the mode of the member's kind (texttrees.ModeOfKind). A finding of a
-// lens is a member of kind block, whose text_tree is its whole text (blockTrees).
+// the tree of its name, for a caller that asked for the trees. No writer stores a tree of a name -
+// a node's head is cut as an edge's excerpt is - so it is read where it stands (shapeBuilt), in
+// the mode of the member's kind (texttrees.ModeOfKind): an ask's question in the latest mode, and
+// a comment's or a message's body in the body mode, which draws an HTML comment as nothing. A
+// deleted post's member, named "", is given none. A finding of a lens is a member of kind block,
+// whose text_tree is its whole text (blockTrees).
 func referenceTargetNameTrees(answers []displaymodel.ReferenceTarget, trees bool) {
 	shapeBuilt(trees, func(reader *displayTreeReader) {
 		for index := range answers {

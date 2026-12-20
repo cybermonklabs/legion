@@ -272,12 +272,12 @@ function levelWord(decision: CardDecision, authorLine: boolean): string | undefi
 }
 
 /** One statement the decision shaped, as a link by its first line, with "Changed since" and
- *  "out of date" where they apply. Its words are the link's own (`CardLink.text`), which the
- *  caller filled from one batched read of the statements' names where the decision's read holds
- *  none, which is how the server answers a tie today (`withStatementTexts`). A statement with no
- *  words - that read has not answered, failed, or names the statement gone - is still drawn, as
- *  `main`'s tab drew every link with its "out of date": as a link to the same place by the card's
- *  word for a statement it shaped (`DECISION_LINK_WORDS.statement`), and never by its block's id.
+ *  "out of date" where they apply. Its words are the link's own (`CardLink.text`): the decision's
+ *  read's, with their reading, else the caller's one batched read of the statements' names
+ *  (`withStatementTexts`). A statement with no words - that read has not answered, failed, or
+ *  names the statement gone - is still drawn, as `main`'s tab drew every link with its "out of
+ *  date": as a link to the same place by the card's word for a statement it shaped
+ *  (`DECISION_LINK_WORDS.statement`), and never by its block's id.
  *  A link holds no markup, so the line is the first line of the statement's text as plain words,
  *  from the reading the server made of it where the read sent one (`usePlainHeadline`): the
  *  reading list's `decision-statement-line`. The line is the statement's own words, which a host

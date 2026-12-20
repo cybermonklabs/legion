@@ -23,6 +23,7 @@ import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { EMPTY_READING, storedTextChoice } from "../refs/display-reading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
@@ -66,11 +67,9 @@ interface DecisionBlock {
   readonly wholeText: boolean;
 }
 
-/** The blocks of a decision whose answer carried no reading of its text: a pod of the build
- *  before this one serves none during a rolling deploy, and the markdown split the browser has
- *  always made is what draws the decision then, as every other view falls back to parsing. The
- *  blocks are those `blocksBelowHeading` keeps of the markdown read with the decision's extent
- *  (`wholeText`), each a piece of the text, drawn and read as one. */
+/** The blocks of a decision whose text is read from its Markdown, where the answer carried no
+ *  reading of it (`storedTextChoice`): those `blocksBelowHeading` keeps of the markdown read
+ *  with the decision's extent (`wholeText`), each a piece of the text, drawn and read as one. */
 function markdownBlocks(
   text: string,
   name: string | undefined,
@@ -93,29 +92,31 @@ function markdownBlocks(
   });
 }
 
-/** The blocks of a decision's text, each marked unsure or not, taken from the tree Go read its
- *  text into: the top-level blocks of that tree are the paragraphs the markdown would have been
- *  split into, already divided, so the browser splits nothing and parses nothing. The blocks are
- *  those `blocksBelowHeading` keeps of the tree, each reading its references from the decision's
- *  whole markdown with the decision's extent (`wholeText`). */
+/** The blocks of a decision's text, each marked unsure or not, as the reading module chooses
+ *  between its reading and its markdown (`features/refs/display-reading.ts`'s
+ *  `storedTextChoice`): the top-level blocks of the tree Go read its text into are the
+ *  paragraphs the markdown would have been split into, already divided, so the browser splits
+ *  nothing and parses nothing. The blocks are those `blocksBelowHeading` keeps of the tree, each
+ *  reading its references from the decision's whole markdown with the decision's extent
+ *  (`wholeText`). An empty text holds none. */
 function readDecisionBlocks(
   markdown: string,
   tree: DisplayTree | undefined,
   name: string | undefined,
   wholeText: boolean
 ): readonly DecisionBlock[] {
-  const content = tree?.content;
-  if (tree === undefined || !Array.isArray(content)) {
-    return markdownBlocks(markdown, name, wholeText);
-  }
-  return blocksBelowHeading(content as DisplayTree[], name).map((node) => ({
+  const choice = storedTextChoice(markdown, tree);
+  if ("markdown" in choice) return markdownBlocks(choice.markdown, name, wholeText);
+  if ("none" in choice || choice.tree === EMPTY_READING) return [];
+  const read = choice.tree;
+  return blocksBelowHeading(read.content as DisplayTree[], name).map((node) => ({
     // What this block draws is the block alone, so its text is the words that block holds and
     // never the whole field's markdown: the field is passed beside it as the text the
     // references are read from (`MarkdownBody`'s `referenceText`), since a link's target and
     // the backticks that end a key are in the markdown alone.
     text: wordsOf(node),
     references: markdown,
-    tree: { ...tree, content: [node] },
+    tree: { ...read, content: [node] },
     unsure: isUnsureBlock(node),
     wholeText,
   }));

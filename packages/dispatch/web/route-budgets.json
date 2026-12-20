@@ -10,7 +10,7 @@
   "agent-artifact": 26260,
   "machines": 24052,
   "machine": 34340,
-  "issue": 352948,
+  "issue": 309356,
   "priorities": 124690,
   "priority": 135574,
   "project": 166158,
@@ -22,5 +22,5 @@
   "person": 22485,
   "not-found": 20000,
   "entry": 2371505,
-  "other": 7392855
+  "other": 7447235
 }

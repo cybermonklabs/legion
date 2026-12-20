@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { pillShapeClassName, pillWrapShapeClassName } from "../../components/Pill";
 import { abortOnReaderAct, claimUnacted } from "../../components/reader-acts";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -531,7 +532,11 @@ export function MentionField({
         >
           {parties.map((target) => (
             <li
-              className={`rounded-full border px-2 py-1 ${tooltips ? "" : `max-w-full [overflow-wrap:anywhere] ${ON_PAGE.mentions}`}`}
+              className={
+                tooltips
+                  ? `${pillShapeClassName} border`
+                  : `${pillWrapShapeClassName()} border ${ON_PAGE.mentions}`
+              }
               key={target}
             >
               {targets === undefined ? <code>{target}</code> : targets.nameOf(target)}

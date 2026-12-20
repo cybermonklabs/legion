@@ -46,7 +46,11 @@ function FocusedProbe(): ReactNode {
 
 /** The names the page publishes for what the list cites, none of them read: one object, as
  *  `useDashboardNames` keeps one while the reads it is made from answer the same. */
-const NAMES: DashboardNames = { excerptOf: () => "", published: NOTHING_PUBLISHED };
+const NAMES: DashboardNames = {
+  excerptOf: () => "",
+  published: NOTHING_PUBLISHED,
+  treeOf: () => undefined,
+};
 
 /** `items` on `page`, as Dashboard draws them with `names`: five at first, and five more at each
  *  press of the list's control (`onMore`). */
@@ -133,7 +137,7 @@ test("a stale approval draws the chip with the version approved and the newer on
             drawn={5}
             issue={ISSUE}
             items={[item]}
-            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+            names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
             onMore={() => {}}
             page="today"
             viewer="alice"
@@ -241,7 +245,7 @@ test("on today's page an ask withdrawn elsewhere while its answer box holds the 
               drawn={5}
               issue={ISSUE}
               items={items}
-              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED }}
+              names={{ excerptOf: () => "", published: NOTHING_PUBLISHED, treeOf: () => undefined }}
               onMore={() => {}}
               page="today"
               viewer="alice"
@@ -357,7 +361,11 @@ test("a decision drawn again from the same entry keeps its heading's and body's 
       readDecision("d-2", "Decision 2 is named here", "Decision 2 now says more."),
       ...items.slice(2),
     ];
-    view.redraw(refreshed, { excerptOf: () => "", published: NOTHING_PUBLISHED });
+    view.redraw(refreshed, {
+      excerptOf: () => "",
+      published: NOTHING_PUBLISHED,
+      treeOf: () => undefined,
+    });
     const second = screen.getByTestId("dashboard-item-decision-d-2");
     expect(await within(second).findByText("Decision 2 now says more.")).toBeDefined();
     expect(

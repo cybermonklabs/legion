@@ -6,8 +6,8 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../theme/classes";
-import { textSecondaryOnSurface } from "../../theme/shell-classes";
+import { pillClassName } from "../../components/Pill";
+import { textSecondaryHoverToPrimary } from "../../theme/classes";
 
 /** The project page's `Blocked on you · N` pill, linking to the Inbox: the reader's own
  *  questions on the project, and no credential request, since a request belongs to no project.
@@ -23,7 +23,7 @@ export function BlockedOnYou({
   if (count === undefined || count === 0) return null;
   return (
     <Link
-      className={`${className ?? ""} inline-flex min-h-11 items-center rounded-full px-3 text-xs font-medium md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
+      className={`${pillClassName("selected-label")} min-h-11 md:min-h-9 ${textSecondaryHoverToPrimary} ${className ?? ""}`}
       to="/"
     >
       Blocked on you · {count}

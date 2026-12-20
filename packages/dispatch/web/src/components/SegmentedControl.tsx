@@ -9,6 +9,7 @@ import {
 } from "../theme/classes";
 import { focusVisibleRing, surfaceBg, surfaceMutedBg } from "../theme/shell-classes";
 import { CONTROL, type ControlSize, controlPadding } from "./control-names";
+import { pillCompactShapeClassName } from "./Pill";
 
 /** One part of the switch, as the page names it. */
 export interface SegmentedPart {
@@ -52,7 +53,7 @@ const CHOSEN = `font-semibold shadow-sm ${surfaceBg} ${textPrimaryOnSurface}`;
 const UNCHOSEN = `font-medium ${bgTransparent} ${textSecondaryOnSurfaceMuted} ${textSecondaryHoverToPrimary}`;
 
 /** The number beside a part's label. */
-const COUNT = `rounded-full px-1.5 text-xs font-semibold tabular-nums ${surfaceMutedStrongBg}`;
+const COUNT = `${pillCompactShapeClassName} tabular-nums ${surfaceMutedStrongBg}`;
 
 /**
  * The one switch: two or more parts of one list, one of them chosen, where each part shows a part

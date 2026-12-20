@@ -1,0 +1,107 @@
+{
+  "targets": [
+    {
+      "ref": "dispatch://CORE-1",
+      "kind": "issue",
+      "name": "Stored texts",
+      "gone": false,
+      "status": "triage"
+    },
+    {
+      "ref": "dispatch://CORE-1/ask/5647b427-8727-4ce7-be7f-b6086dcd7188",
+      "kind": "ask",
+      "name": "Which **instrument** takes the altitude?",
+      "gone": false,
+      "author": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+      "name_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "Which " },
+              {
+                "type": "text",
+                "text": "instrument",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " takes the altitude?" }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "ref": "dispatch://CORE-1/comment/803a20f3-b524-4492-bb1b-aa9103dc922c",
+      "kind": "comment",
+      "name": "A **comment** body, beside the target.",
+      "gone": false,
+      "author": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+      "name_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "comment",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " body, beside the target." }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "ref": "dispatch://CORE-1/message/e053c356-8298-4262-af4e-87f35e1f1c76",
+      "kind": "message",
+      "name": "A **message** body.",
+      "gone": false,
+      "author": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+      "name_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "message",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " body." }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "ref": "dispatch://CORE-1/comment/a444e2d9-e1e0-4e33-8ed9-f0031fc3652d#b-b2",
+      "kind": "block",
+      "name": "A **quoted** paragraph of its own.",
+      "gone": false,
+      "author": { "kind": "session", "id": "019a1c01-0d7b-7a2a-8e93-4a5b6c7d8e01" },
+      "text_tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              { "type": "text", "text": "A " },
+              {
+                "type": "text",
+                "text": "quoted",
+                "marks": [{ "type": "strong", "attrs": { "marker": "*" } }]
+              },
+              { "type": "text", "text": " paragraph of its own." }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

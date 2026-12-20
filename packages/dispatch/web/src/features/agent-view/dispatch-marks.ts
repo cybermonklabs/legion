@@ -1,6 +1,6 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
 
-import type { Actor } from "../../api/types";
+import type { Actor, DisplayTree } from "../../api/types";
 import type { PostDeletion } from "../refs/post-marks";
 
 /**
@@ -27,7 +27,9 @@ export interface DispatchAuthor {
  * is shown. `deleted` and `edited` are the marks a stored issue message carries once its author
  * corrected it: a deleted message's text is cleared, so the turn draws the deleted line in its
  * place. `withdrawnBody` is Dispatch's stored text for a withdrawn message and is what Send
- * again sends, even if the streamed turn also shows a shell report or a picture.
+ * again sends, even if the streamed turn also shows a shell report or a picture. `tree` is the
+ * server's display tree (`body_tree`) of a stored Dispatch message or reply, set only where the
+ * turn draws that stored body alone: a shell report beside it is text the tree does not hold.
  */
 export interface DispatchMarks {
   readonly author?: DispatchAuthor;
@@ -39,6 +41,7 @@ export interface DispatchMarks {
   /** The stable row key used to find the held Send's controls in the live view. */
   readonly heldSendRowKey?: string;
   readonly model?: string;
+  readonly tree?: DisplayTree;
   readonly turn?: string;
   readonly withdrawnBody?: string;
 }
@@ -75,6 +78,15 @@ function readDeleted(value: unknown): PostDeletion | undefined {
   return by === null || typeof by === "object" ? (value as PostDeletion) : undefined;
 }
 
+/** The `tree` mark, when it has the shape `dispatchMetadata` wrote. Returned as the very object
+ *  the metadata holds, for the `Object.is` reason `readAuthor` gives. */
+function readTree(value: unknown): DisplayTree | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  return typeof (value as Record<string, unknown>).type === "string"
+    ? (value as DisplayTree)
+    : undefined;
+}
+
 /** Reads the marks back from a message's `metadata.custom`. */
 export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): DispatchMarks {
   return {
@@ -85,6 +97,7 @@ export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): Di
     edited: typeof custom.edited === "string" ? custom.edited : undefined,
     heldSendRowKey: typeof custom.heldSendRowKey === "string" ? custom.heldSendRowKey : undefined,
     model: typeof custom.model === "string" ? custom.model : undefined,
+    tree: readTree(custom.tree),
     turn: typeof custom.turn === "string" ? custom.turn : undefined,
     withdrawnBody: typeof custom.withdrawnBody === "string" ? custom.withdrawnBody : undefined,
   };

@@ -11,7 +11,7 @@ import type {
   AskUrgency,
   InboxThreadType,
 } from "../../api/types";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName, pillShapeClassName } from "../../components/Pill";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
 import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
@@ -83,10 +83,7 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
   if (urgency === null) return null;
   const tone = URGENCY_BADGES[urgency];
   return (
-    <span
-      className={`inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap ${tone.bg} ${tone.text}`}
-      data-inbox-urgency={urgency}
-    >
+    <span className={`${pillShapeClassName} ${tone.bg} ${tone.text}`} data-inbox-urgency={urgency}>
       {URGENCY_LABELS[urgency]}
     </span>
   );

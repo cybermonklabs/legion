@@ -14,9 +14,9 @@ import type { DisplayTree } from "../../api/types";
 import { KEPT_SCROLLER, observeScrollers, type RowFocus } from "../../components/scroll-box-names";
 import { useAgentText } from "../refs/AgentName";
 import { registerCopiedReferences } from "../refs/copy-references";
+import { useDrawnStoredText } from "../refs/display-reading";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { TextAskCard } from "../refs/markdown-cards";
-import { useLoadedEngine } from "../refs/parsed-references";
 import { isPlainClick, opensInThisTab } from "../refs/picture-lightbox";
 import { useReferenceNames } from "../refs/plain-text";
 import { WordedLinksMarked } from "../refs/RefLink";
@@ -48,7 +48,12 @@ import { titleReading } from "./statement-rules";
  * A text whose read sent the server's reading of it (`tree`) is drawn from that reading, with
  * the renderer every other surface draws a stored text with (`MarkdownBody`): a heading, bold
  * words, a list and a code span are drawn as what they are, never as the `#`, `**`, `-` and
- * backticks the author typed, and the browser parses nothing to draw them.
+ * backticks the author typed, and the browser parses nothing to draw them. A text whose read
+ * sent no reading is parsed once on the shared engine by `features/refs/display-reading.ts`
+ * (`useDrawnStoredText`), and nothing is drawn while the engine loads. Where that module answers
+ * `refused` (the engine refuses the text) or `failed` (the engine fails to load), RowText draws
+ * the text's characters itself (`titleReading`), so a row reads the same whether or not its read
+ * sent a reading.
  *
  * Either way a reference in the words - a `dispatch://` reference, a dashboard address, the key
  * of an issue that exists - is a link to its target, and a person words with no link (R5), named
@@ -121,13 +126,12 @@ export function RowText({
    *  text, markup, and links than the `markdown` fallback. */
   tree?: DisplayTree;
 }): ReactNode {
-  const { engine, failed } = useLoadedEngine();
-  const parsed = useMemo(() => {
-    if (tree !== undefined) return undefined;
-    if (engine === undefined) return failed ? titleReading(markdown) : undefined;
-    return (engine.parse(markdown)?.toJSON() as DisplayTree | undefined) ?? titleReading(markdown);
-  }, [engine, failed, markdown, tree]);
-  const reading = tree ?? parsed;
+  const drawn = useDrawnStoredText(markdown, tree, "row-text", "space");
+  const reading = useMemo(() => {
+    if (drawn.status === "ready") return drawn.tree;
+    if (drawn.status === "loading") return undefined;
+    return titleReading(markdown);
+  }, [drawn, markdown]);
   return reading === undefined ? null : (
     <DrawnText
       focused={focused}

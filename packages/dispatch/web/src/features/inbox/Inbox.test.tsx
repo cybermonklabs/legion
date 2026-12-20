@@ -31,6 +31,7 @@ import {
   textBoxes,
 } from "../../__tests__/list-picks";
 import { permutations } from "../../__tests__/permutations";
+import { stopBefore } from "../../__tests__/pill-shape-utilities";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
 import { expectSameElements } from "../../__tests__/same-elements";
@@ -84,6 +85,7 @@ import type {
   MyReplyRow,
   Project,
 } from "../../api/types";
+import { CONTROL } from "../../components/control-names";
 import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
@@ -1193,6 +1195,34 @@ test("the agent narrowing is the row's shared chip, and its press leaves for the
   } finally {
     unmount();
     listAgentStates.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+// #3729 draws each filter token with `Chip` through `filterChips` (the pill census's row 25):
+// the token stays a button named for what its press does, pressed while its narrowing is on,
+// Tab reaches it from the control row's stop before it, and its comfortable size keeps the 44 px
+// touch target.
+test("a filter token keeps its name, Tab and Chip shape", async () => {
+  const user = userEvent.setup();
+  const rows = [issueAsk({ id: "ask-planner", question: "Planner question" })];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const { unmount } = renderInbox("/?type=question");
+  try {
+    const token = await screen.findByRole("button", { name: "Remove Type: Question filter" });
+    expect(token.tagName).toBe("BUTTON");
+    const row = token.closest<HTMLElement>(`[data-control="${CONTROL.controlRow}"]`);
+    if (row === null) throw new Error("the token is outside the control row");
+    act(() => stopBefore(row, token).focus());
+    await user.tab();
+    expect(document.activeElement).toBe(token);
+    expect(token).toHaveAttribute("aria-pressed", "true");
+    expect(token).toHaveAttribute("data-control", CONTROL.chip);
+    expect(token).toHaveClass("min-h-11");
+  } finally {
+    unmount();
     getAsk.mockRestore();
     getInbox.mockRestore();
   }

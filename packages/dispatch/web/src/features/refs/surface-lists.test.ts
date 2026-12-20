@@ -45,8 +45,8 @@ import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__
  * argument of the hook - and so does every mount of a component that hands one a text and its
  * tree from its own props (`ReplyQuote`'s `excerpt` and `excerptTree`, `ReplyTurn`'s `quote`),
  * however many components hand it on. The one excuse is a row whose text reaches the page with
- * no tree (`UNTREED_ROWS`), named by its id: a live turn and its reasoning, live event words,
- * a write the server has not stored (a held message or a broadcast draft), a GitHub body, and a
+ * no tree (`UNTREED_ROWS`), named by its id: a live turn's reasoning, live event words, a write
+ * the server has not stored (a held message or a broadcast draft), a GitHub body, and a
  * suggestion's two sides (`margin/ThreadCard.tsx`). The diff host draws the characters of live
  * event words and suggestion sides without parsing them. A row that names its text
  * (`UntreedRow.text`) excuses that text alone, so a made broadcast's row is held to the tree of
@@ -2494,12 +2494,8 @@ interface UntreedRow {
  */
 const UNTREED_ROWS: readonly UntreedRow[] = [
   {
-    surface: "agent-turn-text",
-    why: "A session's live transcript, which Dispatch stores nothing of, so the server has no text to read a tree of.",
-  },
-  {
     surface: "agent-turn-reasoning",
-    why: "The reasoning beside a live turn, which is that same transcript.",
+    why: "The reasoning beside a live turn: the session's transcript, which Dispatch stores nothing of, so the server has no text to read a tree of.",
   },
   {
     surface: "agent-event-words",
@@ -4190,7 +4186,7 @@ describe("a mount's tree is read from its own attributes and followed through a 
         [
           "export const Row = ({ x }: Props) => (",
           "  <>",
-          '    <MarkdownBody markdown={x.text} surface="agent-turn-text" />',
+          '    <MarkdownBody markdown={x.text} surface="agent-turn-reasoning" />',
           '    <MarkdownBody markdown={x.text} surface="reply-quote" />',
           "  </>",
           ");",
