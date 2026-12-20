@@ -79,10 +79,10 @@ func TestDockerCommandHelper(t *testing.T) {
 }
 
 type fakeDocker struct {
-	listener             *net.TCPListener
-	conns                []net.Conn
-	removal              string
-	hold, stall, release string
+	listener      *net.TCPListener
+	conns         []net.Conn
+	removal       string
+	hold, release string
 }
 
 // fakeDockerWrapper answers every rm in /bin/sh builtins: the product gives an rm the cleanup wait
@@ -97,13 +97,10 @@ if [ "$1" = rm ]; then
 		echo 'removal refused' >&2
 		exit 1
 		;;
-	remove-stalls)
+	remove-stalls|remove-cooperates)
 		exec 3>"$QUALITY_DOCKER_RM_HOLD"
-		exec 4<"$QUALITY_DOCKER_RM_STALL"
-		;;
-	remove-cooperates)
-		exec 3>"$QUALITY_DOCKER_RM_HOLD"
-		# Only a release completes the removal; the end of the read at the fixture's close does not.
+		# A stalled rm is one that nobody releases. Only a release completes the removal; the end of
+		# the read at the fixture's close does not.
 		read -r _ <"$QUALITY_DOCKER_RM_RELEASE" || exit 1
 		echo removed >&3
 		;;
@@ -128,10 +125,9 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 		listener: listener,
 		removal:  filepath.Join(state, "removal-args"),
 		hold:     filepath.Join(state, "rm-hold"),
-		stall:    filepath.Join(state, "rm-stall"),
 		release:  filepath.Join(state, "rm-release"),
 	}
-	for _, fifo := range []string{f.hold, f.stall, f.release} {
+	for _, fifo := range []string{f.hold, f.release} {
 		if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -146,7 +142,6 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	t.Setenv("QUALITY_DOCKER_MODE", mode)
 	t.Setenv("QUALITY_DOCKER_REMOVAL", f.removal)
 	t.Setenv("QUALITY_DOCKER_RM_HOLD", f.hold)
-	t.Setenv("QUALITY_DOCKER_RM_STALL", f.stall)
 	t.Setenv("QUALITY_DOCKER_RM_RELEASE", f.release)
 	t.Setenv("QUALITY_DOCKER_READY", listener.Addr().String())
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -161,7 +156,7 @@ func (f *fakeDocker) close() {
 	for _, conn := range f.conns {
 		_ = conn.Close()
 	}
-	for _, fifo := range []string{f.stall, f.release, f.hold} {
+	for _, fifo := range []string{f.release, f.hold} {
 		// O_NONBLOCK: with no reader waiting the open fails at once, and there is nothing to end.
 		if w, err := os.OpenFile(fifo, os.O_WRONLY|syscall.O_NONBLOCK, 0); err == nil {
 			_ = w.Close()
