@@ -600,102 +600,19 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
     };
     const top = column.top;
     const bottom = row.getBoundingClientRect().top;
-    interface Box {
-      readonly bottom: number;
-      readonly left: number;
-      readonly right: number;
-      readonly top: number;
-    }
-    const inBand = (box: Box): boolean =>
-      box.right > box.left &&
-      box.bottom > box.top &&
+    const inBand = (box: DOMRect): boolean =>
+      box.width > 0 &&
+      box.height > 0 &&
       box.bottom > top &&
       box.top < bottom &&
       box.right > column.left &&
       box.left < column.right;
-    const open: Box = { bottom: Infinity, left: -Infinity, right: Infinity, top: -Infinity };
-    const cut = (rect: Box, clip: Box): Box => ({
-      bottom: Math.min(rect.bottom, clip.bottom),
-      left: Math.max(rect.left, clip.left),
-      right: Math.min(rect.right, clip.right),
-      top: Math.max(rect.top, clip.top),
-    });
-    // The clips follow the browser's rules, as `e2e/foot-probe.ts`'s `clipOf` reads them: a box
-    // clips what it holds to its padding box on each axis whose overflow is not `visible`, but an
-    // inline, `contents` or table-row box takes no overflow, and the root's overflow (the body's
-    // where the root's is `visible`) clips the screen, which holds the band. A box is held by its
-    // parent, but an absolute one by the nearest box that is positioned or holds a fixed one, and
-    // a fixed one by the nearest box that holds a fixed one, else by the screen; so an
-    // `overflow: hidden` box that does not hold a box leaves it drawn.
-    const rootStyle = getComputedStyle(document.documentElement);
-    const screenClips = new Set<Element>([document.documentElement]);
-    if (rootStyle.overflowX === "visible" && rootStyle.overflowY === "visible") {
-      screenClips.add(document.body);
-    }
-    const holdsFixed = (style: CSSStyleDeclaration): boolean =>
-      [
-        style.transform,
-        style.translate,
-        style.rotate,
-        style.scale,
-        style.perspective,
-        style.filter,
-        style.backdropFilter,
-      ].some((value) => value !== "none") ||
-      /layout|paint|strict|content/.test(style.contain) ||
-      /size/.test(style.containerType) ||
-      /transform|translate|rotate|scale|perspective|filter/.test(style.willChange);
-    // The part of the screen `box` leaves what it holds, or null where a box that clips it is at
-    // most a pixel. Each box is read once a reading.
-    const rooms = new Map<Element, Box | null>();
-    const roomIn = (box: Element): Box | null => {
-      if (rooms.has(box)) return rooms.get(box) ?? null;
-      const style = getComputedStyle(box);
-      const clipsX = style.overflowX !== "visible";
-      const clipsY = style.overflowY !== "visible";
-      let room = roomOf(box);
-      if (
-        room !== null &&
-        (clipsX || clipsY) &&
-        box instanceof HTMLElement &&
-        !screenClips.has(box) &&
-        !/^(inline|contents)$|^table-(row|column|header|footer)/.test(style.display)
-      ) {
-        const { height, left, top, width } = box.getBoundingClientRect();
-        const x = left + box.clientLeft;
-        const y = top + box.clientTop;
-        room =
-          width <= 1 || height <= 1
-            ? null
-            : cut(room, {
-                bottom: clipsY ? y + box.clientHeight : Infinity,
-                left: clipsX ? x : -Infinity,
-                right: clipsX ? x + box.clientWidth : Infinity,
-                top: clipsY ? y : -Infinity,
-              });
-      }
-      rooms.set(box, room);
-      return room;
-    };
-    // The room `element`'s own box is drawn in: that of the box that holds it.
-    const roomOf = (element: Element): Box | null => {
-      const { position } = getComputedStyle(element);
-      let holder = element.parentElement;
-      if (position === "absolute" || position === "fixed") {
-        while (holder !== null) {
-          const style = getComputedStyle(holder);
-          if (holdsFixed(style) || (position === "absolute" && style.position !== "static")) break;
-          holder = holder.parentElement;
-        }
-      }
-      return holder === null ? open : roomIn(holder);
-    };
-    // Visibility is inherited, so an element's own value holds its ancestors'; opacity is not,
-    // and a transparent box hides all it holds in the DOM, whatever holds its boxes.
-    const shown = (element: Element): boolean => {
-      if (getComputedStyle(element).visibility !== "visible") return false;
+    const drawn = (element: Element): boolean => {
       for (let at: Element | null = element; at !== null; at = at.parentElement) {
-        if (getComputedStyle(at).opacity === "0") return false;
+        const style = getComputedStyle(at);
+        if (style.visibility !== "visible" || style.opacity === "0") return false;
+        const box = at.getBoundingClientRect();
+        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return false;
       }
       return true;
     };
@@ -705,23 +622,18 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
       const content = node.textContent ?? "";
       const element = node.parentElement;
       if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
-      const room = shown(element) ? roomIn(element) : null;
-      if (room === null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      const rects = [...range.getClientRects()];
-      const boxes = rects.map((rect) => cut(rect, room)).filter(inBand);
-      if (boxes.length === 0) continue;
+      const boxes = [...range.getClientRects()].filter(inBand);
+      if (boxes.length === 0 || !drawn(element)) continue;
       // A text that wraps is one box per line; each line is given the characters drawn in it,
       // so a failure names the words of each line rather than the whole text on each.
-      const words = rects.length === 1 ? [content] : boxes.map(() => "");
-      for (let at = 0; rects.length > 1 && at < content.length; at += 1) {
+      const words = boxes.length === 1 ? [content] : boxes.map(() => "");
+      for (let at = 0; boxes.length > 1 && at < content.length; at += 1) {
         range.setStart(node, at);
         range.setEnd(node, at + 1);
-        const rect = range.getClientRects()[0];
-        if (rect === undefined) continue;
-        const glyph = cut(rect, room);
-        if (!inBand(glyph)) continue;
+        const glyph = range.getClientRects()[0];
+        if (glyph === undefined) continue;
         const line = boxes.findIndex(
           (box) => glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1
         );
@@ -733,21 +645,15 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
       });
     }
     for (const control of root.querySelectorAll("select, input:not([type='hidden']), textarea")) {
-      const room = shown(control) ? roomIn(control) : null;
-      if (room === null) continue;
       const box = control.getBoundingClientRect();
+      if (!inBand(box) || !drawn(control)) continue;
       const size = Number.parseFloat(getComputedStyle(control).fontSize);
       const middle = (box.top + box.bottom) / 2;
-      const kept = cut(
-        { bottom: middle + size / 2, left: box.left, right: box.right, top: middle - size / 2 },
-        room
-      );
-      if (!inBand(kept)) continue;
       const text =
         control instanceof HTMLSelectElement
           ? (control.selectedOptions[0]?.textContent ?? "").trim()
           : (control as HTMLInputElement).value;
-      pieces.push({ bottom: kept.bottom, left: kept.left, text, top: kept.top });
+      pieces.push({ bottom: middle + size / 2, left: box.left, text, top: middle - size / 2 });
     }
     pieces.sort((a, b) => a.top - b.top);
     const lines: (typeof pieces)[] = [];
