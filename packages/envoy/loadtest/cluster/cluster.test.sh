@@ -7875,16 +7875,22 @@ run_job_kinds() {
 }
 run_job_kinds "$doc"
 # A local --mix/--reuse-copy file is carried in a ConfigMap, mounted read-only, with the command line
-# rewritten to the mounted path.
+# rewritten to the mounted path. The mix is the size of a real day's (about 800 KB), well over the
+# 128 KiB one argument may hold, so a render that passes the file in an argument fails here.
 local mixfile=$tmp/run-job-mix.json
-jq -n '{schema: 1, mix: "fixture"}' >"$mixfile"
+{
+  printf '{"schema": 1, "mix": "'
+  head -c 900000 /dev/zero | tr '\0' x
+  printf '"}\n'
+} >"$mixfile"
 run_cluster run-job --name lt-20261203t010101-cd34 --namespace dispatch-scratch --image "$image" \
   --active-deadline-seconds 14400 -- tenfold --mix "$mixfile" --dump-bucket theorem-agent-infra-dispatch-copy --dump-prefix dumps/2026-12-19T03:00:00Z/
 ((RC == 0)) || fail "run-job -- tenfold --mix exited $RC: $(cat "$tmp/out")"
 doc=$(yq "$tmp/out") || fail "run-job -- tenfold --mix did not print valid YAML: $(cat "$tmp/out")"
 local cm; cm=$(jq -c '.items[] | select(.kind == "ConfigMap")' <<<"$doc")
 [ -n "$cm" ] || fail "run-job -- tenfold --mix printed no ConfigMap: $(jq -c '[.items[].kind]' <<<"$doc")"
-[ "$(jq -r '.data.mix' <<<"$cm")" = "$(cat "$mixfile")" ] || fail "the ConfigMap does not carry the mix file's bytes: $(jq -c .data <<<"$cm")"
+[ "$(jq -r '.data.mix' <<<"$cm")" = "$(cat "$mixfile")" ] ||
+  fail "the ConfigMap does not carry the mix file's bytes: its mix holds $(jq -r '.data.mix // "" | length' <<<"$cm") characters, the file $(wc -c <"$mixfile") bytes"
 job=$(jq -c '.items[] | select(.kind == "Job")' <<<"$doc")
 jq -e --arg cm "$(jq -r .metadata.name <<<"$cm")" '.spec.template.spec.volumes[0].configMap.name == $cm
   and .spec.template.spec.containers[0].volumeMounts[0].readOnly == true' <<<"$job" >/dev/null ||

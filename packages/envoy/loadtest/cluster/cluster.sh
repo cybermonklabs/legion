@@ -7892,15 +7892,16 @@ cmd_run_job() {
       cm_data=$(jq --arg k "${found_flags[idx]}" --rawfile v "${found_files[idx]}" '. + {($k): $v}' <<<"$cm_data") ||
         die "run-job: could not read ${found_files[idx]} for the Job's ConfigMap"
     done
-    cm=$(jq -n --arg name "$cmname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
-      --argjson data "$cm_data" \
-      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: $data}') ||
+    # The data goes to jq on standard input: an argument holds at most 128 KiB on Linux
+    # (MAX_ARG_STRLEN), and a file the ConfigMap carries may hold up to 1 MiB.
+    cm=$(jq --arg name "$cmname" --arg ns "$NS" --arg runlabel "$RUN_LABEL" --arg run "$name" \
+      '{apiVersion: "v1", kind: "ConfigMap", metadata: {name: $name, namespace: $ns, labels: {($runlabel): $run}}, data: .}' <<<"$cm_data") ||
       die "run-job: could not render the Job's ConfigMap"
-    items_json=$(jq -nc --argjson cm "$cm" --argjson job "$job" '[$cm, $job]')
+    items_json=$(jq -c --argjson job "$job" '[., $job]' <<<"$cm")
   else
     items_json=$(jq -nc --argjson job "$job" '[$job]')
   fi
-  jq -n --argjson items "$items_json" '{apiVersion: "v1", kind: "List", items: $items}'
+  jq '{apiVersion: "v1", kind: "List", items: .}' <<<"$items_json"
 }
 
 # start --reuse-copy <copy.json>: bring a finished copy's Dispatch up again without copying. It
