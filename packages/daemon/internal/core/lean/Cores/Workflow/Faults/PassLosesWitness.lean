@@ -3,11 +3,12 @@ import Cores.Workflow.Proofs
 /-!
 # A pass that writes the verifying task's place and loses the witness (INFRA-3570)
 
-Clause 14 of `ValidReportAdvances` reads a kept task (`Workflow.Kept`) in the state it stands in: waiting for its
-attestation, waiting for a verifying, or done; and where it waits for a verifying, a task of that state verifies.
-`Workflow.settle_soFar` proves the settle of the attestations keeps it unless the settle emits. The settle's guard passes
-and moves only a running task, so no pass writes the place of the verifying task that a wait for a verifying reads
-(`keeps_passAttested`, `keeps_moveOn` take that the written task does not verify).
+Clause 14 of `ValidReportAdvances` reads its kept task through `Workflow.KeptFrom`: waiting for its attestation, waiting
+for a verifying, or done; and where the state's task ids are distinct, a task that waits for a verifying names a task
+of the output that verifies. The settle carries that verifying half as `Workflow.Kept` (`Workflow.settle_soFar`, under
+distinct ids), and keeps it unless it emits. The settle's guard passes and moves only a running task, so no pass writes
+the place of the verifying task a wait for a verifying reads (`keeps_passAttested`, `keeps_moveOn` take that the written
+task does not verify).
 
 The plant `losesWitness` is the copy's settle followed by a pass written at place 1 that emits nothing: the task there
 passed, its wait left. On `heldWait`, task `a` runs and waits for the verifying of task `v` at place 1. The plant passes
