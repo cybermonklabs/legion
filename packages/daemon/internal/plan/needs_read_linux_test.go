@@ -87,12 +87,13 @@ const unreadBound = time.Second
 
 // register_plan judges a plan before it reads any role file, each step role no role of the plan
 // defines a role not read yet (Deployment.Unread), and one task's steps can name about 200,000
-// distinct roles within Dispatch's document limit. So the judgment takes time linear in those
-// names: the undefined-role check and the reasons that name a role read one set of them, and the
-// check of a second agent's name (numberedRoleRefusals) indexes the role names once
+// distinct roles within Dispatch's document limit. Validate refuses such a task for the length of
+// its line (MostSteps) and judges every other cause all the same, so the judgment takes time linear
+// in those names: the undefined-role check and the reasons that name a role read one set of them,
+// and the check of a second agent's name (numberedRoleRefusals) indexes the role names once
 // (claim.NumberedAgentRoles). Each plan below, one task of unread roles, is judged within
 // unreadBound of the thread's own CPU time, with refusals of MostReasons second agents' names and
-// one reason that counts the rest, or none:
+// one reason that counts the rest, or none, and then the one reason of the task's line:
 //   - 100,000 roles, half of them the name a second agent of the other half takes (`r<n>-2`). The
 //     faults are a scan of Deployment.Unread for each step, and a scan of every role name for each
 //     numbered name: about 5×10⁹ comparisons each. This plan took 14.5 s with both, and 133 ms
@@ -134,13 +135,16 @@ func TestAPlanOfManyUnreadRolesIsJudgedInLinearTime(t *testing.T) {
 			before := threadCPU(t)
 			refusals := Validate(p, d)
 			spent := threadCPU(t) - before
-			want := 0
+			want := 1
 			if tc.numbered > 0 {
-				want = MostReasons + 1
+				want += MostReasons + 1
 			}
 			count := fmt.Sprintf("Legion leaves out %d more of", tc.numbered-MostReasons)
-			if len(refusals) != want || (want > 0 && !strings.HasPrefix(refusals[len(refusals)-1].Reason, count)) {
-				t.Fatalf("Validate of %s = %d refusals, last %+v; want %d, the last counting %d more", tc.name, len(refusals), refusals[max(len(refusals)-1, 0):], want, tc.numbered-MostReasons)
+			line := fmt.Sprintf("task a names %d steps, and a task's line holds at most %d.", len(steps), MostSteps)
+			if len(refusals) != want || refusals[want-1].Reason != line ||
+				(tc.numbered > 0 && !strings.HasPrefix(refusals[want-2].Reason, count)) {
+				t.Fatalf("Validate of %s = %d refusals, last %+v; want %d: the second agents' names and the count of %d more, where any, then task a's line",
+					tc.name, len(refusals), refusals[max(len(refusals)-1, 0):], want, tc.numbered-MostReasons)
 			}
 			if spent > unreadBound {
 				t.Fatalf("Validate of %s spent %v of its thread's CPU, want at most %v", tc.name, spent, unreadBound)
