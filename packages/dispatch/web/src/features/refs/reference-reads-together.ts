@@ -17,6 +17,7 @@ import {
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
   retryAfterDelayMs,
 } from "../../api/client";
+import { diagNote } from "../../lib/refreads-diag";
 
 /**
  * The reads a page draws its references by, sent together: a document view that links a hundred
@@ -212,6 +213,18 @@ export class ReadsTogether {
       pending.refresh ||= refresh;
       pending.waiting.push({ reject, resolve });
     }
+    if (path.startsWith("/api/v1/asks/")) {
+      diagNote("together-read", {
+        closed: this.#closed,
+        enables,
+        holds: this.#holds,
+        opened: this.#opened,
+        path,
+        pauses: this.#pauses,
+        pending: this.#pending.size,
+        refresh,
+      });
+    }
     if (refresh) {
       this.#scheduleRefresh();
     } else {
@@ -325,6 +338,9 @@ export class ReadsTogether {
   }
 
   #send(batch: readonly Pending[]): void {
+    if (batch.some((read) => read.path.startsWith("/api/v1/asks/"))) {
+      diagNote("together-send", { paths: batch.map((read) => read.path) });
+    }
     for (const read of batch) this.#pending.delete(read.path);
     void this.#answer(batch);
   }

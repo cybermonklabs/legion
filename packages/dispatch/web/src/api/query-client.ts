@@ -29,6 +29,7 @@ import {
   isSearchTimeout,
 } from "./client";
 import { firstAttemptFunction } from "./first-attempt-function";
+import { diagLink } from "../lib/refreads-diag";
 import type { DispatchEvent } from "./types";
 
 /** The wait before a failed read's retry when the server asked for none. */
@@ -264,6 +265,7 @@ export class DispatchQueryClient extends QueryClient {
       return holdEnded(holds, context).then(() => run(context));
     };
     this.#told.add(telling);
+    diagLink(telling, queryFn);
     // A fresh object is the parent's own copy, which no caller holds yet.
     if (defaulted === options) return { ...defaulted, queryFn: telling };
     defaulted.queryFn = telling;

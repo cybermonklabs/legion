@@ -1,6 +1,7 @@
 import type { MutationKey } from "@tanstack/react-query";
 import { memo, type ReactNode, useEffect, useMemo } from "react";
 
+import { DiagAskHost } from "../../lib/refreads-diag";
 import { AskCard } from "../inbox/AskCard";
 import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
@@ -203,15 +204,17 @@ const ConversationTurn = memo(function ConversationTurn({
               answer in one click and whose note field stays behind its own disclosure. The
               row's own thread seeds the card, so a page of asks makes no per-ask thread
               request. */}
-          <AskCard
-            ask={item.ask}
-            currentReplyId={currentReplyId}
-            initialThread={{ ask: item.ask, ...item.ask.thread }}
-            initialThreadUpdatedAt={asksUpdatedAt}
-            markRead
-            thread="collapsed"
-            variant="compact"
-          />
+          <DiagAskHost.Provider value="conversation">
+            <AskCard
+              ask={item.ask}
+              currentReplyId={currentReplyId}
+              initialThread={{ ask: item.ask, ...item.ask.thread }}
+              initialThreadUpdatedAt={asksUpdatedAt}
+              markRead
+              thread="collapsed"
+              variant="compact"
+            />
+          </DiagAskHost.Provider>
         </div>
       </div>
       <TurnPin onPin={() => actions.pin(item.id)} pinned={pinned} />

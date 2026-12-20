@@ -205,6 +205,9 @@ test.describe("awaited saves", () => {
           let saveMs = 0;
           let marks: MarksSpent | null = null;
           let requestWindow: RequestWindowRecord | undefined;
+          // Diagnostic only: the page's notes of how it routed each ask read (`refreads-diag.ts`),
+          // since the previous run's window, each timed from the click.
+          let refreadsDiag: unknown = null;
           // The page's own watch of the act's drawn result, installed untimed as the last step
           // before the timed span (`drawn-watch.ts`).
           const watch = await watchDrawn(page, name, prepared.drawnWhen);
@@ -274,6 +277,24 @@ test.describe("awaited saves", () => {
                 started,
               });
               detachRequestWatchers();
+              refreadsDiag = await page.evaluate((click) => {
+                const diag: unknown = Reflect.get(window, "__cpfRefReadsDiag");
+                if (
+                  typeof diag !== "object" ||
+                  diag === null ||
+                  !("drain" in diag) ||
+                  typeof diag.drain !== "function"
+                ) {
+                  return null;
+                }
+                const drained: unknown = diag.drain();
+                if (!Array.isArray(drained)) return null;
+                return drained.map((entry) =>
+                  typeof entry === "object" && entry !== null && "t" in entry && typeof entry.t === "number"
+                    ? { ...entry, t: Math.round((entry.t - click) * 100) / 100 }
+                    : entry
+                );
+              }, clickPageNow);
             }
             // The mark functions' counts after the save, read before the Q(NULL) poll, the moves'
             // record and `after()`, which write too, so what they spent is the save's and what the
@@ -357,6 +378,7 @@ test.describe("awaited saves", () => {
               playwright_ms: hundredths(playwrightMs),
               preparation_quiet: preparationQuiet,
               quiet_before_ms: hundredths(quietBeforeMs),
+              refreads_diag: refreadsDiag,
               request_window: requestWindow,
               requests,
               run,

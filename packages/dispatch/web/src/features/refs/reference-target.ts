@@ -35,6 +35,7 @@ import {
   usersQuery,
 } from "../../api/queries";
 import { owesRefresh } from "../../api/query-refresh";
+import { diagGathered, diagLink } from "../../lib/refreads-diag";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -380,10 +381,7 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
     options.meta?.referenceReadUnannounced === true
       ? {}
       : { ...EVENT_FRESH, refetchOnWindowFocus: referenceFocus(EVENT_FRESH.refetchOnWindowFocus) };
-  return {
-    ...options,
-    ...freshness,
-    queryFn: (context: QueryFunctionContext) => {
+  const queryFn = (context: QueryFunctionContext) => {
       const own = context.client.getQueryState(context.queryKey);
       const refresh = own?.data !== undefined;
       const firstFetch =
@@ -412,8 +410,10 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
       // The member is the single read's own body, the data the query's own function answers: the
       // route answers it by that read's handler (`GET /api/v1/reference-reads`).
       return together.read(read, enables, refresh);
-    },
-  } as TOptions;
+  };
+  diagLink(queryFn, "queryFn" in options ? options.queryFn : undefined);
+  diagGathered(queryFn);
+  return { ...options, ...freshness, queryFn } as TOptions;
 }
 
 /**
