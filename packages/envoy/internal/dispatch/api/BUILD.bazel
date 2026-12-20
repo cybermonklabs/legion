@@ -2037,6 +2037,7 @@ go_test(
         "write_batch_test.go",
         "write_bound_bench_test.go",
         "write_bound_repeat_test.go",
+        "write_path_statements_test.go",
         "write_phase_test.go",
         "write_recipient_capture_test.go",
         "write_recipients_test.go",
