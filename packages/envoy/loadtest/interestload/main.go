@@ -467,13 +467,13 @@ func measuredAmong(connected string, builds []build) error {
 	return fmt.Errorf("the server this program connected to, %q, is none of the servers -monitors names (%s): the builds printed above are not the build it would measure", connected, strings.Join(names, ", "))
 }
 
-// placed waits until the stream named name has a leader and replicas-1 replicas, and returns its
+// placed waits until the stream named name has its copies placed (hasCopies), and returns its
 // information, or an error after within.
 func placed(js nats.JetStreamContext, name string, replicas int, within time.Duration) (*nats.StreamInfo, error) {
 	until := time.Now().Add(within)
 	for {
 		info, err := js.StreamInfo(name)
-		if err == nil && info.Cluster != nil && info.Cluster.Leader != "" && len(info.Cluster.Replicas) == replicas-1 {
+		if err == nil && hasCopies(info, replicas) {
 			return info, nil
 		}
 		if time.Now().After(until) {
@@ -481,6 +481,11 @@ func placed(js nats.JetStreamContext, name string, replicas int, within time.Dur
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// hasCopies reports whether info names the stream's leader and replicas-1 replicas.
+func hasCopies(info *nats.StreamInfo, replicas int) bool {
+	return info != nil && info.Cluster != nil && info.Cluster.Leader != "" && len(info.Cluster.Replicas) == replicas-1
 }
 
 // placedAmong refuses a measurement whose stream has its leader or a replica on a server, by its

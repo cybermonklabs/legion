@@ -4,10 +4,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // monitoredCluster starts three servers of one cluster in this process (testnats.StartCluster, each
@@ -68,10 +68,10 @@ func TestEveryServerThatHoldsTheStreamMustBeAmongTheMonitoredOnes(t *testing.T) 
 	if _, err := js.AddStream(&nats.StreamConfig{Name: "PLACED", Subjects: []string{"placed.>"}, Replicas: 3}); err != nil {
 		t.Fatal(err)
 	}
-	info, err := placed(js, "PLACED", 3, time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
+	info := testwait.Until(t, "stream PLACED to have a leader and 2 replicas", func() (*nats.StreamInfo, bool) {
+		info, err := js.StreamInfo("PLACED")
+		return info, err == nil && hasCopies(info, 3)
+	})
 	leader, replica := info.Cluster.Leader, info.Cluster.Replicas[0].Name
 	for _, row := range []struct {
 		name     string
