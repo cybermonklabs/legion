@@ -132,11 +132,13 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 	for _, issue := range issues {
 		progress, ok := w.checkStatesRead[issue.key]
 		if !ok {
+			// The listing is judged against the cursor as the boot found it, once: an issue an
+			// earlier attempt began reading is read on from where that attempt left it.
 			progress = &checkStatesProgress{after: issue.cursor, saved: issue.cursor}
+			if listed, named := w.listedSeqs[issue.key]; named && listed <= issue.cursor {
+				progress.done = true
+			}
 			w.checkStatesRead[issue.key] = progress
-		}
-		if listed, ok := w.listedSeqs[issue.key]; ok && listed <= progress.saved {
-			progress.done = true
 		}
 		if !progress.done {
 			unread = append(unread, issue.key)
