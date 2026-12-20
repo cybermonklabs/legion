@@ -162,6 +162,12 @@ const (
 	// LengthUSKey is a span's end less its start on the serving process's monotonic clock, in
 	// whole microseconds.
 	LengthUSKey = "length_us"
+	// RoundTripsKey is, on a span's end record, how many round trips its connection sent while
+	// the span was open: the one that opened it, and each query, batch and copy pgx traced after
+	// it, BEGIN, COMMIT, ROLLBACK and savepoints among them, a batch one whatever its statements
+	// and a call one where pgx first prepares its statement in a round trip of its own. An end
+	// record without it comes from a server before it, and its round trips are unknown.
+	RoundTripsKey = "round_trips"
 	// OpenSpansKey is, on a stop record while the span threshold is set, how many spans wrote
 	// their open record and no end record, and OpenSpanIDsKey their ids, "; " between two.
 	OpenSpansKey   = "open_spans"

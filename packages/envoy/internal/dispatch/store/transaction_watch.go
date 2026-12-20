@@ -56,8 +56,8 @@ import (
 // While the span threshold is set (WithTransactionSpansAfter), every candidate, an exempt one and
 // the observer's own among them, also writes span records (transaction_spans.go): its span's open
 // record once a timer of its own finds the span at the threshold, and its end record when the span
-// ends. Each connection then reads its backend's start as it connects (identify), a candidate like
-// any other.
+// ends, with the round trips its connection sent meanwhile (roundTrips). Each connection then
+// reads its backend's start as it connects (identify), a candidate like any other.
 type transactionWatch struct {
 	// log is where records go; nil is slog.Default at each write, so a later SetDefault takes
 	// effect. A test passes a logger of its own.
@@ -256,7 +256,8 @@ const transactionWatchKey = "dispatch.store.transactionWatch"
 // context carries withoutTransactionWatch's mark or it is the HNSW freeze's VACUUM, the
 // connection's application_name, which a candidate the call opens takes, and when the call began:
 // work it starts before its first write, such as a copy's rows, belongs to the candidate too. A
-// batch or a copy passes no sql.
+// batch or a copy passes no sql. A call while a candidate is open is one of its round trips; one
+// that opens a candidate is counted as it opens (begin).
 func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql string) {
 	pg := conn.PgConn()
 	state, _ := pg.CustomData()[transactionWatchKey].(*watchedConn)
@@ -266,6 +267,9 @@ func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn, sql strin
 	state.application = pg.ParameterStatus("application_name")
 	state.exempt.Store(ctx.Value(unwatchedKey{}) != nil || hnswFreezeVacuum(state.application, sql))
 	state.calledAt = time.Now()
+	if state.active.Load() {
+		state.roundTrips.Add(1)
+	}
 }
 
 // untraced is a traced call's end, on ctx with err. The call's exemption ends here, and not with a
@@ -393,6 +397,11 @@ type watchedConn struct {
 	// pending counts the Sync, Query and FunctionCall messages written that no ReadyForQuery has
 	// answered yet.
 	pending atomic.Int32
+	// roundTrips counts the round trips the open candidate's connection sent: the one that opened
+	// it (begin) and each query, batch and copy pgx traced while it was open (traced), a batch one
+	// whatever its statements and a call one where pgx first prepares its statement in a round
+	// trip of its own. Its span's end record names it (endSpan).
+	roundTrips atomic.Int64
 	// active is whether a candidate is open, so the writer opens one without the lock.
 	active atomic.Bool
 	// multi is whether a Query of more than one statement is unanswered: its transactions after
@@ -560,6 +569,7 @@ func (c *watchedConn) begin() {
 	c.lastTag.Store(0)
 	c.quiet.Store(false)
 	c.active.Store(true)
+	c.roundTrips.Store(1)
 	if c.watch.spansAfter > 0 {
 		c.cand.spanStart = epoch
 		c.scheduleSpan()

@@ -20,7 +20,8 @@ import (
 // answers the client's last message, which Postgres sends only once the commit has ended and its
 // locks are released; the client's Terminate or close; or a failure of the connection. A span still
 // open at the threshold writes its open record (longtx.SpanOpenMessage), by a timer of its own, and
-// its end then writes its end record (longtx.SpanEndMessage); a span under the threshold writes
+// its end then writes its end record (longtx.SpanEndMessage), which names the round trips its
+// connection sent while it was open (watchedConn.roundTrips); a span under the threshold writes
 // nothing. Every candidate has one, an exempt one (withoutTransactionWatch) and the observer's own
 // among them.
 
@@ -192,8 +193,9 @@ func (c *watchedConn) endSpan(at time.Time, end, failure string) {
 		c.writeSpanOpen()
 	}
 	c.watch.spans.drop(c)
-	attrs := append(c.spanAttrs(4), slog.String(longtx.SpanEndKey, spanStamp(at)),
-		slog.Int64(longtx.LengthUSKey, length.Microseconds()), slog.String(longtx.EndKey, end))
+	attrs := append(c.spanAttrs(5), slog.String(longtx.SpanEndKey, spanStamp(at)),
+		slog.Int64(longtx.LengthUSKey, length.Microseconds()), slog.String(longtx.EndKey, end),
+		slog.Int64(longtx.RoundTripsKey, c.roundTrips.Load()))
 	if failure != "" {
 		attrs = append(attrs, slog.String(longtx.ErrorKey, failure))
 	}
