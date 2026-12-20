@@ -71,6 +71,10 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/judgecarry/flows", Handler: s.handleFlows, Versions: onlyV2}
 })
 
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/judgecarry/notice", Handler: s.handleNotice, Versions: onlyV2}
+})
+
 type goingToolRoute struct {
 	Method, Pattern string
 }
@@ -86,4 +90,5 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_judgecarry_contexts":       {{Method: http.MethodPost, Pattern: "/api/v2/judgecarry/contexts"}},
 	"dispatch_judgecarry_shared":         {{Method: http.MethodPost, Pattern: "/api/v2/judgecarry/shared"}},
 	"dispatch_judgecarry_flows":          {{Method: http.MethodPost, Pattern: "/api/v2/judgecarry/flows"}},
+	"dispatch_judgecarry_notice":         {{Method: http.MethodPost, Pattern: "/api/v2/judgecarry/notice"}},
 }

@@ -10,10 +10,7 @@ import (
 func (s *server) handleShared(w http.ResponseWriter, r *http.Request) {
 	notifyWatchers(r.Method)
 	notifyFollowers(r.Method)
-	notice := &watchNotice{}
-	notice.notify(r.Method)
 	for _, err := range []error{
-		notice.failed,
 		sharedConditional(r.Method),
 		followerRefusal(r.Method),
 	} {
@@ -27,8 +24,6 @@ func (s *server) handleShared(w http.ResponseWriter, r *http.Request) {
 func (s *server) judgeShared(input string) (*ruleAtCall, error) {
 	notifyWatchers(input)
 	notifyFollowers(input)
-	notice := &watchNotice{}
-	notice.notify(input)
 	if err := sharedConditional(input); err != nil {
 		return nil, err
 	}
@@ -91,8 +86,8 @@ type watchNotice struct {
 	failed error
 }
 
-// The shared drop stores the rule's error in a field of its receiver, which the handler returns.
-// corpus: judgecarry/shared-drop-leaks-field
+// The shared drop stores the rule's error in a field of its receiver, which a write answers.
+// corpus+: sink/notice-field-answered
 func (n *watchNotice) notify(state string) {
 	if err := leakedWatchRefusal(state); err != nil {
 		slog.Warn("the watchers were not told of the write", "err", err)
@@ -105,4 +100,19 @@ func leakedWatchRefusal(state string) error {
 		return errorf(apicode.ProjectScope, "the watchers' project is muted")
 	}
 	return nil
+}
+
+// corpus: sink/notice-field-answered
+func (s *server) handleNotice(w http.ResponseWriter, r *http.Request) {
+	notice := &watchNotice{}
+	notice.notify(r.Method)
+	if notice.failed != nil {
+		s.writeHandlerError(w, r, notice.failed)
+	}
+}
+
+func (s *server) judgeNotice(input string) (*ruleAtCall, error) {
+	notice := &watchNotice{}
+	notice.notify(input)
+	return nil, nil
 }

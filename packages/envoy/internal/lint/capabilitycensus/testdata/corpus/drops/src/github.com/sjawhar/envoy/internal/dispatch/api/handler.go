@@ -14,8 +14,6 @@ func (s *server) handleDrops(w http.ResponseWriter, r *http.Request) {
 	text := r.Method
 	ctx := r.Context()
 	holder := &requestHolder{w: w, r: r}
-	var kept error
-	var concrete *plantstore.ForeignError
 	_ = countLogged(ctx, text)
 	_ = settleError(text)
 	_ = settleCode(text)
@@ -50,31 +48,17 @@ func (s *server) handleDrops(w http.ResponseWriter, r *http.Request) {
 	_ = s.settleMethodValue(1)
 	_ = s.settleThrough(1)
 	_ = trees.countChannel(text)
-	_ = trees.countField(text)
-	_ = countPackageVar(text)
+	_ = countNode(text)
 	_, _ = settleThroughChannel(text)
 	if _, err := scanPage(text); err != nil {
 		slog.Warn("scan the page", "error", err)
 	}
 	_ = settleThroughCallback(text, func(err error) { slog.Warn("settle the count", "error", err) })
 	_ = settleLoggedBeneath(text)
-	_ = countPointer(text, &kept)
-	_ = countCaptured(text)
 	_ = countPanics(text)
-	_ = countReported(text)
-	_ = countConcrete(text, &concrete)
-	_ = countGoCaptured(text)
 	_ = countGoChannel(text)
-	_ = countWaitGroup(text)
-	_ = trees.countSwapped(text)
-	_ = countMapAlias(text)
-	_ = countGoroutineStore(text)
 	_ = countIntoHolder(holder, text)
 	_ = s.countIntoWriter(holder, text)
-	_ = countIntoSlice(text, make([]error, 1))
-	_ = trees.countReceiverMapAlias(text)
-	_ = trees.countMapKey(text)
-	_ = trees.countMapLiteralKey(text)
 }
 
 func (s *server) judgeDrops(input string) (*ruleAtCall, error) { return nil, nil }

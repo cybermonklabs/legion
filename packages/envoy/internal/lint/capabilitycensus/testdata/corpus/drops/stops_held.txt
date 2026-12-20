@@ -1,19 +1,9 @@
 route POST /api/v2/drops/main api.settleRouted	caller api.server.handleDrops	1
-walk api.countCaptured	caller api.server.handleDrops	1
-walk api.countConcrete	api.countConcrete 403 PROJECT_SCOPE	1
-walk api.countConcrete	caller api.server.handleDrops	1
-walk api.countGoCaptured	caller api.server.handleDrops	1
 walk api.countGoChannel	caller api.server.handleDrops	1
-walk api.countGoroutineStore	caller api.server.handleDrops	1
 walk api.countIntoHolder	caller api.server.handleDrops	1
-walk api.countIntoSlice	caller api.server.handleDrops	1
 walk api.countLogged	caller api.server.handleDrops	1
-walk api.countMapAlias	caller api.server.handleDrops	1
-walk api.countPackageVar	caller api.server.handleDrops	1
+walk api.countNode	caller api.server.handleDrops	1
 walk api.countPanics	caller api.server.handleDrops	1
-walk api.countPointer	caller api.server.handleDrops	1
-walk api.countReported	caller api.server.handleDrops	1
-walk api.countWaitGroup	caller api.server.handleDrops	1
 walk api.readBlocks	caller api.server.handleDrops	1
 walk api.scanPage	api.scanPage 413 REQUEST_TOO_LARGE	1
 walk api.scanPage	caller api.server.handleDrops	1
@@ -73,11 +63,6 @@ walk api.settleWithCallback	caller api.server.handleDrops	1
 walk api.settleWithChannel	caller api.server.handleDrops	1
 walk api.settleWriter	caller api.server.handleDrops	1
 walk api.treeStore.countChannel	caller api.server.handleDrops	1
-walk api.treeStore.countField	caller api.server.handleDrops	1
-walk api.treeStore.countMapKey	caller api.server.handleDrops	1
-walk api.treeStore.countMapLiteralKey	caller api.server.handleDrops	1
-walk api.treeStore.countReceiverMapAlias	caller api.server.handleDrops	1
-walk api.treeStore.countSwapped	caller api.server.handleDrops	1
 walk plantstore.Store.Settle	caller api.server.handleDrops	1
 walk plantstore.Store.Settle	plantstore.Store.Settle 403 PROJECT_SCOPE	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1

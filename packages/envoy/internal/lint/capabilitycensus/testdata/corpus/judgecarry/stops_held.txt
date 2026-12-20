@@ -7,8 +7,8 @@ walk api.notifyWatchers	api.watchRefusal 403 PROJECT_SCOPE	1
 walk api.notifyWatchers	caller api.server.handleShared	1
 walk api.notifyWatchers	caller api.server.judgeShared	1
 walk api.watchNotice.notify	api.leakedWatchRefusal 403 PROJECT_SCOPE	1
-walk api.watchNotice.notify	caller api.server.handleShared	1
-walk api.watchNotice.notify	caller api.server.judgeShared	1
+walk api.watchNotice.notify	caller api.server.handleNotice	1
+walk api.watchNotice.notify	caller api.server.judgeNotice	1
 writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
 writer api.server.writeHandlerError	api.server.writeHandlerError 400 INVALID_BODY	1
 writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1

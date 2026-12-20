@@ -94,6 +94,7 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/judgecarry/contexts", (*server).judgeContexts)
 	declareCapabilityJudge("POST /api/v2/judgecarry/shared", (*server).judgeShared)
 	declareCapabilityJudge("POST /api/v2/judgecarry/flows", (*server).judgeFlows)
+	declareCapabilityJudge("POST /api/v2/judgecarry/notice", (*server).judgeNotice)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
