@@ -26,8 +26,9 @@ open Workflow Progress Close Stalls
 /-- The statement `close_verifying` proves of the copy, read over any step: every wait for a verifying that a close
 meeting its contract leaves has a task that verifies. -/
 def CloseLeavesVerifier (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (tm : Core.Time) (mid post : List Act), Inv s → Inv (closeFact stepFn s tm mid post) →
-    CloseOK stepFn tm mid post s → VerifyingStands (closeFact stepFn s tm mid post)
+  ∀ (s : State) (tm : Core.Time) (mid post : List Act), Progress.Inv s →
+    Progress.Inv (Progress.closeFact stepFn s tm mid post) → Progress.CloseOK stepFn tm mid post s →
+    Close.VerifyingStands (Progress.closeFact stepFn s tm mid post)
 
 /-- Task `a` implements at place 1 and attests itself at its test, place 2; it passed at `h1`, its own head read, and
 waits for the verifying that held it. -/
@@ -52,12 +53,13 @@ def forgetsRelease (s : State) (e : Event) : State × List Effect :=
   if s = heldNoVerifier ∧ e = settleEvent then (heldNoVerifier, []) else step s e
 
 /-- The plant's close at `heldNoVerifier` leaves it as it was: `a` still waits for a verifying. -/
-theorem plant_close : closeFact forgetsRelease heldNoVerifier 300 [] [] = heldNoVerifier := by decide +kernel
+theorem plant_close : Progress.closeFact forgetsRelease heldNoVerifier 300 [] [] = heldNoVerifier := by
+  decide +kernel
 
-theorem held_inv : Inv heldNoVerifier := by inv_dec (fun _ => 0)
+theorem held_inv : Progress.Inv heldNoVerifier := by inv_dec (fun _ => 0)
 
 /-- The plant's close meets its contract: its `Settle` mints nothing and its `AgentAvailable` mints ids above 0. -/
-theorem plant_ok : CloseOK forgetsRelease 300 [] [] heldNoVerifier :=
+theorem plant_ok : Progress.CloseOK forgetsRelease 300 [] [] heldNoVerifier :=
   ⟨by decide +kernel, rfl, by decide +kernel, rfl, trivial⟩
 
 /-- **The fault**: the plant's close keeps the invariant and meets its contract, and leaves `a` waiting for a verifying
@@ -66,21 +68,22 @@ theorem refutes : ¬ CloseLeavesVerifier forgetsRelease := by
   intro h
   have hv := h heldNoVerifier 300 [] [] held_inv (by rw [plant_close]; exact held_inv) plant_ok
   rw [plant_close] at hv
-  have hn : ¬ VerifyingStands heldNoVerifier := by
-    unfold VerifyingStands
+  have hn : ¬ Close.VerifyingStands heldNoVerifier := by
+    unfold Close.VerifyingStands
     decide +kernel
   exact hn hv
 
 /-- **The control**: the copy meets the statement over every close (`close_verifying`). -/
-theorem control : CloseLeavesVerifier step := fun s tm mid post hs hS hM => close_verifying s tm mid post hs hS hM
+theorem control : CloseLeavesVerifier step := fun s tm mid post hs hS hM =>
+  Close.close_verifying s tm mid post hs hS hM
 
 /-- The control at the same state: the copy's settle differs from the plant only by the release, which leaves `a`
 waiting for nothing, and the copy's close leaves every wait for a verifying with a task that verifies. -/
 theorem copy_releases :
     (step heldNoVerifier settleEvent).1.tasks = [{ heldTask with wait := "" }] ∧
-      VerifyingStands (closeFact step heldNoVerifier 300 [] []) := by
+      Close.VerifyingStands (Progress.closeFact step heldNoVerifier 300 [] []) := by
   refine ⟨by decide +kernel, ?_⟩
-  unfold VerifyingStands
+  unfold Close.VerifyingStands
   decide +kernel
 
 /-- info: 'Workflow.Faults.ReleaseForgotten.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
