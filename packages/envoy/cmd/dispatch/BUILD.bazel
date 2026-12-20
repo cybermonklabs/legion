@@ -321,6 +321,15 @@ go_binary(
     x_defs = {"main.buildCommit": _STAMPED["dispatch_test_nats_down"][1]},
 )
 
+# keep
+go_binary(
+    name = "dispatch_test_worker_alone",
+    embed = [":dispatch_lib"],
+    race = "off",
+    visibility = ["//packages/envoy:__pkg__"],
+    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_worker_alone"][1]},
+)
+
 # dispatch_test's data, which event_store_containers_test takes too, beside the store image
 # helper: a part given data takes none of its base's (go_test_part).
 _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
@@ -331,6 +340,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     ":dispatch_test_merge_group_cancel",
     ":dispatch_test_nats_down",
     ":dispatch_test_plain",
+    ":dispatch_test_worker_alone",
     # The merge bot runtime's GitHub stand-in admits the dispatch inputs it declares
     # (merge_bot_runtime_inputs_test.go), and a staging control mutates it
     # (merge_bot_runtime_control_anchors_test.go).
@@ -361,15 +371,6 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
 ]
 
-# keep
-go_binary(
-    name = "dispatch_test_worker_alone",
-    embed = [":dispatch_lib"],
-    race = "off",
-    visibility = ["//packages/envoy:__pkg__"],
-    x_defs = {"main.buildCommit": _STAMPED["dispatch_test_worker_alone"][1]},
-)
-
 go_test(
     name = "dispatch_test",
     timeout = "eternal",  # keep
@@ -383,7 +384,7 @@ go_test(
         "-test.skip",
         anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
     ],  # keep
-    data = _DISPATCH_TEST_DATA + [":dispatch_test_worker_alone"],  # keep
+    data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
     embed = [":dispatch_lib"],
     # Every build of a command its tests ask cmdtest for is a declared binary (_TEST_BINARIES), so

@@ -25,43 +25,33 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 		"POST "+githubLinkStartPath, "GET "+githubLinkCallbackPath, "GET "+githubLinkCompletePath, "POST "+githubLinkCompletePath,
 		"POST "+cspReportsRoute, "/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
 	)
+	// Which test hooks exist is api's own list: the routes they add are the difference of two mounts
+	// of every role, so this test holds where they mount, not which hooks api has.
+	hookPatterns := extraPatterns(mountedPatterns(t, roleTestContext(t, true), roles.All), mountedPatterns(t, roleTestContext(t, false), roles.All))
+	if len(hookPatterns) == 0 {
+		t.Fatal("turning the test hooks on mounts no route")
+	}
+	for _, pattern := range hookPatterns {
+		if !strings.Contains(pattern, "_test") {
+			t.Errorf("turning the test hooks on mounts %q, which is no test hook's route", pattern)
+		}
+	}
 	for set := roles.Set(1); set <= roles.All; set++ {
 		for _, hooks := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/hooks=%t", set, hooks), func(t *testing.T) {
-				people := newMemoryPeople()
-				sessions := &memorySessionStore{}
-				webDist := t.TempDir()
-				if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("the SPA shell"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
-					SigningKey: testSigningKey, People: people, Sessions: sessions,
-					Identity:  identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
-					ServerURL: devSignInOrigin, WebDistDir: webDist, DevSignIn: true,
-					Lifetime: t.Context(), TestHooksEnabled: hooks,
-				}))
-				if err != nil {
-					t.Fatal(err)
-				}
-				mux := &routing.RecordingMux{}
-				_, background := mount(ctx, mux, set)
-				cleanupRouterBackground(t, background)
+				ctx := roleTestContext(t, hooks)
 				var want []string
 				if set.Has(roles.API) {
 					want = append(want, apiPatterns...)
 					if hooks {
-						want = append(want, testHookPatterns()...)
+						want = append(want, hookPatterns...)
 					}
 				}
 				if set.Has(roles.Rooms) {
 					want = append(want, "GET /ws/doc/{room}")
 				}
-				var patterns []string
-				for _, mounted := range mux.Mounts {
-					patterns = append(patterns, mounted.Pattern)
-				}
+				patterns := mountedPatterns(t, ctx, set)
 				slices.Sort(want)
-				slices.Sort(patterns)
 				if !slices.Equal(patterns, want) {
 					t.Errorf("unexpected patterns: %q; missing patterns: %q", extraPatterns(patterns, want), extraPatterns(want, patterns))
 				}
@@ -88,6 +78,42 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 	}
 }
 
+// roleTestContext is the app context of a router test that mounts its roles, with the test hooks
+// on or off.
+func roleTestContext(t *testing.T, hooks bool) *AppContext {
+	t.Helper()
+	people := newMemoryPeople()
+	sessions := &memorySessionStore{}
+	webDist := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webDist, "index.html"), []byte("the SPA shell"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, err := BuildAppContext(withDocuments(t, AppContextOptions{
+		SigningKey: testSigningKey, People: people, Sessions: sessions,
+		Identity:  identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
+		ServerURL: devSignInOrigin, WebDistDir: webDist, DevSignIn: true,
+		Lifetime: t.Context(), TestHooksEnabled: hooks,
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ctx
+}
+
+// mountedPatterns is the sorted patterns a mount of set registers on ctx.
+func mountedPatterns(t *testing.T, ctx *AppContext, set roles.Set) []string {
+	t.Helper()
+	mux := &routing.RecordingMux{}
+	_, background := mount(ctx, mux, set)
+	cleanupRouterBackground(t, background)
+	var patterns []string
+	for _, mounted := range mux.Mounts {
+		patterns = append(patterns, mounted.Pattern)
+	}
+	slices.Sort(patterns)
+	return patterns
+}
+
 func apiTablePatterns(t *testing.T) []string {
 	t.Helper()
 	type entry struct{ Method, Path string }
@@ -104,44 +130,6 @@ func apiTablePatterns(t *testing.T) []string {
 		for _, row := range slices.Concat(index.Routes, index.Items) {
 			patterns = append(patterns, row.Method+" "+row.Path)
 		}
-	}
-	return patterns
-}
-
-func testHookPatterns() []string {
-	v1 := []string{
-		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		"GET /api/v1/artifacts/{id}/_test/ask-attributes",
-		"POST /api/v1/artifacts/{id}/_test/block-cut",
-		"POST /api/v1/artifacts/{id}/_test/emptied-task",
-		"POST /api/v1/artifacts/{id}/_test/hold-persistence",
-		"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-		"POST /api/v1/artifacts/{id}/_test/newer-content",
-		"POST /api/v1/artifacts/{id}/_test/outside-schema",
-		"GET /api/v1/artifacts/{id}/_test/room-counters",
-		"POST /api/v1/artifacts/{id}/_test/stored-version",
-		"GET /api/v1/artifacts/{id}/_test/yjs-state",
-		"POST /api/v1/artifacts/_test/quiesce",
-		"GET /api/v1/artifacts/_test/rooms",
-		"POST /api/v1/artifacts/_test/schema-recheck",
-		"POST /api/v1/github/_test/age",
-		"GET /api/v1/github/_test/authority",
-		"POST /api/v1/issues/{key}/_test/ask-repair",
-		"GET /api/v1/issues/_test/task-progress-worker",
-		"DELETE /api/v1/issues/_test/task-progress-worker/pause",
-		"PUT /api/v1/issues/_test/task-progress-worker/pause",
-		"POST /api/v1/live/_test/disconnect",
-		"POST /api/v1/live/_test/rotate",
-		"GET /api/v1/messages/_test/queued",
-		"POST /api/v1/settings/new-issue/_test",
-		"POST /api/v1/writes/_test/slow",
-	}
-	patterns := slices.Clone(v1)
-	for _, row := range v1 {
-		v2 := strings.Replace(row, "/_test", "", 1)
-		patterns = append(patterns, strings.Replace(v2, "/api/v1", "/api/v2/_test", 1))
 	}
 	return patterns
 }

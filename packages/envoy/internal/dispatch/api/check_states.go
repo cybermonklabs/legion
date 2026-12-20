@@ -1219,8 +1219,8 @@ func noResultYet(state checkStateAt) bool {
 // The event of a row the backlog holds as it is (checkStatesBacklog), whose state the settle still
 // computes, is quiet, and the commit drops the issue from the backlog; so is the event of a state
 // of no result yet (noResultYet) on a head that held no state, or where the check's row already
-// held no result. It answers the events, which
-// the caller publishes once the transaction has committed.
+// held no result. It answers the events, which the caller publishes once the transaction has
+// committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
