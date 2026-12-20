@@ -38,6 +38,7 @@ cp -L "$$work/node_modules/typescript/lib/typescript.js" $@
 # index, built from its declared source files.
 bun_test(
     name = "service_test",
+    timeout = "moderate",  # holds its 300 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["service.test.ts"],
     before = 'printf "%s %s\\n" "$(printf ran)" "$LEGION_TEST_NATS_URL" > bazel/bun/before.out',
     deadline = 300,
@@ -55,6 +56,7 @@ bun_test(
 # deadline.sh's, so its copy holds deadline.sh, which its tracked list names.
 bun_test(
     name = "git_index_deadline_test",
+    timeout = "moderate",  # holds its 120 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["git-index-deadline.test.ts"],
     deadline = 120,
     git_index = True,

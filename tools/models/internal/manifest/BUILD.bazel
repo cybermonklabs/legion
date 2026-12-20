@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "manifest_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "depth_budget_test.go",
         "entries_test.go",

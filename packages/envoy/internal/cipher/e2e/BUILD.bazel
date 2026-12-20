@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "e2e_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "e2e_test.go",
         "groups_e2e_test.go",

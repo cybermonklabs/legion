@@ -100,6 +100,7 @@ step_test(
 # keep
 step_test(
     name = "formal_model_airlock",
+    timeout = "eternal",  # holds its 1500 s deadline (.github/scripts/deadline_timeouts.py)
     command = [
         "bash",
         "tests/models/matrix-leg.sh",

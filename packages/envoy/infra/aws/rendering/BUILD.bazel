@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "rendering_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "listener_test.go",
         "metricfilters_test.go",

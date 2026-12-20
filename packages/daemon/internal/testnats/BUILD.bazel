@@ -36,6 +36,7 @@ _CONTAINER_TESTS = [
 
 go_test(
     name = "testnats_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "container_test.go",
         "inprocess_hooked_test.go",
@@ -71,6 +72,7 @@ go_test(
 # external test inherits where the runner exports it.
 go_test_part(
     name = "testnats_container_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     of = "testnats_test",
     args = [
         "-test.run",

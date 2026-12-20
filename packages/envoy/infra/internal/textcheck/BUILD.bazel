@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "textcheck_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "core_imports_test.go",
         "gcp_imports_test.go",

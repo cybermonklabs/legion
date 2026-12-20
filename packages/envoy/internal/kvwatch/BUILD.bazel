@@ -26,6 +26,7 @@ go_library(
 
 go_test(
     name = "kvwatch_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "abandoned_watch_test.go",
         "callers_loss_recovery_test.go",

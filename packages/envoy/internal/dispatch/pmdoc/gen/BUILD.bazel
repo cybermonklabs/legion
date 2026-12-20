@@ -8,6 +8,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # packages/proof-editor/tests/live-paste.ts and the helpers that module imports.
 bun_script_test(
     name = "check",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     data = glob(["**"]) + [
         "//packages/envoy/internal/dispatch/pmdoc:gen_check_inputs",
         "//packages/proof-editor:reads_pmdoc_gen",
@@ -27,6 +28,7 @@ bun_script_test(
 # packages/proof-editor/tests/live-paste.ts, which no entry exports, by its path.
 bun_script_test(
     name = "typecheck",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     command = [
         "bun",
         "x",
@@ -64,6 +66,7 @@ exports_files(
 # Job test-x86_64: differential.sh's refusals of the no-base fact, before it needs a checkout.
 harness_test(
     name = "differential_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     src = "differential.test.sh",
     data = ["differential.sh"],
     deadline = 600,

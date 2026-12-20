@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "runnerlog_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["runnerlog_test.go"],
     deadline = 600,  # keep
     embed = [":runnerlog"],

@@ -28,18 +28,21 @@ def narrow_contract_tests():
     )
     go_test(
         name = "wrapped_reader_test",
+        timeout = "moderate",  # holds its 120 s deadline (.github/scripts/deadline_timeouts.py)
         srcs = ["reader_test.go"],
         args = ["-test.run", _READER],
         deadline = 120,
     )
     go_test_part(
         name = "part_reader_test",
+        timeout = "moderate",  # holds its 120 s deadline (.github/scripts/deadline_timeouts.py)
         of = "wrapped_reader_test",
         args = ["-test.run", _READER],
         data = ["testdata/fixture.txt"],
     )
     go_test_part(
         name = "inherited_part_test",
+        timeout = "moderate",  # holds its 120 s deadline (.github/scripts/deadline_timeouts.py)
         of = "wrapped_reader_test",
         args = ["-test.run", _READER],
     )
@@ -62,12 +65,14 @@ def narrow_contract_tests():
     )
     go_test_part(
         name = "declared_part_test",
+        timeout = "moderate",  # holds its 120 s deadline (.github/scripts/deadline_timeouts.py)
         of = "wrapped_reader_test",
         args = ["-test.run", "^TestDeclaredBuildFileAndDocument$$"],
         data = [":all_files"],
     )
     go_test(
         name = "shared_reader_test",
+        timeout = "moderate",  # holds its 120 s deadline (.github/scripts/deadline_timeouts.py)
         srcs = ["reader_test.go"],
         args = ["-test.run", _READER],
         deadline = 120,
@@ -75,6 +80,7 @@ def narrow_contract_tests():
     )
     go_test_part(
         name = "shared_part_test",
+        timeout = "moderate",  # holds its 120 s deadline (.github/scripts/deadline_timeouts.py)
         of = "shared_reader_test",
         args = ["-test.run", _READER],
         shared = True,

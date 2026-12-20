@@ -8,6 +8,7 @@ load("//bazel/go:defs.bzl", "go_test")
 # the check against a base (registry_test.go says why).
 go_test(
     name = "registry_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "registry_test.go",
         "report_test.go",

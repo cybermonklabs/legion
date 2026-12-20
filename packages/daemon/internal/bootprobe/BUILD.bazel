@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "bootprobe_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["bootprobe_test.go"],
     deadline = 900,  # keep
     embed = [":bootprobe"],

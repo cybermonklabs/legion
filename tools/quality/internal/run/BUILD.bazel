@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "run_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "env_test.go",
         "run_test.go",

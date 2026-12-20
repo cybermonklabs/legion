@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "storetest_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "helpers_test.go",
         "invalid_template_test.go",

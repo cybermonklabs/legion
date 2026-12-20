@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "stream_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "conn_test.go",
         "helpers_test.go",

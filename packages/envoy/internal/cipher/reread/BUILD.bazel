@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "reread_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = ["reread_test.go"],
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep

@@ -30,6 +30,7 @@ go_binary(
 
 go_test(
     name = "models_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "buildgo_test.go",
         "ci_test.go",

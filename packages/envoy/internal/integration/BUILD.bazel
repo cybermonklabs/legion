@@ -2,6 +2,7 @@ load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
     name = "integration_test",
+    timeout = "long",  # holds its 360 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "bucket_replicas_test.go",
         "delivery_test.go",

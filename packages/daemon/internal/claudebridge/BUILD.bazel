@@ -30,6 +30,7 @@ go_library(
 
 go_test(
     name = "claudebridge_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "background_result_test.go",
         "bridge_stop_test.go",

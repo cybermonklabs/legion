@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "notes_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "notes_test.go",
         "parallel_rule_test.go",

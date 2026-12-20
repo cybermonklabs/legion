@@ -15,6 +15,7 @@ go_library(
 
 go_test(
     name = "render_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["render_test.go"],
     deadline = 1800,  # keep
     race = "on",  # keep

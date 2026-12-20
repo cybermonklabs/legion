@@ -1,0 +1,151 @@
+"""Tests of deadline_timeouts.py over fixture answers of `bazel query //...` (RuleGraph's
+streamed_jsonproto) and a stand-in Bazel whose query fails.
+Run from its directory: python3 -m unittest -v deadline_timeouts_test"""
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import deadline_timeouts
+
+
+def rule(label, deadline=None, timeout=None, size=None, tags=(), kind="sh_test", default_timeout=None):
+    """One rule as the query prints it. default_timeout is a timeout Bazel prints that the rule does not set."""
+    tags = list(tags) + ([f"deadline:{deadline}"] if deadline is not None else [])
+    attributes = [{"name": "tags", "stringListValue": tags}]
+    if timeout is not None:
+        attributes.append({"name": "timeout", "stringValue": timeout, "explicitlySpecified": True})
+    elif default_timeout is not None:
+        attributes.append({"name": "timeout", "stringValue": default_timeout, "explicitlySpecified": False})
+    if size is not None:
+        attributes.append({"name": "size", "stringValue": size, "explicitlySpecified": True})
+    return {"type": "RULE", "rule": {"name": label, "ruleClass": kind, "attribute": attributes}}
+
+
+class DeadlineTimeoutsTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+
+    def run_check(self, rules=None, argv=None):
+        if argv is None:
+            answer = self.root / "rules.jsonl"
+            answer.write_text("".join(json.dumps(r) + "\n" for r in rules))
+            argv = ["--rules", str(answer)]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            status = deadline_timeouts.main(argv)
+        return status, out.getvalue(), err.getvalue()
+
+    def test_timeouts_that_hold_their_deadlines_pass(self):
+        status, out, _ = self.run_check([
+            rule("//a:long_test", deadline=900, timeout="long"),
+            rule("//a:eternal_test", deadline=4200, timeout="eternal"),
+            rule("//a:plain_test", timeout="short"),
+        ])
+        self.assertEqual(status, 0, out)
+        self.assertIn("each of the 2 tests with a deadline runs under a timeout that holds it", out)
+
+    def test_a_deadline_equal_to_its_timeouts_seconds_passes(self):
+        status, out, _ = self.run_check([rule("//a:edge_test", deadline=300, timeout="moderate")])
+        self.assertEqual(status, 0, out)
+
+    def test_a_deadline_longer_than_its_timeout_fails_by_name(self):
+        # The test macros give a test whose call gives no timeout the one it runs under: short.
+        status, out, _ = self.run_check([
+            rule("//a:held_test", deadline=900, timeout="long"),
+            rule("//a:cut_test", deadline=900, timeout="short"),
+            rule("//a:manual_test", deadline=120, timeout="short", tags=["manual"]),
+        ])
+        self.assertEqual(status, 1, out)
+        self.assertIn('::error:://a:cut_test: its deadline of 900 s is longer than its timeout short (60 s), so '
+                      'Bazel ends it before its deadline: give it timeout = "long"', out)
+        self.assertIn('::error:://a:manual_test: its deadline of 120 s is longer than its timeout short (60 s)', out)
+        self.assertNotIn("//a:held_test", out)
+        self.assertIn("2 of the 3 tests with a deadline run under a timeout shorter than it", out)
+
+    def test_a_size_gives_the_timeout_where_no_timeout_is_set(self):
+        status, out, _ = self.run_check([
+            rule("//a:large_test", deadline=900, size="large"),
+            rule("//a:small_test", deadline=120, size="small"),
+        ])
+        self.assertEqual(status, 1, out)
+        self.assertIn('//a:small_test: its deadline of 120 s is longer than its timeout short (60 s), so Bazel ends '
+                      'it before its deadline: give it timeout = "moderate"', out)
+        self.assertNotIn("//a:large_test", out)
+
+    def test_a_rule_that_sets_neither_runs_under_bazels_moderate(self):
+        # Bazel prints a timeout the rule does not set; the check reads the one Bazel applies.
+        status, out, _ = self.run_check([
+            rule("//a:fits_test", deadline=300, default_timeout="short"),
+            rule("//a:over_test", deadline=301),
+        ])
+        self.assertEqual(status, 1, out)
+        self.assertIn('//a:over_test: its deadline of 301 s is longer than its timeout moderate (300 s), so Bazel '
+                      'ends it before its deadline: give it timeout = "long"', out)
+        self.assertNotIn("//a:fits_test", out)
+
+    def test_a_deadline_no_category_holds_fails_naming_the_longest(self):
+        status, out, _ = self.run_check([rule("//a:endless_test", deadline=5000, timeout="eternal")])
+        self.assertEqual(status, 1, out)
+        self.assertIn("//a:endless_test: its deadline of 5000 s is longer than its timeout eternal (4200 s), so Bazel "
+                      "ends it before its deadline: no category holds it: give it a deadline of at most 4200 s", out)
+
+    def test_rules_that_are_no_test_or_carry_no_deadline_are_not_read(self):
+        status, out, _ = self.run_check([
+            rule("//a:files", deadline=900, timeout="short", kind="filegroup"),
+            rule("//a:undated_test", timeout="short"),
+            rule("//a:dated_test", deadline=60, timeout="short"),
+        ])
+        self.assertEqual(status, 0, out)
+        self.assertIn("each of the 1 tests with a deadline", out)
+
+    def test_a_macro_fixture_tagged_deadline_cut_is_not_read(self):
+        status, out, _ = self.run_check([
+            rule("//a:cut_fixture_test", deadline=120, timeout="short", tags=["deadline-cut"]),
+            rule("//a:held_test", deadline=120, timeout="moderate"),
+        ])
+        self.assertEqual(status, 0, out)
+        self.assertIn("each of the 1 tests with a deadline runs under a timeout that holds it; 1 deadline-cut "
+                      "fixture(s) not read", out)
+        status, _, err = self.run_check([rule("//a:cut_fixture_test", deadline=120, timeout="short",
+                                              tags=["deadline-cut"])])
+        self.assertEqual(status, 2)
+        self.assertIn("UNKNOWN", err)
+
+    def test_an_unreadable_deadline_fails_as_unreadable(self):
+        for tags in (["deadline:900", "deadline:60"], ["deadline:soon"], ["deadline:0"]):
+            with self.subTest(tags=tags):
+                status, _, err = self.run_check([rule("//a:odd_test", timeout="long", tags=tags)])
+                self.assertEqual(status, 2)
+                self.assertIn("//a:odd_test carries the deadline tags", err)
+
+    def test_an_answer_with_no_deadline_is_unknown_not_a_pass(self):
+        status, out, err = self.run_check([rule("//a:undated_test", timeout="short")])
+        self.assertEqual(status, 2, out)
+        self.assertIn("UNKNOWN: no test of the 1 rules in the answer carries a deadline:<seconds> tag", err)
+
+    def test_a_failed_query_fails(self):
+        bazel = self.root / "bazel"
+        bazel.write_text("#!/bin/sh\necho 'ERROR: no workspace here' >&2\nexit 7\n")
+        bazel.chmod(0o755)
+        with mock.patch.dict(os.environ, {"BAZEL": str(bazel)}):
+            status, _, err = self.run_check(argv=["--rules", str(self.root / "absent.jsonl")])
+        self.assertEqual(status, 2)
+        self.assertIn("bazel query //... failed, so no test's timeout was compared with its deadline: "
+                      "ERROR: no workspace here", err)
+
+    def test_usage(self):
+        status, _, err = self.run_check(argv=["--bogus"])
+        self.assertEqual(status, 2)
+        self.assertIn("usage: deadline_timeouts.py [--rules FILE]", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

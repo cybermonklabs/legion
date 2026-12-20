@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "shimwire_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "agentpreload_test.go",
         "chunks_test.go",

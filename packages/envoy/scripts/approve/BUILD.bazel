@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "all_files")  # keep
 # scripts/approve/scan.ts`, which imports the broker client's DPoP signer by path.
 bun_test(
     name = "bun_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = glob(["*.test.ts"]),
     bun_args = ["scripts/approve/"],
     data = glob(

@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "provider_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "integers_test.go",
         "provider_test.go",

@@ -142,6 +142,26 @@ def ci_run_targets():
         ],
     )
 
+    # Job test-arm64: deadline_timeouts.py, the graph check that no test's deadline is longer than
+    # the timeout Bazel runs it under, over fixture answers of the graph's query: a timeout that
+    # holds the deadline, one whose seconds equal it, one shorter, a timeout a size implies, Bazel's
+    # default where a rule sets neither, a deadline no category holds, rules it does not read (a
+    # macro fixture tagged deadline-cut among them), an unreadable deadline, an answer with no
+    # deadline (UNKNOWN), and a failed query.
+    harness_test(
+        name = "deadline_timeouts_test",
+        src = "//bazel/sh:python-unittest.sh",
+        args = [
+            ".github/scripts",
+            "deadline_timeouts_test",
+        ],
+        data = [
+            "deadline_timeouts.py",
+            "deadline_timeouts_test.py",
+            "//bazel:bazel_patterns.py",
+        ],
+    )
+
     # Job test-arm64: the edited-migrations check's choice of base (fixture git remotes; no
     # GitHub), in checkouts the history step (fetch-main-history.sh) made whole, and its refusal of
     # a shallow one.

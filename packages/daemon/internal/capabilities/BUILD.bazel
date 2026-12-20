@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "capabilities_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "capabilities_test.go",
         "deployment_test.go",

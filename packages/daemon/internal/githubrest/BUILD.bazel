@@ -17,6 +17,7 @@ go_library(
 
 go_test(
     name = "githubrest_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "activity_test.go",
         "conditional_test.go",

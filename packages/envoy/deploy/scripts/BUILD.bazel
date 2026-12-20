@@ -29,6 +29,7 @@ filegroup(
 # files whose rules reach that directory are in its data.
 harness_test(
     name = "autodeploy_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     src = "autodeploy_test.sh",
     data = [
         ":files",
@@ -50,6 +51,7 @@ harness_test(
 # compose, which resolves the compose file): no-sandbox, requires-network, as above.
 harness_test(
     name = "up_dispatch_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     src = "up-dispatch_test.sh",
     data = [
         ":files",

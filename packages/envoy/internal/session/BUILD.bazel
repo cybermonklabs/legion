@@ -39,6 +39,7 @@ go_library(
 
 go_test(
     name = "session_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "bucket_age_test.go",
         "cache_test.go",
@@ -118,6 +119,7 @@ go_test(
 # keep
 go_test_part(
     name = "session_stale_bound_ten_runs_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     of = "session_test",
     args = [
         "-test.count=10",

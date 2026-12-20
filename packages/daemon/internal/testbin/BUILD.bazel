@@ -20,6 +20,7 @@ go_library(
 
 go_test(
     name = "testbin_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["testbin_test.go"],
     deadline = 900,  # keep
     embed = [":testbin"],

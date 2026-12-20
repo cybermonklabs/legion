@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "distinct_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["distinct_test.go"],
     # Its counting test runs a child `go test` of this package with coverage, with the declared go
     # and module proxy, in the tree of the files declared here (source_tree, testcheckout): this

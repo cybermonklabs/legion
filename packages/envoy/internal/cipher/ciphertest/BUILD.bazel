@@ -49,6 +49,7 @@ go_library(
 
 go_test(
     name = "ciphertest_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "rig_test.go",
         "store_check_test.go",

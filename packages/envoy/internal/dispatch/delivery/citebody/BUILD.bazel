@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "citebody_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["citebody_test.go"],
     deadline = 1800,  # keep
     embed = [":citebody"],

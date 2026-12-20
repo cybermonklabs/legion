@@ -325,6 +325,7 @@ harness_test(
 # and store files; no NATS server, ClickHouse or network).
 harness_test(
     name = "clickhouse_identity_rig_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     src = "clickhouse-identity-rig.test.sh",
     data = [":files"],
     deadline = 900,

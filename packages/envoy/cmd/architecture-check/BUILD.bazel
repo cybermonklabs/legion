@@ -20,6 +20,7 @@ go_binary(
 
 go_test(
     name = "architecture-check_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["main_test.go"],
     data = [
         ":architecture-check",  # keep

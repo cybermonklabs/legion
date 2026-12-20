@@ -25,6 +25,7 @@ go_binary(
 
 go_test(
     name = "ci-report_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "action_test.go",
         "helpers_test.go",

@@ -19,6 +19,7 @@ go_library(
 
 go_test(
     name = "natscred_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "export_test.go",
         "keeper_test.go",

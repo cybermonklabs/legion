@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "testdb_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "commit_faults_test.go",
         "drop_test.go",

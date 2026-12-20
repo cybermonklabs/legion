@@ -19,6 +19,7 @@ go_binary(
 
 go_test(
     name = "cipher-devrelay_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = ["main_test.go"],
     embed = [":cipher-devrelay_lib"],
     # Its tests use the Postgres server its services start (BROKER_TEST_DATABASE_URL).

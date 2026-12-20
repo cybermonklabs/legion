@@ -35,6 +35,7 @@ go_library(
 
 go_test(
     name = "seed_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "awsfake_test.go",
         "awsstore_test.go",
@@ -88,6 +89,7 @@ go_test(
 # keep
 go_tagged_test(
     name = "seed_natslive_test",
+    timeout = "eternal",  # holds its 1500 s deadline (.github/scripts/deadline_timeouts.py)
     of = "seed_test",
     deadline = 1500,
     env_inherit = ["TESTCONTAINERS_RYUK_DISABLED"],

@@ -12,6 +12,7 @@ go_library(
 
 go_test(
     name = "ghrepo_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "ghrepo_test.go",
         "renames_test.go",

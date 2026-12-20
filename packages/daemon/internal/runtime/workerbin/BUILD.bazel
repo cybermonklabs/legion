@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "workerbin_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "workerbin_fork_test.go",
         "workerbin_test.go",

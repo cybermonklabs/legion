@@ -233,6 +233,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "outbox_expects_reply_test",
+    timeout = "eternal",  # holds its 3600 s deadline (.github/scripts/deadline_timeouts.py)
     of = "outbox_test",
     args = [
         "-test.run",

@@ -54,6 +54,7 @@ go_library(
 
 go_test(
     name = "helper_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "broker_error_line_test.go",
         "broker_test.go",

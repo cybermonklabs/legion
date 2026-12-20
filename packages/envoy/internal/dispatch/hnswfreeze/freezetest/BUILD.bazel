@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "freezetest_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "horizon_test.go",
         "inventory_test.go",

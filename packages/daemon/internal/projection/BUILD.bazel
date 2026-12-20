@@ -28,6 +28,7 @@ go_library(
 
 go_test(
     name = "projection_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "admission_block_test.go",
         "assignments_test.go",

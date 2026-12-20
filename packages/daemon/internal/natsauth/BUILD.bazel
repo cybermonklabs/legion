@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "natsauth_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "authabort_test.go",
         "childenv_test.go",

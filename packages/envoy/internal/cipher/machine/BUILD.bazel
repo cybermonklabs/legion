@@ -32,6 +32,7 @@ go_library(
 
 go_test(
     name = "machine_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "decision_timing_test.go",
         "device_test.go",

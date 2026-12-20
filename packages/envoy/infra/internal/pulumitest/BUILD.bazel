@@ -25,6 +25,7 @@ go_library(
 
 go_test(
     name = "pulumitest_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "mocks_test.go",
         "pulumitest_test.go",

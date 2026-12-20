@@ -18,6 +18,7 @@ go_library(
 
 go_test(
     name = "measures_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "measures_test.go",
         "parts_test.go",

@@ -21,6 +21,7 @@ go_library(
 
 go_test(
     name = "projectaccess_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "export_test.go",
         "kept_project_test.go",

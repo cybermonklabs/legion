@@ -28,6 +28,7 @@ go_binary(
 
 go_test(
     name = "heldportwrapper_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "descendants_linux_test.go",
         "descendants_other_test.go",

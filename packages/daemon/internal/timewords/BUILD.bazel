@@ -9,6 +9,7 @@ go_library(
 
 go_test(
     name = "timewords_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["timewords_test.go"],
     deadline = 900,  # keep
     embed = [":timewords"],

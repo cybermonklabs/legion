@@ -27,6 +27,7 @@ go_library(
 
 go_test(
     name = "boot_test",
+    timeout = "moderate",  # storetest builds the template within the binary's deadline less 30s
     srcs = [
         "boundary_test.go",
         "config_kinds_test.go",

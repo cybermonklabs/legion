@@ -31,6 +31,7 @@ go_binary(
 
 go_test(
     name = "envoy-infra_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["main_test.go"],
     data = [
         ":envoy-infra",  # keep

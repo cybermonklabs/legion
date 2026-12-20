@@ -23,6 +23,7 @@ go_library(
 
 go_test(
     name = "transform_test",
+    timeout = "long",  # holds its 900 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "goextract_test.go",
         "rename_test.go",

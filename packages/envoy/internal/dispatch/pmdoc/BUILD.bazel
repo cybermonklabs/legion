@@ -333,6 +333,7 @@ go_test(
 # keep
 go_test_part(
     name = "pmdoc_web_fixture_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     of = "pmdoc_test",
     args = [
         "-test.run",
@@ -351,6 +352,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "pmdoc_tables_noinline_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     of = "pmdoc_test",
     args = [
         "-test.run",

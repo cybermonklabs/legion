@@ -16,6 +16,7 @@ go_binary(
 
 go_test(
     name = "dispatch-readme-guard_test",
+    timeout = "long",  # holds its 600 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = ["main_test.go"],
     data = glob(["testdata/**"]) + [
         "//packages/envoy/cmd/dispatch:README.md",  # keep

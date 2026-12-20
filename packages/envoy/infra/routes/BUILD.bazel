@@ -14,6 +14,7 @@ go_library(
 
 go_test(
     name = "routes_test",
+    timeout = "eternal",  # holds its 1800 s deadline (.github/scripts/deadline_timeouts.py)
     srcs = [
         "command_test.go",
         "export_test.go",
