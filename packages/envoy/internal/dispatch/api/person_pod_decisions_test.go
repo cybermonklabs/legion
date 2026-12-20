@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 
@@ -88,6 +89,79 @@ func TestPersonPodCannotMakeItsPersonsDecision(t *testing.T) {
 			}
 			if !c.repeat {
 				person("after the refusal")
+			}
+		})
+	}
+}
+
+// TestPersonPodKeepsItsSessionsOwnCloses: the close of an ask is refused a person's pod's token
+// only where it is the person's decision, the close of an approval request another session asked
+// for. What the pod's own session asked it may close, as any session may close its own ask, and an
+// ask that is no approval request any caller may close. So the pod retracts or resolves its own
+// approval request, retracts its own question, and resolves another session's question, each 200
+// and each leaving the ask closed.
+func TestPersonPodKeepsItsSessionsOwnCloses(t *testing.T) {
+	t.Parallel()
+	const (
+		ownApproval   = "its own approval request"
+		ownQuestion   = "its own question"
+		otherQuestion = "another session's question"
+	)
+	for _, c := range []struct {
+		name, opened, method, path string
+		body                       map[string]any
+	}{
+		{"retract its own approval request on /api/v1", ownApproval, http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "retracted", "reason": "Not needed."}},
+		{"retract its own approval request on /api/v2", ownApproval, http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "retracted", "reason": "Not needed."}},
+		{"resolve its own approval request on /api/v1", ownApproval, http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
+		{"retract its own question on /api/v1", ownQuestion, http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "retracted", "reason": "Not needed."}},
+		{"retract its own question on /api/v2", ownQuestion, http.MethodPut, "/api/v2/asks/%s/state", map[string]any{"state": "retracted", "reason": "Not needed."}},
+		{"resolve another session's question on /api/v1", otherQuestion, http.MethodPost, "/api/v1/asks/%s/resolve", map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBrokerTokenRig(t)
+			caller := newBrokerCaller(t)
+			pod := personScopedTokenAnswer(caller.jkt)
+			if c.opened == ownApproval {
+				pod = signInApproveAnswer(caller.jkt)
+			}
+			pod.PersonPod = true
+			rig.broker.Says("pod-token", pod)
+			issue := createInteractionIssue(t, rig.handler, "BRK", "An ask the pod may close", "A spec")
+			ask := ""
+			switch c.opened {
+			case ownApproval:
+				requested := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/approval-requests", "pod-token", map[string]any{}))
+				if requested.Code != http.StatusCreated {
+					t.Fatalf("the pod's own session requests approval = %d %s; want 201", requested.Code, requested.Body.String())
+				}
+				ask = decodeBody[struct {
+					Ask struct {
+						ID string `json:"id"`
+					} `json:"ask"`
+				}](t, requested).Ask.ID
+			case ownQuestion:
+				opened := rig.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", "pod-token", map[string]any{
+					"question": "Which option?",
+					"options":  []map[string]string{{"label": "Yes"}, {"label": "No"}},
+				}))
+				if opened.Code != http.StatusCreated {
+					t.Fatalf("the pod's own session asks a question = %d %s; want 201", opened.Code, opened.Body.String())
+				}
+				ask = decodeBody[struct {
+					ID string `json:"id"`
+				}](t, opened).ID
+			default:
+				ask = openAskAs(t, rig.handler, issue.Key, "session-asking", "Which option?")
+			}
+			closed := rig.serve(caller.presenting(t, c.method, fmt.Sprintf(c.path, ask), "pod-token", c.body))
+			if closed.Code != http.StatusOK {
+				t.Fatalf("the pod's %s = %d %s; want 200", c.name, closed.Code, closed.Body.String())
+			}
+			var state string
+			if err := rig.database.Pool.QueryRow(context.Background(), `select state from asks where id = $1`, ask).Scan(&state); err != nil || state != "resolved" {
+				t.Fatalf("%s after the pod's close is %q (%v), want resolved", c.opened, state, err)
 			}
 		})
 	}
