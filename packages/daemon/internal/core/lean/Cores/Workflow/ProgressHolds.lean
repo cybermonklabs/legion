@@ -269,7 +269,7 @@ theorem running_unheld {t : Task} (h : t.state = TaskRunning) : Unheld t := by
   decide
 
 /-- A held task is outside no part of `Ledger []`: it carries that it is held and waits for nothing
-(`Writes.carried_held`). Which stop it is `NoOwnerStop` says, and `Inv` keeps. -/
+(`Writes.carried_stopped`). Which stop it is `NoOwnerStop` says, and `Inv` keeps. -/
 theorem ledger_held {s : State} (h : Ledger [] s) {t : Task} (ht : t ∈ s.tasks) (hs : t.state = TaskHeld) :
     t.wait = "" := by
   rcases ((h t ht).2.2 List.not_mem_nil).2.1 with hw | ⟨hr, -⟩

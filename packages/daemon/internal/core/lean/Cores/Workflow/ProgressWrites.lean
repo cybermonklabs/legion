@@ -626,7 +626,7 @@ theorem carried_done {s : State} {t : Task} (hd : isDone t = true) (hw : t.wait 
 /-- A held task that waits for nothing carries what it must: it stands at no step, so it is at no merge and waits for
 no agent, and the stop ended its step's wait (`record.Postgres.StopTask` writes `step_wait` empty). Which stop it is
 `NoOwnerStop` says, not `Carried`. -/
-theorem carried_held {s : State} {t : Task} (hs : t.state = TaskHeld) (hw : t.wait = "") : Carried s t := by
+theorem carried_stopped {s : State} {t : Task} (hs : t.state = TaskHeld) (hw : t.wait = "") : Carried s t := by
   have hr : t.state ≠ TaskRunning := by rw [hs]; decide
   have hi : ¬ Idle t := fun h => hr h.1
   refine (carried_iff s t).2 ⟨?_, fun h => absurd h hi, fun h => absurd h hi, fun h => absurd h hr⟩
@@ -956,17 +956,17 @@ theorem writeKeeps : WriteKeeps := by
     exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
   | stopTask i hi _ =>
     -- The lost role's stop of a ready task: its task is held, waiting for nothing, and carries that
-    -- (`carried_held`); every other task stands as it stood.
+    -- (`carried_stopped`); every other task stands as it stood.
     exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
       (Writes.passedEnd_of_ne (fun hp => absurd (show (TaskHeld : TaskState) = TaskPassed from hp) (by decide)))
       (Writes.heldOwn_of_ne (fun ha => absurd (show ("" : String) = WaitAgent from ha) (by decide)))
-      (fun _ => Writes.carried_held rfl rfl) hL
+      (fun _ => Writes.carried_stopped rfl rfl) hL
   | keepLostStop i hi hs hw =>
-    -- The kept stop of a lost role: the task stays held, waiting for nothing, and carries that (`carried_held`).
+    -- The kept stop of a lost role: the task stays held, waiting for nothing, and carries that (`carried_stopped`).
     exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
       (Writes.passedEnd_of_ne (fun hp => absurd (hs.symm.trans hp) (by decide)))
       (Writes.heldOwn_of_ne (fun ha => absurd (hw.symm.trans ha) (by decide)))
-      (fun _ => Writes.carried_held hs hw) hL
+      (fun _ => Writes.carried_stopped hs hw) hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
