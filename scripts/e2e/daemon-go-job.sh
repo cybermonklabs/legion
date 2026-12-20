@@ -176,10 +176,13 @@ daemon_go_modules() {
   # The Go release the tested tree asks for, so a worker image with an older Go switches to it from
   # the cache and not from the module proxy. A client on that release downloads no toolchain above.
   if [ -f "$tree/go.work" ]; then
-    want=$(go work edit -json "$tree/go.work" | jq -r '.Toolchain.Name // ("go" + .Go)') || return 1
+    want=$(go work edit -json "$tree/go.work") || return 1
   else
-    want=$(go mod edit -json "$tree/${module_dirs[0]}/go.mod" | jq -r '.Toolchain.Name // ("go" + .Go)') || return 1
+    want=$(go mod edit -json "$tree/${module_dirs[0]}/go.mod") || return 1
   fi
+  # A toolchain line names the release unless it is "default"; a go line of two numbers is that
+  # release's .0, as Go reads it.
+  want=$(jq -r 'if (.Toolchain // "default") != "default" then .Toolchain else "go" + .Go end | if test("^go[0-9]+[.][0-9]+$") then . + ".0" else . end' <<<"$want") || return 1
   GOMODCACHE="$work/gomod" GOPROXY="$proxy" GOFLAGS=-modcacherw go -C "$tree" mod download "golang.org/toolchain@v0.0.1-$want.linux-amd64" ||
     echo "warning: no Go toolchain $want in the module cache, so a worker image with an older Go fetches it from the module proxy" >&2
   tar -C "$work/gomod/cache" -cf "$1" download
@@ -258,7 +261,7 @@ if [ "$dry" = false ]; then
   # go.work and go.mod files and step directories.
   mapfile -t module_files < <(GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -- go.work go.work.sum ':(glob)**/go.mod' ':(glob)**/go.sum')
   mapfile -t module_dirs < <(jq -r '.[].dir' <<<"$step_json" | sort -u)
-  modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; } | sha256sum | cut -d ' ' -f1)
+  modules_key=$({ GIT_INDEX_FILE="$work/tree.index" git -C "$root" ls-files -s -- "${module_files[@]}"; printf 'dir %s\n' "${module_dirs[@]}"; echo 'cache with toolchain'; } | sha256sum | cut -d ' ' -f1)
   modules="gs://$bucket/out/builds/$project/gomodcache/$modules_key.tar"
   modules_copy=$(daemon_go_shared "$modules" "$work/gomodcache.tar" daemon_go_modules) || refuse "no Go module cache at $modules"
   read -r modules_gen modules_sha <<<"$modules_copy"
