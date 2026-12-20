@@ -803,7 +803,7 @@ That tag is lightweight and can move, so the commit is the pin: the test fails a
 The browser targets `//packages/dispatch:e2e_cross_build_previous` and `//packages/dispatch:e2e_cross_build_first_rollout` run the browser suite's `cross-build.multiprocess` beside each of the two builds, each build's page against the other build's server, and expect the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` holds the run to that build's commit and to a registry that reads version 0 while that build is live, so a build of another commit, or a build that registers its schema numbers, fails the run.
 
-The content-versions migration row (`TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff`) also takes an optional `DISPATCH_RELEASE_BEFORE_BUILD`, a directory `build-dispatch-build.sh` wrote, for a run whose `DISPATCH_PREVIOUS_BUILD` is a build of main.
+The content-versions migration row (`TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff`) also takes an optional `DISPATCH_RELEASE_BEFORE_BUILD`, a directory `build-dispatch-build.sh --previous-release` wrote, for a run whose `DISPATCH_PREVIOUS_BUILD` is a build of main.
 That build migrates the row's fresh database first and stops before this build boots on it; unset, the previous build migrates it first.
 A directory that lacks a part of a build fails the row, naming the parts it lacks.
 
