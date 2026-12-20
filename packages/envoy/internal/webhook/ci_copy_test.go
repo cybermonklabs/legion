@@ -334,6 +334,34 @@ func TestACopyThatIsNotStoredIsAnswered503AfterTheRecordAndTheEnvelopes(t *testi
 	}
 }
 
+// A delivery whose copy the bus does not store logs no outcome line, which the overlap reader takes
+// as an attempt that failed, and its `github publish failed` line, after the error, names the
+// delivery, its event and the copy's subject, so the failure can be tied to its delivery.
+func TestACopyThatIsNotStoredNamesItsDeliveryEventAndTopic(t *testing.T) {
+	logged := captureLog(t)
+	for _, row := range ciCopyDeliveries(t) {
+		if row.copy == "" {
+			continue
+		}
+		t.Run(row.name, func(t *testing.T) {
+			logged.Reset()
+			publisher := &copyFailingPublisher{copyErr: errors.New("the test's bus stores no copy")}
+			handler := GitHubHandler("s", "@legion", "", publisher, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil), WithCICopies(true), WithStatusApp(ciCopyStatusApp))
+			delivery := uuid.NewString()
+			if rec := serveSigned(handler, row.event, delivery, row.body, "integration", ciCopyStatusApp); rec.Code != http.StatusServiceUnavailable {
+				t.Fatalf("status = %d %q, want 503", rec.Code, rec.Body.String())
+			}
+			want := fmt.Sprintf("github publish failed: the test's bus stores no copy delivery=%q event=%s topic=%s", delivery, row.event, row.copy)
+			if got := linesStarting(logged.String(), "github publish failed: "); !slices.Equal(got, []string{want}) {
+				t.Errorf("failure lines = %q, want %q", got, want)
+			}
+			if got := linesStarting(logged.String(), "github delivery outcome "); len(got) != 0 {
+				t.Errorf("the failed delivery logged the outcome %q, want none", got)
+			}
+		})
+	}
+}
+
 // A CI copy on an interest-retention stream stays until both readers acknowledge it. With no
 // covering consumer, the same signed delivery's copy is not retained.
 func TestCICopyOnInterestRetentionWaitsForBothReaders(t *testing.T) {

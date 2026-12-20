@@ -173,6 +173,12 @@ the outcome is what it is without the copy. A failed delivery
 logs no outcome, though it can have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records`.
 
+A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
+record's `github ci record failed: <error>`), names after the error the delivery, its event and,
+for a publish, the topic that failed: `delivery="<guid>" event=<event> topic=<topic>`. A
+redelivery's failure logs the same line behind `redelivery <delivery>: `. A Slack event's
+`slack publish failed` line names its `event_id`, its type and its topic the same way.
+
 When a repository has been renamed, the listener publishes each of its events a second time under
 the former name, for every pair `ENVOY_GITHUB_REPOSITORY_RENAMES` configures as
 `<former owner>/<name>=<current owner>/<name>`. The copy differs from the first publish only in

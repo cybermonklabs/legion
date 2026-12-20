@@ -216,7 +216,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 			for _, o := range obs {
 				if o.CheckName == "" {
 					if err := ci.RecordSuite(answer, o); err != nil {
-						failures.deliveryFailed(w, delivery, "github ci suite record", err)
+						failures.deliveryFailed(w, "github ci suite record", err, failedOn{delivery: delivery, event: event})
 						return
 					}
 					logRecorded(o)
@@ -235,7 +235,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 					continue
 				}
 				if err := ci.Record(answer, o); err != nil {
-					failures.deliveryFailed(w, delivery, "github ci record", err)
+					failures.deliveryFailed(w, "github ci record", err, failedOn{delivery: delivery, event: event})
 					return
 				}
 				logRecorded(o)
@@ -276,7 +276,7 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 				fields = mergeGroupFields(item.Payload)
 			}
 			if err := publisher.PublishEachWithin(answer, item, publishedLine(item.DedupeKey, fields)); err != nil {
-				failures.deliveryFailed(w, delivery, githubPublishAction, err)
+				failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, item.Topic})
 				return
 			}
 		}

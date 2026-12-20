@@ -15,6 +15,6 @@
     { "topic": "notifications.github.acme.widgets.ci.>", "subject": "notifications.github.acme.widgets.pr.7", "follows": false },
     { "topic": "notifications.github.acme.widgets.pr.>", "subject": "notifications.github.acme.widgets.pr.7", "follows": true },
     { "topic": "notifications.>", "subject": "notifications.github.acme.widgets.ci.workflow_job.completed", "follows": false },
-    { "topic": "notifications.>", "subject": "notifications.dispatch.issue.INFRA.INFRA-12.comment.created", "follows": true }
+    { "topic": "notifications.dispatch.issue.INFRA.>", "subject": "notifications.dispatch.issue.INFRA.INFRA-12.comment.created", "follows": true }
   ]
 }

@@ -78,7 +78,7 @@ func (o githubOptions) publishCICopy(ctx context.Context, w http.ResponseWriter,
 		err = publisher.PublishEachWithin(ctx, marker, published(marker.DedupeKey))
 	}
 	if err != nil {
-		failures.deliveryFailed(w, input.Delivery, githubPublishAction, err)
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{input.Delivery, input.Event, item.Topic})
 		return true, false
 	}
 	return true, true
