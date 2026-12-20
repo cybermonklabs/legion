@@ -636,7 +636,7 @@ func (r *staleBackgroundLive) holdSocket() {
 // makes R's refresh park behind D's. The registration deadline is thirty boot timeouts, an hour,
 // so I's held start is still adopted, not relaunched, when initial-registration lets it go.
 // `worker_background_hours` is the limit case's short limit (staleLimit), and
-// `worker_silence_minutes` the floor the loader holds that limit above (staleSilence).
+// `worker_silence_minutes` a value under that limit, as the loader requires (staleSilence).
 func (r *staleBackgroundLive) writeConfig(overlays map[string]string) string {
 	app := func(role string) string {
 		release := fmt.Sprintf(`{"installations":{"acme":{"installation_id":77,"token":"ghs_%s_fixture","expires_at":%q}}}`,

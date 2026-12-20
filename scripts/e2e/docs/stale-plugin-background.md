@@ -80,7 +80,7 @@ The old side's wrapper also holds the Oh My Pi start of worker I until the drive
 Each pane's model is a scripted stand-in of `busy_relaunch_live_test.go` (`scriptedStandin`), one for the workers and one for the controller.
 Its `async` bash calls start the children, each with `timeout: 0`, since the bash tool's default deadline of 300 s would end a child the old daemon started before the swap: each child is `bash -c` that writes its own pid, waits for a flag file the driver creates, and then writes a marker that holds its finish time.
 The pacing is one wake a minute and one refresh credit (`worker_wakes_per_minute: 1`, `worker_wake_burst: 1`), which is what makes R's refresh park behind D's.
-The limit is short: `worker_background_hours: 0.3`, 18 minutes, with `worker_silence_minutes: 16`, the floor the loader holds that limit above.
+The limit is short: `worker_background_hours: 0.3`, 18 minutes, with `worker_silence_minutes: 16`, under that limit, as the loader requires.
 The registration deadline is thirty boot timeouts, so I's held start is still adopted, not relaunched, when `initial-registration` lets it go.
 
 Each check prints one line `check <name>: pass|fail <detail>`, in the order of the tables below, and a run stops at its first failed check.

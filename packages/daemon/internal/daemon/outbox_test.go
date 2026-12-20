@@ -4769,7 +4769,7 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	if s.claims == nil {
 		s.claims = map[claim.Token]supervise.Claim{}
 	}
-	stored, known := s.claims[c.Token]
+	stored := s.claims[c.Token]
 	c.PodReplacement = supervise.PodReplacementHold{}
 	if stored.PodReplacement.Matches(c.Locator) {
 		c.PodReplacement = stored.PodReplacement
@@ -4777,13 +4777,7 @@ func (s *outboxClaimStore) PutClaim(_ context.Context, c supervise.Claim) error 
 	// The five activity columns are the narrow write's alone (PutClaimActivity), as the store
 	// keeps them (store's putClaim): a claim write leaves the row's report standing, a write that
 	// moves the generation is a launch and clears it, and a row's first write holds none.
-	held := stored
-	if !known || held.Generation != c.Generation {
-		held = supervise.Claim{}
-	}
-	c.ActivityAt, c.ActivityBackground = held.ActivityAt, held.ActivityBackground
-	c.ActivityKinds, c.ActivityNextReminderAt = held.ActivityKinds, held.ActivityNextReminderAt
-	c.ActivityBackgroundSince = held.ActivityBackgroundSince
+	c = withRowActivity(c, stored)
 	s.claims[c.Token] = c
 	hook := s.onPut
 	s.mu.Unlock()

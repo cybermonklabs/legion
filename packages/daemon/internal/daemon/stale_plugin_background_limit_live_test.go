@@ -39,8 +39,8 @@ const (
 	// 18 minutes leaves every role but L and B untold.
 	staleLimit         = 18 * time.Minute
 	staleLimitSentence = "The limit is 18m0s."
-	// staleSilence is the run's `worker_silence_minutes`, at its floor: the loader holds
-	// `worker_background_hours` above it.
+	// staleSilence is the run's `worker_silence_minutes`, under staleLimit, as the loader requires
+	// `worker_background_hours` to exceed it.
 	staleSilence = 16 * time.Minute
 	// staleLimitMargin is how long past the fixed boot plus the limit limit-child-alive watches L:
 	// a replacement in place of the telling waits for the sweep that first finds the hold past the

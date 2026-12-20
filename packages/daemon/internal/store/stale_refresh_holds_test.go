@@ -287,8 +287,8 @@ func TestTheStaleRefreshHoldsMigrationAndItsWayBack(t *testing.T) {
 	if got := rowsAsText(t, st, table); !reflect.DeepEqual(got, []string{"none"}) {
 		t.Fatalf("the store after the way back holds %v, want no stale_refresh_holds", got)
 	}
-	const version = `select count(*)::text from schema_version where version = 20261220190938`
-	if got := rowsAsText(t, st, version); !reflect.DeepEqual(got, []string{"0"}) {
+	const version = `select count(*)::text from schema_version where version = $1`
+	if got := rowsAsText(t, st, version, staleRefreshHoldsVersion); !reflect.DeepEqual(got, []string{"0"}) {
 		t.Fatalf("the migration's version rows after the way back = %v, want none", got)
 	}
 	const queued = `select kind || ' ' || payload::text from outbox order by id`
