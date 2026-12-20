@@ -291,7 +291,7 @@ function pageNumbers(
 
 /** Whether a build's server holds read-only a page that sends no `schema_creatable`: a build
  *  whose manifest gives a node's attributes versions of their own (`attribute_versions`, the
- *  image's link and link title, from manifest version 19 on), which carries that rule
+ *  image's link and link title, from manifest version 20 on), which carries that rule
  *  (`docs.schemaPageOf`). An earlier build counts such a page as creating up to 1. A readable
  *  element stays in every later manifest, so every build after the first that carries the rule
  *  declares the field too. */

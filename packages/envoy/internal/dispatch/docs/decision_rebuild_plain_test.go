@@ -94,7 +94,7 @@ func TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap(t *testin
 	}
 	items := func() uint64 {
 		t.Helper()
-		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, base))
+		count, ok := UpdateItems(crdt.EncodeStateAsUpdateV1(writer, base))
 		if !ok {
 			t.Fatal("the spec's added history names more than its writer's one client")
 		}

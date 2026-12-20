@@ -21,8 +21,8 @@ import (
 // An editor built before the image's link and link title knows neither attribute, and
 // y-prosemirror removes from its copy of a document each key its schema lacks, so an edit it saved
 // would write a linked image back without its link. The fleet's numbers are what tell it apart
-// (docs' schemaFleet): such a page presents schema version 18 and creates up to 16
-// (pmdoctest.BeforeLinkedImages*), with token "18", below the version this build creates up to, so
+// (docs' schemaFleet): such a page presents schema version 19 and creates up to 18
+// (pmdoctest.BeforeLinkedImages*), with token "19", below the version this build creates up to, so
 // a process of this build admits it read-only. So is a page from before the manifest that fetched
 // this build's version and presents it with no schema_creatable. Each of the two gets the
 // read-only scope, sends the update that removes the image element's link and link title, and the

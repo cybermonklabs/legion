@@ -53,7 +53,7 @@ func TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testing.T) {
 	}
 	items := func() uint64 {
 		t.Helper()
-		count, ok := updateItems(crdt.EncodeStateAsUpdateV1(writer, nil))
+		count, ok := UpdateItems(crdt.EncodeStateAsUpdateV1(writer, nil))
 		if !ok {
 			t.Fatal("the history names more than one client")
 		}
@@ -68,7 +68,7 @@ func TestAnEditNearTheDecodeCapIsTakenWhereTheBaseTakesIt(t *testing.T) {
 		write(index)
 	}
 	stored := crdt.EncodeStateAsUpdateV1(writer, nil)
-	history, _ := updateItems(stored)
+	history, _ := UpdateItems(stored)
 	room := maxUpdateItems - int(history)
 	if room < margin || room > margin+int(added) {
 		t.Fatalf("%d versions left %d items, %d each, want between %d and %d items left under the cap of %d", versions, history, added, margin, margin+int(added), maxUpdateItems)

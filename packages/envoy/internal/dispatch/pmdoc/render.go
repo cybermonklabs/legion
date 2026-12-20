@@ -27,18 +27,24 @@ import (
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
 // Builds of a writer change that this build does not hold stamped version 11, so the next change
-// to what the renderer writes took 12, never 11 again.
+// to what the renderer writes takes 12 or above, never 11 again.
 //
-// Version 12 writes the five writers that write their text as it stands so that a tree markdown
+// Version 13 writes the five writers that write their text as it stands so that a tree markdown
 // spells reads back as written: a link's or an image's title holding a line feed in its shortest
 // faithful spelling (writeTitle), a level-1 or level-2 heading setext where a code span or an HTML
 // value in it holds a line feed or where that is shorter for a title, and a code block's language
 // with each character its info string cannot hold as a reference or behind a backslash
-// (spelledLanguage), which a document's read decodes, where version 10 moved a language's lines
-// after its first line ending into the code. A shape no markdown spells it writes in its nearest
-// spelling (Spell). A title or a code span a parse read keeps the spelling its markdown wrote, where
-// that is one of its faithful spellings and reads back. It writes an image's `link` and `linkTitle`
-// as the link around the image, and the write parse spells a reference-style link inline.
+// (spelledLanguage), which a document's read decodes, where versions 10 and 12 moved a language's
+// lines after its first line ending into the code. A shape no markdown spells it writes in its
+// nearest spelling (Spell). A title or a code span a parse read keeps the spelling its markdown
+// wrote, where that is one of its faithful spellings and reads back. It writes an image's `link`
+// and `linkTitle` as the link around the image, and the write parse spells a reference-style link
+// inline.
+//
+// Version 12 writes a plan task's size as the plain integer the plan document spells (size="90"),
+// since block schema 19 creates size; builds at version 10 of block schema 16 to 18 wrote it in its
+// stored form, the minutes and one `m` (size="90m"), which a write of a build that creates size
+// refuses (parseTypedAttributeValue).
 //
 // Version 10 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
 // rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
@@ -68,7 +74,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 12
+const RendererVersion = 13
 
 type renderer struct {
 	b                bytes.Buffer

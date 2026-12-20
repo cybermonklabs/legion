@@ -1,5 +1,5 @@
 {
-  "version": 19,
+  "version": 20,
   "nodes": [
     { "name": "doc" },
     { "name": "paragraph" },
@@ -14,8 +14,8 @@
     {
       "name": "image",
       "attribute_versions": {
-        "link": { "since": 19, "creatable_since": 19 },
-        "linkTitle": { "since": 19, "creatable_since": 19 }
+        "link": { "since": 20, "creatable_since": 20 },
+        "linkTitle": { "since": 20, "creatable_since": 20 }
       }
     },
     { "name": "html" },
@@ -162,7 +162,7 @@
         "size": {
           "kind": "minutes",
           "since": 16,
-          "creatable_since": 20
+          "creatable_since": 19
         },
         "skills": {
           "kind": "string[]",
@@ -177,7 +177,7 @@
         "issue": {
           "kind": "issue",
           "since": 17,
-          "creatable_since": 20
+          "creatable_since": 19
         }
       },
       "since": 3,
@@ -226,12 +226,12 @@
         "ci_repo": {
           "kind": "string",
           "since": 14,
-          "creatable_since": 20
+          "creatable_since": 19
         },
         "branches": {
           "kind": "string",
           "since": 18,
-          "creatable_since": 20
+          "creatable_since": 19
         }
       },
       "since": 3,
@@ -318,7 +318,7 @@
         }
       },
       "since": 13,
-      "creatable_since": 20
+      "creatable_since": 19
     }
   ]
 }

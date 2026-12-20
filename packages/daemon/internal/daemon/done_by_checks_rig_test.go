@@ -202,6 +202,11 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	r.cfg.DispatchURL = r.dispatch.base
 	if options.dispatchURL != nil {
 		r.cfg.DispatchURL = options.dispatchURL(r.dispatch.base)
+		// The daemon signs its broker token's proof for the proxy's URL, which Dispatch takes once
+		// told; without it the boot waits on its whoami (BROKER_TOKEN_PROOF_INVALID).
+		if r.cfg.DispatchURL != r.dispatch.base {
+			r.dispatch.acceptProofsAt(r.cfg.DispatchURL)
+		}
 	}
 	r.tune = options.tune
 	r.person(http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Done by checks"}, http.StatusCreated, nil)
@@ -525,6 +530,27 @@ func (r *doneByChecksRig) testedInto(issue string) phase.Phase {
 func (r *doneByChecksRig) walkReview(number int, head string) {
 	r.t.Helper()
 	r.walk(fmt.Sprintf("an approving review of #%d at %s", number, head), func() { r.reviewOf(r.key, number, head, phase.Accepting) })
+}
+
+// walkReviewMerged is the reviewer's round when the issue's pull request merged before the run
+// (reviewMerged), which moves the issue to accepting.
+func (r *doneByChecksRig) walkReviewMerged(head string) {
+	r.t.Helper()
+	r.walk("the reviewer's round on the merged pull request", func() { r.reviewMerged(head, phase.Accepting) })
+}
+
+// reviewMerged is the reviewer's round on the walk's pull request once GitHub merged it:
+// submit_review is refused REVIEW_NO_PULL_REQUEST on the merged pull request. A person's APPROVED
+// review relayed from GitHub sets the round's decision, and the reviewer's handoff at head then
+// runs settleRound (step.go Reviewing case), where reviewRound reads the merged pull request as
+// roundApproved (review.go:223) and moveOn advances the issue to next.
+func (r *doneByChecksRig) reviewMerged(head string, next phase.Phase) {
+	r.t.Helper()
+	c := r.worker(claim.RoleReviewer)
+	r.taskOf(c)
+	c.endTurn()
+	r.publishReview(r.number, "APPROVED")
+	r.finish(c, "review", api.HandoffCompleteRequest{Summary: "reviewed", Commit: head}, next)
 }
 
 // walkSignOff is the tree architect's sign-off of the walk's issue.
@@ -1529,6 +1555,9 @@ type doneByChecksGitHub struct {
 	runs   map[string][]map[string]any // check runs by head SHA
 	// seenRequests is each request the stand-in was sent, in order, as its caller, method and path.
 	seenRequests []string
+	// pullReviews is the reviews of the pull requests, which the daemon's review submission lists
+	// and creates.
+	pullReviews githubReviews
 }
 
 type doneByChecksGitHubOptions struct {
@@ -1598,6 +1627,7 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/pulls/{number}", g.pullRequestRoute)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/commits", g.pullCommits)
 	routes.HandleFunc("GET "+repo+"/pulls/{number}/reviews", g.reviews)
+	routes.HandleFunc("POST "+repo+"/pulls/{number}/reviews", g.reviews)
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
@@ -1832,17 +1862,13 @@ func (g *doneByChecksGitHub) pullCommits(w http.ResponseWriter, r *http.Request)
 	}}})
 }
 
+// reviews lists and creates the reviews of a pull request GitHub holds (githubReviews).
 func (g *doneByChecksGitHub) reviews(w http.ResponseWriter, r *http.Request) {
-	pull, held := g.thePullRequest(r)
-	if !held {
+	if _, held := g.thePullRequest(r); !held {
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	if pull.rigReview != nil {
-		g.write(w, http.StatusOK, []githubReview{*pull.rigReview})
-		return
-	}
-	g.write(w, http.StatusOK, []any{})
+	g.pullReviews.serve(w, r)
 }
 
 // commitPulls is the pull requests GitHub associates with a commit: each pull request whose head

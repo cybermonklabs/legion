@@ -119,7 +119,7 @@ func (e elementVersions) numbers() (since, creatableSince int) {
 
 // manifestElement is a node or a mark of the manifest: its name and its two numbers, and for a
 // node the numbers of each attribute it gives versions of its own (attribute_versions: the image's
-// link and link title, from manifest version 19 on).
+// link and link title, from manifest version 20 on).
 type manifestElement struct {
 	elementVersions
 	Name              string                     `json:"name"`
@@ -243,7 +243,7 @@ func (m blockManifest) page(sendsCreatable bool) pageParameters {
 
 // refusesAPageWithoutCreatable reports whether a build of this manifest holds read-only a page
 // that sends no schema_creatable (docs' schemaPageOf): a build whose manifest gives a node's
-// attributes versions of their own (attribute_versions, from manifest version 19 on), the first
+// attributes versions of their own (attribute_versions, from manifest version 20 on), the first
 // to carry that rule. An earlier build counts such a page as creating up to 1. A readable element
 // stays in every later manifest, so every build after the first that carries the rule declares
 // such an attribute too.
@@ -605,7 +605,7 @@ func TestTwoBuildsReadAndEditEachOthersDocuments(t *testing.T) {
 
 // readsLinkedImages reports whether a build of this manifest reads a link around a whole image as
 // the image's link and link title: a manifest that gives the image node's link a version of its own
-// (attribute_versions, from manifest version 19 on). A build before it reads the image alone, and
+// (attribute_versions, from manifest version 20 on). A build before it reads the image alone, and
 // drops the link from what it writes, as it does on every write.
 func (m blockManifest) readsLinkedImages() bool {
 	return slices.ContainsFunc(m.Nodes, func(node manifestElement) bool {

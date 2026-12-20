@@ -6,11 +6,13 @@ body: |-
   ask bodies keep their reading.
   A linked image, such as a README badge (`[![alt](src)](https://… "title")`), keeps its link and
   link title through the documents API, the live document and the browser editor, and every view
-  draws the link with a text link's protections. Block schema version 19 declares the image's
-  `link` and `linkTitle`, so an editor built before them is admitted read-only. `plan_role`,
-  `check`'s `ci_repo` and `branches`, and `plan_task`'s `issue` and `size`, which this release's
-  other entries create from version 19, are created from version 20 (migration
-  `20261218120000_graph_supertags_linked_images`).
+  draws the link with a text link's protections.
+  Block schema version 20 reads and creates the image's `link` and `linkTitle`, so an editor
+  built before them is admitted read-only.
+  `plan_role`, `check`'s `ci_repo` and `branches`, and `plan_task`'s `issue` and `size` remain
+  creatable from version 19.
+  Migration `20261220140000_graph_supertags_linked_images` raises the eight block type versions
+  from 19 to 20 without changing any `creatable_since`.
 time: 2026-12-18T18:00:00Z
 custom:
   Issue: reference-links-linked-images
