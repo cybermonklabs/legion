@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -138,15 +139,18 @@ type runtimeSuite struct {
 }
 
 // runtimeCIRun is a check run named Name that completed with Conclusion at a pull request's head,
-// which the listener's CI record there holds and GitHub lists, in a check suite of its own: by App,
-// GitHub Actions' where it is 0, whose workflow_run delivery the record folded unless Unfolded
-// says it never reached the listener. A Rerun is instead a run of attempt 2 of the suite of the
-// run before it, started after that attempt, whose own workflow_run delivery the record folds:
-// where the run before it is Unfolded, the record holds the later attempt and none of the earlier.
+// by App, GitHub Actions' where it is 0, in a check suite of its own, which GitHub lists and the
+// listener's CI record and Dispatch's hold (recordCI). Dispatch's record holds the suite completed,
+// counting its runs, and a GitHub Actions suite's workflow run, one attempt, unless NoWorkflowRun
+// says that workflow_run delivery never reached Dispatch: the record then holds a gap of the suite
+// (cievents.GapNoWorkflowRun), which touches the run's name. A Rerun is instead a run of the suite
+// of the run before it, started two minutes after it, and the one attempt the record holds of that
+// suite's workflow run started a second before the Rerun: the record holds no attempt the run
+// before it is in (cichecks.Answer.AttemptsUnrecorded).
 type runtimeCIRun struct {
-	Name, Conclusion string
-	App              int64
-	Unfolded, Rerun  bool
+	Name, Conclusion     string
+	App                  int64
+	NoWorkflowRun, Rerun bool
 }
 
 type runtimeScenario struct {
@@ -185,11 +189,10 @@ type runtimeScenario struct {
 	CreateStaged bool
 	// CIRuns are, by pull request number, more check runs at its head (runtimeCIRun).
 	CIRuns map[int][]runtimeCIRun
-	// Overflowed are the pull requests whose head the listener also keyed under the repository's
-	// name spelled in capitals, in a record past its size: the settler's reader, which reads every
-	// key of a head, reads the head overflowed, while the window's, which reads the one key of the
-	// name as the window spells it, reads its runs.
-	Overflowed []int
+	// NoRecordRow are the pull requests whose head Dispatch's CI record holds no row of, as where no
+	// delivery of its CI reached the CI-lane intake, while the listener's record holds its CIRuns
+	// and GitHub lists them.
+	NoRecordRow []int
 }
 type mergeBotRuntime struct {
 	t                                                                      *testing.T
@@ -535,16 +538,20 @@ func (h *mergeBotRuntime) pullFile(number int) string {
 	return runtimePullFile(number)
 }
 
-// recordCI writes each pull request's CI record at its head through the listener's store, as the
-// listener writes GitHub's webhooks: ci-ok, pr-title and, on main, private-names, with no App or
-// suite, each a success but a title the scenario fails (FailedTitle); then each of its CIRuns as a
-// check_run delivery with its App and suite, and the suite's workflow_run delivery of its attempt
-// unless the run says it never came, each of which the GitHub stand-in lists too. Last, each pull
-// request the scenario overflows gets runs under the repository's name in capitals until the store
-// refuses one past the record's bound and writes that record overflowed.
+// recordCI writes each pull request's CI at its head. Into the listener's CI record (ci), which the
+// merge window reads, it writes them as the listener writes GitHub's webhooks: ci-ok, pr-title and,
+// on main, private-names, with no App or suite, each a success but a title the scenario fails
+// (FailedTitle); then each of its CIRuns as a check_run delivery with its App and suite, which the
+// GitHub stand-in lists too. Into Dispatch's CI record in the test's database, which the merge bot's
+// gate reads, it writes each pull request's CIRuns as the CI-lane intake applies GitHub's deliveries,
+// through one cieventstest Writer for the whole test: the runs, then each suite completed, counting
+// its runs, a GitHub Actions suite with the one attempt of its workflow run, started a second before
+// the suite's last run, unless the suite's first run says NoWorkflowRun (runtimeCIRun). It writes
+// nothing there of a pull request the scenario names in NoRecordRow.
 func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 	t := h.t
 	owner, name, _ := strings.Cut(h.repo(), "/")
+	record := cieventstest.New(t, h.database.Pool)
 	for _, p := range h.pulls {
 		number := strconv.Itoa(p.Number)
 		checks := []string{"ci-ok", "pr-title"}
@@ -560,52 +567,45 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 				t.Fatal(err)
 			}
 		}
-		var suite int64
+		var runs []cieventstest.Run
+		var suites []cieventstest.Suite
 		var started time.Time
 		for i, run := range h.scenario.CIRuns[p.Number] {
 			id := int64(p.Number*10 + len(checks) + i)
-			attempt := 1
-			if run.Rerun {
-				attempt, started = 2, started.Add(2*time.Minute)
-			} else {
-				suite, started = id, time.Now().UTC().Add(-10*time.Minute)
-			}
 			app := run.App
 			if app == 0 {
 				app = runtimeActionsApp
 			}
-			completed := started.Add(30 * time.Second).Format(time.RFC3339Nano)
+			switch {
+			case run.Rerun && len(suites) == 0:
+				t.Fatalf("#%d's first CI run is a Rerun, which needs a run before it", p.Number)
+			case run.Rerun:
+				started = started.Add(2 * time.Minute)
+			default:
+				started = time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+				suites = append(suites, cieventstest.Suite{Repo: h.repo(), SHA: p.Head, ID: id, AppID: app, RunID: id, NoWorkflowRun: run.NoWorkflowRun})
+			}
+			suite := &suites[len(suites)-1]
+			suite.Count++
+			suite.StartedAt = started.Add(-time.Second)
+			completed := started.Add(30 * time.Second)
 			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: number, SHA: p.Head, AppID: strconv.FormatInt(app, 10),
-				CheckName: contracts.CheckNameKey(run.Name), CheckRunID: uint64(id), SuiteID: strconv.FormatInt(suite, 10), Status: "completed", Conclusion: run.Conclusion,
-				ObservedAt: completed, StartedAt: started.Format(time.RFC3339Nano), CompletedAt: completed}); err != nil {
+				CheckName: contracts.CheckNameKey(run.Name), CheckRunID: uint64(id), SuiteID: strconv.FormatInt(suite.ID, 10), Status: "completed", Conclusion: run.Conclusion,
+				ObservedAt: completed.Format(time.RFC3339Nano), StartedAt: started.Format(time.RFC3339Nano), CompletedAt: completed.Format(time.RFC3339Nano)}); err != nil {
 				t.Fatal(err)
 			}
-			if app == runtimeActionsApp && !run.Unfolded {
-				if err := ci.RecordSuiteEvent(t.Context(), contracts.SuiteEventObservation{Owner: owner, Repo: name, Number: number, SHA: p.Head, SuiteID: strconv.FormatInt(suite, 10),
-					Event: "pull_request", Path: ".github/workflows/ci.yaml", RunID: strconv.FormatInt(suite, 10), Attempt: attempt,
-					RunStartedAt: started.Add(-time.Second).Format(time.RFC3339Nano)}); err != nil {
-					t.Fatal(err)
-				}
-			}
-			check := runtimeCheck{ID: id, Name: run.Name, Head: p.Head, Status: "completed", Conclusion: run.Conclusion, Suite: &runtimeSuite{ID: suite}}
+			check := runtimeCheck{ID: id, Name: run.Name, Head: p.Head, Status: "completed", Conclusion: run.Conclusion, Suite: &runtimeSuite{ID: suite.ID}}
 			check.App.ID = app
 			h.checks = append(h.checks, check)
+			runs = append(runs, cieventstest.Run{Repo: h.repo(), SHA: p.Head, Name: run.Name, ID: id, SuiteID: suite.ID, AppID: app,
+				Conclusion: run.Conclusion, StartedAt: started, CompletedAt: completed})
 		}
-	}
-	for _, number := range h.scenario.Overflowed {
-		p := h.pulls[number-1]
-		overflowed := false
-		for i := 0; i < 200 && !overflowed; i++ {
-			err := ci.Record(t.Context(), contracts.CIObservation{Owner: strings.ToUpper(owner), Repo: strings.ToUpper(name), Number: strconv.Itoa(number), SHA: p.Head,
-				CheckName: fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i), CheckRunID: uint64(100000 + i), Status: "completed", Conclusion: "success",
-				ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)})
-			overflowed = errors.Is(err, bus.ErrTooLarge)
-			if err != nil && !overflowed {
-				t.Fatal(err)
-			}
+		if len(runs) == 0 || slices.Contains(h.scenario.NoRecordRow, p.Number) {
+			continue
 		}
-		if !overflowed {
-			t.Fatalf("200 runs of #%d under %s fit its record, want one refused past the record's bound", number, strings.ToUpper(h.repo()))
+		record.Runs(runs...)
+		for _, suite := range suites {
+			record.Suite(suite)
 		}
 	}
 }
@@ -732,8 +732,9 @@ func (h *mergeBotRuntime) pullTitle(number int) string {
 }
 
 // listingsAt is how many times the GitHub stand-in was asked to list the check runs of one of
-// heads, whatever the query names (a check's name, a filter, a page): the read a results read of a
-// check CI proves makes at each head it lists (githubapp.CommitCheckRuns).
+// heads, whatever the query names (a check's name, a filter, a page): the listing the CI reconcile
+// makes of a head it reads (githubapp.CommitCheckRuns), and which a results read of a check CI
+// proves made at each head before it read Dispatch's CI record alone.
 func (h *mergeBotRuntime) listingsAt(heads []string) int {
 	listed := 0
 	for _, request := range h.recorder.all() {

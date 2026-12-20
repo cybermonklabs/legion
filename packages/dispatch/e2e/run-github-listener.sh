@@ -7,14 +7,18 @@ set -euo pipefail
 # (DISPATCH_E2E_NATS_URLS, e2e/harness-bus.ts). Once it serves it logs
 #   {"time":…,"level":"INFO","msg":"envoy-listener listening","addr":"127.0.0.1:<port>"}
 # on stderr, the line e2e/harness-start.ts reads its port from; its webhook route is
-# /webhook/github on that port.
+# /webhook/github on that port. e2e/acceptance/ci-check.sh starts it the same way, on the bus of
+# the server it drives.
 #
 # Every variable of the shell that started Playwright is swept first, so no ENVOY_*, NATS_*,
 # GITHUB_* or DISPATCH_* variable, nor a home directory's envoy.json, reaches it: NATS_URLS is the
 # stack's bus, one replica, GitHub webhooks alone, the throwaway webhook secret the pool made for
 # the stack (DISPATCH_E2E_GITHUB_WEBHOOK_SECRET), verdict App 1, a machine id of this run's own, a
 # throwaway API token as the process fixture gives one, and a loopback listen host. The two
-# secrets reach it through its environment alone, never an argument a process list shows.
+# secrets reach it through its environment alone, never an argument a process list shows. It
+# publishes the copy of each CI delivery on GitHub's CI lane (ENVOY_GITHUB_CI_COPIES=on), which
+# Dispatch's CI intake applies to Dispatch's CI record, the one source the results read takes CI
+# from.
 #
 # No listener creates a key-value bucket it copies: one that finds a bucket missing names it on
 # /healthz as degraded, never healthy, and refuses each write that needs it. So before it starts
@@ -61,6 +65,6 @@ export PATH="$path" TMPDIR="$tmp" HOME=/nonexistent XDG_CACHE_HOME=/nonexistent 
   XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent \
   NATS_URLS="$nats_urls" ENVOY_NATS_REPLICAS=1 ENVOY_WEBHOOKS=github ENVOY_VERDICT_APP_ID=1 \
   ENVOY_GITHUB_WEBHOOK_SECRET="$webhook_secret" ENVOY_API_TOKEN="$api_token" \
-  ENVOY_MACHINE_ID="$machine_id" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0
+  ENVOY_MACHINE_ID="$machine_id" ENVOY_LISTEN_HOST=127.0.0.1 PORT=0 ENVOY_GITHUB_CI_COPIES=on
 "$provisioner" -url "$nats_urls" >&2
 exec "$listener_bin"

@@ -1543,8 +1543,8 @@ func TestTheDoneByChecksRigDrivesAnIssueToItsMerge(t *testing.T) {
 }
 
 // doneByChecksGitHub serves the rigs' GitHub App, commit graph, and pull requests for liveRepo.
-// It can also serve the live count's check runs and pull request timeline. Requests it does
-// not serve are logged and answered 404.
+// It can also serve the live count's pull request timeline. Requests it does not serve are logged
+// and answered 404.
 type doneByChecksGitHub struct {
 	*rigGitHubCore
 	options doneByChecksGitHubOptions
@@ -1552,7 +1552,6 @@ type doneByChecksGitHub struct {
 	// order they opened.
 	pulls  map[int]*doneByChecksPullRequest
 	opened []int
-	runs   map[string][]map[string]any // check runs by head SHA
 	// seenRequests is each request the stand-in was sent, in order, as its caller, method and path.
 	seenRequests []string
 	// pullReviews is the reviews of the pull requests, which the daemon's review submission lists
@@ -1565,9 +1564,10 @@ type doneByChecksGitHubOptions struct {
 	repository                    string
 	pullLabels                    []any
 	pullAge                       time.Duration
-	// checkRunsAndTimeline serves check runs and the timeline, and turns off request history
-	// and the per-request log.
-	checkRunsAndTimeline bool
+	// timeline serves the live count's pull request timeline, and turns off request history and
+	// the per-request log. Such a stand-in serves no check runs: Dispatch takes CI only from its
+	// own CI record, which GitHub's deliveries fill, so a check-runs request fails the test.
+	timeline bool
 }
 
 // doneByChecksPullRequest is one pull request as GitHub holds it.
@@ -1617,7 +1617,6 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 		rigGitHubCore: newRigGitHubCore(t, options.base),
 		options:       options,
 		pulls:         map[int]*doneByChecksPullRequest{},
-		runs:          map[string][]map[string]any{},
 	}
 	repo := "/repos/" + options.repository
 	routes := http.NewServeMux()
@@ -1631,8 +1630,12 @@ func newDoneByChecksGitHubWith(t *testing.T, options doneByChecksGitHubOptions) 
 	routes.HandleFunc("GET "+repo+"/commits/{sha}/pulls", g.commitPulls)
 	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	handle := routes.ServeHTTP
-	if options.checkRunsAndTimeline {
-		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", g.checkRuns)
+	if options.timeline {
+		routes.HandleFunc("GET "+repo+"/commits/{sha}/check-runs", func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("github stand-in: %s %s %s: Dispatch takes CI only from its own CI record, and asks GitHub for no check runs",
+				standInCaller(r), r.Method, r.URL.RequestURI())
+			g.write(w, http.StatusGone, map[string]string{"message": "the stand-in serves no check runs"})
+		})
 		routes.HandleFunc("POST /graphql", g.timeline)
 	} else {
 		routes.HandleFunc("POST /graphql", g.graphql)
@@ -1886,23 +1889,6 @@ func (g *doneByChecksGitHub) commitPulls(w http.ResponseWriter, r *http.Request)
 	g.write(w, http.StatusOK, listed)
 }
 
-// setCheckRun gives the head one completed check run of name, passed or failed.
-func (g *doneByChecksGitHub) setCheckRun(head, name string, passed bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	conclusion := "failure"
-	if passed {
-		conclusion = "success"
-	}
-	g.runs[head] = []map[string]any{{
-		"id": 9001, "name": name, "status": "completed", "conclusion": conclusion,
-		"completed_at": time.Now().UTC().Format(time.RFC3339),
-		"html_url":     "https://github.com/" + liveRepo + "/runs/9001",
-		"output":       map[string]any{"title": nil, "summary": nil},
-		"app":          map[string]any{"slug": "github-actions"},
-	}}
-}
-
 // tree is GET /repos/{repo}/git/trees/{sha}: an empty tree for a commit the stand-in holds, so a
 // read of the controller's repository skills there finds none, or GitHub's 404 for any other sha.
 func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
@@ -1915,13 +1901,6 @@ func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	g.write(w, http.StatusOK, map[string]any{"sha": sha, "tree": []any{}, "truncated": false})
-}
-
-func (g *doneByChecksGitHub) checkRuns(w http.ResponseWriter, r *http.Request) {
-	g.mu.Lock()
-	runs := g.runs[r.PathValue("sha")]
-	g.mu.Unlock()
-	g.write(w, http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
 }
 
 // addRemoval puts a removal from the merge queue on a pull request's timeline.

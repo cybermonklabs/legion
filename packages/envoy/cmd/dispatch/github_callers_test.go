@@ -60,7 +60,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|HeadWorkflowRuns|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|HeadWorkflowRuns|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds but one: the token mint
 // of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
@@ -69,7 +69,7 @@ import (
 // the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
 // writeToken). Two matching lines are comments (delivery/github_prs.go and redeliver/doc.go), and
 // nine name go-github's type github.CheckRun, which shares the CheckRun method's name
-// (api/results_ci.go, cireconcile/heads.go and cireconcile/verify.go). The
+// (cireconcile/heads.go and cireconcile/verify.go). The
 // methods include every exported githubapp.Client method that sends a request: each
 // `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, OwnCalls,
 // AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken, WriteToken, Read,
@@ -77,7 +77,11 @@ import (
 // (githubapp.CancelClient). The reached call sites are grouped by the code path that reaches each
 // one, one row for each path a tag of its own covers:
 //
-//   - results: api/results_ci.go, from both results routes (deriveCIResults).
+//   - results: api/results_comparison.go's read of a result commit's pull requests (delivery
+//     github_prs.go's ListCommitPullRequests and its token), from both results routes
+//     (readIssueChecks). The routes read each check CI proves from Dispatch's own CI record in its
+//     database, so they ask GitHub nothing for CI: each row holds its route to no listing of a
+//     commit's check runs.
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
 //   - api: api/settings_delivery.go, api/architecture_source.go, api/github_app_installation.go,
 //     api/forward_merges.go (getForwardMerges's contents-token mint and its base-branch read),
@@ -156,7 +160,7 @@ import (
 //     run on the context mergebot.Bot tags merge_bot before it calls Results (Bot.readIssue):
 //     Bot.issueResults, for each ready pull request of a window's judgement, and
 //     Bot.stagingReadyAtConclusion, for each member of a staging whose run ended. The read at a
-//     head answers each check CI proves from the window's snapshot and lists no check run, so its
+//     head answers each check CI proves from Dispatch's own CI record and lists no check run, so its
 //     calls to GitHub are those of its ordinary read, which it makes where a check names branches,
 //     and of the acceptance carry's contents-token mint. The
 //     merge_bot_issue_results and merge_bot_staging_readiness rows drive each of those two tags
@@ -216,8 +220,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	})
 	// rollupQueries counts the GraphQL queries the fake was sent, so the CI reconcile row shows
 	// that its pass's start read asked for the CI rollups (cireconcile.readRollups), and
-	// checkRunListings the listings of a commit's check runs, which the merge bot's results read
-	// makes none of.
+	// checkRunListings the listings of a commit's check runs, which neither the results routes
+	// nor the merge bot's results read makes any of.
 	var answered, rollupQueries, checkRunListings atomic.Int64
 	// repairReads are the reads the fake was sent of the CI repair row's repository, by method and
 	// path, so that row shows each of its readers sent its request.
@@ -295,23 +299,47 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return response.Body.Bytes()
 	}
 
-	// The results read's issue: a check CI proves, read at the head of the issue's open pull
-	// request.
+	// The results read's issue, of acme/results: c1, a check CI proves, read at the head of the
+	// issue's open pull request from Dispatch's own CI record, which asks GitHub nothing; and c2, a
+	// check whose pass each results row stores at a commit of its own that no stored head names
+	// (storeResultsPass), so that row's read asks GitHub for that commit's pull requests in
+	// acme/results (serverRateGitHub.serve answers none). A writer's read claims each commit it
+	// asks of, so the second row would ask nothing of the first row's commit.
 	var issue struct{ Key string }
-	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues", `{"project":"CALL","title":"Callers","spec":"A spec\n"}`, http.StatusCreated), &issue); err != nil {
+	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues", `{"project":"CALL","title":"Callers","spec":"A spec\n","repo":"acme/results"}`, http.StatusCreated), &issue); err != nil {
 		t.Fatalf("decode the issue: %v", err)
 	}
 	verification, err := json.Marshal(map[string]string{"name": "verification.md", "content": ":::check{#c1 negative_control=\"A build whose server does not build.\" ci_check=\"go-checks\"}\n" +
-		"The server builds at the head.\n:::\n"})
+		"The server builds at the head.\n:::\n\n:::check{#c2 surface=\"cli\" run=\"go test ./...\"}\nThe server's tests pass.\n:::\n"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", string(verification), http.StatusCreated)
+	var issueDocument struct {
+		Artifact struct {
+			ID string `json:"id"`
+		} `json:"artifact"`
+	}
+	if created := call(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", string(verification), http.StatusCreated); json.Unmarshal(created, &issueDocument) != nil || issueDocument.Artifact.ID == "" {
+		t.Fatalf("decode the results read's Verification document %s", created)
+	}
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at)
 		values ('acme/results', 3, $1, 'legion/work', 'main', 'open', $2, now(), now())
 	`, fmt.Sprintf("%040d", 3), issue.Key); err != nil {
 		t.Fatalf("store the head of the issue's pull request: %v", err)
+	}
+	// storeResultsPass stores c2's pass of the results read's issue at commit.
+	storeResultsPass := func(t *testing.T, commit string) {
+		t.Helper()
+		if tag, err := database.Pool.Exec(t.Context(), `
+			insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
+				check_sha256, role, commit_sha, verdict, failed, actor)
+			select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2, 'pass', 0,
+				'{"kind":"user","id":"alice"}'::jsonb
+			from document_blocks where artifact_id = $3::uuid and block_id = 'c2'`,
+			issue.Key, commit, issueDocument.Artifact.ID); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("store c2's pass at %s: %d rows, %v", commit, tag.RowsAffected(), err)
+		}
 	}
 	// The merge bot's issue: c1, a check CI proves, and c2, which names the branch of the issue's
 	// one pull request, acme/results#4, so the gate's read at #4's head runs its ordinary read
@@ -487,10 +515,20 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		drive              func(t *testing.T)
 	}{
 		{"results_v1", "the results read of GET /api/v1/issues/{key}/results", "results", func(t *testing.T) {
+			storeResultsPass(t, fmt.Sprintf("%040d", 13))
+			listed := checkRunListings.Load()
 			call(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", "", http.StatusOK)
+			if listings := checkRunListings.Load() - listed; listings != 0 {
+				t.Errorf("the v1 results read listed check runs %d times; want none, the route reading CI from Dispatch's record", listings)
+			}
 		}},
 		{"results_v2", "the results read of GET /api/v2/issues/{key}/checks", "results", func(t *testing.T) {
+			storeResultsPass(t, fmt.Sprintf("%040d", 15))
+			listed := checkRunListings.Load()
 			call(t, http.MethodGet, "/api/v2/issues/"+issue.Key+"/checks", "", http.StatusOK)
+			if listings := checkRunListings.Load() - listed; listings != 0 {
+				t.Errorf("the v2 checks read listed check runs %d times; want none, the route reading CI from Dispatch's record", listings)
+			}
 		}},
 		{"proxy", "the GitHub proxy, GET /api/github/rest/*", "proxy", func(t *testing.T) {
 			call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
@@ -764,7 +802,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			listed := checkRunListings.Load()
 			stepBot(t, "acme/bot-issue-results", false)
 			if listings := checkRunListings.Load() - listed; listings != 0 {
-				t.Errorf("the bot's step listed check runs %d times; want none, the gate's read at a head answering from the snapshot", listings)
+				t.Errorf("the bot's step listed check runs %d times; want none, the gate's read at a head answering from Dispatch's CI record", listings)
 			}
 		}},
 		{"merge_bot_staging_readiness", "the merge bot's results read at a staging's conclusion (Bot.Step, stagingReadyAtConclusion)", mergebot.GitHubCaller, func(t *testing.T) {

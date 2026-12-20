@@ -327,10 +327,11 @@ func TestMergeGroupCancelDisabledMakesNoCalls(t *testing.T) {
 }
 
 // With DISPATCH_MERGE_GROUP_CANCELS and the cancel App set but no primary App key, the delivery
-// intakes are idle and record no merge group event, and the CI record watch runs alone, so the
-// cancel is off: the process logs the cancel's off line, naming its entry and why, and never its
-// start line, and starts no worker, so an event already due in its table stays unclaimed and the
-// fake is sent no request as the cancel App and none on a route the cancel reads or writes.
+// intakes are idle and record no merge group event, and the CI intake, which needs no App, runs
+// alone, so the cancel is off: the process logs the cancel's off line, naming its entry and why,
+// and never its start line, and starts no worker, so an event already due in its table stays
+// unclaimed and the fake is sent no request as the cancel App and none on a route the cancel reads
+// or writes.
 func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -365,12 +366,12 @@ func TestMergeGroupCancelOffWithoutThePrimaryAppKey(t *testing.T) {
 	if started := groupCancelLines(output, "dispatch: merge group cancel on"); len(started) != 0 {
 		t.Errorf("the process logged the cancel's start without the primary App key: %v", started)
 	}
-	// The CI record watch runs alone: the process takes the watch's own hold and neither delivery
+	// The CI intake runs alone: the process takes the CI intake's hold and neither delivery
 	// intake's, each of which an intake takes on its durable. The names are package delivery's
-	// (ciRecordWatchHoldName, and intakeHoldName of bus.DispatchDeliveryDurable and
+	// (intakeHoldName of bus.DispatchCIDurable, bus.DispatchDeliveryDurable and
 	// bus.DispatchJobDurable), written out since that package keeps them unexported.
-	holdNames := []string{"dispatch-ci-record-watch", "delivery-intake-delivery-events", "delivery-intake-delivery-jobs"}
-	held := testwait.Until(t, "the process to take the CI record watch's hold", func() (withOutput[[]string], bool) {
+	holdNames := []string{"delivery-intake-" + bus.DispatchCIDurable, "delivery-intake-delivery-events", "delivery-intake-delivery-jobs"}
+	held := testwait.Until(t, "the process to take the CI intake's hold", func() (withOutput[[]string], bool) {
 		var names []string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(name order by name), '{}') from duty_holds where expires_at > now() and name = any($1)`,
 			holdNames).Scan(&names); err != nil {

@@ -81,8 +81,11 @@ func (f *reasonFixture) githubTLS(dir string) (string, string) {
 	return proxy.URL, ca
 }
 
-// This failure belongs to the separate ci_check fixture only. Dispatch still serves the real
-// results route and computes its unknown/read_failed mapping from GitHub's failed read.
+// dispatchGitHub is the GitHub the separate ci_check fixture's Dispatch reads: the graph's, but for
+// a check-runs listing, which fails the case. Dispatch's results read takes CI only from Dispatch's
+// own CI record, which GitHub's CI deliveries fill through the CI lane, and asks GitHub nothing for
+// CI; no CI delivery reaches this Dispatch, so its record holds no row of any head. A listing asked
+// for is written to the evidence and answered 410 so the case names it.
 func (f *reasonFixture) dispatchGitHub() string {
 	t := f.t
 	upstream, err := url.Parse(f.graph.url)
@@ -92,10 +95,11 @@ func (f *reasonFixture) dispatchGitHub() string {
 	proxy := httputil.NewSingleHostReverseProxy(upstream)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/check-runs") {
-			const body = `{"message":"isolated fixture refuses the check-run read"}`
-			reasonJSON(t, filepath.Join(f.evidence, "failed-github-read.json"), map[string]any{"method": r.Method, "route": r.URL.RequestURI(), "status": 503, "body": body})
+			const body = `{"message":"the fixture serves no check runs: Dispatch reads CI only from its own CI record"}`
+			reasonJSON(t, filepath.Join(f.evidence, "github-check-runs-request.json"), map[string]any{"method": r.Method, "route": r.URL.RequestURI(), "status": 410, "body": body})
+			t.Errorf("Dispatch asked GitHub %s %s; it reads CI only from its own CI record", r.Method, r.URL.RequestURI())
 			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(503)
+			w.WriteHeader(http.StatusGone)
 			_, _ = io.WriteString(w, body)
 			return
 		}
@@ -104,6 +108,10 @@ func (f *reasonFixture) dispatchGitHub() string {
 	t.Cleanup(server.Close)
 	return server.URL
 }
+
+// recordHoldsNoRow is the words of the selection's detail for a head Dispatch's CI record holds no
+// row of (cievents.SelectionInput), which the c-failed check's `ci` carries.
+const recordHoldsNoRow = "the record holds no row of the head"
 
 func (f *reasonFixture) captureBoundaryResponses() {
 	f.t.Helper()
@@ -116,7 +124,7 @@ func (f *reasonFixture) captureBoundaryResponses() {
 	var issue createdIssue
 	f.person("POST", "/api/v1/issues", map[string]string{"project": f.project, "title": "Isolated conflicting and unread check inputs"}, 201, &issue)
 	f.key = issue.Key
-	verification := "# Verification\n\n:::check{#c-conflict surface=\"cli\" when=\"default_branch\" run=\"fixture conflict\"}\nThe recorded answers conflict.\n:::\n\n:::check{#c-failed surface=\"cli\" when=\"before_merge\" ci_check=\"fixture-read-fails\" negative_control=\"The unavailable check-run API cannot establish a pass.\"}\nThe check-run read fails.\n:::\n"
+	verification := "# Verification\n\n:::check{#c-conflict surface=\"cli\" when=\"default_branch\" run=\"fixture conflict\"}\nThe recorded answers conflict.\n:::\n\n:::check{#c-failed surface=\"cli\" when=\"before_merge\" ci_check=\"fixture-unrecorded\" negative_control=\"A head Dispatch's CI record holds no row of cannot establish a pass.\"}\nThe CI record holds no row of the head.\n:::\n"
 	f.person("POST", "/api/v1/issues/"+f.key+"/artifacts", map[string]string{"name": "verification.md", "content": verification}, 201, nil)
 	const head = "ffffffffff" + "ffffffffff" + "ffffffffff" + "ffffffffff"
 	f.graph.open(99, claim.IssueBranch(f.key), head)
@@ -136,9 +144,34 @@ func (f *reasonFixture) captureBoundaryResponses() {
 	if conflict.Answer != "unknown" || conflict.Reason != "pass_and_fail" || !slices.Contains(conflict.Results, pass) || !slices.Contains(conflict.Results, fail) {
 		f.t.Fatalf("real Dispatch did not compute the isolated conflict: %+v", conflict)
 	}
+	// The check CI proves is unknown for read_failed because Dispatch's CI record holds no row of
+	// the head, which its `ci` says, and not because a GitHub read failed: dispatchGitHub fails the
+	// case on any check-runs listing.
 	if failed.Answer != "unknown" || failed.Reason != "read_failed" {
-		f.t.Fatalf("real Dispatch did not compute the failed check-run read: %+v", failed)
+		f.t.Fatalf("real Dispatch did not compute read_failed for a head its CI record holds no row of: %+v", failed)
 	}
-	reasonOutput(f.t, filepath.Join(f.evidence, "failed-github-read.json"), nil)
+	type checkCI struct {
+		State  string `json:"state"`
+		Case   string `json:"case"`
+		Detail string `json:"detail"`
+	}
+	var raw struct {
+		Checks []struct {
+			BlockID string   `json:"block_id"`
+			CI      *checkCI `json:"ci"`
+		} `json:"checks"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		f.t.Fatal(err)
+	}
+	var ci *checkCI
+	for _, check := range raw.Checks {
+		if check.BlockID == "c-failed" {
+			ci = check.CI
+		}
+	}
+	if ci == nil || ci.State != "unread" || ci.Case != "read_failed" || !strings.Contains(ci.Detail, recordHoldsNoRow) {
+		f.t.Fatalf("c-failed's ci is %+v, want unread for read_failed with a detail saying %q", ci, recordHoldsNoRow)
+	}
 	reasonJSON(f.t, filepath.Join(f.evidence, "boundary-inputs.json"), map[string]any{"issue": f.key, "at": head, "pass": pass, "fail": fail, "route": "GET /api/v1/issues/" + f.key + "/results?at=" + head})
 }

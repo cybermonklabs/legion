@@ -13,25 +13,28 @@
 //       line
 //   RESULTS_MANY_HEADS_AGENT_TOKEN=<token> RESULTS_MANY_HEADS_DATABASE_URL=<dsn> \
 //     RESULTS_MANY_HEADS_WORK=<dir> RESULTS_MANY_HEADS_EVIDENCE=<dir> \
-//     bun results-many-heads.ts seed <stack.json>
+//     RESULTS_MANY_HEADS_WEBHOOK_SECRET=<secret> bun results-many-heads.ts seed <stack.json>
 //       seeds the case into the stack's server and writes <work>/manifest.json
 //   ... bun results-many-heads.ts cell <id> <stack.json>
-//       runs one cell against a stack the script started cold for it, into the stack's cell_dir
+//       runs one cell against a stack the script started cold for it, into the stack's cell_dir; a
+//       head cell first feeds the stack's Dispatch the case's CI through its real listener
+//       (feedCIRecord), signing each delivery with the webhook secret the listener checks
 //   ... bun results-many-heads.ts report
 //       reads every cell, runs the checker's negative controls (cell 8), writes
 //       <evidence>/summary.json and summary.md, and exits 1 when a head cell failed, an oracle read
 //       failed, or a negative control did not fail
 //
-// stack.json names the stack's URLs (dispatch_url, proxy_url, github_url, nats_url), the server's
-// log (server_log), the proxy's exchanges directory (exchanges_dir) and the cell's directory
+// stack.json names the stack's URLs (dispatch_url, proxy_url, github_url, nats_url, and
+// listener_url, the real listener of a head stack, "" on a base one), the server's log
+// (server_log), the proxy's exchanges directory (exchanges_dir) and the cell's directory
 // (cell_dir, <evidence>/cells/<id>). <work>/provenance.json, which the script writes, names each
 // server's commit and binary SHA-256, each client's package directory, version and integrity, and
-// the runner's CPU count. The agent token and the database URL come through the environment and
-// are never printed or written: the proxy redacts every credential header, and a command line is
-// kept with its arguments alone. A seed or a cell whose run fails exits 2, naming the step; a
-// stack.json the driver cannot read, and a report that cannot read what the run kept, throw, and
-// bun exits 1.
-import { randomBytes } from "node:crypto";
+// the runner's CPU count. The agent token, the database URL and the webhook secret come through
+// the environment and are never printed or written: the proxy redacts every credential header,
+// and a command line is kept with its arguments alone. A seed or a cell whose run fails exits 2,
+// naming the step; a stack.json the driver cannot read, and a report that cannot read what the run
+// kept, throw, and bun exits 1.
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "nats";
@@ -81,6 +84,7 @@ import {
   unreadAttributionProblems,
 } from "./results-many-heads-answers";
 import {
+  ciDeliveriesOf,
   envelopeOf,
   githubSeedOf,
   type IssueRole,
@@ -119,12 +123,13 @@ const agentToken = process.env.RESULTS_MANY_HEADS_AGENT_TOKEN ?? "";
 const databaseUrl = process.env.RESULTS_MANY_HEADS_DATABASE_URL ?? "";
 const workDir = process.env.RESULTS_MANY_HEADS_WORK ?? "";
 const evidenceDir = process.env.RESULTS_MANY_HEADS_EVIDENCE ?? "";
+const webhookSecret = process.env.RESULTS_MANY_HEADS_WEBHOOK_SECRET ?? "";
 
 function usage(): never {
   process.stderr.write(
     "usage: bun results-many-heads.ts cells | released | seed <stack.json> | cell <id> <stack.json> | report\n" +
       "  seed, cell and report read RESULTS_MANY_HEADS_AGENT_TOKEN, RESULTS_MANY_HEADS_DATABASE_URL,\n" +
-      "  RESULTS_MANY_HEADS_WORK and RESULTS_MANY_HEADS_EVIDENCE\n"
+      "  RESULTS_MANY_HEADS_WORK, RESULTS_MANY_HEADS_EVIDENCE and RESULTS_MANY_HEADS_WEBHOOK_SECRET\n"
   );
   process.exit(2);
 }
@@ -371,6 +376,8 @@ interface Stack {
   readonly proxy_url: string;
   readonly github_url: string;
   readonly nats_url: string;
+  /** The real Envoy listener of a head stack, publishing the CI copies; "" on a base stack. */
+  readonly listener_url: string;
   readonly server_log: string;
   readonly exchanges_dir: string;
   readonly cell_dir: string;
@@ -391,6 +398,7 @@ function requireEnvironment(): void {
     RESULTS_MANY_HEADS_AGENT_TOKEN: agentToken,
     RESULTS_MANY_HEADS_DATABASE_URL: databaseUrl,
     RESULTS_MANY_HEADS_EVIDENCE: evidenceDir,
+    RESULTS_MANY_HEADS_WEBHOOK_SECRET: webhookSecret,
     RESULTS_MANY_HEADS_WORK: workDir,
   }).filter(([, value]) => value === "");
   if (missing.length > 0) {
@@ -426,6 +434,88 @@ async function callJson(
 ): Promise<JsonObject> {
   const answer: unknown = await dispatchCall(base, method, path, headers, body);
   return objectOf(answer === undefined ? null : parsedJson(JSON.stringify(answer)));
+}
+
+// --- Dispatch's CI record ------------------------------------------------------------------------
+
+/** Polls `read` every quarter second until it answers a reason of "", or fails the step naming
+ *  `what` and the last reason once `ms` have passed. */
+async function awaitFact(what: string, ms: number, read: () => Promise<string>): Promise<void> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const reason = await read();
+    if (reason === "") return;
+    if (Date.now() >= deadline) throw new Error(`${what} within ${ms / 1000} s: ${reason}`);
+    await Bun.sleep(250);
+  }
+}
+
+/** Feeds a head stack's Dispatch the case's CI as GitHub delivers it: every delivery of each CI run
+ *  of the manifest (ciDeliveriesOf), posted signed to the stack's real listener, which publishes
+ *  each one's copy on the CI lane. The head build reads a check CI proves only from Dispatch's CI
+ *  record, which only its CI intake writes from those copies, so without them c-ci would read
+ *  unread at every head where the base reads the same runs at GitHub. It first waits until the
+ *  intake has bound its durable (dispatch-ci holds a position in ci_event_positions), and returns
+ *  once the intake has applied every delivery: applied_deliveries holds its ci_* claim, with no
+ *  hold of it pending in ci_event_held. A delivery the intake parked (ci_event_parked) never
+ *  applies, and fails the step at once. Answers the cell's note. */
+async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
+  if (stack.listener_url === "") throw new Error("a head stack runs no listener");
+  await awaitFact("the CI intake to bind dispatch-ci", 60_000, async () =>
+    (await psql(
+      databaseUrl,
+      "select count(*) from ci_event_positions where durable = 'dispatch-ci'"
+    )) === "0"
+      ? "it holds no position"
+      : ""
+  );
+  const posted: string[] = [];
+  for (const run of manifest.ci_runs) {
+    for (const { body, event } of ciDeliveriesOf(run)) {
+      const delivery = `results-many-heads-${event}-${run.id}-${randomBytes(4).toString("hex")}`;
+      const bytes = JSON.stringify(body);
+      const response = await fetch(new URL("/webhook/github", stack.listener_url), {
+        body: bytes,
+        headers: {
+          "Content-Type": "application/json",
+          "X-GitHub-Delivery": delivery,
+          "X-GitHub-Event": event,
+          "X-Hub-Signature-256": `sha256=${createHmac("sha256", webhookSecret).update(bytes).digest("hex")}`,
+        },
+        method: "POST",
+      });
+      const text = await response.text();
+      if (!response.ok) {
+        throw new Error(
+          `the listener answered the ${event} delivery ${delivery} ${response.status}: ${text.slice(0, 300)}`
+        );
+      }
+      posted.push(delivery);
+    }
+  }
+  const ids = posted.map((delivery) => `'${delivery}'`).join(", ");
+  await awaitFact(
+    `Dispatch's CI intake to apply the ${posted.length} deliveries`,
+    60_000,
+    async () => {
+      const [applied = "", parked = ""] = (
+        await psql(
+          databaseUrl,
+          `select (select count(distinct a.delivery_id) from applied_deliveries a
+                   where a.delivery_id in (${ids}) and a.effect like 'ci\\_%'
+                     and not exists (select 1 from ci_event_held h
+                                     where h.delivery_id = a.delivery_id and h.effect = a.effect))
+            || '|' || (select count(*) from ci_event_parked p where p.delivery in (${ids}))`
+        )
+      ).split("|");
+      if (parked !== "0")
+        throw new Error(
+          `Dispatch's CI intake parked ${parked} of the deliveries; see ci_event_parked`
+        );
+      return applied === String(posted.length) ? "" : `${applied} of ${posted.length} applied`;
+    }
+  );
+  return `fed Dispatch's CI record ${manifest.ci_runs.length} whole heads through the listener (${posted.length} deliveries)`;
 }
 
 // --- seed ------------------------------------------------------------------------------------
@@ -1151,7 +1241,8 @@ function routesOf(cellDir: string, record: ReadRecord): JsonObject {
 }
 
 /** What every head read held to a bound shares: exit 0 inside the client's bound, a complete
- *  answer, and, where `once` holds, no key fetched twice. */
+ *  answer, no check-runs request at GitHub, since the head build reads CI only from Dispatch's CI
+ *  record (feedCIRecord), and, where `once` holds, no key fetched twice. */
 function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): string[] {
   const problems: string[] = [];
   const printed = read.stderr.trim() || read.stdout.trim();
@@ -1162,6 +1253,12 @@ function boundProblems(read: LoadedRead, routes: JsonObject, once: boolean): str
     problems.push(`it took ${read.record.wall_ms} ms, past the client's ${clientBoundMs}`);
   }
   if (answerOf(read) === undefined) problems.push("its client got no complete 200 answer");
+  const listed = Object.keys(objectOf(routes.check_runs));
+  if (listed.length > 0) {
+    problems.push(
+      `it asked GitHub for the check runs of ${listed.join(", ")}, where the head build reads CI only from Dispatch's CI record`
+    );
+  }
   if (once) problems.push(...oncePerKeyProblems(routes));
   return problems;
 }
@@ -1259,7 +1356,8 @@ function readFailedWordsRuleOf(
 }
 
 /** The problems of one head read of a fault cell, by the fault it set: the oracle is the
- *  undelayed baseline's healthy answer, `base` the baseline's answer under the same fault. */
+ *  undelayed baseline's healthy answer, `base` the baseline's answer under the same fault. Each
+ *  head read also asks GitHub for no check runs (boundProblems). */
 function faultProblems(
   fault: FaultName,
   read: LoadedRead,
@@ -1283,7 +1381,30 @@ function faultProblems(
     }
     return problems;
   }
-  if (fault === "5d" || fault === "5e") {
+  if (fault === "5e") {
+    // The head build reads c-ci only from Dispatch's CI record, so the check-runs fault reaches
+    // none of its reads: its answer is the undelayed oracle's, with c-ci's pass standing at every
+    // head. The base, which lists the check runs at GitHub, reads c-ci without a pass under the
+    // same fault, so the two builds share no answer in this cell.
+    const problems: string[] = [];
+    if (oracle === undefined) problems.push("the oracle holds no complete answer to compare with");
+    else {
+      const diff = answerDiff(answer, oracle);
+      if (diff.length > 0)
+        problems.push(
+          `the head's answer differs from the oracle's: ${diff.slice(0, 3).join("; ")}`
+        );
+    }
+    if (
+      !checksOfAnswer(answer).some((check) => check.block_id === "c-ci" && passOf(check) === "yes")
+    ) {
+      problems.push(
+        "c-ci's pass does not stand, though the check-runs fault touches no read of the head"
+      );
+    }
+    return problems;
+  }
+  if (fault === "5d") {
     const problems: string[] = [];
     if (base === undefined) problems.push("the base cell holds no complete answer to compare with");
     else {
@@ -1291,31 +1412,24 @@ function faultProblems(
       if (diff.length > 0)
         problems.push(`the head's answer differs from the base's: ${diff.slice(0, 3).join("; ")}`);
     }
-    const checks = checksOfAnswer(answer);
-    if (fault === "5d") {
-      // A failed compare leaves its result not known, never at another commit. A result a stored
-      // fact places, such as the merge commit itself or a commit the merge's record put on its base
-      // branch, stands at its basis with no compare read, as on the base.
-      const branchChecks = checks.filter(
-        (each) => each.block_id === "c-after" || each.block_id === "c-default"
-      );
-      for (const check of branchChecks) {
-        if (
-          objectsOf(check.results).some((result) => standsOf(result).startsWith("other_commit"))
-        ) {
-          problems.push(
-            `${textOf(check.block_id)}: a result stands other_commit while its comparison failed`
-          );
-        }
+    // A failed compare leaves its result not known, never at another commit. A result a stored
+    // fact places, such as the merge commit itself or a commit the merge's record put on its base
+    // branch, stands at its basis with no compare read, as on the base.
+    const branchChecks = checksOfAnswer(answer).filter(
+      (each) => each.block_id === "c-after" || each.block_id === "c-default"
+    );
+    for (const check of branchChecks) {
+      if (objectsOf(check.results).some((result) => standsOf(result).startsWith("other_commit"))) {
+        problems.push(
+          `${textOf(check.block_id)}: a result stands other_commit while its comparison failed`
+        );
       }
-      const unknown = branchChecks
-        .flatMap((check) => objectsOf(check.results))
-        .some((result) => standsOf(result).startsWith("unknown"));
-      if (!unknown)
-        problems.push("no branch check's result is unknown, so the compare fault reached no read");
-    } else if (checks.some((check) => check.block_id === "c-ci" && passOf(check) === "yes")) {
-      problems.push("c-ci reads a pass while a head's check runs were not read");
     }
+    const unknown = branchChecks
+      .flatMap((check) => objectsOf(check.results))
+      .some((result) => standsOf(result).startsWith("unknown"));
+    if (!unknown)
+      problems.push("no branch check's result is unknown, so the compare fault reached no read");
     return problems;
   }
   if (oracle === undefined) return [];
@@ -1531,6 +1645,14 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   await awaitDeliveryIntake(nats, 60_000, 250);
   await nats.close();
   await Bun.sleep(1_000);
+  // A head cell's reads take c-ci from Dispatch's CI record, so the case's CI reaches it first, as
+  // GitHub's webhooks deliver it; a base cell lists the same runs at the fake GitHub. Cell 7 reads
+  // no check's answer, and counts the events around its first read, which the check states the
+  // feed owes would append to, so it is fed nothing.
+  const fed =
+    cell.server === "head" && cell.credentials !== true
+      ? await feedCIRecord(stack, manifest)
+      : undefined;
   const faults = faultsOf(cell.fault, manifest);
   await fixture(
     stack,
@@ -1545,7 +1667,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
     `== ${id}: plan cell ${cell.plan}, the ${cell.server} server ${server.commit.slice(0, 12)}, ${cell.delayMs > 0 ? `a control delay of ${cell.delayMs} ms on each commit-pulls request` : "no delay"}${cell.fault === undefined ? "" : `, fault ${cell.fault}`}`
   );
   const reads: ReadRecord[] = [];
-  const notes: string[] = [];
+  const notes: string[] = fed === undefined ? [] : [fed];
   let rows: CredentialRow[] = [];
   if (cell.credentials === true) {
     rows = await credentialRows(stack, manifest);

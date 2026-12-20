@@ -142,7 +142,10 @@ func rulesMalformedMaps() []struct{ rule, text string } {
 // second process's sync of a later commit has ended stores no version of the file it read. A
 // source on release, which is not the repository's default branch, reads no file and stores no
 // version; beside the enabled source of main it leaves the head row as it is, and once no enabled
-// source imports main, its sync retires the head row until a sync of main writes it again.
+// source imports main, its sync retires the head row until a sync of main writes it again. The
+// head's run reaches Dispatch's CI record whole, through the listener's CI copies (serveHead), and
+// the loopback GitHub is given none: the last step fails where a results read or a settle, of
+// either process, reads CI at GitHub.
 func TestResultsRulesImportTheMap(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -323,5 +326,9 @@ func TestResultsRulesImportTheMap(t *testing.T) {
 		server.importFrom(t, "RRI")
 		server.sync(t, "RRI", freshCommit)
 		server.requireMap(t, stored, freshVersion)
+	})
+
+	t.Run("GitHub was asked nothing for CI: dispatch results and the check states settler read Dispatch's record alone", func(t *testing.T) {
+		server.github.requireAskedNothingForCI(t)
 	})
 }
