@@ -90,14 +90,11 @@ func momentsStoodOn(t *testing.T, clock *clocktest.Fake) *[]time.Time {
 // superseded by closing the connection under it, makes its next attempt at once rather than a
 // back-off of the wall clock later.
 //
-// A recovery arms its back-off at a moment the clock stands at, one of recoveryBackOffs later, and
-// the clock stands at more moments than the present an ask reads: a move fires, in order, every
-// timer of the client's due by its target, each at its own deadline, a timeout or a recheck of the
-// client's at a back-off's offset among them, and the recovery can arm its next back-off while the
-// move stands at one of those. So the mover keeps the moments the clock has stood at, each ask's
-// present and every deadline a move passed through, back to RecoveryMaxBackoff before the present
-// (a back-off armed earlier has fired), and moves to the earliest armed deadline that lies one of
-// recoveryBackOffs after one of them. Read from the present alone, a back-off armed before a move
+// A recovery arms its back-off at a moment the clock stands at, one of recoveryBackOffs later.
+// The mover records each polled present and the deadlines pending before a selected move,
+// through its target. It keeps those positions back to RecoveryMaxBackoff before the present
+// (a back-off armed earlier has fired), and moves to the earliest armed deadline that lies one
+// of recoveryBackOffs after one of them. Read from the present alone, a back-off armed before a move
 // to another timer at a back-off's offset lies at an offset that is no back-off, and the recovery
 // waits on it for ever.
 //
