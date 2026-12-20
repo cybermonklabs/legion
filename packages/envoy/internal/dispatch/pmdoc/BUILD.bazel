@@ -330,6 +330,8 @@ go_test(
         "@com_github_yuin_goldmark//parser",
         "@com_github_yuin_goldmark//text",
     ],
+    # gen:differential_go_srcs reads the sources of this test for differential.sh's go test -c.
+    visibility = ["//packages/envoy/internal/dispatch/pmdoc/gen:__pkg__"],  # keep
 )
 
 # The check that the committed web display fixture is what this build makes: it reads
