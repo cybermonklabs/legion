@@ -127,6 +127,13 @@ var Stops = []Exception{
 	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
 	// which refuses every write.
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	// A test double of duty's take pool (internal/dispatch/duty/dutytest), which only tests import:
+	// it fails the unanswered lapse a test chose and sends every other statement on to the pool it
+	// wraps, so each statement it sends is its caller's. The rule resolves an interface's Exec to
+	// the Exec of every type a root's closure holds, so in a test root whose closure holds both api
+	// and dutytest (outbox's), every write a keyed handler sends through such an interface would
+	// reach the double and be judged as sent on its pool. No keyed route is ever handed it.
+	{Function: Function{"internal/dispatch/duty/dutytest/dutytest.go", "LostAnswers.Exec"}, Reason: "a test double of the take pool, which only tests import and no keyed route is handed"},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
