@@ -482,10 +482,8 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		if err := within("the orphan toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) }); err != nil {
 			return err
 		}
-		// The restarted executor follows the starting record, and its markLost records a call
-		// whose toolwrap died before the gate opened not_started. The step waits for it, so no
-		// Reconcile reaches the dead toolwrap's starting record first (the model leaves that
-		// race out).
+		// The model's toolwrapDie is the restarted executor following the starting record: its
+		// markLost records a call whose toolwrap died before the gate opened not_started.
 		return within("the executor to record "+c+" not_started", func() bool {
 			now := r.m.record(r.sid, c)
 			return now != nil && now.State == executor.StateExited && now.Ended == executor.EndedNotStarted
