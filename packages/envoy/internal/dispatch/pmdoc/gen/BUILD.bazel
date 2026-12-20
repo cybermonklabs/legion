@@ -1,5 +1,6 @@
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 
 # Job test-x86_64: `bun run check` (gen.ts renders the corpus through the proof editor and compares
@@ -77,8 +78,10 @@ harness_test(
 # the commit the change lands onto (LEGION_BASE_SHA), within a 3-minute deadline. It builds
 # pmdoc at the base from git and at the head with the host go (GOWORK=off) and reads the corpus with
 # bun through the checkout's node_modules (`bun install`), so it runs in the checkout. Its data are
-# what it reads: the envoy module (pmdoc, its corpus and gen/), the proof editor's sources and the
-# Bun install.
+# what it reads at the head: the sources the head's `go test -c` of pmdoc builds
+# (differential_go_srcs) and the module files (//:go_work), pmdoc's own files (its corpus, its test
+# files and the schema they embed), gen/ (differential.ts and the engine it runs), the proof
+# editor's sources and the Bun install.
 step_test(
     name = "differential",
     command = [
@@ -90,9 +93,11 @@ step_test(
         "$${TEST_TMPDIR}/pmdoc-differential",
         "--rendering-reported",
     ],
-    data = [
+    data = glob(["**"]) + [
+        ":differential_go_srcs",
         "//:bun_install_inputs",
-        "//packages/envoy:tree",
+        "//:go_work",
+        "//packages/envoy/internal/dispatch/pmdoc:all_files",
         "//packages/proof-editor:srcs",
     ],
     deadline = 180,
@@ -103,6 +108,16 @@ step_test(
         "requires-network",
         "x86_64",
     ],
+)
+
+# The repository's Go sources the head's `go test -c` of pmdoc reads in differential.sh: those of
+# pmdoc's test, its library and every package of this repository they import, with the files they
+# embed (bazel/go/srcs.bzl).
+# keep
+go_srcs(
+    name = "differential_go_srcs",
+    testonly = True,
+    deps = ["//packages/envoy/internal/dispatch/pmdoc:pmdoc_test"],
 )
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
