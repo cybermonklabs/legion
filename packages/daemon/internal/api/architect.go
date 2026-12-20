@@ -1897,9 +1897,12 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 		route: "signoff", fact: fact, response: SignOffResponse{}})
 }
 
-// closeRoot ends the architect's tree while its root has started no phase — admitted, or waiting
-// on a person (workflow's closeRoot): the root's own architect only, with a reason Dispatch takes
-// as a message. It writes done in Dispatch before the daemon records the close (acceptStatus), as
+// closeRoot ends the architect's tree before any of its work ran — its root admitted, waiting on a
+// person, or held with no worker's turn, commit or open pull request (workflow's closeRoot): the
+// root's own architect only, with a reason Dispatch takes as a message. For a held root it first
+// answers what the record alone refuses (refusedBeforeRead), then reads the root's branches on
+// GitHub (heldRootRead), which the fact carries to the workflow's judgement. It writes done in
+// Dispatch before the daemon records the close (acceptStatus), as
 // signOff writes retro, so Dispatch refuses it while a child of another project is open.
 func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	var req RootCloseRequest
@@ -1920,7 +1923,9 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 	// reader is the server's own, so the daemon refuses exactly what Dispatch refuses
 	// (dispatchbody.Check). That one read answers the ask block too: the post's marker is an
 	// HTML comment, which the document parser refuses, and the server reads a refused body for the
-	// card its reader would draw all the same (pmdoc.FindDecisionCard).
+	// card its reader would draw all the same (pmdoc.FindDecisionCard). The fact carries no read
+	// of a held root yet, so this measures the longer of the close's two posts
+	// (intake.CloseRoot.Message).
 	if over := dispatchbody.Check(record.LongestPost(fact.Message())); over != nil {
 		// What the reason is refused for decides what the architect does about it. An ask block
 		// is refused however short the reason is, since a question in a message is one nobody can
@@ -1940,6 +1945,14 @@ func (s *server) closeRoot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fact.By, fact.Generation = grant.Claim, recorded.Generation
+	if recorded.Phase == phase.Held {
+		if s.refusedBeforeRead(w, r, fact) {
+			return
+		}
+		if fact.Held, ok = s.heldRootRead(w, r, recorded); !ok {
+			return
+		}
+	}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {
@@ -2032,8 +2045,8 @@ type acceptAct struct {
 //     over nothing written after it (writeBack), and the refusal is answered, or 500
 //     FACT_APPLY_FAILED for the failure, each naming a write back that could not be made or that
 //     Dispatch did not settle, which may have landed. That read is the one to write back, not the
-//     status of the phase the issue stands in (workflow.PhaseStatus), which is none for admitted
-//     and awaiting_person, the two phases close_root takes.
+//     status of the phase the issue stands in (workflow.PhaseStatus), which is none for admitted,
+//     awaiting_person and held, the phases close_root takes.
 //
 // So the acceptance or the close that sign_off or close_root makes is in Dispatch before the
 // daemon records it, and every other project's daemon reads it so. The judgement of step 2 can

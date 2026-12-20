@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -52,17 +53,33 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"the results of its issue were not read", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Results[7] = mergebot.IssueResults{}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: "issue_results"}},
-		// A ci-ok still running at the head reports no conclusion, and a head whose settlement
-		// holds no run at all reports no check: neither is a success there.
+		// A ci-ok still running at the head reports no conclusion: no success there.
 		{"a running ci-ok", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.SuccessfulChecks, p.RunningChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
+			replaceCIOK(p)
+			p.RunningChecks = []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
-		{"a missing ci-ok", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
-			p.SuccessfulChecks = nil
+		// Under a ruleset that requires ci-ok (botRequired), only a success of the check run named
+		// exactly ci-ok passes it. Where its run tested nothing at the head, ci-ok's job posts a
+		// passing verdict under another name (.github/scripts/ci-targets/gate.py), which
+		// contracts.NamesCIOK still reads as ci-ok's.
+		{"a failed ci-ok at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			replaceCIOK(p)
+			p.FailedChecks = []string{mergebot.CIOKCheck}
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
-		{"a failed ci-ok the repository requires", func(p *mergewindow.PullRequest, in *mergebot.Input) {
-			in.Snapshot.RequiredChecks = append([]string{mergebot.CIOKCheck}, botRequired...)
-			p.SuccessfulChecks, p.FailedChecks = []string{"pr-title", "legion-verdict"}, []string{mergebot.CIOKCheck}
+		{"a missing ci-ok at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			replaceCIOK(p)
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
+		{"only ci-ok (run <n> tests this head) passed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			replaceCIOK(p, "ci-ok (run 8 tests this head)")
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
+		{"only ci-ok (not tested: the merge window holds this pull request) passed at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			replaceCIOK(p, "ci-ok (not tested: the merge window holds this pull request)")
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
+		// A neutral or skipped ci-ok passes the window (PassedChecks) but is no success
+		// (SuccessfulChecks), so only FirstUnsuccessfulCheck's exact name keeps this head out.
+		{"a neutral ci-ok and a successful ci-ok (run <n> tests this head) at its head", func(p *mergewindow.PullRequest, _ *mergebot.Input) {
+			replaceCIOK(p, "ci-ok (run 8 tests this head)")
+			p.PassedChecks = append(p.PassedChecks, mergebot.CIOKCheck)
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutCIOKNotPassed}},
 		{"a failed ci-ok the repository does not require", func(p *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Snapshot.RequiredChecks = []string{"pr-title", "legion-verdict", mergewindow.BotCheckRunName}
@@ -145,6 +162,14 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 			want.Number, want.Head, want.Rank = 7, in.Snapshot.PullRequests[0].Head, in.Snapshot.PullRequests[0].Rank
 			requireLeftOut(t, g, want)
 		})
+	}
+}
+
+// replaceCIOK makes p a head where the check run named ci-ok did not pass and names did, in both
+// lists of passing checks, as the window lists a head's checks (delivery.windowCheckResults).
+func replaceCIOK(p *mergewindow.PullRequest, names ...string) {
+	for _, list := range []*[]string{&p.PassedChecks, &p.SuccessfulChecks} {
+		*list = append(slices.DeleteFunc(slices.Clone(*list), func(name string) bool { return name == mergebot.CIOKCheck }), names...)
 	}
 }
 

@@ -396,8 +396,9 @@ func (l *listenerSender) postGitHub(t testing.TB, path, event, delivery string, 
 
 // ciLaneLine is the line the webhook route's CI lane writes for a workflow_job or workflow_run
 // delivery it took (internal/webhook's publishCILane): its result, stored, duplicate or marker, the
-// delivery, the subject and the stream sequence.
-var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" subject=(\S+) sequence=(\d+)`)
+// delivery, the App whose webhook delivered it (target_id, which the pattern does not capture), the
+// subject and the stream sequence.
+var ciLaneLine = regexp.MustCompile(`github ci lane (\w+) delivery=\\?"([^"\\]*)\\?" target_id=\\?"[^"\\]*\\?" subject=(\S+) sequence=(\d+)`)
 
 // deliverCI posts a github-ci publish to the listener's GitHub route as GitHub sends it, its event
 // and its body as sent (telemetrytest.Publish.CIBody), signed, and answers the CI lane's result for

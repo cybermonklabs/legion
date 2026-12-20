@@ -212,8 +212,8 @@ type ToolExecutionEnd struct {
 
 // Details is the part of a tool result's details the engine reads: whether it is Oh My Pi's own
 // refusal of the call's arguments, which it writes for a call whose arguments fail the tool's
-// schema or are no JSON, with `isError: true` and the refusal as `error` (agent-loop.ts's
-// executeToolCall at the pin, on its record's validationErrorMessage), and hands no such call to
+// schema or are no JSON, with `isError: true` and the refusal as `error` (runTool in agent-loop.ts's
+// executeToolCalls at the pin, on its record's validationErrorMessage), and hands no such call to
 // the host. The result Oh My Pi writes itself for a tool call it never ran is no such refusal: it
 // marks it `__synthetic: true` beside the source that names why (packages/agent/src/agent-loop.ts
 // at the pin), for each complete call of a model call that ended in error (assistant_stop_error),

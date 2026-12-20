@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="5" assertions="3" failures="2" skipped="1" time="0.019799229">
+  <testsuite name="web/src/features/inbox/drawer.test.tsx" file="web/src/features/inbox/drawer.test.tsx" tests="5" assertions="3" failures="2" skipped="1" time="0.002746529" hostname="runner">
+    <testsuite name="the drawer" file="web/src/features/inbox/drawer.test.tsx" line="2" tests="3" assertions="3" failures="1" skipped="0" time="0" hostname="runner">
+      <testsuite name="on a phone" file="web/src/features/inbox/drawer.test.tsx" line="3" tests="1" assertions="1" failures="0" skipped="0" time="0" hostname="runner">
+        <testcase name="opens from the edge" classname="on a phone &gt; the drawer" time="0.000019" file="web/src/features/inbox/drawer.test.tsx" line="4" assertions="1" />
+      </testsuite>
+      <testcase name="keeps its rows after Mark all read" classname="the drawer" time="0.000506" file="web/src/features/inbox/drawer.test.tsx" line="6" assertions="1">
+        <failure type="AssertionError" message="expect(received).toBe(expected)&#10;&#10;Expected: &quot;rows: 4&quot;&#10;Received: &quot;rows: 3&quot;&#10;">AssertionError: expect(received).toBe(expected)&#10;&#10;Expected: &quot;rows: 4&quot;&#10;Received: &quot;rows: 3&quot;&#10;&#10;      at web/src/features/inbox/drawer.test.tsx:6:72&#10;</failure>
+      </testcase>
+      <testcase name="counts what waits" classname="the drawer" time="0.000047" file="web/src/features/inbox/drawer.test.tsx" line="7" assertions="1" />
+    </testsuite>
+    <testsuite name="the list" file="web/src/features/inbox/drawer.test.tsx" line="9" tests="1" assertions="0" failures="1" skipped="0" time="0" hostname="runner">
+      <testcase name="counts what waits" classname="the list" time="0.000085" file="web/src/features/inbox/drawer.test.tsx" line="10" assertions="0">
+        <failure type="TypeError" message="Cannot read properties of undefined (reading &apos;count&apos;)">TypeError: Cannot read properties of undefined (reading &apos;count&apos;)&#10;      at web/src/features/inbox/drawer.test.tsx:10:112&#10;</failure>
+      </testcase>
+    </testsuite>
+    <testcase name="names its owner" classname="" time="0" file="web/src/features/inbox/drawer.test.tsx" line="12" assertions="0">
+      <skipped />
+    </testcase>
+  </testsuite>
+</testsuites>

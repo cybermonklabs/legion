@@ -72,7 +72,7 @@ type Webhook struct {
 	clientID  string
 
 	mu        sync.Mutex
-	log       []Delivery // in the order GitHub recorded them
+	log       []Delivery // the reverse of the order GitHub lists them
 	positions map[int64]int
 	payloads  map[int64]Attempt
 	nextID    int64
@@ -132,10 +132,42 @@ func (w *Webhook) Record(attempt Attempt, action string, repositoryID int64, sta
 
 func (w *Webhook) recordLocked(attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time, redelivery bool) Delivery {
 	w.nextID += 17
+	return w.insertLocked(len(w.log), newDelivery(w.nextID, attempt, action, repositoryID, statusCode, at, redelivery), attempt)
+}
+
+// RecordListedBelow records an attempt that GitHub lists right below newer, with an id one less
+// than newer's, at at, with the status code the receiver answered: an attempt that reached GitHub's
+// log after newer did, below it, so a listing that read newer before it never saw it.
+func (w *Webhook) RecordListedBelow(newer Delivery, attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time) Delivery {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	position, found := w.positions[newer.ID]
+	if !found {
+		w.t.Fatalf("RecordListedBelow: the log holds no attempt %d", newer.ID)
+	}
+	if _, taken := w.positions[newer.ID-1]; taken {
+		w.t.Fatalf("RecordListedBelow: the log already holds an attempt %d", newer.ID-1)
+	}
+	return w.insertLocked(position, newDelivery(newer.ID-1, attempt, action, repositoryID, statusCode, at, false), attempt)
+}
+
+// insertLocked puts delivery into the log at position, ahead of the attempts from there on, keeps
+// where each attempt now is (positions), and keeps the payload a redelivery of it sends.
+func (w *Webhook) insertLocked(position int, delivery Delivery, attempt Attempt) Delivery {
+	w.log = slices.Insert(w.log, position, delivery)
+	for i := position; i < len(w.log); i++ {
+		w.positions[w.log[i].ID] = i
+	}
+	w.payloads[delivery.ID] = attempt
+	return delivery
+}
+
+// newDelivery is the attempt GitHub lists under id.
+func newDelivery(id int64, attempt Attempt, action string, repositoryID int64, statusCode int, at time.Time, redelivery bool) Delivery {
 	installation := int64(135459902)
 	repo := repositoryID
 	delivery := Delivery{
-		ID:             w.nextID,
+		ID:             id,
 		GUID:           attempt.GUID,
 		DeliveredAt:    at.UTC(),
 		Redelivery:     redelivery,
@@ -149,9 +181,6 @@ func (w *Webhook) recordLocked(attempt Attempt, action string, repositoryID int6
 	if action != "" {
 		delivery.Action = &action
 	}
-	w.positions[delivery.ID] = len(w.log)
-	w.log = append(w.log, delivery)
-	w.payloads[delivery.ID] = attempt
 	return delivery
 }
 
@@ -277,7 +306,7 @@ func (w *Webhook) Requests() []int64 {
 	return slices.Clone(w.requests)
 }
 
-// Log returns every attempt recorded, in the order GitHub recorded them.
+// Log returns every attempt recorded, in the reverse of the order GitHub lists them.
 func (w *Webhook) Log() []Delivery {
 	w.mu.Lock()
 	defer w.mu.Unlock()

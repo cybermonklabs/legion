@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_library.bzl", "sh_library")  # keep
+load("//bazel:tree_files.bzl", "tree_files")  # keep
 load("//bazel/bun:defs.bzl", "bun_script_test")  # keep
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
@@ -233,17 +234,27 @@ go_vet_darwin(
     tags = ["exclusive"],
 )
 
+# The module's Go files for gofmt: every *.go file of :tree, test files and testdata among them,
+# the files gofmt -l reads (bazel/tree_files.bzl), so an edit to any other file of the module
+# leaves the check cached.
+# keep
+tree_files(
+    name = "gofmt_files",
+    srcs = [":tree"],
+    name_suffixes = [".go"],
+)
+
 # Job test-arm64: the gofmt check of this module: gofmt -l packages/daemon,
 # failing when it lists a file (.github/scripts/gofmt-check.sh). In the sandbox, over the module's
-# files in its runfiles, with the gofmt on PATH; //:go_work holds go.work's Go version, which is
-# that gofmt's.
+# Go files in its runfiles (:gofmt_files), with the gofmt on PATH; //:go_work holds go.work's Go
+# version, which is that gofmt's.
 # keep
 harness_test(
     name = "gofmt",
     src = "//.github/scripts:gofmt-check.sh",
     args = ["packages/daemon"],
     data = [
-        ":tree",
+        ":gofmt_files",
         "//:go_work",
     ],
 )
@@ -469,6 +480,7 @@ filegroup(
         "//packages/daemon/internal/record:all_files",
         "//packages/daemon/internal/record/recordtest:all_files",
         "//packages/daemon/internal/redact:all_files",
+        "//packages/daemon/internal/redial:all_files",
         "//packages/daemon/internal/registry:all_files",
         "//packages/daemon/internal/registrywrite:all_files",
         "//packages/daemon/internal/reopenreport:all_files",
@@ -635,6 +647,7 @@ filegroup(
         "//packages/daemon/internal/record:context_files",
         "//packages/daemon/internal/record/recordtest:context_files",
         "//packages/daemon/internal/redact:context_files",
+        "//packages/daemon/internal/redial:context_files",
         "//packages/daemon/internal/registry:context_files",
         "//packages/daemon/internal/registrywrite:context_files",
         "//packages/daemon/internal/reopenreport:context_files",

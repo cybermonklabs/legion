@@ -63,8 +63,8 @@ var teardownEndBound = regexp.MustCompile(`storetest: drop database (\S+): still
 //
 // It waits about 90 s, to the child's bound, and only on its child, so it runs beside this
 // package's other rows that only wait on a child (t.Parallel), which Go starts once the package's
-// serial rows have run; each CI target that runs it, storetest_test (the race build) and
-// storetest_alone_test, then spends those 90 s once, not after the others.
+// serial rows have run; the CI target that runs it, storetest_test (the race build), then spends
+// those 90 s once, not after the others.
 //
 // It needs no superuser, only a server it reaches over TCP without TLS, since the relay reads the
 // protocol's messages: it skips, by name, where DISPATCH_TEST_DATABASE_URL does not say

@@ -206,8 +206,8 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	return g, nil
 }
 
-// LastGroup answers the newest recorded judgement, then its latest recheck.
-// Pod-clock offsets cannot put an older judgement ahead of a newer one.
+// LastGroup answers the newest recorded judgement, then its latest recheck: a recheck keeps its
+// judgement and has a later pass_at, the database's clock when it was recorded.
 func (s *Store) LastGroup(ctx context.Context, repo string) (mergebot.Group, bool, error) {
 	rows, err := s.pool.Query(ctx, `select `+groupColumns+` from merge_bot_groups
 		where repo = $1 order by judgement desc, pass_at desc, id desc limit 1`, repo)

@@ -1,7 +1,9 @@
 package main
 
 import (
+	"net"
 	"net/http/httptrace"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,7 +55,17 @@ func TestBuiltReceiverDrainsAnAcknowledgementInFlight(t *testing.T) {
 	testwait.Receive(t, "signed request to be sent in full", wrote)
 	at := process.Terminate(t)
 	awaitCLIHealth(t, process, observations, "/readyz", 503)
-	time.Sleep(3 * time.Second)
+	// The held request stays unanswered through the whole five-second pre-stop, until the receiver
+	// closes its public listener to drain HTTP: a new connection is refused only from then.
+	address := strings.TrimPrefix(public, "http://")
+	testwait.Until(t, "receiver to close its public listener", func() (string, bool) {
+		conn, err := net.DialTimeout("tcp", address, time.Second)
+		if err != nil {
+			return err.Error(), true
+		}
+		_ = conn.Close()
+		return "", false
+	})
 	// responded closes at the first byte of the answer; Send returns only once the whole body
 	// is read, so an answer begun early would hide behind a body finished after the release.
 	select {

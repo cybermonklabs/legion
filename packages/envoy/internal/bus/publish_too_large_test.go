@@ -248,6 +248,48 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		}
 	})
 
+	// An envelope the listener's routes publish under the message id of its own dedupe key (a
+	// request that names its key) carries that longer id, and TooLargeToPublishByKey measures it:
+	// under a key that outgrows the relay's headers the bound is exact with that header, and the
+	// envelope one byte past it, which the shorter event-id measure lets through, is refused in the
+	// words of its by-key publish's refusal.
+	t.Run("an envelope with an event id under a key its caller chose, published by its key", func(t *testing.T) {
+		minted := func(payload string) contracts.Envelope {
+			item := sizeEnvelope(topic, payload)
+			item.Source = "agent"
+			item.DedupeKey = "caller-chosen-" + strings.Repeat("k", 300)
+			return item
+		}
+		if contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
+			t.Fatalf("UNKNOWN: the envelope %+v names its event, so its id is already the dedupe key's", minted("p"))
+		}
+		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(ForwardMsgID(minted("p").DedupeKey, topic))})
+		byEvent := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(minted("p")))})
+		if byKey <= reserved || byEvent >= byKey {
+			t.Fatalf("UNKNOWN: the by-key header takes %d bytes, the event-id header %d and the relay's headers %d: the row wants the by-key header the larger reserve", byKey, byEvent, reserved)
+		}
+		fixed := encodedSize(t, minted("p")) - 1
+		atBound, pastBound := minted(strings.Repeat("p", rig.maxPayload-byKey-fixed)), minted(strings.Repeat("p", rig.maxPayload-byKey-fixed+1))
+		sentBefore := rig.client.Conn.Stats().OutMsgs
+		if err := rig.client.TooLargeToPublishByKey(atBound); err != nil {
+			t.Fatalf("a message of exactly the max payload with its %d-byte by-key message id header was refused: %v", byKey, err)
+		}
+		if err := rig.client.TooLargeToPublish(pastBound); err != nil {
+			t.Fatalf("UNKNOWN: the event-id measure refused the envelope one byte past the by-key bound: %v", err)
+		}
+		checked := rig.client.TooLargeToPublishByKey(pastBound)
+		says := sizeText(encodedSize(t, pastBound)+byKey, rig.maxPayload)
+		if !errors.Is(checked, ErrTooLarge) || !errors.Is(checked, ErrRefused) || !strings.Contains(fmt.Sprint(checked), says) {
+			t.Fatalf("a message past the max payload only with its by-key message id header: %v, want an ErrRefused naming ErrTooLarge saying %q", checked, says)
+		}
+		if sent := rig.client.Conn.Stats().OutMsgs - sentBefore; sent != 0 {
+			t.Fatalf("the size checks sent %d messages, want none", sent)
+		}
+		if _, published := rig.client.PublishAckByKeyOn(context.Background(), pastBound, true); published == nil || published.Error() != checked.Error() {
+			t.Fatalf("the by-key publish of the message past the bound answered %v, want the check's own refusal %q", published, checked)
+		}
+	})
+
 	// The cached limit lags a reconnect or an INFO update, so a limit left at half the server's
 	// stands for one the client missed. connFlagMu is held through the row, so no connection
 	// callback moves the cache back while the row reads it.

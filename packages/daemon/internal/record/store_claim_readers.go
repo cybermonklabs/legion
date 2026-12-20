@@ -331,19 +331,26 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, plan.AgentID(agent), nil
 }
 
-// IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
-// role, the role of the step its agent runs or ran last.
+// IssueClaim is one stored claim of an issue: its token, which names its agent, its stored role,
+// the role of the step its agent runs or ran last, and whether its agent began a turn (Turned): the
+// supervisor stamps each turn's start on the claim, in claims.turn_started_at, which only
+// Store.PutClaimStep writes and never clears, and in claims.last_turn_start, which each write of
+// the claim carries as its machine holds it. So a claim with neither ran no turn since store
+// migration 20261107052815_claim_step_record added turn_started_at.
 type IssueClaim struct {
 	Token        claim.Token
 	Role         claim.Role
 	SessionAgent plan.AgentID
+	Turned       bool
 }
 
 // IssueClaims is every stored claim of issue in project, the claims' project token as
-// claims.project holds it, in any state, with its stored role and session agent, ordered by token.
-// Several claims may work steps of the same role. Each is identified by its stored run's claim.
+// claims.project holds it, in any state, with its stored role, session agent and whether it ever
+// began a turn, ordered by token. Several claims may work steps of the same role. Each is
+// identified by its stored run's claim.
 func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
-	rows, err := tx.Query(ctx, `select token, role, session_agent from claims where project = $1 and issue = $2 order by token`, project, issue)
+	rows, err := tx.Query(ctx, `select token, role, session_agent, (last_turn_start is not null or turn_started_at is not null)
+		from claims where project = $1 and issue = $2 order by token`, project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 	}
@@ -351,10 +358,11 @@ func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue st
 	var claims []IssueClaim
 	for rows.Next() {
 		var token, role, sessionAgent string
-		if err := rows.Scan(&token, &role, &sessionAgent); err != nil {
+		var turned bool
+		if err := rows.Scan(&token, &role, &sessionAgent, &turned); err != nil {
 			return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
 		}
-		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent)})
+		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role), SessionAgent: plan.AgentID(sessionAgent), Turned: turned})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)

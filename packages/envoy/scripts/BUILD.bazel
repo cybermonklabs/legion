@@ -122,6 +122,20 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# Job test-x86_64: the time bar, UNKNOWN and grading test for card-questions.sh, over a stand-in
+# python3 server (no Dispatch server and no model). Its ask rows start a server binary as the
+# harness does, through scripts/e2e/lib's held-port.py and port-file.sh.
+harness_test(
+    name = "card_questions_test",
+    src = "card-questions.test.sh",
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
+    deadline = 900,
+    tags = ["x86_64"],
+)
+
 # Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
 # Docker commands.
 harness_test(
@@ -429,6 +443,7 @@ with_tools_test(
         "e2e-local.sh",
         ":e2e_local_binaries",
         ":files_fixtures_github_any",
+        "//:bazel_pins",
         "//packages/envoy-client:srcs",
         "//scripts/e2e/lib:all_files",
     ],

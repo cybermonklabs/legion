@@ -91,6 +91,20 @@ func readPayloadLimit(ctx context.Context, conn *nats.Conn) (int64, bool) {
 // (publishJetStream), a forward its own of the stream's bound alone (checkSend), and a caller
 // whose sender still waits for a forward asks RelayFrameTooLarge of it first.
 func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
+	return c.tooLargeUnder(item, StoredMsgID(item))
+}
+
+// TooLargeToPublishByKey is TooLargeToPublish for an envelope published under the message id of
+// its own dedupe key (PublishAckByKeyWithinKeptFor, PublishAckByKeyOn), which it measures in place
+// of StoredMsgID's: for a key of the caller's own form that id is longer than the event id
+// StoredMsgID would give it, so the shorter measure would let an envelope within that difference
+// of the bound reach the send's own refusal after the route charged it.
+func (c *Client) TooLargeToPublishByKey(item contracts.Envelope) error {
+	return c.tooLargeUnder(item, ForwardMsgID(item.DedupeKey, item.Topic))
+}
+
+// tooLargeUnder is TooLargeToPublish's check of item published under msgID.
+func (c *Client) tooLargeUnder(item contracts.Envelope, msgID string) error {
 	size, maxPayload, measured := c.measured(item)
 	if !measured {
 		return nil
@@ -98,7 +112,7 @@ func (c *Client) TooLargeToPublish(item contracts.Envelope) error {
 	if c.publishPathOf(item.Topic) != overJetStream {
 		return payloadTooLarge(size, maxPayload)
 	}
-	return ownTopicTooLarge(size, msgIDHeader(StoredMsgID(item)), item.Topic, maxPayload)
+	return ownTopicTooLarge(size, msgIDHeader(msgID), item.Topic, maxPayload)
 }
 
 // TooLargeToStore checks an envelope's physical bytes with its intended message id, without a

@@ -7,6 +7,10 @@
     "id": {
       "type": "string"
     },
+    "judgement": {
+      "format": "int64",
+      "type": "integer"
+    },
     "left_out": {
       "items": {
         "$ref": "#/components/schemas/MergeBotLeftOutV2"
@@ -43,6 +47,7 @@
   "required": [
     "id",
     "pass_at",
+    "judgement",
     "base_sha",
     "members",
     "size",
