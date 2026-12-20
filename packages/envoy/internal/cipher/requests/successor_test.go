@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -134,7 +135,8 @@ func collateNamesUnlikeGo(t *testing.T, m *Machine, tier string) {
 		requestTypeSecret("DB_PASS", policy.TypeGoogleLogin, tier, ""),
 		requestTypeSecret("DBT_TOKEN", policy.TypeGoogleLogin, tier, ""),
 	)
-	if _, err := m.Store.Pool.Exec(t.Context(), `alter table request_secrets alter column name type text collate "en-x-icu"`); err != nil {
+	// Altering the table is its owner's, the fixture's administrator's, not the serving LOGIN's.
+	if _, err := storetest.AdminPool(t, m.Store.Pool).Exec(t.Context(), `alter table request_secrets alter column name type text collate "en-x-icu"`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -318,7 +320,8 @@ func TestSuccessorPreservesTargetAndRechecksProfileCandidates(t *testing.T) {
 				if candidate.RecordID == nil {
 					t.Fatal("the approval-chain candidate has no approval record")
 				}
-				tag, err := m.Store.Pool.Exec(t.Context(), `update credential_request_events set login='mallory@example.com' where record_id=$1 and event='approved'`, *candidate.RecordID)
+				// The serving LOGIN may not rewrite an event; the fixture's administrator forges it.
+				tag, err := storetest.AdminPool(t, m.Store.Pool).Exec(t.Context(), `update credential_request_events set login='mallory@example.com' where record_id=$1 and event='approved'`, *candidate.RecordID)
 				if err != nil || tag.RowsAffected() != 1 {
 					t.Fatalf("alter the candidate's approval: %d rows, %v", tag.RowsAffected(), err)
 				}

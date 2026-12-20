@@ -55,8 +55,10 @@ func migrate0063Over(t testing.TB, st *store.Store, schema, earlier string, earl
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A connection of its own, so its search_path never reaches the pool.
-	conn, err := pgx.ConnectConfig(ctx, st.Pool.Config().ConnConfig.Copy())
+	// A connection of its own, so its search_path never reaches the pool, as the fixture's
+	// administrator: the serving LOGIN may create no schema, and the migrations are an owner's.
+	admin := storetest.AdminPool(t, st.Pool)
+	conn, err := pgx.Connect(ctx, storetest.AdminURL(t, st.Pool.Config().ConnString()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +67,7 @@ func migrate0063Over(t testing.TB, st *store.Store, schema, earlier string, earl
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if _, err := st.Pool.Exec(context.Background(), "drop schema "+schema+" cascade"); err != nil {
+		if _, err := admin.Exec(context.Background(), "drop schema "+schema+" cascade"); err != nil {
 			t.Error(err)
 		}
 	})

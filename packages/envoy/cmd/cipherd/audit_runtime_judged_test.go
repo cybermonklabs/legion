@@ -211,7 +211,7 @@ func startJudgedRig(t *testing.T, in auditInputs) *judgedRig {
 	pod := enrolCLIPod(t, in.agentSecrets, pods, pods.logIn(judgedService, judgedLoginAccount), judgedService, judgedAccount, judgedPod)
 	return &judgedRig{
 		in: in, broker: broker, base: base, pod: pod, relay: relay, model: model,
-		dbURL: dbURL, psqlURL: libpqURL(t, dbURL), observer: connectToBroker(t, dbURL),
+		dbURL: dbURL, psqlURL: libpqURL(t, dbURL), observer: connectToBroker(t, storetest.AdminURL(t, dbURL)),
 	}
 }
 
@@ -411,6 +411,7 @@ func (r *judgedRig) cutApproval(t *testing.T, c judgedCase, requestID string, cu
 	}
 	if _, err := r.observer.Exec(ctx, `
 		create table audit_runtime_commit_cut (request_id uuid primary key);
+		grant select on audit_runtime_commit_cut to cipher_serving;
 		create function audit_runtime_commit_barrier() returns trigger language plpgsql as $$
 		begin
 			if new.kind = 'request.judged' and exists (

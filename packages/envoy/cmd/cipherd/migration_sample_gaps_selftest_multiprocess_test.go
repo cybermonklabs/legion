@@ -54,7 +54,9 @@ const (
 // busy processes shows it throttled.
 func TestEachInjectedStallLandsInItsPartOfTheGapRecord(t *testing.T) {
 	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (its run with no stall keeps samples at most raceSampleBound apart), and its busy processes use up the CPU quota of the cgroup those tests share.
-	dsn := storetest.URL(t)
+	// The monitors and the stand-in run as the fixture's administrator: they sample the database
+	// and no serving broker, and the serving LOGIN may create nothing in its schema.
+	dsn := storetest.AdminURL(t, storetest.URL(t))
 	db := connectToBroker(t, dsn)
 	if _, err := db.Exec(testwait.Context(t), `create table maintenance_probe_source (id int)`); err != nil {
 		t.Fatalf("create the stand-in's table: %v", err)

@@ -63,7 +63,14 @@ func baseRunnerMigrate(ctx context.Context, s *Store, set fs.FS) error {
 
 // numberedMigrations is the embedded set's numbered files, the ones the base's runner applied:
 // every migration at or below the version that closed the numbered series (migrationid.ClosedAt).
-func numberedMigrations(t *testing.T) (fstest.MapFS, []int64) {
+func numberedMigrations(t *testing.T) fstest.MapFS {
+	t.Helper()
+	numbered, _ := numberedMigrationSet(t)
+	return numbered
+}
+
+// numberedMigrationSet is numberedMigrations with the versions of its files, in order.
+func numberedMigrationSet(t *testing.T) (fstest.MapFS, []int64) {
 	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
@@ -93,7 +100,7 @@ func numberedMigrations(t *testing.T) (fstest.MapFS, []int64) {
 func TestMigrateWidensTheBaseRunnersNumberedVersionsWithoutChangingTheirHistory(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
-	numbered, applied := numberedMigrations(t)
+	numbered, applied := numberedMigrationSet(t)
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner: %v", err)
 	}

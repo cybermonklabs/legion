@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -77,9 +78,7 @@ order by j, f.request_id`
 func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
-	if _, err := pool.Exec(ctx, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`); err != nil {
-		t.Fatalf("turn off the table's autovacuum: %v", err)
-	}
+	asOwner(t, ctx, pool, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`)
 	var base time.Time
 	if err := pool.QueryRow(ctx, `select now() + interval '30 days'`).Scan(&base); err != nil {
 		t.Fatalf("read the time the bands count from: %v", err)
@@ -89,9 +88,7 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100(t 
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
-		t.Fatalf("analyze: %v", err)
-	}
+	asOwner(t, ctx, pool, `analyze oauth_refresh_tokens`)
 
 	const (
 		candidates = "sweepRefreshCandidates"
@@ -444,17 +441,13 @@ const refreshDeleteReadingEndedBranches = `delete from oauth_refresh_tokens t wh
 func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsWithEndedBranchesThanForOneOf100(t *testing.T) {
 	ctx := context.Background()
 	_, pool := newStore(t)
-	if _, err := pool.Exec(ctx, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`); err != nil {
-		t.Fatalf("turn off the table's autovacuum: %v", err)
-	}
+	asOwner(t, ctx, pool, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`)
 	for _, seed := range []string{refreshSweepBranchedCandidatesSeed, refreshSweepBranchedRestSeed, refreshSweepLiveFamiliesSeed} {
 		if _, err := pool.Exec(ctx, seed); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
-		t.Fatalf("analyze: %v", err)
-	}
+	asOwner(t, ctx, pool, `analyze oauth_refresh_tokens`)
 	var ended100, ended10000 int
 	if err := pool.QueryRow(ctx, `select count(*) filter (where request_id = 'b100-01'), count(*) filter (where request_id = 'b10000')
 		from oauth_refresh_tokens where not active and grace_until is null`).Scan(&ended100, &ended10000); err != nil {
@@ -539,9 +532,7 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsAmongManyFamiliesO
 	ctx := context.Background()
 	_, pool := newStore(t)
 	seedRefreshSweepFamilies(t, ctx, pool, 50000)
-	if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
-		t.Fatalf("analyze: %v", err)
-	}
+	asOwner(t, ctx, pool, `analyze oauth_refresh_tokens`)
 	requireTheFamilyCheckBounded(t, ctx, pool, "among 50,000 families of one row")
 }
 
@@ -560,20 +551,34 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsBeforeItsIndexIsAn
 	if err := pool.QueryRow(ctx, `select pg_get_indexdef('oauth_refresh_tokens_redeemable'::regclass)`).Scan(&definition); err != nil {
 		t.Fatalf("read oauth_refresh_tokens_redeemable's definition: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `drop index oauth_refresh_tokens_redeemable`); err != nil {
-		t.Fatalf("drop the index: %v", err)
-	}
+	asOwner(t, ctx, pool, `drop index oauth_refresh_tokens_redeemable`)
 	seedRefreshSweepFamilies(t, ctx, pool, 0)
-	for _, statement := range []string{`analyze oauth_refresh_tokens`, definition} {
-		if _, err := pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	asOwner(t, ctx, pool, `analyze oauth_refresh_tokens`, definition)
+	// pg_stats shows a LOGIN only the rows of columns it may read, and the serving LOGIN may read
+	// no index, so the administrator reads whether the index has statistics, in the serving schema.
+	var schema string
+	if err := pool.QueryRow(ctx, `select current_schema()`).Scan(&schema); err != nil {
+		t.Fatalf("read the serving schema: %v", err)
 	}
 	var statistics int
-	if err := pool.QueryRow(ctx, `select count(*) from pg_stats where schemaname = current_schema() and tablename = 'oauth_refresh_tokens_redeemable'`).Scan(&statistics); err != nil || statistics != 0 {
+	if err := storetest.AdminPool(t, pool).QueryRow(ctx, `select count(*) from pg_stats where schemaname = $1 and tablename = 'oauth_refresh_tokens_redeemable'`, schema).Scan(&statistics); err != nil || statistics != 0 {
 		t.Fatalf("oauth_refresh_tokens_redeemable has %d rows of statistics (%v), want none: the fixture does not hold the state it names", statistics, err)
 	}
 	requireTheFamilyCheckBounded(t, ctx, pool, "before anything analyzed the index")
+}
+
+// asOwner runs each statement on the fixture's administrator pool: altering, analyzing and
+// indexing oauth_refresh_tokens are its owner's to do, and storetest.URL's serving LOGIN, which
+// the broker's own statements run as, does not own it. An analyze it ran would skip the table
+// with a warning, so the plans the tests measure would have no statistics.
+func asOwner(t *testing.T, ctx context.Context, pool *pgxpool.Pool, statements ...string) {
+	t.Helper()
+	admin := storetest.AdminPool(t, pool)
+	for _, statement := range statements {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
 }
 
 // seedRefreshSweepFamilies writes TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsThanForOneOf100's
@@ -581,9 +586,7 @@ func TestTheRefreshSweepReadsNoMoreBlocksForAFamilyOf10000RowsBeforeItsIndexIsAn
 // or analyze changes what the test measures.
 func seedRefreshSweepFamilies(t *testing.T, ctx context.Context, pool *pgxpool.Pool, singles int) {
 	t.Helper()
-	if _, err := pool.Exec(ctx, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`); err != nil {
-		t.Fatalf("turn off the table's autovacuum: %v", err)
-	}
+	asOwner(t, ctx, pool, `alter table oauth_refresh_tokens set (autovacuum_enabled = false)`)
 	var base time.Time
 	if err := pool.QueryRow(ctx, `select now() + interval '30 days'`).Scan(&base); err != nil {
 		t.Fatalf("read the time the bands count from: %v", err)
@@ -698,9 +701,7 @@ func TestTheRefreshFamilyReadersReadTheTableThroughAnIndex(t *testing.T) {
 				t.Fatalf("seed: %v", err)
 			}
 		}
-		if _, err := pool.Exec(ctx, `analyze oauth_refresh_tokens`); err != nil {
-			t.Fatalf("analyze: %v", err)
-		}
+		asOwner(t, ctx, pool, `analyze oauth_refresh_tokens`)
 		credentials := explaintest.Statement{SQL: oauthstore.RefreshFamilyCredentials, Args: []any{table.family}}
 		for _, statement := range []struct {
 			name string
@@ -720,7 +721,8 @@ func TestTheRefreshFamilyReadersReadTheTableThroughAnIndex(t *testing.T) {
 		if table.name != "ordinary rotation" {
 			continue
 		}
-		tx, err := pool.Begin(ctx)
+		// The control drops and builds the table's index, which its owner alone may do.
+		tx, err := storetest.AdminPool(t, pool).Begin(ctx)
 		if err != nil {
 			t.Fatalf("begin the control's transaction: %v", err)
 		}
