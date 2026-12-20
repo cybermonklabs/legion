@@ -376,11 +376,12 @@ const NoDeadlineConnectTimeout = 2 * time.Minute
 // deadline (go test's -timeout, the one t.Deadline names for every test of the binary) less
 // testwait.Margin. It is false where t names no deadline: a *testing.T under -timeout 0, and a
 // testing.TB with no Deadline method, as a benchmark's *testing.B and a fuzz target's *testing.F
-// are at Go 1.27.3. A TB that embeds a *testing.T has its Deadline, and is read as that test is.
-// Nothing inside go test ends a benchmark (testing's alarm stops before benchmarks run, and
-// cmd/go sets no kill for -bench), so NoDeadlineConnectTimeout is the only bound a benchmark's
-// connect has. Inside a synctest bubble it panics, as T.Deadline does there (testing.go:2323-2327
-// at Go 1.27.3); no test that opens a test store runs in one.
+// are at Go 1.27.3. A TB that embeds a *testing.T has its Deadline, as storetest's stopsOnFatal
+// (pool_hold_test.go) does, and is read as that test is. Nothing inside go test ends a benchmark
+// (testing's alarm stops before benchmarks run, and cmd/go sets no kill for -bench), so
+// NoDeadlineConnectTimeout is the only bound a benchmark's connect has. Inside a
+// synctest bubble it panics, as T.Deadline does there (testing.go:2323-2327 at Go 1.27.3); no
+// test that opens a test store runs in one.
 func ConnectEnd(t testing.TB) (time.Time, bool) {
 	named, ok := t.(interface{ Deadline() (time.Time, bool) })
 	if !ok {

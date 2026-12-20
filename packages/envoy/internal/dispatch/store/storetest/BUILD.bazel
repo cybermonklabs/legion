@@ -51,6 +51,7 @@ go_test(
     name = "storetest_test",
     srcs = [
         "filled_test.go",
+        "pool_hold_test.go",
         "sent_test.go",
         "server_template_children_test.go",
         "server_template_rows_test.go",
@@ -67,6 +68,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
