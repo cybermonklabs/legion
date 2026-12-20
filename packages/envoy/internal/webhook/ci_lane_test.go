@@ -166,12 +166,6 @@ func mergeGroupRun(t *testing.T) []byte {
 	})
 }
 
-// ciResultsRun is pullRequestRun as a run of the CI-results workflow.
-func ciResultsRun(t *testing.T) []byte {
-	t.Helper()
-	return runVariant(t, pullRequestRun(t), func(_, run map[string]any) { run["path"] = contracts.CIResultsPath })
-}
-
 // githubLaneTopics are the topics GitHub's lane publishes a workflow_run body on, as
 // contracts.GithubEnvelopes gives them.
 func githubLaneTopics(t *testing.T, delivery string, body []byte) []string {
@@ -492,9 +486,9 @@ func TestEveryWorkflowRunActionIsStoredOnceUnderItsDeliveryGUID(t *testing.T) {
 }
 
 // Every run is stored on the CI lane, whether it names a pull request or not: the documented
-// completed run, a merge queue's run, a pull request's run and a CI-results run of a pull request
-// each leave one message there. The GitHub lane publishes each as it did without the CI lane: the
-// envelopes contracts.GithubEnvelopes gives, so nothing for a pull request's run.
+// completed run, a merge queue's run and a pull request's run each leave one message there. The
+// GitHub lane publishes each as it did without the CI lane: the envelopes contracts.GithubEnvelopes
+// gives, so nothing for a pull request's run.
 func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {
@@ -505,7 +499,6 @@ func TestEveryRunIsStoredWhetherItNamesAPullRequestOrNot(t *testing.T) {
 		{"the documented completed run", recordedRun(t, "completed"), true},
 		{"a merge queue's run", mergeGroupRun(t), true},
 		{"a pull request's run", pullRequestRun(t), false},
-		{"a CI-results run of a pull request", ciResultsRun(t), true},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			t.Parallel()

@@ -51,7 +51,7 @@ type Config struct {
 	// a proxy placeholder through which they write only the results of their project's spec
 	// checks, whitespace-separated
 	// <repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person> entries, such as
-	// example-org/example-repo=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com.
+	// example-org/example-repo=.github/workflows/results.yaml=refs/heads/main=refs/heads/*=EXAMPLE=ada@example.com.
 	// The workflow ref is the ref the entry takes the workflow file at, a branch's ref spelled out
 	// whole with no wildcard and no "@refs/heads/" in the branch's name, since a reader of a run
 	// takes the workflow's path out of its job_workflow_ref as what lies before the last one
@@ -117,8 +117,8 @@ var _ identity.Provider = (*Provider)(nil)
 // Config.Workflows lists too, naming both entries, since its run would have two answers, one token
 // that writes its project and one that writes only its results. Two patterns of one workflow that
 // overlap are not refused here, since which refs they share is no finite list; a run whose ref
-// both match is refused instead (resultRun). A workflow's session (ResultSession) is listed once,
-// however many patterns it is listed under.
+// both match is refused instead (resultRun). A workflow's session (oauthwire.ResultSession) is
+// listed once, however many patterns it is listed under.
 func New(c Config) (*Provider, error) {
 	p := &Provider{
 		config:     c,
@@ -193,7 +193,7 @@ func New(c Config) (*Provider, error) {
 			}
 		}
 		if len(listed) == 0 {
-			session := ResultSession(entry.Repository, entry.Workflow)
+			session := oauthwire.ResultSession(entry.Repository, entry.Workflow)
 			if !exchange.ValidSession(session) {
 				return nil, fmt.Errorf("exchange: %s: the entry writes under the session %s of its workflow, and %s", where, session, exchange.SessionRule)
 			}

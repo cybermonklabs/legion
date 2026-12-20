@@ -2197,10 +2197,10 @@ run_check "$root"
 check "a foreign workflow_call is refused" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" 'acme/ci/.github/workflows/image.yml@v1')"
 
-results_pair() {
+called_pair() {
   local root=$1 file=$2 uses=$3
-  cat > "$root/.github/workflows/ci-results.yaml" <<'YAML'
-name: CI results
+  cat > "$root/.github/workflows/called.yaml" <<'YAML'
+name: Called
 on:
   workflow_call:
 jobs:
@@ -2213,7 +2213,7 @@ jobs:
           file: docker/Dockerfile
 YAML
   cat > "$root/.github/workflows/$file" <<YAML
-name: CI results push
+name: Caller
 on:
   push:
     paths:
@@ -2221,21 +2221,21 @@ on:
       - "packages/app/**"
       - "docker/**"
       - ".dockerignore"
-      - ".github/workflows/ci-results.yaml"
+      - ".github/workflows/called.yaml"
       - ".github/workflows/$file"
 jobs:
-  ci-results:
+  called:
     uses: $uses
 YAML
 }
 
 echo "case: a call of this repository's own workflow by the repository's name, at main, is refused"
-root=$(fixture results-call-main)
-results_pair "$root" ci-results-push.yaml cybermonklabs/legion/.github/workflows/ci-results.yaml@main
+root=$(fixture own-call-main)
+called_pair "$root" caller.yaml cybermonklabs/legion/.github/workflows/called.yaml@main
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "  with the message a call outside this repository gets" \
-  "$(contains "$out" '.github/workflows/ci-results-push.yaml: jobs.ci-results calls cybermonklabs/legion/.github/workflows/ci-results.yaml@main, a workflow outside this repository')"
+  "$(contains "$out" '.github/workflows/caller.yaml: jobs.called calls cybermonklabs/legion/.github/workflows/called.yaml@main, a workflow outside this repository')"
 
 echo "case: a github.event_name conjunct narrows which events trigger the build"
 two_events() {

@@ -1,14 +1,14 @@
 """The rules about ci.yaml and the workflows beside it that check-workflow-files.sh runs as its rules
-12 to 14 and 18 (its header numbers and says each): what no condition in ci.yaml may say, the
-job ci.yaml keeps for each check another workflow posts on a pull request's head, what the cache
-fill workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml restores, and what a job that
-runs the results action may run go test with. None reads which files a change touched.
+12 to 14 (its header numbers and says each): what no condition in ci.yaml may say, the job ci.yaml
+keeps for each check another workflow posts on a pull request's head, and what the cache fill
+workflows (CACHE_WORKFLOWS) must save for the entries ci.yaml restores. None reads which files a
+change touched.
 
 check() runs them all over the tree at the working directory, the repository root: the push and
-cache rules over ci.yaml and every workflow its jobs call, where the tree holds a ci.yaml, the
-merge-group job rule over a ci.yaml that holds the router job, and the others over the workflow directory, which directory_workflows reads once for every rule that walks
-it. Each refusal is an Annotation naming the file it is about; check-workflow-files.sh prints each
-as a workflow command of its own.
+cache rules over ci.yaml and every workflow its jobs call, where the tree holds a ci.yaml, and the
+merge-group job rule over a ci.yaml that holds the router job, reading the workflow directory once
+(directory_workflows). Each refusal is an Annotation naming the file it is about;
+check-workflow-files.sh prints each as a workflow command of its own.
 
 The readers below serve these rules: the loader that refuses a repeated key, the calls of a
 workflow, and a step's label and conditions.
@@ -213,8 +213,8 @@ def _read_directory_workflows() -> dict:
 
 def directory_workflows() -> dict:
     """Every workflow of this repository, as {its repository-relative path: the parsed document},
-    in path order. The three rules that walk the directory - the push-condition rule (through
-    ci_only_documents), the cache rule and the report rule (check_report_steps) - read this
+    in path order. The two rules that walk the directory - the push-condition rule (through
+    ci_only_documents) and the cache rule - read this
     one answer: parsing each file for each of them is a second read of every workflow in the
     repository. When check() is given pre-parsed documents from check-workflow-files.sh, those are
     reused directly without re-parsing from disk."""
@@ -1099,81 +1099,6 @@ def check_fill_restores(where: str, caches: dict, refilled: set, problems: list)
                                          f"that fills this one would be skipped, leaving the key empty"))
 
 
-# ------------------------------------------------- the jobs that run the results action
-# Rule 18: a job of any workflow that runs the results action runs go test only as one of the
-# lines of REPORT_FORMS.
-#
-# The path of the step this rule looks for: a job with a step whose uses: names it is held to
-# REPORT_FORMS.
-RESULTS_ACTION = "./.github/actions/dispatch-results"
-
-
-def runs_results_action(steps) -> bool:
-    """Whether one of a job's steps, each a mapping, runs RESULTS_ACTION."""
-    return any(str(s.get("uses", "")).split("@")[0].rstrip("/") == RESULTS_ACTION for s in steps)
-
-
-# The lines a job that runs RESULTS_ACTION may run go test with, each a whole line of a run:
-# script, word for word. go test
-# -json runs the test binary with -test.v=test2json, whose frame lines carry a mark. A -v or
-# -test.v of any other value replaces it, so a test could print a line that reads as its own pass.
-# No line here passes one, and each value bash fills in stands in double quotes after the flag
-# that takes it (-C "$dir", -run "^($names)\$"), so it is never a flag. A job that needs another
-# command adds its line here, with a row of its own in ci-workflow-rules.test.sh.
-REPORT_FORMS = (
-    'go -C "$dir" test -json -count=1 -run "^($names)\\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" '
-    '| jq -rj \'select(.Action=="output") | .Output\' || status=1',
-)
-# REPORT_FORMS as the refusals of rule 18 show it: each line in backticks, joined by "; ".
-REPORT_FORMS_SHOWN = "; ".join(f"`{form}`" for form in REPORT_FORMS)
-# A line that holds the word go and, after it, the word test is a go test this rule holds to
-# REPORT_FORMS. The rule reads each line as text, not as bash: it keeps the reporting command on the
-# list, and does not look for a go test that a script hides.
-GO_TEST = re.compile(r"\bgo\b.*\btest\b")
-
-
-def report_lines(steps) -> tuple:
-    """Of one job's steps, each a mapping: how many lines of its run: steps are lines of
-    REPORT_FORMS, and each other line that GO_TEST matches, but a comment, as (its step, the line
-    stripped), in the order the job runs them."""
-    listed, others = 0, []
-    for step in steps:
-        for line in str(step.get("run", "")).splitlines():
-            text = line.strip()
-            if text in REPORT_FORMS:
-                listed += 1
-            elif not text.startswith("#") and GO_TEST.search(text):
-                others.append((step, text))
-    return listed, others
-
-
-def check_report_steps(workflows: dict, problems: list) -> list:
-    """A job of any of workflows ({a repository-relative path: its parsed document}) that runs
-    RESULTS_ACTION runs go test only as a line of REPORT_FORMS: each other line of its run: steps
-    that GO_TEST matches, but a comment, is refused, and so is the job when no line of it is one of
-    REPORT_FORMS (report_lines reads both). A job that does not run the action is not read. Returns
-    its one report line, which says how many jobs and lines it read, so a run that read none says
-    so."""
-    jobs = listed = 0
-    for path, document in workflows.items():
-        for job_id, job in ((document or {}).get("jobs") or {}).items():
-            steps = [s for s in (job or {}).get("steps") or [] if isinstance(s, dict)]
-            if not runs_results_action(steps):
-                continue
-            jobs += 1
-            listed_in_job, others = report_lines(steps)
-            listed += listed_in_job
-            for step, text in others:
-                problems.append(error(path, f"{path} job {job_id} step \"{step_label(step)}\" runs `{text}`, "
-                                            f"which is not on the list of lines a job that runs "
-                                            f"{RESULTS_ACTION} may run go test with: {REPORT_FORMS_SHOWN}"))
-            if not listed_in_job:
-                problems.append(error(path, f"{path} job {job_id} runs {RESULTS_ACTION}, and no run: step of it "
-                                            f"runs a line of the list a job that runs it may run go test with: "
-                                            f"{REPORT_FORMS_SHOWN}"))
-    return [f"{RESULTS_ACTION}: run by {jobs} job(s), which run {listed} listed go test line(s)"]
-
-
 # ------------------------------------------------- the readers of steps and expressions
 # How rule 14's key/path scan reads a GitHub expression (quote_aware_expressions): it ends at the
 # first `}}` outside a single-quoted string (QUOTED_STRING), and a quoted string reads no context.
@@ -1240,8 +1165,8 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
           refused_workflows: set[str] | None = None) -> tuple:
     """Every rule of this module over the tree at the working directory, as (the refusals, the
     report lines). Rules 12 and 14 read ci.yaml and every workflow its jobs call (workflow_documents),
-    and run where the tree holds a ci.yaml; rule 13 reads ci.yaml where it holds ROUTER_JOB; the
-    others (rule 18) read the workflow directory, and run on every tree. When `documents` is
+    and run where the tree holds a ci.yaml; rule 13 reads ci.yaml where it holds ROUTER_JOB. When
+    `documents` is
     given ({repo-relative-path: parsed_doc} for every clean workflow in WORKFLOW_DIR), the rules
     reuse those already-parsed mappings instead of re-reading and re-parsing every workflow.
     `refused_workflows` names the workflow files check-workflow-files.sh's rules 3 and 4 refused
@@ -1265,7 +1190,6 @@ def check(documents: dict | None = None, reported_inputs: set[str] | None = None
             run_documents = workflow_documents(problems)
             check_push_conditions(run_documents, problems)
             check_cache_round_trip(run_documents, problems)
-        report += check_report_steps(workflows, problems)
     except RepositoryInputError as refusal:
         if refusal.path in (refused_workflows or ()):
             return [], report

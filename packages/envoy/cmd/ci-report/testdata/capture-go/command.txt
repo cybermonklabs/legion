@@ -1,0 +1,10 @@
+Copied unchanged, with events.jsonl and cases_test.go, from
+origin/infra-3570/ci-target-reader:packages/envoy/cmd/ci-report/testdata/capture-go/
+(cybermonklabs/legion#8616) on 2026-12-20; the last line below names a fixture of that branch,
+which was not copied: ../recorded-bep holds CI's recorded Go events.
+
+This is raw local go-test JSON for cases_test.go, timestamped 2026-12-09 by the event stream.
+The original command and Go toolchain were not retained and cannot be verified from these bytes.
+It is neither a hosted CI capture nor the normalized output of the action's test.log pipeline.
+The fixture is kept unchanged for direct event-reader coverage.
+A fresh local runner capture with its observed command, Go version, expected fixture exit and shared-pipeline hashes is under ../capture-go-pipeline.

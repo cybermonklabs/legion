@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
@@ -257,7 +258,12 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-
+	// GitHub's ids of a named default repository are read before the transaction, which holds the
+	// project's owner lock (defaultRepositoryIDs).
+	var ids *githubapp.RepositoryIDs
+	if repoNamed {
+		ids = s.defaultRepositoryIDs(r.Context(), repo)
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -299,7 +305,7 @@ func (s *server) patchProjectV2(w http.ResponseWriter, r *http.Request) {
 	// The default repository last: its write reads the project row back in tx, so its event
 	// carries the row as every field of this patch left it.
 	if repoNamed {
-		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo)
+		_, event, err := s.writeProjectDefaultRepository(r.Context(), tx, actor, key, repo, ids)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return

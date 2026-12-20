@@ -229,6 +229,15 @@ function databaseIdOf(fullName: string, repo: FakeRepo): number {
   return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
 }
 
+/** The numeric id GitHub gives the account that owns `fullName`, the same for every repository
+ *  of one owner: with the repository's id, what Dispatch records of a project's default repository
+ *  and holds a CI job's GitHub Actions token to. */
+function ownerIdOf(fullName: string): number {
+  const owner = fullName.split("/")[0] ?? fullName;
+  const digest = createHash("sha256").update(`owner:${owner}`).digest();
+  return 100_000_000 + (digest.readUInt32BE(0) % 900_000_000);
+}
+
 function nodeIdOf(fullName: string, repo: FakeRepo): string {
   return repo.node_id ?? `R_e2e${createHash("sha256").update(fullName).digest("hex").slice(0, 12)}`;
 }
@@ -584,6 +593,7 @@ function restRepositoryAnswer(
       full_name: fullName,
       id: databaseIdOf(fullName, repo),
       node_id: nodeIdOf(fullName, repo),
+      owner: { id: ownerIdOf(fullName), login: fullName.split("/")[0] },
       ...(reader === undefined ? {} : { permissions: { pull: true } }),
       ...(visible
         ? { private: repo.visibility !== "PUBLIC", visibility: repo.visibility?.toLowerCase() }

@@ -23,6 +23,18 @@ While it lists none, a token of the one bare issuer URL is accepted on every rou
 Beside named issuers an entry is `<subject>=<issuer name>`, which matches that issuer's token alone.
 The access log names such a caller `<issuer name>/<subject>`.
 
+A CI job's own GitHub Actions OIDC token is a bearer credential of the results route alone (`POST /api/v1/projects/{key}/results` in the [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), whose description gives every refusal of a result such a token writes).
+Its audience must be Dispatch's resolved canonical URL (`DISPATCH_SERVER_URL` or envoy.json's `dispatch.serverUrl`) or one of `DISPATCH_SERVED_ORIGINS`, never `DISPATCH_FORMER_ORIGINS`, `DISPATCH_PROOF_ORIGINS` alone or `DISPATCH_OIDC_AUDIENCE`.
+A job with `permissions: id-token: write` asks GitHub for its token under one of those audiences.
+A JWT-shaped bearer whose `iss`, read before anything is verified, is GitHub Actions' issuer `https://token.actions.githubusercontent.com` is sent to its verifier, before the service-account verifier above sees it, on every request but a `/api/v2` one; every other JWT-shaped bearer, and such a bearer under `/api/v2`, goes to the service-account verifier where one is set, and is read as a personal token where none is.
+The verifier is `internal/oidc`'s (`oidc.GitHubActionsIssuer`, `actionsTokenVerifier`): it reads GitHub's discovery document and keys on the first such token, nothing at boot, and checks the token's signature once against those shared keys, its issuer, one configured audience and its expiry.
+The audience list comes only from the resolved configuration, never from a request's Host or a token.
+A token it takes is a results-only credential that names no person, no session and no project and carries the run its verified claims name (`model.Credential.Actions`): each claim set, `sha` and `job_workflow_sha` 40 lowercase hex digits, and `run_id`, `run_attempt` and `check_run_id` positive decimal numbers, read at any ref, `refs/pull/<n>/merge` as well as a branch.
+Every other route under `/api/v1`, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN`, and the access log names its caller `actions-token` `ci-run:<repository>#<check run>`.
+Its refusal's message names the results route and, of the caller-introspection routes, only the public ones, which read no credential: under `/api/v2` the token is read as any other JWT-shaped bearer (above), so the service-account verifier answers it `401 OIDC_TOKEN_INVALID`, and unlike a broker's results token ([Results tokens](#results-tokens)) it reaches no caller-introspection route that takes a credential.
+Each refusal of the token is its own code and none repeats it: `401 ACTIONS_TOKEN_AUDIENCE` (minted for another audience), `401 ACTIONS_TOKEN_EXPIRED`, `401 ACTIONS_TOKEN_INVALID` (any other fault, a signature GitHub's keys do not verify named by its class, or a claim of the run not in its form named by the claim) and `503 ACTIONS_ISSUER_UNAVAILABLE` (GitHub's keys could not be read, so the token was never judged).
+With no canonical URL or served origin, Dispatch takes no such token, and the results route takes the secrets broker's results token alone.
+
 With `DISPATCH_AGENT_SECRETS_URL` set, Dispatch accepts a secrets-broker access token, the only credential that proves its own session.
 It is presented under RFC 9449's DPoP scheme
 — `Authorization: DPoP <token>` with a `DPoP:` proof header signed by the key the token is bound to
@@ -266,7 +278,9 @@ No `routeRow`, the declaration of a `/api/v2` route, states it: of the two kinds
 It may also call the [caller-introspection routes](#caller-introspection).
 Every other route of the table, every other `/api/v2` route among them, and `GET /ws/live`, answers it `403 RESULTS_ONLY_TOKEN` with no `WWW-Authenticate` challenge (`refuseLimitedToken`), before the route's scopes, the sign-in check, the `Idempotency-Key` and the handler.
 The refusal's message names the routes of the results list and the caller-introspection routes the server mounts, one text on every route that gives it, `/api/v1` and `GET /ws/live` included.
+The results route's handler (`recordSpecCheckResult`) answers a credential that is neither a results token nor a CI job's own GitHub Actions token `403 RESULTS_SCOPE_REQUIRED` before it reads the body, and the project check of the path (`withinProjectScope`) runs before the handler.
 A service whose verifier does not set that switch, the Envoy listener among them, answers a results token `401`.
+A CI job's own GitHub Actions token ([Bearer credentials](#bearer-credentials)) is results-only too, with its run in `model.Credential.Actions` in place of `model.Credential.CI`, and the same gate holds it to `POST /api/v1/projects/{key}/results`; it reaches no caller-introspection route that takes a credential, since Dispatch reads it only under `/api/v1`, where no route states `CallerIntrospection`, and its refusal names only the public caller-introspection routes.
 
 ## Approve-only tokens
 

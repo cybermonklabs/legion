@@ -325,6 +325,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 		{source: "/api/v2/search-results", callerKind: "broker-token", callerID: "alice", client: "Bun/1.3.0", fallback: "embed_failed", status: "timed_out"},
 		{source: "/api/v1/search/results", callerKind: "session", callerID: "session-0123456789abcdef", client: "dispatch/0.0.0-dev (source)", keywordsOnly: true, status: "failed"},
 		{source: "/api/v1/search", callerKind: "token", callerID: "bob", client: "claude-envoy/0.3.0", fallback: "meaning_timeout"},
+		{source: "/api/v1/search/results", callerKind: "actions-token", callerID: "ci-run:example/repository#146435644447", client: "dispatch/1.4.0 (ci-report)"},
 	}
 	started := time.Now().Add(-time.Hour)
 	for index := range records {
@@ -344,7 +345,7 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 			return record.source == "/api/v1/search" && status(record) == "ok" && !record.keywordsOnly && record.fallback == ""
 		},
 	}}
-	for _, kind := range []string{"user", "token", "shared-token", "broker-token", "session", "anonymous"} {
+	for _, kind := range []string{"user", "token", "shared-token", "broker-token", "actions-token", "session", "anonymous"} {
 		rows = append(rows, row{"caller_kind " + kind, url.Values{"caller_kind": {kind}},
 			func(record seededSearchRecord) bool { return record.callerKind == kind }})
 	}

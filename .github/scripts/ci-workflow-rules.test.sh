@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for rules 12 to 14 and 18 of check-workflow-files.sh: push conditions, the merge-group
-# private-names job, cache save and restore pairs, and the go test lines of results jobs.
+# Tests for rules 12 to 14 of check-workflow-files.sh: push conditions, the merge-group
+# private-names job, and cache save and restore pairs.
 # Each case builds a miniature repository and runs the real check-workflow-files.sh in it.
 #
 # It needs python3 with PyYAML.
@@ -119,7 +119,7 @@ echo "case: the fixture passes every rule"
 root=$(fixture plain)
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
-check "and says what rules 12 to 14 and 18 held" \
+check "and says what rules 12 to 14 held" \
   "$(contains "$out" '^.github/workflows/ci.yaml and the workflows it calls gate no job or step on a push')"
 
 # router <root>: the fixture's ci.yaml with the router job `targets` and the private-names job a
@@ -1113,74 +1113,4 @@ replace "$root/.github/workflows/ci-caches.yaml" $'  fill:\n    runs-on: ubuntu-
   $'  fill:\n    runs-on: ubuntu-24.04\n    container:\n      image: ghcr.io/example/ci:1\n      options: --user 1001'
 run_check "$root"
 check "exits 0: the save and the restore see one home" "$(is "$status" 0)"
-
-echo "case: a job that runs the results action runs go test only as a line of the report rule's list"
-# go test -json runs the test binary with -test.v=test2json, whose frame lines carry a mark, and a
-# -v replaces it, so a test could print a line that reads as its own pass. So a job that runs the
-# results action runs go test only as a line of ci_workflow_rules.py's REPORT_FORMS, whole and word
-# for word. A job that does not run the action is not read, whatever it runs.
-root=$(fixture report-forms)
-cat > "$root/.github/workflows/results.yaml" <<'YAML'
-name: Results
-on: push
-jobs:
-  go-checks:
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Run the tests the checks name
-        run: |
-          set -o pipefail
-          # A comment that says go test -v is no command.
-          status=0
-          for dir in mod; do
-            names=TestA
-            go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
-          done
-          exit "$status"
-      - uses: ./.github/actions/dispatch-results
-        with:
-          report: ${{ runner.temp }}/spec-report/report.jsonl
-          project: ACME
-  no-report:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: go test -json -v ./mod/... | xargs echo
-YAML
-command='go -C "$dir" test -json -count=1 -run "^($names)\$" .'
-tail=' | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj '"'"'select(.Action=="output") | .Output'"'"' || status=1'
-list="may run go test with: \`$command$tail\`"
-run_check "$root"
-check "passes with the listed line, a comment, and a job that does not run the action and passes -v" \
-  "$(is "$status" 0)"
-check "and says what it read" \
-  "$(contains "$out" '; ./.github/actions/dispatch-results: run by 1 job(s), which run 1 listed go test line(s)$')"
-check "and reads nothing of the job that does not run the action" "$(is "$(has "$out" "job no-report")" false)"
-# The listed line changed: a -v before the package or after it, a -test.v after -args, and a go
-# test that is not on the list. Each is refused, naming the line and the list.
-for row in 'go -C "$dir" test -json -count=1 -v -run "^($names)\$" .' \
-  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -v' \
-  'go -C "$dir" test -json -count=1 -run "^($names)\$" . -args -test.v=true' \
-  'go test -json -count=1 ./mod/...'; do
-  replace "$root/.github/workflows/results.yaml" "$command$tail" "$row$tail"
-  run_check "$root"
-  check "fails with $row" "$(is "$status" 1)"
-  check "naming the line and the list" \
-    "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks step \"Run the tests the checks name\" runs \`$row$tail\`, which is not on the list of lines a job that runs ./.github/actions/dispatch-results $list")"
-  replace "$root/.github/workflows/results.yaml" "$row$tail" "$command$tail"
-done
-# A second go test beside the listed line is refused too: the job runs go test only as a line of
-# the list.
-replace "$root/.github/workflows/results.yaml" "          exit \"\$status\"" \
-  $'          exit "$status"\n      - run: go test -json -v ./mod/... > /dev/null'
-run_check "$root"
-check "fails with a go test beside the listed line" \
-  "$(has "$out" "step \"go test -json -v ./mod/... > /dev/null\" runs \`go test -json -v ./mod/... > /dev/null\`, which is not on the list")"
-replace "$root/.github/workflows/results.yaml" $'\n      - run: go test -json -v ./mod/... > /dev/null' ""
-# A job whose report another command makes runs no line of the list.
-replace "$root/.github/workflows/results.yaml" "$command$tail" "go run ./tools/make-report"
-run_check "$root"
-check "fails when no line of the job is on the list" "$(is "$status" 1)"
-check "naming the job and the list" \
-  "$(has "$out" "::error file=.github/workflows/results.yaml::.github/workflows/results.yaml job go-checks runs ./.github/actions/dispatch-results, and no run: step of it runs a line of the list a job that runs it $list")"
-
-summary "rules 12 to 14 and 18 of check-workflow-files.sh"
+summary "rules 12 to 14 of check-workflow-files.sh"

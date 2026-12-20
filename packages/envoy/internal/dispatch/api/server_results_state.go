@@ -17,8 +17,8 @@ import (
 // read.
 type serverResultsState struct {
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
-	// results route (spec_results.go) reads of GitHub for the life of the process
-	// (specresults.Reads).
+	// results route (spec_results.go) reads of GitHub for the life of the process, and a
+	// repository's default branch for a few minutes (specresults.Reads).
 	specReads specresults.Reads
 	// resultRolesNamed counts the result writes whose body named a role (noteResultRoleNamed); nil,
 	// which counts nothing, where Deps.Metrics is nil.

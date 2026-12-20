@@ -34,11 +34,16 @@ const otherSHA = "0123456789abcdef0123456789abcdef01234567"
 // oidcEnv is a stand-in of GitHub's OIDC token request, which a job with `id-token: write` holds
 // and `agent-secrets result-grant` drops: runReporter sets it in every run, so the reporter's own
 // guard is what keeps it from every call of the dispatch command. Each value is a stand-in of
-// this test's, built as name and value.
+// this test's, built as name and value; a test of the token's renewal names a URL of its own
+// (tokenEndpoint.env), and the request's bearer is requestBearer.
 var oidcEnv = []string{
 	envVar("ACTIONS_ID_TOKEN_REQUEST_URL", "https://oidc.example.test/request"),
-	envVar("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "a-stand-in-of-the-request-credential"),
+	envVar("ACTIONS_ID_TOKEN_REQUEST_TOKEN", requestBearer),
 }
+
+// requestBearer is the stand-in of the bearer of GitHub's OIDC token request,
+// ACTIONS_ID_TOKEN_REQUEST_TOKEN, which tokenEndpoint takes alone.
+const requestBearer = "a-stand-in-of-the-request-credential"
 
 // envVar is the environment entry that sets name to value.
 func envVar(name, value string) string { return name + "=" + value }
@@ -78,6 +83,22 @@ func (p probe) args(cli string) []string {
 	return []string{"--dir", ".dispatch/spec", "--job", job, "--report", p.report, "--project", "ACME", "--dispatch-cli", cli}
 }
 
+// checkRunArgs is args with --job given as the check run named checkRun of a job that ran the
+// workflow file at workflow: --check-run-name and --workflow.
+func (p probe) checkRunArgs(cli, checkRun, workflow string) []string {
+	return []string{"--dir", ".dispatch/spec", "--check-run-name", checkRun, "--workflow", workflow, "--report", p.report, "--project", "ACME", "--dispatch-cli", cli}
+}
+
+// legsWorkflow is the path of a workflow file in a new temporary directory whose matrix job is
+// named by an expression, go-checks (leg ${{ matrix.leg }}), so the check run of its leg 2 is
+// "go-checks (leg 2)", a run of job, beside a job lint with no matrix.
+func legsWorkflow(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "ci-job-go-checks.yaml")
+	writeFile(t, path, "jobs:\n  go-checks-legs:\n    name: go-checks (leg ${{ matrix.leg }})\n    strategy:\n      matrix:\n        leg: [1, 2]\n  lint:\n    runs-on: ubuntu-24.04\n")
+	return path
+}
+
 // output is what the test pkg/test wrote in the report.
 func (p probe) output(t *testing.T, pkg, test string) string {
 	t.Helper()
@@ -90,10 +111,10 @@ func (p probe) output(t *testing.T, pkg, test string) string {
 	return p.ran[i].Output
 }
 
-// lines is every line ci-report prints for the probe, with each recorded check's exit, result id
-// and why as answered, by its check: a check missing from exits gets no exit, so the line of a
-// check that got a call and is missing there differs from the line printed.
-func (p probe) lines(exits map[string]*int, ids, whys map[string]string) []line {
+// lines is every line ci-report prints for the probe, with each recorded check's exit, result id,
+// why and stored as answered, by its check: a check missing from exits gets no exit and no stored,
+// so the line of a check that got a call and is missing there differs from the line printed.
+func (p probe) lines(exits map[string]*int, ids, whys map[string]string, stored map[string]bool) []line {
 	all := []line{
 		{Check: "a-read-of-many-claims-ends-in-time", Test: "example.com/acme/probe/slow TestTheSlowReadEnds", Outcome: "could_not_run", Why: whyNotEnded},
 		{Check: "the-build-reads-the-claim", Test: "example.com/acme/probe/broken TestTheBuildReadsTheClaim", Outcome: "absent", Why: whyNotRun},
@@ -106,7 +127,7 @@ func (p probe) lines(exits map[string]*int, ids, whys map[string]string) []line 
 	}
 	for i := range all {
 		if code, ok := exits[all[i].Check]; ok {
-			all[i].Exit, all[i].ResultID = code, ids[all[i].Check]
+			all[i].Exit, all[i].ResultID, all[i].Stored = code, ids[all[i].Check], new(stored[all[i].Check])
 			if why, ok := whys[all[i].Check]; ok {
 				all[i].Why = why
 			}
@@ -115,23 +136,33 @@ func (p probe) lines(exits map[string]*int, ids, whys map[string]string) []line 
 	return all
 }
 
-// answered is the probe's lines where each recorded check's call exited code with the why given
-// and no id.
+// answered is the probe's lines where each recorded check's call exited code with the why given,
+// no id, and stored nothing.
 func (p probe) answered(code int, why string) []line {
 	exits, whys := map[string]*int{}, map[string]string{}
 	for _, check := range recordedChecks {
 		exits[check], whys[check] = new(code), why
 	}
-	return p.lines(exits, nil, whys)
+	return p.lines(exits, nil, whys, nil)
+}
+
+// landedLines is the probe's lines where each recorded check's write landed with its answer lost:
+// exit 0, the why given, no id, and stored.
+func (p probe) landedLines(why string) []line {
+	exits, whys, stored := map[string]*int{}, map[string]string{}, map[string]bool{}
+	for _, check := range recordedChecks {
+		exits[check], whys[check], stored[check] = new(0), why, true
+	}
+	return p.lines(exits, nil, whys, stored)
 }
 
 // stored is every line of a run where each call stored its result as the stub prints it.
 func (p probe) stored() []line {
-	ids, exits := map[string]string{}, map[string]*int{}
+	ids, exits, stored := map[string]string{}, map[string]*int{}, map[string]bool{}
 	for _, check := range recordedChecks {
-		ids[check], exits[check] = "row-"+check, new(0)
+		ids[check], exits[check], stored[check] = "row-"+check, new(0), true
 	}
-	return p.lines(exits, ids, nil)
+	return p.lines(exits, ids, nil, stored)
 }
 
 // endsAfterFirst is every line of a run whose grant ends after its first call (the stub's mode
@@ -144,7 +175,7 @@ func (p probe) endsAfterFirst() []line {
 	for _, check := range later {
 		exits[check], whys[check] = new(1), ended
 	}
-	return p.lines(exits, map[string]string{first: "row-" + first}, whys)
+	return p.lines(exits, map[string]string{first: "row-" + first}, whys, map[string]bool{first: true})
 }
 
 // wantCalls is the one call for each test that ran, at commit: pass, fail and could not run, in
@@ -203,7 +234,8 @@ func runReporter(t *testing.T, binary, dir string, env []string, args ...string)
 	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}
 }
 
-// line is one JSON line that ci-report prints, with exit null for a check with no call.
+// line is one JSON line that ci-report prints, with exit null and no stored for a check with no
+// call.
 type line struct {
 	Check    string `json:"check"`
 	Test     string `json:"test"`
@@ -211,6 +243,7 @@ type line struct {
 	Exit     *int   `json:"exit"`
 	ResultID string `json:"result_id"`
 	Why      string `json:"why"`
+	Stored   *bool  `json:"stored,omitempty"`
 }
 
 // parseLines reads stdout as one JSON line for each check, refusing any other text.
@@ -240,10 +273,11 @@ func expectLines(t *testing.T, stdout string, want []line) {
 	}
 }
 
-// equalLine reports whether two lines are the same, their exits compared by value.
+// equalLine reports whether two lines are the same, their exits and stored compared by value.
 func equalLine(a, b line) bool {
 	return a.Check == b.Check && a.Test == b.Test && a.Outcome == b.Outcome && a.ResultID == b.ResultID && a.Why == b.Why &&
-		(a.Exit == nil) == (b.Exit == nil) && (a.Exit == nil || *a.Exit == *b.Exit)
+		(a.Exit == nil) == (b.Exit == nil) && (a.Exit == nil || *a.Exit == *b.Exit) &&
+		(a.Stored == nil) == (b.Stored == nil) && (a.Stored == nil || *a.Stored == *b.Stored)
 }
 
 // describe is lines as JSON, one a line, for a failure message.

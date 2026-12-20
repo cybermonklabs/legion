@@ -148,13 +148,13 @@ check "exits 1" "$(is "$status" 1)"
 check "names the job-level call" "$(contains "$out" "octo-org/octo-repo/.github/workflows/build.yaml@v1' is pinned to 'v1'")"
 
 echo "case: a job's call of a workflow of this repository at main fails, in any file: no call is admitted unpinned"
-root=$(fixture results-call-main)
-printf 'name: CI results push\non: push\njobs:\n  ci-results:\n    uses: %s\n' \
-  cybermonklabs/legion/.github/workflows/ci-results.yaml@main > "$root/.github/workflows/ci-results-push.yaml"
+root=$(fixture own-call-main)
+printf 'name: Caller\non: push\njobs:\n  called:\n    uses: %s\n' \
+  cybermonklabs/legion/.github/workflows/called.yaml@main > "$root/.github/workflows/caller.yaml"
 run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the file and the uses" \
-  "$(contains "$out" "^::error::.github/workflows/ci-results-push.yaml:5: 'cybermonklabs/legion/.github/workflows/ci-results.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
+  "$(contains "$out" "^::error::.github/workflows/caller.yaml:5: 'cybermonklabs/legion/.github/workflows/called.yaml@main' is pinned to 'main', not a 40-character commit SHA")"
 
 echo "case: a file that cannot be parsed as YAML"
 root=$(fixture bad-yaml)

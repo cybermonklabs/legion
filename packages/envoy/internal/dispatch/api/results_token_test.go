@@ -30,13 +30,13 @@ const resultsTokenProject = "TEST"
 func resultsOnlyToken(jkt, project string) ciphertoken.Introspection {
 	return ciphertoken.Introspection{
 		Active:       true,
-		Session:      "ci-results:example-org/example-repo/.github/workflows/ci-results.yaml",
+		Session:      "ci-results:example-org/example-repo/.github/workflows/results.yaml",
 		Person:       "ada@example.com",
 		ProjectScope: ciphertoken.ProjectScopeResults,
 		Projects:     []string{project},
 		Scope:        ciphertoken.ScopeResults,
 		CI: &ciphertoken.CIRun{
-			Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/ci-results.yaml@refs/heads/topic",
+			Repository: "example-org/example-repo", WorkflowRef: "example-org/example-repo/.github/workflows/results.yaml@refs/heads/topic",
 			Ref: "refs/heads/topic", SHA: "0123456789abcdef0123456789abcdef01234567", JobWorkflowSHA: "0123456789abcdef0123456789abcdef01234567", EventName: "push",
 			RunID: "7", RunAttempt: "1", RunnerEnvironment: "github-hosted", CheckRunID: "97",
 		},

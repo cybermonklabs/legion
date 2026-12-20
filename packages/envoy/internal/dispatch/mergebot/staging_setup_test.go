@@ -257,6 +257,8 @@ func TestStagingSetupUsesWorkflowStepIdentityNotMessageWords(t *testing.T) {
 		// Uploads of evidence earlier steps wrote: GitHub's artifact service fails them.
 		{"Keep this leg's evidence", true},
 		{"Warn that this leg's evidence was not kept", true},
+		// The write of earlier steps' spec reports to Dispatch, which fails no leg.
+		{"Report the results of this leg's spec checks", true},
 		// A Post step is setup only where its step is, and ci-leg.sh's evidence step is the leg's own.
 		{"Post Judge this leg", false},
 		{"Keep the ordinary run's evidence", false},

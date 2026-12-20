@@ -1158,6 +1158,9 @@ var (
 	CheckNotInFiles = v1Only("CHECK_NOT_IN_FILES", http.StatusConflict)
 	// CheckNotThisJobs refuses a check whose test part names another job than the run's.
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
+	// ResultAlreadyRecorded refuses a result of another verdict than the one stored for the same
+	// check, run, attempt and check run: one job's run of a check has one outcome.
+	ResultAlreadyRecorded = v1Only("RESULT_ALREADY_RECORDED", http.StatusConflict)
 	// WorkflowNotShown refuses a check run whose job only the workflow file the run's job ran says,
 	// where GitHub refuses Dispatch that file for good, with its 403 or 404.
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
@@ -1168,41 +1171,75 @@ var (
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
-	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
-	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record
-	// of the run showed), beside the codes above whose condition the read holds a run to as the
-	// results route holds a token's run: REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS,
-	// SPEC_FILES_REFUSED, CHECK_NOT_IN_FILES and CHECK_NOT_THIS_JOBS. No route answers these: a
-	// refused run is a record, and the read answers no request. Each is declared as a /api/v1 code
-	// beside its kin, at the status the results route answers a refusal of that kind with: 403 for
-	// a run whose results Dispatch does not take, as COMMIT_NOT_THE_RUNS is, and 409 for a job's
-	// artifact that is not the report the job uploaded, as CHECK_NOT_IN_FILES is.
+	// The refusals of a CI job's own GitHub Actions OIDC token, which /api/v2 never takes as a
+	// credential (package api's actions_token.go), and of a result written with one
+	// (spec_results.go), beside the codes above whose words fit such a result too:
+	// REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS, CHECK_RUN_NOT_SHOWN, SPEC_FILES_REFUSED,
+	// CHECK_NOT_IN_FILES, CHECK_NOT_THIS_JOBS, WORKFLOW_NOT_SHOWN and the three 503s.
 	//
-	// RunNotThePairs refuses a run whose path, event and branch are neither of the two pairs whose
-	// runs Dispatch records: a push run of .github/workflows/ci-results-push.yaml, and a scheduled
-	// run of .github/workflows/ci-results.yaml on main.
-	RunNotThePairs = v1Only("RUN_NOT_THE_PAIRS", http.StatusForbidden)
-	// CallNotMains refuses a push run whose referenced workflows name no call of its repository's
-	// .github/workflows/ci-results.yaml at refs/heads/main, at a commit.
-	CallNotMains = v1Only("CALL_NOT_MAINS", http.StatusForbidden)
-	// CallerShapeRefused refuses a push run whose .github/workflows/ci-results-push.yaml at the
-	// run's commit does not have the shape delivery's callerShape documents.
-	CallerShapeRefused = v1Only("CALLER_SHAPE_REFUSED", http.StatusForbidden)
-	// ArtifactMissing refuses a run whose reporting job has no artifact
-	// spec-report--<job id>--<attempt>.
-	ArtifactMissing = v1Only("ARTIFACT_MISSING", http.StatusConflict)
-	// ArtifactNotTheRuns refuses a run whose listed artifact of a job's report GitHub names as an
-	// artifact of another run.
-	ArtifactNotTheRuns = v1Only("ARTIFACT_NOT_THE_RUNS", http.StatusConflict)
-	// ArtifactExpired refuses a run whose artifact of a job's report GitHub lists as expired, or
-	// answers as gone.
-	ArtifactExpired = v1Only("ARTIFACT_EXPIRED", http.StatusConflict)
-	// ArtifactNotItsDigest refuses a run whose artifact of a job's report has bytes that are not its
-	// sha256 digest, or a digest that is no sha256.
-	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
-	// ArtifactShapeRefused refuses a run whose artifact of a job's report is not a zip of the one
-	// file report.jsonl within the bound, a go test -json report.
-	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
+	// ActionsTokenAudience refuses a GitHub Actions token minted for neither Dispatch's canonical
+	// URL nor one of its currently served origins. A former origin admits no token.
+	ActionsTokenAudience = v1Only("ACTIONS_TOKEN_AUDIENCE", http.StatusUnauthorized)
+	// ActionsTokenExpired refuses a GitHub Actions token whose exp has passed.
+	ActionsTokenExpired = v1Only("ACTIONS_TOKEN_EXPIRED", http.StatusUnauthorized)
+	// ActionsTokenInvalid refuses a GitHub Actions token for any other fault: a signature GitHub's
+	// keys do not verify, a token that is no JWT, or a claim of the run that is not in GitHub's
+	// form.
+	ActionsTokenInvalid = v1Only("ACTIONS_TOKEN_INVALID", http.StatusUnauthorized)
+	// ActionsIssuerUnavailable is GitHub's issuer not answering the read of its discovery document
+	// or its keys: the token was not judged, and the job writes again.
+	ActionsIssuerUnavailable = v1Only("ACTIONS_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
+	// RunEventRefused refuses a GitHub Actions token of a run that no pull_request, merge_group or
+	// schedule event started, and that is no push of the merge bot's staging branches
+	// (refs/heads/automation/merge-bot/*).
+	RunEventRefused = v1Only("RUN_EVENT_REFUSED", http.StatusForbidden)
+	// WorkflowNotCI refuses a GitHub Actions token of a run RunEventRefused admits whose
+	// workflow_ref is not its repository's .github/workflows/ci.yaml at the run's own ref, or
+	// whose job_workflow_ref is no workflow file of its repository at that ref.
+	WorkflowNotCI = v1Only("WORKFLOW_NOT_CI", http.StatusForbidden)
+	// RepositoryIDNotTheProjects refuses a GitHub Actions token whose repository_id or
+	// repository_owner_id is not the id Dispatch recorded of its project's default repository or
+	// of that repository's owner: when the default was set, or, for a project with none, by
+	// Dispatch's fill at boot and every interval after, which checks the App's answer against the
+	// ids Dispatch recorded for that name before. A write never reads GitHub for them. Once
+	// recorded, it refuses a repository another account registered under the same name.
+	RepositoryIDNotTheProjects = v1Only("REPOSITORY_ID_NOT_THE_PROJECTS", http.StatusForbidden)
+	// DefaultRepositoryIDsNotRecorded refuses a GitHub Actions token of a project that holds no
+	// GitHub ids of its default repository where Dispatch has no GitHub App to read them, which
+	// writes no such result, or where the fill recorded a refusal: an id that disagrees with one
+	// Dispatch recorded for the name before. A set of the same default repository while GitHub
+	// answers records them by hand. RepositoryIDsUnreadable is a project the fill has not read
+	// yet, as while GitHub does not answer the read or refuses the App the repository (its 403 or
+	// 404, an App not installed or suspended), which a later pass reads again: the result was not
+	// judged, and the job writes it again.
+	DefaultRepositoryIDsNotRecorded = v1Only("DEFAULT_REPOSITORY_IDS_NOT_RECORDED", http.StatusConflict)
+	RepositoryIDsUnreadable         = v1Only("REPOSITORY_IDS_UNREADABLE", http.StatusServiceUnavailable)
+	// PullRequestBaseNotDefault refuses a GitHub Actions token of a pull_request run whose base_ref
+	// is not its repository's default branch, an empty one among them: such a run tests the pull
+	// request's head merged into code the default branch does not hold, so its result would stand
+	// at a commit whose own code it did not test.
+	PullRequestBaseNotDefault = v1Only("PULL_REQUEST_BASE_NOT_DEFAULT", http.StatusForbidden)
+	// DefaultBranchNotShown refuses a GitHub Actions token of a pull_request run whose repository
+	// GitHub refuses Dispatch for good, with its 403 or 404, so the run's base is not proven the
+	// default branch; DefaultBranchUnreadable is GitHub not answering that read: the result was not
+	// judged, and the job writes it again.
+	DefaultBranchNotShown   = v1Only("DEFAULT_BRANCH_NOT_SHOWN", http.StatusForbidden)
+	DefaultBranchUnreadable = v1Only("DEFAULT_BRANCH_UNREADABLE", http.StatusServiceUnavailable)
+	// CommitNotTheCheckRuns refuses a result written with a GitHub Actions token for another
+	// commit than the head_sha of the token's check run.
+	CommitNotTheCheckRuns = v1Only("COMMIT_NOT_THE_CHECK_RUNS", http.StatusForbidden)
+	// CheckRunNoJob refuses a result written with a GitHub Actions token whose check run's name
+	// maps to no job of the workflow file the job ran (checkrunjob.JobOf): no job of the file can
+	// make it, or the one that can has no job name.
+	CheckRunNoJob = v1Only("CHECK_RUN_NO_JOB", http.StatusConflict)
+	// CheckRunTwoJobs refuses that result where two or more jobs of the workflow file the job ran
+	// can make the check run's name, or where the name reads two ways, two of its candidates giving
+	// two outcomes (checkrunjob.TwoJobsError), so it does not say which ran.
+	CheckRunTwoJobs = v1Only("CHECK_RUN_TWO_JOBS", http.StatusConflict)
+	// CheckRunJobNameShared refuses that result where the job name the check run's name would map
+	// to is the job name of two jobs of that file, a matrix job one of them
+	// (checkrunjob.SharedJobNameError), so a check of that job would take the results of both.
+	CheckRunJobNameShared = v1Only("CHECK_RUN_JOB_NAME_SHARED", http.StatusConflict)
 
 	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and
 	// the leave, PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, which await their
