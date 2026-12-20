@@ -215,6 +215,15 @@ type EdgeRefusal struct {
 	Expected []string `json:"expected,omitempty"`
 }
 
+// DeliveryRefusal is the body of a registration the listener refuses for its session's delivery
+// (cmd/listener deliveryRefusal): 503 for a cause that may pass of itself, 409 for one that will
+// not. Reason names the cause: consumer_error where the session's consumer call failed or ran out of
+// the registration's budget, and no_grant, consumer_limit or too_large among the others.
+type DeliveryRefusal struct {
+	Error  string `json:"error"`
+	Reason string `json:"reason"`
+}
+
 // MessageBody is the message a send or a publish carries, which the listener builds the envelope
 // it puts on the bus from. A sender that leaves Source out speaks as an agent.
 type MessageBody struct {
