@@ -278,14 +278,14 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // the same read took 515 ms on each run.
 //
 // missing is the set of search indexes that are not built. A scan naming a missing bm25 index
-// fails, and a list without its index may scan the whole table (cmd/dispatch/README.md gives the
-// measured cost in its paragraph "The search indexes are built after the boot's migrations."). The
-// read uses only valid indexes: each kind's body scan needs the index it reads
-// (searchBM25BodyScan), so its body list holds no item of a kind whose index that is missing; the
-// title list needs all three name indexes, and the newest list needs the btree index. While the
-// all-kind text index is missing, candidates are scored on their own kind's index, so scores across
-// kinds compare less well, and while the GIN index is missing, no kind's scan reads the rows a
-// condition meets first, and each kind's ordered scan answers alone, as it did before them
+// fails, and a list without its index may scan the whole table (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, gives the measured cost). The read uses
+// only valid indexes: each kind's body scan needs the index it reads (searchBM25BodyScan), so its
+// body list holds no item of a kind whose index that is missing; the title list needs all three
+// name indexes, and the newest list needs the btree index. While the all-kind text index is
+// missing, candidates are scored on their own kind's index, so scores across kinds compare less
+// well, and while the GIN index is missing, no kind's scan reads the rows a condition meets first,
+// and each kind's ordered scan answers alone, as it did before them
 // (TestAConditionWithMoreMatchesThanTheCutoffReadsTheOrderedScan reads that read). A read the built
 // indexes answer nothing of is "", and readBM25 runs no query. names says whether read binds the
 // optional name-query argument, which the grouping's title select names wherever any scan runs. It
@@ -384,9 +384,9 @@ func searchBM25ReadSQL(projects searchProjectScope, window searchWindow, kinds s
 // or its owner afterwards (the code-rule analyzer searchlabel holds the Go code to that, and
 // TestNoMigrationOrScriptMovesASearchItemToAnotherProject the migrations and scripts), so it drops
 // no row the owner tests keep (TestTheBM25ReadAnswersTheSameWithTheProjectLabelAsWithout,
-// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout); the README's keyword search
-// section holds why pg_textsearch 1.5.1 makes this matter for the read, and the production
-// measurements of the read and of the count.
+// TestTheCappedCountAnswersTheSameWithTheProjectLabelAsWithout);
+// docs/site/src/content/docs/dispatch/server/search.md holds why pg_textsearch 1.5.1 makes this
+// matter for the read, and the production measurements of the read and of the count.
 func searchBM25Label(projects searchProjectScope) string {
 	return "(" + projects.of("s.project_key") + ") is true"
 }
@@ -472,7 +472,7 @@ const searchBM25ProjectShares = `select coalesce(sum(m.frequency), 0)::float8
 // from their text (searchBM25BodyScan): pg_textsearch 1.5.1 can drop a term from the index's score
 // of a query of several words after a segment merge, and the score of the text reads every term.
 // 20 is the decision of dispatch://INFRA-8556/comment/9ba0feaa-9b9d-450e-bab9-ff3890b18977;
-// cmd/dispatch/README.md's keyword search section holds the measurement and what a repack of
+// docs/site/src/content/docs/dispatch/server/search.md holds the measurement and what a repack of
 // search_items changes.
 const searchBM25RescoreDepth = 20
 
@@ -569,8 +569,8 @@ func searchBM25ReadsKindIndex(path searchBM25Path, missing store.SearchIndexSet)
 // condition_<kind>, which the read's WITH holds, and scan the two branches of the read's union that
 // take ordered's place. pg_textsearch 1.5.1 tests a query's condition on the rows a scan hands back,
 // after the scan, and drives the scan deeper until enough pass, so a condition few rows meet made a
-// kind's ordered scan walk most of the kind's postings of the query's words (cmd/dispatch/README.md
-// holds the measurement).
+// kind's ordered scan walk most of the kind's postings of the query's words (the Search page,
+// docs/site/src/content/docs/dispatch/server/search.md, holds the measurement).
 //
 // The CTE is kind's rows that pass every test ordered makes of a row, the any-word test with the
 // project label (anyWord) and filters (searchBM25Filters: the owner and access tests, the status,
@@ -625,13 +625,13 @@ const searchBM25ConditionCandidatesName = "condition_candidates"
 // (searchBM25ConditionWordsQuery), to one past limit, of every kind, project and reader. Every
 // kind's condition-first rows read theirs from it by ctid (searchBM25CandidatesOf), so the condition
 // is read through the GIN index once (TestTheKindsReadTheConditionOnce); a first form whose kinds
-// each read it ran a phrase's heap recheck once a kind (cmd/dispatch/README.md's keyword search
-// section holds that form's measurement).
+// each read it ran a phrase's heap recheck once a kind (the Search page holds that form's
+// measurement).
 //
 // Its count is the read's cost gate (searchBM25ConditionGate). The words' candidates bound every
 // kind's rows the condition meets, and AND, unlike a phrase, needs no heap recheck of a row the GIN
 // index holds exactly, so the candidates cost one GIN read and one heap fetch each, and stop at one
-// past limit however many rows hold the words; cmd/dispatch/README.md holds the gate's time on
+// past limit however many rows hold the words; the Search page holds the gate's time on
 // production. A condition that negates (`!`) has no such bound (searchBM25ConditionBounded), and
 // for it the function is never called.
 //
@@ -680,7 +680,7 @@ var searchConditionWordsBudgetLiteral = fmt.Sprintf(`'%d milliseconds'::interval
 // while its estimate of 64 bytes a heap page fits work_mem, so 16 MB keeps about 262,000 pages
 // exact; search_items had 155,902 (dispatch://INFRA-8556/artifact/infra8556-words2-production-txt).
 // The bitmap itself takes about 12 MiB at that size and about 36 MiB at most, and the function's
-// result about 4.7 MB at 100,001 rows (cmd/dispatch/README.md).
+// result about 4.7 MB at 100,001 rows (the Search page).
 const searchConditionWordsFunction = "search_condition_words"
 
 // searchBM25ConditionWordsQuery is the tsquery of the words of the query's condition, bound at

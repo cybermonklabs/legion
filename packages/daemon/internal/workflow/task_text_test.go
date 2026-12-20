@@ -63,7 +63,7 @@ func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role
 	if role == claim.RoleTester {
 		fact.Verdict = "pass"
 	}
-	if result := applyFacts(t, pool, engine)(string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion %s version %d was refused: %+v", role, word, n, result.Refusal)
 	}
 }
@@ -108,7 +108,7 @@ func daemonsLines(t *testing.T, who, task, text string) string {
 // its last deciding review read, none in these tests, and its entry, the reviewer's run's now.
 func withoutRoundsSentences(t *testing.T, pool *pgxpool.Pool, task string) string {
 	t.Helper()
-	tail := reviewedPartOf("none") + reviewEntryPartOf(reviewerEntry(t, pool).Entry.Entry)
+	tail := reviewedPartOf("none")
 	cut, ok := strings.CutSuffix(task, tail)
 	if !ok {
 		t.Fatalf("the reviewer's task = %q, want it to end with the review round's sentences %q", task, tail)
@@ -406,7 +406,7 @@ func TestATaskNamesTheNewReportOfAStepThatRanAgain(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		completes(t, pool, engine, claim.RolePlanner, "plan", 1)
 		completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
-		if result := applyFacts(t, pool, engine)("fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "fail-1", failedTest(t, root.Key, 1, "test-1")); result.Refusal != nil {
 			t.Fatalf("the tester's fail naming step 1 was refused: %+v", result.Refusal)
 		}
 		planner := lastStart(t, pool, root.Key, claim.RolePlanner)
@@ -707,7 +707,7 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 	// The reviewer's run stands on entry 3 and holds its task (roundEntry), and its row holds the
 	// commit the daemon recorded.
 	reviewer := record.Run{Role: claim.RoleReviewer, Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
-	round := reviewedPartOf(daemons) + reviewEntryPartOf(3)
+	round := reviewedPartOf(daemons)
 	for name, composed := range map[string]string{
 		"a start":  task(issue, at, handoff, "the reviewer asked again"),
 		"a resume": resumeText(issue, at),
@@ -941,7 +941,7 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				return work
 			},
 		},
-		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none") + reviewEntryPartOf(1)},
+		{name: "reviewer with a round", role: claim.RoleReviewer, wantAfter: reviewedPartOf("none")},
 		{
 			name: "parent back into testing after its pull request merged", role: claim.RoleTester, parent: true,
 			wantAfter: " " + baseMergeRun, named: []string{cwChild, "sjawhar/legion#43"},

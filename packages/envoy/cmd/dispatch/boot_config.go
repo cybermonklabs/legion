@@ -150,6 +150,7 @@ type bootConfig struct {
 	architectureBootConfig
 	legionBootConfig
 	goingBootConfig
+	telemetryBootConfig
 }
 
 // resolveBootConfig is the server's configuration from what the settings table read (env),
