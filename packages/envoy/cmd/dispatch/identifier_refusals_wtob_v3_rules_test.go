@@ -1,0 +1,342 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+)
+
+// TestIdentifierWToBListV3Entries holds each list v3 entry, pending its approval, to the
+// difference census 21 recorded for it: the recorded pair passes under its builder's rules alone,
+// the same rules in a B-to-H comparison fail, and each near miss the entry does not name fails.
+func TestIdentifierWToBListV3Entries(t *testing.T) {
+	t.Parallel()
+	t.Run("WB-9d", wtobV3TestWB9d)
+	t.Run("WB-17-amendment", wtobV3TestWB17)
+	t.Run("WB-18-amendment", wtobV3TestWB18)
+	t.Run("WB-24", wtobV3TestWB24)
+	t.Run("WB-25", wtobV3TestWB25)
+	t.Run("WB-26", wtobV3TestWB26)
+	t.Run("WB-27", wtobV3TestWB27)
+	t.Run("WB-29", wtobV3TestWB29)
+}
+
+func wtobV3TestWB9d(t *testing.T) {
+	const path = "/api/v1/me/agreements"
+	vary := []string{"Accept-Encoding", "Dispatch-Trees"}
+	index := []string{`</api/v2>; rel="successor-version"`}
+	read := wtobTestUnkeyed(http.MethodGet, path, path).with(func(r *wtobTestRequest) { r.query, r.cred = "session=ses-a", credPersonalPerson })
+	noRoute := func(p string) identifierObservedAnswer {
+		return wtobTestAnswer(0, 404, `{"code":"NOT_FOUND","error":"no route for GET `+p+`","hint":"GET /api/v1 lists every route"}`+"\n", wtobTestHeaders("Link", index))
+	}
+	b := func(status int, body string, headers ...any) identifierObservedAnswer {
+		return wtobTestAnswer(1, status, body+"\n", wtobTestHeaders(append([]any{"Vary", vary, "Link", index}, headers...)...))
+	}
+	refusal := `{"code":"ACTOR_SESSION_MISMATCH","error":"` + wtobSessionParamText + `"}`
+	limited := read.with(func(r *wtobTestRequest) { r.query = "session=ses-a&limit=10" })
+	wtobTestRunAnswers(t, []wtobTestAnswerCase{
+		{"empty-page", wtobTestCase(read, noRoute(path), b(200, wtobWB9dEmptyPage), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestPasses},
+		{"session-mismatch", wtobTestCase(read, noRoute(path), b(403, refusal), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestPasses},
+		{"a-page-with-a-row", wtobTestCase(read, noRoute(path), b(200, `{"rows":[{"ask_id":"a-1"}],"total":1,"limit":50,"offset":0}`), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestFails},
+		{"another-limit", wtobTestCase(read, noRoute(path), b(200, `{"rows":[],"total":0,"limit":100,"offset":0}`), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestFails},
+		{"another-refusal-text", wtobTestCase(read, noRoute(path), b(403, `{"code":"ACTOR_SESSION_MISMATCH","error":"x"}`), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestFails},
+		{"no-vary-on-b", wtobTestCase(read, noRoute(path), wtobTestAnswer(1, 200, wtobWB9dEmptyPage+"\n", wtobTestHeaders("Link", index)), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestFails},
+		{"a-request-naming-a-limit", wtobTestCase(limited, noRoute(path), b(200, `{"rows":[],"total":0,"limit":10,"offset":0}`), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestNoRule},
+		{"a-500", wtobTestCase(read, noRoute(path), b(500, `{"code":"INTERNAL","error":"x"}`), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestNoRule},
+		{"w-not-the-router", wtobTestCase(read, noRoute("/api/v1/me/other"), b(200, wtobWB9dEmptyPage), identifierWToBFixture{}), wtobShapeNone, wtobWB9dAnswer, wtobTestNoRule},
+	})
+
+	t.Run("broker-proof", func(t *testing.T) {
+		takeOuts := func(c *identifierWToBCase, out *identifierWToBRules) error {
+			var rules identifierWToBRules
+			err := wtobWB9dAnswer(c, &rules)
+			out.TakeOuts = append(out.TakeOuts, rules.TakeOuts...)
+			return err
+		}
+		broker := read.with(func(r *wtobTestRequest) { r.cred = credBrokerPerson })
+		build := func(htu string, introspections int) identifierWToBCase {
+			c := wtobTestCase(broker, noRoute(path), b(200, wtobWB9dEmptyPage), identifierWToBFixture{})
+			var calls []map[string]any
+			for range introspections {
+				calls = append(calls, identifierProbeCall(http.MethodPost, "/v1/oauth/introspect", http.StatusOK, &identifierCapturedRequest{Host: "broker", EscapedPath: "/v1/oauth/introspect", RequestURI: "/v1/oauth/introspect", Header: map[string]any{}}))
+			}
+			c.W.RequestEffects = wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"dpop_proofs": {}}, map[string][]map[string]any{"broker-introspection": {}}, nil)
+			c.B.RequestEffects = wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"dpop_proofs": {wtobFxRow("jti=1", "added", nil, map[string]any{"jti": "1", "htu": htu})}},
+				map[string][]map[string]any{"broker-introspection": calls}, nil)
+			return c
+		}
+		own := "http://127.0.0.1:9" + path
+		wtobFxExpect(t, "the request's own proof and introspection", true, wtobFxEffects(compareWToB, build(own, 1), takeOuts))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, build(own, 1), takeOuts))
+		wtobFxExpect(t, "a proof of another path", false, wtobFxEffects(compareWToB, build("http://127.0.0.1:9/api/v1/me/asks/by-session", 1), takeOuts))
+		wtobFxExpect(t, "two introspections", false, wtobFxEffects(compareWToB, build(own, 2), takeOuts))
+	})
+}
+
+func wtobV3TestWB24(t *testing.T) {
+	call := func(agent string, version []any, query string, extra ...string) map[string]any {
+		headers := wtobFxHeaders(append([]string{"Accept", "application/vnd.github+json", "User-Agent", agent}, extra...)...)
+		if version != nil {
+			headers["X-Github-Api-Version"] = version
+		}
+		uri := "/app/installations"
+		if query != "" {
+			uri += "?" + query
+		}
+		return map[string]any{"method": http.MethodGet, "escaped_path": "/app/installations", "path": "/app/installations", "headers": headers,
+			"raw_query": []byte(query), "request_uri": []byte(uri), "status": json.Number("200")}
+	}
+	recordedVersion := []any{wtobWB24APIVersion}
+	build := func(w, b map[string]any) identifierWToBCase {
+		wd := wtobFxDelta(wtobFxLWin, nil, map[string][]map[string]any{"github": {w}}, nil)
+		bd := wtobFxDelta(wtobFxRWin, nil, map[string][]map[string]any{"github": {b}}, nil)
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/ci-refusal/webhook/data-refusal", Answer: "window:drive",
+			W: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wd, nil), B: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, bd, nil)}
+	}
+	w := call(wtobWB24AgentW, nil, "per_page=100&page=1")
+	recorded := build(w, call(wtobWB24AgentB, recordedVersion, "page=1&per_page=100"))
+	wtobFxExpect(t, "go-github's headers and a name-ordered page query", true, wtobFxEffects(compareWToB, recorded, wtobWB24Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB24Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	wtobFxExpect(t, "a call with no query", true, wtobFxEffects(compareWToB, build(call(wtobWB24AgentW, nil, ""), call(wtobWB24AgentB, recordedVersion, "")), wtobWB24Answer))
+	listing := build(call(wtobWB24AgentW, nil, "name=spec-report&per_page=100&page=1"), call(wtobWB24AgentB, recordedVersion, "name=spec-report&page=1&per_page=100"))
+	wtobFxExpect(t, "a filter member before the page members", true, wtobFxEffects(compareWToB, listing, wtobWB24Answer))
+	for name, b := range map[string]map[string]any{
+		"another go-github release":        call("go-github/v94.0.0", recordedVersion, "page=1&per_page=100"),
+		"no API version header on B":       call(wtobWB24AgentB, nil, "page=1&per_page=100"),
+		"another API version":              call(wtobWB24AgentB, []any{"2026-03-10"}, "page=1&per_page=100"),
+		"another page on B":                call(wtobWB24AgentB, recordedVersion, "page=2&per_page=100"),
+		"an extra query member on B":       call(wtobWB24AgentB, recordedVersion, "extra=1&page=1&per_page=100"),
+		"B's members in no order of names": call(wtobWB24AgentB, recordedVersion, "per_page=100&page=1&x=1"),
+		"another header on B":              call(wtobWB24AgentB, recordedVersion, "page=1&per_page=100", "Accept-Encoding", "gzip"),
+	} {
+		wtobFxExpect(t, name, false, wtobFxEffects(compareWToB, build(w, b), wtobWB24Answer))
+	}
+}
+
+func wtobV3TestWB25(t *testing.T) {
+	const stream = "access|comment_create"
+	line := func(msg string, attrs ...string) r4LogEntry {
+		return wtobFxLogLine("INFO", msg, append([]string{"method", "POST", "status", "201", "roster_wait_ms", "0"}, attrs...)...)
+	}
+	build := func(w, b r4LogEntry) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/delivery-title/resolve-error/lf",
+			W: r4Observation{Logs: map[string][]r4LogEntry{stream: {w}}}, B: r4Observation{Logs: map[string][]r4LogEntry{stream: {b}}}}
+	}
+	recorded := build(line(identifierAccessLogMessage), line(identifierAccessLogMessage, "github_calls", "0"))
+	wtobFxExpect(t, "github_calls=0 on B's access line", true, wtobFxR4(compareWToB, recorded, wtobWB25Observation))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxR4(compareBToH, recorded, wtobWB25Observation))
+	wtobFxExpect(t, "a nonzero count", false, wtobFxR4(compareWToB, build(line(identifierAccessLogMessage), line(identifierAccessLogMessage, "github_calls", "3")), wtobWB25Observation))
+	wtobFxExpect(t, "another attribute that differs", false, wtobFxR4(compareWToB,
+		build(line(identifierAccessLogMessage), line(identifierAccessLogMessage, "github_calls", "0", "status", "500")), wtobWB25Observation))
+	wtobFxExpect(t, "the attribute on a line that is no access line", false, wtobFxR4(compareWToB, build(line("dispatch: other"), line("dispatch: other", "github_calls", "0")), wtobWB25Observation))
+}
+
+func wtobV3TestWB26(t *testing.T) {
+	const at = "2026-12-20T19:52:54.932754+00:00"
+	source := func(lastSync any, extra map[string]any) map[string]any {
+		out := map[string]any{"project_key": "R4AT", "id": json.Number("1"), "last_sync_at": lastSync, "last_error": nil}
+		maps.Copy(out, extra)
+		return out
+	}
+	build := func(bBefore, bAfter map[string]any) identifierWToBCase {
+		w := wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"architecture_sources": {wtobFxRow("project_key=R4AT,id=1", "changed", source(nil, nil), source(at, nil))}}, nil, nil)
+		b := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"architecture_sources": {wtobFxRow("project_key=R4AT,id=1", "changed", bBefore, bAfter)}}, nil, nil)
+		return identifierWToBCase{Mode: compareWToB, CaseID: "r4/architecture-title/api-tree", Answer: "sync-1",
+			W: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, w, nil), B: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, b, nil)}
+	}
+	recorded := build(source(nil, map[string]any{"succeeded_at": nil}), source(at, map[string]any{"succeeded_at": at}))
+	wtobFxExpect(t, "null before the first sync and last_sync_at after it", true, wtobFxEffects(compareWToB, recorded, wtobWB26Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB26Answer))
+	wtobFxExpect(t, "a succeeded_at that is not the image's last_sync_at", false, wtobFxEffects(compareWToB,
+		build(source(nil, map[string]any{"succeeded_at": nil}), source(at, map[string]any{"succeeded_at": "2026-12-20T18:00:00+00:00"})), wtobWB26Answer))
+	wtobFxExpect(t, "another column on B", false, wtobFxEffects(compareWToB,
+		build(source(nil, map[string]any{"succeeded_at": nil}), source(at, map[string]any{"succeeded_at": at, "read_after": at})), wtobWB26Answer))
+	observe := func(succeeded any) identifierWToBObservationCase {
+		return identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/architecture-title/api-tree",
+			W: r4Observation{Tables: map[string][]r4TableRow{"architecture_sources": {{Key: "project_key=R4AT,id=1", Columns: source(at, nil)}}}},
+			B: r4Observation{Tables: map[string][]r4TableRow{"architecture_sources": {{Key: "project_key=R4AT,id=1", Columns: source(at, map[string]any{"succeeded_at": succeeded})}}}}}
+	}
+	wtobFxExpect(t, "an observation's own row", true, wtobFxR4(compareWToB, observe(at), wtobWB26Observation))
+	wtobFxExpect(t, "an observation's row whose succeeded_at is another time", false, wtobFxR4(compareWToB, observe("2026-12-20T18:00:00+00:00"), wtobWB26Observation))
+}
+
+// wtobV3RankCase is a window that created project IDRF on each side: its project_rank_orders row,
+// W's rank order null and B's bOrder, B's revision row at revision, and each side's project.created
+// event, B's carrying rank_revision bRank where it is not nil.
+func wtobV3RankCase(bOrder any, revision int64, revisionProject string, eventType string, bRank any) identifierWToBCase {
+	order := func(v any) r4TableRow {
+		return wtobFxRow("project_key=IDRF", "added", nil, map[string]any{"project_key": "IDRF", "rank_order": v})
+	}
+	event := func(rank any) r4TableRow {
+		payload := map[string]any{"key": "IDRF", "name": "Identifier refusals"}
+		if rank != nil {
+			payload["rank_revision"] = rank
+		}
+		return wtobFxRow("id=2", "added", nil, map[string]any{"id": json.Number("2"), "type": eventType, "payload": payload})
+	}
+	w := wtobFxDelta(wtobFxLWin, map[string][]r4TableRow{"project_rank_orders": {order(nil)}, "events": {event(nil)}}, nil, nil)
+	bTables := map[string][]r4TableRow{"project_rank_orders": {order(bOrder)}, "events": {event(bRank)}}
+	if revision > 0 {
+		bTables["delivery_rank_project_revisions"] = []r4TableRow{wtobFxRow("project_key="+revisionProject, "added", nil,
+			map[string]any{"project_key": revisionProject, "revision": wtobFxNum(revision)})}
+	}
+	b := wtobFxDelta(wtobFxRWin, bTables, nil, nil)
+	return identifierWToBCase{Mode: compareWToB, CaseID: "r4/architecture-title/reference-head", Answer: "window:reference-issue",
+		W: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, w, nil), B: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, b, nil)}
+}
+
+func wtobV3TestWB27(t *testing.T) {
+	recorded := wtobV3RankCase(wtobWB27RankOrder, 1, "IDRF", "project.created", wtobFxNum(1))
+	wtobFxExpect(t, "one board order and its revision row", true, wtobFxEffects(compareWToB, recorded, wtobWB17Answer, wtobWB27Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB17Answer, wtobWB27Answer))
+	wtobFxExpect(t, "another rank order", false, wtobFxEffects(compareWToB, wtobV3RankCase("priority_first", 1, "IDRF", "project.created", wtobFxNum(1)), wtobWB17Answer, wtobWB27Answer))
+	wtobFxExpect(t, "a revision row at 2", false, wtobFxEffects(compareWToB, wtobV3RankCase(wtobWB27RankOrder, 2, "IDRF", "project.created", wtobFxNum(1)), wtobWB17Answer, wtobWB27Answer))
+	wtobFxExpect(t, "a revision row of another project", false, wtobFxEffects(compareWToB, wtobV3RankCase(wtobWB27RankOrder, 1, "OTHER", "project.created", wtobFxNum(1)), wtobWB17Answer, wtobWB27Answer))
+	changed := wtobV3RankCase(wtobWB27RankOrder, 1, "IDRF", "project.created", wtobFxNum(1))
+	for _, side := range []*identifierRequestEffectDelta{changed.W.RequestEffects, changed.B.RequestEffects} {
+		row := side.Tables["project_rank_orders"][0]
+		row.Columns = maps.Clone(row.Columns)
+		row.Columns["operation"], row.Columns["before"] = "changed", map[string]any{"project_key": "IDRF", "rank_order": nil}
+		side.Tables["project_rank_orders"] = []r4TableRow{row}
+	}
+	wtobFxExpect(t, "a project the window did not create", false, wtobFxEffects(compareWToB, changed, wtobWB17Answer, wtobWB27Answer))
+}
+
+func wtobV3TestWB17(t *testing.T) {
+	both := []wtobFxBuilder{wtobWB17Answer, wtobWB27Answer}
+	wtobFxExpect(t, "project.created's rank_revision 1 bound to its revision row", true,
+		wtobFxEffects(compareWToB, wtobV3RankCase(wtobWB27RankOrder, 1, "IDRF", "project.created", wtobFxNum(1)), both...))
+	wtobFxExpect(t, "rank_revision 1 with no revision row in the window", false,
+		wtobFxEffects(compareWToB, wtobV3RankCase(nil, 0, "", "project.created", wtobFxNum(1)), both...))
+	wtobFxExpect(t, "rank_revision 1 on a project.updated", false,
+		wtobFxEffects(compareWToB, wtobV3RankCase(wtobWB27RankOrder, 1, "IDRF", "project.updated", wtobFxNum(1)), both...))
+	wtobFxExpect(t, "rank_revision 2", false,
+		wtobFxEffects(compareWToB, wtobV3RankCase(wtobWB27RankOrder, 1, "IDRF", "project.created", wtobFxNum(2)), both...))
+	issue := wtobV3RankCase(wtobWB27RankOrder, 1, "IDRF", "issue.created", wtobFxNum(1))
+	wtobFxExpect(t, "rank_revision 1 on an issue event", false, wtobFxEffects(compareWToB, issue, both...))
+
+	observe := func(eventType string, rank any, windowRevision int64) identifierWToBObservationCase {
+		row := func(rank any) r4TableRow {
+			payload := map[string]any{"key": "IDRF"}
+			if rank != nil {
+				payload["rank_revision"] = rank
+			}
+			return r4TableRow{Key: "id=2", Columns: map[string]any{"id": json.Number("2"), "type": eventType, "payload": payload}}
+		}
+		c := identifierWToBObservationCase{Mode: compareWToB, CaseID: "r4/architecture-title/delivery-live",
+			W: r4Observation{Tables: map[string][]r4TableRow{"events": {row(nil)}}}, B: r4Observation{Tables: map[string][]r4TableRow{"events": {row(rank)}}}}
+		if windowRevision > 0 {
+			d := wtobFxDelta(wtobFxRWin, map[string][]r4TableRow{"delivery_rank_project_revisions": {wtobFxRow("project_key=IDRF", "added", nil,
+				map[string]any{"project_key": "IDRF", "revision": wtobFxNum(windowRevision)})}}, nil, nil)
+			c.B.Answers = map[string]identifierObservedAnswer{"window:reference-issue": wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, d, nil)}
+		}
+		return c
+	}
+	wtobFxExpect(t, "an observation's project.created at 1, created outside every window", true, wtobFxR4(compareWToB, observe("project.created", wtobFxNum(1), 0), wtobWB17Observation))
+	wtobFxExpect(t, "an observation's project.created at 1 bound to a window's revision row", true, wtobFxR4(compareWToB, observe("project.created", wtobFxNum(1), 1), wtobWB17Observation))
+	wtobFxExpect(t, "an observation's project.created at 1 whose window's revision row is 2", false, wtobFxR4(compareWToB, observe("project.created", wtobFxNum(1), 2), wtobWB17Observation))
+	wtobFxExpect(t, "an observation's project.updated at 1", false, wtobFxR4(compareWToB, observe("project.updated", wtobFxNum(1), 0), wtobWB17Observation))
+}
+
+func wtobV3TestWB18(t *testing.T) {
+	t.Run("server_process_rank_lock_order", func(t *testing.T) {
+		const instance = "fe0eab53-68f5-43d1-a73e-8b5f1e23b875"
+		const stopped = "server_processes registry: the stopped process's row deleted"
+		change := func(text string) r4TableRow {
+			return wtobFxRow(text, "added", nil, map[string]any{"change": text})
+		}
+		vectors := wtobFxRow("instance="+instance, "deleted", map[string]any{"instance": instance, "keyword_spec_vectors": wtobFxNum(1)}, nil)
+		build := func(op string, order int64, changes ...string) identifierWToBCase {
+			var rows []r4TableRow
+			for _, text := range changes {
+				rows = append(rows, change(text))
+			}
+			tables := func() map[string][]r4TableRow {
+				return map[string][]r4TableRow{identifierProcessChangesTable: rows, "server_process_keyword_spec_vectors": {vectors}}
+			}
+			image := map[string]any{"instance": instance, "rank_lock_order": wtobFxNum(order)}
+			lock := wtobFxRow("instance="+instance, op, image, nil)
+			if op == "added" {
+				lock = wtobFxRow("instance="+instance, op, nil, image)
+			}
+			bTables := tables()
+			bTables["server_process_rank_lock_order"] = []r4TableRow{lock}
+			return identifierWToBCase{Mode: compareWToB, CaseID: "r4/roster/drain", Answer: "drain|v1",
+				W: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxLWin, tables(), nil, nil), nil),
+				B: wtobFxAnswer(http.MethodPost, http.StatusOK, "{}", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), nil)}
+		}
+		recorded := build("deleted", 1, stopped)
+		wtobFxExpect(t, "the stopped process's row deleted", true, wtobFxEffects(compareWToB, recorded, wtobWB18Answer))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB18Answer))
+		wtobFxExpect(t, "another rank lock order", false, wtobFxEffects(compareWToB, build("deleted", 2, stopped), wtobWB18Answer))
+		wtobFxExpect(t, "a deleted row with no registry removal", false, wtobFxEffects(compareWToB, build("deleted", 1), wtobWB18Answer))
+		wtobFxExpect(t, "an added row whose instance's process row the window deleted", false,
+			wtobFxEffects(compareWToB, build("added", 1, "server_processes registry: the launched process's row inserted"), wtobWB18Answer))
+	})
+	t.Run("artifact_version_counts", func(t *testing.T) {
+		const doc = "be0f6f2e-8141-4043-a6b2-0bc50dbae069"
+		build := func(artifact string, count int64, op string) identifierWToBCase {
+			tables := func() map[string][]r4TableRow {
+				return map[string][]r4TableRow{
+					"artifacts":         {wtobFxRow("id="+doc, "added", nil, map[string]any{"id": doc, "slug": "spec"})},
+					"artifact_versions": {wtobFxRow("id=v1", "added", nil, map[string]any{"id": "v1", "artifact_id": doc, "number": wtobFxNum(1)})},
+				}
+			}
+			bTables := tables()
+			image := map[string]any{"artifact_id": artifact, "version_count": wtobFxNum(count)}
+			row := wtobFxRow("artifact_id="+artifact, op, nil, image)
+			if op == "changed" {
+				row = wtobFxRow("artifact_id="+artifact, op, map[string]any{"artifact_id": artifact, "version_count": wtobFxNum(count - 1)}, image)
+			}
+			bTables["artifact_version_counts"] = []r4TableRow{row}
+			return identifierWToBCase{Mode: compareWToB, CaseID: "r4/architecture-title/reference-head", Answer: "window:reference-issue",
+				W: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxLWin, tables(), nil, nil), nil),
+				B: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxRWin, bTables, nil, nil), nil)}
+		}
+		recorded := build(doc, 1, "added")
+		wtobFxExpect(t, "the count of a document the window created", true, wtobFxEffects(compareWToB, recorded, wtobWB18Answer))
+		wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB18Answer))
+		wtobFxExpect(t, "a count other than the versions added", false, wtobFxEffects(compareWToB, build(doc, 2, "added"), wtobWB18Answer))
+		wtobFxExpect(t, "a count of another document", false, wtobFxEffects(compareWToB, build("00000000-0000-4000-8000-000000000001", 1, "added"), wtobWB18Answer))
+		wtobFxExpect(t, "a changed count", false, wtobFxEffects(compareWToB, build(doc, 2, "changed"), wtobWB18Answer))
+	})
+}
+
+func wtobV3TestWB29(t *testing.T) {
+	const session = "r4p-bc-ok-0"
+	subject := contracts.AgentTopicPrefix + session
+	copyNote := wtobFxOutboxNote(1, 7, subject, "agent", `{"body":"R4 broadcast fixture 0"}`)
+	key := "legion.wake.agent." + session + ".dispatch-7"
+	wake := func(key, kind, msgID string) map[string]any {
+		report := fmt.Sprintf(`{"kind":%q,"session":%q}`, kind, session)
+		event := identifierKeyedEventID(key)
+		headers := map[string]any{}
+		if msgID != "" {
+			headers["Nats-Msg-Id"] = []any{msgID}
+		}
+		return map[string]any{"subject": identifierSharedWakeSubject, "headers": headers,
+			"data": identifierEffectPayload([]byte(fmt.Sprintf(`{"event_id":%q,"source_event_id":%q,"dedupe_key":%q,"source":"legion","payload":%q}`, event, event, key, report)))}
+	}
+	build := func(bGap ...map[string]any) identifierWToBCase {
+		calls := func(gap []map[string]any) map[string][]map[string]any {
+			return map[string][]map[string]any{"nats": {copyNote}, identifierHeldWakeLog: gap}
+		}
+		return identifierWToBCase{Mode: compareWToB, CaseID: "refusal-build/r15-post-api-v1-broadcasts-session-ids/ordinary", Answer: "answer",
+			W: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxLWin, nil, calls(nil), map[string]int64{"nats_stream_head": 1}), nil),
+			B: wtobFxAnswer(http.MethodPost, http.StatusCreated, "{}", nil, wtobFxDelta(wtobFxRWin, nil, calls(bGap), map[string]int64{"nats_stream_head": 1}), nil)}
+	}
+	recorded := build(wake(key, identifierAgentWakeKind, key))
+	wtobFxExpect(t, "B's gap holds the wake of the window's held copy", true, wtobFxEffects(compareWToB, recorded, wtobWB29Answer))
+	wtobFxExpect(t, "the same rules in B-to-H", false, wtobFxEffects(compareBToH, recorded, wtobWB29Answer))
+	wtobFxExpect(t, "no rule", false, wtobFxEffects(compareWToB, recorded))
+	other := "legion.wake.agent." + session + ".dispatch-6"
+	wtobFxExpect(t, "a wake of a copy the window did not send", false, wtobFxEffects(compareWToB, build(wake(other, identifierAgentWakeKind, other)), wtobWB29Answer))
+	wtobFxExpect(t, "a second wake of one copy", false, wtobFxEffects(compareWToB, build(wake(key, identifierAgentWakeKind, key), wake(key, identifierAgentWakeKind, key)), wtobWB29Answer))
+	wtobFxExpect(t, "a report of another kind", false, wtobFxEffects(compareWToB, build(wake(key, "role", key)), wtobWB29Answer))
+	wtobFxExpect(t, "a wake with no Nats-Msg-Id", false, wtobFxEffects(compareWToB, build(wake(key, identifierAgentWakeKind, "")), wtobWB29Answer))
+}

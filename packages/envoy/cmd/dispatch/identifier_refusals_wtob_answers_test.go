@@ -2156,12 +2156,18 @@ var (
 	wtobNewReadPatterns     = slices.Concat(wtobAgentStatesPatterns, wtobBySessionPatterns, wtobWaitingPatterns)
 )
 
-// wtobNewReadAnswers is the case's W and B answers of a new read route that W answered with its
-// router's 404. A HEAD is the same route state as its GET, so its answers are its paired GETs,
+// wtobNewReadAnswers is the case's W and B answers of a new read route of WB-9a that W answered
+// with its router's 404 (wtobReadAnswersOf).
+func wtobNewReadAnswers(c *identifierWToBCase) (w, b identifierObservedAnswer, ok bool) {
+	return wtobReadAnswersOf(c, wtobNewReadPatterns...)
+}
+
+// wtobReadAnswersOf is the case's W and B answers of a read route of patterns that W answered with
+// its router's 404. A HEAD is the same route state as its GET, so its answers are its paired GETs,
 // which carry the bodies; a paired GET records no request of its own, so each is judged as the
 // case's request sent as a GET.
-func wtobNewReadAnswers(c *identifierWToBCase) (w, b identifierObservedAnswer, ok bool) {
-	if !identifierWToBRoute(c, http.MethodGet, wtobNewReadPatterns...) && !identifierWToBRoute(c, http.MethodHead, wtobNewReadPatterns...) {
+func wtobReadAnswersOf(c *identifierWToBCase, patterns ...string) (w, b identifierObservedAnswer, ok bool) {
+	if !identifierWToBRoute(c, http.MethodGet, patterns...) && !identifierWToBRoute(c, http.MethodHead, patterns...) {
 		return w, b, false
 	}
 	w, b = c.W, c.B

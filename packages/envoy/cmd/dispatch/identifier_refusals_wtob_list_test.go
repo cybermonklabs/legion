@@ -136,6 +136,7 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-9a", wtobWB9aAnswer, wtobWB9aObservation},
 	{"WB-9b", wtobWB9bAnswer, wtobWB9bObservation},
 	{"WB-9c", wtobWB9cAnswer, wtobWB9cObservation},
+	{"WB-9d", wtobWB9dAnswer, wtobWB9dObservation},
 	{"WB-10a", wtobWB10aAnswer, wtobWB10aObservation},
 	{"WB-10b", wtobWB10bAnswer, wtobWB10bObservation},
 	{"WB-10c", wtobWB10cAnswer, wtobWB10cObservation},
@@ -159,6 +160,11 @@ var identifierWToBList = []identifierWToBEntry{
 	{"WB-20", wtobWB20Answer, wtobWB20Observation},
 	{"WB-21", wtobWB21Answer, wtobWB21Observation},
 	{"WB-23", wtobWB23Answer, wtobWB23Observation},
+	{"WB-24", wtobWB24Answer, wtobWB24Observation},
+	{"WB-25", wtobWB25Answer, wtobWB25Observation},
+	{"WB-26", wtobWB26Answer, wtobWB26Observation},
+	{"WB-27", wtobWB27Answer, wtobWB27Observation},
+	{"WB-29", wtobWB29Answer, wtobWB29Observation},
 }
 
 // identifierWToBAfterTables are the tables whose rows after a request the list's builders bind
