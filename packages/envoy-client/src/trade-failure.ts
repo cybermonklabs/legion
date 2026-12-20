@@ -36,10 +36,12 @@ import { LoggableError, natsFailureReason } from "./errors";
  * own words with its cure (`DeviceLoginEndedError`, `DeviceLoginReplacedError`), which name the
  * login and its file as fixed text and a command, and nothing the file holds; a setting this
  * machine lacks, or holds at odds with another, or a file a setting names that is missing, open
- * to others or not whole, is cipher-client's own words naming the setting (`SettingError`), which
- * quote no value a setting or a file holds; and any other failure goes by `natsFailureReason`'s
- * allowlist, which prints this package's own reasons (`LoggableError`) whole, since any other
- * text is the runtime's, the transport's or a value's, which quotes what it was handed.
+ * to others or not whole, is cipher-client's own words naming the setting (`SettingError`, whose
+ * kinds `NoSignInClientError`, `SignInClientError` and `SettingsFileError` name the sign-in client
+ * and the settings file `~/.config/agent-secrets/config`), which quote no value a setting or a file
+ * holds; and any other failure goes by `natsFailureReason`'s allowlist, which prints this
+ * package's own reasons (`LoggableError`) whole, since any other text is the runtime's, the
+ * transport's or a value's, which quotes what it was handed.
  */
 export function tradeFailureReason(error: unknown): string {
   if (error instanceof BrokerRefusedError) {

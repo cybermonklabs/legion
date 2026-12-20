@@ -105,13 +105,17 @@ func assertNothingKept(t *testing.T, client *bus.Client, role string) {
 // claimRoleWith registers sessionID with entry and gives it role, which is what a handover of
 // role's kept lane resolves its holder from: the handover reads the role's claim and the session
 // the claim names itself (drainKeptRole), so a test that drains a lane for a holder puts that
-// holder where the listener reads it from rather than naming it.
+// holder where the listener reads it from rather than naming it. Both writes run under the test's
+// context (testwait.Context): the jetstream package gives a request with no deadline a timeout of
+// its own, 5 s on the machine's clock, which a loaded machine can pass, failing the row's setup
+// with a bare context deadline exceeded although the server would answer.
 func claimRoleWith(t *testing.T, harness listenerDeliveryHarness, sessionID, role string, entry session.SessionEntry) {
 	t.Helper()
-	if err := harness.sessions.Put(sessionID, entry); err != nil {
+	ctx := testwait.Context(t)
+	if _, err := harness.sessions.PutWithin(ctx, sessionID, entry); err != nil {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
-	if _, err := harness.registry.SetRole(sessionID, "test-machine", role, false); err != nil {
+	if _, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", Role: role}); err != nil {
 		t.Fatalf("claim %s for %s: %v", role, sessionID, err)
 	}
 }

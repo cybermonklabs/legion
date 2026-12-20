@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { generateKeyPairSync, randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -10,6 +11,7 @@ import { newDpopKey } from "@legion/cipher-client/dpop";
 import {
   BROKER_URL_VAR,
   type BrokerEnvironment,
+  brokerTokenClient,
   IDENTITY_DEVICE_LOGIN,
   IDENTITY_KUBERNETES,
   IDENTITY_VAR,
@@ -21,7 +23,9 @@ import {
 } from "@legion/cipher-client/environment";
 import { SettingError } from "@legion/cipher-client/error-text";
 import { KNOWN_BROKER_REFUSALS } from "@legion/cipher-client/refusal-text";
+import { SettingsFileError } from "@legion/cipher-client/settings-file";
 import {
+  NoSignInClientError,
   PERSON_TRADE_VAR,
   PERSON_VAR,
   SIGNIN_CLIENT_ID_VAR,
@@ -29,8 +33,9 @@ import {
   SIGNIN_COMMAND,
   SIGNIN_DIR_VAR,
   SIGNIN_ISSUER_VAR,
+  SignInClientError,
 } from "@legion/cipher-client/signins";
-import { boxes, signedIn } from "@legion/cipher-client/test/sign-ins";
+import { boxes, signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins";
 import { BrokerTokenClient } from "@legion/cipher-client/token-client";
 import {
   BrokerRefusedError,
@@ -45,6 +50,10 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { brokerTokenFor, forgetBrokerSession } from "../broker-credential";
 import { tradeFailureReason } from "../trade-failure";
+
+/** Directories this file's rows make, each removed after its row, so the run leaves none in
+ *  TMPDIR. */
+const makeDirectory = temporaryDirectories("trade-reason");
 
 // What the NATS line prints of a failed trade for the session's token (`tradeFailureReason`). A
 // peer at AGENT_SECRETS_URL can put the subject token it was sent in its refusal's text, so the
@@ -183,6 +192,61 @@ describe("tradeFailureReason", () => {
       expect(reason, error.name).not.toContain("message withheld");
     }
   });
+
+  // A person signed in with no sign-in client to renew the sign-in with, a sign-in client that
+  // cannot be used, and a settings file its rules refuse, name what to set and where, which the
+  // person at the session acts on. The NATS line printed each as "Error (message withheld)". Each
+  // prints whole because its words are fixed: none names the person a sign-in record holds, the
+  // HOME the file is under, or a value the file holds, any of which a secret pasted into it would
+  // be.
+  test("a sign-in with no usable client, or a refused settings file, prints whole and holds no value it read", async () => {
+    const canary = `canary${randomBytes(9).toString("hex")}`;
+    const home = join(makeDirectory(), canary);
+    const signins = join(home, "signins");
+    await writeSignIn(signins, await signedIn(`${canary}@example.com`));
+    const settings = join(home, ".config", "agent-secrets", "config");
+    mkdirSync(join(home, ".config", "agent-secrets"), { recursive: true });
+    // A readable secret file, for the row whose issuer is the refusal.
+    writeFileSync(join(home, "token"), `${canary}\n`, { mode: 0o600 });
+    const refusalWith = async (file: string): Promise<unknown> => {
+      writeFileSync(settings, file, { mode: 0o600 });
+      return await brokerTokenClient({
+        HOME: home,
+        AGENT_SECRETS_URL: "http://127.0.0.1:1",
+        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+        AGENT_SECRETS_MACHINE_TOKEN_FILE: join(home, "token"),
+        AGENT_SECRETS_SIGNIN_DIR: signins,
+      }).then(
+        () => undefined,
+        (error: unknown) => error
+      );
+    };
+    const refused: [unknown, new (...args: never[]) => Error][] = [
+      [await refusalWith("AGENT_SECRETS_URL=http://127.0.0.1:1\n"), NoSignInClientError],
+      // A file that names the client by half, a secret file that cannot be read, and an issuer
+      // that is no URL.
+      [await refusalWith(`AGENT_SECRETS_SIGNIN_CLIENT_ID=${canary}\n`), SignInClientError],
+      [
+        await refusalWith(
+          `AGENT_SECRETS_SIGNIN_CLIENT_ID=${canary}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${join(home, canary)}\n`
+        ),
+        SignInClientError,
+      ],
+      [
+        await refusalWith(
+          `AGENT_SECRETS_SIGNIN_CLIENT_ID=${canary}\nAGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE=${join(home, "token")}\nAGENT_SECRETS_SIGNIN_ISSUER=${canary}\n`
+        ),
+        SignInClientError,
+      ],
+      [await refusalWith(`${canary}\n`), SettingsFileError],
+    ];
+    for (const [error, kind] of refused) {
+      expect(error).toBeInstanceOf(kind);
+      const reason = tradeFailureReason(error);
+      expect(reason, kind.name).toBe((error as Error).message);
+      expect(reason, kind.name).not.toContain(canary);
+    }
+  });
 });
 
 // cipher-client's own words for a setting this machine lacks or holds at odds with another, or a
@@ -248,7 +312,7 @@ describe("a trade this machine's settings stop before anything is sent", () => {
       [
         "a person signed in, and no sign-in client",
         { ...ada, [SIGNIN_CLIENT_ID_VAR]: undefined, [SIGNIN_CLIENT_SECRET_FILE_VAR]: undefined },
-        `ada@example.com is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`,
+        `a person is signed in on this machine, and this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`,
       ],
       [
         "half a sign-in client",
@@ -432,7 +496,7 @@ describe("a trade this machine's settings stop before anything is sent", () => {
       [
         "a person that is no address, and no sign-in client",
         { ...odd, [SIGNIN_CLIENT_ID_VAR]: undefined, [SIGNIN_CLIENT_SECRET_FILE_VAR]: undefined },
-        `a person whose sign-in names no email address is signed in on this machine, and this machine configures no sign-in client to renew that sign-in with: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR}`,
+        `a person is signed in on this machine, and this process's environment names no sign-in client to renew that sign-in with, and names no HOME to read the settings file under: set ${SIGNIN_CLIENT_ID_VAR} and ${SIGNIN_CLIENT_SECRET_FILE_VAR} in one of them`,
       ],
       [
         "a person that is no address beside one that is",

@@ -1,8 +1,9 @@
 """dispatch_build_test: one two-build scenario of Dispatch's server tests as a test of its own.
 
 A scenario runs some tests of one Go package, compiled with a build tag (twobuild, basebuild),
-against earlier builds of Dispatch that it prepares itself: the previous release, the first-rollout
-build, the base release or this tree's own build (packages/envoy/scripts/dispatch-build-prepare.sh).
+against earlier builds of Dispatch that it prepares itself: the previous release, a build
+dispatch-build-pins.txt pins by its commit, or this tree's own build
+(packages/envoy/scripts/dispatch-build-prepare.sh).
 Four scenarios ran on one go_test under four flag sets in CI's dispatch-two-builds job, which one
 target cannot carry; each is a target of this macro, and several share one inner test.
 
@@ -24,7 +25,7 @@ run in any order and at once.
 
 load("//bazel/sh:defs.bzl", "deadline_test", "job_url_inherit", "test_tags")
 
-_BUILDS = ["previous", "first-rollout", "base", "retry-rollback", "same"]
+_BUILDS = ["previous", "first-rollout", "base", "retry-rollback", "rank-first", "same"]
 
 _RUNNER = "//packages/envoy/scripts:dispatch-build-test.sh"
 
@@ -53,7 +54,7 @@ def dispatch_build_test(
       inner: the go_test the scenario runs, a go_tagged_inner of this package compiled with the
         scenario's build tag; several scenarios may share one.
       builds: each variable the tests read a build's directory from, mapped to the build
-        (previous, first-rollout, base, retry-rollback or same) prepared into it.
+        (previous, first-rollout, base, retry-rollback, rank-first or same) prepared into it.
       base: prepare the base release and link its server as $TMPDIR/base-dispatch, with TMPDIR a
         directory of the test's own, where baseRelease reads it.
       tag: run the tests of the package's files constrained by `//go:build <tag>` alone, the names
@@ -64,8 +65,8 @@ def dispatch_build_test(
         inner's Go timeout is what is left of it once the builds are prepared, which
         bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
-      env_inherit: variables the tests read from the leg, beyond the two the preparation reads
-        (DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
+      env_inherit: variables the tests read from the leg, beyond the ones the preparation reads
+        (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
       tags: the target's tags; no-sandbox among them.
       **kwargs: passed to sh_test (timeout, size among them).
     """
@@ -98,6 +99,8 @@ def dispatch_build_test(
     args += ["$(rootpath %s)" % inner] + inner_args
 
     inherited = list(env_inherit)
+    if "LEGION_BASE_SHA" not in inherited:
+        inherited.append("LEGION_BASE_SHA")
     if [build for build in builds.values() if build != "same"] or base:
         inherited.append("DISPATCH_BUILD_CACHE")
     if "previous" in builds.values():
