@@ -433,7 +433,8 @@ func (f *fixture) wantEnv(owner string) []string {
 
 // Open writes the agent's bundle as a pane's is written: the role's App (implement for an
 // implementer, review for a reviewer) with its own installation lease, at the role's own
-// permissions, in a directory for every owner the App is installed on, the issue's owner's the
+// permissions, in a directory for each owner of a repository of its claim that the App is
+// installed on, the issue's owner's the
 // default, under a fresh 0700 <state_dir>/answers/<question>/gh, what an earlier run left there
 // gone; Close removes it, and the question's directory, which holds nothing else.
 func TestOpenWritesTheAgentsBundleAsAPanesAndCloseRemovesIt(t *testing.T) {
@@ -653,7 +654,7 @@ func TestAnAPIEndpointIsReadAsThePathGitHubServes(t *testing.T) {
 // Every refused form never starts gh: a command outside the allow list, an option opening a
 // browser, gh api's --hostname, and every write form whose text the tool cannot add the footer to;
 // arguments that are no JSON array of strings. A command whose gh directory cannot be read for
-// certain, or that names an owner the role's App is not installed on, is refused once gh's help
+// certain, or that names an owner the bundle holds no directory for, is refused once gh's help
 // is read, the command itself never run: all but a read naming only such owners, which runs with
 // the bundle's default directory as a pane's `legion gh` runs it. Each refusal names what it
 // refuses, is what the model reads, and is recorded with no exit.
