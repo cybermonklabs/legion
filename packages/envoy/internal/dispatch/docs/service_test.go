@@ -6506,13 +6506,15 @@ func joinedProjectMark(service *Service, artifactID, markID string, record MarkR
 
 func joinedAcceptSuggestion(service *Service, artifactID, id, replaceWith string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.AcceptSuggestion(ctx, artifactID, id, replaceWith, actor)
+		_, err := service.AcceptSuggestion(ctx, artifactID, id, replaceWith, actor)
+		return err
 	})
 }
 
 func joinedRejectSuggestion(service *Service, artifactID, id string, actor model.Actor) error {
 	return joinedWrite(service, func(ctx context.Context) error {
-		return service.RejectSuggestion(ctx, artifactID, id, actor)
+		_, err := service.RejectSuggestion(ctx, artifactID, id, actor, nil)
+		return err
 	})
 }
 

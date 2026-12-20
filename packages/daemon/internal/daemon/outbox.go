@@ -4083,9 +4083,11 @@ func stateCarried(encoded []byte) int {
 // (record.Store.StatePublication) is read in the transaction that reads the rows, from the counter
 // row the head's own commit stepped, so it is there for any row the lane can claim.
 //
-// The message's key is the head's own (record.OutboxKey), so a message published again after a
-// failed finish is one the stream already holds. Once the listener has taken it, head and the rows
-// published beside it are finished in one transaction fenced on head's lease
+// The message's key is the head's own (record.OutboxKey), sent as the publish's dedupe_key. The
+// listener keeps an explicit dedupe_key's event-id message id, so a message published again after a
+// failed finish is stored again, and Dispatch's reader skips it: its stateId and run are the ones
+// it holds and its sequences are at or below its position. Once the listener has taken it, head
+// and the rows published beside it are finished in one transaction fenced on head's lease
 // (record.Store.FinishStateRows), which is why settle finishes no published state row itself; it
 // finishes only a head the listener refused (finishRefused). The other rows are not leased, and
 // are finished by their sequences instead: while head is unfinished the lane rule lets no runner

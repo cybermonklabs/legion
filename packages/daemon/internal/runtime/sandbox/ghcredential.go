@@ -62,8 +62,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // A pod waiting to be scheduled starts its launchers from the Secret as it is then.
 // The walk logs a missing default, a failed render, or a render missing the default directory.
 // A Secret with an empty default belongs to a controller whose project had no GitHub owner at
-// launch. It has nothing to refresh until its next pod. A conflicting write retries once on a
-// fresh read.
+// launch, which has nothing to refresh until its next pod, or to a slot behind the broker's proxy
+// (proxiesGitHubIn), whose trusted list alone is kept current and which is minted nothing
+// (writeSlotCredential). A conflicting write retries once on a fresh read.
 // A refresh leaves the launcher token, annotations, default, and any keys no longer in the
 // render unchanged. It never deletes a key the running pod's fixed projection may still name.
 // Every live issue pod's provisioning
@@ -544,7 +545,27 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 		}
 		owner := string(recorded)
 		if owner == "" {
-			return slotCredential{}, role, nil
+			// A slot with no owner is minted nothing: the controller of a project with none, whose
+			// gh directory is empty, and a slot behind the broker's proxy (proxiesGitHubIn), whose
+			// gh volume projects the deployment's trusted list alone. That list is the push step's,
+			// so it is rewritten here where it differs, at a refresh and at a launch alike, and no
+			// token beside it.
+			if !r.proxiesGitHubIn(&pod.Spec, launcher) || string(secret.Data[PrepushRepositoriesKey]) == r.prepushRepositories {
+				return slotCredential{}, role, nil
+			}
+			secret.Data[PrepushRepositoriesKey] = []byte(r.prepushRepositories)
+			err = write.commit(func() error {
+				_, err := secrets.Update(ctx, secret, metav1.UpdateOptions{})
+				return err
+			})
+			if err == nil {
+				r.log.Info("sandbox runtime: the trusted list of a slot behind the broker's proxy rewritten", "sandbox", pod.Name, "slot", slot, "role", role)
+				return slotCredential{}, role, nil
+			}
+			if !fault.Kubernetes(fault.KubeSecretUpdate, err).RecognizedTransient() || retried {
+				return slotCredential{}, role, err
+			}
+			continue
 		}
 		minting, cancel := call(ctx)
 		var bundle ghconfig.Bundle

@@ -171,7 +171,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 					t.Fatalf("the settlement does not name its verified head and snapshot: %+v", sum)
 				}
 				wantRuns := []CheckRunRef{{Name: "build", ID: 1, Conclusion: "success", AppID: 15368}, {Name: "test", ID: 2, Conclusion: "success", AppID: 15368}}
-				if !slices.Equal(sum.CheckRuns, wantRuns) || sum.Passed.Count != 2 || !slices.Equal(sum.Passed.Checks, []string{"build", "test"}) ||
+				if !slices.Equal(sum.CheckRuns, wantRuns) || sum.Passed.Count != 2 || len(sum.Passed.Checks) != 0 ||
 					sum.Failed.Count != 0 || sum.Running.Count != 0 || sum.Queued.Count != 0 || sum.Cancelled.Count != 0 || sum.Skipped.Count != 0 || len(sum.FailingChecks) != 0 {
 					t.Fatalf("the settlement lost the exact successful runs: %+v", sum)
 				}
