@@ -25,10 +25,8 @@ import (
 // links nats-server's server package through internal/testnats, and that package's server/pse
 // starts a sampler from its init that reads /proc/<pid>/stat once a second and allocates about
 // eight objects each time (pse_linux.go, periodic); a tick inside the measured runs would count as
-// HoldsSeed's. So nothing that starts a goroutine or a timer that allocates belongs among this
-// package's imports. The test also measures in a process of its own, the test binary again running
-// only this test, so a test that runs before it in the binary's process cannot leave anything
-// running into the count.
+// HoldsSeed's. The same constraint applies to bus's non-test imports: an init that starts an
+// allocating goroutine would also enter this binary.
 //
 // This file's //go:build !race keeps the test out of the race build, as the standard library keeps
 // its allocation tests out of it: the race runtime allocates on its own and disables the tiny
