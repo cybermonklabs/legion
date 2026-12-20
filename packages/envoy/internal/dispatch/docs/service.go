@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -241,7 +242,11 @@ type Service struct {
 	origins     text.Origins
 	// formGate is the form gate of The Spec that each carry of an approval asks (SetFormGate),
 	// nil until api.NewSpecForm sets it: a carry with no gate writes nothing (writeCarriedReview).
-	formGate          atomic.Pointer[FormGate]
+	formGate atomic.Pointer[FormGate]
+	// places is the places the service's searches for spellings run within (spellPlaces).
+	places *spellPlaces
+	// spellEvents is SpellingEventsMetric once RegisterSpellingEvents has registered it, nil before.
+	spellEvents       atomic.Pointer[metrics.Counter]
 	settle            time.Duration
 	markWait          time.Duration
 	unrecordedMarkTTL time.Duration
@@ -1250,6 +1255,7 @@ func New(deps Deps) *Service {
 		connectionCap:     connectionCap,
 		maxPendingItems:   maxUpdateItems,
 		logger:            deps.Logger,
+		places:            newSpellPlaces(spellPlaceCapacity(), holdBound, time.Now),
 	}
 	service.log().Info("dispatch: document rooms' limits", "read_budget_bytes", readBudget,
 		"max_live_rooms", roomCap, "max_doc_connections", connectionCap)

@@ -25,21 +25,31 @@ type spelledTree struct {
 // same form where s made it. A tree holding no candidate is spelled each time, which renders
 // nothing, and a spelling that fails is not kept.
 func (s *Spellings) Spell(form Form, tree *Node) (DocumentSpelling, error) {
+	if spelling, ok := s.Lookup(form, tree); ok {
+		return spelling, nil
+	}
+	spelling, err := form.Spell(tree)
+	if err != nil || !spelling.Rendered {
+		return spelling, err
+	}
+	s.spelled = append(s.spelled, spelledTree{form: form.In(nil), tree: cloneNode(tree), given: spelling.Tree == tree, spelling: spelling})
+	return spelling, nil
+}
+
+// Lookup is the spelling s made already of tree in form, its place aside (Spell), and whether s
+// made one: it spells nothing.
+func (s *Spellings) Lookup(form Form, tree *Node) (DocumentSpelling, bool) {
+	form = form.In(nil)
 	for _, spelled := range s.spelled {
 		if spelled.form == form && spelledAs(spelled.tree, tree) {
 			spelling := spelled.spelling
 			if spelled.given {
 				spelling.Tree = tree
 			}
-			return spelling, nil
+			return spelling, true
 		}
 	}
-	spelling, err := form.Spell(tree)
-	if err != nil || !spelling.Rendered {
-		return spelling, err
-	}
-	s.spelled = append(s.spelled, spelledTree{form: form, tree: cloneNode(tree), given: spelling.Tree == tree, spelling: spelling})
-	return spelling, nil
+	return DocumentSpelling{}, false
 }
 
 // Spelled is how many trees s spelled, each holding a candidate: a spelling given again is not

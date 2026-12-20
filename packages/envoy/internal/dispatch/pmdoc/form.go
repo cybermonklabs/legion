@@ -20,6 +20,7 @@ type Form struct {
 	base      bool
 	room      int
 	unspelled bool
+	place     Place
 }
 
 // BaseForm is the form the release before linked images stores a write in (Form).

@@ -53,7 +53,10 @@ type Loss struct {
 // titles written raw again, by fallbacks, or both; Unbound and UnboundOffsets are then that
 // rendering with no room and its offsets, which a render of the tree writes
 // (RenderWithBlockOffsets). A spelling that is not Fitted is the spelling with no room: its
-// rendering, offsets and losses are that spelling's, and its rendering is the render's.
+// rendering, offsets and losses are that spelling's, and its rendering is the render's. Work is the
+// spelling's work in the work bound's unit, and Bound that bound (WorkBound); Stopped is whether the
+// bound stopped it, each node it left unread then lost with CauseWorkBound. Held is set where the
+// spelling's place reached its deadline and the hold path stored it (HeldSpelling).
 type DocumentSpelling struct {
 	Tree           *Node
 	Losses         []Loss
@@ -66,6 +69,10 @@ type DocumentSpelling struct {
 	Unbound        string
 	UnboundOffsets []BlockOffset
 	ReadBack       WrittenReadBack
+	Work           uint64
+	Bound          uint64
+	Stopped        bool
+	Held           *HeldSpelling
 }
 
 // Spell is doc as a write stores it. Where doc holds no candidate of the five writers
