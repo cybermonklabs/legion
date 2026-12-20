@@ -295,21 +295,37 @@ export function askReplyWritten(askId: string): boolean {
   return replyDraft(askId) !== "" || answerDraft(askId) !== "";
 }
 
-/** Whether the reader holds words for the thread's box that they have not sent, as the box drawn
- *  for the thread again would show them: an ask's thread draws the ask's card, whose reply and
- *  answer drafts are the ask's (`reply-drafts.ts`, `answer-drafts.ts`); every other thread's box
- *  shows its send still held - out, refused or stopped - else the draft kept under its send name
- *  (`threadSendKey`, `unsent-drafts.ts`). Read once, at the commit that drops the thread's row
- *  (`paneRow` in `pane-selection.ts`). */
+/** Whether a send of the reader's from the thread's own box handed its words back: Dispatch
+ *  refused it, or the reader stopped it, and the box shows its words again with the refusal
+ *  (`held-sends.ts`). An ask's thread replies from the ask's card instead, whose words are the
+ *  ask's drafts and whose refusal the Inbox records itself (`askSendRefused` in
+ *  `own-send-landing.ts`), so this answers for no ask. The Inbox reads it apart from the words
+ *  (`replyUnderWay` in `Inbox.tsx`): the refusal comes while the press that made the send is
+ *  still live there. */
+export function threadSendRefused(client: QueryClient, thread: MyReplyRow): boolean {
+  return (
+    thread.kind !== "ask" &&
+    heldSends(client).get(threadSendKey(thread.thread_id))?.status === "refused"
+  );
+}
+
+/** Whether the reader holds words for the thread's box that no send of theirs holds, as the box
+ *  drawn for the thread again would show them: an ask's thread draws the ask's card, whose reply
+ *  and answer drafts are the ask's (`reply-drafts.ts`, `answer-drafts.ts`); every other thread's
+ *  box shows the send held under its name, else the draft kept there (`threadSendKey`,
+ *  `unsent-drafts.ts`). A send still out holds the words itself, and while it is out the Inbox's
+ *  own send rules keep the form (`own-send-landing.ts`'s `held`), so it counts for none here. A
+ *  send Dispatch refused or the reader stopped puts its words back in the box, so it counts
+ *  (`threadSendRefused`). Read once, at the commit that drops the thread's row (`paneRow` in
+ *  `pane-selection.ts`). */
 export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boolean {
   if (thread.kind === "ask") {
     return askReplyWritten(thread.thread_id);
   }
   const sendKey = threadSendKey(thread.thread_id);
-  return (
-    heldSends(client).get(sendKey) !== undefined ||
-    (unsentDraftsOf(client).read(composerNameOf(sendKey))?.body ?? "") !== ""
-  );
+  const held = heldSends(client).get(sendKey);
+  if (held !== undefined) return held.status === "refused";
+  return (unsentDraftsOf(client).read(composerNameOf(sendKey))?.body ?? "") !== "";
 }
 
 /**
