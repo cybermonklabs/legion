@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 func migrationCommand(t *testing.T, binary, databaseURL string, args ...string) *exec.Cmd {
@@ -623,7 +624,9 @@ func buildReplacementBrokerFrom(t *testing.T, module, name, text string) string 
 	t.Helper()
 	root := module
 	if root == "" {
-		root = filepath.Join("..", "..")
+		// The checkout's module, where cmdtest's go build reads the migration the overlay replaces:
+		// under Bazel the working directory is the runfiles tree, whose path no build reads.
+		root = testcheckout.In(t, filepath.Join("..", ".."))
 	}
 	dir := t.TempDir()
 	source, err := filepath.Abs(filepath.Join(root, "internal", "cipher", "store", "migrations", name))

@@ -333,10 +333,14 @@ go_test(
         "watchdog_test.go",
         "workflow_exchange_test.go",
     ],
-    # TestDatabaseRightsCommandIsOffline runs in cipherd_offline_test below.
+    # TestDatabaseRightsCommandIsOffline runs in cipherd_offline_test below, and
+    # TestServeRefusesAnIncompatibleRecordedIdentity in cipherd_replacement_test.
     args = [
         "-test.skip",
-        anchored(["TestDatabaseRightsCommandIsOffline"]),
+        anchored([
+            "TestDatabaseRightsCommandIsOffline",
+            "TestServeRefusesAnIncompatibleRecordedIdentity",
+        ]),
     ],  # keep
     # After its tests pass, the database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -601,6 +605,28 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-userns",
+    ],
+)
+
+# TestServeRefusesAnIncompatibleRecordedIdentity builds the brokers its accepted-replacement case
+# serves and refuses from this checkout with one migration's embedded text replaced through a Go
+# overlay (buildReplacementBroker), which no declared binary can be: with ENVOY_TEST_BINARIES set,
+# cmdtest refuses an overlay or an environment for a declared command. So env is empty, as for the
+# audit and release scenarios below, and the host go builds every broker of the test outside the
+# sandbox, reading the network for the Go modules.
+# keep
+go_test_part(
+    name = "cipherd_replacement_test",
+    of = "cipherd_test",
+    args = [
+        "-test.run",
+        anchored(["TestServeRefusesAnIncompatibleRecordedIdentity"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    env = {},
+    tags = [
+        "no-sandbox",
+        "requires-network",
     ],
 )
 
