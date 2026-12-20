@@ -712,7 +712,7 @@ func TestEachWorkflowJobDeliveryLogsTheJobsIDAndStatus(t *testing.T) {
 	} {
 		t.Run(tc.action, func(t *testing.T) {
 			logged := captureLog(t)
-			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+			handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			postDelivery(t, handler, "workflow_job", "job-delivery", recordedJob(t, tc.action), appDelivery("101"))
 			want := fmt.Sprintf("github delivery identity delivery=%q event=%q action=%q repository=%q object_id=%q change_key=%q target_id=%q",
 				"job-delivery", "workflow_job", tc.action, tc.repository, "1000001", tc.key, "101")
@@ -735,7 +735,7 @@ func TestEachWorkflowJobDeliveryLogsTheJobsIDAndStatus(t *testing.T) {
 // is read from the job's status, not from the action.
 func TestTheTwoQueuedDeliveriesOfAJobWithADeploymentHaveTwoChangeKeys(t *testing.T) {
 	logged := captureLog(t)
-	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, NewBodyBudget(DefaultBodyBudget, nil))
+	handler := GitHubHandler("s", "@legion", "", &mockPublisher{}, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	for _, tc := range []struct{ delivery, updated string }{
 		{"first-queued", "2023-04-19T21:12:12Z"},
 		{"second-queued", "2023-04-19T21:12:14Z"},

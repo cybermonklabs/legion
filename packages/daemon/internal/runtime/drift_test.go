@@ -10,7 +10,7 @@ import (
 var (
 	drainingKinds = []DriftKind{
 		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles,
+		DriftLeakCheck, DriftGhOwner, DriftGhProxy, DriftExchangeIdentityServed, DriftRoles,
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
@@ -24,8 +24,10 @@ var (
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
-// the pod lacks, an exchange identity its roles are still served a credential under and the roles
-// a pod was built without (every role it was built with keeps working in it) drain. The account,
+// the pod lacks, App tokens a role's gh volume still projects where the deployment now puts that
+// role behind the broker's proxy, an exchange identity its roles are still served a credential
+// under and the roles a pod was built without (every role it was built with keeps working in it)
+// drain. The account,
 // the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
 // the pod is refused
 // for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor,

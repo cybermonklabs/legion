@@ -731,6 +731,41 @@ export const COVERAGE_GLUE = {
   refusal: namedRefusal("coverage glue"),
 } as const satisfies Glue;
 
+/** The edit-precondition glue, a commit's docs package's refusal of an edit's precondition by its
+ *  form alone (skillScenariosValidatePrecondition, which dispatch-blocks-docs.go's
+ *  skillScenariosPrecondition calls first, as checkEditPrecondition calls it), by the name the
+ *  package declares it under: dispatch-blocks-docs-with-exported-precondition.go, for a package
+ *  that declares ValidateEditPrecondition, as one from cybermonklabs/legion#10624 on does, whose
+ *  api package calls it too, calls it; dispatch-blocks-docs-with-unexported-precondition.go, for
+ *  one that declares validateEditPrecondition, as every commit from cybermonklabs/legion#1218 to
+ *  before cybermonklabs/legion#10624 does, the served commit the replay tests read among them,
+ *  calls that. */
+export const EDIT_PRECONDITION_GLUE = {
+  reads: "docs",
+  placed: "internal/dispatch/docs/skill_scenarios_edit_precondition.go",
+  declarations: {
+    ValidateEditPrecondition: declaredFunction("ValidateEditPrecondition"),
+    validateEditPrecondition: declaredFunction("validateEditPrecondition"),
+  },
+  forms: {
+    exported: {
+      source: "dispatch-blocks-docs-with-exported-precondition.go",
+      declares: {
+        ValidateEditPrecondition:
+          /^func ValidateEditPrecondition\(\w+ model\.EditPrecondition\) error/,
+      },
+    },
+    unexported: {
+      source: "dispatch-blocks-docs-with-unexported-precondition.go",
+      declares: {
+        validateEditPrecondition:
+          /^func validateEditPrecondition\(\w+ model\.EditPrecondition\) error/,
+      },
+    },
+  },
+  refusal: namedRefusal("edit-precondition glue"),
+} as const satisfies Glue;
+
 /** The source of a form of each declared glue. */
 type WrittenAskGlue = SourceOf<typeof WRITTEN_ASK_GLUE>;
 type LayoutGlue = SourceOf<typeof LAYOUT_GLUE>;
@@ -743,6 +778,7 @@ type DocumentTextGlue = SourceOf<typeof DOCUMENT_TEXT_GLUE>;
 type BlockIdGlue = SourceOf<typeof BLOCK_ID_GLUE>;
 type ForkCopyGlue = SourceOf<typeof FORK_COPY_GLUE>;
 type CoverageGlue = SourceOf<typeof COVERAGE_GLUE>;
+type EditPreconditionGlue = SourceOf<typeof EDIT_PRECONDITION_GLUE>;
 
 /** The form of the written-ask glue (WRITTEN_ASK_GLUE) `module` at `commit` takes, whose docs
  *  package's code is `docs`. */
@@ -854,6 +890,16 @@ export function coverageGlue(
   return formSource(COVERAGE_GLUE, module, commit, docs);
 }
 
+/** The form of the edit-precondition glue (EDIT_PRECONDITION_GLUE) `module` at `commit` takes,
+ *  whose docs package's code is `docs`. */
+export function editPreconditionGlue(
+  module: string,
+  commit: string,
+  docs: readonly GoCode[] = goSources(docsPackage(module))
+): EditPreconditionGlue {
+  return formSource(EDIT_PRECONDITION_GLUE, module, commit, docs);
+}
+
 /** Every glue the one chooser holds (chosenForm), each of whose forms a build may add where its
  *  `placed` says. */
 const CHOSEN_GLUES: readonly Glue[] = [
@@ -871,6 +917,7 @@ const CHOSEN_GLUES: readonly Glue[] = [
   BLOCK_ID_GLUE,
   FORK_COPY_GLUE,
   COVERAGE_GLUE,
+  EDIT_PRECONDITION_GLUE,
 ];
 
 /** The form of each of the parser's glues a checkout's declarations choose (selectParserBuild):
@@ -894,6 +941,7 @@ export type ParserBuildForms = {
   blockIdGlue: BlockIdGlue;
   forkCopyGlue: ForkCopyGlue;
   coverageGlue: CoverageGlue;
+  editPreconditionGlue: EditPreconditionGlue;
 };
 
 /** What a build of the parser in one checkout takes (selectParserBuild): the form of each glue,
@@ -940,6 +988,7 @@ export function selectParserBuild(module: string, commit: string): ParserBuildSe
       blockIdGlue: blockIdGlue(module, commit, code.pmdoc),
       forkCopyGlue: forkCopyGlue(module, commit, code.pmdoc),
       coverageGlue: coverageGlue(module, commit, code.docs),
+      editPreconditionGlue: editPreconditionGlue(module, commit, code.docs),
     },
     declares,
   };
@@ -972,6 +1021,7 @@ export function parserOverlay(module: string, forms: ParserBuildForms): Record<s
     placed(BLOCK_ID_GLUE.placed, forms.blockIdGlue),
     placed(FORK_COPY_GLUE.placed, forms.forkCopyGlue),
     placed(COVERAGE_GLUE.placed, forms.coverageGlue),
+    placed(EDIT_PRECONDITION_GLUE.placed, forms.editPreconditionGlue),
   ]);
 }
 

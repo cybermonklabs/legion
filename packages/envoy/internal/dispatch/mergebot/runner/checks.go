@@ -142,7 +142,6 @@ var RequiredChecks = func() []Check {
 		setup("targets", "Keep the selection for the legs and ci-ok"),
 		notNeeded("graph-checks", "targets", "Check the graph, its inputs, the image triggers and the Go test name lists", otherRouteGraphReason, false),
 
-		notNeeded("rerun", "pr-title", "Refuse a re-run attempt of a merge-group run", prTitleReason, true),
 		notNeeded("setup", "pr-title", "uses actions/checkout", prTitleReason, true),
 		notNeeded("held", "pr-title", "Stop when the queue no longer holds this run's group", prTitleReason, true),
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
@@ -230,7 +229,7 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, legChecks("test-browser", false)...)
 
 	return append(checks,
-		notNeeded("rerun", "ci-ok", "Refuse a re-run attempt of a merge-group run", rerunReason, true),
+		notNeeded("rerun", "ci-ok", "Refuse a re-run attempt of a merge-bot staging run", rerunReason, true),
 		setup("ci-ok", "uses actions/checkout"),
 		setup("ci-ok", "uses ./.github/actions/setup-bun"),
 		// The runner runs packages/dispatch/e2e/tools/dispatch-browser-target-rows.ts over its

@@ -405,8 +405,10 @@ func (s *server) controllerCapabilityCurrent(r *http.Request, secret string) (bo
 // checks the operator's Oh My Pi — the daemon gates only the panes it launches — so a controller
 // whose plugin speaks another daemon API contract is refused here, naming both, and nothing is
 // recorded. The registration is issued a secret of its own, persisted by its hash before this
-// answers, which the session's controller grants authenticate with. It answers no `replaces`:
-// the operator's controller holds no claim, so no forget records a session it left behind.
+// answers, which the session's controller grants authenticate with, and is told to
+// ControllerRegistered, which records it and writes it to the agent registry. It answers no
+// `replaces`: the operator's controller holds no claim, so no forget records a session it left
+// behind.
 func (s *server) registerController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest) {
 	ctx := context.WithoutCancel(r.Context())
 	s.controllerMu.Lock()
@@ -442,6 +444,10 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 	token := claim.ControllerToken(s.project)
 	s.log.Info("api: controller registered", "claim", token, "generation", stored.Generation,
 		"session", req.SessionID, "agent", req.AgentID)
+	if s.controllerRegistered != nil {
+		s.controllerRegistered(ctx, supervise.Claim{Token: token, Project: s.project, Role: claim.RoleController,
+			Session: req.SessionID, SessionFile: req.OmpSessionFile})
+	}
 	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
 		ClaimToken: token,
 		Role:       claim.RoleController,

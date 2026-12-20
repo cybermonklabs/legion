@@ -472,7 +472,11 @@ func TestRecordIgnoresOlderObservationForSameRunAndSuite(t *testing.T) {
 	if !claimed {
 		t.Fatal("claim settlement did not claim completed state")
 	}
-	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState)
+	digest, err := settlementDigest(SummaryOf(claimedState))
+	if err != nil {
+		t.Fatalf("digest the settlement: %v", err)
+	}
+	marked, err := s.MarkSettled(Key(owner, repo, number, sha), claimedState, digest, true)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
@@ -1003,7 +1007,11 @@ func TestMarkSettledCacheWriteDoesNotOverwriteNewerWatcherRevision(t *testing.T)
 		},
 	})
 
-	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState)
+	digest, err := settlementDigest(SummaryOf(claimedState))
+	if err != nil {
+		t.Fatalf("digest the settlement: %v", err)
+	}
+	marked, err := s.MarkSettled(Key(owner, repo, pr, sha), claimedState, digest, true)
 	if err != nil {
 		t.Fatalf("mark settled: %v", err)
 	}
