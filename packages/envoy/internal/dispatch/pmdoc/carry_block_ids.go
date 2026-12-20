@@ -154,31 +154,21 @@ func carryID(next, live *Node, named map[string]int) {
 // content. So are the attribute values outside the schema of each node and mark, which no
 // markdown writes and which move no offset, as the stand-ins leave them out (writtenKey).
 func UnchangedUploadedBlock(next, live *Node) bool {
-	return equalWritten(next, StripAnchorMarks(live))
+	return equalNodeMarks(next, StripAnchorMarks(live), unchangedWrittenAttrs, sameWrittenMark)
 }
 
-// equalWritten is equalNode with unchangedContentAttrs over n and o as an upload writes them: the
-// attribute values outside the schema of each node and each mark left out.
-func equalWritten(n, o *Node) bool {
-	if n.Type != o.Type || n.Text != o.Text || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
-		return false
-	}
+// unchangedWrittenAttrs is unchangedContentAttrs over the attributes an upload writes: the values
+// outside the schema left out.
+func unchangedWrittenAttrs(n, o *Node) bool {
 	nAttrs, oAttrs := n.Attrs, o.Attrs
 	nAttrs.carried, oAttrs.carried = nil, nil
-	if !unchangedContentAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs}) {
-		return false
-	}
-	for at := range n.Marks {
-		if n.Marks[at].Type != o.Marks[at].Type || !markAttrsEqual(MarkAttrs{Core: n.Marks[at].Attrs.Core}, MarkAttrs{Core: o.Marks[at].Attrs.Core}) {
-			return false
-		}
-	}
-	for at := range n.Children {
-		if !equalWritten(n.Children[at], o.Children[at]) {
-			return false
-		}
-	}
-	return true
+	return unchangedContentAttrs(&Node{Type: n.Type, Attrs: nAttrs}, &Node{Type: o.Type, Attrs: oAttrs})
+}
+
+// sameWrittenMark is sameMark over the attributes an upload writes: the values outside the schema
+// left out.
+func sameWrittenMark(a, b Mark) bool {
+	return a.Type == b.Type && markAttrsEqual(MarkAttrs{Core: a.Attrs.Core}, MarkAttrs{Core: b.Attrs.Core})
 }
 
 // blockChildren is the blocks among node's children, in document order: every child but the

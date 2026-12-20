@@ -28,9 +28,9 @@ body: |-
   it moved; an unchanged block where the blocks unique in both texts around it leave as many
   blocks of its content on each side, in order; and a block changed in place where no live block
   holds its new words, no other block of its place holds its old words, and every block of the
-  upload holding its old words has a live block of those words. A copy pasted into another
-  place takes no anchor from an unchanged block, while a copy pasted beside the anchored block
-  or two equal blocks of one place one of which changed make the comment an orphan, and an
+  upload holding its old words is paired with a live block of those words. A copy pasted into
+  another place takes no anchor from an unchanged block, while a copy pasted beside the anchored
+  block or two equal blocks of one place one of which changed make the comment an orphan, and an
   attribute that no markdown writes tells no block apart.
   `backfill-anchor-blocks` pins a row only to the
   block that holds its own mark. A background pass under the lease

@@ -860,6 +860,61 @@ describe("a copy pasted into a paragraph's text", () => {
     });
   });
 
+  // The server's anchor_block is the path of the block that holds the comment's mark
+  // (api/anchors.go anchorBlock), so a mark left on the paragraph that keeps its id keeps the anchor.
+  const marksIn = (doc: ProseMirrorNode, blockId: string, markId: string): string[][] => {
+    const holders: string[][] = [];
+    doc.descendants((node) => {
+      if (node.isTextblock && node.attrs.blockId === blockId)
+        holders.push([node.textContent, markedText(node, markId)]);
+      return true;
+    });
+    return holders;
+  };
+
+  for (const [span, from, to] of [
+    ["the whole paragraph", 0, 9],
+    ["part of it", 5, 8],
+  ] as const) {
+    test(`a copy of a paragraph pasted at its own start leaves a comment on ${span} in that paragraph, and the copy holds none of it`, async () => {
+      await withEditor(HEADED, ({ view }) => {
+        const body = idOf(view.state.doc, "Body two.");
+        const at = startOfWords(view.state.doc, "Body two.");
+        const words = view.state.doc.textBetween(at + from, at + to);
+        const { id } = comment(view, words, BY, "", { from: at + from, to: at + to });
+        selectRange(view, at, startOfWords(view.state.doc, "Tail end."));
+        const copy = copySelection(view);
+        placeCaret(view, at);
+        withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+        expect(idOf(view.state.doc, "Body two.", 1)).toBe(body);
+        expect(marksIn(view.state.doc, body, id)).toEqual([["Body two.", words]]);
+        expect(marksIn(view.state.doc, idOf(view.state.doc, "Body two.", 0), id)).toEqual([
+          ["Body two.", ""],
+        ]);
+      });
+    });
+  }
+
+  test("a copy pasted at the start of another paragraph leaves a comment on that paragraph's words in it", async () => {
+    await withEditor(HEADED, ({ view }) => {
+      const tail = idOf(view.state.doc, "Tail end.");
+      const at = startOfWords(view.state.doc, "Tail end.");
+      const { id } = comment(view, "Tail", BY, "", { from: at, to: at + 4 });
+      selectRange(
+        view,
+        startOfWords(view.state.doc, "Body one."),
+        startOfWords(view.state.doc, "Two")
+      );
+      const copy = copySelection(view);
+      placeCaret(view, at);
+      withHTMLElementGlobal(() => pasteEvent(view, copy));
+
+      expect(idOf(view.state.doc, "Tail end.")).toBe(tail);
+      expect(marksIn(view.state.doc, tail, id)).toEqual([["Tail end.", "Tail"]]);
+    });
+  });
+
   test("a copy pasted inside a paragraph's text leaves the paragraph's id on its text before the caret, as a split does", async () => {
     await withEditor(HEADED, ({ view }) => {
       const before = everyBlock(view.state.doc).map(({ id }) => id);

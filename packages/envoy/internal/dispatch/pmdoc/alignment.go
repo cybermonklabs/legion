@@ -687,9 +687,9 @@ func (a *aligner) keyNumbers(blocks []*Node) []int {
 // decides which blocks carry their ids, as updateChildren pairs a fragment's children: where the
 // blocks at the left or the right end are untyped blocks of one kind it keeps them, by the larger
 // child equality factor when both ends are, and a run of blocks neither end keeps is passed. The
-// second decides which blocks stand in, each for a block changed in place where no other block
-// could stand in the same place (standInPlace). No two blocks of one key meet here: the
-// subsequence took every such pair, or past the budget alignSubGap left them out.
+// second marks a block changed in place, one live block against one uploaded block
+// (standInPlace), and settleStandIns decides whether it stands in. No two blocks of one key meet
+// here: the subsequence took every such pair, or past the budget alignSubGap left them out.
 func (a *aligner) runRule(liveRun, nextRun []*Node) {
 	// An uploaded block whose markdown names an id is placed by that id alone, never in place of
 	// another block.
