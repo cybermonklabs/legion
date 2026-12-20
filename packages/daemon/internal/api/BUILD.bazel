@@ -308,6 +308,7 @@ go_test(
         "handoff_merger_retry_test.go",
         "handoff_plan_role_verdict_test.go",
         "handoff_rating_test.go",
+        "handoff_record_order_test.go",
         "handoff_rename_test.go",
         "handoff_retro_beside_merge_test.go",
         "handoff_retro_rating_test.go",
