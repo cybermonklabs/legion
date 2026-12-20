@@ -205,7 +205,8 @@ func (r Replacement) SettlingForms() Replacement {
 // Queue queues the replacement's writes on a write phase's batch: the delete of the edges found no
 // longer names, the insert of the new ones, and the settlement of what the source owes the
 // re-index queues (queueSettleSourceOwed). New mention rows start owed (excerpt_version null).
-// A surviving edge keeps every column, including its created_at and source_seq.
+// A surviving edge keeps every column, including its created_at and source_seq. A replacement
+// that moves no target (Changed) queues the settlement alone.
 func (r Replacement) Queue(b *store.WriteBatch) {
 	r.queue(b, 0, nil, nil)
 }
@@ -225,7 +226,7 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 // again under it that their listed version is latest. A reconciliation of the previous build
 // needs no lock against this write (RecordExcerpts).
 func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
-	if excerpts == nil || r.fromKind != "artifact" || len(r.kinds) == 0 {
+	if excerpts == nil || r.fromKind != "artifact" || len(r.kinds) == 0 || len(r.changed) == 0 {
 		r.Queue(b)
 		return
 	}
@@ -268,20 +269,27 @@ const insertReferencesWithExcerptsStatement = `
 // queue shares the replacement's delete and queue settlement. Non-nil blockIDs and texts hold
 // the ready insertion's nullable columns; nil columns select the generic owed insertion.
 func (r Replacement) queue(b *store.WriteBatch, version int, blockIDs, texts []*string) {
-	b.Queue("clear references", `
-		delete from refs
-		where from_kind = $1 and from_id = $2 and to_kind = any($5)
-		  and not exists (
-		    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
-		    where target.kind = refs.to_kind and target.id = refs.to_id
-		  )
-	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
-	if len(r.kinds) > 0 {
-		if blockIDs == nil {
-			b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
-		} else {
-			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-				r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, version, blockIDs, texts)
+	// The plan compared found with the edges the source holds as this transaction reads them, or as
+	// its own earlier replacement of the source leaves them (PlanReplace, PlanReplaceFrom), and the
+	// transaction holds the source's owner, so no other writer moves them before the write phase.
+	// A replacement that moves no target would delete and insert no row, and each statement would
+	// still fire refs' statement triggers.
+	if len(r.changed) > 0 {
+		b.Queue("clear references", `
+			delete from refs
+			where from_kind = $1 and from_id = $2 and to_kind = any($5)
+			  and not exists (
+			    select 1 from unnest($3::text[], $4::text[]) as target(kind, id)
+			    where target.kind = refs.to_kind and target.id = refs.to_id
+			  )
+		`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
+		if len(r.kinds) > 0 {
+			if blockIDs == nil {
+				b.Queue("write reference", insertReferencesStatement, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+			} else {
+				b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
+					r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, version, blockIDs, texts)
+			}
 		}
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)

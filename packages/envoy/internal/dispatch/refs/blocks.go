@@ -360,6 +360,9 @@ type BlockIndexing struct {
 	// changed.
 	moved     []Target
 	linkMoves int
+	// relinks says the reconcile drops, adds or retypes a block_refs row (planBlockRefs), so its
+	// delete and its insert change rows (queueBlockRefs).
+	relinks bool
 	// rehomed is each surviving link whose node the pass moves (planBlockRefs): a block retyped
 	// between an ask and a decision holds the same pair, which hangs on another node now. Each
 	// carries the node it hangs on after the move, which queueBlockRefs writes into its row.

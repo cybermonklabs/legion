@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"testing"
@@ -428,10 +429,14 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 
 // A rewrite of a source keeps the provenance of every edge that survives it: created_at stays
 // the moment the pair first appeared and source_seq the event that introduced it, while a
-// dropped target is deleted and a new one is stamped with the current event only.
+// dropped target is deleted and a new one is stamped with the current event only. A rewrite that
+// drops and adds a target sends the reconcile's delete and insert; one whose text cites the targets
+// the source holds sends neither and leaves every refs row as it was.
 func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	sent := &storetest.SentStatements{}
+	watched := storetest.SentStore(t, database, sent)
 	replaceAndStamp(t, database, "comment", "c1", "see dispatch://CORE-1 and dispatch://CORE-1/ask/keep and dispatch://CORE-1/ask/keep", 7, nil)
 	first := readProvenance(t, database, "comment", "c1")
 	if len(first) != 2 {
@@ -451,7 +456,11 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	// survivor's, so the edge's created_at is that moment and no other, however long or short the
 	// time between the two writes was.
 	at := survivor.CreatedAt.Add(time.Second)
-	replaceAndStamp(t, database, "comment", "c1", "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9, &at)
+	since := len(sent.Statements())
+	replaceAndStamp(t, watched, "comment", "c1", "now dispatch://CORE-1/ask/keep and dispatch://OPS-2/spec", 9, &at)
+	if got := reconcileStatements(t, sent, since, "refs"); len(got) != 2 {
+		t.Errorf("the write that drops and adds a target sent the reconcile statements %q, want its delete and its insert", got)
+	}
 	second := readProvenance(t, database, "comment", "c1")
 	if len(second) != 2 {
 		t.Fatalf("second write stored %#v; want the survivor and the new edge", second)
@@ -463,6 +472,48 @@ func TestReplaceReconcilesAndStampPreservesSurvivingProvenance(t *testing.T) {
 	if added.ToKind != "artifact" || added.ToID != "OPS-2/spec" || added.SourceSeq == nil || *added.SourceSeq != 9 || !added.CreatedAt.Equal(at) {
 		t.Fatalf("new edge = %#v; want artifact OPS-2/spec stamped with event 9 and created at %v, after the survivor's %v", added, at, survivor.CreatedAt)
 	}
+
+	held := storedRows(t, database, "refs")
+	since = len(sent.Statements())
+	replaceAndStamp(t, watched, "comment", "c1", "again dispatch://OPS-2/spec then dispatch://CORE-1/ask/keep", 11, nil)
+	if got := reconcileStatements(t, sent, since, "refs"); len(got) != 0 {
+		t.Errorf("the write that cites the targets the source holds sent the reconcile statements %q, want none", got)
+	}
+	if after := storedRows(t, database, "refs"); !slices.Equal(after, held) {
+		t.Fatalf("the write that cites the targets the source holds left refs\n\t%q\nwant it as it was\n\t%q", after, held)
+	}
+}
+
+// storedRows is every row of table, each as its record's text, in the order of that text.
+func storedRows(t *testing.T, database *store.Store, table string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `select r::text from `+table+` r order by 1`)
+	if err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	stored, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read %s: %v", table, err)
+	}
+	return stored
+}
+
+// reconcileStatements is each statement sent recorded from since on that deletes from or inserts
+// into table: the reconcile of a source's refs (Replacement.Queue) or of a document's block_refs
+// (BlockIndexing.queueBlockRefs).
+func reconcileStatements(t *testing.T, sent *storetest.SentStatements, since int, table string) []string {
+	t.Helper()
+	if blind := sent.Blind(); len(blind) != 0 {
+		t.Fatalf("the statement recorder could not read %q", blind)
+	}
+	reconcile := regexp.MustCompile(`\b(delete\s+from|insert\s+into)\s+` + table + `\b`)
+	var found []string
+	for _, statement := range sent.Statements()[since:] {
+		if reconcile.MatchString(statement.SQL) {
+			found = append(found, statement.SQL)
+		}
+	}
+	return found
 }
 
 // Given no moment (nil), as a request's write passes, replaceRefs creates each new edge at the
