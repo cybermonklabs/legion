@@ -1185,11 +1185,11 @@ def defectsOf (s : State) (t : Core.Time) (r : Report) : List Effect :=
     defectsAt (stepTaken s t r) (Case.task s r) (completedRow s t r) r
   else []
 
-/-- The told record `tellFailStands` writes for the fail of `r` in `T`'s step (`tellOnce`'s key, on `T`'s own pull
-request at the head of the fail). -/
+/-- The told record `tellFailStands` writes for the fail of `r` in `T`'s step (`tellOnce`'s key, `toldKey`, on `T`'s
+own pull request at the head of the fail). -/
 def failTold (x : State) (T : Task) (r : Report) : Told :=
   { kind := ToldFailureOnMain,
-    key := s!"{x.issue}:{x.generation}:{T.id}:{(entryRun x.runs T.id T.«at» r.role).1.entry}:{T.joinAttempt}:{ownPullName T.id}:{r.commit}" }
+    key := toldKey x T (entryRun x.runs T.id T.«at» r.role).1.entry (ownPullName T.id) r.commit r.role }
 
 /-- The tell `tellFailStands` emits from the state `x` for the fail of `r` in `T`'s step, failing `failed`: the role
 message to the report's claim that its fail stands, where its told record (`failTold`) is new, the claim is some and
