@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,12 +41,21 @@ import (
 const keyedComments = "/repos/acme/a/issues/7/comments"
 
 // keyedRig is a rig whose one name serves api.github.com, with the keys in a database of the row's
-// own and the stand-in answering as GitHub's write routes. Where app is, the name is an App's: its
-// grant holds one installation's slot, acme's (requests.GitHubSlot), so the chooser reads each
-// call's account from the call (chooseGitHubAccount). Otherwise it is a github block whose value is
-// a token, as the secret of the repositories outside the App's installations is: one value slot,
-// no installation. Its grant's enrollment is a UUID, as every enrollment's is.
+// own and the stand-in answering as GitHub's write routes. Where app is, the name is an App
+// installation's: its grant holds one installation's slot, acme's (requests.GitHubSlot), so the
+// chooser reads each call's account from the call (chooseGitHubAccount). Otherwise it is a stored
+// token with no github block, as the secret of the repositories outside the App's installations is.
 func keyedRig(t *testing.T, o Options, app bool, wrap ...func(net.Conn) net.Conn) (*rig, *store.Store, *githubWriteStand) {
+	t.Helper()
+	if app {
+		return keyedRigOf(t, o, requests.GitHubSlot("acme"), requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueInstallations}, wrap...)
+	}
+	return keyedRigOf(t, o, requests.SlotValue, requests.AirlockSecret{}, wrap...)
+}
+
+// keyedRigOf is keyedRig whose name secret serves through slot, which holds workerValue. Its
+// grant's enrollment is a UUID, as every enrollment's is.
+func keyedRigOf(t *testing.T, o Options, slot string, secret requests.AirlockSecret, wrap ...func(net.Conn) net.Conn) (*rig, *store.Store, *githubWriteStand) {
 	t.Helper()
 	st := storetest.Open(t)
 	o.WriteKeys = st
@@ -56,12 +66,10 @@ func keyedRig(t *testing.T, o Options, app bool, wrap ...func(net.Conn) net.Conn
 	r := newServedRig(t, []string{conditionalHost}, rules, o, wrap...)
 	conn := testConnection()
 	conn.EnrollmentID = uuid.NewString()
-	secret := requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueToken, Slots: map[string]string{requests.SlotValue: workerValue}}
-	if app {
-		slot := requests.GitHubSlot("acme")
-		conn.Names = map[string]requests.AirlockGrantName{workerName: {Type: "github-app", Slots: map[string]string{slot: workerPlaceholder}}}
-		secret = requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueInstallations, Slots: map[string]string{slot: workerValue}}
+	if slot != requests.SlotValue {
+		conn.Names = map[string]requests.AirlockGrantName{workerName: {Type: secret.Type, Slots: map[string]string{slot: workerPlaceholder}}}
 	}
+	secret.Slots = map[string]string{slot: workerValue}
 	r.grants.setConnection(workerPlaceholder, conn)
 	r.grants.setValues(testGrantID, map[string]requests.AirlockSecret{workerName: secret})
 	stand := newGitHubWriteStand(r.proxy.clock)
@@ -156,8 +164,9 @@ func bodyText(t *testing.T, body string) string {
 // TestConcurrentIdenticalCommentsPostOnce: two identical comments sent at once are one attempt.
 // The second waits for the first, which the stand-in holds, and is answered what GitHub answered
 // the first: the stand-in is sent one POST, both callers get 201 with the same comment, and the
-// lines say sent and joined under one attempt. An admission after the send in place of before it
-// sends both.
+// lines say sent and joined under one attempt. Where the second waits the proxy logs one line
+// naming the first's attempt, which the local airlock's check waits on. An admission after the send
+// in place of before it sends both.
 func TestConcurrentIdenticalCommentsPostOnce(t *testing.T) {
 	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
 	fake := r.fake(t)
@@ -204,6 +213,10 @@ func TestConcurrentIdenticalCommentsPostOnce(t *testing.T) {
 	}
 	if posts := len(sentTo(r, http.MethodPost, keyedComments)); posts != 1 {
 		t.Errorf("the stand-in was sent %d POSTs of the same comment, want 1", posts)
+	}
+	attempt := markedAttempt(bodyText(t, sentTo(r, http.MethodPost, keyedComments)[0].Body))
+	if waits := r.logs.lines(keyedAwaitMessage); len(waits) != 1 || waits[0].fields["attempt"] != attempt {
+		t.Errorf("the proxy logged %v where the second comment waited, want one line naming the first's attempt %s", waits, attempt)
 	}
 	lines := writeLines(t, r, 2)
 	if lines[0].fields["write_outcome"] != writeOutcomeSent || lines[1].fields["write_outcome"] != writeOutcomeJoined ||
@@ -283,7 +296,8 @@ func TestEachSessionOfAGrantKeysItsOwnWrites(t *testing.T) {
 // comment later; the same comment run again a second after waits until 15 s after the attempt's
 // send, reads the issue's comments once, finds the one ending with the attempt's marker, and is
 // answered 201 with it: the stand-in is sent one POST and one list read. A rerun that skips the
-// read, or reads before the settle, sends the comment again.
+// read, or reads before the settle, sends the comment again. The rerun's line names no
+// upstream_status: it sent no write upstream, and its read of the list is no answer of the write's.
 func TestLostAnswerResendFindsTheMarker(t *testing.T) {
 	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
 	fake := r.fake(t)
@@ -329,8 +343,12 @@ func TestLostAnswerResendFindsTheMarker(t *testing.T) {
 	if reads, posts := len(sentTo(r, http.MethodGet, keyedComments)), len(sentTo(r, http.MethodPost, keyedComments)); reads != 1 || posts != 1 {
 		t.Errorf("the stand-in was sent %d list reads and %d POSTs, want 1 and 1", reads, posts)
 	}
-	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeFound || lines[1].fields["write_attempt"] != attempt {
+	lines := writeLines(t, r, 2)
+	if lines[1].fields["write_outcome"] != writeOutcomeFound || lines[1].fields["write_attempt"] != attempt {
 		t.Errorf("the rerun's line says %v, want found-marker for attempt %s", lines[1].fields, attempt)
+	}
+	if status, read := lines[1].fields["upstream_status"]; read {
+		t.Errorf("the rerun's line names upstream_status %v, the status of its read of the list; want none", status)
 	}
 }
 
@@ -425,9 +443,11 @@ func TestUndeliveredAnswerIsReplayedToTheRerun(t *testing.T) {
 }
 
 // TestBodylessAnswerIsReplayedNotResent: GitHub answers a workflow dispatch 204, with no body, and
-// the proxy's copy of that answer to gh fails, which an answer of no body does not tell the proxy;
-// the same dispatch run again inside the window is answered the kept 204, and GitHub sees one
-// dispatch. A done attempt of no body taken as closed sends the dispatch again: two runs.
+// the proxy's copy of that answer to gh fails. net/http writes an answer of no body only once the
+// handler returns, so the proxy flushes it before it settles the attempt, and the flush's failure
+// leaves the attempt undelivered: the same dispatch run again inside the window is answered the
+// kept 204, and GitHub sees one dispatch. Without the flush the attempt is settled done, and the
+// dispatch run again is a second run.
 func TestBodylessAnswerIsReplayedNotResent(t *testing.T) {
 	const path, body = "/repos/acme/a/actions/workflows/ci.yml/dispatches", `{"ref":"main"}`
 	var armed atomic.Bool
@@ -458,6 +478,310 @@ func TestBodylessAnswerIsReplayedNotResent(t *testing.T) {
 	}
 	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeJoined {
 		t.Errorf("the rerun's line says %v, want joined", lines[1].fields)
+	}
+}
+
+// TestABodylessWriteRepeatedIsSentAgain: a workflow dispatch GitHub answers 204, with no body, whose
+// answer reached gh closes its attempt, so the same dispatch run again after it is a deliberate
+// repeat: a new attempt, sent, a second run. A done row of no body that answered an identical write
+// for the window would leave the second dispatch unsent while gh reports it succeeded.
+func TestABodylessWriteRepeatedIsSentAgain(t *testing.T) {
+	const path, body = "/repos/acme/a/actions/workflows/ci.yml/dispatches", `{"ref":"main"}`
+	r, _, _ := keyedRig(t, Options{}, true)
+	for i := range 2 {
+		if answer, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, path, body); answer.StatusCode != http.StatusNoContent {
+			t.Fatalf("dispatch %d = %d %q, want 204", i+1, answer.StatusCode, text)
+		}
+		writeLines(t, r, i+1)
+	}
+	if posts := len(sentTo(r, http.MethodPost, path)); posts != 2 {
+		t.Errorf("the stand-in was sent %d dispatches, want 2", posts)
+	}
+	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeSent || lines[0].fields["write_attempt"] == lines[1].fields["write_attempt"] {
+		t.Errorf("the lines say %v and %v, want the second sent as an attempt of its own", lines[0].fields, lines[1].fields)
+	}
+}
+
+// TestAFoundAnswerThatNeverReachedGhIsReplayed: a comment whose answer the stand-in cut after making
+// it is found by its marker when it is run again, and the proxy's copy of that found answer to gh
+// fails: the attempt is undelivered, so the third run is given the found comment and GitHub sees
+// one POST. An attempt settled done before its found answer reached gh makes the third run a new
+// attempt: a second comment.
+func TestAFoundAnswerThatNeverReachedGhIsReplayed(t *testing.T) {
+	const body = `{"body":"looks good"}`
+	var armed atomic.Bool
+	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true, func(c net.Conn) net.Conn { return failingWrites{Conn: c, armed: &armed} })
+	fake := r.fake(t)
+	stand.set(func(s *githubWriteStand) { s.drop = dropFirst(r, keyedComments, standDropAfter) })
+	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, body); lost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("the dropped comment = %d, want 502", lost.StatusCode)
+	}
+	writeLines(t, r, 1)
+	stand.set(func(s *githubWriteStand) {
+		s.hold = func(seen proxyrulestest.Request) {
+			if seen.Method == http.MethodGet && seen.Path == keyedComments {
+				armed.Store(true)
+			}
+		}
+	})
+	fake.Advance(time.Second)
+	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, body)
+	fake.AwaitArmedAt(t, "the rerun's wait for the settle", fake.Now().Add(keyedSettle-time.Second))
+	fake.Advance(keyedSettle)
+	if found := testwait.Receive(t, "the rerun whose found answer the proxy could not copy", rerun); found.err == nil && found.answer.StatusCode == http.StatusCreated {
+		t.Fatalf("the found comment reached the command whole: %q", found.body)
+	}
+	stand.set(func(s *githubWriteStand) { s.hold = nil })
+	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeFound {
+		t.Fatalf("the rerun's line says %v, want found-marker", lines[1].fields)
+	}
+	third, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, body)
+	comments := stand.commentsOf("acme/a#7")
+	var comment standComment
+	if third.StatusCode != http.StatusCreated || json.Unmarshal([]byte(text), &comment) != nil || len(comments) != 1 || comment.ID != comments[0].ID {
+		t.Fatalf("the third run = %d %q and the issue holds %v; want 201 with the one comment", third.StatusCode, text, comments)
+	}
+	if posts := len(sentTo(r, http.MethodPost, keyedComments)); posts != 1 {
+		t.Errorf("the stand-in was sent %d POSTs, want 1", posts)
+	}
+	if lines := writeLines(t, r, 3); lines[2].fields["write_outcome"] != writeOutcomeJoined {
+		t.Errorf("the third run's line says %v, want joined", lines[2].fields)
+	}
+}
+
+// TestWritesThatDifferOnlyInTheirQueryAreTwo: gh cache delete sends DELETE .../actions/caches?key=K
+// with no body. Two such deletes of two keys sent at once, the first held at the stand-in, are two
+// writes, each sent. A key of the path alone joins the second to the first, and the second cache is
+// never deleted.
+func TestWritesThatDifferOnlyInTheirQueryAreTwo(t *testing.T) {
+	const caches = "/repos/acme/a/actions/caches"
+	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+	fake := r.fake(t)
+	release := make(chan struct{})
+	stand.set(func(s *githubWriteStand) {
+		s.hold = func(seen proxyrulestest.Request) {
+			if seen.Method == http.MethodDelete && seen.Query == "key=a" {
+				<-release
+			}
+		}
+	})
+	first := keyedBackground(r, r.client(workerPlaceholder), http.MethodDelete, caches+"?key=a", "")
+	testwait.Until(t, "the stand-in to be sent the first delete", func() (int, bool) {
+		n := len(sentTo(r, http.MethodDelete, caches))
+		return n, n == 1
+	})
+	second := keyedBackground(r, r.client(workerPlaceholder), http.MethodDelete, caches+"?key=b", "")
+	awaitAt := fake.Now().Add(time.Second)
+	testwait.Until(t, "the second delete to be sent, or to wait for the first's attempt", func() (bool, bool) {
+		if len(sentTo(r, http.MethodDelete, caches)) > 1 {
+			return true, true
+		}
+		return false, slices.ContainsFunc(fake.Armed(), awaitAt.Equal)
+	})
+	close(release)
+	testwait.Receive(t, "the first delete's answer", first)
+	writeLines(t, r, 1)
+	fake.Advance(time.Second)
+	testwait.Receive(t, "the second delete's answer", second)
+	var queries []string
+	for _, seen := range sentTo(r, http.MethodDelete, caches) {
+		queries = append(queries, seen.Query)
+	}
+	slices.Sort(queries)
+	if !slices.Equal(queries, []string{"key=a", "key=b"}) {
+		t.Errorf("the stand-in was sent the deletes %v, want key=a and key=b", queries)
+	}
+}
+
+// TestAnAnswerTooLargeToKeepIsNeverReplayed: GitHub's answer to a comment that is larger than the
+// 1 MiB the broker keeps is kept as its status alone. The comment sent first is given GitHub's whole
+// answer; an identical comment that joined its attempt while it was sent is answered 409
+// GITHUB_WRITE_OUTCOME_UNKNOWN, never that status with no body, which gh cannot read.
+func TestAnAnswerTooLargeToKeepIsNeverReplayed(t *testing.T) {
+	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+	fake := r.fake(t)
+	release := make(chan struct{})
+	stand.set(func(s *githubWriteStand) {
+		s.pad = keyedBodyBound
+		s.hold = func(seen proxyrulestest.Request) {
+			if seen.Method == http.MethodPost {
+				<-release
+			}
+		}
+	})
+	first := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`)
+	testwait.Until(t, "the stand-in to be sent the first comment", func() (int, bool) {
+		n := len(sentTo(r, http.MethodPost, keyedComments))
+		return n, n == 1
+	})
+	second := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`)
+	fake.AwaitArmedAt(t, "the second comment's wait for the first's attempt", fake.Now().Add(time.Second))
+	close(release)
+	if answer := testwait.Receive(t, "the first comment's answer", first); answer.err != nil || answer.answer.StatusCode != http.StatusCreated || len(answer.body) <= keyedBodyBound {
+		t.Fatalf("the first comment = %v with a body of %d bytes, %v; want 201 with GitHub's whole answer", answer.answer, len(answer.body), answer.err)
+	}
+	writeLines(t, r, 1)
+	fake.Advance(time.Second)
+	answer := testwait.Receive(t, "the joined comment's answer", second)
+	if answer.err != nil || answer.answer.StatusCode != http.StatusConflict || answer.answer.Header.Get(codeHeader) != codeGitHubWriteOutcomeUnknown {
+		t.Fatalf("the joined comment = %v %q, %v; want 409 %s", answer.answer, answer.body, answer.err, codeGitHubWriteOutcomeUnknown)
+	}
+	if posts := len(sentTo(r, http.MethodPost, keyedComments)); posts != 1 {
+		t.Errorf("the stand-in was sent %d POSTs, want 1", posts)
+	}
+}
+
+// TestAFullPageWithNoLastLinkIsTheBound: a list whose first page is full and names no last page may
+// hold more. A comment whose send was lost after twenty other comments since it, run again where
+// GitHub's first page of the issue's comments is those twenty and names no rel="last", is answered
+// 409 GITHUB_WRITE_OUTCOME_UNKNOWN and not sent again. A read that takes that page for the whole
+// list misses the comment on the next page and posts it a second time.
+func TestAFullPageWithNoLastLinkIsTheBound(t *testing.T) {
+	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+	fake := r.fake(t)
+	sentAt := fake.Now()
+	stand.set(func(s *githubWriteStand) {
+		s.linkless = true
+		s.drop = dropFirst(r, keyedComments, standDropLater)
+	})
+	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`); lost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("the dropped comment = %d, want 502", lost.StatusCode)
+	}
+	writeLines(t, r, 1)
+	for i := range keyedPage {
+		stand.addComment("acme/a#7", fmt.Sprint("another session's comment ", i), sentAt)
+	}
+	stand.makeLater()
+	fake.Advance(time.Second)
+	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, keyedComments, `{"body":"looks good"}`)
+	fake.AwaitArmedAt(t, "the rerun's wait for the settle", sentAt.Add(keyedSettle))
+	fake.Advance(keyedSettle)
+	answer := testwait.Receive(t, "the rerun's answer", rerun)
+	if answer.err != nil || answer.answer.StatusCode != http.StatusConflict || answer.answer.Header.Get(codeHeader) != codeGitHubWriteOutcomeUnknown {
+		t.Fatalf("the rerun = %v %q, %v; want 409 %s", answer.answer, answer.body, answer.err, codeGitHubWriteOutcomeUnknown)
+	}
+	if posts := len(sentTo(r, http.MethodPost, keyedComments)); posts != 1 {
+		t.Errorf("the stand-in was sent %d POSTs, want 1", posts)
+	}
+}
+
+// mutationsSent is how many requests to /graphql the stand-in was sent that run the mutation name.
+func mutationsSent(r *rig, name string) int {
+	n := 0
+	for _, seen := range sentTo(r, http.MethodPost, "/graphql") {
+		if strings.Contains(seen.Body, name+"(") {
+			n++
+		}
+	}
+	return n
+}
+
+// TestAReviewCommentPastTheThreadsReadIsUnknown: addPullRequestReviewComment given its pull request
+// is read back through the pull request's review threads, each thread's last 20 comments. Where a
+// thread has comments before those 20 and the oldest of the 20 is no older than the attempt's first
+// send less keyedSkew, the attempt's comment could be among the earlier ones: its lost answer, run
+// again, is answered 409 GITHUB_WRITE_OUTCOME_UNKNOWN, and nothing is sent again, where a read that
+// took the 20 for the thread posts it a second time. Where the oldest of the 20 predates the send,
+// no earlier comment can be the attempt's, and a comment the lost send never made is sent again.
+func TestAReviewCommentPastTheThreadsReadIsUnknown(t *testing.T) {
+	const body = `{"query":"mutation($input: AddPullRequestReviewCommentInput!) { addPullRequestReviewComment(input: $input) { comment { url } } }","variables":{"input":{"pullRequestId":"PR_1","body":"nit: rename it"}}}`
+	for _, row := range []struct {
+		name      string
+		made      bool
+		status    int
+		outcome   string
+		mutations int
+	}{
+		{"twenty-five replies after the made comment", true, http.StatusConflict, writeOutcomeUnknown, 1},
+		{"control: twenty-five replies an hour before a send that made nothing", false, http.StatusOK, writeOutcomeResent, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+			fake := r.fake(t)
+			sentAt := fake.Now()
+			drop := standDropBefore
+			if row.made {
+				drop = standDropLater
+			} else {
+				for i := range 25 {
+					stand.addReviewComment("PR_1", fmt.Sprint("an earlier reply ", i), sentAt.Add(-time.Hour))
+				}
+			}
+			stand.set(func(s *githubWriteStand) {
+				s.drop = func(proxyrulestest.Request) standDrop {
+					if mutationsSent(r, "addPullRequestReviewComment") == 1 {
+						return drop
+					}
+					return standAnswer
+				}
+			})
+			if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", body); lost.StatusCode != http.StatusBadGateway {
+				t.Fatalf("the dropped review comment = %d, want 502", lost.StatusCode)
+			}
+			writeLines(t, r, 1)
+			if row.made {
+				stand.makeLater()
+				for i := range 25 {
+					stand.addReviewComment("PR_1", fmt.Sprint("a reply after it ", i), sentAt)
+				}
+			}
+			fake.Advance(time.Second)
+			rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", body)
+			fake.AwaitArmedAt(t, "the rerun's wait for the settle", sentAt.Add(keyedSettle))
+			fake.Advance(keyedSettle)
+			answer := testwait.Receive(t, "the rerun's answer", rerun)
+			if answer.err != nil || answer.answer.StatusCode != row.status {
+				t.Fatalf("the rerun = %v %q, %v; want %d", answer.answer, answer.body, answer.err, row.status)
+			}
+			if n := mutationsSent(r, "addPullRequestReviewComment"); n != row.mutations {
+				t.Errorf("the stand-in was sent %d review comments, want %d", n, row.mutations)
+			}
+			if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != row.outcome {
+				t.Errorf("the rerun's line says %v, want %s", lines[1].fields, row.outcome)
+			}
+		})
+	}
+}
+
+// TestAReviewThreadByItsReviewIsFoundByItsMarker: addPullRequestReviewThread given its review
+// (pullRequestReviewId) carries the marker and is read back through the review's pull request: its
+// lost answer, run again, finds the thread whose first comment ends with the attempt's marker, and
+// is answered the mutation's own shape rebuilt from that thread, with nothing sent again. A thread
+// by review taken for an unmarked write answers that run 409.
+func TestAReviewThreadByItsReviewIsFoundByItsMarker(t *testing.T) {
+	const body = `{"query":"mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) { thread { id } } }","variables":{"input":{"pullRequestReviewId":"PRR_1","path":"a.go","line":3,"body":"nit: rename it"}}}`
+	r, _, stand := keyedRig(t, Options{Clock: fakeClock()}, true)
+	fake := r.fake(t)
+	stand.set(func(s *githubWriteStand) {
+		s.drop = func(proxyrulestest.Request) standDrop {
+			if mutationsSent(r, "addPullRequestReviewThread") == 1 {
+				return standDropAfter
+			}
+			return standAnswer
+		}
+	})
+	if lost, _ := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", body); lost.StatusCode != http.StatusBadGateway {
+		t.Fatalf("the dropped review thread = %d, want 502", lost.StatusCode)
+	}
+	writeLines(t, r, 1)
+	threads := stand.threadsOf("PR_1")
+	if len(threads) != 1 || markedAttempt(threads[0].comments[0].Body) == "" {
+		t.Fatalf("the pull request holds the threads %v, want one whose first comment ends with the marker", threads)
+	}
+	fake.Advance(time.Second)
+	rerun := keyedBackground(r, r.client(workerPlaceholder), http.MethodPost, "/graphql", body)
+	fake.AwaitArmedAt(t, "the rerun's wait for the settle", fake.Now().Add(keyedSettle-time.Second))
+	fake.Advance(keyedSettle)
+	answer := testwait.Receive(t, "the rerun's answer", rerun)
+	want := `{"data":{"addPullRequestReviewThread":{"thread":{"id":"` + threads[0].id + `"}}}}`
+	if answer.err != nil || answer.answer.StatusCode != http.StatusOK || answer.body != want {
+		t.Fatalf("the rerun = %v %q, %v; want 200 %s", answer.answer, answer.body, answer.err, want)
+	}
+	if n := mutationsSent(r, "addPullRequestReviewThread"); n != 1 {
+		t.Errorf("the stand-in was sent %d review threads, want 1", n)
+	}
+	if lines := writeLines(t, r, 2); lines[1].fields["write_outcome"] != writeOutcomeFound || lines[1].fields["write_class"] != writeClassMarker {
+		t.Errorf("the rerun's line says %v, want found-marker, class marker", lines[1].fields)
 	}
 }
 
@@ -590,24 +914,29 @@ func TestGraphQLQueryIsNotKeyed(t *testing.T) {
 	}
 }
 
-// TestUpstreamCommentCarriesNoMarker: a comment on a repository the token secret serves
-// (can1357/oh-my-pi, outside the App's installations: a github block whose value is a token) goes to
-// GitHub byte for byte, class unmarked; a comment on acme's repository, served by the App's
-// installation, carries the marker. Taking a github block of any value for an App's marks the
-// upstream comment.
+// TestUpstreamCommentCarriesNoMarker: a comment on a repository a stored token with no github block
+// serves (can1357/oh-my-pi, outside the App's installations) goes to GitHub byte for byte, class
+// unmarked; a comment served by an App installation's token carries the marker, whether that token
+// comes from an installation's slot or is the bare token of a value-token github block (an access
+// word's profile). Marking only an installation's slot leaves the value-token comment unmarked, and
+// marking every secret marks the upstream comment.
 func TestUpstreamCommentCarriesNoMarker(t *testing.T) {
 	const body = `{"body":"upstream note"}`
 	for _, row := range []struct {
 		name, path string
-		app        bool
+		slot       string
+		secret     requests.AirlockSecret
 		class      string
 		marked     bool
 	}{
-		{"the token secret", "/repos/can1357/oh-my-pi/issues/1/comments", false, writeClassUnmarked, false},
-		{"control: the App's installation", "/repos/acme/a/issues/1/comments", true, writeClassMarker, true},
+		{"a stored token with no github block", "/repos/can1357/oh-my-pi/issues/1/comments", requests.SlotValue, requests.AirlockSecret{}, writeClassUnmarked, false},
+		{"a value-token App's one installation token", "/repos/acme/a/issues/1/comments", requests.SlotValue,
+			requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueToken}, writeClassMarker, true},
+		{"control: an App installation's slot", "/repos/acme/a/issues/1/comments", requests.GitHubSlot("acme"),
+			requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueInstallations}, writeClassMarker, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			r, _, _ := keyedRig(t, Options{}, row.app)
+			r, _, _ := keyedRigOf(t, Options{}, row.slot, row.secret)
 			if answer, text := keyedCall(r, r.client(workerPlaceholder), http.MethodPost, row.path, body); answer.StatusCode != http.StatusCreated {
 				t.Fatalf("the comment = %d %q, want 201", answer.StatusCode, text)
 			}
@@ -619,12 +948,33 @@ func TestUpstreamCommentCarriesNoMarker(t *testing.T) {
 				t.Errorf("the body sent was %q; want it changed: %t", sent[0].Body, row.marked)
 			}
 			if row.marked && markedAttempt(bodyText(t, sent[0].Body)) == "" {
-				t.Errorf("the App's comment carries no marker: %q", sent[0].Body)
+				t.Errorf("the installation's comment carries no marker: %q", sent[0].Body)
 			}
 			if lines := writeLines(t, r, 1); lines[0].fields["write_class"] != row.class {
 				t.Errorf("the line says %v, want class %s", lines[0].fields, row.class)
 			}
 		})
+	}
+}
+
+// TestOnlyAnInstallationTokenMarksAWrite: a write is marked where the secret that serves it is
+// released as an App installation's token - a github-app, github-app-kms or github-installations
+// secret whose github value is installations or token - and nowhere else: not under the App's own
+// JSON Web Token (value app), which is no installation's, and not under a stored token.
+func TestOnlyAnInstallationTokenMarksAWrite(t *testing.T) {
+	for _, row := range []struct {
+		secret requests.AirlockSecret
+		want   bool
+	}{
+		{requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueInstallations}, true},
+		{requests.AirlockSecret{Type: "github-app-kms", GitHubValue: githubname.ValueToken}, true},
+		{requests.AirlockSecret{Type: "github-installations", GitHubValue: githubname.ValueToken}, true},
+		{requests.AirlockSecret{Type: "github-app", GitHubValue: githubname.ValueApp}, false},
+		{requests.AirlockSecret{}, false},
+	} {
+		if got := marksWrites(row.secret); got != row.want {
+			t.Errorf("marksWrites(type %q, github value %q) = %t, want %t", row.secret.Type, row.secret.GitHubValue, got, row.want)
+		}
 	}
 }
 
@@ -830,8 +1180,10 @@ func TestWriteKeysUnavailableSendsNothing(t *testing.T) {
 }
 
 // TestWriteClassTable: each row of the class table reads as its class, its target and whether it
-// is marked; a marker-class write served by a token, or whose text cannot carry the marker, is
-// unmarked; a GraphQL query and a Markdown render are no writes.
+// is marked; a marker-class write served by no installation's token, whose text is empty or absent
+// (a marker would make a blank comment GitHub refuses, or put a hidden text in a review or issue
+// sent with none), or whose text the marker would take past GitHub's bound, is unmarked; a GraphQL
+// query and a Markdown render are no writes.
 func TestWriteClassTable(t *testing.T) {
 	for _, row := range []struct {
 		method, path, body string
@@ -841,9 +1193,13 @@ func TestWriteClassTable(t *testing.T) {
 	}{
 		{"POST", "/repos/acme/a/issues/7/comments", `{"body":"x"}`, true, writeClassMarker, "/repos/acme/a/issues/7/comments", true},
 		{"POST", "/repos/acme/a/pulls/7/comments", `{"body":"x","path":"a.go","line":1}`, true, writeClassMarker, "/repos/acme/a/pulls/7/comments", true},
-		{"POST", "/repos/acme/a/pulls/7/reviews", `{"event":"APPROVE"}`, true, writeClassMarker, "/repos/acme/a/pulls/7/reviews", true},
+		{"POST", "/repos/acme/a/pulls/7/reviews", `{"event":"COMMENT","body":"x"}`, true, writeClassMarker, "/repos/acme/a/pulls/7/reviews", true},
+		{"POST", "/repos/acme/a/pulls/7/reviews", `{"event":"APPROVE"}`, true, writeClassUnmarked, "/repos/acme/a/pulls/7/reviews", false},
 		{"POST", "/repos/acme/a/pulls/7/comments/9/replies", `{"body":"x"}`, true, writeClassMarker, "/repos/acme/a/pulls/7/comments/9/replies", true},
-		{"POST", "/repos/acme/a/issues", `{"title":"t"}`, true, writeClassMarker, "/repos/acme/a/issues", true},
+		{"POST", "/repos/acme/a/issues", `{"title":"t","body":"b"}`, true, writeClassMarker, "/repos/acme/a/issues", true},
+		{"POST", "/repos/acme/a/issues", `{"title":"t"}`, true, writeClassUnmarked, "/repos/acme/a/issues", false},
+		{"POST", "/repos/acme/a/issues/7/comments", `{"body":""}`, true, writeClassUnmarked, "/repos/acme/a/issues/7/comments", false},
+		{"POST", "/repos/acme/a/issues/7/comments", `{}`, true, writeClassUnmarked, "/repos/acme/a/issues/7/comments", false},
 		{"POST", "/repos/acme/a/commits/abc/comments", `{"body":"x"}`, true, writeClassMarker, "/repos/acme/a/commits/abc/comments", true},
 		{"POST", "/repos/acme/a/issues/7/comments", `{"body":"x"}`, false, writeClassUnmarked, "/repos/acme/a/issues/7/comments", false},
 		{"POST", "/repos/acme/a/issues/7/comments", `{"body":` + jsonQuote(strings.Repeat("x", githubCommentRunes-10)) + `}`, true, writeClassUnmarked, "/repos/acme/a/issues/7/comments", false},
@@ -865,7 +1221,11 @@ func TestWriteClassTable(t *testing.T) {
 		{"POST", "/graphql", `{"query":"mutation($input: AddCommentInput!) { addComment(input: $input) { commentEdge { node { url } } } }","variables":{"input":{"subjectId":"I_1","body":"x"}}}`, true, writeClassMarker, "graphql:addComment", true},
 		{"POST", "/graphql", `{"query":"mutation($input: AddCommentInput!) { addComment(input: $input) { commentEdge { cursor node { url } } } }","variables":{"input":{"subjectId":"I_1","body":"x"}}}`, true, writeClassUnmarked, "graphql:addComment", false},
 		{"POST", "/graphql", `{"query":"mutation($input: AddCommentInput!) { addComment(input: $input) { clientMutationId } }","variables":{"input":{"subjectId":"I_1","body":"x"}}}`, false, writeClassUnmarked, "graphql:addComment", false},
-		{"POST", "/graphql", `{"query":"mutation($input: AddPullRequestReviewInput!) { addPullRequestReview(input: $input) { clientMutationId } }","variables":{"input":{"pullRequestId":"PR_1","event":"APPROVE"}}}`, true, writeClassMarker, "graphql:addPullRequestReview", true},
+		{"POST", "/graphql", `{"query":"mutation($input: AddPullRequestReviewInput!) { addPullRequestReview(input: $input) { clientMutationId } }","variables":{"input":{"pullRequestId":"PR_1","event":"COMMENT","body":"lgtm"}}}`, true, writeClassMarker, "graphql:addPullRequestReview", true},
+		{"POST", "/graphql", `{"query":"mutation($input: AddPullRequestReviewInput!) { addPullRequestReview(input: $input) { clientMutationId } }","variables":{"input":{"pullRequestId":"PR_1","event":"APPROVE"}}}`, true, writeClassUnmarked, "graphql:addPullRequestReview", false},
+		{"POST", "/graphql", `{"query":"mutation { addComment(input: {subjectId: \"I_1\", body: \"\"}) { clientMutationId } }"}`, true, writeClassUnmarked, "graphql:addComment", false},
+		{"POST", "/graphql", `{"query":"mutation($input: AddPullRequestReviewThreadInput!) { addPullRequestReviewThread(input: $input) { thread { id } } }","variables":{"input":{"pullRequestReviewId":"PRR_1","path":"a.go","line":3,"body":"nit"}}}`, true, writeClassMarker, "graphql:addPullRequestReviewThread", true},
+		{"POST", "/graphql", `{"query":"mutation($input: AddPullRequestReviewCommentInput!) { addPullRequestReviewComment(input: $input) { comment { url } } }","variables":{"input":{"pullRequestId":"PR_1","body":"nit"}}}`, true, writeClassMarker, "graphql:addPullRequestReviewComment", true},
 		{"POST", "/graphql", `{"query":"mutation($input: CreateIssueInput!) { createIssue(input: $input) { issue { id url } } }","variables":{"input":{"repositoryId":"R_1","title":"t","body":"b"}}}`, true, writeClassMarker, "graphql:createIssue", true},
 		{"POST", "/graphql", `{"query":"mutation { enqueuePullRequest(input: {pullRequestId: \"PR_1\"}) { clientMutationId } }"}`, true, writeClassRepeatSafe, "graphql:enqueuePullRequest", false},
 		{"POST", "/graphql", `{"query":"mutation { a: addLabelsToLabelable(input: {labelableId: \"I_1\", labelIds: [\"L\"]}) { clientMutationId } b: closeIssue(input: {issueId: \"I_1\"}) { clientMutationId } }"}`, true, writeClassRepeatSafe, "graphql:addLabelsToLabelable,closeIssue", false},
@@ -1012,29 +1372,93 @@ type standComment struct {
 
 // githubWriteStand is GitHub's write routes as the keyed rows read them: issue comments, by REST
 // (post and list since a moment) and by GraphQL (addComment, the subject's comments, a comment by
-// its node id), labels, a run's rerun and the run, a workflow's dispatch, its file and its runs,
-// and a viewer query. drop decides, for each write, whether its connection is dropped and whether
-// it is made first; hold runs before each request is handled, and made after each write is made.
+// its node id), review threads by GraphQL (addPullRequestReviewComment, addPullRequestReviewThread,
+// a pull request's threads, and through a review its pull request's), labels, a run's rerun and the
+// run, a workflow's dispatch, its file and its runs, and a viewer query. drop decides, for each
+// write, whether its connection is dropped and whether it is made first; hold runs before each
+// request is handled, and made after each write is made. pad is how many bytes of padding an issue
+// comment's answer carries, and linkless leaves out the Link header of a list of comments.
 type githubWriteStand struct {
 	clock clock.Clock
 
 	mu         sync.Mutex
 	next       int64
 	comments   []standComment
+	threads    []standThread
 	runStarted map[string]time.Time
 	runTitles  []string
 	later      []func() standComment
 	graphql    int
 	workflow   string
+	pad        int
+	linkless   bool
 
 	drop func(seen proxyrulestest.Request) standDrop
 	hold func(seen proxyrulestest.Request)
 	made func(seen proxyrulestest.Request)
 }
 
+// standThread is one review thread the stand-in holds: its pull request, its node id, and its
+// comments, oldest first.
+type standThread struct {
+	pr, id   string
+	comments []standComment
+}
+
 func newGitHubWriteStand(c clock.Clock) *githubWriteStand {
 	return &githubWriteStand{clock: c, runStarted: map[string]time.Time{}}
 }
+
+// addReviewComment makes one comment at created on pr's first review thread, the thread made where
+// pr has none.
+func (s *githubWriteStand) addReviewComment(pr, body string, created time.Time) standComment {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.threads, func(th standThread) bool { return th.pr == pr })
+	if i < 0 {
+		s.next++
+		s.threads = append(s.threads, standThread{pr: pr, id: fmt.Sprintf("PRRT_%d", s.next)})
+		i = len(s.threads) - 1
+	}
+	c := s.reviewComment(body, created)
+	s.threads[i].comments = append(s.threads[i].comments, c)
+	return c
+}
+
+// addReviewThread makes a review thread on pr whose first comment, made at created, is body, and
+// answers the thread's id.
+func (s *githubWriteStand) addReviewThread(pr, body string, created time.Time) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.next++
+	thread := standThread{pr: pr, id: fmt.Sprintf("PRRT_%d", s.next)}
+	thread.comments = append(thread.comments, s.reviewComment(body, created))
+	s.threads = append(s.threads, thread)
+	return thread.id
+}
+
+// reviewComment is a new review comment's own fields, under s.mu.
+func (s *githubWriteStand) reviewComment(body string, created time.Time) standComment {
+	s.next++
+	return standComment{ID: s.next, NodeID: fmt.Sprintf("PRRC_%d", s.next), Body: body, Created: created.UTC(),
+		URL: fmt.Sprintf("https://api.github.com/repos/acme/a/pulls/comments/%d", s.next)}
+}
+
+// threadsOf is every review thread pr holds, oldest first, each a copy.
+func (s *githubWriteStand) threadsOf(pr string) []standThread {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var of []standThread
+	for _, th := range s.threads {
+		if th.pr == pr {
+			of = append(of, standThread{pr: th.pr, id: th.id, comments: slices.Clone(th.comments)})
+		}
+	}
+	return of
+}
+
+// standReviewPR is the pull request a review of the stand-in's is on: review PRR_n is on PR_n.
+func standReviewPR(review string) string { return "PR_" + strings.TrimPrefix(review, "PRR_") }
 
 // addComment makes one comment on subject at created.
 func (s *githubWriteStand) addComment(subject, body string, created time.Time) standComment {
@@ -1177,7 +1601,10 @@ func (s *githubWriteStand) listComments(seen proxyrulestest.Request) ([]byte, st
 	last := max(1, (len(listed)+perPage-1)/perPage)
 	from, to := min((page-1)*perPage, len(listed)), min(page*perPage, len(listed))
 	body, _ := json.Marshal(listed[from:to])
-	if last == 1 {
+	s.mu.Lock()
+	linkless := s.linkless
+	s.mu.Unlock()
+	if last == 1 || linkless {
 		return body, ""
 	}
 	query.Set("page", strconv.Itoa(last))
@@ -1196,8 +1623,17 @@ func (s *githubWriteStand) route(seen proxyrulestest.Request) (int, []byte, func
 			Body string `json:"body"`
 		}
 		_ = json.Unmarshal([]byte(seen.Body), &request)
+		s.mu.Lock()
+		pad := s.pad
+		s.mu.Unlock()
 		return http.StatusCreated, nil, func() (standComment, []byte) {
 			c := s.addComment(m[1]+"/"+m[2]+"#"+m[3], request.Body, now)
+			if pad > 0 {
+				return c, marshal(struct {
+					standComment
+					Padding string `json:"padding"`
+				}{c, strings.Repeat("x", pad)})
+			}
 			return c, marshal(c)
 		}
 	case seen.Method == http.MethodPost && standLabels.MatchString(seen.Path):
@@ -1273,6 +1709,69 @@ func (s *githubWriteStand) graphqlRoute(seen proxyrulestest.Request, now time.Ti
 			c := s.addComment(subject, body, now)
 			return c, marshal(map[string]any{"data": map[string]any{"addComment": map[string]any{"commentEdge": map[string]any{"node": map[string]any{"url": c.URL}}}}})
 		}
+	case strings.Contains(request.Query, "addPullRequestReviewComment("):
+		input, _ := request.Variables["input"].(map[string]any)
+		pr, _ := input["pullRequestId"].(string)
+		body, _ := input["body"].(string)
+		return http.StatusOK, nil, func() (standComment, []byte) {
+			s.mu.Lock()
+			s.graphql++
+			s.mu.Unlock()
+			c := s.addReviewComment(pr, body, now)
+			return c, marshal(map[string]any{"data": map[string]any{"addPullRequestReviewComment": map[string]any{"comment": map[string]any{"url": c.URL}}}})
+		}
+	case strings.Contains(request.Query, "addPullRequestReviewThread("):
+		input, _ := request.Variables["input"].(map[string]any)
+		review, _ := input["pullRequestReviewId"].(string)
+		body, _ := input["body"].(string)
+		return http.StatusOK, nil, func() (standComment, []byte) {
+			s.mu.Lock()
+			s.graphql++
+			s.mu.Unlock()
+			id := s.addReviewThread(standReviewPR(review), body, now)
+			return standComment{}, marshal(map[string]any{"data": map[string]any{"addPullRequestReviewThread": map[string]any{"thread": map[string]any{"id": id}}}})
+		}
+	case strings.Contains(request.Query, "reviewThreads(last:"):
+		id, _ := request.Variables["id"].(string)
+		viaReview := strings.Contains(request.Query, "... on PullRequestReview ")
+		pr := id
+		if viaReview {
+			pr = standReviewPR(id)
+		}
+		nodes := []map[string]any{}
+		for _, th := range s.threadsOf(pr) {
+			if strings.Contains(request.Query, "comments(first: 1)") {
+				nodes = append(nodes, map[string]any{"id": th.id, "comments": map[string]any{"nodes": []map[string]string{{"body": th.comments[0].Body}}}})
+				continue
+			}
+			last := th.comments[max(0, len(th.comments)-20):]
+			read := []map[string]string{}
+			for _, c := range last {
+				read = append(read, map[string]string{"id": c.NodeID, "body": c.Body, "createdAt": c.Created.Format(time.RFC3339)})
+			}
+			nodes = append(nodes, map[string]any{"comments": map[string]any{"pageInfo": map[string]any{"hasPreviousPage": len(th.comments) > 20}, "nodes": read}})
+		}
+		threads := map[string]any{"reviewThreads": map[string]any{"pageInfo": map[string]any{"hasPreviousPage": false, "startCursor": "c"}, "nodes": nodes}}
+		node := any(threads)
+		if viaReview {
+			node = map[string]any{"pullRequest": threads}
+		}
+		return http.StatusOK, marshal(map[string]any{"data": map[string]any{"node": node}}), nil
+	case strings.Contains(request.Query, "... on PullRequestReviewComment"), strings.Contains(request.Query, "... on PullRequestReviewThread"):
+		id, _ := request.Variables["id"].(string)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, th := range s.threads {
+			if th.id == id {
+				return http.StatusOK, marshal(map[string]any{"data": map[string]any{"node": map[string]any{"id": th.id}}}), nil
+			}
+			for _, c := range th.comments {
+				if c.NodeID == id {
+					return http.StatusOK, marshal(map[string]any{"data": map[string]any{"node": map[string]any{"url": c.URL}}}), nil
+				}
+			}
+		}
+		return http.StatusOK, []byte(`{"data":{"node":null}}`), nil
 	case strings.Contains(request.Query, "comments(last:"):
 		subject, _ := request.Variables["id"].(string)
 		nodes := []map[string]string{}

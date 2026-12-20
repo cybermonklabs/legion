@@ -2,8 +2,8 @@
 //
 // The GitHub stand-in's issue comments (github_comments.go): made by REST and by GraphQL's
 // addComment, listed in pages, made with their answer cut (DropNextWrite), which is the lost
-// answer a write's key is tested against, and held before they are made (HoldNextWrite), which
-// keeps a write in flight while an identical one arrives.
+// answer a write's key is tested against, and held before they are made until a release
+// (HoldNextWrite, ReleaseHold), which keeps a write in flight while an identical one arrives.
 package proxyrulestest
 
 import (
@@ -11,7 +11,8 @@ import (
 	"net/http"
 	"strings"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // commentStandOptions is the stand the rows below run against: acme's and beta's installations,
@@ -134,29 +135,51 @@ func TestTheGitHubStandCutsTheAnswerOfADroppedWrite(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandHoldsTheNextWrite: after HoldNextWrite(d) the next comment is made, and
-// answered, no sooner than d after it arrived; the comment after it is not held.
+// TestTheGitHubStandHoldsTheNextWrite: after HoldNextWrite the next comment waits, unmade and
+// unanswered, and HeldWrites says one waits, until ReleaseHold; then it is made and answered, and
+// the comment after it is not held.
 func TestTheGitHubStandHoldsTheNextWrite(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	stand := NewGitHubStand(commentStandOptions())
 	service.AnswerWith(stand.Answer)
 	acme := stand.InstallationToken("acme")
-	const path, hold = "/repos/acme/widget/issues/12/comments", 400 * time.Millisecond
-	timed := func(body string) time.Duration {
-		start := time.Now()
-		if status, answer := standCall(t, service, http.MethodPost, path, `{"body":"`+body+`"}`, acme); status != http.StatusCreated {
-			t.Fatalf("POST %q answered %d %s; want 201", body, status, answer)
+	const path = "/repos/acme/widget/issues/12/comments"
+	stand.HoldNextWrite()
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, service.URL()+path, strings.NewReader(`{"body":"held"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+acme)
+	answered := make(chan int, 1)
+	go func() {
+		answer, err := clientOf(service).Do(request)
+		if err != nil {
+			answered <- 0
+			return
 		}
-		return time.Since(start)
+		answer.Body.Close()
+		answered <- answer.StatusCode
+	}()
+	testwait.Until(t, "the stand to hold the comment", func() (int, bool) {
+		n := stand.HeldWrites()
+		return n, n == 1
+	})
+	select {
+	case status := <-answered:
+		t.Fatalf("the held comment was answered %d before its release", status)
+	default:
 	}
-	stand.HoldNextWrite(hold)
-	if took := timed("held"); took < hold {
-		t.Errorf("the held write was answered %v after it was sent; want no sooner than %v", took, hold)
+	if comments := stand.Comments("acme", "widget", 12); len(comments) != 0 {
+		t.Fatalf("the stand made %+v while the comment was held; want none", comments)
 	}
-	if took := timed("not held"); took >= hold {
-		t.Errorf("the write after the held one took %v; want it answered without the hold", took)
+	stand.ReleaseHold()
+	if status := testwait.Receive(t, "the released comment's answer", answered); status != http.StatusCreated {
+		t.Fatalf("the released comment answered %d; want 201", status)
 	}
-	if comments := stand.Comments("acme", "widget", 12); len(comments) != 2 || comments[0].Body != "held" {
-		t.Errorf("the stand holds %+v; want the held comment, then the other", comments)
+	if status, answer := standCall(t, service, http.MethodPost, path, `{"body":"not held"}`, acme); status != http.StatusCreated {
+		t.Fatalf("the comment after the held one answered %d %s; want 201", status, answer)
+	}
+	if held, comments := stand.HeldWrites(), stand.Comments("acme", "widget", 12); held != 0 || len(comments) != 2 || comments[0].Body != "held" {
+		t.Errorf("the stand holds %d writes and the comments %+v; want none held, the held comment, then the other", held, comments)
 	}
 }

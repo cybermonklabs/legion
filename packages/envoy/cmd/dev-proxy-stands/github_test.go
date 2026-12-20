@@ -386,10 +386,10 @@ func TestTheGitHubStandCutsACommentsAnswerOnRequest(t *testing.T) {
 	}
 }
 
-// TestTheGitHubStandHoldsACommentOnRequest: POST github_hold_url?seconds=N has the next comment the
-// stand makes held N seconds before it is made and answered, which keeps a write in flight while a
-// check sends an identical one; the comment after it is not held. A hold that is no number of
-// seconds is refused 400.
+// TestTheGitHubStandHoldsACommentOnRequest: POST github_hold_url has the next comment the stand
+// makes wait, unmade and unanswered, which keeps a write in flight while a check sends an identical
+// one; GET github_hold_url answers {"held": 1} while it waits, and DELETE github_hold_url releases
+// it. The comment after it is not held, and GET answers {"held": 0} once none waits.
 func TestTheGitHubStandHoldsACommentOnRequest(t *testing.T) {
 	t.Parallel()
 	out := startStands(t, "--dir", t.TempDir(), "--installation", "acme-org=7",
@@ -405,36 +405,54 @@ func TestTheGitHubStandHoldsACommentOnRequest(t *testing.T) {
 	if status != http.StatusCreated || json.Unmarshal([]byte(body), &minted) != nil || minted.Token == "" {
 		t.Fatalf("the token request answered %d %s; want 201 and a token", status, body)
 	}
-	hold := func(query string) (int, string) {
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, out.GitHubHoldURL+query, nil)
+	hold := func(method string) (int, string) {
+		request, err := http.NewRequestWithContext(testwait.Context(t), method, out.GitHubHoldURL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return send(t, http.DefaultClient, request)
 	}
-	if status, body := hold("?seconds=soon"); status != http.StatusBadRequest {
-		t.Fatalf("POST %s?seconds=soon answered %d %s; want 400", out.GitHubHoldURL, status, body)
-	}
-	if status, body := hold("?seconds=1"); status != http.StatusNoContent {
-		t.Fatalf("POST %s?seconds=1 answered %d %s; want 204", out.GitHubHoldURL, status, body)
-	}
-	timed := func(text string) time.Duration {
-		start := time.Now()
+	comment := func(text string) *http.Request {
 		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, plain+"/repos/acme-org/proofs/issues/3/comments", strings.NewReader(`{"body":"`+text+`"}`))
 		if err != nil {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+minted.Token)
-		if status, body := send(t, http.DefaultClient, request); status != http.StatusCreated {
-			t.Fatalf("the comment %q answered %d %s; want 201", text, status, body)
+		return request
+	}
+	if status, body := hold(http.MethodPost); status != http.StatusNoContent {
+		t.Fatalf("POST %s answered %d %s; want 204", out.GitHubHoldURL, status, body)
+	}
+	answered := make(chan int, 1)
+	go func() {
+		answer, err := http.DefaultClient.Do(comment("held"))
+		if err != nil {
+			answered <- 0
+			return
 		}
-		return time.Since(start)
+		answer.Body.Close()
+		answered <- answer.StatusCode
+	}()
+	testwait.Until(t, "GET "+out.GitHubHoldURL+" to answer that one comment waits", func() (string, bool) {
+		status, body := hold(http.MethodGet)
+		return body, status == http.StatusOK && strings.TrimSpace(body) == `{"held":1}`
+	})
+	select {
+	case status := <-answered:
+		t.Fatalf("the held comment was answered %d before its release", status)
+	default:
 	}
-	if took := timed("held"); took < time.Second {
-		t.Errorf("the held comment was answered %v after it was sent; want no sooner than 1s", took)
+	if status, body := hold(http.MethodDelete); status != http.StatusNoContent {
+		t.Fatalf("DELETE %s answered %d %s; want 204", out.GitHubHoldURL, status, body)
 	}
-	if took := timed("not held"); took >= time.Second {
-		t.Errorf("the comment after the held one took %v; want it answered without the hold", took)
+	if status := testwait.Receive(t, "the released comment's answer", answered); status != http.StatusCreated {
+		t.Fatalf("the released comment answered %d; want 201", status)
+	}
+	if status, body := send(t, http.DefaultClient, comment("not held")); status != http.StatusCreated {
+		t.Fatalf("the comment after the held one answered %d %s; want 201", status, body)
+	}
+	if status, body := hold(http.MethodGet); status != http.StatusOK || strings.TrimSpace(body) != `{"held":0}` {
+		t.Errorf("GET %s answered %d %s once none waits; want 200 {\"held\":0}", out.GitHubHoldURL, status, body)
 	}
 }
 
