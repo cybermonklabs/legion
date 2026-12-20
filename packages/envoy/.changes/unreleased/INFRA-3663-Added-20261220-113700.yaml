@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  The airlock proxy routes GitHub's Event Streams (`gh event`) by the one GitHub chooser. A create
+  (`POST /event-subscriptions`) goes under the installation of the pull request its body's
+  `resource_url` names (a `resource_url` that is no pull request's URL is refused
+  `GITHUB_ACCOUNT_UNNAMED`), and the broker records which name, slot and installation made the
+  subscription in the new table `github_event_subscriptions` (migration
+  `0064_github_event_subscriptions`), each row kept two days from its write. A later call by the
+  subscription's id (`/event-subscriptions/{id}` and its `/events`) goes under that installation on
+  every broker pod. A call by an id the broker holds no record of, and the list, go under the
+  grant's one installation where it holds one; with more, the id is refused 400
+  `GITHUB_SUBSCRIPTION_UNKNOWN` and the list `GITHUB_ACCOUNT_UNNAMED`. The call line's
+  `account_source` names `resource_url`, `subscription` or `only-installation`.
+time: 2026-12-20T11:37:00Z
+custom:
+  Issue: INFRA-3663

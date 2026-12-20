@@ -119,13 +119,15 @@ func (a githubAccount) callFields() []any {
 // routedSecret is one name of the grant the chooser may hand a request to: its name, the
 // repositories it serves ("owner/*" or "owner/repo", lowercased), whether it is an App (its value
 // one installation token per account, in the slot requests.GitHubSlot(account)) or a token (its
-// value slot), and the tokens an owner lookup is asked under: each slot token of an App, in slot
-// order, or the token's value. Tokens are real values, never written to a line.
+// value slot), the accounts an App holds a slot of, in slot order, and the tokens an owner lookup
+// is asked under: each slot token of an App, in slot order, or the token's value. Tokens are real
+// values, never written to a line.
 type routedSecret struct {
-	Name   string
-	Serves []string
-	App    bool
-	Tokens []string
+	Name     string
+	Serves   []string
+	App      bool
+	Accounts []string
+	Tokens   []string
 }
 
 // repositoryOwners is who owns a repository GitHub knows by id: the full name GitHub answers GET
@@ -219,6 +221,9 @@ func routedOf(name string, serves []string, app bool, secret requests.AirlockSec
 	for _, slot := range slices.Sorted(maps.Keys(secret.Slots)) {
 		if app == strings.HasPrefix(slot, requests.SlotGitHubPrefix) && (app || slot == requests.SlotValue) {
 			routed.Tokens = append(routed.Tokens, secret.Slots[slot])
+			if app {
+				routed.Accounts = append(routed.Accounts, strings.TrimPrefix(slot, requests.SlotGitHubPrefix))
+			}
 		}
 	}
 	return routed
@@ -307,6 +312,15 @@ func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graph
 		return githubAccount{}, refusal
 	}
 	if len(names) == 0 {
+		// A call by an Event Streams subscription's id names no repository: it goes where the
+		// broker's record of the subscription says (chooseBySubscription). The list names none
+		// either, and goes to the grant's one installation where it holds one.
+		if id, byID := eventSubscriptionIDOf(r); byID {
+			return s.chooseBySubscription(ctx, id, routed)
+		}
+		if only, one := onlyInstallation(routed); one && eventSubscriptionList(r) {
+			return only, nil
+		}
 		if names = nodeIDNames(graphql); len(names) > maxNodeRepositories {
 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id alone, more than the broker asks GitHub about for one call; %s", maxNodeRepositories, nameRepository)}
 		}
@@ -404,6 +418,14 @@ func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accou
 		names.add(name)
 	}
 	for _, name := range graphQLNames(graphql) {
+		names.add(name)
+	}
+	// An Event Streams create names the pull request it subscribes to in its body's resource_url.
+	if host != gitHubGitHost && r.Method == http.MethodPost && r.URL.Path == githubEventSubscriptionsPath {
+		name, refusal := resourceURLName(r)
+		if refusal != nil {
+			return nil, refusal
+		}
 		names.add(name)
 	}
 	if host != gitHubGitHost && strings.HasPrefix(r.URL.Path, "/search/") {

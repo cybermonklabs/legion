@@ -786,6 +786,13 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
 	}
+	// An Event Streams create the chooser placed is recorded with the secret, slot and installation
+	// it went out under, so a later call by the subscription's id goes there on any pod.
+	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Secret != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
+		transport = &eventSubscriptionTransport{base: transport, recorder: recorder, log: s.log, record: requests.EventSubscription{
+			Secret: account.Secret, Slot: chosen.slot, Account: account.Account, Repository: account.Repository, Installation: account.Installation,
+		}}
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -

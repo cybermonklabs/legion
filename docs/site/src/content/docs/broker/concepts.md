@@ -2462,7 +2462,15 @@ or of the legacy form included (the answer says to name the repository with `-R 
 header), `400 GITHUB_ACCOUNTS_MIXED` when it names two, `400 GITHUB_REPOSITORY_UNKNOWN` for a
 repository id GitHub answers 404 under every name of the grant, `403 GITHUB_REPOSITORY_NOT_SERVED`
 when no name of the grant serves the repository, and `400 GITHUB_REPOSITORY_SERVED_TWICE` when two
-do; each answer names the repository and the names it read. A decrypted
+do; each answer names the repository and the names it read. GitHub's Event Streams (`gh event`)
+go the same way: a create (`POST /event-subscriptions`) names its repository by its body's
+`resource_url`, a pull request's URL, and the broker records which name, slot and installation
+made the subscription, in the store every broker pod reads; a later call by the subscription's id
+(`/event-subscriptions/{id}` and its `/events`) goes under that installation, since GitHub answers
+any other 404. A call by the id of a subscription the broker holds no record of, and the list of
+subscriptions, which names no repository, go under the grant's one installation where it holds one,
+and are refused where it holds more: `400 GITHUB_SUBSCRIPTION_UNKNOWN`, naming the id, the grant's
+routed names and their installations, and `400 GITHUB_ACCOUNT_UNNAMED`. A decrypted
 connection speaks HTTP/1.1 to a client that offers it, and HTTP/2 to a client that offers nothing
 else, which is how every gRPC client connects. Each HTTP/2 stream is decided on its own, as one
 request, with its `:authority` as its `Host`, so one connection carries no request for another
