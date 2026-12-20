@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -141,9 +142,9 @@ func TestStopWatchIsFinal(t *testing.T) {
 	registry.mu.RUnlock()
 	base := previous.KV()
 	previous.End(testwait.Context(t))
-	// The rebuilt watcher's jetstream handles are the test's own, whose requests with no deadline of
-	// their own, its consumer's create among them, wait until the test's give-up
-	// (jetstream.WithDefaultTimeout) rather than nats.go's own five seconds.
+	// The rebuilt watcher's handles wait until the test's give-up, not nats.go's own five seconds:
+	// the jetstream handle's requests with no deadline of their own, the bucket open below among
+	// them (jetstream.WithDefaultTimeout), and each watch's consumer create (createWithin).
 	streams, err := jetstream.New(conn, jetstream.WithDefaultTimeout(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's jetstream handle: %v", err)
@@ -152,7 +153,7 @@ func TestStopWatchIsFinal(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the rebuilt watcher's bucket handle: %v", err)
 	}
-	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: watch, ids: consumes}, streams),
+	rebuilt := kvwatch.New(finalStopWatcher, bus.NewKeyValue(base.Legacy(), consumeNoting{KeyValue: createWithin{KeyValue: watch, wait: untilGiveUp(t)}, ids: consumes}, streams),
 		sessionCache{registry}, kvwatch.WithAfterFunc(after), kvwatch.WithScanIdleAfterFunc(after))
 	registry.mu.Lock()
 	registry.watcher = rebuilt
@@ -204,3 +205,36 @@ func TestStopWatchIsFinal(t *testing.T) {
 }
 
 type lockedWriter = logtest.Buffer
+
+// createWithin is a bucket's jetstream handle whose watches' consumer creates wait until wait, not
+// nats.go's own five seconds. jetstream's Watch sends the create through a push context that no
+// jetstream option reaches (jetstream/kv.go:891-903), which bounds a create whose context shows no
+// deadline by its own five seconds (jsm.go:1844-1846), and it ends the watch's subscription when
+// that context ends (js.go:2072-2077). So, as bus's watchWithin does for a handle opened with a
+// wait of its own, the create's context shows a deadline (clock.WithShownDeadline), so nats.go adds
+// no wait of its own, and ends at wait only while the create is in flight: once the create has
+// answered, the watch lives until ctx ends.
+type createWithin struct {
+	jetstream.KeyValue
+	wait time.Duration
+}
+
+func (kv createWithin) Watch(ctx context.Context, keys string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
+	life, end := context.WithCancel(ctx)
+	guard := time.AfterFunc(kv.wait, end)
+	shown, _ := clock.WithShownDeadline(life) // the view arms nothing, so its function releases nothing
+	watcher, err := kv.KeyValue.Watch(shown, keys, opts...)
+	answered := guard.Stop()
+	if answered && err == nil {
+		return watcher, nil
+	}
+	end()
+	if answered {
+		return nil, err
+	}
+	if err == nil {
+		// The wait ended as the create answered, and the watch's context with it.
+		_ = watcher.Stop()
+	}
+	return nil, context.DeadlineExceeded
+}
