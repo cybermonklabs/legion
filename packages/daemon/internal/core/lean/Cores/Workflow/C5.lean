@@ -2165,7 +2165,9 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
   · rename_i hg
     have hg' : implements (st.s.tasks.getD ti default) = false ∧
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true := by
-      simpa using hg
+      revert hg
+      cases implements (st.s.tasks.getD ti default) <;>
+        cases (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 <;> simp
     have hj : C5Frames.JoinedByEvent s e (st.s.tasks.getD ti default).id := by
       refine ⟨hev, ha, hl, ?_⟩
       rcases C5Frames.linked_getD h.lines ti with ⟨hnil, -⟩ | ⟨original, ho, hid, hline, -, -⟩

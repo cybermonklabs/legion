@@ -52,6 +52,12 @@ no attester (`rejoinAttester`), and its last pass returns and rejoins no task (`
 def aTaskVerifies (tasks : List Task) : Bool :=
   tasks.any fun t => t.state == TaskVerifying
 
+/-- No task of `tasks` verifies where each of them is in another state. -/
+theorem aTaskVerifies_eq_false {tasks : List Task} :
+    aTaskVerifies tasks = false ↔ ∀ t ∈ tasks, t.state ≠ TaskVerifying := by
+  unfold aTaskVerifies
+  simp [List.any_eq_false]
+
 /-- Go's `onMainByOwnPullRequest`: `t`'s own pull request merged to main, whoever merged it: merged (`PullState`), and
 not into another issue's branch (`PullMergedIntoIssueBase`, which the engine decides when it records the merge), which
 is no merge of the task's work. Since LEGION's decisions of 2026-12-17 23:45Z and 2026-12-18 00:51Z this is no longer

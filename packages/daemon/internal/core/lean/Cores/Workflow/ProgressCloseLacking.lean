@@ -232,13 +232,18 @@ def ReturnedBy (X Y : Task) : Prop :=
   ∃ w, (w = "" ∨ w = WaitAgent) ∧
     Y = { X with «at» := lastImplementation X, state := TaskRunning, wait := w, pass := X.pass + 1 }
 
-/-- What a rejoin writes of the tasks: the task at `n` rejoined where it implements nothing and its first attesting
-place is a step; else nothing. -/
+/-- What a rejoin writes of the tasks: the task at `n` rejoined where it implements nothing, its first attesting
+place is a step and no task verifies (`aTaskVerifies`); else nothing. -/
 theorem rejoinAttester_tasks (x : Stepping) (n : Nat) :
     (rejoinAttester x n).s.tasks =
       if implements (x.s.tasks.getD n default) = false ∧
-          (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
+          (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true ∧
+          aTaskVerifies x.s.tasks = false
       then x.s.tasks.set n (SettleAttest.Rejoined (x.s.tasks.getD n default)) else x.s.tasks := by
+  cases hv : aTaskVerifies x.s.tasks
+  case true =>
+    rw [SettleAttest.rejoin_verifying x n hv]
+    simp
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize hT : x.s.tasks.getD n default = T
@@ -250,26 +255,27 @@ theorem rejoinAttester_tasks (x : Stepping) (n : Nat) :
   · have hi' : implements T = false := by simpa using hi
     cases ok
     · simp [hi']
-    · simp only [hi', Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, and_self,
+    · simp only [hi', hv, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte, and_self,
         emit, clearRejoinedRound_eq]
       show (putTask (mootOwed x (fun o => o.task == T.id) Core.EntrySuperseded).s.tasks n _) = _
       rw [SettleFrame.mootOwed_tasks]
       rfl
 
-/-- The rejoin of the task at `n`, which implements nothing: only index `n` written (`RejoinedBy`). -/
+/-- The rejoin of the task at `n`, which implements nothing, where no task verifies: only index `n` written
+(`RejoinedBy`). -/
 theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
-    (hi : implements (x.s.tasks.getD n default) = false) :
+    (hi : implements (x.s.tasks.getD n default) = false) (hv : aTaskVerifies x.s.tasks = false) :
     (rejoinAttester x n).s.tasks.length = x.s.tasks.length ∧
     (∀ j, j ≠ n → (rejoinAttester x n).s.tasks.getD j default = x.s.tasks.getD j default) ∧
     RejoinedBy (x.s.tasks.getD n default) ((rejoinAttester x n).s.tasks.getD n default) := by
   have ht := rejoinAttester_tasks x n
   by_cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
-  · rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hi, hok⟩)] at ht
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true ⟨hi, hok, hv⟩)] at ht
     rw [ht]
     refine ⟨by simp, fun j hj => ?_, fun _ => ?_, fun h => absurd hok (by rw [h]; decide)⟩
     · simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
     · simp [List.getD_eq_getElem?_getD, hn]
-  · rw [ite_eq_right_of_eq_false _ _ (eq_false (fun h => hok h.2))] at ht
+  · rw [ite_eq_right_of_eq_false _ _ (eq_false (fun h => hok h.2.1))] at ht
     rw [ht]
     exact ⟨rfl, fun _ _ => rfl, fun h => absurd h hok, fun _ => rfl⟩
 
@@ -480,7 +486,31 @@ theorem returnLacking_tasks (st : Stepping) (hc : Rows.Contract st.s) :
           simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
           rw [hkk]
         rw [hstepEq]
-        obtain ⟨hlen', hothers, hrej⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)
+        have hvx : aTaskVerifies x.s.tasks = false := by
+          have hv0 : aTaskVerifies st.s.tasks = false := by
+            cases h : aTaskVerifies st.s.tasks
+            · rfl
+            · unfold rejoinsUnread at hu
+              simp [h] at hu
+          refine Rows.aTaskVerifies_of_each hlenx hv0 fun j hj => ?_
+          by_cases hc : j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)
+          · rcases hc.2 with hr' | hu''
+            · right
+              obtain ⟨w, -, hw⟩ := (hall j hj).1 hc.1 hr'
+              rw [hw]
+              show TaskRunning ≠ TaskVerifying
+              decide
+            · obtain ⟨h1, h2⟩ := (hall j hj).2.1 hc.1 hu''
+              cases hok : (stepAt (X j) (firstAttesting (X j))).2
+              · left
+                exact h2 hok
+              · right
+                rw [h1 hok]
+                show TaskRunning ≠ TaskVerifying
+                decide
+          · left
+            exact (hall j hj).2.2.1 hc
+        obtain ⟨hlen', hothers, hrej⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi) hvx
         rw [hxn] at hrej
         have hrr : ∀ {id : String}, (X n).id ≠ id → SettleAttest.RowsOf id x (rejoinAttester x n) := fun hne =>
           SettleAttest.rowsOf_rejoin x n (by rw [hxn]; exact hne)

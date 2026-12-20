@@ -1415,7 +1415,7 @@ theorem rejoinAttester_keeps {P : List (String × Int64)} {st : Stepping} (h : K
   · exact Or.inr hI
   rename_i hok
   simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false] at hok
-  obtain ⟨himp, hok⟩ := hok
+  obtain ⟨⟨himp, hok⟩, -⟩ := hok
   generalize hT : st.s.tasks.getD ti default = T at himp hok ⊢
   have hti : ti < st.s.tasks.length := by
     rcases Nat.lt_or_ge ti st.s.tasks.length with hn | hn

@@ -906,8 +906,8 @@ theorem rejoin_frame (st : Stepping) (j : Nat) :
   · exact ⟨Frame.refl _ _, Or.inl rfl⟩
   · rename_i hc
     have hi : implements (st.s.tasks.getD j default) = false := by
-      simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
-      simpa using hc.1
+      revert hc
+      cases implements (st.s.tasks.getD j default) <;> simp
     refine rejoin_leaf st j _ _ _ _ _ _ ?_ ?_ ?_ hi <;> rfl
 
 /-! ## The settle's loop -/

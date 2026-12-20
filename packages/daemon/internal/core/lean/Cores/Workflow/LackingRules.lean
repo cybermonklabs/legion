@@ -248,21 +248,21 @@ JoinAttempt raised (`Rejoined`); else as it was. -/
 def RejoinedBy (X Y : Task) : Prop :=
   ((stepAt X (firstAttesting X)).2 = true → Y = Rejoined X) ∧ ((stepAt X (firstAttesting X)).2 = false → Y = X)
 
-/-- The rejoin of the task at `n`, which implements nothing: only index `n` written (`RejoinedBy`), no start
-removed. -/
+/-- The rejoin of the task at `n`, which implements nothing, where no task verifies (`aTaskVerifies`): only index `n`
+written (`RejoinedBy`), no start removed. -/
 theorem rejoinAttester_spec (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
-    (hi : implements (x.s.tasks.getD n default) = false) :
+    (hi : implements (x.s.tasks.getD n default) = false) (hv : aTaskVerifies x.s.tasks = false) :
     (rejoinAttester x n).s.tasks.length = x.s.tasks.length ∧
     (∀ j, j ≠ n → (rejoinAttester x n).s.tasks.getD j default = x.s.tasks.getD j default) ∧
     RejoinedBy (x.s.tasks.getD n default) ((rejoinAttester x n).s.tasks.getD n default) ∧
     ∀ i, Rows.starts i x ≤ Rows.starts i (rejoinAttester x n) := by
   by_cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = true
   · rw [rejoin_full x n hi hok]
-    refine ⟨by simp [rejoinedFrom], fun j hj => ?_, ⟨fun _ => ?_, fun h => absurd hok (by rw [h]; decide)⟩,
+    refine ⟨by simp [rejoinedFrom, hv], fun j hj => ?_, ⟨fun _ => ?_, fun h => absurd hok (by rw [h]; decide)⟩,
       fun i => ?_⟩
-    · simp [rejoinedFrom, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
-    · simp [rejoinedFrom, List.getD_eq_getElem?_getD, hn]
-    · simp only [rejoinedFrom, Rows.starts, Rows.count, List.countP_append]
+    · simp [rejoinedFrom, hv, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm hj)]
+    · simp [rejoinedFrom, hv, List.getD_eq_getElem?_getD, hn]
+    · simp only [rejoinedFrom, hv, Bool.false_eq_true, ↓reduceIte, Rows.starts, Rows.count, List.countP_append]
       omega
   · rw [rejoin_noop x n (Bool.eq_false_iff.mpr hok)]
     exact ⟨rfl, fun _ _ => rfl, ⟨fun h => absurd h hok, fun _ => rfl⟩, fun _ => Nat.le_refl _⟩
@@ -409,7 +409,29 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
           simp only [hguard, hu', Bool.false_eq_true, ↓reduceIte]
           rw [hkk]
         rw [hstepEq]
-        obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi)
+        have hvx : aTaskVerifies x.s.tasks = false := by
+          have hv0 : aTaskVerifies st.s.tasks = false := by
+            cases h : aTaskVerifies st.s.tasks
+            · rfl
+            · unfold rejoinsUnread at hu
+              simp [h] at hu
+          refine Rows.aTaskVerifies_of_each hlenx hv0 fun j hj => ?_
+          by_cases hc : j < n ∧ (returnsLacking st.s (X j) = true ∨ rejoinsUnread st.s (X j) = true)
+          · rcases hc.2 with hr' | hu''
+            · right
+              obtain ⟨-, -, -, hs, -⟩ := (hall j hj).1 hc.1 hr'
+              rcases hs with hs | hs <;> rw [hs] <;> decide
+            · obtain ⟨h1, h2⟩ := (hall j hj).2.1 hc.1 hu''
+              cases hok : (stepAt (X j) (firstAttesting (X j))).2
+              · left
+                exact h2 hok
+              · right
+                rw [h1 hok]
+                show TaskRunning ≠ TaskVerifying
+                decide
+          · left
+            exact (hall j hj).2.2 hc
+        obtain ⟨hlen', hothers, hrej, hge⟩ := rejoinAttester_spec x n (by omega) (by rw [hxn]; exact hi) hvx
         rw [hxn] at hrej
         generalize rejoinAttester x n = y at hlen' hothers hrej hge ⊢
         have hcy := contract_congr hcx hlen' fun j hj => by
