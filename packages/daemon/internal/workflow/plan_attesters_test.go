@@ -13,7 +13,7 @@ import (
 // attesters that run's completions will require: the run's start writes its mode before the node
 // is written (arrive's markRunStarted, then writePlanOn), so the node reads it. In the plan a
 // `implementer reviewer` and b `tester`, b needing a, a is attested by its own reviewer and b's
-// tester, and b by no step. A run of legacy mode writes [] for both (TestThePlanNodeHoldsEachTask).
+// tester, and b by no step. A run of legacy mode writes none (TestThePlanNodeHoldsEachTask).
 func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 	t.Parallel()
 	pool, engine := attestationPool(t), returnEngine()
@@ -40,7 +40,9 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 
 // The plan node carries each task's attesters as the run's stored plan answers them
 // (record.StoredPlan.PlanAttesters), every task of the node with a list of its own, [] for a task
-// no step attests; a run with no stored plan, whose completions attest nothing, writes [] for each.
+// no step attests in a run that takes task attestations. A run that takes none, or has no stored
+// plan, writes no attesters, which Dispatch reads as not recorded and its check refuses: an empty
+// list there would read as none required and let its pull requests through with no attestation.
 // The lists are copies, so a later change to one never reaches another.
 func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 	t.Parallel()
@@ -65,9 +67,14 @@ func TestThePlanNodeCarriesEachTasksAttesters(t *testing.T) {
 		t.Fatalf("a change to one node's attesters reached the next: %v", *again.Tasks[0].Attesters)
 	}
 
-	for _, task := range withAttesters(node, nil).Tasks {
-		if task.Attesters == nil || len(*task.Attesters) != 0 {
-			t.Errorf("task %s of a run with no stored plan carries attesters %v, want []", task.ID, task.Attesters)
+	legacy := *stored
+	legacy.TaskAttestations = false
+	for _, plan := range []*record.StoredPlan{&legacy, nil} {
+		for _, task := range withAttesters(node, plan).Tasks {
+			if task.Attesters != nil {
+				t.Errorf("task %s of a run that takes no task attestations (stored plan %v) carries attesters %v, want none, not recorded",
+					task.ID, plan != nil, *task.Attesters)
+			}
 		}
 	}
 }

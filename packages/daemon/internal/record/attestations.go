@@ -361,6 +361,11 @@ func (s *Postgres) queueAttestationRecord(ctx context.Context, tx pgx.Tx, a Atte
 	return s.Enqueue(ctx, tx, row)
 }
 
+// QueueOpenAttestations queues the boot's writes of attestations. Not yet: it queues none.
+func (s *Postgres) QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error) {
+	return 0, nil
+}
+
 func (s *Postgres) Attestations(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]Attestation, error) {
 	rows, err := tx.Query(ctx, `select task, attester, position, entry, attempt, source_head, read_head, verdict, report
 		from task_attestations where issue = $1 and generation = $2 order by task, attester, position`, issue, int64(generation))
