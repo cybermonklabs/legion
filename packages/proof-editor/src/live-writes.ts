@@ -127,10 +127,10 @@ export const LIVE_WRITES: readonly LiveWrite[] = [
     form: "Y.applyUpdate",
     target: "copy",
     origin: "",
-    sites: 2,
+    sites: 3,
     kind: "copy",
     reason:
-      "a gc: false copy that takes serverCopy and the structs of this browser's edits the copy lacks, which the backstop's base is written from and which is never sent",
+      "a gc: false copy that takes serverCopy, the page's own structs the copy lacks and the bytes of this browser's unanswered edits and rows, which the backstop's base is written from and which is never sent",
   },
   {
     file: "pending-sync.ts",

@@ -357,14 +357,14 @@ export function browserDoc(clientId: number, base: Y.Doc): Y.Doc {
   return doc;
 }
 
-/** The update `change` makes to `doc` as one local transaction. */
-export function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void): Uint8Array {
+/** The update `change` makes to `doc` as one local transaction of `origin`. */
+export function changeOf(doc: Y.Doc, change: (doc: Y.Doc) => void, origin?: unknown): Uint8Array {
   let update: Uint8Array | undefined;
   const capture = (emitted: Uint8Array) => {
     update = emitted;
   };
   doc.on("update", capture);
-  doc.transact(() => change(doc));
+  doc.transact(() => change(doc), origin);
   doc.off("update", capture);
   if (update === undefined) {
     throw new Error("a local change emits an update");
@@ -378,6 +378,17 @@ export function appendParagraph(doc: Y.Doc, text: string): void {
   const paragraph = new Y.XmlElement("paragraph");
   paragraph.insert(0, [new Y.XmlText(text)]);
   fragment.insert(fragment.length, [paragraph]);
+}
+
+/** Appends a block of type `type` whose id is `id`, holding one paragraph of `text`. */
+export function appendBlock(doc: Y.Doc, type: string, id: string, text: string): void {
+  const paragraph = new Y.XmlElement("paragraph");
+  paragraph.insert(0, [new Y.XmlText(text)]);
+  const block = new Y.XmlElement(type);
+  block.setAttribute("blockId", id);
+  block.insert(0, [paragraph]);
+  const fragment = doc.getXmlFragment("prosemirror");
+  fragment.insert(fragment.length, [block]);
 }
 
 /** Whether `update` carries a struct of `client` at `clock` or past it. */

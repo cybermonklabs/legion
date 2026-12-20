@@ -30,6 +30,7 @@ import {
   type PendingSync,
   type RefusalOutcome,
   startPendingSync,
+  type TripOutcome,
 } from "./pending-sync";
 
 export { type KeptEntry, keptEntries } from "./kept-text";
@@ -46,6 +47,7 @@ export {
   type PendingSyncOptions,
   type RefusalOutcome,
   startPendingSync,
+  type TripOutcome,
 } from "./pending-sync";
 
 /** What the connection reports of its socket: the provider's status, with its `disconnected`
@@ -103,11 +105,16 @@ export interface ConnectionCallbacks {
   /**
    * Fires when the backstop keeps a frame off the socket because the room would lose by it a
    * block holding a content shape this page may not create (`PendingSync.filterOutgoing`). The
-   * connection has stopped reconnecting, and the edits that carry the deletion park; the host stops
-   * its editor taking edits and reads the document again, as after a refused update. Optional: a
-   * manifest whose every content shape the page may create gets no backstop.
+   * connection has stopped reconnecting, and the host stops its editor taking edits. `outcome`
+   * settles once the unanswered edits that carry the deletion are parked, with how many
+   * (`TripOutcome.parked`), and always after the provider's handler that tripped has returned, so
+   * the host waits for nothing else before it reads the store. Where something parked, the host
+   * reads the document again at once; where nothing did, the frame carried no edit of the person's,
+   * such as the editor's own repair, which the next load would make again, so it backs off as it
+   * does after a refusal that changed nothing.
+   * Optional: a manifest whose every content shape the page may create gets no backstop.
    */
-  onBackstopTripped?(): void;
+  onBackstopTripped?(outcome: Promise<TripOutcome>): void;
   /**
    * Fires when the server closes the socket with `DOCUMENT_DELETED_CLOSE_CODE`: the document was
    * deleted after this connection's read of it, or the socket joined a room that did not hold the
@@ -419,9 +426,9 @@ export function createDocumentConnection({
               socket.writeHeld(frame);
               return true;
             },
-            tripped: () => {
+            tripped: (outcome) => {
               provider.disconnect();
-              callbacks.onBackstopTripped?.();
+              callbacks.onBackstopTripped?.(outcome);
             },
           },
         }

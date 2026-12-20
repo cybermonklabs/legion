@@ -65,6 +65,13 @@ export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
   keptInTab: 0,
 });
 
+/** What a trip of the backstop parked: `parked` counts the page's unanswered edits and restored
+ *  rows whose deletions it kept from the room, 0 where the frame it kept carried none of them, as
+ *  the editor's own repair does. */
+export interface TripOutcome {
+  parked: number;
+}
+
 export interface PendingSync {
   /** Starts a fresh acknowledgement sequence for a newly opened socket. */
   socketOpened(): void;
@@ -87,7 +94,8 @@ export interface PendingSync {
    * deleted the block. From each socket's opening until the room's SyncStep2 has reached the page,
    * every Update and SyncStep2 is held, in order, and judged and released then (`frameReceived`):
    * before that, the page's copy of the room's document may lack what the room took while the page
-   * was away. Every other frame goes as it is.
+   * was away. A socket whose admission is read-only is not judged: the server drops what it sends.
+   * Every other frame goes as it is.
    */
   filterOutgoing(frame: Uint8Array): Uint8Array | undefined;
   /**
@@ -98,8 +106,8 @@ export interface PendingSync {
   frameReceived(frame: Uint8Array): Promise<void>;
   /**
    * Takes the current socket's admission as it authenticates: whether it is read-only decides from
-   * then on whether a local update is a person's edit to store. Restoring the stored rows waits
-   * for `synced`.
+   * then on whether a local update is a person's edit to store, and whether the backstop judges
+   * the socket's frames. Restoring the stored rows waits for `synced`.
    */
   authenticated(readOnly: boolean): void;
   /**
@@ -231,9 +239,14 @@ export interface PendingSyncOptions {
    * (`frameWritten`), and answers whether it wrote it: the sync counts a frame it wrote itself.
    * `tripped` says the backstop kept a frame off the socket: whoever passed it stops the
    * connection, so nothing that builds on that frame reaches the room, and reads the document
-   * again. Without it the sync keeps no copy of the room's document and holds nothing.
+   * again. Its `outcome` settles once the edits that carry the deletion are parked, never before
+   * the call that tripped returns. Without it the sync keeps no copy of the room's document and
+   * holds nothing.
    */
-  backstop?: { writeHeld(frame: Uint8Array): boolean; tripped(): void };
+  backstop?: {
+    writeHeld(frame: Uint8Array): boolean;
+    tripped(outcome: Promise<TripOutcome>): void;
+  };
 }
 
 /** The origin a recovery row is applied with: an update of this page's to send, never to record. */
@@ -487,6 +500,49 @@ function cutBack(
 }
 
 /**
+ * The room's document a frame of the page's is judged against: `room`, the page's copy of it, with
+ * the structs the page's document `doc` holds of its own client above that copy's state vector,
+ * and those of `unanswered`, the bytes of this browser's edits and rows the room has not answered,
+ * and with the room's deletions alone. The room may hold such a struct though its copy does not:
+ * an edit whose answer was lost with its socket reaches the copy only at the next SyncStep2's
+ * answer, and a list another writer put in a block that edit inserted waits in the copy for the
+ * block. The page's document keeps what an unanswered edit of its own deleted (`mayCollect`), but
+ * collects what the room put under a block the page deleted, and a struct waiting in the copy
+ * does not raise its state vector: read from the page's document, another client's struct would
+ * enter as that collected copy and take the waiting one's place. Bytes the copy already holds add
+ * nothing, and a waiting struct enters once the bytes it waits for do. The page's deletions only
+ * mark items of a copy that collects nothing, which is written again with the room's deletions, as
+ * `cutBack` writes one.
+ */
+function judgeBase(room: Y.Doc, doc: Y.Doc, unanswered: readonly Uint8Array[]): Y.Doc {
+  const from = new Map<number, number>();
+  for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) {
+    from.set(client, client === doc.clientID ? Y.getState(room.store, client) : clock);
+  }
+  const copy = new Y.Doc({ gc: false });
+  try {
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(room));
+    Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(from)));
+    for (const update of unanswered) {
+      Y.applyUpdate(copy, update);
+    }
+    const base = Y.createDocFromSnapshot(
+      copy,
+      Y.createSnapshot(
+        Y.createDeleteSetFromStructStore(room.store),
+        Y.decodeStateVector(Y.encodeStateVector(copy))
+      )
+    );
+    if (room.store.pendingDs !== null) {
+      Y.applyUpdateV2(base, room.store.pendingDs);
+    }
+    return base;
+  } finally {
+    copy.destroy();
+  }
+}
+
+/**
  * What a refusal leaves of `doc` and of `units`, the updates of the pending rows. `seed` names, for
  * each refused Yjs client, the clock from which that client's structs are excluded: an ID is
  * excluded at or past its client's clock. Until nothing changes, a struct of the document or of a
@@ -624,6 +680,10 @@ export function startPendingSync({
   let destroyed = false;
   // Whether the current socket's admission is read-only, from its authentication on.
   let readOnly = false;
+  // Whether the current socket's own admission is read-only: false from its opening until its
+  // authentication says so, since `readOnly` still holds the last socket's until then, and the
+  // server takes what a socket it admits writable sends.
+  let socketReadOnly = false;
   // This tab's local updates that changed only what the editor derives, each with the ordinal it
   // was made at, kept in memory until the server acknowledges one. Counted or stored, one would
   // name an edit nobody made - a read-only admission refuses a heading-id stamp, and the stamp of a
@@ -931,70 +991,48 @@ export function startPendingSync({
     serverHeld = undefined;
   };
 
-  // The room's document a frame is judged against: `room`, its copy, with every struct the page's
-  // document holds above the copy's state vector of this tab's client and of the clients of the
-  // rows it restored, and the room's deletions alone. The room may hold such a struct though its
-  // copy does not: an edit whose answer was lost with its socket reaches the copy only at the next
-  // SyncStep2's answer, and a list another writer put in a block that edit inserted waits there
-  // for the block. The page's document keeps what an unanswered edit deleted (`mayCollect`), but
-  // collects what the room put under a block the page deleted; a struct waiting in the copy does
-  // not raise its state vector, so the structs of every other client come from the copy alone. The
-  // page's deletions only mark items of a copy that collects nothing, which is written again with
-  // the room's deletions, as `cutBack` writes one.
-  const judgeBase = (room: Y.Doc): Y.Doc => {
-    const clients = new Set([
-      doc.clientID,
-      ...restoredRows.flatMap((row) => [...Y.parseUpdateMeta(row.sent).to.keys()]),
-    ]);
-    const from = new Map<number, number>();
-    for (const [client, clock] of Y.decodeStateVector(Y.encodeStateVector(doc))) {
-      from.set(client, clients.has(client) ? Y.getState(room.store, client) : clock);
-    }
-    const copy = new Y.Doc({ gc: false });
-    try {
-      Y.applyUpdate(copy, Y.encodeStateAsUpdate(room));
-      Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc, Y.encodeStateVector(from)));
-      const base = Y.createDocFromSnapshot(
-        copy,
-        Y.createSnapshot(
-          Y.createDeleteSetFromStructStore(room.store),
-          Y.decodeStateVector(Y.encodeStateVector(copy))
-        )
-      );
-      if (room.store.pendingDs !== null) {
-        Y.applyUpdateV2(base, room.store.pendingDs);
-      }
-      return base;
-    } finally {
-      copy.destroy();
-    }
-  };
+  // The bytes of each edit and restored row of this browser's the room has not answered
+  // (`judgeBase`). A recovery kept in memory that `admit` applies is recorded, or held, as the
+  // page's own edit, so its bytes are among them.
+  const unanswered = (): Uint8Array[] => [
+    ...recorded.map((entry) => entry.update),
+    ...derived.map((entry) => entry.update),
+    ...restoredRows.map((row) => row.sent),
+  ];
 
-  // Whether `judged`, sent in order after `prior`, the frames on the socket the room has not
-  // answered, would leave the room without a held block that `prior` leave it, judged on
-  // `judgeBase`. A frame whose delete set covers no element loses none, and nor does any while the
-  // room's copy holds no held block and nothing that waits for a struct it lacks. The first frame
-  // whose deletions reach a held block of the base (`deletesInHeld`) is tried on it once `prior`
-  // and the frames before it are, and so is each frame after it.
-  const losesOnServer = (prior: readonly Uint8Array[], judged: readonly Uint8Array[]): boolean => {
+  // Whether `judged`, sent in order after the frames on the socket the room has not answered
+  // (`sent`), would leave the room without a held block those leave it, judged on `judgeBase`. A
+  // socket whose own admission is read-only is not judged: the server drops what it sends, and a
+  // writable admission's reconnect sends all the page holds that the server lacks in its
+  // SyncStep2, which is judged. A frame whose delete set covers no element loses none. While the
+  // room's copy waits for no struct, the base adds to it only this browser's own structs, so a
+  // frame is tried only where its deletions reach a held block of the copy, and a deletion
+  // elsewhere builds no base. The first frame whose deletions reach a held block of the base
+  // (`deletesInHeld`) is tried on it once the sent frames and the frames before it are, and so is
+  // each frame after it.
+  const losesOnServer = (judged: readonly Uint8Array[]): boolean => {
     if (
       serverCopy === undefined ||
+      socketReadOnly ||
       !judged.some((update) => deletesElement([serverCopy, doc], update))
     ) {
       return false;
     }
-    serverHeld ??= heldBlocks(serverCopy);
-    if (serverHeld.size === 0 && serverCopy.store.pendingStructs === null) {
-      return false;
+    if (serverCopy.store.pendingStructs === null) {
+      serverHeld ??= heldBlocks(serverCopy);
+      const known = serverHeld;
+      if (!judged.some((update) => deletesInHeld(serverCopy, known, update))) {
+        return false;
+      }
     }
-    const base = judgeBase(serverCopy);
+    const base = judgeBase(serverCopy, doc, unanswered());
     try {
       const inBase = heldBlocks(base);
       const first = judged.findIndex((update) => deletesInHeld(base, inBase, update));
       if (first === -1) {
         return false;
       }
-      for (const update of [...prior, ...judged.slice(0, first)]) {
+      for (const update of [...sent.map((entry) => entry.update), ...judged.slice(0, first)]) {
         Y.applyUpdate(base, update);
       }
       const before = heldBlocks(base);
@@ -1011,16 +1049,16 @@ export function startPendingSync({
   };
 
   // Parks the rows of `entries` and `rows`, unanswered edits whose deletions a trip kept off the
-  // socket. The host tears the connection down as it hears of the trip, and that closes the store,
-  // so the park's transaction is asked for before anything here waits but the store's open and an
-  // edit's write still in flight: the store lets a transaction it began before its close commit.
-  // Where the store refuses the park, the next admission in this tab parks the stored rows and does
-  // not send them (`admit`). An edit whose write failed is in no row, so this tab's memory keeps
-  // it, as a refusal keeps one.
+  // socket, and answers how many it parked or kept. The host tears the connection down as it hears
+  // of the trip, and that closes the store, so the park's transaction is asked for before anything
+  // here waits but the store's open and an edit's write still in flight: the store lets a
+  // transaction it began before its close commit. Where the store refuses the park, the next
+  // admission in this tab parks the stored rows and does not send them (`admit`). An edit whose
+  // write failed is in no row, so this tab's memory keeps it, as a refusal keeps one.
   const parkCarried = async (
     entries: readonly RecordedUpdate[],
     rows: readonly RestoredRow[]
-  ): Promise<void> => {
+  ): Promise<number> => {
     const edits = await ready;
     if (entries.some((entry) => entry.stored === undefined)) {
       await Promise.all(entries.map((entry) => entry.written));
@@ -1060,25 +1098,33 @@ export function startPendingSync({
       );
     }
     await report();
+    return stored.length + unstored.length;
   };
 
   // A trip keeps the frame off the socket and has the connection stopped at once, so no later
   // frame, which may continue the clock of an edit the kept one carries, reaches the room ahead of
   // it. The unanswered edits whose delete sets reach a held block of the base the frame was judged
-  // on (`judgeBase`, `deletesInHeld`) park.
+  // on (`judgeBase`, `deletesInHeld`) park, and the outcome settles with how many once they have.
+  // A parking that fails past the store's refusal still counts them: the host reads the document
+  // again at once, and that admission's restore judges each row again.
   const trip = (): void => {
     if (serverCopy === undefined || backstop === undefined) {
       return;
     }
-    const base = judgeBase(serverCopy);
+    const base = judgeBase(serverCopy, doc, unanswered());
     const inBase = heldBlocks(base);
     const entries = recorded.filter((entry) => deletesInHeld(base, inBase, entry.update));
     const rows = restoredRows.filter((row) => deletesInHeld(base, inBase, row.sent));
     base.destroy();
-    void parkCarried(entries, rows).catch((error: unknown) => {
-      console.error("Could not keep the edits the backstop kept from the server", error);
-    });
-    backstop.tripped();
+    backstop.tripped(
+      parkCarried(entries, rows).then(
+        (parked) => ({ parked }),
+        (error: unknown) => {
+          console.error("Could not keep the edits the backstop kept from the server", error);
+          return { parked: entries.length + rows.length };
+        }
+      )
+    );
   };
 
   // What the backstop makes of `frame`, once the editor's repairs are off it: held while the
@@ -1110,12 +1156,7 @@ export function startPendingSync({
       held.push({ frame, sent: counted });
       return undefined;
     }
-    if (
-      losesOnServer(
-        sent.map((entry) => entry.update),
-        [counted.update]
-      )
-    ) {
+    if (losesOnServer([counted.update])) {
       trip();
       return undefined;
     }
@@ -1134,12 +1175,7 @@ export function startPendingSync({
     if (frames === undefined || backstop === undefined) {
       return;
     }
-    if (
-      losesOnServer(
-        sent.map((entry) => entry.update),
-        frames.map((entry) => entry.sent.update)
-      )
-    ) {
+    if (losesOnServer(frames.map((entry) => entry.sent.update))) {
       trip();
       return;
     }
@@ -1546,6 +1582,7 @@ export function startPendingSync({
         seed = undefined;
         lastRefused = undefined;
         held = backstop === undefined ? undefined : [];
+        socketReadOnly = false;
       }
     },
     frameWritten(frame) {
@@ -1629,6 +1666,7 @@ export function startPendingSync({
     },
     authenticated(nextReadOnly) {
       readOnly = nextReadOnly;
+      socketReadOnly = nextReadOnly;
     },
     async synced() {
       if (readOnly !== syncedReadOnly) {

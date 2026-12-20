@@ -5,7 +5,7 @@ import {
   readKeptRows,
 } from "@legion/proof-editor/pending-store";
 import { type EditorView, serverWith, typeInto, Y } from "@legion/proof-editor/testing";
-import type { RefusalOutcome } from "@legion/proof-editor/transport";
+import type { RefusalOutcome, TripOutcome } from "@legion/proof-editor/transport";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -804,12 +804,13 @@ test("an update refusal keeps the old editor frozen across an access refresh and
 
 // The connection's backstop kept a frame of the page's from the server, since it would delete a
 // block holding content this page may not create from what the room last had, and stopped its
-// provider. The page settles the trip as it settles a refused update: the editor takes no edit,
-// the status corner says the page's edits were not sent, and the page reads the document again
-// into a new connection, at once, whose restore judges every kept edit. The notice outlives the
-// teardown, and goes at the person's next edit in the new editor.
-test("a backstop trip makes the editor read-only, says in the status corner that the edits were not sent, and reads the document again", async () => {
-  const { callbacks, connections, editors, sync, view } = renderProofDocument();
+// provider. The editor takes no edit from the trip on; once the trip's parking settles with edits
+// parked, the page settles it as a refused update that changed the store: the status corner says
+// the page's edits were not sent, and the page reads the document again into a new connection, at
+// once, whose restore judges every kept edit. The notice outlives the teardown, and goes at the
+// person's next edit in the new editor.
+test("a backstop trip makes the editor read-only, and once its edits are parked says in the status corner that they were not sent and reads the document again", async () => {
+  const { callbacks, connections, editors, sync, tripBackstop, view } = renderProofDocument();
   const corner = render(<DeclinedEditNotice />);
   const getArtifactText = spyOn(api, "getArtifactText");
   try {
@@ -819,11 +820,20 @@ test("a backstop trip makes the editor read-only, says in the status corner that
     expect(screen.getByTestId("declined-edit").textContent).toBe("");
     const readsBefore = getArtifactText.mock.calls.length;
 
+    const parking = Promise.withResolvers<TripOutcome>();
     await act(async () => {
-      callbacks[0]?.onBackstopTripped?.();
+      tripBackstop(parking.promise);
+    });
+    expect(editors[0]?.access).toBe("read");
+    expect(editors[0]?.destroyed).not.toBe(true);
+    expect(connections).toHaveLength(1);
+    expect(screen.getByTestId("declined-edit").textContent).toBe("");
+
+    await act(async () => {
+      parking.resolve({ parked: 1 });
+      await parking.promise;
     });
 
-    expect(editors[0]?.access).toBe("read");
     expect(screen.getByTestId("declined-edit").textContent).toBe(
       declinedEditWords({ kind: "unsent" })
     );
@@ -848,17 +858,47 @@ test("a backstop trip makes the editor read-only, says in the status corner that
   }
 });
 
-/** An update refusal that settled with `outcome`, with the timers the page schedules as the drop
- *  settles held rather than run. */
-async function refuseUpdateHoldingTimers(
-  refuseUpdate: (outcome: Promise<RefusalOutcome>) => void,
-  outcome: RefusalOutcome
+// A trip that parked nothing kept a write that carries no edit of the person's, such as a repair
+// the editor makes of each load, so the next load trips again. The page reads the document again
+// on the refusal schedule, which a sync does not restart, says nothing in the status corner, since
+// none of the person's edits went unsent, and stops at the sixth.
+test("a backstop trip that parked nothing reads the document again on the refusal schedule, which a sync does not restart, with no notice, and stops at the sixth", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const { connections, sync, toolbar, tripBackstop, view } = renderProofDocument({ fake });
+  const corner = render(<DeclinedEditNotice />);
+  try {
+    await sync();
+    for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
+      const trip = await settleHoldingTimers(tripBackstop, { parked: 0 });
+      expect(trip.delays).toEqual([delay]);
+      expect(connections).toHaveLength(index + 1);
+      expect(screen.getByTestId("declined-edit").textContent).toBe("");
+      act(() => trip.release());
+      await waitFor(() => expect(connections).toHaveLength(index + 2));
+      act(() => fake.sync());
+    }
+    expect((await settleHoldingTimers(tripBackstop, { parked: 0 })).delays).toEqual([]);
+    expect(connections).toHaveLength(6);
+    expect(connections.every((connection) => connection.destroyed)).toBe(true);
+    await waitFor(() => expect(toolbar.current?.connection).toBe("failed"));
+    expect(screen.getByTestId("declined-edit").textContent).toBe("");
+  } finally {
+    view.unmount();
+    corner.unmount();
+  }
+});
+
+/** An update refusal or a backstop trip (`settle`) that settled with `outcome`, with the timers
+ *  the page schedules as it settles held rather than run. */
+async function settleHoldingTimers<T>(
+  settle: (outcome: Promise<T>) => void,
+  outcome: T
 ): Promise<HeldTimers> {
   const settled = Promise.resolve(outcome);
   const timers = holdTimers();
   try {
     await act(async () => {
-      refuseUpdate(settled);
+      settle(settled);
       await settled;
     });
   } finally {
@@ -879,7 +919,7 @@ test("an update refusal that trimmed only a recovery row reads the document agai
     act(() => status("connected"));
     act(() => pending({ count: 0, kept: 0, readOnly: false, stored: true }));
     for (const count of [1, 2, 3, 4, 5, 6]) {
-      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+      const refusal = await settleHoldingTimers(refuseUpdate, {
         changed: true,
         dropped: 0,
         kept: 0,
@@ -906,7 +946,7 @@ test("an update refusal that changed nothing reads the document again on the ref
   try {
     await sync();
     for (const [index, delay] of [0, 1_000, 2_000, 4_000, 8_000].entries()) {
-      const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+      const refusal = await settleHoldingTimers(refuseUpdate, {
         changed: false,
         dropped: 0,
         kept: 0,
@@ -920,7 +960,7 @@ test("an update refusal that changed nothing reads the document again on the ref
     }
     expect(
       (
-        await refuseUpdateHoldingTimers(refuseUpdate, {
+        await settleHoldingTimers(refuseUpdate, {
           changed: false,
           dropped: 0,
           kept: 0,
@@ -952,7 +992,7 @@ test("an update refusal that changed nothing but cost an edit says the edit was 
     await sync();
     act(() => status("connected"));
     act(() => pending({ count: 1, kept: 0, readOnly: false, stored: true }));
-    const refusal = await refuseUpdateHoldingTimers(refuseUpdate, {
+    const refusal = await settleHoldingTimers(refuseUpdate, {
       changed: false,
       dropped: 1,
       kept: 1,

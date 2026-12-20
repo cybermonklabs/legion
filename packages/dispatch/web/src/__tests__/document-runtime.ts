@@ -15,6 +15,7 @@ import type {
   DocumentConnection,
   PendingState,
   RefusalOutcome,
+  TripOutcome,
 } from "@legion/proof-editor/transport";
 
 import { installTypedBlocks } from "../features/doc/ask-block";
@@ -110,6 +111,9 @@ export interface FakeDocumentRuntime {
   runtime: DocumentRuntimeValue;
   status(state: ConnectionStatus): void;
   sync(): void;
+  /** The current connection's backstop keeps a frame off the socket and stops it; `outcome` is
+   * what the trip's parking settles with. */
+  tripBackstop(outcome: Promise<TripOutcome>): void;
   text: string;
 }
 
@@ -380,6 +384,9 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       for (const callback of callbacks) {
         callback.onSynced();
       }
+    },
+    tripBackstop(outcome) {
+      callbacks.at(-1)?.onBackstopTripped?.(outcome);
     },
     text: seed.text ?? "",
   };

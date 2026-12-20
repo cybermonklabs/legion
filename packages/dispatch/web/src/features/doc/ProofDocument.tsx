@@ -1007,6 +1007,9 @@ export function ProofDocument({
     // Refusals of an update that changed nothing in the store, in a row since this effect began: a
     // sync does not end the run, since each admission restores the same rows and is refused again.
     let updateRefusals = 0;
+    // Backstop trips that parked nothing, in a row since this effect began: each load makes the
+    // same write again, so a sync does not end the run either.
+    let emptyTrips = 0;
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
@@ -1306,24 +1309,35 @@ export function ProofDocument({
                 updateRefusals += 1;
               });
             },
-            // Settled as a refused update that changed the store: the trip parked the edits that
-            // carry the deletion, so a fresh read admits a new connection with no back-off, and its
-            // restore judges every edit the trip parked. A trip can come while the provider handles
-            // the room's frame, so the teardown waits for that handling to end. The notice follows
-            // the teardown, which clears this view's last one.
-            onBackstopTripped: () => {
+            // The outcome settles once the trip's parking is done, after the provider's handling
+            // of the room's frame has ended. A trip that parked edits is settled as a refused
+            // update that changed the store: a fresh read admits a new connection with no back-off,
+            // whose restore judges every edit the trip parked, and the status corner says the edits
+            // were not sent. A trip that parked nothing kept a write no edit of the person's
+            // carries, which the next load makes again, so the page backs off as from a refusal
+            // that changed nothing, and stops. The notice follows the teardown, which clears this
+            // view's last one.
+            onBackstopTripped: (outcome) => {
               if (!mounted || document !== connection) {
                 return;
               }
               construction?.setAccess("read");
-              void Promise.resolve().then(() => {
+              void outcome.then(({ parked }) => {
                 if (!mounted || document !== connection) {
                   return;
                 }
                 teardown();
-                noteDeclinedEdit(declineOwner, { kind: "unsent" });
-                setConnection("connecting");
-                admit();
+                if (parked > 0) {
+                  noteDeclinedEdit(declineOwner, { kind: "unsent" });
+                  setConnection("connecting");
+                  admit();
+                  return;
+                }
+                backOff(
+                  emptyTrips,
+                  "this page keeps making a write that would delete content this version of Dispatch cannot create; reload the page to try again"
+                );
+                emptyTrips += 1;
               });
             },
             onStatus: (status) => {
