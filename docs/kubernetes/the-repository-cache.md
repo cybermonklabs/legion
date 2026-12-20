@@ -56,7 +56,7 @@ It serves, on port 8418:
   files, with no loose object or configuration.
   At most 32 streams are sent at once (`maxStreams`, `internal/repocache/server.go`).
   A request past them waits, first come first served, for one to end within its own deadline.
-  A stream of the snapshot whose history the cache checked whole ("The checked history", below) names that history's digest in a `Legion-Verified-History` header.
+  Where the cache keeps the snapshot whose history it checked last ("The checked history", below), the stream is of that snapshot and names its digest in a `Legion-Verified-History` header, until the check of a newer snapshot passes; so it can be a refresh or more behind the head `/healthz` names, which the provision's delta from GitHub brings.
 
 - `GET /packs`: served only where the cache's bucket is on ("The bucket", below): the listed set's refs, each with its file's exact bytes, and each of its packs and indexes with an address signed for it at this answer, good for 15 minutes (`workspace.PackManifest`).
   It answers 503 while the cache is not ready with its clone narrowed, as `/tar` does, while no set is listed, and when an address cannot be signed.
@@ -91,15 +91,42 @@ The daemon checks the cache's Service is the cache's own before it hands a pod t
 token.
 
 **The checked history.**
-After each refresh, once the cache serves, and holding the lock that keeps the next fetch and repack from starting, the cache checks that every object the refs `/tar` streams reach is in the packs `/tar` streams, once for each snapshot of the clone; a long check holds back no readiness, and until it ends `/tar` vouches for no history.
+After each refresh, once the cache serves, and holding the lock that keeps the next fetch and repack from starting, the cache checks that every object the refs `/tar` streams reach is in the packs `/tar` streams, once for each snapshot of the clone; a long check holds back no readiness.
 A snapshot is the clone's refs, `HEAD` and `packed-refs`, each by the SHA-256 of its bytes, and its packs and indexes, each by the checksum git wrote at its end, all as `/tar` streams them; its digest is the SHA-256 of that listing (`workspace.HistoryDigest`).
-The check runs in a repository of exactly those files: the refs copied and the packs and indexes linked, in a directory `.legion-history-check-*` at the volume's root that the check removes, and that a new cache process removes where a killed one left it.
+The check runs in a repository of exactly those files: the refs copied and the packs and indexes linked, in a directory `.legion-history-check-*` at the volume's root, which a check that fails removes, and which a new cache process removes where a killed one left it.
 So a loose object of the clone, or a ref `/tar` leaves out (a name of `tmp_*` or `incoming-*`), makes no history whole that a pod would receive broken.
 Where that repository holds every pack of the snapshot checked before, by name and trailing checksum, as after a fetch, which adds a pack and moves a ref, the check is `git rev-list --objects` from the new refs, with the history of the refs checked before taken as there, which reads only what the fetch added, as git's own check of a fetch does.
 Otherwise (a fill, a narrowing that repacks, the daily repack, or no snapshot checked yet), or where that check fails, it is `git fsck --connectivity-only` of the whole history, under a bound of two hours.
 The cache logs `checked the history of <clone> whole (<how>) in <duration>: <digest>`, where `<how>` is `the whole history` or `since <digest checked before>`.
-It keeps the snapshot it checked in `.legion-verified-history` at the volume's root, beside `.legion-last-repack` and outside the clone, so a cache pod made again on the volume vouches for that snapshot with no new check; a record it cannot read, or that is not of the shape the cache writes, is logged and ignored.
-A check that fails drops the record and logs `the history of <clone> is not checked whole, so /tar vouches for none: …`; each issue pod then runs its own check, and refuses the history only where that check fails.
+
+A check that passes keeps its repository as the snapshot `/tar` streams, renamed to `.legion-verified-snapshot-<the digest's hex>` at the volume's root, and records the snapshot in `.legion-verified-history` beside `.legion-last-repack`, outside the clone; it then removes the snapshot kept before.
+Each `/tar` takes the kept snapshot's files under the clone's read lock, and the switch takes the write lock, so a stream is of one snapshot whole, and a stream already sending the old one goes on reading the files it opened.
+So while the cache checks a new snapshot, minutes for the whole history of a large repository, `/tar` streams the snapshot checked before with its digest, and no issue pod runs a check of its own.
+The kept packs and indexes are links to the clone's, so they take no room on the volume until a repack or a fresh fill replaces the clone's, and then until the check after it passes, or at most until the next repack or the next fetch that fails for lack of space (below).
+A cache pod made again on the volume streams the kept snapshot from its first answer once it is ready (`/tar` answers 503 until its first fetch has ended, as on any start), and checks what that fetch leaves as any check does.
+A record it cannot read, or that is not of the shape the cache writes, is logged and ignored; a kept snapshot no record names is removed; and one whose files are not the recorded snapshot's, as one changed or removed by hand, is logged, removed and kept again from the clone while the clone is still that snapshot, at the start and at each check.
+On a volume that holds the record and no kept snapshot, as one a cache of an earlier release checked, it keeps the clone's own files where the clone still holds the recorded snapshot.
+A volume that takes no hard link keeps no snapshot, and the cache logs that its packs are symbolic links: `/tar` then streams the clone itself and names the digest only while the clone is the snapshot checked last.
+A record the cache cannot write (a full volume, say) is logged, and the cache switches nothing: it removes the files it kept of the new snapshot, `/tar` goes on streaming the snapshot the record on the volume names, and the next check checks the new one again.
+So the snapshot the cache holds is always the one the volume's record names, and every rule below sees each kept snapshot on the volume.
+
+A check that fails records nothing and logs `the history of <clone> is not checked whole, so /tar keeps streaming the snapshot checked before, <digest>: …`, and `/tar` goes on streaming that snapshot.
+A cache that keeps no snapshot logs `… so /tar vouches for none: …` there instead, and at its start `the cache keeps no snapshot of <clone> checked whole, …`; until a check passes, `/tar` streams the clone itself and names no digest, so each issue pod runs its own check, and refuses the history only where that check fails.
+
+The cache drops the snapshot it keeps, with its record, by one of four rules, each named in the line it logs: `dropped the snapshot of <clone> checked whole, <digest>, by the <rule> rule, since <why>: /tar vouches for none until a check passes`.
+Each drop costs one check window: until the next check passes, `/tar` streams the clone itself with no digest, and each issue pod that starts in that window runs `git fsck --connectivity-only` itself, minutes on a large repository.
+So the count of those lines, by rule, counts the windows the drops cost.
+
+- `rewritten`: the clone's default branch no longer reaches a ref the snapshot holds, after a force-push or a default branch renamed to another history.
+  Streaming the snapshot would hand pods history the default branch dropped, as `/packs` stops answering a set made before the narrowing that follows.
+  The cache asks the clone as it stands, at each fetch, before any other step of it can fail, and at its start, so a fetch cut off after it moved the branch (a cache pod replaced mid-fetch) is found by the next process before it serves; the process that was cut off forgets the snapshot at once.
+- `unreadable`: git cannot answer whether the default branch reaches the snapshot, as when the clone no longer holds its history; the cache drops it rather than stream history it cannot place.
+- `out-of-space`: the clone was removed because its narrowing repack ran out of space; the snapshot's links would hold the room the removal freed, and the fresh fill after it needs that room.
+- `unheld`: the snapshot holds a pack or index the clone no longer does, as after a repack whose check failed, or with the clone removed, and either a repack is about to run, the daily one or a narrowing's, or a fetch, a fresh fill too, just failed for lack of space.
+  A repack writes its packs beside the clone's, so the kept snapshot would hold a third set on the volume through it, and a full volume needs the room back.
+  So a snapshot is held past a repack whose check failed until the next repack at most.
+
+A fresh fill is no drop, in the process that served the clone or in one made again on a volume that holds no clone: the filled history still reaches the kept snapshot, which `/tar` streams until the fill's own check passes, and the cache asks whether it does once the fill has made the clone.
 
 A `/tar` answer names the digest in `Legion-Verified-History` only where the snapshot it streams is the one checked, read from the bytes it streams: the refs' bytes the snapshot took and the checksum at the end of each pack and index it opened.
 `workspace-init` reads the clone's history the same way once `pack-check` has held every pack and index to its checksums, and takes the cache's check only where the two digests are equal and the clone holds no ref the digest leaves out: then it logs `history=<digest> checked whole by the repository cache` after its `source=` line, and the `history-check` step runs no `git fsck`.
