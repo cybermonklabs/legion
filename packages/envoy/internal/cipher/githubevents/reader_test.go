@@ -475,7 +475,7 @@ func TestReaderGetsOnlyItsGrantedSubjects(t *testing.T) {
 // The reader's connection names natsgrant.CipherInbox as its inbox prefix, so a request made on it
 // carries a reply subject under that prefix, the only one its grant may publish under the reply
 // root: a request the reader sends to a subject of its own inbox, which the admin subscribes,
-// reaches the admin with such a reply subject. The grant subscribes no inbox yet, so the hub
+// reaches the admin with such a reply subject. The grant subscribes no inbox, so the hub
 // refuses the request's reply subscription, and the reader logs that refusal: the log line
 // TestReaderGetsOnlyItsGrantedSubjects reads the absence of.
 func TestARequestOnTheReaderRepliesUnderTheCipherInbox(t *testing.T) {

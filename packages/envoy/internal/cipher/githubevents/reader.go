@@ -67,25 +67,22 @@ const (
 )
 
 // connectionMessage is the message of each line the reader writes of its connection: its connect
-// and each reconnect once settled, each disconnect and slow consumer, a failed reconnect attempt at
-// most once a natsconn.ReconnectErrorInterval, and every other error nats.go reports of it. An
-// error is written by its class (natsconn.ConnectionClass), never its text, which can name the
-// server by the host its URL spells.
+// and each reconnect once settled, each disconnect and slow consumer, a settle whose flush failed,
+// a failed reconnect attempt at most once a natsconn.ReconnectErrorInterval, and every other error
+// nats.go reports of it. An error is written by its class (natsconn.ConnectionClass), never its
+// text, which can name the server by the host its URL spells.
 const connectionMessage = "broker: the GitHub event reader's connection"
 
 // interestSettle is how long after the server the reader connected to answers a flush sent behind
 // its subscriptions the reader waits before it lets a stamp be fresh. The other members of a
 // clustered hub hear of the subscriptions over their routes only after that server took them, and
 // a message one of them takes before it hears is dropped, not delayed: nats-server keeps interest
-// per member, and no client can ask the other members whether they have heard. Acceptance on a
-// three-member cluster with production's cluster block measured that window at 0.93 ms median and
-// 4.4 ms at most: without a settle, 1,903 of 112,144 runs after a token renewal and 1,483 of 39,845
-// after a first connect lost an event while a stamp was fresh; with this settle, none of 88,702 and
-// 106,959 renewal runs and none of 37,755 first-connect runs did. A second is that window and room
-// for a busy route. It does not cover a member that restarted, which opens its client port before
-// its routes form (nats-server server.go:3334 and 3351, route.go:2914), nor any route outage: either
-// can lose events for longer, and such a loss is bounded by the fresh limit, as any event the bus
-// loses is.
+// per member, and no client can ask the other members whether they have heard. On a three-member
+// cluster with production's cluster block that window measured 0.93 ms median and 4.4 ms at most;
+// a second is that window and room for a busy route. It does not cover a member that restarted,
+// which opens its client port before its routes form (nats-server v2.15.4 server.go:3334 and 3351,
+// route.go:2914), nor any route outage: either can lose events for longer, and such a loss is
+// bounded by the fresh limit, as any event the bus loses is.
 const interestSettle = time.Second
 
 // settleFlushTimeout bounds a settle's flush: a server that does not answer it within this leaves
@@ -113,10 +110,11 @@ type Reader struct {
 	state sync.Mutex
 	links uint64
 	// subscribed is closed once Start has sent every subscription: nats.go may report the first
-	// connect before Start subscribes, and a settle's flush must follow the subscriptions. done
-	// ends with Start's context, and with it every settle still waiting.
+	// connect before Start subscribes, and a settle's flush must follow the subscriptions. done is
+	// closed when Start's context ends, or before a Start that fails returns, and ends every settle
+	// still waiting, so none logs after it.
 	subscribed chan struct{}
-	done       <-chan struct{}
+	done       chan struct{}
 	// reconnectFailureLogged is when the last failed reconnect attempt was logged, zero since the
 	// connection last came up. Only nats.go's callback goroutine reads and writes it.
 	reconnectFailureLogged time.Time
@@ -153,7 +151,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		return nil, fmt.Errorf("githubevents: a negative limit, %s", s.Limit)
 	}
 	r := &Reader{
-		clock: s.Clock, log: s.Log, limit: s.Limit, subscribed: make(chan struct{}), done: ctx.Done(),
+		clock: s.Clock, log: s.Log, limit: s.Limit, subscribed: make(chan struct{}), done: make(chan struct{}),
 		generations: map[Object]generation{}, coverage: map[coverageKey]time.Time{},
 		completions: map[completionKey]time.Time{},
 	}
@@ -244,8 +242,10 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 			err = sub.SetPendingLimits(pendingLimitMessages, pendingLimitBytes)
 		}
 		if err != nil {
+			// Every settle a connect started waits for subscribed, which never closes now, so done
+			// ends them before the connection closes and before Start returns.
+			close(r.done)
 			nc.Close()
-			close(r.subscribed)
 			return nil, fmt.Errorf("githubevents: subscribe %s: %w", subject, err)
 		}
 		r.subs = append(r.subs, sub)
@@ -260,6 +260,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 	}
 	go func() {
 		<-ctx.Done()
+		close(r.done)
 		nc.Close()
 	}()
 	return r, nil
@@ -271,8 +272,9 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 // disconnect and slow-consumer callbacks behind it: until Start has sent the subscriptions, then
 // for the server's answer to a flush sent behind them, which confirms that server holds them, then
 // interestSettle on the reader's clock, for the other members to hear of them. It then commits
-// (settled), unless it was overtaken. A flush that fails commits nothing: the disconnect that
-// failed it moved the epoch, and the reconnect after it settles again.
+// (settled), unless it was overtaken. A flush that fails commits nothing, logged at WARN as event
+// settle_failed unless the reader is ending: the disconnect that failed it moved the epoch, and the
+// reconnect after it settles again.
 func (r *Reader) settle(nc *nats.Conn, event string) {
 	r.state.Lock()
 	r.links++
@@ -285,7 +287,11 @@ func (r *Reader) settle(nc *nats.Conn, event string) {
 			return
 		}
 		if err := nc.FlushTimeout(settleFlushTimeout); err != nil {
-			r.log.Warn(connectionMessage, "event", event, "settled", false, "error", natsconn.ConnectionClass(err))
+			select {
+			case <-r.done:
+			default:
+				r.log.Warn(connectionMessage, "event", "settle_failed", "settling", event, "error", natsconn.ConnectionClass(err))
+			}
 			return
 		}
 		timer := r.clock.NewTimer(interestSettle)

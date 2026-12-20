@@ -14,9 +14,6 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
-	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -29,18 +26,19 @@ import (
 
 // A hub of several members learns the reader's subscriptions over its routes after the member the
 // reader connected to took them, and a message another member takes before it hears is dropped,
-// not delayed (testnats.Cluster.WithoutInterest). So a stamp taken once the reader has acted on its
-// connect, while the routes are frozen on purpose and member n2 has not heard the subscriptions,
-// is not fresh, though run 7's event, published on n2 after the stamp, reached no one. The settle
-// ends only when the test moves the reader's clock, after the thaw. The controls: n2 lacks the
-// interest when run 7's event is published; run 8's event, published once every member holds the
-// interest, reaches the reader; and a stamp taken once the reader settled is fresh.
+// not delayed (testnats.Cluster.WithoutInterest). So a stamp taken once the reader's settle waits
+// on its clock (the member it dialled answered the flush behind its subscriptions), while the
+// routes are frozen on purpose and member n2 has not heard the subscriptions, is not fresh, though
+// run 7's event, published on n2 after the stamp, reached no one. The settle ends only when the
+// test moves the reader's clock, after the thaw. The controls: n2 lacks the interest when run 7's
+// event is published; run 8's event, published once every member holds the interest, reaches the
+// reader; and a stamp taken once the reader settled is fresh.
 func TestAStampTheOtherMembersHadNotHeardIsNotFresh(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	startClusterAuthService(t, cluster.Servers[0].URL(), keys)
+	testnatscallout.StartServiceOn(t, cluster.Servers[0].URL(), keys, "cipher/-/*="+cipherAccount, testnatscallout.ReadUnsignedToken)
 	admin, err := testnats.ConnectSeed(t, cluster.Servers[1].URL(), adminSeed, nats.IgnoreDiscoveredServers())
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -70,10 +68,10 @@ func TestAStampTheOtherMembersHadNotHeardIsNotFresh(t *testing.T) {
 	reader.OnChange(func(o Object) { changes <- o })
 
 	subject := contracts.GithubCISubject("acme", "a", contracts.GithubWorkflowRun)
-	testwait.Until(t, "the reader to act on its connect, with n1 holding its subscriptions", func() (string, bool) {
-		acted := len(clock.Armed()) > 0 || reader.epoch.Load() > 0
+	testwait.Until(t, "the reader's settle to wait on its clock, with n1 holding its subscriptions", func() (string, bool) {
+		settling := len(clock.Armed()) > 0
 		held := !slices.Contains(cluster.WithoutInterest(subject), cluster.Name(0))
-		return fmt.Sprintf("acted on the connect %t, n1 holds the interest %t", acted, held), acted && held
+		return fmt.Sprintf("settling %t, n1 holds the interest %t", settling, held), settling && held
 	})
 	s := reader.Begin(run7)
 	require.Contains(t, cluster.WithoutInterest(subject), cluster.Name(1), "control: n2 heard the reader's subscriptions through frozen routes")
@@ -174,31 +172,4 @@ func TestASettleOfAnEarlierConnectionCommitsNothing(t *testing.T) {
 	require.Len(t, r.lines("reconnected"), 1, "the second reconnect's settle commits once")
 	after := r.reader.Begin(run7)
 	require.True(t, r.reader.Fresh(run7, after, after.At.Add(time.Minute)), "control: a stamp taken once the reader settled")
-}
-
-// startClusterAuthService starts the real auth service on the member at url of a cluster started
-// with keys, listing the reader's account as a cipher entry and reading each platform token
-// unverified (testnatscallout.ReadUnsignedToken): testnatscallout's hub is one server.
-func startClusterAuthService(t *testing.T, url string, keys testnats.CalloutKeys) {
-	t.Helper()
-	dir := t.TempDir()
-	write := func(name, seed string) string {
-		path := filepath.Join(dir, name)
-		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
-		return path
-	}
-	listed, err := config.ParseNATSServices("cipher/-/*="+cipherAccount, identityboot.Settings{})
-	require.NoError(t, err)
-	service, err := natscallout.Start(t.Context(), natscallout.Settings{
-		URLs:     []string{url},
-		SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
-		XKeySeedFile: write("xkey.seed", keys.XKeySeed), Services: listed,
-	}, natscallout.Deps{
-		ServiceToken: testnatscallout.ServiceToken(testnatscallout.ReadUnsignedToken),
-		Log:          slog.New(slog.NewTextHandler(&logtest.Buffer{}, nil)),
-		Metrics:      natscallout.NewMetrics(metrics.New()),
-	})
-	require.NoError(t, err)
-	t.Cleanup(service.Close)
-	require.NoError(t, service.Ready(testwait.Context(t)))
 }

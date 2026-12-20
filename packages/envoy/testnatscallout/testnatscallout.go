@@ -65,8 +65,10 @@ const (
 
 // Hub is a NATS server running in the test process with the real auth service in front of it
 // (Start): every client that is not one of the server's two static users is admitted, or refused,
-// by the service, as the deployed hub's clients are.
+// by the service, as the deployed hub's clients are. The service's own methods (StopService,
+// StartService, ServiceLog, Tokens, Refused) are the hub's.
 type Hub struct {
+	*AuthService
 	url    string
 	server *testnats.Server
 	// adminKey and adminSign are the admin's public key and the signer of its nonce (Admin);
@@ -74,6 +76,12 @@ type Hub struct {
 	// configuration as it admits the admin.
 	adminKey, serviceKey string
 	adminSign            nats.SignatureHandler
+}
+
+// AuthService is the real auth service running in the test process in front of a server the test
+// started with callout keys (StartServiceOn).
+type AuthService struct {
+	url string
 	// log is the service's log, which its reporter writes while a test reads it, and registry
 	// counts its decisions (natscallout.NewMetrics), which a test reads to see why a connection was
 	// refused: the log has only one line a minute of them.
@@ -93,27 +101,16 @@ type Hub struct {
 // Start runs a hub in the test process: callout keys of its own (testnats.NewCalloutKeys), a
 // nats-server with JetStream configured with them (testnats.StartWithCalloutServer) that admits two
 // users by its own configuration, the auth service's and an admin granted every subject both ways
-// (Admin), and sends every other client to the service; and the service itself (natscallout.Start)
-// on the three seeds, each written 0600 under t.TempDir(), listing services, which takes
-// BROKER_NATS_SERVICES' form (config.ParseNATSServices: for example
-// "daemon/-/*=system:serviceaccount:example-ns:example-daemon"), and verifying each platform token
-// with verify, after it records the token (Tokens). The service's log and decision counter are the
-// hub's own (ServiceLog, Refused). Start returns once the service's subscription has reached the
-// server (natscallout.Service.Ready), waiting as long as the test may run (testnats.Context), and
-// the service and the server are closed when the test ends.
+// (Admin), and sends every other client to the service; and the service itself on that server
+// (StartServiceOn), listing services and verifying each platform token with verify. Start returns
+// once the service's subscription has reached the server, and the service and the server are
+// closed when the test ends.
 //
 // The service's Decide and its grants are natscallout's own and cannot be replaced: what a client
 // is admitted to is what the deployed hub admits it to. The broker behind the service introspects
 // no token, so a test presents it no session's credential (a token beside a proof, with no user).
 func Start(t testing.TB, services string, verify Verifier) *Hub {
 	t.Helper()
-	if verify == nil {
-		t.Fatal("testnatscallout: a hub verifies each service token with the test's Verifier, and Start was given none")
-	}
-	listed, err := config.ParseNATSServices(services, identityboot.Settings{})
-	if err != nil {
-		t.Fatalf("testnatscallout: read the services the hub lists: %v", err)
-	}
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, adminKey := testnats.User(t)
 	admin, err := nkeys.FromSeed([]byte(adminSeed))
@@ -123,6 +120,31 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 	everything := []string{">"}
 	server, url := testnats.StartWithCalloutServer(t, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: everything, Subscribe: everything})
+	return &Hub{
+		AuthService: StartServiceOn(t, url, keys, services, verify),
+		url:         url, server: server,
+		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign,
+	}
+}
+
+// StartServiceOn runs the auth service (natscallout.Start) against the server at url, which the
+// test started with keys (testnats.StartWithCalloutServer, or a member of
+// testnats.StartClusterWithCallout's cluster), on the three seeds, each written 0600 under
+// t.TempDir(), listing services, which takes BROKER_NATS_SERVICES' form (config.ParseNATSServices:
+// for example "daemon/-/*=system:serviceaccount:example-ns:example-daemon"), and verifying each
+// platform token with verify, after it records the token (Tokens). Its log and decision counter
+// are its own (ServiceLog, Refused). It returns once the service's subscription has reached the
+// server (natscallout.Service.Ready), waiting as long as the test may run (testnats.Context), and
+// the service is closed when the test ends.
+func StartServiceOn(t testing.TB, url string, keys testnats.CalloutKeys, services string, verify Verifier) *AuthService {
+	t.Helper()
+	if verify == nil {
+		t.Fatal("testnatscallout: the auth service verifies each service token with the test's Verifier, and it was given none")
+	}
+	listed, err := config.ParseNATSServices(services, identityboot.Settings{})
+	if err != nil {
+		t.Fatalf("testnatscallout: read the services the auth service lists: %v", err)
+	}
 	dir := t.TempDir()
 	write := func(name, seed string) string {
 		path := filepath.Join(dir, name)
@@ -131,12 +153,8 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		}
 		return path
 	}
-	log := &logtest.Buffer{}
-	registry := metrics.New()
-	h := &Hub{
-		url: url, server: server,
-		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign,
-		log: log, registry: registry,
+	a := &AuthService{
+		url: url, log: &logtest.Buffer{}, registry: metrics.New(),
 		settings: natscallout.Settings{
 			URLs:     []string{url},
 			SeedFile: write("service.seed", keys.ServiceSeed), IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
@@ -144,18 +162,18 @@ func Start(t testing.TB, services string, verify Verifier) *Hub {
 		},
 	}
 	serviceToken := ServiceToken(verify)
-	h.deps = natscallout.Deps{
+	a.deps = natscallout.Deps{
 		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
-			h.mu.Lock()
-			h.tokens = append(h.tokens, raw)
-			h.mu.Unlock()
+			a.mu.Lock()
+			a.tokens = append(a.tokens, raw)
+			a.mu.Unlock()
 			return serviceToken(ctx, raw)
 		},
-		Log:     slog.New(slog.NewTextHandler(log, nil)),
-		Metrics: natscallout.NewMetrics(registry),
+		Log:     slog.New(slog.NewTextHandler(a.log, nil)),
+		Metrics: natscallout.NewMetrics(a.registry),
 	}
-	h.StartService(t)
-	return h
+	a.StartService(t)
+	return a
 }
 
 // URL is the hub's client URL, the same across every StopServer and StartServer (testnats.Server.URL).
@@ -238,63 +256,63 @@ func (h *Hub) MonitorURL() string { return h.server.MonitorURL() }
 func (h *Hub) ServerLog() string { return h.server.Log() }
 
 // StopService stops the auth service, so the server has nobody to ask about a client and admits
-// none but its two static users until StartService: each other client's CONNECT waits out the
+// none but its static users until StartService: each other client's CONNECT waits out the
 // server's authorization timeout (testnats.CalloutAuthTimeout) and is refused. Stopping a stopped
 // service does nothing.
-func (h *Hub) StopService() {
-	h.mu.Lock()
-	service := h.service
-	h.service = nil
-	h.mu.Unlock()
+func (a *AuthService) StopService() {
+	a.mu.Lock()
+	service := a.service
+	a.service = nil
+	a.mu.Unlock()
 	if service != nil {
 		service.Close()
 	}
 }
 
-// StartService starts the auth service on the hub's keys, services and verifier, closed when the
-// test ends, and returns once its subscription has reached the server, so the next client the
-// server sends it is decided; it waits as long as the test may run. Start calls it; a test calls it
-// again after StopService. Its log and decision counter are the ones the earlier service wrote, so
-// ServiceLog and Refused read across the stop.
-func (h *Hub) StartService(t testing.TB) {
+// StartService starts the auth service on its keys, services and verifier, closed when the test
+// ends, and returns once its subscription has reached the server, so the next client the server
+// sends it is decided; it waits as long as the test may run. StartServiceOn calls it; a test calls
+// it again after StopService. Its log and decision counter are the ones the earlier service wrote,
+// so ServiceLog and Refused read across the stop.
+func (a *AuthService) StartService(t testing.TB) {
 	t.Helper()
-	h.mu.Lock()
-	running := h.service != nil
-	h.mu.Unlock()
+	a.mu.Lock()
+	running := a.service != nil
+	a.mu.Unlock()
 	if running {
-		t.Fatal("testnatscallout: start the hub's auth service while it runs")
+		t.Fatal("testnatscallout: start the auth service while it runs")
 	}
-	service, err := natscallout.Start(t.Context(), h.settings, h.deps)
+	service, err := natscallout.Start(t.Context(), a.settings, a.deps)
 	if err != nil {
 		t.Fatalf("testnatscallout: start the auth service: %v", err)
 	}
 	t.Cleanup(service.Close)
-	h.awaitReady(t, service)
-	h.mu.Lock()
-	h.service = service
-	h.mu.Unlock()
+	a.awaitReady(t, service)
+	a.mu.Lock()
+	a.service = service
+	a.mu.Unlock()
 }
 
 // awaitReady waits, as long as the test may run (testnats.Context), for service's subscription to
 // reach the server.
-func (h *Hub) awaitReady(t testing.TB, service *natscallout.Service) {
+func (a *AuthService) awaitReady(t testing.TB, service *natscallout.Service) {
 	t.Helper()
 	if err := service.Ready(testnats.Context(t)); err != nil {
-		t.Fatalf("testnatscallout: wait for the auth service to subscribe at the hub at %s: %v", h.url, err)
+		t.Fatalf("testnatscallout: wait for the auth service to subscribe at the server at %s: %v", a.url, err)
 	}
 }
 
 // ServiceLog is everything the auth service has logged so far: a line for each kind of refusal,
 // failed answer or drop at most once a minute, each with its first event's detail and never a
 // credential (natscallout.Deps.Log). A test prints it beside a refusal it did not expect.
-func (h *Hub) ServiceLog() string { return h.log.String() }
+func (a *AuthService) ServiceLog() string { return a.log.String() }
 
 // Tokens is each raw token the verifier was given, in the order the service asked it, across every
 // StopService and StartService: a copy, safe to read while the service runs.
-func (h *Hub) Tokens() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return slices.Clone(h.tokens)
+func (a *AuthService) Tokens() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return slices.Clone(a.tokens)
 }
 
 // Refused is how many connections the auth service has refused under label, of every credential
@@ -304,10 +322,10 @@ func (h *Hub) Tokens() []string {
 // service_not_listed, token_not_live or token_too_long. The service counts a decision as it answers
 // it, so a test that has just seen a refusal waits for its count. It may run off the test's
 // goroutine, so a counter line it cannot read is reported with Errorf, never FailNow.
-func (h *Hub) Refused(t testing.TB, label string) int {
+func (a *AuthService) Refused(t testing.TB, label string) int {
 	t.Helper()
 	total := 0
-	for line := range strings.SplitSeq(string(h.registry.Text("broker_nats_callout_decisions_total")), "\n") {
+	for line := range strings.SplitSeq(string(a.registry.Text("broker_nats_callout_decisions_total")), "\n") {
 		if !strings.HasPrefix(line, "broker_nats_callout_decisions_total{") || !strings.Contains(line, `outcome="refused",reason="`+label+`"}`) {
 			continue
 		}

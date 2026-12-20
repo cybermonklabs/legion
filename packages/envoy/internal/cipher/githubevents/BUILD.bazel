@@ -33,9 +33,6 @@ go_test(
     embed = [":githubevents"],
     race = "on",  # keep
     deps = [
-        "//packages/envoy/internal/cipher/config",
-        "//packages/envoy/internal/cipher/identity/boot",
-        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/logtest",
