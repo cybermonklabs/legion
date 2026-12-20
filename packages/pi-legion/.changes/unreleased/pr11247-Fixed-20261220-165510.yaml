@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The `assign_review` tool description no longer asks an architect to assign a new review after every push. An approval GitHub still counts needs no new assignment.
+time: 2026-12-20T16:55:10Z
+custom:
+    Issue: pr11247
