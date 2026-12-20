@@ -263,6 +263,7 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 	if in.oomKills != "" {
 		oom = readOOMReading(in.oomKills)
 		file.OOMKills = &mergebot.OOMKills{Machine: oom.VMStat.rise(), Cgroup: oom.Cgroup.rise()}
+		file.OOMControl = oom.Control
 	}
 	file.Infrastructure = legInfrastructure(verdict, oom)
 	return file
@@ -270,13 +271,16 @@ func failedTargetsFile(in failedTargetsInput) mergebot.FailedTargetsFile {
 
 // oomReading is ci-leg.sh's oom-kills.json: each count of the kernel's out-of-memory kills before
 // and after the ordinary run, the machine's (/proc/vmstat) and the job cgroup's (memory.events),
-// nil where the step could not read it. A file that cannot be read gives every count nil. given
-// says the writer was told where the counts are (--oom-kills), so a count with no reading is
-// missing evidence, not a writer that reads none.
+// nil where the step could not read it, and control, what the planted kill that shows each count
+// can see one did: `ran`, or `not_run (exit N)` where it could not run and the counts are used as
+// read, unproven. A file that cannot be read gives every count nil. given says the writer was told
+// where the counts are (--oom-kills), so a count with no reading is missing evidence, not a writer
+// that reads none.
 type oomReading struct {
-	VMStat oomCounts `json:"vmstat"`
-	Cgroup oomCounts `json:"cgroup"`
-	given  bool
+	VMStat  oomCounts `json:"vmstat"`
+	Cgroup  oomCounts `json:"cgroup"`
+	Control string    `json:"control"`
+	given   bool
 }
 
 type oomCounts struct {

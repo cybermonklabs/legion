@@ -335,9 +335,12 @@ build with an infrastructure class, a spawn a signal ended (exit 128 or more), n
 line. The out-of-memory killer can end the compiler or linker that rules_go's builder runs, and
 the builder then exits 1, as it does for a compile error, so only the kernel's count tells the two
 apart. `ci-leg.sh` reads both counts before and after the run. Before the first reading it plants
-one kill, `tail /dev/zero` in a 32 MiB systemd scope, and a count that kill does not raise by 1
-reads as unread. The scope lies outside the job cgroup, so on a hosted runner the job cgroup's
-count reads as unread, and the machine's count is the one that decides. The step logs whether
+one kill, `tail /dev/zero` in a 32 MiB systemd scope. Where the kill ran, a count it does not raise
+by 1 reads as unread. Where it cannot run, as in test-browser's job container, which has no
+systemd, the counts are used as read, and the file records `oom_control: not_run (exit N)` beside
+them: that count is the same kernel counter that the other legs prove each run. The scope lies
+outside the job cgroup, so on a hosted runner the job cgroup's count reads as unread, and the
+machine's count is the one that decides. The step logs whether
 systemd-oomd or earlyoom runs, since their kills raise neither count. The out-of-memory counts
 mark no file whose failures are all failed tests: R5 names the member a failed test reaches. A
 test that the out-of-memory killer ends directly still names the member whose change reaches it.

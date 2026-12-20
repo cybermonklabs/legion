@@ -86,6 +86,9 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     file infrastructure: such a kill can end the compiler or linker that rules_go's builder runs,
 //     and the builder then exits 1, as it does for a compile error. Absent from a file of a writer
 //     that read no counts.
+//   - oom_control: what the leg's planted kill, which shows each count can see one, did: `ran`, or
+//     `not_run (exit N)` where it could not run (a job container has no systemd) and the counts are
+//     used as read, unproven. Where it ran, a count it did not raise reads as null.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose
 //     change can change every target's actions: a path whose base name is one of global_names, or
 //     ends in one of global_suffixes (Bazel's own configuration, the Starlark files that define
@@ -123,6 +126,7 @@ type FailedTargetsFile struct {
 	Reason         string         `json:"reason,omitempty"`
 	Infrastructure string         `json:"infrastructure,omitempty"`
 	OOMKills       *OOMKills      `json:"oom_kills,omitempty"`
+	OOMControl     string         `json:"oom_control,omitempty"`
 	GlobalNames    []string       `json:"global_names"`
 	GlobalSuffixes []string       `json:"global_suffixes"`
 	GlobalDirs     []string       `json:"global_dirs"`
