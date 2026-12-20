@@ -35,6 +35,13 @@ func (s *byteSource) intn(n int) int {
 
 func (s *byteSource) done() bool { return s.i >= len(s.b) }
 
+// The fixed seeds the comparison and the pair check run, so each run sees the same events.
+const (
+	seedBase  uint64 = 9156
+	seedCount        = 600
+	runLength        = 80
+)
+
 func seeded(seed uint64) source { return randSource{rand.New(rand.NewPCG(seed, 9156))} }
 
 // run is a start state and the events a driver could feed to Step after it.
@@ -103,6 +110,10 @@ func (g *gen) next() {
 		g.answer(e)
 	case choice < 13:
 		g.add(agentsession.Input{Seq: g.nextSeq(), Wake: g.src.intn(4) != 0})
+	case choice == 13 && g.src.intn(4) == 0:
+		g.add(agentsession.LimitReached{Turn: g.s.Turn})
+	case choice == 13 && g.src.intn(12) == 0:
+		g.add(agentsession.CloseRequested{Seq: g.nextSeq()})
 	case choice == 13:
 		g.add(agentsession.CancelRequested{Seq: g.nextSeq()})
 	case choice == 14:
@@ -145,7 +156,7 @@ func (g *gen) answer(e agentsession.Effect) {
 		}
 		g.add(r)
 	case agentsession.PlanTool:
-		g.add(agentsession.ToolPlanned{Seq: g.nextSeq(), Call: e.Call})
+		g.add(agentsession.ToolPlanned{Seq: g.nextSeq(), Call: e.Call, EndsTurn: g.src.intn(6) == 0})
 	case agentsession.RunTool:
 		if g.src.intn(6) == 0 {
 			// A before-tool hook refused the call: it ends with a result and never starts.
@@ -219,7 +230,7 @@ func (g *gen) junk() {
 	case 5:
 		g.add(agentsession.CancelApplied{Seq: seq, Turn: g.s.Turn})
 	case 6:
-		g.add(agentsession.TurnEnded{Seq: seq, Turn: g.s.Turn, Code: agentsession.TurnCode(g.src.intn(8))})
+		g.add(agentsession.TurnEnded{Seq: seq, Turn: g.s.Turn, Code: agentsession.TurnCode(g.src.intn(9))})
 	case 7:
 		g.add(agentsession.Checkpoint{Seq: seq, CoversTo: int64(g.src.intn(int(g.seq) + 1))})
 	default:

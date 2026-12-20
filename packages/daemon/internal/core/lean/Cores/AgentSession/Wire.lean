@@ -38,9 +38,10 @@ instance : Wire CancelState := enumWire
   (by intro a; cases a <;> decide)
 
 instance : Wire SessionState := enumWire
-  (fun | .active => 0 | .ending => 1 | .publishing => 2 | .closed => 3)
-  (fun i => if i = 0 then some .active else if i = 1 then some .ending
-    else if i = 2 then some .publishing else if i = 3 then some .closed else none)
+  (fun | .active => 0 | .closing => 1 | .ending => 2 | .publishing => 3 | .closed => 4)
+  (fun i => if i = 0 then some .active else if i = 1 then some .closing
+    else if i = 2 then some .ending else if i = 3 then some .publishing
+    else if i = 4 then some .closed else none)
   (by intro a; cases a <;> decide)
 
 instance : Wire CallStatus := enumWire
@@ -64,11 +65,12 @@ instance : Wire ResultStatus := enumWire
 
 instance : Wire TurnCode := enumWire
   (fun | .done => 0 | .cancelled => 1 | .busy => 2 | .costLimit => 3 | .contextOverflow => 4
-       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7)
+       | .modelRefused => 5 | .providerError => 6 | .refusedLoop => 7 | .closed => 8)
   (fun i => if i = 0 then some .done else if i = 1 then some .cancelled
     else if i = 2 then some .busy else if i = 3 then some .costLimit
     else if i = 4 then some .contextOverflow else if i = 5 then some .modelRefused
-    else if i = 6 then some .providerError else if i = 7 then some .refusedLoop else none)
+    else if i = 6 then some .providerError else if i = 7 then some .refusedLoop
+    else if i = 8 then some .closed else none)
   (by intro a; cases a <;> decide)
 
 instance : Wire Fault := enumWire
@@ -82,7 +84,7 @@ instance : Wire Fault := enumWire
 
 instance : Wire Call where
   put x rest := Wire.put x.id <| Wire.put x.placement <| Wire.put x.turn <| Wire.put x.status <|
-    Wire.put x.opened <| Wire.put x.closed rest
+    Wire.put x.opened <| Wire.put x.closed <| Wire.put x.endsTurn rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (placement, bs) ← Wire.get bs
@@ -90,7 +92,8 @@ instance : Wire Call where
     let (status, bs) ← Wire.get bs
     let (opened, bs) ← Wire.get bs
     let (closed, bs) ← Wire.get bs
-    pure (⟨id, placement, turn, status, opened, closed⟩, bs)
+    let (endsTurn, bs) ← Wire.get bs
+    pure (⟨id, placement, turn, status, opened, closed, endsTurn⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ToolCall where
@@ -103,7 +106,8 @@ instance : Wire ToolCall where
 
 instance : Wire State where
   put x rest := Wire.put x.seq <| Wire.put x.parent <| Wire.put x.turn <| Wire.put x.phase <|
-    Wire.put x.code <| Wire.put x.step <| Wire.put x.calling <| Wire.put x.cancel <|
+    Wire.put x.code <| Wire.put x.endedBy <| Wire.put x.step <| Wire.put x.calling <|
+    Wire.put x.cancel <|
     Wire.put x.taken <| Wire.put x.waiting <| Wire.put x.calls <| Wire.put x.floor <|
     Wire.put x.compacting <| Wire.put x.method <| Wire.put x.coversTo <| Wire.put x.session <|
     Wire.put x.endCode <| Wire.put x.lost rest
@@ -113,6 +117,7 @@ instance : Wire State where
     let (turn, bs) ← Wire.get bs
     let (phase, bs) ← Wire.get bs
     let (code, bs) ← Wire.get bs
+    let (endedBy, bs) ← Wire.get bs
     let (step, bs) ← Wire.get bs
     let (calling, bs) ← Wire.get bs
     let (cancel, bs) ← Wire.get bs
@@ -126,8 +131,8 @@ instance : Wire State where
     let (session, bs) ← Wire.get bs
     let (endCode, bs) ← Wire.get bs
     let (lost, bs) ← Wire.get bs
-    pure (⟨seq, parent, turn, phase, code, step, calling, cancel, taken, waiting, calls, floor,
-      compacting, method, coversTo, session, endCode, lost⟩, bs)
+    pure (⟨seq, parent, turn, phase, code, endedBy, step, calling, cancel, taken, waiting, calls,
+      floor, compacting, method, coversTo, session, endCode, lost⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 /-- A constructor's number, written as an `Int64` in front of its fields. -/
@@ -140,7 +145,7 @@ instance : Wire Event where
     | .turnStarted q t => tag 2 <| Wire.put q <| Wire.put t rest
     | .reply q t k c f u => tag 3 <| Wire.put q <| Wire.put t <| Wire.put k <| Wire.put c <|
         Wire.put f <| Wire.put u rest
-    | .toolPlanned q c => tag 4 <| Wire.put q <| Wire.put c rest
+    | .toolPlanned q c e => tag 4 <| Wire.put q <| Wire.put c <| Wire.put e rest
     | .toolStarted q c => tag 5 <| Wire.put q <| Wire.put c rest
     | .toolResult q c st => tag 6 <| Wire.put q <| Wire.put c <| Wire.put st rest
     | .cancelRequested q => tag 7 <| Wire.put q rest
@@ -153,6 +158,8 @@ instance : Wire Event where
     | .recovered l x m => tag 14 <| Wire.put l <| Wire.put x <| Wire.put m rest
     | .contextFull m => tag 15 <| Wire.put m rest
     | .compactFailed => tag 16 rest
+    | .closeRequested q => tag 17 <| Wire.put q rest
+    | .limitReached t => tag 18 <| Wire.put t rest
   get bs := match Wire.get (α := Int64) bs with
     | some (i, bs) =>
       if i = 0 then do
@@ -177,7 +184,8 @@ instance : Wire Event where
       else if i = 4 then do
         let (q, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
-        pure (.toolPlanned q c, bs)
+        let (e, bs) ← Wire.get bs
+        pure (.toolPlanned q c e, bs)
       else if i = 5 then do
         let (q, bs) ← Wire.get bs
         let (c, bs) ← Wire.get bs
@@ -220,6 +228,12 @@ instance : Wire Event where
         let (m, bs) ← Wire.get bs
         pure (.contextFull m, bs)
       else if i = 16 then pure (.compactFailed, bs)
+      else if i = 17 then do
+        let (q, bs) ← Wire.get bs
+        pure (.closeRequested q, bs)
+      else if i = 18 then do
+        let (t, bs) ← Wire.get bs
+        pure (.limitReached t, bs)
       else none
     | none => none
   get_put x rest := by cases x <;> simp [tag, bind, Option.bind]
@@ -234,10 +248,11 @@ instance : Wire Effect where
     | .applyCancel t k => tag 5 <| Wire.put t <| Wire.put k rest
     | .markMayHaveRun c => tag 6 <| Wire.put c rest
     | .attach c => tag 7 <| Wire.put c rest
-    | .endTurn c i => tag 8 <| Wire.put c <| Wire.put i rest
+    | .endTurn c i b => tag 8 <| Wire.put c <| Wire.put i <| Wire.put b rest
     | .compact m b => tag 9 <| Wire.put m <| Wire.put b rest
     | .endSession c => tag 10 <| Wire.put c rest
     | .publishChildEnd p => tag 11 <| Wire.put p rest
+    | .compactSkipped r => tag 12 <| Wire.put r rest
   get bs := match Wire.get (α := Int64) bs with
     | some (i, bs) =>
       if i = 0 then do
@@ -271,7 +286,8 @@ instance : Wire Effect where
       else if i = 8 then do
         let (c, bs) ← Wire.get bs
         let (i, bs) ← Wire.get bs
-        pure (.endTurn c i, bs)
+        let (b, bs) ← Wire.get bs
+        pure (.endTurn c i b, bs)
       else if i = 9 then do
         let (m, bs) ← Wire.get bs
         let (b, bs) ← Wire.get bs
@@ -282,6 +298,9 @@ instance : Wire Effect where
       else if i = 11 then do
         let (p, bs) ← Wire.get bs
         pure (.publishChildEnd p, bs)
+      else if i = 12 then do
+        let (r, bs) ← Wire.get bs
+        pure (.compactSkipped r, bs)
       else none
     | none => none
   get_put x rest := by cases x <;> simp [tag, bind, Option.bind]
@@ -330,18 +349,20 @@ instance : Mark Fault := ⟨fun _ a => a⟩
 
 instance : Mark Call where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.placement, Mark.mark (p + 3) x.turn,
-    Mark.mark (p + 4) x.status, Mark.mark (p + 5) x.opened, Mark.mark (p + 6) x.closed⟩
+    Mark.mark (p + 4) x.status, Mark.mark (p + 5) x.opened, Mark.mark (p + 6) x.closed,
+    Mark.mark (p + 7) x.endsTurn⟩
 
 instance : Mark ToolCall where
   mark p x := ⟨Mark.mark (p + 1) x.id, Mark.mark (p + 2) x.placement⟩
 
 instance : Mark State where
   mark p x := ⟨Mark.mark (p + 1) x.seq, Mark.mark (p + 2) x.parent, Mark.mark (p + 3) x.turn,
-    Mark.mark (p + 4) x.phase, Mark.mark (p + 5) x.code, Mark.mark (p + 6) x.step,
-    Mark.mark (p + 7) x.calling, Mark.mark (p + 8) x.cancel, Mark.mark (p + 9) x.taken,
-    Mark.mark (p + 10) x.waiting, Mark.mark (p + 11) x.calls, Mark.mark (p + 12) x.floor,
-    Mark.mark (p + 13) x.compacting, Mark.mark (p + 14) x.method, Mark.mark (p + 15) x.coversTo,
-    Mark.mark (p + 16) x.session, Mark.mark (p + 17) x.endCode, Mark.mark (p + 18) x.lost⟩
+    Mark.mark (p + 4) x.phase, Mark.mark (p + 5) x.code, Mark.mark (p + 6) x.endedBy,
+    Mark.mark (p + 7) x.step, Mark.mark (p + 8) x.calling, Mark.mark (p + 9) x.cancel,
+    Mark.mark (p + 10) x.taken, Mark.mark (p + 11) x.waiting, Mark.mark (p + 12) x.calls,
+    Mark.mark (p + 13) x.floor, Mark.mark (p + 14) x.compacting, Mark.mark (p + 15) x.method,
+    Mark.mark (p + 16) x.coversTo, Mark.mark (p + 17) x.session, Mark.mark (p + 18) x.endCode,
+    Mark.mark (p + 19) x.lost⟩
 
 /-- A constructor's fields are marked as a record's: its first field at `p + 1`. -/
 instance : Mark Event where
@@ -351,7 +372,8 @@ instance : Mark Event where
     | .turnStarted q t => .turnStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) t)
     | .reply q t k c f u => .reply (Mark.mark (p + 1) q) (Mark.mark (p + 2) t) (Mark.mark (p + 3) k)
         (Mark.mark (p + 4) c) (Mark.mark (p + 5) f) (Mark.mark (p + 6) u)
-    | .toolPlanned q c => .toolPlanned (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
+    | .toolPlanned q c e =>
+      .toolPlanned (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) e)
     | .toolStarted q c => .toolStarted (Mark.mark (p + 1) q) (Mark.mark (p + 2) c)
     | .toolResult q c st => .toolResult (Mark.mark (p + 1) q) (Mark.mark (p + 2) c) (Mark.mark (p + 3) st)
     | .cancelRequested q => .cancelRequested (Mark.mark (p + 1) q)
@@ -364,6 +386,8 @@ instance : Mark Event where
     | .recovered l x m => .recovered (Mark.mark (p + 1) l) (Mark.mark (p + 2) x) (Mark.mark (p + 3) m)
     | .contextFull m => .contextFull (Mark.mark (p + 1) m)
     | .compactFailed => .compactFailed
+    | .closeRequested q => .closeRequested (Mark.mark (p + 1) q)
+    | .limitReached t => .limitReached (Mark.mark (p + 1) t)
 
 instance : Mark Effect where
   mark p
@@ -375,10 +399,11 @@ instance : Mark Effect where
     | .applyCancel t k => .applyCancel (Mark.mark (p + 1) t) (Mark.mark (p + 2) k)
     | .markMayHaveRun c => .markMayHaveRun (Mark.mark (p + 1) c)
     | .attach c => .attach (Mark.mark (p + 1) c)
-    | .endTurn c i => .endTurn (Mark.mark (p + 1) c) (Mark.mark (p + 2) i)
+    | .endTurn c i b => .endTurn (Mark.mark (p + 1) c) (Mark.mark (p + 2) i) (Mark.mark (p + 3) b)
     | .compact m b => .compact (Mark.mark (p + 1) m) (Mark.mark (p + 2) b)
     | .endSession c => .endSession (Mark.mark (p + 1) c)
     | .publishChildEnd a => .publishChildEnd (Mark.mark (p + 1) a)
+    | .compactSkipped r => .compactSkipped (Mark.mark (p + 1) r)
 
 /-! ## Each instance's law, by name -/
 

@@ -20,12 +20,12 @@ def stepNoKill (s : State) (e : Event) : State × List Effect :=
 def running : State :=
   { (default : State) with
     seq := 5, turn := 1, phase := .running, step := 1, taken := [1],
-    calls := [⟨"a", .executor, 1, .started, 3, 0⟩] }
+    calls := [⟨"a", .executor, 1, .started, 3, 0, false⟩] }
 
 theorem breaks_cancelKillsRunning : ¬ CancelKillsRunning stepNoKill := by
   intro h
   have := (h.1 running 6 (by decide) (by decide) (Or.inr (by decide)) (by decide)).1
-    ⟨"a", .executor, 1, .started, 3, 0⟩ (by decide) (by decide)
+    ⟨"a", .executor, 1, .started, 3, 0, false⟩ (by decide) (by decide)
   revert this
   decide
 

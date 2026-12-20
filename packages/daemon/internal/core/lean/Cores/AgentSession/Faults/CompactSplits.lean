@@ -17,12 +17,13 @@ def stepCompactAll (s : State) (e : Event) : State × List Effect :=
 
 /-- A reply at seq 3 whose call is planned and has no result. -/
 def openCall : List Event :=
-  [.input 1 true, .turnStarted 2 1, .reply 3 1 1 [⟨"a", .executor⟩] false .none, .toolPlanned 4 "a"]
+  [.input 1 true, .turnStarted 2 1, .reply 3 1 1 [⟨"a", .executor⟩] false .none,
+    .toolPlanned 4 "a" false]
 
 theorem breaks_checkpointKeepsPairs : ¬ CheckpointKeepsPairs stepCompactAll := by
   intro h
-  have := (h (runWith step default openCall).1 (.contextFull "shake") "shake" 4 (by decide)).2
-    ⟨"a", .executor, 1, .planned, 3, 0⟩ (by decide)
+  have := (h.1 (runWith step default openCall).1 (.contextFull "shake") "shake" 4 (by decide)).2
+    ⟨"a", .executor, 1, .planned, 3, 0, false⟩ (by decide)
   revert this
   decide
 

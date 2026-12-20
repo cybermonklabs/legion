@@ -39,6 +39,8 @@ const (
 	tagRecovered
 	tagContextFull
 	tagCompactFailed
+	tagCloseRequested
+	tagLimitReached
 )
 
 const (
@@ -54,6 +56,7 @@ const (
 	tagCompact
 	tagEndSession
 	tagPublishChildEnd
+	tagCompactSkipped
 )
 
 func EncodeEvent(e agentsession.Event) []byte {
@@ -85,18 +88,19 @@ func PutCall(w *leancodec.Writer, c agentsession.Call) {
 	w.Int64(int64(c.Status))
 	w.Int64(c.Opened)
 	w.Int64(c.Closed)
+	w.Bool(c.EndsTurn)
 }
 
 func GetCall(r *leancodec.Reader) agentsession.Call {
 	return agentsession.Call{ID: agentsession.CallID(r.String()),
 		Placement: agentsession.Placement(r.Int64()), Turn: r.Int64(),
-		Status: agentsession.CallStatus(r.Int64()), Opened: r.Int64(), Closed: r.Int64()}
+		Status: agentsession.CallStatus(r.Int64()), Opened: r.Int64(), Closed: r.Int64(), EndsTurn: r.Bool()}
 }
 
 func MarkCall(p int64, c agentsession.Call) agentsession.Call {
 	return agentsession.Call{ID: agentsession.CallID(leancodec.MarkString(p+1, string(c.ID))), Placement: c.Placement,
 		Turn: leancodec.MarkInt64(p+3, c.Turn), Status: c.Status, Opened: leancodec.MarkInt64(p+5, c.Opened),
-		Closed: leancodec.MarkInt64(p+6, c.Closed)}
+		Closed: leancodec.MarkInt64(p+6, c.Closed), EndsTurn: leancodec.MarkBool(p+7, c.EndsTurn)}
 }
 
 func PutToolCall(w *leancodec.Writer, c agentsession.ToolCall) {
@@ -133,6 +137,7 @@ func PutState(w *leancodec.Writer, s agentsession.State) {
 	w.Int64(s.Turn)
 	w.Int64(int64(s.Phase))
 	w.Int64(int64(s.Code))
+	w.String(string(s.EndedBy))
 	w.Int64(s.Step)
 	w.Bool(s.Calling)
 	w.Int64(int64(s.Cancel))
@@ -155,6 +160,7 @@ func GetState(r *leancodec.Reader) agentsession.State {
 		Turn:       r.Int64(),
 		Phase:      agentsession.Phase(r.Int64()),
 		Code:       agentsession.TurnCode(r.Int64()),
+		EndedBy:    agentsession.CallID(r.String()),
 		Step:       r.Int64(),
 		Calling:    r.Bool(),
 		Cancel:     agentsession.CancelState(r.Int64()),
@@ -178,19 +184,20 @@ func MarkState(p int64, s agentsession.State) agentsession.State {
 		Turn:       leancodec.MarkInt64(p+3, s.Turn),
 		Phase:      s.Phase,
 		Code:       s.Code,
-		Step:       leancodec.MarkInt64(p+6, s.Step),
-		Calling:    leancodec.MarkBool(p+7, s.Calling),
+		EndedBy:    markID(p+6, s.EndedBy),
+		Step:       leancodec.MarkInt64(p+7, s.Step),
+		Calling:    leancodec.MarkBool(p+8, s.Calling),
 		Cancel:     s.Cancel,
-		Taken:      leancodec.MarkList(p+9, s.Taken, markInt),
-		Waiting:    leancodec.MarkList(p+10, s.Waiting, markInt),
-		Calls:      leancodec.MarkList(p+11, s.Calls, MarkCall),
-		Floor:      leancodec.MarkInt64(p+12, s.Floor),
-		Compacting: leancodec.MarkBool(p+13, s.Compacting),
-		Method:     leancodec.MarkString(p+14, s.Method),
-		CoversTo:   leancodec.MarkInt64(p+15, s.CoversTo),
+		Taken:      leancodec.MarkList(p+10, s.Taken, markInt),
+		Waiting:    leancodec.MarkList(p+11, s.Waiting, markInt),
+		Calls:      leancodec.MarkList(p+12, s.Calls, MarkCall),
+		Floor:      leancodec.MarkInt64(p+13, s.Floor),
+		Compacting: leancodec.MarkBool(p+14, s.Compacting),
+		Method:     leancodec.MarkString(p+15, s.Method),
+		CoversTo:   leancodec.MarkInt64(p+16, s.CoversTo),
 		Session:    s.Session,
 		EndCode:    s.EndCode,
-		Lost:       leancodec.MarkBool(p+18, s.Lost),
+		Lost:       leancodec.MarkBool(p+19, s.Lost),
 	}
 }
 
@@ -219,6 +226,7 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.Int64(tagToolPlanned)
 		w.Int64(e.Seq)
 		w.String(string(e.Call))
+		w.Bool(e.EndsTurn)
 	case agentsession.ToolStarted:
 		w.Int64(tagToolStarted)
 		w.Int64(e.Seq)
@@ -263,6 +271,12 @@ func PutEvent(w *leancodec.Writer, e agentsession.Event) {
 		w.String(e.Method)
 	case agentsession.CompactFailed:
 		w.Int64(tagCompactFailed)
+	case agentsession.CloseRequested:
+		w.Int64(tagCloseRequested)
+		w.Int64(e.Seq)
+	case agentsession.LimitReached:
+		w.Int64(tagLimitReached)
+		w.Int64(e.Turn)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the event %T", e))
 	}
@@ -280,7 +294,7 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 		return agentsession.Reply{Seq: r.Int64(), Turn: r.Int64(), Step: r.Int64(),
 			Calls: leancodec.ReadList(r, GetToolCall), Final: r.Bool(), Fault: agentsession.Fault(r.Int64())}
 	case tagToolPlanned:
-		return agentsession.ToolPlanned{Seq: r.Int64(), Call: getID(r)}
+		return agentsession.ToolPlanned{Seq: r.Int64(), Call: getID(r), EndsTurn: r.Bool()}
 	case tagToolStarted:
 		return agentsession.ToolStarted{Seq: r.Int64(), Call: getID(r)}
 	case tagToolResult:
@@ -307,6 +321,10 @@ func GetEvent(r *leancodec.Reader) agentsession.Event {
 		return agentsession.ContextFull{Method: r.String()}
 	case tagCompactFailed:
 		return agentsession.CompactFailed{}
+	case tagCloseRequested:
+		return agentsession.CloseRequested{Seq: r.Int64()}
+	case tagLimitReached:
+		return agentsession.LimitReached{Turn: r.Int64()}
 	}
 	return nil
 }
@@ -325,7 +343,7 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 		return agentsession.Reply{Seq: mi(p+1, e.Seq), Turn: mi(p+2, e.Turn), Step: mi(p+3, e.Step),
 			Calls: leancodec.MarkList(p+4, e.Calls, MarkToolCall), Final: leancodec.MarkBool(p+5, e.Final), Fault: e.Fault}
 	case agentsession.ToolPlanned:
-		return agentsession.ToolPlanned{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call)}
+		return agentsession.ToolPlanned{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call), EndsTurn: leancodec.MarkBool(p+3, e.EndsTurn)}
 	case agentsession.ToolStarted:
 		return agentsession.ToolStarted{Seq: mi(p+1, e.Seq), Call: markID(p+2, e.Call)}
 	case agentsession.ToolResult:
@@ -347,6 +365,10 @@ func MarkEvent(p int64, e agentsession.Event) agentsession.Event {
 			Exited: leancodec.MarkList(p+2, e.Exited, markID), Missing: leancodec.MarkList(p+3, e.Missing, markID)}
 	case agentsession.ContextFull:
 		return agentsession.ContextFull{Method: ms(p+1, e.Method)}
+	case agentsession.CloseRequested:
+		return agentsession.CloseRequested{Seq: mi(p+1, e.Seq)}
+	case agentsession.LimitReached:
+		return agentsession.LimitReached{Turn: mi(p+1, e.Turn)}
 	}
 	return e
 }
@@ -385,6 +407,7 @@ func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 		w.Int64(tagEndTurn)
 		w.Int64(int64(e.Code))
 		leancodec.List(w, e.Inputs, putInt)
+		w.String(string(e.EndedBy))
 	case agentsession.Compact:
 		w.Int64(tagCompact)
 		w.String(e.Method)
@@ -395,6 +418,9 @@ func PutEffect(w *leancodec.Writer, e agentsession.Effect) {
 	case agentsession.PublishChildEnd:
 		w.Int64(tagPublishChildEnd)
 		w.String(e.Parent)
+	case agentsession.CompactSkipped:
+		w.Int64(tagCompactSkipped)
+		w.String(e.Reason)
 	default:
 		panic(fmt.Sprintf("leancopy: no encoding of the effect %T", e))
 	}
@@ -420,13 +446,15 @@ func GetEffect(r *leancodec.Reader) agentsession.Effect {
 		return agentsession.Attach{Call: getID(r)}
 	case tagEndTurn:
 		return agentsession.EndTurn{Code: agentsession.TurnCode(r.Int64()),
-			Inputs: leancodec.ReadList(r, getInt)}
+			Inputs: leancodec.ReadList(r, getInt), EndedBy: getID(r)}
 	case tagCompact:
 		return agentsession.Compact{Method: r.String(), CoversTo: r.Int64()}
 	case tagEndSession:
 		return agentsession.EndSession{Code: agentsession.TurnCode(r.Int64())}
 	case tagPublishChildEnd:
 		return agentsession.PublishChildEnd{Parent: r.String()}
+	case tagCompactSkipped:
+		return agentsession.CompactSkipped{Reason: r.String()}
 	}
 	return nil
 }
@@ -452,13 +480,16 @@ func MarkEffect(p int64, e agentsession.Effect) agentsession.Effect {
 	case agentsession.Attach:
 		return agentsession.Attach{Call: markID(p+1, e.Call)}
 	case agentsession.EndTurn:
-		return agentsession.EndTurn{Code: e.Code, Inputs: leancodec.MarkList(p+2, e.Inputs, markInt)}
+		return agentsession.EndTurn{Code: e.Code, Inputs: leancodec.MarkList(p+2, e.Inputs, markInt),
+			EndedBy: markID(p+3, e.EndedBy)}
 	case agentsession.Compact:
 		return agentsession.Compact{Method: ms(p+1, e.Method), CoversTo: mi(p+2, e.CoversTo)}
 	case agentsession.EndSession:
 		return e
 	case agentsession.PublishChildEnd:
 		return agentsession.PublishChildEnd{Parent: ms(p+1, e.Parent)}
+	case agentsession.CompactSkipped:
+		return agentsession.CompactSkipped{Reason: ms(p+1, e.Reason)}
 	}
 	return e
 }

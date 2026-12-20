@@ -18,7 +18,7 @@ deriving DecidableEq, Repr, Inhabited
 
 /-- Go's `SessionOpen` is `active` here: `open` is a keyword. -/
 inductive SessionState where
-  | active | ending | publishing | closed
+  | active | closing | ending | publishing | closed
 deriving DecidableEq, Repr, Inhabited
 
 inductive CallStatus where
@@ -35,6 +35,7 @@ deriving DecidableEq, Repr, Inhabited
 
 inductive TurnCode where
   | done | cancelled | busy | costLimit | contextOverflow | modelRefused | providerError | refusedLoop
+  | closed
 deriving DecidableEq, Repr, Inhabited
 
 inductive Fault where
@@ -57,6 +58,7 @@ structure Call where
   status : CallStatus
   opened : Int64
   closed : Int64
+  endsTurn : Bool
 deriving DecidableEq, Repr, Inhabited
 
 structure ToolCall where
@@ -70,6 +72,7 @@ structure State where
   turn : Int64
   phase : Phase
   code : TurnCode
+  endedBy : String
   step : Int64
   calling : Bool
   cancel : CancelState
@@ -90,7 +93,7 @@ inductive Event where
   | input (seq : Int64) (wake : Bool)
   | turnStarted (seq turn : Int64)
   | reply (seq turn step : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault)
-  | toolPlanned (seq : Int64) (call : String)
+  | toolPlanned (seq : Int64) (call : String) (endsTurn : Bool)
   | toolStarted (seq : Int64) (call : String)
   | toolResult (seq : Int64) (call : String) (status : ResultStatus)
   | cancelRequested (seq : Int64)
@@ -103,6 +106,8 @@ inductive Event where
   | recovered (live exited missing : List String)
   | contextFull (method : String)
   | compactFailed
+  | closeRequested (seq : Int64)
+  | limitReached (turn : Int64)
 deriving DecidableEq, Repr, Inhabited
 
 inductive Effect where
@@ -114,10 +119,11 @@ inductive Effect where
   | applyCancel (turn : Int64) (kill : List String)
   | markMayHaveRun (call : String)
   | attach (call : String)
-  | endTurn (code : TurnCode) (inputs : List Int64)
+  | endTurn (code : TurnCode) (inputs : List Int64) (endedBy : String)
   | compact (method : String) (coversTo : Int64)
   | endSession (code : TurnCode)
   | publishChildEnd (parent : String)
+  | compactSkipped (reason : String)
 deriving DecidableEq, Repr, Inhabited
 
 structure Head where

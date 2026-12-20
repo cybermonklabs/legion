@@ -45,8 +45,11 @@ def callModel (s : State) : State × List Effect :=
   ({ s with step := s.step + 1, calling := true, taken := s.taken ++ s.waiting, waiting := [] },
     [.callModel s.turn (s.step + 1)])
 
-def endTurn (s : State) (code : TurnCode) : State × List Effect :=
-  ({ s with phase := .ending, code := code, calling := false }, [.endTurn code s.taken])
+/-- Ends the turn with `code`, by the result of call `endedBy`, or by nothing where it is `""`
+(Go's `endTurn` and `endTurnBy`). -/
+def endTurn (s : State) (code : TurnCode) (endedBy : String := "") : State × List Effect :=
+  ({ s with phase := .ending, code := code, endedBy := endedBy, calling := false },
+    [.endTurn code s.taken endedBy])
 
 def input (s : State) (q : Int64) (wake : Bool) : State × List Effect :=
   if !wake || s.session != .active then (s, [])
@@ -55,7 +58,7 @@ def input (s : State) (q : Int64) (wake : Bool) : State × List Effect :=
 
 def turnStarted (s : State) (t : Int64) : State × List Effect :=
   if s.phase == .starting && t == s.turn then
-    if s.cancel != .none then endTurn { s with phase := .running } .cancelled
+    if s.cancel != .none then endTurn { s with phase := .running } s.code
     else callModel { s with phase := .running }
   else (s, [])
 
@@ -65,9 +68,9 @@ def addCalls (turn q : Int64) : List Call → List ToolCall → List Call × Lis
   | calls, tc :: rest =>
     if known calls tc.id then addCalls turn q calls rest
     else
-      ((addCalls turn q (calls ++ [⟨tc.id, tc.placement, turn, .planning, q, 0⟩]) rest).1,
+      ((addCalls turn q (calls ++ [⟨tc.id, tc.placement, turn, .planning, q, 0, false⟩]) rest).1,
         .planTool tc.id tc.placement ::
-          (addCalls turn q (calls ++ [⟨tc.id, tc.placement, turn, .planning, q, 0⟩]) rest).2)
+          (addCalls turn q (calls ++ [⟨tc.id, tc.placement, turn, .planning, q, 0, false⟩]) rest).2)
 
 def reply (s : State) (q t k : Int64) (calls : List ToolCall) (final : Bool) (fault : Fault) :
     State × List Effect :=
@@ -80,16 +83,17 @@ def reply (s : State) (q t k : Int64) (calls : List ToolCall) (final : Bool) (fa
     else endTurn { s with calling := false } .done
   else (s, [])
 
-def toolPlanned (s : State) (id : String) : State × List Effect :=
+def toolPlanned (s : State) (id : String) (endsTurn : Bool) : State × List Effect :=
   if hasStatus s.calls id .planning then
     ({ s with calls := s.calls.map fun c =>
-        if c.id == id && c.status == .planning then { c with status := .planned } else c },
+        if c.id == id && c.status == .planning then { c with status := .planned, endsTurn := endsTurn }
+        else c },
       if s.cancel == .none && mayRun s.calls id then [.runTool id] else [])
   else (s, [])
 
 /-- A call the state holds no reply of, remembered as done, so no later reply runs it. -/
 def tombstone (s : State) (id : String) (q : Int64) : Call :=
-  ⟨id, .executor, s.turn, .done, q, q⟩
+  ⟨id, .executor, s.turn, .done, q, q, false⟩
 
 def toolStarted (s : State) (id : String) (q : Int64) : State :=
   if known s.calls id then
@@ -99,11 +103,18 @@ def toolStarted (s : State) (id : String) (q : Int64) : State :=
         else c }
   else { s with calls := s.calls ++ [tombstone s id q] }
 
-/-- The running turn moves on once it waits on nothing: its next model call, or its end under a
-cancel. -/
+/-- The first call of the turn whose result is in and ends the turn. -/
+def endsBy (calls : List Call) (turn : Int64) : Option String :=
+  (calls.find? fun c => c.turn == turn && c.endsTurn && c.status == .done).map (·.id)
+
+/-- The running turn moves on once it waits on nothing: its end under a cancel or a limit, its end
+by a call that ends the turn, or else its next model call. -/
 def afterClose (s : State) : State × List Effect :=
   if s.phase == .running && !s.calling && !anyOpen s.calls then
-    if s.cancel != .none then endTurn s .cancelled else callModel s
+    if s.cancel != .none then endTurn s s.code
+    else match endsBy s.calls s.turn with
+      | some id => endTurn s .done id
+      | none => callModel s
   else (s, [])
 
 def toolResult (s : State) (id : String) (q : Int64) : State × List Effect :=
@@ -115,11 +126,11 @@ def toolResult (s : State) (id : String) (q : Int64) : State × List Effect :=
 def cancelRequested (s : State) : State × List Effect :=
   if (s.phase == .starting || s.phase == .running) && s.cancel == .none then
     if s.phase == .running && !anyOpen s.calls then
-      ((endTurn { s with cancel := .cancelling, calling := false } .cancelled).1,
+      ((endTurn { s with cancel := .cancelling, code := .cancelled, calling := false } .cancelled).1,
         Effect.applyCancel s.turn (killList s.calls) :: (killList s.calls).map .killTool ++
-          (endTurn { s with cancel := .cancelling, calling := false } .cancelled).2)
+          (endTurn { s with cancel := .cancelling, code := .cancelled, calling := false } .cancelled).2)
     else
-      ({ s with cancel := .cancelling, calling := false },
+      ({ s with cancel := .cancelling, code := .cancelled, calling := false },
         Effect.applyCancel s.turn (killList s.calls) :: (killList s.calls).map .killTool)
   else (s, [])
 
@@ -130,9 +141,43 @@ def cancelApplied (s : State) (q t : Int64) : State × List Effect :=
       else c }
   else (s, [])
 
+def endSessionClosed (s : State) : State × List Effect :=
+  ({ s with session := .ending, endCode := .closed, waiting := [] }, [.endSession .closed])
+
+/-- A close cancels an open turn as a cancel does and ends the session when the turn ends, at once
+when no turn is open. -/
+def closeRequested (s : State) : State × List Effect :=
+  if s.session != .active then (s, [])
+  else if s.phase == .idle then endSessionClosed s
+  else if s.phase == .ending then ({ s with session := .closing }, [])
+  else cancelRequested { s with session := .closing }
+
+/-- Each call that never started, closed at seq `q`. -/
+def closeUnstarted (calls : List Call) (q : Int64) : List Call :=
+  calls.map fun c =>
+    if c.status == .planning || c.status == .planned then { c with status := .done, closed := q } else c
+
+/-- The state a limit leaves: a standing cancel with code `cost_limit`, no model call, and every
+call that never started closed. -/
+def limitState (s : State) : State :=
+  { s with
+    cancel := .cancelled, code := .costLimit, calling := false,
+    calls := closeUnstarted s.calls s.seq }
+
+/-- A limit kills the turn's calls that may have a process and closes those that never started;
+the turn ends with `cost_limit` once it waits on nothing. -/
+def limitReached (s : State) (t : Int64) : State × List Effect :=
+  if (s.phase == .starting || s.phase == .running) && t == s.turn && s.cancel == .none then
+    if s.phase == .running && !anyOpen (closeUnstarted s.calls s.seq) then
+      ((endTurn (limitState s) .costLimit).1,
+        (killList s.calls).map .killTool ++ (endTurn (limitState s) .costLimit).2)
+    else (limitState s, (killList s.calls).map .killTool)
+  else (s, [])
+
 def turnEnded (s : State) (t : Int64) (code : TurnCode) : State × List Effect :=
   if s.phase == .ending && t == s.turn then
-    if s.parent != "" && s.session == .active then
+    if s.session == .closing then endSessionClosed { s with phase := .idle, taken := [] }
+    else if s.parent != "" && s.session == .active then
       ({ s with phase := .idle, taken := [], session := .ending, endCode := code, waiting := [] },
         [.endSession code])
     else if s.waiting != [] then startTurn { s with phase := .idle, taken := [] } s.waiting
@@ -173,12 +218,15 @@ def lower (calls : List Call) : Nat → Int64 → Int64
 def boundary (s : State) : Int64 :=
   lower s.calls (s.calls.length + 1) s.seq
 
+/-- A compaction request: a checkpoint up to the newest boundary, or `compactSkipped` when no
+boundary is above the newest checkpoint; nothing while a compaction runs, whose outcome ends the
+request. -/
 def contextFull (s : State) (method : String) : State × List Effect :=
   if s.compacting then (s, [])
   else if s.floor < boundary s && validBoundary s.calls (boundary s) then
     ({ s with compacting := true, method := method, coversTo := boundary s },
       [.compact method (boundary s)])
-  else (s, [])
+  else (s, [.compactSkipped "nothing_to_compact"])
 
 /-- No compaction method produced a checkpoint: the owed Compact is dropped, and a running turn
 ends with `context_overflow`; with none running the next input tries again. -/
@@ -221,7 +269,7 @@ def recovered (s : State) (live exited : List String) : State × List Effect :=
       [.applyCancel s.turn (killList (recoverCalls s (live ++ exited) s.calls).1)] else []) ++
     (recoverCalls s (live ++ exited) s.calls).2 ++
     (if s.phase == .running && s.calling then [.callModel s.turn s.step]
-      else if s.phase == .ending then [.endTurn s.code s.taken] else []) ++
+      else if s.phase == .ending then [.endTurn s.code s.taken s.endedBy] else []) ++
     (if keepCompact s then [.compact s.method s.coversTo] else []) ++
     (match s.session with
       | .ending => [.endSession s.endCode]
@@ -235,10 +283,12 @@ def step (s : State) (e : Event) : State × List Effect :=
     | .input q wake => seqOfFresh s q (input · q wake)
     | .turnStarted q t => seqOfFresh s q (turnStarted · t)
     | .reply q t k calls final fault => seqOfFresh s q (reply · q t k calls final fault)
-    | .toolPlanned q id => seqOfFresh s q (toolPlanned · id)
+    | .toolPlanned q id ends => seqOfFresh s q (toolPlanned · id ends)
     | .toolStarted q id => (toolStarted (advance s q) id q, [])
     | .toolResult q id _ => toolResult (advance s q) id q
     | .cancelRequested q => seqOfFresh s q cancelRequested
+    | .closeRequested q => seqOfFresh s q closeRequested
+    | .limitReached t => limitReached s t
     | .cancelApplied q t => seqOfFresh s q (cancelApplied · q t)
     | .turnEnded q t code => seqOfFresh s q (turnEnded · t code)
     | .checkpoint q c => seqOfFresh s q fun s => (checkpoint s c, [])

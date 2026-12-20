@@ -29,18 +29,20 @@ const (
 	Cancelled
 )
 
-// SessionState is how far the end of the session has come. Only a child session ends in this
-// release: when its first turn ends.
+// SessionState is how far the end of the session has come. A child session ends when its first turn
+// ends; any session ends when a close request reaches it.
 type SessionState uint8
 
 const (
 	SessionOpen SessionState = iota
+	// SessionClosing: a close request came while a turn was open; the session ends when it ends.
+	SessionClosing
 	// SessionEnding: EndSession was emitted and its session_ended is not in yet.
 	SessionEnding
 	// SessionPublishing: the session_ended is in, PublishChildEnd was emitted, and its
 	// child_end_published is not in yet.
 	SessionPublishing
-	// SessionClosed: the end is published.
+	// SessionClosed: the end is written, and a child's is published.
 	SessionClosed
 )
 
@@ -82,7 +84,7 @@ const (
 	ResultMayHaveRun
 )
 
-// TurnCode is the code a turn ends with, and a child session's end code.
+// TurnCode is the code a turn ends with, and a session's end code.
 type TurnCode uint8
 
 const (
@@ -94,6 +96,8 @@ const (
 	CodeModelRefused
 	CodeProviderError
 	CodeRefusedLoop
+	// CodeClosed ends a session that a close request ended.
+	CodeClosed
 )
 
 // Fault is why a model call failed: FaultNone for a reply, else the turn code the failure ends the
@@ -132,7 +136,7 @@ var (
 	placementWords = [...]string{"executor", "driver"}
 	resultWords    = [...]string{"ok", "error", "cancelled", "timeout", "may_have_run"}
 	codeWords      = [...]string{"done", "cancelled", "busy", "cost_limit", "context_overflow", "model_refused",
-		"provider_error", "refused_loop"}
+		"provider_error", "refused_loop", "closed"}
 	faultWords = [...]string{"none", "busy", "cost_limit", "context_overflow", "model_refused", "provider_error",
 		"refused_loop"}
 )
@@ -160,6 +164,8 @@ type Call struct {
 	Opened int64
 	// Closed is the seq of its tool_result or of the cancel_applied that closed it; 0 while open.
 	Closed int64
+	// EndsTurn is true for a call whose result ends the turn once the step waits on nothing.
+	EndsTurn bool
 }
 
 // ToolCall is a call of a model reply.
@@ -178,8 +184,11 @@ type State struct {
 	// Turn is the current turn, or the last one; 0 before the first.
 	Turn  int64
 	Phase Phase
-	// Code is the code of the EndTurn emitted while Phase is Ending.
+	// Code is the code the turn ends with: its EndTurn's while Phase is Ending, and under a cancel
+	// or a limit the one it ends with once it waits on nothing.
 	Code TurnCode
+	// EndedBy is the call whose result ended the turn, "" for any other end.
+	EndedBy CallID
 	// Step is the step of the turn's newest CallModel.
 	Step int64
 	// Calling is true from a CallModel until its Reply.
@@ -207,7 +216,7 @@ type State struct {
 }
 
 // Event is one input of Step: an event of the session's log, as ids, or one of the driver's own
-// (Opened, LeaseLost, Recovered, ContextFull).
+// (Opened, LeaseLost, Recovered, ContextFull, CompactFailed, LimitReached).
 type Event interface{ isEvent() }
 
 // Opened tells a new session its parent ("" for a root). The driver feeds it first when Init got an
@@ -232,9 +241,11 @@ type Reply struct {
 	Fault           Fault
 }
 
+// ToolPlanned is a committed tool_planned; EndsTurn marks a call whose result ends the turn.
 type ToolPlanned struct {
-	Seq  int64
-	Call CallID
+	Seq      int64
+	Call     CallID
+	EndsTurn bool
 }
 
 type ToolStarted struct {
@@ -250,6 +261,10 @@ type ToolResult struct {
 
 // CancelRequested is a committed cancel input; it applies to the turn running when Step reads it.
 type CancelRequested struct{ Seq int64 }
+
+// CloseRequested is a committed close input: it cancels an open turn as CancelRequested does, then
+// ends the session with CodeClosed, a root's too.
+type CloseRequested struct{ Seq int64 }
 
 type CancelApplied struct{ Seq, Turn int64 }
 
@@ -281,6 +296,10 @@ type ContextFull struct{ Method string }
 // CompactFailed says no compaction method produced a checkpoint.
 type CompactFailed struct{}
 
+// LimitReached says turn Turn reached its cost limit: its running calls are killed and it ends with
+// CodeCostLimit.
+type LimitReached struct{ Turn int64 }
+
 func (Opened) isEvent()            {}
 func (Input) isEvent()             {}
 func (TurnStarted) isEvent()       {}
@@ -297,6 +316,8 @@ func (ChildEndPublished) isEvent() {}
 func (LeaseLost) isEvent()         {}
 func (Recovered) isEvent()         {}
 func (ContextFull) isEvent()       {}
+func (CloseRequested) isEvent()    {}
+func (LimitReached) isEvent()      {}
 func (CompactFailed) isEvent()     {}
 
 // Effect is what Step asks the driver to do.
@@ -335,10 +356,12 @@ type MarkMayHaveRun struct{ Call CallID }
 // Attach waits for the result of a live or exited call through its executor.
 type Attach struct{ Call CallID }
 
-// EndTurn writes turn_ended, listing every input the turn took.
+// EndTurn writes turn_ended, listing every input the turn took; EndedBy names the call whose result
+// ended it, "" for any other end.
 type EndTurn struct {
-	Code   TurnCode
-	Inputs []int64
+	Code    TurnCode
+	Inputs  []int64
+	EndedBy CallID
 }
 
 // Compact writes a checkpoint by Method that covers the events up to CoversTo, an exchange
@@ -354,6 +377,13 @@ type EndSession struct{ Code TurnCode }
 // PublishChildEnd appends the child's end to the parent's log, then writes child_end_published.
 type PublishChildEnd struct{ Parent string }
 
+// CompactSkipped writes that a compaction request found nothing to compact: no exchange boundary
+// is above the newest checkpoint.
+type CompactSkipped struct{ Reason string }
+
+// ReasonNothingToCompact is CompactSkipped's reason when no boundary is above the newest checkpoint.
+const ReasonNothingToCompact = "nothing_to_compact"
+
 func (StartTurn) isEffect()       {}
 func (CallModel) isEffect()       {}
 func (PlanTool) isEffect()        {}
@@ -366,6 +396,7 @@ func (EndTurn) isEffect()         {}
 func (Compact) isEffect()         {}
 func (EndSession) isEffect()      {}
 func (PublishChildEnd) isEffect() {}
+func (CompactSkipped) isEffect()  {}
 
 // Head is the lease of a session's head row: its epoch and when it expires, in microseconds since
 // the Unix epoch by the database clock.

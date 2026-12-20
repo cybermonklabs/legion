@@ -44,17 +44,24 @@ def NoEffectAfterLeaseLost (st : State → Event → State × List Effect) : Pro
   ∀ (s : State) (pre post : List Event),
     (runWith st s (pre ++ .leaseLost :: post)).2 = (runWith st s pre).2
 
-/-- A checkpoint covering up to `b` would cover the call's reply and not its result. -/
+/-- A checkpoint covering up to `b` would cover the reply that made the call (its `opened`) and
+not the call's result. -/
 def Splits (c : Call) (b : Int64) : Prop :=
   c.opened ≤ b ∧ (c.status ≠ .done ∨ b < c.closed)
 
-/-- `checkpointKeepsPairs`: no `Compact.CoversTo` between a planned call and its result, and none
-at or below the newest checkpoint's. -/
-
 instance (c : Call) (b : Int64) : Decidable (Splits c b) := by unfold Splits; infer_instance
+
+/-- `checkpointKeepsPairs`: no `Compact.CoversTo` between the reply that made a call (the last
+`Reply` before its `ToolPlanned`) and the call's result, and none at or below the newest
+checkpoint's. The second half ties a call's `opened` to that reply: the step of a reply records
+each call it plans with `opened` = the reply's seq, before its `ToolPlanned`. -/
 def CheckpointKeepsPairs (st : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event) (m : String) (b : Int64),
-    .compact m b ∈ (st s e).2 → s.floor < b ∧ ∀ c ∈ s.calls, ¬ Splits c b
+  (∀ (s : State) (e : Event) (m : String) (b : Int64),
+    .compact m b ∈ (st s e).2 → s.floor < b ∧ ∀ c ∈ s.calls, ¬ Splits c b) ∧
+  (∀ (s : State) (q t k : Int64) (cs : List ToolCall) (f : Bool) (u : Fault) (id : String)
+      (p : Placement),
+    .planTool id p ∈ (st s (.reply q t k cs f u)).2 →
+    ∃ c ∈ (st s (.reply q t k cs f u)).1.calls, c.id = id ∧ c.opened = q ∧ c.status = .planning)
 
 /-- A call that may have a process: its `RunTool` was emitted, or it started. -/
 def mayHaveProcess (c : Call) : Bool :=
@@ -71,6 +78,31 @@ def CancelKillsRunning (st : State → Event → State × List Effect) : Prop :=
   (∀ (s : State) (e : Event) (id : String), s.cancel ≠ .none → .runTool id ∉ (st s e).2) ∧
   (∀ (s : State) (e : Event), s.cancel ≠ .none →
       (st s e).1.cancel ≠ .none ∨ ∃ t ins, (st s e).2 = [.startTurn t ins])
+
+/-- `endsTurnAfterAllResults`: when the result that closes the last open call of a running turn
+comes in, and a call of the turn that ends the turn is among the closed ones, the step ends the
+turn `done` by that call and calls the model no more. -/
+def EndsTurnAfterAllResults (st : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State) (q : Int64) (id : String) (r : ResultStatus),
+    s.lost = false → s.phase = .running → s.calling = false → s.cancel = .none →
+    hasOpen s.calls id = true →
+    (∀ c ∈ (st s (.toolResult q id r)).1.calls, c.status = .done) →
+    (∃ c ∈ (st s (.toolResult q id r)).1.calls, c.turn = s.turn ∧ c.endsTurn = true) →
+    ∃ who, (st s (.toolResult q id r)).2 = [.endTurn .done s.taken who] ∧
+      ∃ c ∈ (st s (.toolResult q id r)).1.calls, c.id = who ∧ c.turn = s.turn ∧ c.endsTurn = true
+
+/-- `limitKillsRunning`: the step of a limit on the starting or running turn kills each call that
+may have a process and runs none, sets the turn's code to `cost_limit` under a standing cancel
+(so `cancelKillsRunning` keeps every later step from running a call), and ends a running turn
+`cost_limit` at once when no call has a process left. -/
+def LimitKillsRunning (st : State → Event → State × List Effect) : Prop :=
+  ∀ (s : State), s.lost = false → (s.phase = .starting ∨ s.phase = .running) → s.cancel = .none →
+    (∀ c ∈ s.calls, mayHaveProcess c = true → .killTool c.id ∈ (st s (.limitReached s.turn)).2) ∧
+    (∀ id, .runTool id ∉ (st s (.limitReached s.turn)).2) ∧
+    (st s (.limitReached s.turn)).1.cancel ≠ .none ∧
+    (st s (.limitReached s.turn)).1.code = .costLimit ∧
+    (s.phase = .running → (∀ c ∈ s.calls, c.status ≠ .started ∧ c.status ≠ .marking) →
+      ∃ ins, .endTurn .costLimit ins "" ∈ (st s (.limitReached s.turn)).2)
 
 /-- `ackAfterCommit`: the gateway's ack carries only the seq of the entry the input reached. -/
 def AckAfterCommit (adm : Entry → Ack) : Prop :=

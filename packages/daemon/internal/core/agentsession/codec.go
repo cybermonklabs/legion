@@ -19,6 +19,7 @@ func EncodeState(s State) []byte {
 	w.int64(s.Turn)
 	w.int64(int64(s.Phase))
 	w.int64(int64(s.Code))
+	w.string(string(s.EndedBy))
 	w.int64(s.Step)
 	w.bool(s.Calling)
 	w.int64(int64(s.Cancel))
@@ -32,6 +33,7 @@ func EncodeState(s State) []byte {
 		w.int64(int64(c.Status))
 		w.int64(c.Opened)
 		w.int64(c.Closed)
+		w.bool(c.EndsTurn)
 	}
 	w.int64(s.Floor)
 	w.bool(s.Compacting)
@@ -54,7 +56,8 @@ func Init(state []byte) (State, error) {
 		Parent:  r.string(),
 		Turn:    r.int64(),
 		Phase:   Phase(r.enum(uint64(Ending))),
-		Code:    TurnCode(r.enum(uint64(CodeRefusedLoop))),
+		Code:    TurnCode(r.enum(uint64(CodeClosed))),
+		EndedBy: CallID(r.string()),
 		Step:    r.int64(),
 		Calling: r.bool(),
 		Cancel:  CancelState(r.enum(uint64(Cancelled))),
@@ -65,7 +68,7 @@ func Init(state []byte) (State, error) {
 		s.Calls = make([]Call, n)
 		for i := range s.Calls {
 			s.Calls[i] = Call{ID: CallID(r.string()), Placement: Placement(r.enum(uint64(PlaceDriver))), Turn: r.int64(),
-				Status: CallStatus(r.enum(uint64(Done))), Opened: r.int64(), Closed: r.int64()}
+				Status: CallStatus(r.enum(uint64(Done))), Opened: r.int64(), Closed: r.int64(), EndsTurn: r.bool()}
 		}
 	}
 	s.Floor = r.int64()
@@ -73,7 +76,7 @@ func Init(state []byte) (State, error) {
 	s.Method = r.string()
 	s.CoversTo = r.int64()
 	s.Session = SessionState(r.enum(uint64(SessionClosed)))
-	s.EndCode = TurnCode(r.enum(uint64(CodeRefusedLoop)))
+	s.EndCode = TurnCode(r.enum(uint64(CodeClosed)))
 	s.Lost = r.bool()
 	if r.err == nil && len(r.buf) > 0 {
 		r.err = fmt.Errorf("%d bytes remain after the state", len(r.buf))
