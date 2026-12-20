@@ -4202,7 +4202,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			var sendsUntilCut atomic.Int32
 			// The restart rows' pulls run on a held clock (WithPullClock), so no stall judged on the
 			// machine's clock ends them.
-			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), withBeforeRequestSend(func() {
+			options := answered(t, WithStreamSubjectsRefresh(time.Hour), WithPullClock(clocktest.Held()), WithBeforeRequestSend(func() {
 				if sendsUntilCut.Add(-1) != 0 {
 					return
 				}

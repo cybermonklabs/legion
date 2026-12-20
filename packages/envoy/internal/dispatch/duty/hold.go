@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"sync"
 	"time"
 
@@ -23,7 +24,7 @@ const HoldReleasedChannel = "dispatch_duty_holds"
 // Holds is the slice of a connection pool a hold needs, named here so this package depends on no
 // store: *pgxpool.Pool and *store.Pool both satisfy it. Every statement a hold sends is one
 // statement in a transaction of its own, so a hold needs neither a connection of its own nor an
-// explicit transaction.
+// explicit transaction; SetToken alone runs one, on a connection its caller hands it.
 type Holds interface {
 	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
@@ -184,16 +185,68 @@ func (h *Hold) Deadline() time.Time {
 	return h.deadline
 }
 
-// SetToken records token as the hold's token, guarded on the row naming this holder. A row that no
-// longer does answers ErrHoldLost and closes Lost.
-func (h *Hold) SetToken(ctx context.Context, token string) error {
-	tag, err := h.db.Exec(ctx, setHoldToken, h.name, h.holder, token)
+// SetTokenMargin is how far past its budget SetToken's context ends: the last guard, for the
+// waits no statement_timeout covers, the acquire of a connection and the begin.
+const SetTokenMargin = time.Second
+
+// errTokenBudgetSpent is SetToken finding less than a millisecond of its budget left before a
+// statement, which it then does not send: a statement_timeout of 0 turns the timeout off.
+var errTokenBudgetSpent = errors.New("less than 1ms of the token write's budget is left")
+
+// SetToken records token as the hold's token, guarded on the row naming this holder: a row that no
+// longer does answers ErrHoldLost and closes Lost. The write must not land once within has passed,
+// or once the hold's loss deadline has, on the hold's clock (HoldOptions.Clock). A write that is
+// still waiting for the row when its caller gives up, as one queued behind another transaction's
+// lock on the row is, would otherwise commit once that lock is let go, unless the cancel request
+// pgx sends as it closes the write's connection reaches the database: that request goes out on a
+// connection of its own, which the network that kept the write from answering can refuse. So it
+// runs in a transaction of its own, on a connection of conns, and its statements share one budget,
+// the lesser of within and what is left of the hold, taken once as the call begins: each runs under
+// a statement_timeout of what is left of the budget, read on the hold's clock just before it, so
+// the database ends a statement that has not answered by then and nothing commits the write later.
+// A statement_timeout of the whole budget would not hold it: Postgres starts each statement's timer
+// only when that statement starts, after the acquire, the begin and the statements before it have
+// waited. The call's context ends SetTokenMargin past the budget, the last guard for the acquire
+// and the begin, which no statement_timeout covers.
+func (h *Hold) SetToken(ctx context.Context, conns Leases, token string, within time.Duration) error {
+	started := h.opts.Clock.Now()
+	budget := min(within, h.Deadline().Sub(started))
+	ctx, cancel := h.opts.Clock.WithTimeout(ctx, budget+SetTokenMargin)
+	defer cancel()
+	conn, err := conns.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
+	defer conn.Release()
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	spend := func() error {
+		left := (budget - h.opts.Clock.Now().Sub(started)).Milliseconds()
+		if left < 1 {
+			return errTokenBudgetSpent
+		}
+		_, err := tx.Exec(ctx, `select set_config('statement_timeout', $1, true)`, strconv.FormatInt(left, 10)+"ms")
+		return err
+	}
+	if err := spend(); err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
+	tag, err := tx.Exec(ctx, setHoldToken, h.name, h.holder, token)
 	if err != nil {
 		return fmt.Errorf("set hold %q token: %w", h.name, err)
 	}
 	if tag.RowsAffected() == 0 {
 		h.lose()
 		return fmt.Errorf("set hold %q token: %w", h.name, ErrHoldLost)
+	}
+	if err := spend(); err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("set hold %q token: %w", h.name, err)
 	}
 	return nil
 }

@@ -409,8 +409,10 @@ const drainCheckEvery = 10 * time.Millisecond
 // callNATS waits for one NATS call at most the intake's callWait on tuning.callClock, so a
 // reconnect's handshake or a stalled write cannot keep the stop waiting for its lock.
 // The call always starts and keeps running after a timeout, so its bookkeeping still completes.
-// Failures and calls left running are logged with attrs; a closed connection or a reconnect's
-// refused publish logs at INFO. Connection-status reads use natsConnected outside this wrapper:
+// Failures and calls left running are logged with attrs; a closed connection, which a running
+// client answers as its loss (bus.ErrRequestLostWithConnection, as DrainSubscription does) and a
+// stopped one as nats.ErrConnectionClosed, or a reconnect's refused publish logs at INFO.
+// Connection-status reads use natsConnected outside this wrapper:
 // a timeout here would discard the bus's answer from the connection's reported status.
 func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), attrs ...any) (value T, answered bool) {
 	answers := make(chan T, 1)
@@ -418,7 +420,7 @@ func callNATS[T any](tuning *intakeTuning, what string, call func() (T, error), 
 		v, err := call()
 		switch {
 		case err == nil:
-		case errors.Is(err, natsgo.ErrConnectionClosed):
+		case errors.Is(err, natsgo.ErrConnectionClosed), errors.Is(err, bus.ErrRequestLostWithConnection):
 			tuning.log.Info("dispatch delivery: "+what+": the connection had closed", append(attrs, "error", err)...)
 		case errors.Is(err, natsgo.ErrReconnectBufExceeded):
 			tuning.log.Info("dispatch delivery: "+what+": the connection is reconnecting, so the message is left with the durable for its ack wait", append(attrs, "error", err)...)

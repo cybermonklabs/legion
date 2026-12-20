@@ -311,9 +311,13 @@ func (r refusalReads) AccountInfo(opts ...nats.JSOpt) (*nats.AccountInfo, error)
 // nothing is sent. A ctx with no deadline waits c.confirmedWait(), as requestConfirmed's does.
 //
 // The server's version is read once the client has a connection that can take the request
-// (ensureConnWithContext). A connection nats.go is reconnecting reports none, which reads as a
-// server older than 2.9.0, so a version read then would send the update, once the connection is
-// back, to an older server's create subject, which Dispatch's grant does not admit.
+// (connForRequest). A connection nats.go is reconnecting reports none, which reads as a server
+// older than 2.9.0, so a version read then would send the update, once the connection is back, to
+// an older server's create subject, which Dispatch's grant does not admit. Under a context marked
+// as made under a lock (WithLockHeld), as Dispatch's take-over marks the update of a durable it
+// keeps, and on a client that answers every request so (withLossAtOnce), a connection that is down
+// answers the loss at once, unsent, rather than wait for the connection with that lock held; any
+// other call waits for the connection within ctx.
 func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, config nats.ConsumerConfig) (*nats.ConsumerInfo, error) {
 	name := cmp.Or(config.Name, config.Durable)
 	if name == "" {
@@ -332,7 +336,7 @@ func (c *Client) UpdateExistingConsumer(ctx context.Context, stream string, conf
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
 		defer cancel()
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, fmt.Errorf("bus: update consumer %s of %s: %w", name, stream, err)
 	}
 	subject := consumerCreateSubject(c.Connection().ConnectedServerVersion(), stream, &config)

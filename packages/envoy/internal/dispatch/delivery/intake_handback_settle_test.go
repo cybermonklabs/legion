@@ -106,7 +106,7 @@ func callbackHandBackAsTheStopEnds(t *testing.T, heldPastTheStop bool) {
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: wanted.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, wanted.DeliverSubject

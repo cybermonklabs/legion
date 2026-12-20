@@ -473,16 +473,25 @@ func (s *SessionConsumers) SetMaxAckPending(n int) { s.maxAckPending = n }
 // Drain drains the connection, letting acks already sent reach the server, within timeout.
 func (s *SessionConsumers) Drain(timeout time.Duration) error { return s.client.Drain(timeout) }
 
-// Publish publishes msg over core NATS on the connection, waiting for a connection nats.go is
-// replacing until ctx ends: a relay frame on a session's DeliverSubject, which the stream does not
-// store, so it travels on the connection the frame's message was pulled and is answered on.
+// Publish publishes msg over core NATS on the connection: a relay frame on a session's
+// DeliverSubject, which the stream does not store, so it travels on the connection the frame's
+// message was pulled and is answered on. It waits for a connection nats.go is replacing until ctx
+// ends, except under a ctx its caller marks as made under a lock (WithLockHeld), as the relay's
+// probe of a paused session sends under the session's lock: there a connection that is down answers
+// the loss at once, unsent (connForRequest), so the caller lets its lock go before it waits for the
+// connection. An unmarked caller, the relay's delivery path, holds nothing across the wait, and its
+// frame goes out on the connection that comes back.
 //
 // A frame whose headers and data together are past the server's max payload is refused before it
 // is sent, as ErrTooLarge naming both sizes: a stored message that fits the limit alone can still
 // make such a frame once the relay adds its headers, and every send of it is refused again. A
 // frame the connection dropped under after the wait is refused as ErrReconnecting (Reconnecting).
 func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
-	if err := s.client.ensureConnWithContext(ctx); err != nil {
+	admit := s.client.ensureConnWithContext
+	if LockHeld(ctx) {
+		admit = s.client.connForRequest
+	}
+	if err := admit(ctx); err != nil {
 		return err
 	}
 	conn := s.client.Connection()

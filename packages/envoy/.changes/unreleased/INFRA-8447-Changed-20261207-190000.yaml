@@ -44,6 +44,29 @@ body: |-
   `duplicate: true` if a send landed, or stores the first copy otherwise.
   `envoy_sends_unresponsive_total` does not count the failed send or a duplicate retry, only a
   successful nonduplicate send.
+
+  A stored publish that was never handed to NATS, because its wait for the connection ended at its
+  caller's deadline, now answers the unsent loss rather than `ErrUnacknowledged`, so it is not
+  reported as maybe stored. A subscribe, an acknowledgement, a pull's request, a pull's detach and
+  `DrainSubscription` on a running client's closed connection answer the loss, and the intake
+  delivery's stop logs that loss at INFO as it logged the closed connection. A client's `Close` and
+  `Drain` no longer hold the client's lock while nats.go closes or drains the connection, and a
+  reconnect that a drain is counting leaves the connection to the drain.
+  A caller that holds a lock no longer waits for the connection while holding it: under the lock
+  mark, a core publish, a consumer update, a session relay probe's frame send and repository-gap
+  clear, and a chunked bucket write answer the loss at once. The relay's probe then rewinds, and the
+  gap mark stays on the session entry for the next frame. Dispatch's CI reconcile lets the head's
+  lock go, waits for the connection, then locks again, checks the head and writes once more, after a
+  lost write or one refused while NATS reconnects; a listener's CI record write lets its record's
+  writer role go while it waits. A kept intake durable whose update is lost gives its consumer lease
+  up and takes the durable over again once the connection is back. A take-over's write of its start
+  or subject to its intake hold, and an intake's record of a lost durable, now end on the database
+  within their budget (3 s, 5 s for the loss) under a `statement_timeout`, so a write the take-over
+  gave up on can no longer land after another write replaced it. A registration whose store
+  request, consumer call or consumer create NATS refused while reconnecting makes it once more after
+  the reconnect, with the session's lock let go, or plans the pass again, rather than answering 503.
+  A consumer list, a served stream's configuration read, a stream create and the load test's
+  snapshot end at the drop rather than at their deadline.
 time: 2026-12-07T19:00:00Z
 custom:
     Issue: INFRA-8447

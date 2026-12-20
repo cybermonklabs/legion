@@ -530,7 +530,9 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 
 // The token the take records reads back, SetToken replaces it, and SetToken on a row another holder
 // has taken changes nothing and reports the loss. The TTL is testwait.PastTheRun, so the hold is
-// live for the first SetToken however long a loaded machine starves its renewals.
+// live for the first SetToken however long a loaded machine starves its renewals, and each
+// SetToken's budget is testwait.PastTheRun too, so no bound of the write ends it before the row's
+// own give-up.
 func TestHoldTokenReadsBack(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -541,7 +543,7 @@ func TestHoldTokenReadsBack(t *testing.T) {
 	if _, token, _ := holdRow(t, database.Pool); token != "deliver.first" {
 		t.Fatalf("token = %q, want the take's %q", token, "deliver.first")
 	}
-	if err := hold.SetToken(ctx, "deliver.second"); err != nil {
+	if err := hold.SetToken(ctx, database.Pool, "deliver.second", testwait.PastTheRun); err != nil {
 		t.Fatalf("set the token: %v", err)
 	}
 	if _, token, _ := holdRow(t, database.Pool); token != "deliver.second" {
@@ -551,7 +553,7 @@ func TestHoldTokenReadsBack(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update duty_holds set holder = $2 where name = $1`, holdName, uuid.New()); err != nil {
 		t.Fatalf("take the row over for another holder: %v", err)
 	}
-	if err := hold.SetToken(ctx, "deliver.third"); !errors.Is(err, duty.ErrHoldLost) {
+	if err := hold.SetToken(ctx, database.Pool, "deliver.third", testwait.PastTheRun); !errors.Is(err, duty.ErrHoldLost) {
 		t.Fatalf("SetToken on another holder's row = %v, want ErrHoldLost", err)
 	}
 	if _, token, _ := holdRow(t, database.Pool); token != "deliver.second" {

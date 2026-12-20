@@ -151,6 +151,10 @@ func createStream(js nats.JetStreamContext, cfg *nats.StreamConfig) (streamCreat
 
 // requestStreamCreate sends a copied bucket's stream configuration to the default JetStream
 // API. Copied buckets have no sources, mirrors or transforms for AddStream to adapt or check.
+// It sends through the request helper: the owning client's requestConfirmed, and
+// RequestConfirmedOnConn for a connection no client owns. So a create whose answer the
+// connection's loss dropped answers ErrRequestLostWithConnection at that loss, which openKeyValue
+// sends again once the connection is back (sentAgain), as it does a create left unanswered.
 func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamConfig) (streamCreateOutcome, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), wait)
 	defer cancel()
@@ -158,7 +162,13 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}
-	msg, err := conn.RequestWithContext(ctx, jsAPI("STREAM.CREATE", cfg.Name), payload)
+	subject := jsAPI("STREAM.CREATE", cfg.Name)
+	var msg *nats.Msg
+	if owner := clientOwning(conn); owner != nil {
+		msg, err = owner.requestConfirmed(ctx, subject, payload)
+	} else {
+		msg, err = RequestConfirmedOnConn(ctx, conn, subject, payload)
+	}
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}

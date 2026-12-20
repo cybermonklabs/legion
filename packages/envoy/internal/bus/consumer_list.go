@@ -78,9 +78,13 @@ func (p consumerListPage) positions() map[string]struct{} {
 // (jetstream.Stream.ListConsumers) moves its offset on by the records a page answered alone
 // (nats.go v1.55.0 jetstream/stream.go:812-837), so it answers a consumer twice when another
 // closed while the server read a page, and misses one when a consumer is deleted between two
-// pages.
+// pages. Each page is asked through the request helper: the owning client's requestConfirmed, and
+// RequestConfirmedOnConn for a connection no client owns. So a page whose reply the connection's
+// loss dropped fails the list at that loss with ErrRequestLostWithConnection, where nats.go's own
+// request would wait out ctx, and a ctx with no deadline waits the helper's bound.
 func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*jetstream.ConsumerInfo, error) {
 	subject := "$JS.API.CONSUMER.LIST." + stream
+	owner := clientOwning(conn)
 	return listConsumers(ctx, stream, func(ctx context.Context, offset int) (consumerListPage, error) {
 		request, err := json.Marshal(struct {
 			Offset int `json:"offset"`
@@ -88,7 +92,12 @@ func ListConsumers(ctx context.Context, conn *nats.Conn, stream string) ([]*jets
 		if err != nil {
 			return consumerListPage{}, err
 		}
-		answer, err := conn.RequestWithContext(ctx, subject, request)
+		var answer *nats.Msg
+		if owner != nil {
+			answer, err = owner.requestConfirmed(ctx, subject, request)
+		} else {
+			answer, err = RequestConfirmedOnConn(ctx, conn, subject, request)
+		}
 		if err != nil {
 			return consumerListPage{}, fmt.Errorf("bus: list the consumers of %s: %w", stream, err)
 		}

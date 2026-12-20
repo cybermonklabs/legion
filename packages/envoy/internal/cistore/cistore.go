@@ -615,11 +615,14 @@ type Store struct {
 	casHook func(key string)
 	// queueHook, when set, runs with a record's key after each place where a caller may have
 	// joined or left that record's queue of callers waiting to be written (update, leave,
-	// writeBatch), once combineMu is let go. It runs where the queue did not change too: leave runs
-	// it for a caller whose mutation writeBatch had already taken out of the queue into the batch
-	// being written, which leaves the queue as it was. So a listener reads the queue again on each
-	// run and takes no run for a change: a test waits on it for a caller to have queued
-	// (waitQueued) rather than asking the queue at a pace. Nil in every store but a test's.
+	// writeBatch), and where a write lets the role of writing the record go or queues or takes
+	// back its turn to take the role again (writerRole's letGo and retake), once combineMu is let
+	// go; a turn is an entry of the queue as a caller is. It runs where the queue did not change
+	// too: leave runs it for a caller whose mutation writeBatch had already taken out of the queue
+	// into the batch being written, which leaves the queue as it was. So a listener reads the
+	// queue again on each run and takes no run for a change: a test waits on it for a caller to
+	// have queued (waitQueued) rather than asking the queue at a pace. Nil in every store but a
+	// test's.
 	queueHook func(key string)
 }
 

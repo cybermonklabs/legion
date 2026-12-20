@@ -924,7 +924,7 @@ func TestARequestWithoutAdmissionKeepsItsWatchAcrossAReconnectBeforeSend(t *test
 	var hookConn atomic.Pointer[nats.Conn]
 	var cut sync.Once
 	client, err := Connect([]string{relay.URL()}, answered(t, WithStreamSubjectsRefresh(time.Hour),
-		withBeforeRequestSend(func() {
+		WithBeforeRequestSend(func() {
 			conn := hookConn.Load()
 			if conn == nil {
 				return

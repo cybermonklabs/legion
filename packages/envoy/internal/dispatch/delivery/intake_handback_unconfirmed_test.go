@@ -445,7 +445,7 @@ func TestAHandBackAnEarlierDeliveryLeftUnconfirmedKeepsTheHoldAtTheStop(t *testi
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
@@ -592,7 +592,7 @@ func TestAnEarlierDeliverysHandBackAdmittedBeforeItsPublishKeepsTheHoldAtTheStop
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject
@@ -748,7 +748,7 @@ func TestAReleaseAtTheStopSeversNothingForAnEarlierDeliveryStillConfirmingItsHan
 		t.Fatalf("create the delivery durable: %v", err)
 	}
 	token := intakeHoldToken{subject: first.DeliverSubject}
-	if err := durable.hold.SetToken(ctx, token.String()); err != nil {
+	if err := durable.hold.SetToken(ctx, durable.leases, token.String(), testwait.PastTheRun); err != nil {
 		t.Fatalf("record the holder's deliver subject: %v", err)
 	}
 	durable.recorded, durable.subject = token, first.DeliverSubject

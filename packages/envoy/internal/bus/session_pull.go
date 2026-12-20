@@ -390,13 +390,14 @@ func pullStatus(msg *nats.Msg) (status, description string) {
 
 // pull sends a pull request for sessionPullBatch messages. It waits for no connection: a request
 // nats.go refuses while it reconnects the connection fails at once as ErrReconnecting
-// (Reconnecting), and its caller restarts the pull.
+// (Reconnecting), and its caller restarts the pull. One nats.go refuses for the close of the pull's
+// connection is that connection's loss (lostIfClosed).
 func (p *SessionPull) pull() error {
 	p.mu.Lock()
 	p.heard = p.clock.Now()
 	p.mu.Unlock()
 	if err := p.watch.conn.PublishRequest(p.next, p.inbox, p.request); err != nil {
-		return Reconnecting(err)
+		return p.lostIfClosed(Reconnecting(err))
 	}
 	p.remaining = sessionPullBatch
 	return nil
@@ -421,7 +422,7 @@ func (p *SessionPull) Next(ctx context.Context) (SessionMessage, error) {
 		switch status, description := pullStatus(msg); {
 		case status == "":
 			p.remaining--
-			return sessionMessageOf(msg)
+			return sessionMessageOf(msg, p)
 		case status == pullStatusExpired, status == pullStatusConflict && description == pullLeadershipChange:
 			// The request ended; the next round sends another.
 			p.remaining = 0
@@ -487,9 +488,9 @@ func (p *SessionPull) lostErr() error {
 	return ErrSessionPullReconnected
 }
 
-// sessionMessageOf is the message the server delivered as msg, whose reply subject carries its
-// delivery (the JetStream ack subject).
-func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
+// sessionMessageOf is the message the server delivered to pull as msg, whose reply subject carries
+// its delivery (the JetStream ack subject).
+func sessionMessageOf(msg *nats.Msg, pull *SessionPull) (SessionMessage, error) {
 	meta, err := msg.Metadata()
 	if err != nil {
 		return SessionMessage{}, err
@@ -501,20 +502,38 @@ func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
 		StreamSeq:    meta.Sequence.Stream,
 		Delivered:    meta.NumDelivered,
 		StoredAt:     meta.Timestamp,
-		SessionAcker: sessionAck{msg},
+		SessionAcker: sessionAck{msg: msg, pull: pull},
 	}, nil
 }
 
-// sessionAck answers a pulled message on the connection it arrived on, by publishing to its reply
-// subject; Ack and NakWithDelay are sent once. An answer waits for no connection: one nats.go
-// refuses while it reconnects the connection fails at once as ErrReconnecting (Reconnecting), and
-// the server delivers the message again once its ack wait has passed.
-type sessionAck struct{ msg *nats.Msg }
+// sessionAck answers a message pull delivered on the connection it arrived on, the pull's, by
+// publishing to its reply subject; Ack and NakWithDelay are sent once. An answer waits for no
+// connection: one nats.go refuses while it reconnects the connection fails at once as
+// ErrReconnecting (Reconnecting), and the server delivers the message again once its ack wait has
+// passed. One nats.go refuses for the close of that connection is the pull's lostIfClosed's.
+type sessionAck struct {
+	msg  *nats.Msg
+	pull *SessionPull
+}
 
-func (a sessionAck) Ack() error        { return Reconnecting(a.msg.Ack()) }
-func (a sessionAck) InProgress() error { return Reconnecting(a.msg.InProgress()) }
+func (a sessionAck) Ack() error        { return a.pull.lostIfClosed(Reconnecting(a.msg.Ack())) }
+func (a sessionAck) InProgress() error { return a.pull.lostIfClosed(Reconnecting(a.msg.InProgress())) }
 func (a sessionAck) NakWithDelay(delay time.Duration) error {
-	return Reconnecting(a.msg.NakWithDelay(delay))
+	return a.pull.lostIfClosed(Reconnecting(a.msg.NakWithDelay(delay)))
+}
+
+// lostIfClosed is err, nats.go's answer for a call made on the pull's connection: while that
+// connection is still its running client's, nats.go's answer for its close is the loss, unsent,
+// since nats.go refuses such a call before it writes anything (Conn.publish, Conn.unsubscribe),
+// as the client's lostIfClosed names it, so its caller waits for the connection (Reconnected).
+// Once the client has replaced the connection it is err as it is: a message answered there
+// answers nats.ErrConnectionClosed, which no retry answers, since a retry would answer on the same
+// closed connection.
+func (p *SessionPull) lostIfClosed(err error) error {
+	if c := p.watch.client; c != nil && closeAnswer(err) && c.Connection() == p.watch.conn {
+		return c.lostIfClosed(err, p.watch.conn, true)
+	}
+	return err
 }
 
 // Stop ends the pull and leaves the messages it held and Next had not returned where they are:
@@ -684,14 +703,15 @@ func (p *SessionPull) Detach(ctx context.Context) error {
 		}
 		if err != nil {
 			// Drain fails only on a closed connection (nats.go v1.55.0: ErrConnectionClosed; its
-			// other error, a subscription with no connection, cannot arise here). The close has
+			// other error, a subscription with no connection, cannot arise here), which is the
+			// connection's loss while it is still the running client's (lostIfClosed). The close has
 			// already ended the subscription and thrown away what nats.go held unread, so those
 			// messages reach neither Release nor the server and are delivered again only once their
 			// ack wait has passed. The wait below would end at once on the invalid subscription and
 			// report nothing, so the failure is the drain's outcome instead. Stop is kept as a guard
 			// for any other drain failure; on a closed connection it does nothing.
 			p.Stop()
-			err = p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, err))
+			err = p.detachEnded(fmt.Errorf("bus: the inbox subscription of the pull of consumer %q could not be drained, so the messages nats.go held unread are lost: %w", p.name, p.lostIfClosed(err)))
 			close(initiated)
 			return err
 		}
@@ -858,7 +878,7 @@ func (p *SessionPull) takeHeld() []SessionAcker {
 	held := make([]SessionAcker, 0, len(queue))
 	for _, msg := range queue {
 		if status, _ := pullStatus(msg); status == "" {
-			held = append(held, sessionAck{msg})
+			held = append(held, sessionAck{msg: msg, pull: p})
 		}
 	}
 	return held
