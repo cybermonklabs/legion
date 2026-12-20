@@ -317,6 +317,27 @@ check "fails" "$(is "$status" 1)"
 check "names the row and the six words the helper serves" \
   "$(contains "$out" "the elsewhere row's second_source is s3, and .github/scripts/ci-tools.sh serves github-release, ghcr-mirror, npm, pypi, pulumi-releases and helm-releases.")"
 
+echo "case: ar-remote is not a manifest source"
+root=$(fixture shape-ar-remote)
+cat >> "$root/.github/ci-tools.yaml" <<YAML
+
+  - name: remote
+    version: 1.0.0
+    digest: $BUN
+    digest_of: the release tarball, whole
+    primary_source: github-release
+    primary: ""
+    primary_digest: ""
+    primary_digest_of: ""
+    primary_member: ""
+    second_source: ar-remote
+    max_time: 60
+YAML
+run_gate "$root"
+check "refuses ar-remote as a row source" "$(is "$status" 1)"
+check "names the rejected source" \
+  "$(contains "$out" "the remote row's second_source is ar-remote")"
+
 echo "case: rule 1 — a primary that does not hold the row's version"
 root=$(fixture shape-primary-version)
 cat >> "$root/.github/ci-tools.yaml" <<YAML
