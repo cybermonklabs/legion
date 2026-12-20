@@ -267,11 +267,11 @@ The forced-order targets
 race build, and their vet facts: forced-order.sh runs `go test -tags odatrace -race` on
 `./internal/testnats/hooktest/`, `./internal/testnats/hooktest/skiponly/` (in `forced_order_test`),
 `./internal/bus/`, `./consumernames/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` (in `forced_order_linked_test`), against a hooked copy of nats-server in a new temporary directory.
-That `go test` reads the native race objects of go-envoy-race.
-Go keys a compile on the package's directory
-(cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages that import
-one cannot share an entry with a build of the checkout: they compile in each run, whatever the
-fill built.
+That `go test` is the one host-go race reader of this family, as it is of go-daemon's race build
+(#what-the-go-daemon-fill-builds-on-each-leg). Go keys a compile on the package's
+directory (cmd/go/internal/work/exec.go, `dir %s`), so nats-server's packages and the packages
+that import one cannot share an entry with a build of the checkout: they compile in each run,
+whatever the fill built.
 
 The entry's size, measured when the fill built a broader package list than its readers name:
 1.52 GB of build cache and 1.03 GB of module cache on disk, 327 MB and, without the module zips
@@ -516,8 +516,8 @@ again when it is missing, and by `go mod download` and `go mod verify`: a build 
 tree and its .ziphash exist (cmd/go/internal/modfetch/fetch.go, DownloadDir), and the .info, .mod
 and .ziphash files beside the zip stay. No job that restores these entries runs `go mod verify`.
 One script ran `go mod download` on a module they hold: packages/envoy/scripts/forced-order.sh,
-which the envoy module's forced-order targets run in ci.yaml's test legs over go-envoy-race.
-The script took nats-server's tree from
+which the forced-order targets run in ci.yaml's test legs, the daemon module's over go-daemon and
+the envoy module's over go-envoy-race. The script took nats-server's tree from
 `go mod download -json`, which fetches the zip whenever the cache holds none
 (cmd/go/internal/modcmd/download.go calls DownloadZip), so on an entry without zips it would have
 fetched that zip on every run. The script now reads the tree's directory from `go list -m -json`,
