@@ -1,24 +1,30 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/card-questions.test.sh
 #
-# Tests card-questions.sh, the harness that asks the command bar's card a fixed set of questions,
-# times each answer and grades it, over a stand-in server: a small python3 server that answers the
-# search route, POST /api/v2/going-requests and its stream as Dispatch does, and writes the two log
-# lines a run of the card logs (the run record and the steps line) to the file --server-log names.
-# No Dispatch server and no model runs. Each control has a run beside it that must pass, so a
-# harness that refuses everything fails here too:
+# Tests card-questions.sh, the harness that measures the command bar's card on a fixed set of
+# questions, with no Dispatch server, no database and no model: `ask` runs over a stand-in server
+# (a small python3 server that answers POST /api/v2/going-requests and its stream as Dispatch does,
+# and writes the run's record and steps line, as captured from a real server's log, to the file
+# --server-log names); `read` runs over a stand-in for `dispatch api` (CARD_QUESTIONS_API); and
+# `load`'s SQL is read as written. Each control has a run beside it that must pass, so a harness
+# that refuses everything fails here too:
 #
-#   1. a first text at 6 s fails --bar 5000 with exit 1; a first text at 1 s passes it;
+#   1. a first text at 6 s fails --bar 5000 with exit 1; a first text at 1 s passes it, and its
+#      line keeps the seed's hits, which frozen read seeded it and the item that holds the answer;
 #   2. a first text at 1 s read with --delay-first-text 6000 fails --bar 5000 (the delayed-delivery
 #      control);
 #   3. a questions file with no question prints UNKNOWN and exits 2;
 #   4. with --need-thinking, a run record with no thinking tokens prints UNKNOWN and exits 2, and one
 #      with them passes;
 #   5. a run whose record never reaches the log has no tokens: UNKNOWN, exit 2;
-#   6. a degraded search answer prints UNKNOWN and exits 2;
-#   7. the meaning control: a hit that keyword search finds too, or that meaning search does not
-#      find, prints UNKNOWN and exits 2;
-#   8. score passes with every control graded as it must be, and prints UNKNOWN with exit 2 when a
+#   6. with --frozen-hits, a question whose frozen read is degraded, or that the file does not hold,
+#      prints UNKNOWN and exits 2;
+#   7. read keeps each question's reads and the items they name; a read degraded once is read again
+#      and kept; one degraded on every try, or a meaning control whose hit keyword search finds too,
+#      prints UNKNOWN and exits 2;
+#   8. load's SQL writes the issue with its claim and its children, the document's blocks with
+#      production's ids, and a body holding a quote as it was;
+#   9. score passes with every control graded as it must be, and prints UNKNOWN with exit 2 when a
 #      control that must grade `nothing` is graded `answers`.
 #
 # It prints a PASS: or FAIL: line per property and then `card-questions.test.sh: passed` or
@@ -31,6 +37,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HARNESS="$SCRIPT_DIR/card-questions.sh"
+FIXTURES="$SCRIPT_DIR/fixtures/card-questions"
 WORK="$(mktemp -d)"
 SERVER_PID=""
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
@@ -56,35 +63,31 @@ judge() { # <0 for a pass> <property> <what was seen>
 }
 
 cat >"$WORK/stand-in.py" <<'PY'
-"""A stand-in for Dispatch's card routes: search, POST /api/v2/going-requests and the run's stream.
-Each stream sends its first text --first-text-ms after it opens, then an item and the end frame,
-and then appends the card's steps line and run record to --log, as the server's text log does."""
+"""A stand-in for Dispatch's card routes: POST /api/v2/going-requests and the run's stream. Each
+stream sends its first text --first-text-ms after it opens, then an item and the end frame, and then
+appends the run's steps line and record to --log: the two lines a real server logged for one run
+(fixtures/card-questions/server-log.txt), with this run's id and times written in."""
 
 import argparse
 import http.server
 import json
 import os
+import re
 import time
-import urllib.parse
 import uuid
 
 parser = argparse.ArgumentParser()
 parser.add_argument("--port-file", required=True)
 parser.add_argument("--log", required=True)
+parser.add_argument("--captured", required=True)
 parser.add_argument("--first-text-ms", type=int, default=1000)
 parser.add_argument("--thinking", action="store_true")
 parser.add_argument("--no-record", action="store_true")
-parser.add_argument("--degraded", action="store_true")
-parser.add_argument("--meaning", choices=("live", "off", "everywhere"), default="live")
 args = parser.parse_args()
-
-MEANING_WORDS = "the hand-over of the pager"
-MEANING_HREF = "/issues/DEMO-7"
-
-
-def log(line):
-    with open(args.log, "a", encoding="utf-8") as out:
-        out.write(line + "\n")
+with open(args.captured, encoding="utf-8") as captured:
+    lines = captured.read().splitlines()
+STEPS = next(line for line in lines if "going: the short answer's steps" in line)
+RECORD = next(line for line in lines if "dispatch: model aid run" in line)
 
 
 class Server(http.server.BaseHTTPRequestHandler):
@@ -104,26 +107,10 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.wfile.flush()
 
     def do_GET(self):
-        url = urllib.parse.urlparse(self.path)
-        query = urllib.parse.parse_qs(url.query)
-        if url.path == "/healthz":
+        if self.path == "/healthz":
             return self.json(200, {"ok": True})
-        if url.path == "/api/v1/search/results":
-            words = query.get("q", [""])[0]
-            keywords_only = query.get("keywords_only", ["false"])[0] == "true"
-            results = [{"kind": "issue", "id": "DEMO-1", "href": "/issues/DEMO-1"}]
-            meaning_hit = {"kind": "issue", "id": "DEMO-7", "href": MEANING_HREF}
-            if words == MEANING_WORDS and (
-                (args.meaning == "live" and not keywords_only) or args.meaning == "everywhere"
-            ):
-                results.append(meaning_hit)
-            body = {"results": results, "total": len(results)}
-            if args.degraded and not keywords_only:
-                body["degraded"] = "embed_timeout"
-            return self.json(200, body)
-        if url.path.startswith("/api/v2/going-requests/") and url.path.endswith("/stream"):
-            run = url.path.split("/")[4]
-            started = time.monotonic()
+        if self.path.startswith("/api/v2/going-requests/") and self.path.endswith("/stream"):
+            run = self.path.split("/")[4]
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
@@ -132,16 +119,16 @@ class Server(http.server.BaseHTTPRequestHandler):
             self.frame("text", {"text": "worked by Ada ([DEMO-1](/issues/DEMO-1))."})
             self.frame("item", {"kind": "issue", "id": "DEMO-1", "title": "Demo", "href": "/issues/DEMO-1"})
             self.frame("end", {"words": 8, "items": 1})
-            whole = int((time.monotonic() - started) * 1000)
-            log('time=2026-12-20T00:00:00Z level=INFO msg="going: the short answer\'s steps" '
-                'steps="search 0-12; model 12-%d drew 900 spent 1000" total_ms=%d calls=1 reads=0 '
-                'drew=900 spent=1000 asked_again=false ended=answer code=""' % (whole, whole))
-            if not args.no_record:
-                thinking = " thinking_tokens=40" if args.thinking else ""
-                log('time=2026-12-20T00:00:00Z level=INFO msg="dispatch: model aid run" aid=bar-card run=%s '
-                    'outcome=answered build=abc123 started=2026-12-20T00:00:00Z first_text_ms=%d whole_ms=%d '
-                    'refined_ms=0 input_tokens=3500 output_tokens=60 cache_write_tokens=0 cache_read_tokens=800%s'
-                    % (run, args.first_text_ms, whole, thinking))
+            with open(args.log, "a", encoding="utf-8") as log:
+                log.write(STEPS + "\n")
+                if not args.no_record:
+                    record = re.sub(r"\brun=\S+", "run=" + run, RECORD)
+                    record = re.sub(r"\bfirst_text_ms=\d+", "first_text_ms=%d" % args.first_text_ms, record)
+                    if not args.thinking:
+                        record = re.sub(r" thinking_tokens=\d+", "", record)
+                    elif "thinking_tokens=" not in record:
+                        record += " thinking_tokens=40"
+                    log.write(record + "\n")
             return
         self.json(404, {"error": {"code": "NOT_FOUND"}})
 
@@ -169,7 +156,7 @@ start_stand_in() {
   fi
   LOG="$(mktemp "$WORK/server-log.XXXXXX")"
   rm -f "$WORK/port"
-  python3 "$WORK/stand-in.py" --port-file "$WORK/port" --log "$LOG" "$@" &
+  python3 "$WORK/stand-in.py" --port-file "$WORK/port" --log "$LOG" --captured "$FIXTURES/server-log.txt" "$@" &
   SERVER_PID=$!
   for _ in $(seq 1 100); do
     [ -s "$WORK/port" ] && break
@@ -178,18 +165,38 @@ start_stand_in() {
   BASE="http://127.0.0.1:$(cat "$WORK/port")"
 }
 
-printf 'kind\tproject\twords\twhere\nstatus\tDEMO\tWhat is the status of DEMO-1?\t/issues/DEMO-1\n' >"$WORK/one.tsv"
+QUESTION="What is the status of DEMO-1?"
+printf 'kind\tproject\twords\twhere\nstatus\tDEMO\t%s\tdispatch://DEMO-1\n' "$QUESTION" >"$WORK/one.tsv"
 printf 'kind\tproject\twords\twhere\n' >"$WORK/none.tsv"
-MEANING=(--meaning-query "the hand-over of the pager" --meaning-project DEMO --meaning-hit /issues/DEMO-7)
+# frozen <degraded> <words>: a frozen search file of one question and three reads, the second of
+# them degraded where <degraded> names why.
+frozen() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys
+degraded, words = sys.argv[1], sys.argv[2]
+reads = []
+for number in (1, 2, 3):
+    answer = {"results": [{"kind": "issue", "id": "DEMO-%d" % number, "href": "/issues/DEMO-%d" % number}],
+              "total": 1, "limit": 20, "offset": 0, "took_ms": 1200 + number}
+    if number == 2 and degraded:
+        answer["degraded"] = degraded
+    reads.append({"read_at": "2026-12-20T01:26:0%dZ" % number, "answer": answer})
+print(json.dumps({"kind": "status", "project": "DEMO", "words": words, "where": "dispatch://DEMO-1", "reads": reads}))
+PY
+}
+frozen "" "$QUESTION" >"$WORK/frozen.jsonl"
+frozen "meaning_timeout" "$QUESTION" >"$WORK/frozen-degraded.jsonl"
+frozen "" "Another question" >"$WORK/frozen-other.jsonl"
 
-# ask <questions> <out dir> <flags...>: runs the harness against the stand-in, one try, and leaves
-# its output in <out dir>/stdout; prints the exit status.
+# ask <questions> <out dir> <flags...>: runs the harness against the stand-in, one try, seeded by
+# $FROZEN, and leaves its output in <out dir>/stdout; prints the exit status.
+FROZEN="$WORK/frozen.jsonl"
 ask() {
   local questions="$1" out="$2" status=0
   shift 2
   mkdir -p "$out"
-  bash "$HARNESS" ask --questions "$questions" --tries 1 --server "$BASE" --server-log "$LOG" \
-    --out "$out" "${MEANING[@]}" "$@" >"$out/stdout" 2>&1 || status=$?
+  bash "$HARNESS" ask --questions "$questions" --frozen-hits "$FROZEN" --tries 1 --server "$BASE" --server-log "$LOG" \
+    --out "$out" "$@" >"$out/stdout" 2>&1 || status=$?
   echo "$status"
 }
 
@@ -203,11 +210,11 @@ status="$(ask "$WORK/one.tsv" "$WORK/fast" --bar 5000)"
 judge "$([ "$status" = 0 ] && echo 0 || echo 1)" "a first text at 1 s passes --bar 5000" \
   "exit $status: $(tail -n 3 "$WORK/fast/stdout")"
 line="$(head -n 1 "$WORK/fast/runs.jsonl" 2>/dev/null || true)"
-seen="$(jq -r '[.kind, .try, .outcome, .build, (.first_text_ms >= 1000 and .first_text_ms < 5000),
-  .input_tokens, .output_tokens, .model_calls, .searches, (.text | length > 0), (.cited | length)] | @tsv' \
-  <<<"$line" 2>/dev/null || true)"
-judge "$([ "$seen" = "$(printf 'status\t1\tanswered\tabc123\ttrue\t3500\t60\t1\t1\ttrue\t1')" ] && echo 0 || echo 1)" \
-  "the run's line keeps its kind, try, outcome, build, client time, tokens, calls, searches, text and citations" \
+seen="$(jq -r '[.kind, .try, .outcome, (.first_text_ms >= 1000 and .first_text_ms < 5000), (.input_tokens > 0),
+  (.output_tokens > 0), .model_calls, .searches, (.text | length > 0), (.cited | length), .seed_read, .seed_took_ms,
+  (.seed_hits | map(.id) | join(",")), .where] | @tsv' <<<"$line" 2>/dev/null || true)"
+judge "$([ "$seen" = "$(printf 'status\t1\tanswered\ttrue\ttrue\ttrue\t1\t1\ttrue\t1\t1\t1201\tDEMO-1\tdispatch://DEMO-1')" ] && echo 0 || echo 1)" \
+  "the run's line keeps its client time, tokens, calls, searches, answer, seed hits, seed read and the answer's holder" \
   "line: $line"
 
 # 2. The delayed-delivery control.
@@ -237,41 +244,109 @@ judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/norecord/stdout" && echo
   "a run whose record never reaches the log prints UNKNOWN and exits 2" \
   "exit $status: $(tail -n 3 "$WORK/norecord/stdout")"
 
-# 6. A degraded search.
-start_stand_in --first-text-ms 200 --degraded
-status="$(ask "$WORK/one.tsv" "$WORK/degraded")"
-judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/degraded/stdout" && echo 0 || echo 1)" \
-  "a degraded search answer prints UNKNOWN and exits 2" "exit $status: $(tail -n 3 "$WORK/degraded/stdout")"
-
-# 7. The meaning control.
-for meaning in off everywhere; do
-  start_stand_in --first-text-ms 200 --meaning "$meaning"
-  status="$(ask "$WORK/one.tsv" "$WORK/meaning-$meaning")"
-  judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/meaning-$meaning/stdout" && echo 0 || echo 1)" \
-    "a meaning hit that search finds with meaning search $meaning prints UNKNOWN and exits 2" \
-    "exit $status: $(tail -n 3 "$WORK/meaning-$meaning/stdout")"
+# 6. A question the frozen search cannot seed.
+start_stand_in --first-text-ms 200
+for case in degraded other; do
+  FROZEN="$WORK/frozen-$case.jsonl"
+  status="$(ask "$WORK/one.tsv" "$WORK/frozen-$case")"
+  judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/frozen-$case/stdout" && echo 0 || echo 1)" \
+    "a frozen search whose answer to the question is $case prints UNKNOWN and exits 2" \
+    "exit $status: $(tail -n 3 "$WORK/frozen-$case/stdout")"
 done
+FROZEN="$WORK/frozen.jsonl"
 
-# 7b. A frozen-hit corpus: production's own hits are recorded with each question, so the meaning
-# control is not applied, says so, and each run line carries the question's production hits.
-printf '%s\n' '{"words": "What is the status of DEMO-1?", "where": "dispatch://DEMO-1", "read_at": "2026-12-20T01:26:06Z", "hits": [{"kind": "issue", "id": "DEMO-1", "href": "/issues/DEMO-1?q=x"}, {"kind": "comment", "id": "c1", "href": "/issues/DEMO-2#comment-c1"}]}' \
-  >"$WORK/frozen-hits.jsonl"
-mkdir -p "$WORK/frozen"
-status=0
-bash "$HARNESS" ask --questions "$WORK/one.tsv" --tries 1 --server "$BASE" --server-log "$LOG" --out "$WORK/frozen" \
-  --frozen-hits "$WORK/frozen-hits.jsonl" >"$WORK/frozen/stdout" 2>&1 || status=$?
-seen="$(jq -r '[(.production_hits | length), .where] | @tsv' "$WORK/frozen/runs.jsonl" 2>/dev/null || true)"
-judge "$([ "$status" = 0 ] && grep -q '^meaning control: not applied' "$WORK/frozen/stdout" &&
-  [ "$seen" = "$(printf '2\tdispatch://DEMO-1')" ] && echo 0 || echo 1)" \
-  "with --frozen-hits, the meaning control is not applied and each line carries its production hits" \
-  "exit $status, line $seen: $(tail -n 3 "$WORK/frozen/stdout")"
-status=0
-bash "$HARNESS" ask --questions "$WORK/one.tsv" --tries 1 --server "$BASE" --server-log "$LOG" --out "$WORK/frozen" \
-  >"$WORK/frozen/bare" 2>&1 || status=$?
-judge "$([ "$status" = 2 ] && echo 0 || echo 1)" \
-  "without --frozen-hits, a run with no meaning control is refused with exit 2" "exit $status: $(tail -n 2 "$WORK/frozen/bare")"
+# 7. read, over a stand-in for `dispatch api` that answers from canned reads.
+cat >"$WORK/api.py" <<'PY'
+"""A stand-in for `dispatch api --path <path>`: prints the canned answer to the path, or exits 1.
+The first $STUB_DEGRADED full searches of the question answer degraded, and $STUB_MEANING=everywhere
+puts the meaning control's hit in its keyword-only search too."""
 
-# 8. Grading.
+import json, os, sys, urllib.parse
+
+path = sys.argv[-1]
+url = urllib.parse.urlparse(path)
+query = dict(urllib.parse.parse_qsl(url.query))
+state = os.environ["STUB_STATE"]
+if url.path == "/api/v1/search/results":
+    keywords_only = query.get("keywords_only") == "true"
+    if query["q"] == "the hand-over of the pager":
+        hits = [{"kind": "issue", "id": "DEMO-9", "href": "/issues/DEMO-9"}]
+        if not keywords_only or os.environ.get("STUB_MEANING") == "everywhere":
+            hits.append({"kind": "issue", "id": "DEMO-7", "href": "/issues/DEMO-7?q=x"})
+        print(json.dumps({"results": hits, "took_ms": 900}))
+        sys.exit(0)
+    count = int(open(state).read() or 0) if os.path.exists(state) else 0
+    open(state, "w").write(str(count + 1))
+    answer = {"results": [{"kind": "issue", "id": "DEMO-1", "href": "/issues/DEMO-1"},
+                          {"kind": "comment", "id": "c1", "href": "/issues/DEMO-1#comment-c1"}],
+              "total": 2, "limit": 20, "offset": 0, "took_ms": 1500 + count}
+    if count < int(os.environ.get("STUB_DEGRADED", "0")):
+        answer["degraded"] = "meaning_timeout"
+    print(json.dumps(answer))
+    sys.exit(0)
+canned = {
+    "/api/v1/issues/DEMO-1": {"key": "DEMO-1", "project": "DEMO", "title": "The pager handover", "status": "in_progress",
+                              "assignee": "ada@example.test", "rank": "0|b", "created_by": {"kind": "user", "id": "ada@example.test"},
+                              "claim": {"actor": {"kind": "session", "id": "s-1"}, "at": "2026-12-19T10:00:00Z"},
+                              "children": [{"key": "DEMO-2", "title": "Write it down", "status": "done"},
+                                           {"key": "DEMO-3", "title": "Hand it over", "status": "triage"}],
+                              "primary_artifact_id": "a1", "parent": None},
+    "/api/v1/artifacts/a1": {"id": "a1", "issue_key": "DEMO-1", "project": "DEMO", "slug": "spec", "name": "spec.md",
+                             "kind": "doc", "primary": True, "ref_key": "DEMO-1/spec"},
+    "/api/v1/artifacts/a1/text?blocks=true": {"markdown": "# Spec\n\nThe night watch hands the pager over.", "version": 2,
+                                               "blocks": [{"id": "b-head", "type": "heading", "from": 0, "to": 6},
+                                                          {"id": "b-body", "type": "paragraph", "from": 8, "to": 45}]},
+    "/api/v1/comments/c1": {"comment": {"id": "c1", "issue_key": "DEMO-1", "author": {"kind": "user", "id": "ada@example.test"},
+                                        "body": "It's handed over at 06:00.", "created_at": "2026-12-19T11:00:00Z"}},
+    "/api/v1/projects": [{"key": "OTHER", "name": "Other"}, {"key": "DEMO", "name": "Demo", "gated_steps": []}],
+}
+if path not in canned:
+    print("404 NOT_FOUND " + path, file=sys.stderr)
+    sys.exit(1)
+print(json.dumps(canned[path]))
+PY
+# read_corpus <out dir> <env...>: runs read over the stand-in; prints the exit status.
+read_corpus() {
+  local out="$1" status=0
+  shift
+  mkdir -p "$out"
+  env CARD_QUESTIONS_API="python3 $WORK/api.py" STUB_STATE="$out/state" "$@" \
+    bash "$HARNESS" read --questions "$WORK/one.tsv" --reads 2 --meaning-query "the hand-over of the pager" \
+    --meaning-project DEMO --meaning-hit /issues/DEMO-7 --out "$out" >"$out/stdout" 2>&1 || status=$?
+  echo "$status"
+}
+status="$(read_corpus "$WORK/read")"
+seen="$(jq -r '[(.reads | length), (.reads | map(.answer.took_ms) | join(","))] | @tsv' "$WORK/read/frozen-search.jsonl" 2>/dev/null || true)"
+items="$(jq -r '"\(.kind):\(.id)"' "$WORK/read/items.jsonl" 2>/dev/null | sort | tr '\n' ' ' || true)"
+judge "$([ "$status" = 0 ] && [ "$seen" = "$(printf '2\t1500,1501')" ] &&
+  [ "$items" = "comment:c1 document:a1 issue:DEMO-1 project:DEMO " ] && echo 0 || echo 1)" \
+  "read keeps each question's reads with their took_ms, and every item the hits name" \
+  "exit $status, reads $seen, items $items: $(tail -n 3 "$WORK/read/stdout")"
+status="$(read_corpus "$WORK/read-retried" STUB_DEGRADED=1)"
+seen="$(jq -r '.reads | map(.answer.took_ms) | join(",")' "$WORK/read-retried/frozen-search.jsonl" 2>/dev/null || true)"
+judge "$([ "$status" = 0 ] && [ "$seen" = "1501,1502" ] && echo 0 || echo 1)" \
+  "a read degraded once is read again, and the whole read is kept" "exit $status, took $seen: $(tail -n 3 "$WORK/read-retried/stdout")"
+status="$(read_corpus "$WORK/read-degraded" STUB_DEGRADED=99)"
+judge "$([ "$status" = 2 ] && grep -q '^UNKNOWN' "$WORK/read-degraded/stdout" && echo 0 || echo 1)" \
+  "a read degraded on every try prints UNKNOWN and exits 2" "exit $status: $(tail -n 3 "$WORK/read-degraded/stdout")"
+status="$(read_corpus "$WORK/read-meaning" STUB_MEANING=everywhere)"
+judge "$([ "$status" = 2 ] && grep -q 'meaning control failed' "$WORK/read-meaning/stdout" && echo 0 || echo 1)" \
+  "a meaning control whose hit keyword search finds too prints UNKNOWN and exits 2" \
+  "exit $status: $(tail -n 3 "$WORK/read-meaning/stdout")"
+
+# 8. load's SQL, as written for the corpus read above.
+status=0
+python3 "$SCRIPT_DIR/card_questions.py" load-sql --corpus "$WORK/read" >"$WORK/corpus.sql" 2>"$WORK/load-sql.err" || status=$?
+checks=0
+grep -q "insert into issues .*'DEMO-1', 'DEMO', 1, 'The pager handover', 'in_progress'.*'{\"kind\": \"session\", \"id\": \"s-1\"}'::jsonb, '2026-12-19T10:00:00Z'" "$WORK/corpus.sql" || checks=1
+grep -q "update issues set parent_key = 'DEMO-1' where key = 'DEMO-3';" "$WORK/corpus.sql" || checks=1
+grep -q "insert into document_block_texts .*'a1', 'b-body', 2, 'The night watch hands the pager over.'" "$WORK/corpus.sql" || checks=1
+grep -q "'It''s handed over at 06:00.'" "$WORK/corpus.sql" || checks=1
+judge "$([ "$status" = 0 ] && [ "$checks" = 0 ] && echo 0 || echo 1)" \
+  "load's SQL writes the issue's claim and children, the document's blocks by production's ids, and a quoted body as it was" \
+  "exit $status, checks $checks: $(cat "$WORK/load-sql.err")"
+
+# 9. Grading.
 graded="$WORK/graded"
 status=0
 bash "$HARNESS" grade-file --out "$graded" "$WORK/fast/runs.jsonl" "$WORK/thinking/runs.jsonl" \
