@@ -7,7 +7,8 @@ Starting state per live row L: dead elements 0.4375 L (72% old vectors of re-emb
 rows); one vector-keeping version per live row folded into its element (2 heap TIDs per live element);
 dead line pointers about 2.4 L.  Steps:
   load L + 0.1225 L rows -> btrees -> one vector-keeping pass (dead tuples, btree entries)
-  -> VACUUM (INDEX_CLEANUP OFF) -> build the four HNSW graphs (fast setup settings)
+  -> VACUUM (INDEX_CLEANUP OFF) -> build the HNSW graphs, schema.sql's four or each one the migrated table
+     holds (fast setup settings)
   -> re-embed 0.315 L rows (new elements; old elements die) -> delete the 0.1225 L rows
   -> one vector-keeping pass (each live element gains a dead TID) -> VACUUM (INDEX_CLEANUP OFF), ANALYZE.
 The setup's own build memory is SETUP_MWM (default 64GB): a small copy on a small server sets it lower.

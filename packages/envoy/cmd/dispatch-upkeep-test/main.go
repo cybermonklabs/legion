@@ -294,7 +294,10 @@ func (g *giveWays) all() []pgmigrate.GaveWay {
 }
 
 // drive runs one case, or the copy, on a migrated database of its own, which it drops only after a
-// pass.
+// pass. After the migrations and the search indexes it drops the indexes this release retires
+// (store.RetireIndexes), as storetest's template, processestest's databases and the seed do: a
+// server drops them once it serves, before a deployment names a table for the upkeep, so the copy
+// starts as production stands then, without embeddings_cosine.
 func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o options, which, dir string) (result map[string]any, err error) {
 	result = map[string]any{}
 	if err = os.MkdirAll(dir, 0700); err != nil {
@@ -341,6 +344,9 @@ func drive(ctx context.Context, admin pgx.ConnConfig, serverURL url.URL, o optio
 	}()
 	if err = db.Migrate(ctx); err == nil {
 		_, err = db.BuildSearchIndexes(ctx)
+	}
+	if err == nil {
+		_, err = db.RetireIndexes(ctx)
 	}
 	endDatabase(err)
 	if err != nil {
