@@ -5,6 +5,9 @@ node -e 'require("child_process").execSync("bunx playwright test")'
 python3 - <<'EOF'
 print("fed")
 EOF
+python3 -B - manifest.json <<'EOF'
+print("fed with an argument")
+EOF
 python3 ../../.github/scripts/tool.py <<'EOF'
 data for the script, not code
 EOF

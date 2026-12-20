@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -164,7 +165,7 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 		if job == nil || !can(id, map[string]bool{}) {
 			continue
 		}
-		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}}
+		sc := scope{inputs: inputs, envs: []map[string]any{ciruns.Map(job["env"]), wenv}, matrix: matrixScope(job)}
 		if u := ciruns.Str(job["uses"]); strings.HasPrefix(u, "./.github/workflows/") {
 			passed := map[string]string{}
 			for k, v := range ciruns.Map(job["with"]) {
@@ -179,8 +180,14 @@ func (c *jobCounter) workflow(file string, inputs map[string]string, event strin
 				}
 			}
 			n, u := c.workflow(strings.SplitN(u[2:], "@", 2)[0], passed, event, combo, cond)
-			total += n
 			unresolved = append(unresolved, u...)
+			// Each leg of the caller's matrix runs the called workflow's jobs.
+			legs, computed := c.legs(id, job, sc, event, combo)
+			if computed {
+				unresolved = append(unresolved, id)
+				continue
+			}
+			total += legs * n
 			continue
 		}
 		if file == ciYAML && id == c.exempt {
@@ -308,9 +315,15 @@ func (c *jobCounter) declaredLegs(id, event string) (int, bool) {
 	}
 	switch x := d.(type) {
 	case float64:
+		if !wholeLegs(x) {
+			c.refused = dedupe(append(c.refused, fmt.Sprintf("CI_LARGEST_LEGS gives %s %v legs, which is no whole count of at least 1", id, x)))
+		}
 		return int(x), false
 	case map[string]any:
 		if v, ok := x[event].(float64); ok {
+			if !wholeLegs(v) {
+				c.refused = dedupe(append(c.refused, fmt.Sprintf("CI_LARGEST_LEGS gives %s %v legs on %s, which is no whole count of at least 1", id, v, event)))
+			}
 			return int(v), false
 		}
 		c.refused = dedupe(append(c.refused, fmt.Sprintf("CI_LARGEST_LEGS gives %s no count for %s, an event on which it can run", id, event)))
@@ -318,6 +331,10 @@ func (c *jobCounter) declaredLegs(id, event string) (int, bool) {
 	}
 	c.refused = dedupe(append(c.refused, fmt.Sprintf("CI_LARGEST_LEGS's value for %s is neither an integer nor an object of event to integer", id)))
 	return 0, false
+}
+
+func wholeLegs(v float64) bool {
+	return v >= 1 && v == math.Trunc(v)
 }
 
 var largestArg = map[string]bool{`"$CI_LARGEST_LEGS"`: true, `"${CI_LARGEST_LEGS}"`: true}

@@ -41,6 +41,24 @@ func inlineFlag(cmd string, args []string) int {
 	return -1
 }
 
+// stdinCode says whether an interpreter given args reads its code from its standard input: its
+// first operand is -, or it has none. The words after a - operand are that code's arguments.
+func stdinCode(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "-":
+			return true
+		case a == "--":
+			return i+1 == len(args) || args[i+1] == "-"
+		case interpreterValued[a]:
+			i++
+		case !strings.HasPrefix(a, "-"):
+			return false
+		}
+	}
+	return true
+}
+
 var bunBuiltin = map[string]bool{"build": true, "install": true, "i": true, "add": true, "remove": true, "rm": true,
 	"update": true, "link": true, "unlink": true, "pm": true, "x": true, "test": true, "run": true, "create": true,
 	"init": true, "upgrade": true, "outdated": true, "publish": true, "patch": true, "repl": true, "exec": true}

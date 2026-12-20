@@ -92,8 +92,19 @@ func deref(n actionlint.ExprNode) (root string, props []string, ok bool) {
 	return "", nil, false
 }
 
-// substitute makes one pass of replacements; matrixHit says a key of a computed matrix was read.
-func (sc scope) substitute(n actionlint.ExprNode, matrixHit *[]string) (actionlint.ExprNode, bool) {
+// pass is what the passes of one trace share: each key of a computed matrix read, and the caller
+// expressions put in for an input, which the caller already traced in its own scope, so that a
+// later pass leaves them as they are.
+type pass struct {
+	matrixHit []string
+	final     map[actionlint.ExprNode]bool
+}
+
+// substitute makes one pass of replacements.
+func (sc scope) substitute(n actionlint.ExprNode, ps *pass) (actionlint.ExprNode, bool) {
+	if ps.final[n] {
+		return n, false
+	}
 	if root, props, ok := deref(n); ok && len(props) >= 1 {
 		var with string
 		found := false
@@ -123,7 +134,7 @@ func (sc scope) substitute(n actionlint.ExprNode, matrixHit *[]string) (actionli
 				with, found = "("+e+")."+props[0], true
 			}
 			if found {
-				*matrixHit = append(*matrixHit, "matrix."+props[0])
+				ps.matrixHit = append(ps.matrixHit, "matrix."+props[0])
 			}
 		}
 		if found {
@@ -131,13 +142,16 @@ func (sc scope) substitute(n actionlint.ExprNode, matrixHit *[]string) (actionli
 				for _, p := range props[1:] {
 					rest = &actionlint.ObjectDerefNode{Receiver: rest, Property: p}
 				}
+				if root == "inputs" {
+					ps.final[rest] = true
+				}
 				return rest, true
 			}
 		}
 	}
 	changed := false
 	sub := func(x actionlint.ExprNode) actionlint.ExprNode {
-		y, c := sc.substitute(x, matrixHit)
+		y, c := sc.substitute(x, ps)
 		changed = changed || c
 		return y
 	}
@@ -176,15 +190,15 @@ func (sc scope) trace(src string) (actionlint.ExprNode, []string, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	var hits []string
+	ps := &pass{final: map[actionlint.ExprNode]bool{}}
 	for range 12 {
-		next, changed := sc.substitute(n, &hits)
+		next, changed := sc.substitute(n, ps)
 		if !changed {
 			break
 		}
 		n = next
 	}
-	return n, hits, nil
+	return n, ps.matrixHit, nil
 }
 
 func exprString(n actionlint.ExprNode) string {

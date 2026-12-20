@@ -1066,14 +1066,14 @@ func argvPath(argv []string) string {
 var shells = map[string]bool{"bash": true, "sh": true, "zsh": true}
 
 // fed follows a here-document, or a file that the same text wrote from one, that a shell reads,
-// and lists one that another interpreter reads as its code, given no script operand.
+// and lists one that another interpreter reads as its code.
 func (s *shell) fed(argv []string, body string, f frame) {
 	switch {
 	case shells[argv[0]]:
 		g := f
 		g.line, g.nested = s.line, true
 		s.w.Text(body, g)
-	case inlineFlags[argv[0]] != nil && len(nonOptions(argv[1:])) == 0:
+	case inlineFlags[argv[0]] != nil && stdinCode(argv[1:]):
 		s.w.review(argv, f, s.line)
 	}
 }
