@@ -1,0 +1,15 @@
+# proxy-keyed-undelivered-settles-done: an attempt GitHub answered whose answer never reached gh is
+# closed done, so the same write run again is a new attempt, and the comment is made twice.
+# must fail: TestUndeliveredAnswerIsReplayedToTheRerun
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -400,7 +400,7 @@
+ 		case t.verdict == verdictUnknown:
+ 			outcome.State = store.GitHubWriteUnresolved
+ 		case !delivered:
+-			outcome.State = store.GitHubWriteUndelivered
++			outcome.State = store.GitHubWriteDone // MUTANT: an answer that never reached gh closes its attempt.
+ 		case t.verdict == verdictMade:
+ 			outcome.State = store.GitHubWriteDone
+ 		default:

@@ -1,0 +1,25 @@
+# proxy-keyed-admit-after-send: a GitHub write is sent before its key is admitted, so an identical write
+# that arrives while it is being sent finds no open attempt and is sent too.
+# must fail: TestConcurrentIdenticalCommentsPostOnce
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -187,6 +187,18 @@
+ 	ctx := out.Context()
+ 	key := writeKeyOf(t.call.enrollment, t.call.session, t.call.account, out.Method, t.write.target, body)
+ 	t.holder = randomID()
++	// MUTANT: the write is sent first, and its key admitted after the send.
++	t.attempt, t.firstSent = randomID(), t.clock.Now()
++	answer, sendErr := t.send(out, writeOutcomeSent)
++	if admitted, _, err := t.keys.AdmitGitHubWrite(ctx, store.GitHubWrite{
++		Attempt: t.attempt, Key: key, EnrollmentID: t.call.enrollment, Session: t.call.session, Account: t.call.account,
++		Method: out.Method, Target: t.write.target, Class: t.write.class, Holder: t.holder,
++	}, t.times(t.firstSent)); err == nil && admitted {
++		t.held, t.unsent = true, store.GitHubWriteRefused
++	}
++	if t.attempt != "" {
++		return answer, sendErr
++	}
+ 	for range keyedAdmitTries {
+ 		now := t.clock.Now()
+ 		attempt := randomID()

@@ -1,0 +1,16 @@
+# proxy-keyed-rerun-not-read: a lost rerun is never read from its run, nor a lost dispatch from its
+# runs, so each is answered unknown though GitHub made it.
+# must fail: TestRerunOutcomeIsReadFromTheRun
+# must fail: TestDispatchWithRequestIDIsFoundByItsRun
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed.go
+@@ -273,7 +273,7 @@
+ 		}
+ 		return t.resend(out)
+ 	}
+-	if t.write.look != lookNone {
++	if t.write.look != lookNone && false { // MUTANT: a rerun's run and a dispatch's runs are never read.
+ 		found, err := t.look(out, row)
+ 		if err != nil {
+ 			return t.unresolved(out, row, "the read of what attempt "+row.Attempt+" made failed ("+err.Error()+")")

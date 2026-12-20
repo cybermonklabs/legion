@@ -1,0 +1,15 @@
+# proxy-keyed-marker-for-token: a comment a token secret serves (outside the App's installations) is
+# marked as an App's is, so an upstream comment carries the proxy's hidden marker.
+# must fail: TestUpstreamCommentCarriesNoMarker
+
+--- a/packages/envoy/internal/cipher/proxy/github_keyed_class.go
++++ b/packages/envoy/internal/cipher/proxy/github_keyed_class.go
+@@ -201,7 +201,7 @@
+ 		w.class, w.look, w.made = row.class, row.look, row.made
+ 		if w.class == writeClassMarker {
+ 			w.mark = restMarker(body)
+-			if !app || w.mark == nil {
++			if w.mark == nil { // MUTANT: a write a token serves is marked as an App's is.
+ 				w.class, w.look, w.mark = writeClassUnmarked, lookNone, nil
+ 			}
+ 		}
