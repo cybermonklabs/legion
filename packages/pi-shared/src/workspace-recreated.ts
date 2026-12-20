@@ -17,9 +17,9 @@ export const WORKSPACE_RECREATED_VARIABLE = "LEGION_WORKSPACE_RECREATED";
 /**
  * What the notice says of a workspace made again, in the words of the task the daemon gives a role
  * its idle release woke (`WorkspaceAfterRelease` in packages/daemon/internal/workflow/wake.go): what
- * the idle release keeps (a commit on a working copy or a bookmark that no remote branch or tag
- * holds, or a working-copy change, keeps the pod), what a workspace made again holds, and the one
- * work the release can take, a commit no working copy and no bookmark reaches. The daemon keeps no
+ * the idle release keeps (a commit on a working copy, a bookmark or a side head a role left that no
+ * remote branch or tag holds, or a working-copy change, keeps the pod), what a workspace made again
+ * holds, and the work the release can take, a commit a fetch left visible. The daemon keeps no
  * copy of a workspace, so neither text says that unpushed work was kept, nor that nothing unpushed
  * was lost. The launcher cannot tell an idle release from any other end of the pod, so the notice
  * says this beside what any other end costs.
@@ -27,11 +27,11 @@ export const WORKSPACE_RECREATED_VARIABLE = "LEGION_WORKSPACE_RECREATED";
  * `packages/daemon/internal/workflow/workspace-after-release.txt`.
  */
 export const WORKSPACE_AFTER_RELEASE =
-  "The idle release does not take a pod whose workspace holds a commit on a working copy or a bookmark " +
-  "that no remote branch or tag holds, or a working-copy change: such work stays in the pod. " +
+  "The idle release does not take a pod whose workspace holds a commit on a working copy, a bookmark " +
+  "or a side head left with jj new that no remote branch or tag holds, or a working-copy change: such work stays in the pod. " +
   "When the pod's disk goes with it, the next pod's workspace is made again from what was pushed to this issue's branch " +
   "(the repository's default branch if nothing was). " +
-  "A commit that no working copy and no bookmark reaches, such as one left on a side head with jj new, is not kept.";
+  "A commit that a fetch left visible after the remote rewrote or deleted its branch may not be kept.";
 
 /**
  * One process's notice: its text, and the id every copy it sends carries (`details.id`), which

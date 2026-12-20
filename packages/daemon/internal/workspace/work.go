@@ -40,18 +40,118 @@ import (
 // parent after a bare `jj new` (measured). A described empty commit is work: a role wrote its
 // description.
 //
-// A commit a fetch left visible, and a side head that no working copy and no bookmark reaches,
-// are not counted, because Legion's clones keep unreachable commits
-// (git.abandon-unreachable-commits = false, ensureFetchConfiguration): after any role's
-// `jj git fetch`, the commits of every branch origin deleted or rewrote stay visible with no
-// bookmark, hundreds of them other issues' work. Counting every visible head would name those as
-// this issue's. The cost is a side head of this issue's own (a role ran `jj new` over a rewritten
-// parent, bookmark.go), which goes uncounted: a round does not name it, and a release does not
-// keep the pod for it.
+// A side head that no working copy and no bookmark reaches is work where the clone made it, such as
+// a role's change left behind when the role ran `jj new <base>` over it, and ReadWork counts it and
+// its unpushed ancestors (ownSideHeads, workRevsetWith). A commit a fetch left visible is not
+// work: Legion's clones keep unreachable commits (git.abandon-unreachable-commits = false,
+// ensureFetchConfiguration), so after a role's `jj git fetch` the old commits of a branch origin
+// deleted or rewrote stay visible with no bookmark. Origin held such a commit when the fetch brought
+// it in, and it may be another issue's or person's work. WorkRevset alone counts neither kind.
 //
 // This is the ordinary round and release read. A disk retained by a project
 // pause uses ReadAllWork until a role runs again.
 const WorkRevset = `(::(working_copies() | bookmarks()) ~ ::(remote_bookmarks() | tags())) ~ (empty() & description(exact:""))`
+
+// sideHeadCandidates is every head of the visible commits that hold a change or a description and
+// that no working copy, local bookmark, remote bookmark or tag reaches: a side head the clone made,
+// or a commit a fetch left visible, which ownSideHeads tells apart.
+const sideHeadCandidates = `heads((visible() ~ ::(working_copies() | bookmarks() | remote_bookmarks() | tags())) ~ (empty() & description(exact:"")))`
+
+// workRevsetWith is WorkRevset with sideHeads, commits ownSideHeads answered, counted beside the
+// working copies and local bookmarks: each side head and every ancestor of one that origin's
+// branches and tags do not reach, less a commit with no change and no description.
+func workRevsetWith(sideHeads []string) string {
+	if len(sideHeads) == 0 {
+		return WorkRevset
+	}
+	return `(::(working_copies() | bookmarks() | ` + commitIDs(sideHeads) + `) ~ ::(remote_bookmarks() | tags())) ~ (empty() & description(exact:""))`
+}
+
+// commitIDs is the revset `commit_id(<id>) | …` of ids, each a whole commit id jj answered.
+// commit_id() names the commit alone, for the reason mergedAncestry gives.
+func commitIDs(ids []string) string {
+	named := make([]string, len(ids))
+	for i, id := range ids {
+		named[i] = "commit_id(" + id + ")"
+	}
+	return strings.Join(named, " | ")
+}
+
+// ownSideHeads is each side head the clone made (sideHeadCandidates, less mergedHeads and their
+// ancestors, lessMerged), in jj's order. A candidate is a commit a fetch left visible where
+// origin's branches or tags reached it at the operation that made it, which is the fetch or the
+// import that brought it into the clone. Every other candidate the clone made itself, by a
+// snapshot, a commit or a `jj new`, while origin held none of it. jj's evolution log names the
+// operation that made each commit (`jj evolog`), and at_operation reads origin's refs as they stood
+// at it. A candidate the log names no operation for counts: jj renders an entry whose operation it
+// does not hold as an error in the operation's place, never as an id. command builds one jj command
+// with the caller's options; every command here is --ignore-working-copy, after the read's one
+// snapshot.
+func ownSideHeads(run func(args ...string) (string, error), command func(args ...string) []string, dir string, mergedHeads []string) ([]string, error) {
+	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", lessMerged(sideHeadCandidates, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	if err != nil {
+		return nil, fmt.Errorf("read the side heads: %w", err)
+	}
+	candidates := OutputLines(listed)
+	for _, id := range candidates {
+		if !commitID.MatchString(id) {
+			return nil, fmt.Errorf("jj answered %q for a side head, not a commit id", id)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	entries, err := run(command("evolog", "-R", dir, "--ignore-working-copy", "-r", commitIDs(candidates), "--no-graph", "-T", `commit.commit_id() ++ " " ++ operation.id() ++ "\n"`)...)
+	if err != nil {
+		return nil, fmt.Errorf("read the operations that made the side heads: %w", err)
+	}
+	madeBy := map[string]string{}
+	for _, line := range OutputLines(entries) {
+		id, op, _ := strings.Cut(line, " ")
+		if !commitID.MatchString(id) {
+			return nil, fmt.Errorf("jj answered %q for a side head's evolution, not a commit id and its operation", line)
+		}
+		if _, seen := madeBy[id]; !seen {
+			if !operationID.MatchString(op) {
+				op = ""
+			}
+			madeBy[id] = op
+		}
+	}
+	var ops []string
+	byOp := map[string][]string{}
+	for _, id := range candidates {
+		op := madeBy[id]
+		if op == "" {
+			continue
+		}
+		if _, seen := byOp[op]; !seen {
+			ops = append(ops, op)
+		}
+		byOp[op] = append(byOp[op], id)
+	}
+	fetched := map[string]bool{}
+	if len(ops) > 0 {
+		terms := make([]string, len(ops))
+		for i, op := range ops {
+			terms[i] = "((" + commitIDs(byOp[op]) + ") & ::at_operation(" + op + ", remote_bookmarks() | tags()))"
+		}
+		held, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", strings.Join(terms, " | "), "--no-graph", "-T", `commit_id ++ "\n"`)...)
+		if err != nil {
+			return nil, fmt.Errorf("read which side heads origin held when a fetch brought them in: %w", err)
+		}
+		for _, id := range OutputLines(held) {
+			fetched[id] = true
+		}
+	}
+	var own []string
+	for _, id := range candidates {
+		if !fetched[id] {
+			own = append(own, id)
+		}
+	}
+	return own, nil
+}
 
 // lessMerged is revset, the work a read counts, given mergedHeads, the final head of each of the
 // issue's merged pull requests as the daemon recorded it: revset less each head and every ancestor
@@ -117,17 +217,18 @@ func CheckMergedHeads(mergedHeads []string) error {
 // subtracts every commit a local bookmark or another workspace's working copy reaches: such work
 // stays counted by the release and the round after the move, through that bookmark or that working
 // copy (WorkRevset), so the start need not refuse it. What this workspace's working copy alone
-// reaches they count only while it is the working copy, so a move would let them take the pod with
-// it. And, as the read does with the merged heads its caller names (lessMerged), it subtracts the
-// ancestry of mergedHead, the pull request's final head, not the merge or squash commit GitHub
-// writes on the base: a squash merge's head is a commit the branch no longer reaches, which no
-// bookmark holds once a fetch has moved the branch off it, but its work is on the base and belongs
-// to the merged pull request, not to this workspace, so the start must not name it. mergedHead is a
-// commit id the caller has already validated, named as mergedAncestry names a merged head. A start
-// needs the merged head — without it the start cannot tell the merged pull request's commits from
-// work only this workspace holds — so an empty mergedHead is refused before the revset is built
-// (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch), where the read takes no head
-// as no merged pull request to leave out.
+// reaches a move would leave on a side head, where no working copy and no bookmark shows it to a
+// role and the read counts it only through the operation that made it (ownSideHeads), so the start
+// refuses that move. And, as the read does with the merged heads its caller names (lessMerged), it
+// subtracts the ancestry of mergedHead, the pull request's final head, not the merge or squash
+// commit GitHub writes on the base: a squash merge's head is a commit the branch no longer
+// reaches, which no bookmark holds once a fetch has moved the branch off it, but its work is on
+// the base and belongs to the merged pull request, not to this workspace, so the start must not
+// name it. mergedHead is a commit id the caller has already validated, named as mergedAncestry
+// names a merged head. A start needs the merged head — without it the start cannot tell the merged
+// pull request's commits from work only this workspace holds — so an empty mergedHead is refused
+// before the revset is built (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch),
+// where the read takes no head as no merged pull request to leave out.
 func leftBehindRevset(mergedHead string) string {
 	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
 }
@@ -144,8 +245,11 @@ func leftBehindRevset(mergedHead string) string {
 // whether the working copy's commit is a merged head or an ancestor of one, such as a working copy
 // a role made of the head itself with `jj edit`: that commit holds the merged pull request's
 // change, not one of this workspace's, so the read answers it unchanged. With no head that command
-// does not run. The last command lists the work. It answers the working copy's commit, whether
-// that commit holds a change, and every work commit (WorkRevset, lessMerged), newest first. The
+// does not run. Then the read lists the side heads the clone made, which jj's evolution log and
+// origin's refs at each one's making tell from a commit a fetch left visible, in at most three
+// commands, two of them only where a side head is visible (ownSideHeads). The last command lists
+// the work. It answers the working copy's commit, whether that commit holds a change, and every
+// work commit (workRevsetWith, lessMerged), newest first. The
 // snapshot is what the read writes, as every jj command that reads the working copy does: jj
 // records an operation and, where files of the working copy changed, a new working-copy commit and
 // the git ref jj keeps for it (refs/jj/keep). The read changes no file of the working copy, moves
@@ -168,7 +272,10 @@ func leftBehindRevset(mergedHead string) string {
 // writes into the clone can change the parents that read walks, as a ref the role writes under
 // refs/remotes can change what origin holds.
 func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	head, changed, work, err = readWork(run, jj, dir, WorkRevset, mergedHeads, global...)
+	head, changed, listed, work, err := readWork(run, jj, dir, func(command func(args ...string) []string) (string, error) {
+		sideHeads, err := ownSideHeads(run, command, dir, mergedHeads)
+		return workRevsetWith(sideHeads), err
+	}, mergedHeads, global...)
 	if err != nil || len(work) == 0 {
 		return head, changed, work, err
 	}
@@ -182,7 +289,7 @@ func ReadWork(run func(args ...string) (string, error), jj, dir string, mergedHe
 		return "", false, nil, err
 	}
 	origin := slices.Concat([]string{"--remotes", "--tags"}, held)
-	if work, err = lessGitReaches(run, jj, dir, git, lessMerged(WorkRevset, mergedHeads), work, origin, global...); err != nil {
+	if work, err = lessGitReaches(run, jj, dir, git, listed, work, origin, global...); err != nil {
 		return "", false, nil, err
 	}
 	if err := historyWhole(git, located.Clone, work, origin); err != nil {
@@ -246,7 +353,9 @@ const allWorkRevset = `(all() ~ ::(remote_bookmarks(remote=exact:"origin") | rem
 // Each of them takes a deliberate write by a role that could delete the work as easily. A git that
 // fails fails the read, and so does a git that does not know an option of gitReadOptions.
 func ReadAllWork(run func(args ...string) (string, error), jj, dir string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
-	head, changed, work, err = readWork(run, jj, dir, allWorkRevset, mergedHeads, global...)
+	head, changed, listed, work, err := readWork(run, jj, dir, func(func(args ...string) []string) (string, error) {
+		return allWorkRevset, nil
+	}, mergedHeads, global...)
 	if err != nil {
 		return "", false, nil, err
 	}
@@ -270,7 +379,7 @@ func ReadAllWork(run func(args ...string) (string, error), jj, dir string, merge
 	}
 	origin := slices.Concat([]string{"--remotes=origin"}, OutputLines(tags), held)
 	if len(work) > 0 {
-		if work, err = lessGitReaches(run, jj, dir, git, lessMerged(allWorkRevset, mergedHeads), work, origin, global...); err != nil {
+		if work, err = lessGitReaches(run, jj, dir, git, listed, work, origin, global...); err != nil {
 			return "", false, nil, err
 		}
 	}
@@ -439,38 +548,45 @@ func gitCommitIsWork(git func(args ...string) (string, error), id string) (bool,
 	return changes != "", nil
 }
 
-// readWork is the jj read ReadWork and ReadAllWork share, with revset the work it lists; ReadWork
-// says which commands it runs. A check of the working copy against the merged heads that answers
-// anything but the working copy's commit leaves the change counted, so a reading jj does not answer
-// as expected keeps the pod rather than taking it.
-func readWork(run func(args ...string) (string, error), jj, dir, revset string, mergedHeads []string, global ...string) (head string, changed bool, work []string, err error) {
+// readWork is the jj read ReadWork and ReadAllWork share; ReadWork says which commands it runs.
+// revset answers the work to list, given the builder of the read's jj commands, after the read's
+// one snapshot; readWork lists it less the merged heads and their ancestors and answers that revset
+// as listed. A check of the working copy against the merged heads that answers anything but the
+// working copy's commit leaves the change counted, so a reading jj does not answer as expected
+// keeps the pod rather than taking it.
+func readWork(run func(args ...string) (string, error), jj, dir string, revset func(command func(args ...string) []string) (string, error), mergedHeads []string, global ...string) (head string, changed bool, listed string, work []string, err error) {
 	if err := CheckMergedHeads(mergedHeads); err != nil {
-		return "", false, nil, err
+		return "", false, "", nil, err
 	}
 	command := func(args ...string) []string {
 		return append(append([]string{jj}, global...), args...)
 	}
 	at, err := run(command("log", "-R", dir, "-r", "@", "--no-graph", "-T", `commit_id ++ " " ++ empty`)...)
 	if err != nil {
-		return "", false, nil, err
+		return "", false, "", nil, err
 	}
 	head, empty, _ := strings.Cut(at, " ")
 	if head == "" || (empty != "true" && empty != "false") {
-		return "", false, nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
+		return "", false, "", nil, fmt.Errorf("jj answered %q for the working copy, not its commit and whether it is empty", at)
 	}
 	changed = empty == "false"
 	if changed && len(mergedHeads) > 0 {
 		merged, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", "@ & "+mergedAncestry(mergedHeads), "--no-graph", "-T", "commit_id")...)
 		if err != nil {
-			return "", false, nil, fmt.Errorf("read whether the working copy is a merged head or an ancestor of one: %w", err)
+			return "", false, "", nil, fmt.Errorf("read whether the working copy is a merged head or an ancestor of one: %w", err)
 		}
 		changed = merged != head
 	}
-	listed, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", lessMerged(revset, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	counted, err := revset(command)
 	if err != nil {
-		return "", false, nil, err
+		return "", false, "", nil, err
 	}
-	return head, changed, OutputLines(listed), nil
+	listed = lessMerged(counted, mergedHeads)
+	out, err := run(command("log", "-R", dir, "--ignore-working-copy", "-r", listed, "--no-graph", "-T", `commit_id ++ "\n"`)...)
+	if err != nil {
+		return "", false, "", nil, err
+	}
+	return head, changed, listed, OutputLines(out), nil
 }
 
 // SnapshotTaskWorkingCopies records the working copy of each task of issue that the clone of the

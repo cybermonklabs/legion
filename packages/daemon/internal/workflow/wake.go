@@ -241,13 +241,14 @@ const (
 // finds the workspace made again (WORKSPACE_AFTER_RELEASE in
 // packages/pi-shared/src/workspace-recreated.ts). The two say it in the same words, so a woken
 // role reads one account of its workspace, and what they say is what the daemon knows: the
-// release's check keeps a pod whose workspace holds a commit on a working copy or a local bookmark
-// that no branch or tag on origin holds, or a working-copy change (internal/daemon's
-// checkIssueWorkspace, workspace.WorkRevset), and a pod whose disk went with it comes
-// back with a workspace that provisioning made from the issue's pushed branch. The read does not
-// count a commit that no working copy and no bookmark reaches, a side head a role left with
-// `jj new <base>`, so the release can take one, and the text says so: it never says that nothing
-// unpushed was lost, nor that unpushed work was kept, since the daemon keeps none. A kept volume is
+// release's check keeps a pod whose workspace holds a commit on a working copy, a local bookmark or
+// a side head a role left that no branch or tag on origin holds, or a working-copy change
+// (internal/daemon's checkIssueWorkspace, workspace.ReadWork), and a pod whose disk went with it
+// comes back with a workspace that provisioning made from the issue's pushed branch. The read does
+// not count a commit a fetch left visible, which origin held when the fetch brought it in, so the
+// release can take one, and the text says so: it never says that nothing unpushed was lost, nor
+// that unpushed work was kept, since the daemon keeps no copy. An older reader's all-head fallback
+// can count such a commit and keep its pod. A kept volume is
 // the one disk that does not go, which is why the second sentence is conditional. The text is the data file
 // workspace-after-release.txt beside this one, embedded here and read by the plugin's test
 // (packages/pi-shared/src/workspace-recreated.test.ts), which holds its copy to it byte for byte;

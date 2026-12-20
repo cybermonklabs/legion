@@ -272,6 +272,47 @@ func TestAShimThatCannotReadFallsBackToItsPodsReadingLauncher(t *testing.T) {
 	}
 }
 
+// A legacy role shim's clean reply cannot prove there is no side head. The runtime asks the same
+// pod's launcher for its wider all-head read, keeping any work that read finds.
+func TestALegacyShimFallsBackToItsPodsAllHeadRead(t *testing.T) {
+	t.Parallel()
+	head := strings.Repeat("e", 40)
+	g := newRig(t, nil, withWorkspaceRead(shimwire.WorkspaceWorkResult{
+		OK: true, Head: head, Count: 1, Commits: []string{head}, AllHeads: true,
+	}))
+	loc := g.spawn(workerSpec(t))
+	recordClaims(t, g, loc)
+	conn := fake.NewConn()
+	conn.FailWorkspaceWork(runtime.ErrWorkspaceSideHeadsNotRead)
+	g.conns.Register(workerToken, conn)
+	heads := []string{strings.Repeat("b", 40)}
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, heads)
+	if err != nil || work.Count != 1 || work.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("legacy shim fallback = %+v, %v; want the launcher's work in the same pod", work, err)
+	}
+	reads := launcherReads(g, workerToken)
+	if len(reads) != 1 || !reads[0].AllHeads || !slices.Equal(reads[0].MergedHeads, heads) {
+		t.Fatalf("launcher reads = %+v; want one all-head read with %q", reads, heads)
+	}
+}
+
+// A partial read from an old shim is not a no-reader decline: an operator confirmation must not
+// turn the shim's unexamined side heads into permission to release the pod.
+func TestALegacyShimWithoutAnAllHeadReaderIsNotANoReaderDecline(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(workerSpec(t))
+	recordClaims(t, g, loc)
+	conn := fake.NewConn()
+	conn.FailWorkspaceWork(runtime.ErrWorkspaceSideHeadsNotRead)
+	g.conns.Register(workerToken, conn)
+
+	work, err := g.r.WorkspaceWork(g.ctx, testTree, workerToken, nil)
+	if !errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) || errors.Is(err, runtime.ErrNoWorkspaceReader) || work.HoldsWork() {
+		t.Fatalf("the partial read = %+v, %v; want an ordinary failed read, not a no-reader decline", work, err)
+	}
+}
+
 // A pod whose role shims cannot read and whose connected launchers all said nothing of reading a
 // workspace has no reader: the read is a *runtime.NoWorkspaceReaderError, also through the wrap of
 // a caller, that names the issue, the pod and each reader the runtime could not use, and says that

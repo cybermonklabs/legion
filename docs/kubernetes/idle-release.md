@@ -394,12 +394,16 @@ The claim records which agent its session is (`supervise.Claim.SessionAgent`), s
 A start the daemon queues for a child's own architect does as the first does too: the child's first phase start queues one, and each later phase start of the child queues one for an architect that failed, the move into `accepting` among them (`childArchitectStart` and `reviveArchitect`, `internal/workflow`).
 Such a release arms no backstop, and it leaves the issue's wake marks and the open backstops of an earlier release as it found them.
 
-What the read counts is every commit under a working copy or a local bookmark that no remote branch or tag reaches, and a change in the working copy (`workspaceWorkRevset`, `internal/shim/workspace_work.go`).
+What the read counts is every commit under a working copy, a local bookmark or a side head the clone made that no remote branch or tag reaches, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
+A side head the clone made is a visible head that no working copy and no bookmark reaches and that origin's branches and tags did not reach at the jj operation that made it, such as a role's change left behind when the role ran `jj new <base>` over it; jj's evolution log names that operation (`ownSideHeads`).
 A commit with no change and no description counts for nothing, and so does a commit that a remote branch or tag reaches:
 it is on GitHub, and the next pod's workspace fetch brings it back.
 So the heads of branches the remote deleted after their merge, which Legion's clones keep visible (`git.abandon-unreachable-commits = false`), and `main`'s commits newer than the issue's branch read as nothing unpushed.
-The one work the read does not count is a commit that no working copy and no local bookmark reaches, such as a side head a role left with `jj new <base>` over its own change, so a release can take such a commit;
-counting every visible head would count the deleted branches above.
+A commit that a fetch left visible after the remote rewrote or deleted its branch does not count either: origin's branch reached it when the fetch brought it in, and it may be another issue's or person's work, so a release can take it.
+An older pod's reader can answer the ordinary read without counting side heads.
+When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead.
+That read also counts commits a fetch left visible, so it can keep a pod for those commits.
+If the launcher cannot affirm the all-head read, the read fails and the release keeps the pod.
 jj alone can be wrong about which commits a remote branch reaches: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it.
 A role's `git fetch --depth=1 origin main` in the pod's whole clone writes `main`'s new tip into `.git/shallow`, and jj then reads every older commit of `main` as one no remote branch reaches; Legion's own fetches ask for no depth.
 So where jj lists work, the read also asks Git, which reads each commit's parents from the commit itself, and leaves out each listed commit that a remote branch, a tag or a merged head reaches in Git (`lessGitReaches`, `internal/workspace/work.go`).

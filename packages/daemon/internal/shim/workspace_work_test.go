@@ -26,11 +26,10 @@ const workIssue = "INFRA-945"
 // read by the real shim with real jj in an issue pod's layout: a bare remote, the pod's colocated
 // clone with Legion's git.abandon-unreachable-commits = false, and the issue workspace added to
 // that clone. Each subtest makes one state of the workspace with the command a role runs and
-// checks that the shim counts work: a commit under a working copy or a local bookmark that
-// origin does not hold, or a change in the working copy, where a commit with
-// no change and no description is no work, and a commit a fetch left visible or a side head no
-// working copy and no bookmark reaches is not counted. The read is the shim's own: Oh My Pi reads
-// nothing of it.
+// checks that the shim counts work: a commit under a working copy, a local bookmark or a side head
+// a role left that origin does not hold, or a change in the working copy, where a commit with no
+// change and no description is no work, and a commit a fetch left visible is not counted. The read
+// is the shim's own: Oh My Pi reads nothing of it.
 func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 	useCommandBudget(t)
 	for _, fixture := range []struct {
@@ -66,10 +65,10 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 			f.jj(f.ws, "git", "push", "-R", f.ws, "--bookmark", "legion/"+workIssue)
 			return nil
 		}},
-		{name: "7 a side head with no bookmark beside a new working copy is no work", make: func(f *workFixture) []string {
+		{name: "7 a side head with no bookmark beside a new working copy is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
 			f.requireVisibleHead(head, "the side head jj new left")
-			return nil
+			return []string{head}
 		}},
 		{name: "8 the same side head under a local bookmark is work", make: func(f *workFixture) []string {
 			head := f.sideHead()
@@ -109,6 +108,21 @@ func TestWorkspaceWorkReadsTheIssuePodLayout(t *testing.T) {
 				f.t.Fatalf("the fetch did not bring tag t1 on %s: tags() & it is %q", tagged, got)
 			}
 			return nil
+		}},
+		{name: "11 a described empty side head jj new -m left is work", make: func(f *workFixture) []string {
+			f.jj(f.ws, "new", "-R", f.ws, "main", "-m", "planned work")
+			planned := f.commit("@")
+			f.jj(f.ws, "new", "-R", f.ws, "main")
+			f.requireVisibleHead(planned, "the described empty commit jj new left")
+			return []string{planned}
+		}},
+		{name: "12 a side head over the role's own unpushed commit lists both", make: func(f *workFixture) []string {
+			f.write("first.txt")
+			f.jj(f.ws, "commit", "-R", f.ws, "-m", "first unpushed work")
+			first := f.commit("@-")
+			head := f.sideHead()
+			f.requireVisibleHead(head, "the side head jj new left")
+			return []string{head, first}
 		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {

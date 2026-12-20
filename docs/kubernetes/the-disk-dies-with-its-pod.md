@@ -251,10 +251,13 @@ Before every replacement a round makes, the daemon reads the issue's workspace (
 For a legacy or unrecorded-contract reviewer, a clean shim answer also requires the launcher's supplemental read described under [Contract discipline](contract-discipline.md#contract-discipline).
 No read goes through a claim whose launch waits on the round's pod, since that claim runs no process there ([The daemon's own Dispatch credential](the-daemons-own-dispatch-credential-dispatch_token_broker.md#the-daemons-own-dispatch-credential-dispatch_token_broker)).
 The read's moment is taken before the claims the replacement rests on are read, and the replacement's last word under the pod's launch turn refuses it where a role of the issue started a turn after that moment.
-The read counts as work a commit under a workspace's working copy or under a local bookmark that no branch or tag on `origin` holds, and a change in the working copy (`workspaceWorkRevset`, `internal/shim/workspace_work.go`).
+The read counts as work a commit under a workspace's working copy, under a local bookmark or under a side head the clone made that no branch or tag on `origin` holds, and a change in the working copy (`workspace.ReadWork`, `internal/workspace/work.go`).
 An empty commit with no description is no work, so the empty working copies that every issue pod's clone keeps count for nothing.
-A commit that a fetch left visible is no work either: the clone keeps unreachable commits (`git.abandon-unreachable-commits = false`), so after any role's `jj git fetch` hundreds of other issues' commits are visible with no bookmark.
-Nor is a side head that no working copy and no bookmark reaches, although such a head can hold this issue's own unpushed work: that loss goes unnamed, and it is the cost of a read that names no other issue's commits.
+A side head the clone made is a visible head no working copy and no bookmark reaches that `origin`'s branches and tags did not reach at the jj operation that made it, such as a role's change it left with `jj new <base>`.
+A commit that a fetch left visible is no work: the clone keeps unreachable commits (`git.abandon-unreachable-commits = false`), so after a role's `jj git fetch` the old commits of a branch `origin` rewrote or deleted stay visible with no bookmark, and `origin` held each of them when the fetch brought it in.
+An older pod's reader can answer the ordinary read without counting side heads.
+When such a reader answers clean, the daemon asks that pod's launcher for the all-head read instead, and a launcher that cannot affirm that scope makes the read fail.
+The all-head read also counts commits a fetch left visible, so it can keep a pod for those commits.
 The read is sent the same merged heads as the idle release's read and leaves each and its ancestors out ([Idle release](idle-release.md#idle-release)).
 A read whose merged heads the daemon cannot read from its store is not made, and has failed.
 Which commits a branch or tag reaches is Git's answer, not jj's alone: jj records a commit that `.git/shallow` listed when jj first read it with no parent, and keeps that record after Git fetches the history under it, so after a role's `git fetch --depth=1 origin main` jj reads every older commit of `main` as one no branch reaches.

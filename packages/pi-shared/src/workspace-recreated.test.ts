@@ -37,9 +37,9 @@ test("the notice says of the workspace what the daemon's wake task says, in the 
 });
 
 // The daemon keeps no copy of a workspace, so the notice never says that work which was not pushed
-// came back, and the release can take a commit no working copy and no bookmark reaches, so it never
-// says that nothing unpushed was lost: it names that commit as not kept. Not even an older launcher
-// that still sets LEGION_WORKSPACE_RESTORED earns another sentence.
+// came back, and the release can take a commit a fetch left visible, so it never says that nothing
+// unpushed was lost: it says that commit may not be kept. Not even an older launcher that still
+// sets LEGION_WORKSPACE_RESTORED earns another sentence.
 test("the notice never says that work which was not pushed was kept, nor that none was lost", () => {
   for (const environment of [
     { [WORKSPACE_RECREATED_VARIABLE]: "true" },
@@ -51,7 +51,7 @@ test("the notice never says that work which was not pushed was kept, nor that no
     expect(content).not.toContain("as you left them");
     expect(content).not.toContain("holds nothing that was not pushed");
     expect(content).toContain(
-      "A commit that no working copy and no bookmark reaches, such as one left on a side head with jj new, is not kept."
+      "A commit that a fetch left visible after the remote rewrote or deleted its branch may not be kept."
     );
   }
 });

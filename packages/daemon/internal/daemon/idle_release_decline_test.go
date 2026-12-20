@@ -558,7 +558,7 @@ func TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays(t *testing.T) {
 	// The notice spells the text across string pieces; its first and last sentences each sit in one.
 	for _, said := range []string{
 		"such work stays in the pod.",
-		"A commit that no working copy and no bookmark reaches, such as one left on a side head with jj new, is not kept.",
+		"A commit that a fetch left visible after the remote rewrote or deleted its branch may not be kept.",
 	} {
 		if !strings.Contains(workflow.WorkspaceAfterRelease, said) || !strings.Contains(string(notice), said) {
 			t.Fatalf("the wake task's text and the plugin's notice do not both say %q", said)

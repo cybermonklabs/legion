@@ -13,6 +13,8 @@ A clean read through that reader lets the act go on, and a read that finds work 
 A pod has no reader where each of its connected, ready launchers says nothing of reading a workspace (`runtime.ErrNoWorkspaceReader`), and either a shim of it refused in a `response` frame or no shim was asked, since no role process runs in the pod or the read went through the reviewer and no other role's process runs in it.
 The error records whether a role's shim refused the read (`runtime.NoWorkspaceReaderError`), so the hold and the notices say what the evidence shows.
 Every other failure is a read that failed: a read that runs out of time, a refusal inside `workspace-work-result`, a launcher that refuses, and a pod with no connected, ready launcher, of which the daemon cannot tell yet whether it has a reader.
+An older shim's clean answer that does not affirm it counted side heads is also a partial read, not a no-reader decline.
+The daemon asks that pod's launcher for the all-head read; if the launcher cannot make it, the pod stays under `workspace_unread` and no confirmation can release it.
 Such a read keeps the hold `workspace_unread`, and the pod is read again after an hour (`pods.DeclineUnreadRetry`), as [Idle release](idle-release.md#idle-release) describes.
 
 Where no reader of the pod can read it, the daemon records the decline `workspace_no_reader` for that pod (`pods.DeclineWorkspaceNoReader`).
