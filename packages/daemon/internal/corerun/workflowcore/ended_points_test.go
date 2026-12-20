@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 )
 
 // pointState is one core_point row as the outbox stores it: what a statement that leaves the row
@@ -81,16 +83,7 @@ func (r *rig) pointRowOf(point string) int64 {
 func TestAnEndedObligationDropsOnlyItsReadableUnleasedPoints(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
-	first := r.apply(report.Key, workflow.NewReport(0, report))
-	var owed core.EffectID
-	for _, effect := range workflowEffects(first.Effects) {
-		if effect.Kind == workflow.EffectOweTask {
-			owed = effect.ID
-		}
-	}
-	if owed == 0 {
-		t.Fatal("the report did not owe a task: the case's own premise")
-	}
+	owed := r.owedByReport(report)
 	readable := r.pointRowOf("work")
 	unknownCrit := r.pointRowOf("alert")
 	leased := r.pointRowOf("outage")
@@ -120,6 +113,53 @@ func TestAnEndedObligationDropsOnlyItsReadableUnleasedPoints(t *testing.T) {
 	for why, id := range kept {
 		if after := r.pointState(id); !after.equal(before[id]) {
 			t.Errorf("the point row with %s was %s and is %s after the apply that ended its obligation, want it unchanged", why, before[id], after)
+		}
+	}
+}
+
+// owedByReport applies the planned report and answers the task it owes.
+func (r *rig) owedByReport(report workflow.Report) core.EffectID {
+	r.t.Helper()
+	first := r.apply(report.Key, workflow.NewReport(0, report))
+	for _, effect := range workflowEffects(first.Effects) {
+		if effect.Kind == workflow.EffectOweTask {
+			return effect.ID
+		}
+	}
+	r.t.Fatal("the report did not owe a task: the case's own premise")
+	return 0
+}
+
+// The drop of an ended obligation's points runs in the transaction that saves the obligation's end
+// (SaveAt). A failure later in that save rolls the drop back with it: every point of the
+// obligation, the readable unleased work point among them, is still in place as it was. The failure
+// is planted as a trigger that refuses the save's last write, the update of the project's composed
+// state, which SaveAt makes after the drop.
+func TestARolledBackSaveKeepsEveryPointItsDropTook(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	owed := r.owedByReport(report)
+	points := map[string]int64{"work": r.pointRowOf("work"), "alert": r.pointRowOf("alert"), "outage": r.pointRowOf("outage")}
+	before := map[int64]pointState{}
+	for _, id := range points {
+		before[id] = r.pointState(id)
+	}
+	const planted = "planted: the save fails after its drop"
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `create function refuse_composed_save() returns trigger language plpgsql as $$
+			begin raise exception '`+planted+`'; end $$;
+			create trigger refuse_composed_save before update on core_obligation_tables
+				for each row execute function refuse_composed_save()`)
+		return err
+	})
+
+	_, err := r.runner().Apply(t.Context(), issueKey, "delivered", workflowcore.Event(issueKey, workflow.NewDelivered(0, owed)))
+	if err == nil || !strings.Contains(err.Error(), planted) {
+		t.Fatalf("the apply that ends the obligation answered %v, want the planted failure of its save", err)
+	}
+	for point, id := range points {
+		if after := r.pointState(id); !after.equal(before[id]) {
+			t.Errorf("the %s point was %s and is %s after a save that rolled back, want it unchanged", point, before[id], after)
 		}
 	}
 }
