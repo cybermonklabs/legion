@@ -634,9 +634,9 @@ func (st *stepping) changeOn(ti int, p PullRequestEvent) {
 }
 
 // summaryOf is the summary of the fact by in a round's notice: the engine's words for a read of
-// GitHub's merge state (byMergeState), a failed read of it (byMergeStateUnread) and a change of the
-// draft flag alone (byDraft), any other summary as it is. It names the notice only: roundAfter
-// reads the cause itself to end a deferred technical read.
+// GitHub's merge state (byMergeState), a failed read of it (byMergeStateUnread), a change of the
+// draft flag alone (byDraft) and a push to the branch (byPush), any other summary as it is. It names
+// the notice only: roundAfter reads the cause itself to end a deferred technical read.
 func summaryOf(by string) string {
 	switch by {
 	case CauseMergeState:
@@ -645,16 +645,19 @@ func summaryOf(by string) string {
 		return byMergeStateUnread
 	case CauseDraft:
 		return byDraft
+	case CausePush:
+		return byPush
 	}
 	return by
 }
 
 // roundOnly says whether cause names a change only the review round reads: GitHub's merge-state
-// answer, a failed read of it, or a change of the draft flag alone. Main's engine raised the core
-// no event of these: its round read them where it stood, and the implementing gate's event was
-// raised only at opened, reopened, synchronize, merge and close.
+// answer, a failed read of it, a change of the draft flag alone, or a push to the branch, which
+// records only the head on its way. Main's engine raised the core no event of these: its round read
+// them where it stood, and the implementing gate's event was raised only at opened, reopened,
+// synchronize, merge and close.
 func roundOnly(cause string) bool {
-	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft
+	return cause == CauseMergeState || cause == CauseMergeStateUnread || cause == CauseDraft || cause == CausePush
 }
 
 // roundAfter settles, after a pull-request event, the round of the task at ti where it stands

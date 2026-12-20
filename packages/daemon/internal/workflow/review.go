@@ -1032,13 +1032,15 @@ const (
 )
 
 // causeMergeState is the workflow core's cause of a merge-state read (the copy's CauseMergeState),
-// at which its review round ends a deferred technical read (roundAfter); causeMergeStateUnread and
-// causeDraft are its causes of a failed read and of a change of the draft flag alone. The core names
-// each one's notice in its own words, and at implementing none is the gate's event (roundOnly).
+// at which its review round ends a deferred technical read (roundAfter); causeMergeStateUnread,
+// causeDraft and causePush are its causes of a failed read, of a change of the draft flag alone and
+// of a push to the branch. The core names each one's notice in its own words, and at implementing
+// none is the gate's event (roundOnly).
 const (
 	causeMergeState       = "merge_state"
 	causeMergeStateUnread = "merge_state_unread"
 	causeDraft            = "draft"
+	causePush             = "push"
 )
 
 // roundChanged hands the workflow core a change of pr that its review round reads (the widened

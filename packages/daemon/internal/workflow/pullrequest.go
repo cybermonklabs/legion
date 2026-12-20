@@ -700,7 +700,7 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 		if !ok {
 			continue
 		}
-		if err := e.roundChanged(ctx, tx, s, "push:"+fact.Before+".."+fact.After, pr, byPush); err != nil {
+		if err := e.roundChanged(ctx, tx, s, "push:"+fact.Before+".."+fact.After, pr, causePush); err != nil {
 			return intake.Result{}, err
 		}
 	}
@@ -847,12 +847,12 @@ func (e *Engine) raisePullRequest(ctx context.Context, tx pgx.Tx, s TaskScope, k
 }
 
 // raiseRank orders the causes of the held raises of one task's pull request (raisePullRequest): a
-// fact only the review round reads (causeMergeState, causeMergeStateUnread, causeDraft) lowest,
-// then the gate's own event (no cause), then any other change, which the core reads as the gate's
-// at implementing and names in the round's notice elsewhere.
+// fact only the review round reads (causeMergeState, causeMergeStateUnread, causeDraft, causePush)
+// lowest, then the gate's own event (no cause), then any other change, which the core reads as the
+// gate's at implementing and names in the round's notice elsewhere.
 func raiseRank(by string) int {
 	switch by {
-	case causeMergeState, causeMergeStateUnread, causeDraft:
+	case causeMergeState, causeMergeStateUnread, causeDraft, causePush:
 		return 0
 	case "":
 		return 1
