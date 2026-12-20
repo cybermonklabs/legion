@@ -200,6 +200,7 @@ A test binary of that listing, `P.test`, links a changed package where its own d
 A package is matched by its directory, not its import path, so a copy of a module that declares the same import paths in another directory links none of the changed packages.
 `./...` skips a directory that only a tag builds, so the module is listed once more for each build its test files declare (see below), as `logs/go-list-rdeps-<build>-<module>.*`.
 A selection listing that exits nonzero or writes no JSON stream is a finding on the boundary and clock rows, and so is a test binary it gives an error that links no changed package, which may link one the listing could not read.
+In a build on another operating system, a test binary whose every error names a package whose files that build's constraints all leave out, and which the default operating system's build with the same architecture, tags and `CGO_ENABLED=0` brings files of, cannot be made on that system: none of its tests is selected there, and it is no finding.
 
 For each module, the inventory then runs `go list -e -test -deps -export -compiled -json=<fields> <import paths>` once over the directories of the default build's selected binaries and the directory of each changed Go file the head holds, through the head's `go.work` where it uses that module, and keeps its arguments, output and exit status as `logs/go-list-deps-<module>.*`.
 A directory of a changed Go file in no module is a finding on the boundary and clock rows.

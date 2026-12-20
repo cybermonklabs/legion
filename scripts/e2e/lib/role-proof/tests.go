@@ -334,6 +334,9 @@ func (r *runner) linking(mod module, build goBuild) map[string]string {
 		binaries++
 		activity.advance(binaries)
 		main := pkgs[id]
+		if build.excludesBinary(main) {
+			continue
+		}
 		dir, inTree := r.treeDir(main)
 		links := len(r.changedIn(main, dirOf)) > 0
 		var errs []string

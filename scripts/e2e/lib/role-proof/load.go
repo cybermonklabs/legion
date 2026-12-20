@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/build"
 	"go/build/constraint"
 	"go/importer"
 	"go/parser"
@@ -82,6 +83,50 @@ type listedPkg struct {
 	Module                                 *struct{ GoVersion string }
 	Error                                  *struct{ Err string }
 	DepsErrors                             []struct{ Err string }
+}
+
+// excludesBinary reports whether each error go list gives a test binary of a build on another
+// operating system names a package whose every file that build's constraints leave out, and which
+// the default operating system's build, with the same architecture and tags, brings files of. No
+// such binary can be made on that system, so none of its tests runs there and the listing read
+// all it links. A build on the default operating system excludes none: there an excluded package
+// fails a binary that does run.
+func (b goBuild) excludesBinary(main *listedPkg) bool {
+	if b.goos == "" || b.goos == defaultGOOS() || (main.Error == nil && len(main.DepsErrors) == 0) {
+		return false
+	}
+	ctx := build.Default
+	ctx.GOOS, ctx.GOARCH, ctx.CgoEnabled = b.goos, defaultGOARCH(), false
+	if b.goarch != "" {
+		ctx.GOARCH = b.goarch
+	}
+	if b.tags != "" {
+		ctx.BuildTags = strings.Split(b.tags, ",")
+	}
+	excluded := func(text string) bool {
+		dir, ok := strings.CutPrefix(text, "build constraints exclude all Go files in ")
+		if !ok || !filepath.IsAbs(dir) {
+			return false
+		}
+		target, err := ctx.ImportDir(dir, 0)
+		var noGo *build.NoGoError
+		if !errors.As(err, &noGo) || target == nil || len(target.IgnoredGoFiles) == 0 {
+			return false
+		}
+		same := ctx
+		same.GOOS = defaultGOOS()
+		pkg, err := same.ImportDir(dir, 0)
+		return err == nil && len(pkg.GoFiles)+len(pkg.CgoFiles) > 0
+	}
+	if main.Error != nil && !excluded(main.Error.Err) {
+		return false
+	}
+	for _, dep := range main.DepsErrors {
+		if !excluded(dep.Err) {
+			return false
+		}
+	}
+	return true
 }
 
 // listing is one go list -test -deps -export -compiled of the directories of a module's selected
