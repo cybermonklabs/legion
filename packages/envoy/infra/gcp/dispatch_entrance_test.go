@@ -167,12 +167,12 @@ func TestDispatchRefusesAnEntranceItHasNoOriginFor(t *testing.T) {
 			a := dispatchEntranceArgs()
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer+"?"
 			return a
-		}, `oidcIssuer "` + dispatchOidcIssuer + `?" must be an https URL with a host and no user, query or fragment`},
+		}, `oidcIssuer cannot be read: it holds a query or a fragment, which no issuer identifier has: oidcIssuer is one https issuer URL`},
 		{"an issuer with an empty fragment", "oidcIssuer", func() *gcp.DispatchArgs {
 			a := dispatchEntranceArgs()
 			a.OidcAudience, a.OidcIssuer = dispatchOidcAudience, dispatchOidcIssuer+"#"
 			return a
-		}, `oidcIssuer "` + dispatchOidcIssuer + `#" must be an https URL with a host and no user, query or fragment`},
+		}, `oidcIssuer cannot be read: it holds a query or a fragment, which no issuer identifier has: oidcIssuer is one https issuer URL`},
 		{"a group name with an uppercase letter", "networkEndpointGroupName", func() *gcp.DispatchArgs {
 			a := dispatchEntranceArgs()
 			a.NetworkEndpointGroupName = "Example-neg"

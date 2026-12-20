@@ -209,8 +209,9 @@ var (
 // Where the two differ, each answers its own: a conclusion the event's cases do not list fails at
 // both, the route keeping GitHub's word as its case and the settler naming it failure; and a head
 // whose own run has not concluded beside another repository's result at the commit is
-// TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead's. It fails at main, which has no
-// settler.
+// TestARepositorysPassNeverCountsAtAnotherRepositorysPendingHead's. It fails where no settler stores
+// a state: it compares the states stored, not their events, so a settler that appends no
+// check.state_changed passes it.
 func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing.T) {
 	t.Parallel()
 	const own, linked = "acme/widgets", "acme/gadgets"
@@ -405,8 +406,8 @@ func TestTheSettlersStateAtEachOpenHeadIsTheResultsRoutesSubjectState(t *testing
 // reads through for its pull requests; a merged pull request, whose merge order the read reads; a
 // linked pull request, whose state the read reads; an issue whose repository's default branch no
 // read stored, with an after_merge check beside; and checks of both kinds, a check CI proves whose
-// runs the read lists at each head. Each publishes from stored data alone. It fails at main, which
-// has no settler.
+// runs the read lists at each head. Each publishes from stored data alone. It fails at a settler
+// that appends no check.state_changed.
 func TestASettleMakesNoGitHubRequestWhereTheResultsReadReadsThrough(t *testing.T) {
 	t.Parallel()
 	rig := newCheckStatesRig(t, checkStatesWithCI+"\n"+

@@ -126,18 +126,26 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
-			engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil)
+			engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
 			seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
 			seedAt(t, pool, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 				DefaultBranch: "main", Title: "child", Phase: phase.Retro, Status: "retro", Generation: 1, Rank: "B"}, phase.Retro)
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: tc.base,
 				HeadSHA: "head", State: record.PullRequestOpen})
-			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+			project, err := claim.ProjectToken("ACME")
+			if err != nil {
+				t.Fatal(err)
+			}
+			implementer, err := claim.NewToken(project, child, claim.RoleImplementer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: implementer})
 
 			retro := intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
-				Claim: "implementer-claim", Summary: "retro done", Commit: "head"}
-			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "retro", retro, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				Claim: implementer, Summary: "retro done", Commit: "head"}
+			if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", "retro", retro, completion(pool, engine, "retro"), engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact retro = %+v, %v", result.Refusal, err)
 			}
 			if got := storedIssue(t, pool, child).Phase; got != phase.Merging {
@@ -216,10 +224,10 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			if name != checkOff {
 				cfg.ProductionCheckRole, cfg.ProductionCheckBound = claim.RoleTester, checkBound
 			}
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			apply := func(source, id string, fact intake.Fact) {
 				t.Helper()
-				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), source, id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), source, id, fact, completion(pool, engine, id), engine, admissionStub{}); err != nil || result.Refusal != nil {
 					t.Fatalf("ApplyFact %s = %+v, %v", id, result.Refusal, err)
 				}
 			}
@@ -605,7 +613,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			pool := migratedPool(t)
 			cfg := Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
 				ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}
-			engine := New(record.NewStore(), cfg, nil)
+			engine := New(record.NewStore(), cfg, nil, testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked-check", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
@@ -823,7 +831,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 				noCheck("before the base merged")
 			}
 			// A fresh engine can find the wait without the one that closed the child.
-			engine = New(record.NewStore(), cfg, nil)
+			engine = New(record.NewStore(), cfg, nil, testCore)
 			if name == "older_base_merge_delivered_late" {
 				// A merge without a timestamp and an older merge arriving late do not spend the wait.
 				noTime := intake.PullRequestMerged{Repo: repo, Number: 41, HeadSHA: "head", MergeSHA: "merge-41", Base: "main"}
@@ -890,7 +898,7 @@ func mergedIntoTheRootsBranch(t *testing.T) (*pgxpool.Pool, func(id string, fact
 	t.Helper()
 	const root, child, repo = "ACME-0", "ACME-1", "acme/widgets"
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil)
+	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked", id, fact, engine, admissionStub{})
@@ -1006,7 +1014,7 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 	t.Parallel()
 	const root, other, repo = "ACME-3", "ACME-5", "acme/widgets"
 	pool := migratedPool(t)
-	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil)
+	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps()}, nil, testCore)
 	apply := func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
 		result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
@@ -1073,7 +1081,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 			pool := migratedPool(t)
 			var logged testlog.Buffer
 			engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
-				ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, slog.New(slog.NewTextHandler(&logged, nil)))
+				ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, slog.New(slog.NewTextHandler(&logged, nil)), testCore)
 			apply := func(id string, fact intake.Fact) {
 				t.Helper()
 				if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "run-left", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
