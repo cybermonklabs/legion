@@ -14,6 +14,7 @@ import { serveMetadataIdentity } from "../../test/metadata-server";
 import { writeRoleKey } from "../../test/role-key";
 import {
   BROKER_URL_VAR,
+  BROKER_VARIABLES,
   brokerTokenClient,
   ENROLL_WAIT_VAR,
   IDENTITY_VAR,
@@ -186,6 +187,13 @@ describe("an agent box's machine trade", () => {
     } finally {
       broker.stop();
     }
+  });
+
+  test("the wait is one of the variables a caller keys its client by", () => {
+    // envoy-client's broker-credential.ts keeps one client for each set of BROKER_VARIABLES'
+    // values, and Codex hands its server only the variables its manifest names from them: a wait
+    // outside the list would reach neither.
+    expect(BROKER_VARIABLES).toContain(ENROLL_WAIT_VAR);
   });
 
   test("another machine identity beside a key.pem proves a key of its own", async () => {
