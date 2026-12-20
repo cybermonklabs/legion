@@ -248,6 +248,8 @@ type rollWriter struct {
 	// replace.
 	notes     string
 	documents []string
+	// movedList is the id of the seed's document-level list the moves aim (movedListID).
+	movedList string
 }
 
 // newRollWriter makes the project and the issue whose spec is rollSeed of shapes through p: the
@@ -381,6 +383,17 @@ func (w *rollWriter) blockID(t *testing.T, typ, words string) string {
 	return found
 }
 
+// movedListID is the id of the seed's document-level list that holds movedItem, read the first
+// time a move asks for it, before the writes that change the spec's text around it: no write here
+// moves or replaces that list, so its id stands for the whole row.
+func (w *rollWriter) movedListID(t *testing.T) string {
+	t.Helper()
+	if w.movedList == "" {
+		w.movedList = w.blockID(t, "bullet_list", movedItem(w.suffix))
+	}
+	return w.movedList
+}
+
 // expectRefused reports an answer that took a write it must refuse.
 func expectRefused(t *testing.T, what string, answer httpAnswer) {
 	t.Helper()
@@ -422,7 +435,7 @@ func (w *rollWriter) widenedEdits(t *testing.T) {
 	expectRefused(t, build+": the edits route's retype of a decision holding a list into a requirement",
 		w.edit(t, map[string]any{"op": "retype", "block": "dl" + s, "type": "requirement"}))
 	expectRefused(t, build+": the edits route's move of a list into a paragraph-only requirement",
-		w.edit(t, map[string]any{"op": "move", "block": w.blockID(t, "bullet_list", movedItem(s)), "after": moveTargetWords(s)}))
+		w.edit(t, map[string]any{"op": "move", "block": w.movedListID(t), "after": moveTargetWords(s)}))
 	expectRefused(t, build+": the edits route's replace of a one-paragraph requirement's text with a list",
 		w.edit(t, map[string]any{"op": "replace", "find": replacedWords(s), "with": "- listed-replaced" + s + "\n"}))
 	// Both builds take this accept (200); what it must not do is store a list inside the
@@ -526,7 +539,7 @@ func (w *rollWriter) answeredReadingWrites(t *testing.T) {
 		expectRefused(t, build+": the edits route's replace of the words of the reading of "+shape.name+" with a list",
 			w.edit(t, map[string]any{"op": "replace", "find": words, "with": shape.listed(at)}))
 		expectRefused(t, build+": the edits route's move of a list into the reading of "+shape.name,
-			w.edit(t, map[string]any{"op": "move", "block": w.blockID(t, "bullet_list", movedItem(s)), "after": words}))
+			w.edit(t, map[string]any{"op": "move", "block": w.movedListID(t), "after": words}))
 		answer, _ := w.upload(t, "spec.md", w.specWith(t, words+"\n", words+"\n\n"+shape.listed(at)))
 		expectRefused(t, build+": the upload of the spec in which the reading of "+shape.name+" holds a list", answer)
 
