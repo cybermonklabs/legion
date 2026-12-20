@@ -10425,6 +10425,17 @@ func (s *identifierPrivateAnswerStore) retainStderr(label, raw string) (string, 
 	return path, nil
 }
 
+// identifierFileLabel is label as a file name of the evidence keeps it: its letters, digits, '.',
+// '_' and '-', and '_' in place of each other rune.
+func identifierFileLabel(label string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '.' || r == '_' || r == '-' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' {
+			return r
+		}
+		return '_'
+	}, label)
+}
+
 func (inv *identifierDifferenceInventory) protect(values ...string) {
 	inv.mu.Lock()
 	defer inv.mu.Unlock()
