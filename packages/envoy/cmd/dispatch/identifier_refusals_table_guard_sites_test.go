@@ -1251,6 +1251,225 @@ func r4ListenerHoldsNoCopies(s *identifierRoleStack) bool {
 	return actual.(bool)
 }
 
+// identifierDurableBusy reports whether a settle waits on the listener's durable, which holds
+// pending messages undelivered and ackPending unacknowledged, of which held are copies the listener
+// holds for their sessions' own consumers (r4ListenerCopiesPending). A settle inside a window passes
+// held as their count and waits for every other message alone: a held copy's decision, and the wake
+// it stores, comes consumerCopyHold after the copy (cmd/listener/consumer_hold.go), so a wait for it
+// could only bring that wake into the window, and the capture waits for it after its closing
+// snapshot instead (identifierWakeGap). Every other settle passes 0.
+func identifierDurableBusy(pending, ackPending uint64, held int) bool {
+	return pending+ackPending > uint64(max(held, 0))
+}
+
+// identifierWakeGap is what a stack stored between the end of a compared span and the end of its
+// wait for the wakes the span's held copies owe: a capture's gap after its closing snapshot, or the
+// slice a broadcast case leaves out of its probe span. It holds the stream messages the gap stored,
+// the keys of the wakes the wait named, the wake key of each agent copy the span sent
+// (identifierCopyWakeKeys), which a wake of the gap may name, and the probes, compared rows and
+// calls the gap moved, where it read them.
+type identifierWakeGap struct {
+	published []*natsgo.RawStreamMsg
+	named     []string
+	copies    map[string]bool
+	probes    map[string]int64
+	rows      map[string][]r4TableRow
+	calls     map[string][]map[string]any
+}
+
+// identifierWakeGapProblems names each thing a gap holds beyond the wakes of its span's held copies:
+// a stored message that is no wake on the shared wake subject of a copy the span sent, a second wake
+// of one copy, a wake the wait named that the gap did not store, a probe other than the stream head
+// that moved, a stream head that moved by other than the gap's messages, a compared row the gap
+// wrote, and a call of the gap that is no publish of one of its wakes.
+func identifierWakeGapProblems(g identifierWakeGap) []string {
+	var out []string
+	stored := map[string]int{}
+	for _, msg := range g.published {
+		id := msg.Header.Get(natsgo.MsgIdHdr)
+		switch {
+		case msg.Subject != bus.LegionWakeTopic || !g.copies[id]:
+			out = append(out, fmt.Sprintf("the gap stored sequence %d on %s, which is no wake of a copy its span sent", msg.Sequence, msg.Subject))
+		case stored[id] > 0:
+			out = append(out, fmt.Sprintf("the gap stored the wake %s twice", identifierRedactedKey(id)))
+		}
+		stored[id]++
+	}
+	for _, key := range g.named {
+		if stored[key] == 0 {
+			out = append(out, fmt.Sprintf("the owed wake %s did not come in the gap", identifierRedactedKey(key)))
+		}
+	}
+	for _, probe := range slices.Sorted(maps.Keys(g.probes)) {
+		want := int64(0)
+		if probe == "nats_stream_head" {
+			want = int64(len(g.published))
+		}
+		if g.probes[probe] != want {
+			out = append(out, fmt.Sprintf("probe %s moved by %d in the gap, want %d", probe, g.probes[probe], want))
+		}
+	}
+	for _, table := range slices.Sorted(maps.Keys(g.rows)) {
+		if n := len(g.rows[table]); n > 0 {
+			out = append(out, fmt.Sprintf("table %s: the gap wrote %d rows", table, n))
+		}
+	}
+	for _, log := range slices.Sorted(maps.Keys(g.calls)) {
+		for i, call := range g.calls[log] {
+			msgID, _ := wtobFxHeader(call, "Nats-Msg-Id")
+			if log != "nats" || len(msgID) != 1 || stored[msgID[0]] == 0 {
+				out = append(out, fmt.Sprintf("effect:%s-calls[%d]: the gap made a call that is no publish of one of its wakes", log, i))
+			}
+		}
+	}
+	return out
+}
+
+// identifierStreamMessages is each message the notification stream holds after sequence from, up
+// to sequence to.
+func identifierStreamMessages(ctx context.Context, js natsgo.JetStreamContext, from, to uint64) ([]*natsgo.RawStreamMsg, error) {
+	var out []*natsgo.RawStreamMsg
+	for seq := from + 1; seq <= to; seq++ {
+		msg, err := js.GetMsg(bus.Stream, seq, natsgo.Context(ctx))
+		if errors.Is(err, natsgo.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("read stream message %d: %w", seq, err)
+		}
+		out = append(out, msg)
+	}
+	return out, nil
+}
+
+// identifierCopyWakeKeys is the wake key of each agent copy among msgs: the key under which a
+// listener that held the copy for its session's own consumer stores the session's wake,
+// legion.wake.agent.<session>.<the copy's dedupe key> (agentWakeID, cmd/listener/wake.go).
+func identifierCopyWakeKeys(msgs []*natsgo.RawStreamMsg) map[string]bool {
+	out := map[string]bool{}
+	for _, msg := range msgs {
+		rest, agent := strings.CutPrefix(msg.Subject, contracts.AgentTopicPrefix)
+		var item contracts.Envelope
+		if agent && json.Unmarshal(msg.Data, &item) == nil && item.DedupeKey != "" {
+			out["legion.wake.agent."+rest[strings.LastIndex(rest, ".")+1:]+"."+item.DedupeKey] = true
+		}
+	}
+	return out
+}
+
+// identifierHeldWakeCalls is msgs as a delta's call log holds them: each message's subject, headers
+// and data, in the order the stream stored them. A gap's position on the stream is no value of the
+// request, so no sequence is kept.
+func identifierHeldWakeCalls(msgs []*natsgo.RawStreamMsg) []map[string]any {
+	out := make([]map[string]any, 0, len(msgs))
+	for _, msg := range msgs {
+		out = append(out, map[string]any{"subject": msg.Subject, "headers": identifierEffectHeaders(msg.Header), "data": identifierEffectPayload(msg.Data)})
+	}
+	return out
+}
+
+// awaitHeldWakes waits, for at most bound, until s's listener owes no wake (r4OwedWakesPending),
+// and answers, by stream sequence, the held copies whose wakes its first reading named.
+func (s *identifierRoleStack) awaitHeldWakes(ctx context.Context, bound time.Duration) (map[uint64]r4AgentCopy, error) {
+	held := map[uint64]r4AgentCopy{}
+	first := true
+	var pending string
+	if !identifierAwait(bound, func() bool {
+		reading, copies, err := r4OwedWakesPending(ctx, s)
+		if err != nil {
+			pending = err.Error()
+			return false
+		}
+		if first {
+			for _, c := range copies {
+				held[c.seq] = c
+			}
+			first = false
+		}
+		pending = reading
+		return reading == ""
+	}) {
+		return nil, fmt.Errorf("%s: the wakes its listener owes for the copies it holds did not come within %s: %s", s.Role, bound, pending)
+	}
+	return held, nil
+}
+
+// identifierHeldWakeKeys is the wake key of each held copy, those that carry one.
+func identifierHeldWakeKeys(held map[uint64]r4AgentCopy) []string {
+	var out []string
+	for _, seq := range slices.Sorted(maps.Keys(held)) {
+		if key := held[seq].key; key != "" {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
+// r4AwaitHeldWakeSlice waits, between two spans of a case on s whose probes are compared, for the
+// wakes s's listener owes for copies it holds (awaitHeldWakes), under the suggestion outcome sweep's
+// hold, so no such wake lands in either span, and holds the slice to them
+// (identifierWakeGapProblems), failing t naming whatever else it holds. spanHead is the stream head
+// at the span's start, after which the copies a wake may name were sent. It answers the probes the
+// slice moved, which the span's counts leave out.
+func r4AwaitHeldWakeSlice(t *testing.T, s *identifierRoleStack, label string, spanHead int64) map[string]int64 {
+	t.Helper()
+	if s.Probes == nil || s.Probes.NATSJetStream == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*r4WindowSettleBound)
+	defer cancel()
+	hold, err := identifierTakeSweepHold(t, s.DatabaseURL, label)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	defer identifierReleaseSweepHold(t, hold)
+	probes := captureR4Probes(t, s.Probes)
+	rows, err := captureSchemaRows(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	held, err := s.awaitHeldWakes(ctx, r4WindowSettleBound)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	r4LogOwedWakes(t, s, label, held)
+	afterProbes := captureR4Probes(t, s.Probes)
+	afterRows, err := captureSchemaRows(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	delta, err := identifierRequestEffectsDelta(rows, afterRows)
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	js := s.Probes.NATSJetStream
+	published, err := identifierStreamMessages(ctx, js, uint64(max(probes["nats_stream_head"], 0)), uint64(max(afterProbes["nats_stream_head"], 0)))
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	sent, err := identifierStreamMessages(ctx, js, uint64(max(spanHead, 0)), uint64(max(probes["nats_stream_head"], 0)))
+	if err != nil {
+		t.Fatalf("%s: %v", label, err)
+	}
+	gap := identifierWakeGap{published: published, named: identifierHeldWakeKeys(held), copies: identifierCopyWakeKeys(sent),
+		probes: r4ProbeDelta(probes, afterProbes), rows: delta.Tables}
+	for _, problem := range identifierWakeGapProblems(gap) {
+		t.Errorf("%s: held-copy wake slice: %s", label, problem)
+	}
+	return gap.probes
+}
+
+// r4SpanProbes is the probes a span moved from before to after, less each slice left out of it.
+func r4SpanProbes(before, after map[string]int64, left ...map[string]int64) map[string]int64 {
+	out := r4ProbeDelta(before, after)
+	for _, slice := range left {
+		for probe, moved := range slice {
+			out[probe] -= moved
+		}
+	}
+	return out
+}
+
 // r4OpeningFact is background work a case waited for before the windows on one database
 // (r4RequireAtWindows).
 type r4OpeningFact struct {
@@ -5722,4 +5941,109 @@ func TestIdentifierR4WindowRejectsAnAppRateReading(t *testing.T) {
 			t.Errorf("%s: reaches the rate reading=%t, want %t", name, got, window.reaches)
 		}
 	}
+}
+
+// identifierTestWake is a wake report's notification as a gap's held-wake log holds it: the shared
+// wake subject, its key as Nats-Msg-Id, and an envelope keyed from the key, drawn trace and report.
+func identifierTestWake(key, trace string, report map[string]any) map[string]any {
+	text, err := json.Marshal(report)
+	if err != nil {
+		panic(err)
+	}
+	event := identifierKeyedEventID(key)
+	env, err := json.Marshal(map[string]any{"event_id": event, "source_event_id": event, "dedupe_key": key, "trace_id": trace, "source": "legion", "payload": string(text)})
+	if err != nil {
+		panic(err)
+	}
+	return map[string]any{"subject": identifierSharedWakeSubject, "headers": map[string]any{"Nats-Msg-Id": []any{key}}, "data": identifierEffectPayload(env)}
+}
+
+// TestIdentifierHeldCopyWakesStayOutOfComparedSpans holds the wait that keeps a held copy's wake out
+// of a compared span to what it may let through. A gap holds the wakes its wait named of copies its
+// span sent and nothing else (identifierWakeGapProblems): an extra row, publish, call, probe move,
+// second wake or missing wake fails it, named. A broadcast span that leaves its slice out compares
+// equal to W, where the same span holding the wake fails W-to-B naming its stream head.
+func TestIdentifierHeldCopyWakesStayOutOfComparedSpans(t *testing.T) {
+	t.Parallel()
+	const session = "r4p-bc-ok-0"
+	copyEnvelope, err := json.Marshal(map[string]any{"event_id": "dispatch-7", "dedupe_key": "dispatch-7", "source": "dispatch", "payload": "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "legion.wake.agent." + session + ".dispatch-7"
+	copyMsg := &natsgo.RawStreamMsg{Subject: contracts.AgentTopicPrefix + session, Sequence: 5, Header: natsgo.Header{}, Data: copyEnvelope}
+	wakeMsg := func(seq uint64, subject, id string) *natsgo.RawStreamMsg {
+		return &natsgo.RawStreamMsg{Subject: subject, Sequence: seq, Header: natsgo.Header{natsgo.MsgIdHdr: []string{id}}, Data: []byte("{}")}
+	}
+	report := map[string]any{"kind": identifierAgentWakeKind, "session": session}
+	const trace = "0123456789abcdef0123456789abcdef"
+	good := func() identifierWakeGap {
+		return identifierWakeGap{published: []*natsgo.RawStreamMsg{wakeMsg(6, bus.LegionWakeTopic, key)}, named: []string{key},
+			copies: identifierCopyWakeKeys([]*natsgo.RawStreamMsg{copyMsg}), probes: map[string]int64{"nats_stream_head": 1, "listener_requests": 0},
+			rows: map[string][]r4TableRow{"messages": nil}, calls: map[string][]map[string]any{"nats": {identifierTestWake(key, trace, report)}, "listener": nil}}
+	}
+
+	t.Run("gap-holds-only-its-owed-wakes", func(t *testing.T) {
+		if problems := identifierWakeGapProblems(good()); len(problems) != 0 {
+			t.Fatalf("a gap that holds its owed wake alone: %q", problems)
+		}
+		if problems := identifierWakeGapProblems(identifierWakeGap{}); len(problems) != 0 {
+			t.Fatalf("W's empty gap: %q", problems)
+		}
+		for name, tc := range map[string]struct {
+			edit func(*identifierWakeGap)
+			want string
+		}{
+			"an extra write": {func(g *identifierWakeGap) {
+				g.rows["messages"] = []r4TableRow{wtobFxRow("id=m-1", "added", nil, map[string]any{"id": "m-1"})}
+			}, "table messages: the gap wrote 1 rows"},
+			"a publish on another subject": {func(g *identifierWakeGap) {
+				g.published = append(g.published, wakeMsg(7, "notifications.dispatch.issue.K-1.issue.updated", "dispatch-8"))
+				g.probes["nats_stream_head"] = 2
+			}, "which is no wake of a copy its span sent"},
+			"a wake of a copy the span did not send": {func(g *identifierWakeGap) {
+				g.published = []*natsgo.RawStreamMsg{wakeMsg(6, bus.LegionWakeTopic, "legion.wake.agent."+session+".dispatch-6")}
+			}, "which is no wake of a copy its span sent"},
+			"a second wake of one copy": {func(g *identifierWakeGap) {
+				g.published = append(g.published, wakeMsg(7, bus.LegionWakeTopic, key))
+				g.probes["nats_stream_head"] = 2
+			}, "the gap stored the wake " + key + " twice"},
+			"a named wake that did not come": {func(g *identifierWakeGap) {
+				g.published, g.probes["nats_stream_head"], g.calls["nats"] = nil, 0, nil
+			}, "the owed wake " + key + " did not come in the gap"},
+			"another probe that moved": {func(g *identifierWakeGap) {
+				g.probes["listener_requests"] = 1
+			}, "probe listener_requests moved by 1 in the gap"},
+			"a call of the gap that is no wake": {func(g *identifierWakeGap) {
+				g.calls["listener"] = []map[string]any{{"method": http.MethodGet, "escaped_path": "/v1/sessions"}}
+			}, "effect:listener-calls[0]: the gap made a call"},
+		} {
+			g := good()
+			tc.edit(&g)
+			problems := strings.Join(identifierWakeGapProblems(g), "; ")
+			if !strings.Contains(problems, tc.want) {
+				t.Errorf("%s: the gap's problems are %q, want one naming %q", name, problems, tc.want)
+			}
+		}
+	})
+
+	t.Run("probe-span-leaves-its-slice-out", func(t *testing.T) {
+		compare := func(w, b int64) identifierComparisonResult {
+			observe := func(head int64) r4Observation {
+				return r4Observation{Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{}, Logs: map[string][]r4LogEntry{},
+					Probes: map[string]int64{"v1|nats_stream_head": head}}
+			}
+			return compareR4ObservationsUnrecorded(observe(w), observe(b), r4ComparisonConfig{Mode: compareWToB})
+		}
+		before, after := map[string]int64{"nats_stream_head": 10}, map[string]int64{"nats_stream_head": 12}
+		slice := map[string]int64{"nats_stream_head": 1}
+		res := compare(1, r4SpanProbes(before, after)["nats_stream_head"])
+		if res.Equal || !strings.Contains(strings.Join(res.Differences, "; "), "v1|nats_stream_head") {
+			t.Fatalf("a span that holds the wake must fail W-to-B naming its stream head: %v", res.Differences)
+		}
+		t.Logf("must-fail control, the wake inside the probe span: %v", res.Differences)
+		if res := compare(1, r4SpanProbes(before, after, slice)["nats_stream_head"]); !res.Equal {
+			t.Fatalf("a span that leaves its slice out must compare equal to W: %v", res.Differences)
+		}
+	})
 }
