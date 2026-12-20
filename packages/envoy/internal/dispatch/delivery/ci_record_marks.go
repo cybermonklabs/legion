@@ -297,13 +297,11 @@ func (o *watchOnlyRecords) run(ctx context.Context) {
 	tries := time.NewTicker(durableBindInterval)
 	defer tries.Stop()
 	for {
-		o.settleUnsettledTake(ctx)
 		if hold := o.takeHold(ctx); hold != nil {
 			o.watchUnder(ctx, hold)
 		}
 		select {
 		case <-ctx.Done():
-			o.settleUnsettledTake(ctx)
 			return
 		case <-tries.C:
 		}
@@ -331,7 +329,6 @@ func (o *watchOnlyRecords) takeHold(ctx context.Context) *duty.Hold {
 	hold, err := duty.TryHold(bounded, o.leases, ciRecordWatchHoldName, o.holder, duty.HoldOptions{
 		TTL: intakeHoldTTL, Renew: intakeHoldRenew, Margin: intakeHoldMargin, Logger: log, TakeIdle: o.watch.tuning.takeIdle,
 	})
-	o.unsettled.Record(err)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {
