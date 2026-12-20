@@ -120,7 +120,7 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 python3-yaml \
     && rm -rf /var/lib/apt/lists/*
 
-# The three files bound at their repository paths under /repo, where fetch-ci-tool.sh finds its
+# The four files bound at their repository paths under /repo, where fetch-ci-tool.sh finds its
 # helper beside it and the helper the manifest above it. /in/versions keeps each tool's version as
 # its row names it, for the license fetches below: the x86_64 rows', which the -aarch64 rows and
 # bun-linux-aarch64 carry too (.github/scripts/check-ci-tools.sh holds an -aarch64 row's version
@@ -129,6 +129,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN --mount=type=bind,source=.github/scripts/fetch-ci-tool.sh,target=/repo/.github/scripts/fetch-ci-tool.sh \
     --mount=type=bind,source=.github/scripts/ci-tools.sh,target=/repo/.github/scripts/ci-tools.sh \
     --mount=type=bind,source=.github/ci-tools.yaml,target=/repo/.github/ci-tools.yaml \
+    --mount=type=bind,source=.bazelversion,target=/repo/.bazelversion \
     set -eu; \
     for tool in bazelisk bun jq; do bash /repo/.github/scripts/fetch-ci-tool.sh "$tool" "/out/bin/$tool"; done; \
     # The Bazel the checkout's .bazelversion pins, where bazelisk finds it without a download:
@@ -142,18 +143,17 @@ RUN --mount=type=bind,source=.github/scripts/fetch-ci-tool.sh,target=/repo/.gith
     [ "$bazel_version" = "$pinned" ] || { echo "tools: .bazelversion pins $pinned and the $bazel_row row is $bazel_version" >&2; exit 1; }; \
     machine=$(uname -m); case "$machine" in aarch64) machine=arm64 ;; esac; \
     mkdir -p "/out/bazelisk/downloads/sha256/$bazel_digest/bin" /out/bazelisk/downloads/metadata/bazelbuild; \
-    bash /repo/.github/scripts/fetch-ci-tool.sh "$bazel_row" "/out/bazelisk/downloads/sha256/$bazel_digest/bin/bazel"; \
+    bash /repo/.github/scripts/fetch-ci-tool.sh bazel "/out/bazelisk/downloads/sha256/$bazel_digest/bin/bazel"; \
     printf '%s' "$bazel_digest" > "/out/bazelisk/downloads/metadata/bazelbuild/bazel-$bazel_version-linux-$machine"; \
-    printf 'bazel=%s\nbazel_digest=%s\n' "$bazel_version" "$bazel_digest" >> /in/bazel-pin; \
     version() { bash -c '. /repo/.github/scripts/ci-tools.sh && ci_tools_field "$1" version' _ "$1"; }; \
-    bazelisk=$(version bazelisk); bun=$(version bun-linux-x64); jq=$(version jq); \
-    for pinned in "$bazelisk" "$bun" "$jq"; do \
+    bazelisk=$(version bazelisk); bun=$(version bun-linux-x64); jq=$(version jq); bazel=$bazel_version; \
+    for pinned in "$bazelisk" "$bun" "$jq" "$bazel"; do \
       case "$pinned" in "" | *[!A-Za-z0-9._-]* | *..*) echo "tools: a row's version is '$pinned', which is no version of [A-Za-z0-9._-] without '..'" >&2; exit 1 ;; esac; \
     done; \
     installed=$(/out/bin/bun --version); [ "$installed" = "$bun" ] || { echo "tools: bun says $installed, and its row pins $bun" >&2; exit 1; }; \
     installed=$(/out/bin/jq --version); [ "$installed" = "jq-$jq" ] || { echo "tools: jq says $installed, and its row pins $jq" >&2; exit 1; }; \
     mkdir -p /in; \
-    printf 'bazelisk=%s\nbun=%s\njq=%s\n' "$bazelisk" "$bun" "$jq" > /in/versions
+    printf 'bazelisk=%s\nbun=%s\njq=%s\nbazel=%s\nbazel_digest=%s\n' "$bazelisk" "$bun" "$jq" "$bazel" "$bazel_digest" > /in/versions
 
 # The license fetches depend only on the versions, so they come before the build stage's notices,
 # in a layer a source change reuses. Go's version is the first line of the toolchain's own VERSION.
@@ -170,6 +170,9 @@ RUN set -eu; \
     printf 'bazelisk links Go modules whose license texts its binary does not carry. They are the modules listed in\nhttps://github.com/bazelbuild/bazelisk/blob/v%s/go.mod, the module file of the release this image installs; the\nlicense of each is published with its source and shown on pkg.go.dev.\n' "$bazelisk" > /in/bazelisk-modules; \
     fetch oven-sh/bun "bun-v${bun}" LICENSE.md bun-LICENSE.md; \
     fetch jqlang/jq "jq-${jq}" COPYING jq-COPYING; \
+    fetch bazelbuild/bazel "${bazel}" LICENSE bazel-LICENSE; \
+    curl --retry 1 --retry-all-errors -fsSIo /dev/null "https://github.com/bazelbuild/bazel/tree/${bazel}/third_party"; \
+    printf 'Bazel embeds third-party software whose license texts its binary does not carry. Each is in\nhttps://github.com/bazelbuild/bazel/tree/%s/third_party, the third_party directory of the release this image\nseeds, with its license beside its source.\n' "$bazel" > /in/bazel-third-party; \
     curl --retry 1 --retry-all-errors -fsSIo /dev/null "https://github.com/jqlang/jq/tree/jq-${jq}/modules"; \
     printf 'jq links Oniguruma, the regular expression library its release binaries build from the modules/oniguruma\nsubmodule of https://github.com/jqlang/jq/tree/jq-%s/modules. Its license is the COPYING of\nhttps://github.com/kkos/oniguruma at the commit that submodule names.\n' "$jq" > /in/jq-oniguruma; \
     printf '%s\n' "$go_tag" > /in/go-tag
@@ -187,7 +190,9 @@ RUN set -eu; \
       "bazelisk: the Go modules it links" /in/bazelisk-modules \
       "Bun ${bun}, /usr/local/bin/bun: LICENSE.md of github.com/oven-sh/bun at bun-v${bun}" /in/bun-LICENSE.md \
       "jq ${jq}, /usr/local/bin/jq: COPYING of github.com/jqlang/jq at jq-${jq}" /in/jq-COPYING \
-      "jq: the Oniguruma it links" /in/jq-oniguruma
+      "jq: the Oniguruma it links" /in/jq-oniguruma \
+      "Bazel ${bazel}, /opt/bazelisk/downloads/sha256/${bazel_digest}/bin/bazel, the Bazel bazelisk runs: LICENSE of github.com/bazelbuild/bazel at ${bazel}" /in/bazel-LICENSE \
+      "Bazel: the third-party software it embeds" /in/bazel-third-party
 
 # ghcr.io/cybermonklabs/legion/ci, the copy of debian:trixie-slim (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4

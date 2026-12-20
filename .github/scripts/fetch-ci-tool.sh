@@ -21,6 +21,10 @@
 #                              names no binary; bazelisk also
 #                              packages/envoy/docker/merge-bot-runner.Dockerfile, the merge bot
 #                              runner's image, whose `bazel` it is
+#   bazel                      packages/envoy/docker/merge-bot-runner.Dockerfile, which seeds the
+#                              Bazel .bazelversion pins in the image's bazelisk home, as
+#                              .github/actions/setup-bazel seeds it on a runner, so bazelisk
+#                              downloads no Bazel
 #   bun, jq                    packages/envoy/docker/merge-bot-runner.Dockerfile, for the scripts
 #                              the runner runs. A bun row names no primary (oven-sh/setup-bun
 #                              fetches GitHub's zip for CI's jobs), so ci_tools_fetch reads the
@@ -57,6 +61,8 @@ if [ "$system" != Linux ]; then
 fi
 case "$tool:$machine" in
   bazelisk:x86_64) row=bazelisk arch=amd64 ;;
+  bazel:x86_64) row=bazel arch=amd64 ;;
+  bazel:aarch64) row=bazel-aarch64 arch=arm64 ;;
   bazelisk:aarch64) row=bazelisk-aarch64 arch=arm64 ;;
   bazel-remote:x86_64) row=bazel-remote arch=amd64 ;;
   bazel-remote:aarch64) row=bazel-remote-aarch64 arch=arm64 ;;
@@ -88,7 +94,7 @@ version=$(ci_tools_field "$row" version)
 [ -n "$version" ] || { echo "fetch-ci-tool.sh: the $row row of .github/ci-tools.yaml names no version" >&2; exit 1; }
 # Where each release keeps its executable: the archive member, or nothing for a bare binary.
 case $tool in
-  bazelisk | bazel-remote | bun | jq | shfmt) member='' ;;
+  bazel | bazelisk | bazel-remote | bun | jq | shfmt) member='' ;;
   changie | prometheus-nats-exporter) member=$tool ;;
   helm) member=linux-$arch/helm ;;
   nats-server) member=nats-server-v$version-linux-$arch/nats-server ;;

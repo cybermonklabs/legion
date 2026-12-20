@@ -1237,6 +1237,7 @@ step_test(
         "docker/merge-bot-runner.Dockerfile",
         "go.mod",
         "go.sum",
+        "//:.bazelversion",
         "//:.dockerignore",
         "//.github/scripts:fetch_ci_tool",
         "//packages/envoy/cievidence:context_files",
