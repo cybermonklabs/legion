@@ -1580,12 +1580,6 @@ type Deps struct {
 	// no hello's key (helloKey). It reads the pod token the shim's hello carried, so it does
 	// nothing without Secrets.
 	Registrar Registrar
-	// ControllerOnlyExchange is the daemon's `controller_only_exchange` in effect: only the
-	// project controller's pod carries the exchange identity, so only the controller's claim
-	// registers its processes and pins a hello's key (Machine.registers). Every claim still
-	// releases its names (releaseSessions), since a registration an earlier daemon made without
-	// the setting may stand.
-	ControllerOnlyExchange bool
 	// Identity is the git identity a role's commits carry on issue: its App's bot, minted for the
 	// owner of the repository the issue works. A phase task hands it to the agent's working copy
 	// before the task (adopts). nil, for a daemon with no workflow or no GitHub Apps, adopts
@@ -1606,17 +1600,6 @@ type Deps struct {
 	// of its tasks, and not for a launch whose spec carries the answer (roleCommits). Nil reads
 	// Legion's built-in roles alone.
 	RoleCommits plan.RoleCommits
-	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
-	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
-	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
-	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
-	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
-	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
-	// copies that turn or send is in), read without waiting on any decision in flight
-	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
-	// turn is in another task's working copy holds nothing, and one whose working copy its machine
-	// does not know holds every copy of its issue. nil holds no delivery back.
-	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// DeliveryWaits is the wait the delivery source of c waits on, unsent, for a reason of the
 	// daemon's that nothing of the claim records, and nil where it waits on none: a review role the
 	// deployment or the issue's plan defines works only in an issue pod whose role-init prepares
@@ -1656,6 +1639,17 @@ type Deps struct {
 	// asked only of a reviewer whose issue records no pull request. nil answers the zero time, so
 	// every such launch is refused, as before first messages started a role.
 	FirstMessageKeepEnds func(ctx context.Context, c Claim) (time.Time, error)
+	// IssueInTurn names a claim of the adoption's issue other than the adopting one whose turn or
+	// send holds adoption of the working copy the adoption is of, and reports whether there is one.
+	// A working copy can be shared by the roles of an issue, so a task that would adopt it waits
+	// instead (sendPending). The daemon answers it from the state its machines publish (a claim is
+	// StateWorking from its turn's start to its turn's end, carries a send in flight from the moment
+	// its own prompt and that prompt's adoption go out, ClaimView.SendInFlight, and names the working
+	// copies that turn or send is in), read without waiting on any decision in flight
+	// (Machine.AdoptionTurn, ClaimView.TurnIn). An architect's live turn holds nothing, a claim whose
+	// turn is in another task's working copy holds nothing, and one whose working copy its machine
+	// does not know holds every copy of its issue. nil holds no delivery back.
+	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
 	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
 	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
@@ -1889,6 +1883,9 @@ type Deps struct {
 	// none: every start a task owes is made, as before the mark.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
+	// RecordStartFailure records an actual failed start only for the exact still-live obligation
+	// the claim kept with that start. A nil callback cannot record one.
+	RecordStartFailure func(context.Context, claim.Token, StartObligation, uint64, string) (bool, error)
 	// LaunchStarted reports the actual process start, before the write that records its locator.
 	// It receives that process's generation and profile, never a candidate that started nothing.
 	// The daemon records the immutable launch fact and splits step runs in its own transaction.
@@ -5478,6 +5475,11 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 		var tooLarge *runtime.PromptTooLarge
 		if errors.As(err, &tooLarge) {
 			return m.promptRefused(ctx, starting, err)
+		}
+		if !errors.Is(err, wait.ErrWaiting) && m.claim.Start.Obligation.Valid() && m.deps.RecordStartFailure != nil {
+			if _, recordErr := m.deps.RecordStartFailure(starting, m.claim.Token, m.claim.Start.Obligation, m.claim.Generation, err.Error()); recordErr != nil {
+				m.log.Warn("supervise: the start-failure record did not commit", "claim", m.claim.Token)
+			}
 		}
 		err = errors.Join(err, m.stopPrevious(starting))
 		spent := m.chargeLaunch(runtime.OutcomeLaunchFailed)

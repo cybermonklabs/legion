@@ -348,8 +348,9 @@ module promise {
 
   def recipient(p: Proc, c: str, i: int): bool = registeredIn(p.applied, c, i) and acceptsMsg(p.applied, c, i)
 
-  // The mailbox messages fan-out writes for the record at i, before the copy-id check drops one
-  // the mailbox stream already holds. A lost record gives none: fan-out cannot read it.
+  // The mailbox messages fan-out writes for the record at i, before the mailbox stream drops one
+  // whose id its duplicate window holds (heldInWindow). A lost record gives none: fan-out cannot
+  // read it.
   def writesFor(t: int, i: int): List[Item] =
     val p = proc(t)
     val e = src(i)
@@ -361,18 +362,17 @@ module promise {
       else if (e.topic == "G" and freshness(i) == "stale") acc.append(newItem(c, "repository_withheld", i, Set(), t, now))
       else acc.append(newItem(c, "copy", i, Set(), t, now)))
 
-  def stored(w: Item): bool = items.indices().exists(a => items[a].ctx == w.ctx and items[a].kind == w.kind and items[a].src == w.src)
-
   // Whether the mailbox stream's duplicate window holds w's id: an unexpired message of the same
-  // mailbox, kind and source. A copy expires by its Nats-TTL as the window passes, and the window
-  // holds across a restore: nats-server answers a publish with a restored message's Nats-Msg-Id
-  // as a duplicate at that message's sequence (TestTheDuplicateWindowHoldsAcrossASnapshotRestore
-  // in packages/envoy/internal/testnats).
+  // mailbox, kind and source. Normal copying and the rebuild alike store a write only where it
+  // does not, so a copy that expired is stored again. A copy expires by its Nats-TTL as the window
+  // passes, and the window holds across a restore: nats-server answers a publish with a restored
+  // message's Nats-Msg-Id as a duplicate at that message's sequence
+  // (TestTheDuplicateWindowHoldsAcrossASnapshotRestore in packages/envoy/internal/testnats).
   def heldInWindow(w: Item): bool =
     items.indices().exists(a => items[a].ctx == w.ctx and items[a].kind == w.kind and items[a].src == w.src and not(items[a].expired))
 
   // Whether the mailbox message at list index b repeats an earlier message of its mailbox: the
-  // same kind for the same source, which a rebuild stores again once the earlier one expired.
+  // same kind for the same source, which fan-out stores again once the earlier one expired.
   def isRepeat(b: int): bool =
     items.indices().exists(a => a < b and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and items[a].src == items[b].src)
 
@@ -463,10 +463,11 @@ module promise {
     proc(t).role == "active" and proc(t).step == "copy" and proc(t).cur <= stream.length() and
     fanout.rebuildTo == 0 and not(held(proc(t).cur))
 
-  // Copies, and markers, under the mailbox fence; a refused write stops the process.
+  // Copies, and markers, under the mailbox fence; the mailbox stream drops a write whose id its
+  // duplicate window holds, and a refused write stops the process.
   action copyStep(t: int): bool =
     val p = proc(t)
-    val ws = writesFor(t, p.cur).select(w => not(stored(w))).concat(lateReplacedMarker(t, p.cur))
+    val ws = writesFor(t, p.cur).select(w => not(heldInWindow(w))).concat(lateReplacedMarker(t, p.cur))
     val out = appendItems(ws)
     all {
       copyEnabled(t),
@@ -852,8 +853,9 @@ module promise {
   // handles again each source it had passed after the checkpoint.
   // A restart with the streams kept is optional, and happens only where the process had passed a
   // source after the checkpoint: anywhere else its position and state are the checkpoint's. The
-  // copy-id check drops each copy the mailbox stream holds, and a later restore rebuilds only up
-  // to the checkpoint, leaving those sources to normal copying after rebuild_complete.
+  // mailbox stream drops each copy whose id its duplicate window holds, and a later restore
+  // rebuilds only up to the checkpoint, leaving those sources to normal copying after
+  // rebuild_complete.
   // A forced restart follows a restore that rolled back the owner's mailbox fence, its copy fence
   // or the owner key, which stopped the owner (fencedOut). The contexts its checkpoint registers
   // get the restore's stream_replaced markers at once, and the rebuild runs up to the checkpoint;
@@ -1067,15 +1069,15 @@ module promise {
       env' = spend("restore"), fate' = fate,
     }
 
-  // envoy_fanout is restored from the snapshot taken at the commit of the checkpoint at s, which
-  // holds that checkpoint, the context and follow state applied by then and the owner key in force
-  // then: the newest owner-key write at or below the checkpoint's revision (ownerAt). Where that
-  // key is the one in force, the restore stops the old writers, and the owner's process starts
-  // again from the restored state: it rebuilds from the source after s, at or before the oldest
-  // source whose copies the mailbox stream may lack, up to the source it had reached, never from
-  // that newer position. Where it is an older key, as after a restart, the owner's state batches
-  // name a revision the key no longer holds, so the owner stops with no write, and restartOwner
-  // restarts it under a new term.
+  // envoy_fanout is restored from the snapshot taken at the commit of the checkpoint at s, one a
+  // commit stored (cpRevs), which holds that checkpoint, the context and follow state applied by
+  // then and the owner key in force then: the newest owner-key write at or below the checkpoint's
+  // revision (ownerAt). Where that key is the one in force, the restore stops the old writers, and
+  // the owner's process starts again from the restored state: it rebuilds from the source after s,
+  // at or before the oldest source whose copies the mailbox stream may lack, up to the source it
+  // had reached, never from that newer position. Where it is an older key, as after a restart, the
+  // owner's state batches name a revision the key no longer holds, so the owner stops with no
+  // write, and restartOwner restarts it under a new term.
   action restoreFanout(s: int): bool =
     val t = fanout.owner.term
     val p = proc(t)
@@ -1085,7 +1087,7 @@ module promise {
     val restored = { seq: s, applied: applied, term: key.term, rev: fanout.cpRevs.get(s) }
     val barredFrom = if (fanout.activation.rev > restored.rev) items.length() else fanout.barredFrom
     all {
-      restoreAllowed("fanout"), p.role == "active", s >= 0, s < fanout.cp.seq,
+      restoreAllowed("fanout"), p.role == "active", fanout.cpRevs.keys().contains(s), s < fanout.cp.seq,
       fanout' = if (key == fanout.owner) {
         ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
         cp: restored, cpBefore: fanout.cp.seq, rebuildAt: from, rebuildTo: boundary(p), barredFrom: barredFrom,
@@ -1213,7 +1215,8 @@ module promise {
     fanout.acked <= max2(fanout.cp.seq, fanout.cpBefore) and 1.to(fanout.acked).forall(i => fanout.copied.contains(i))
 
   // Order: one partition writes each session's copies and source markers in source order; the
-  // restore's markers name no source, and a repeat a rebuild stores is no new copy.
+  // restore's markers name no source, and a repeat stored once the earlier copy expired is no new
+  // copy.
   def sourceOrderHolds: bool = items.indices().forall(a => items.indices().forall(b =>
     (a < b and items[a].src > 0 and items[b].src > 0 and not(isRepeat(b)) and
       sessionOf(items[a].ctx) == sessionOf(items[b].ctx)) implies items[a].src <= items[b].src))
@@ -1535,6 +1538,27 @@ module deliveryPromise {
     .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N"))
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
       not(items.indices().exists(b => isRepeat(b))) and formerOwnerRefused and rolledBackOwnerStoresNothing and copiesOnce)
+
+  // N registers and the owner stores N's registration marker, restarts under term 2 and commits
+  // the registration. A restore of envoy_fanout to checkpoint 0 puts back the owner key of term 1,
+  // so the owner stops, and the forced restart takes term 3 from checkpoint 0 with nothing to
+  // rebuild. O's copy of D1 expires by its TTL before normal copying reaches D1 again: the
+  // duplicate window holds no expired copy's id, so the copy is stored again, as a repeat that
+  // s1's digest record answers as already applied, while D2's unexpired copy and N's marker are
+  // dropped.
+  run expiredCopyStoredAgainTest = initProfile("restartFanoutRestore")
+    .then(registerN).then(tick).then(copyStep(1)).then(restartOwner).then(copyStep(2)).then(startN)
+    .then(commitStep(2)).then(readNext("N")).then(restoreFanout(0)).then(restartOwner).then(readNext("N"))
+    .then(expire(1)).then(publish(msg("D"))).then(rebuildStep(3))
+    .expect(fanout.owner.term == 3 and proc(3).cur == 1 and itemAt(1).expired and items.length() == 4)
+    .then(copyStep(3))
+    .expect(items.length() == 5 and itemAt(5).ctx == "O" and itemAt(5).kind == "copy" and itemAt(5).src == 1 and
+      not(itemAt(5).expired) and isRepeat(4) and copiesOnce)
+    .then(commitStep(3)).then(copyStep(3)).then(commitStep(3)).then(copyStep(3)).then(commitStep(3))
+    .expect(items.length() == 5)
+    .then(copyStep(3)).then(commitStep(3)).then(handleLive("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and copiesOnce and deliveredOrGap and
+      sourceOrder)
 
   // N registered above the checkpoint, and the owner restarted under term 2 after it stored N's
   // registration marker, then passed the registration again. A restore that keeps two messages

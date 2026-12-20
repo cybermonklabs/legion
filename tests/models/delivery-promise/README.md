@@ -42,7 +42,7 @@ This model specifies the delivery promise of Envoy's native delivery: fan-out's 
 
 - A restart of the owner's process with the streams kept: neither stream nor `envoy_fanout` is restored or replaced, and there is no takeover.
   A restart is an activation, as each activation of fan-out is: it takes a new term, above the owner key's and every fence's, writes the owner key with that term at a new revision, installs a copy fence and a mailbox fence of that term, and retires the process it replaces.
-  The restarted process knows no position beyond its checkpoint, so its position and its context and follow state return to the checkpoint's, it handles again each source it had passed after the checkpoint, and the copy-id check drops each copy the mailbox stream holds.
+  The restarted process knows no position beyond its checkpoint, so its position and its context and follow state return to the checkpoint's, it handles again each source it had passed after the checkpoint, and the mailbox stream drops each copy whose id its duplicate window holds, an unexpired one, so only a copy that expired is stored again.
   A restore after the restart rebuilds up to the checkpoint, the source the restarted owner had reached, and normal copying after `rebuild_complete` handles the sources after it, so no copy between the checkpoint and the position reached before the restart is lost.
 
 - A forced stop after a restore returns a stream or `envoy_fanout` to a point before the owner's activation.
@@ -146,8 +146,8 @@ Each property is a non-temporal invariant with no `stage`, so `simulate` samples
 | `quietFollowApplies` | hold | Each process that believes it is active holds every follow record below its position, so an accepted quiet follow applies after takeover. |
 | `formerOwnerRefused` | hold | The checkpoint stored after the owner key's last write is the owner's, each fan-out write in either stream carries the term of the fence in force where it landed, and each stream's fences rise, each fence's term above the one before it. |
 | `ackAfterDurable` | hold | The acknowledged sources are at or below the newest checkpoint stored, which a restore of `envoy_fanout` can return to an older one, and their copy steps completed. |
-| `sourceOrder` | hold | Each session's copies and source markers appear in its mailboxes in source order, apart from the repeats a rebuild stores. |
-| `copiesOnce` | hold | No mailbox holds two unexpired messages of one kind for one source: the mailbox stream drops a write whose id its duplicate window holds, across a restore too, so a rebuild stores again only a copy that expired. |
+| `sourceOrder` | hold | Each session's copies and source markers appear in its mailboxes in source order, apart from the repeats fan-out stores once an earlier copy expired. |
+| `copiesOnce` | hold | No mailbox holds two unexpired messages of one kind for one source: the mailbox stream drops a write whose id its duplicate window holds, across a restore too, so fan-out stores again only a copy that expired. |
 | `rolledBackOwnerStoresNothing` | hold | An owner that activated, by takeover or by a restart, after the point to which a restore returns `envoy_fanout` or ENVOY_NOTIFICATIONS stores no copy or marker from that restore on until it activates again. |
 | `deliveredSeen` and the four `...GapSeen` | witness | A settled state with a delivered message, or with a gap of each kind. |
 | `quietFollowAfterTakeoverSeen` | witness | The new owner copied a message that only the quiet follow admits, and s1 holds it. |
@@ -167,9 +167,9 @@ A read spans no tick, standing for the margins D and 2S of the watermark rule, a
 A new context takes the older watermark of its registration's and O's, and none when O's position names an old stream; a new `mailbox_stream_id` voids a context's watermark.
 Only the epochs that freshness and expiry read are kept: a repository source's and a pass record's, and a copy's; every other record and every marker carries epoch 0.
 
-Message ids: a copy's id is its mailbox, its kind and its source, and fan-out drops a write the mailbox stream already holds, as the stream's duplicate window drops a copy with the same deterministic id.
+Message ids: a copy's id is its mailbox, its kind and its source, and the mailbox stream drops a write whose id its duplicate window holds, an unexpired message of the same mailbox, kind and source; normal copying and the rebuild after a restore follow this one rule, so each stores again a copy that expired, which the window no longer holds.
 The duplicate window holds across a restore through a snapshot (`TestTheDuplicateWindowHoldsAcrossASnapshotRestore` in [`packages/envoy/internal/testnats`](../../../packages/envoy/internal/testnats/duplicate_window_live_test.go) pins it on three replicas of nats-server 2.15.4), so the rebuild after a restore also drops a copy that the stream holds unexpired, and stores again only a copy that the restore lost or that expired.
-Each session's digest record is keyed by the source, so a copy handled through another mailbox, or a copy that expired and that a rebuild stored again, is a repeat.
+Each session's digest record is keyed by the source, so a copy handled through another mailbox, or a copy that expired and that fan-out stored again, is a repeat.
 The records fan-out stores carry no message id; the fences condition them instead.
 
 Repository authority: an epoch of the clock is the 60 seconds of the freshness rule, so a pass in the source's epoch before it was stored at most 60 seconds before the source.
@@ -192,7 +192,7 @@ An identity-change gap is counted in the client's `streamGaps`, and its `store_l
 A `stream_replaced` gap names the messages it covers, which the model computes from the lost records themselves; fan-out and the library read none of them, and the gap's interval, from `restored_through` + 1, stands for them.
 After the source lands a lost registration record again, the registration's resolved pair is the record's new position; the library's answer to a changed pair, `read_seq` again at 0 with the new pair's marker as its activation point, is left out, so the context keeps its first pair, and where fan-out never stored that pair's marker it reads its merged view, its own mailbox included, from then on.
 The rebuild stores no registration marker again; normal copying handles a registration above its boundary after `rebuild_complete`.
-Normal copying drops a write that the mailbox stream already holds, also after a restore.
+Normal copying, as the rebuild does, drops a write whose id the duplicate window holds, also after a restore, and stores again a copy that expired; a marker never expires.
 So where a restarted owner applies again a registration whose marker a restore of ENVOY_MAILBOXES kept, the model stores no marker again above `restored_through`: the context gets no `rebuild_complete` and reads its merged view, its own mailbox included, from then on.
 No source expires before fan-out copies it.
 Moves only widen scope, and no context unfollows.
@@ -259,6 +259,6 @@ Each fence history and the owner key's writes are bounded by takeover, the optio
 The model keeps the owner key's writes and the checkpoints' revisions only while a restore of `envoy_fanout` can still read them, and the latest activation only while a restore can, and a retired process keeps none of its fields, so no two states differ in those fields where no rule reads them.
 
 The `ci` depth samples 10,000 runs of 40 steps at seed `0x51a7` in each row and runs each row's TLC with a 2G heap: with two workers in `delivery-promise` and with four in each split row.
-The largest split rows, `delivery-promise-restore-streams-direct-registered`, `delivery-promise-restart-restore-direct-older-unregistered` and `delivery-promise-restart-restore-direct-kept`, have 957,170, 873,980 and 839,398 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each ended within about 121 s.
+The largest split rows, `delivery-promise-restore-streams-direct-registered`, `delivery-promise-restart-restore-direct-kept` and `delivery-promise-restart-restore-direct-older-unregistered`, have 957,170, 900,848 and 886,549 distinct states, and on 4 arm64 CPUs, the kind of runner CI's `test-arm64` legs use, each ended within about 121 s.
 CI's own legs ran the earlier, unsplit rows about 1.6 times slower than builds Jobs on 4 arm64 CPUs; at that rate the largest split row ends in about 195 s, within the 5-minute `ci` limit.
 `deep` samples 200,000 runs at a new seed each time.
