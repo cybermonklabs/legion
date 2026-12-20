@@ -6,17 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"authelia.com/provider/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/hold"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// Introspect is what the broker knows about token, for the introspection route to answer with.
+// Introspect is what the broker knows about token, for a reader inside the broker that asks
+// through no listed caller, the NATS auth service: IntrospectAs is the introspection route's, for
+// the listed caller that asks there, and the one that holds a token to its entry's binding.
 //
 // It is built on the library's IntrospectToken rather than NewIntrospectionRequest: that one
 // authenticates its caller as an OAuth client, and this route's caller is Dispatch, authenticated
@@ -71,7 +76,24 @@ import (
 // hold revokes nothing, so a held answer is counted as any other. An answer that is not active,
 // and a failure, carry none.
 func (p *Provider) Introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
-	answer, err := p.introspect(ctx, token)
+	return p.introspectFor(ctx, token, nil)
+}
+
+// IntrospectAs is Introspect for reader, the listed caller (BROKER_API_ACCOUNTS) that asks at the
+// introspection route. A token whose entry BROKER_EXCHANGE_INTROSPECTORS binds is live to the
+// accounts its entry names alone (ClaimIntrospectors): to a reader that is not one of them it is
+// answered not live, as a token the broker never issued is, before any other claim or the hold is
+// read, so that reader learns nothing more of it, and the answer is logged at WARN naming the
+// reader, the accounts the token is bound to and its session, never the token. A token bound to
+// none is answered as Introspect answers it.
+func (p *Provider) IntrospectAs(ctx context.Context, token string, reader identity.Account) (oauthwire.Introspection, error) {
+	return p.introspectFor(ctx, token, &reader)
+}
+
+// introspectFor is Introspect's answer for reader, nil for a reader inside the broker, which no
+// binding holds, with its ValidFor.
+func (p *Provider) introspectFor(ctx context.Context, token string, reader *identity.Account) (oauthwire.Introspection, error) {
+	answer, err := p.introspect(ctx, token, reader)
 	if err != nil || !answer.Active {
 		return answer, err
 	}
@@ -103,9 +125,9 @@ func validFor(answer oauthwire.Introspection, now time.Time) int64 {
 	return int64(left / time.Second)
 }
 
-// introspect is Introspect's answer before its ValidFor: every check of the token and of its
-// person's hold.
-func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Introspection, error) {
+// introspect is introspectFor's answer before its ValidFor: every check of the token, of its
+// binding to reader and of its person's hold.
+func (p *Provider) introspect(ctx context.Context, token string, reader *identity.Account) (oauthwire.Introspection, error) {
 	if p.strategy.Enigma.Validate(ctx, token) != nil {
 		return oauthwire.Introspection{}, nil
 	}
@@ -127,12 +149,23 @@ func (p *Provider) introspect(ctx context.Context, token string) (oauthwire.Intr
 	if !ok || session.DefaultSession == nil {
 		return answer, nil
 	}
+	if bound, recorded := session.Extra[ClaimIntrospectors]; recorded && reader != nil {
+		// A claim that is no string is no list this broker wrote, and names no reader.
+		names, _ := bound.(string)
+		if !slices.Contains(strings.Fields(names), introspectorName(*reader)) {
+			sessionName, _ := session.Extra[ClaimSession].(string)
+			slog.Warn("broker: introspection answered a token bound to other accounts as not live",
+				"account", introspectorName(*reader), "bound", bound, "session", sessionName)
+			return oauthwire.Introspection{}, nil
+		}
+	}
 	answer.Thumbprint = session.GetDPoPJWKThumbprint()
 	if expires := session.GetExpiresAt(oauth2.AccessToken); !expires.IsZero() {
 		answer.ExpiresAt = expires.Unix()
 	}
 	answer.Session, _ = session.Extra[ClaimSession].(string)
 	answer.Person, _ = session.Extra[ClaimPerson].(string)
+	answer.PersonPod, _ = session.Extra[ClaimPersonPod].(bool)
 	answer.Service, _ = session.Extra[ClaimService].(string)
 	answer.Machine, _ = session.Extra[ClaimMachine].(string)
 	answer.ProjectScope, _ = session.Extra[ClaimProjectScope].(string)
