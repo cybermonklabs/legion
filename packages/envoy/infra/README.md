@@ -6802,8 +6802,12 @@ filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `d
 `legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
 on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
+agent-stream frames; publication and subscription on `dispatch.rooms.>` for document-room
+messages and their replies under the same prefix; and publication of catch-up's removal of a
+session's follow for its own identity alone, `envoy.catchup.v1.unfollow.dispatch.<identity>`,
+where `<identity>` is the machine id in the listener's spelling, a dot written `%2E`, as
+`listenerwire.CatchupDispatchUnfollowSubject` builds it; a machine id that builder refuses gets
+no such entry. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
 publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, and the CI

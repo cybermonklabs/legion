@@ -110,7 +110,10 @@ type catchupShape struct {
 	// answer is a shape of request_id and exactly one of result and refusal.
 	answer   bool
 	maxBytes int
-	fields   []catchupField
+	// refusalMaxBytes is, for an answer whose refusals are shorter than its result, the longest
+	// encoding of one that carries a refusal.
+	refusalMaxBytes int
+	fields          []catchupField
 }
 
 // catchupNativePiece is a piece of native's catch-up codec that a native shape is: its decoder of
@@ -175,7 +178,8 @@ var ErrCatchupListPastBound = errors.New("listenerwire: a catch-up list holds mo
 // DecodeCatchup is the catch-up value of type T that raw holds. It refuses text the TypeScript
 // twin refuses: not one JSON object, a missing or malformed field, a value past its bound, an
 // answer with neither or both of result and refusal, a form T does not allow, and for a record a
-// field it does not know, another protocol or an encoding past its shape's bound.
+// field it does not know, another protocol or an encoding past its shape's bound, or past its
+// shape's refusal bound for an answer that carries a refusal.
 func DecodeCatchup[T CatchupWireType](raw []byte) (T, error) {
 	var v T
 	name := reflect.TypeOf(v).Name()
@@ -189,6 +193,10 @@ func DecodeCatchup[T CatchupWireType](raw []byte) (T, error) {
 	if err := decodeCatchupShape(name, name, raw, reflect.ValueOf(&v).Elem()); err != nil {
 		var zero T
 		return zero, err
+	}
+	if shape.refusalMaxBytes > 0 && len(raw) > shape.refusalMaxBytes && !reflect.ValueOf(v).FieldByName(catchupGoName(name, "refusal")).IsNil() {
+		var zero T
+		return zero, catchupFail(name, "a refusal answer of %d bytes, past %d", len(raw), shape.refusalMaxBytes)
 	}
 	return v, nil
 }
@@ -219,6 +227,44 @@ func CatchupReplaySubject(identity string) (string, error) {
 		return "", fmt.Errorf("listenerwire: a replay subject of %d bytes, past %d", len(subject), native.SubjectMaxBytes)
 	}
 	return subject, nil
+}
+
+// catchupDispatchUnfollowPrefix is every Dispatch identity's removal endpoint before its identity.
+const catchupDispatchUnfollowPrefix = native.CatchupPrefix + string(CatchupVerbUnfollow) + "." + CatchupDispatchKind + "."
+
+// CatchupDispatchUnfollowPattern is the subject of every Dispatch identity's removal endpoint,
+// envoy.catchup.v1.unfollow.dispatch.*, which the service's endpoint and catch-up's subscribe row
+// take.
+const CatchupDispatchUnfollowPattern = catchupDispatchUnfollowPrefix + "*"
+
+// CatchupDispatchUnfollowSubject is Dispatch's removal of a session's follow for Dispatch's
+// identity, its machine id in the listener's spelling: envoy.catchup.v1.unfollow.dispatch.<identity>.
+// It refuses an identity that is not one subject token, so one that holds '*' never widens it: the
+// twin of catchupDispatchUnfollowSubject in src/envoy-catchup.ts.
+func CatchupDispatchUnfollowSubject(identity string) (string, error) {
+	if !native.ValidSubjectToken(identity) {
+		return "", fmt.Errorf("listenerwire: %q is not a Dispatch identity of one subject token", identity)
+	}
+	subject := catchupDispatchUnfollowPrefix + identity
+	if len(subject) > native.SubjectMaxBytes {
+		return "", fmt.Errorf("listenerwire: a removal subject of %d bytes, past %d", len(subject), native.SubjectMaxBytes)
+	}
+	return subject, nil
+}
+
+// CatchupDispatchReplyPrefix is the prefix of Dispatch's reply family for Dispatch's identity,
+// _INBOX_envoy.dispatch.<identity>, which Dispatch's connection takes as its inbox prefix. It refuses
+// an identity that is not one subject token: the twin of catchupDispatchReplyPrefix in
+// src/envoy-catchup.ts.
+func CatchupDispatchReplyPrefix(identity string) (string, error) {
+	if !native.ValidSubjectToken(identity) {
+		return "", fmt.Errorf("listenerwire: %q is not a Dispatch identity of one subject token", identity)
+	}
+	prefix := CatchupDispatchInboxPrefix + identity
+	if len(prefix) > native.SubjectMaxBytes {
+		return "", fmt.Errorf("listenerwire: a reply prefix of %d bytes, past %d", len(prefix), native.SubjectMaxBytes)
+	}
+	return prefix, nil
 }
 
 // validGenerationKeyIdentity reports whether generation can stand in a generation key: a stream
@@ -264,13 +310,26 @@ func CatchupDeadLetterDedupeKey(sid, ctx, digest string) (string, error) {
 	return CatchupDeadLetterDedupePrefix + sid + "." + ctx + "." + digest, nil
 }
 
+// catchupLengthPrefixedSum is SHA-256 over parts, each as its byte length (an unsigned 64-bit
+// big-endian integer) followed by its bytes, as native's digests are written.
+func catchupLengthPrefixedSum(parts ...string) [sha256.Size]byte {
+	size := 8 * len(parts)
+	for _, part := range parts {
+		size += len(part)
+	}
+	input := make([]byte, 0, size)
+	for _, part := range parts {
+		input = append(binary.BigEndian.AppendUint64(input, uint64(len(part))), part...)
+	}
+	return sha256.Sum256(input)
+}
+
 // CatchupBudgetKeyDigest is the digest a budget record's entry holds for its reservation key, the
 // sending session sid and the logical publication's id, so a long publication id cannot make the
 // record larger: SHA-256, in lowercase hexadecimal, over CatchupBudgetKeyDigestTag, sid and
-// publicationID, each as its byte length (an unsigned 64-bit big-endian integer) followed by its
-// bytes, as native's digests are written. It refuses a session id that is not one of the native
-// path and a publication id that is empty or not UTF-8: the twin of catchupBudgetKeyDigest in
-// src/envoy-catchup.ts.
+// publicationID, each written as catchupLengthPrefixedSum writes its parts. It refuses a session id
+// that is not one of the native path and a publication id that is empty or not UTF-8: the twin of
+// catchupBudgetKeyDigest in src/envoy-catchup.ts.
 func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
 	switch {
 	case !native.ValidNativeSessionID(sid):
@@ -278,12 +337,25 @@ func CatchupBudgetKeyDigest(sid, publicationID string) (string, error) {
 	case publicationID == "" || !utf8.ValidString(publicationID):
 		return "", fmt.Errorf("listenerwire: %q is not a publication id", publicationID)
 	}
-	input := make([]byte, 0, 3*8+len(CatchupBudgetKeyDigestTag)+len(sid)+len(publicationID))
-	for _, part := range []string{CatchupBudgetKeyDigestTag, sid, publicationID} {
-		input = append(binary.BigEndian.AppendUint64(input, uint64(len(part))), part...)
-	}
-	sum := sha256.Sum256(input)
+	sum := catchupLengthPrefixedSum(CatchupBudgetKeyDigestTag, sid, publicationID)
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// CatchupDispatchUnfollowChangeID is the change id a context's commit of Dispatch's removal takes,
+// derived from Dispatch's change id change and the context id ctx, so that a retry takes effect once
+// in each context: the first 16 bytes of SHA-256 over CatchupDispatchUnfollowChangeTag, change and
+// ctx, each written as CatchupBudgetKeyDigest writes its parts, as 32 lowercase hexadecimal
+// characters, the form of every change id. It refuses a change that is not a change id and a ctx
+// that is not a context id: the twin of catchupDispatchUnfollowChangeId in src/envoy-catchup.ts.
+func CatchupDispatchUnfollowChangeID(change, ctx string) (string, error) {
+	switch {
+	case !lowerHex(change, 32):
+		return "", fmt.Errorf("listenerwire: %q is not a change id", change)
+	case !native.ValidContextID(ctx):
+		return "", fmt.Errorf("listenerwire: %q is not a context id", ctx)
+	}
+	sum := catchupLengthPrefixedSum(CatchupDispatchUnfollowChangeTag, change, ctx)
+	return hex.EncodeToString(sum[:16]), nil
 }
 
 // checkCatchupJSON refuses JSON text that the TypeScript twin reads as other text than
@@ -908,6 +980,16 @@ func catchupRule(what string, v any) error {
 		if !v.Create {
 			return catchupFail(what, "create is not true")
 		}
+	case *CatchupDispatchAsker:
+		if v.Kind == CatchupAskerPerson && len(v.ID) > CatchupDispatchPersonIDMaxBytes {
+			return catchupFail(what, "a person's id past %d bytes", CatchupDispatchPersonIDMaxBytes)
+		}
+	case *CatchupDispatchUnfollowRequest:
+		if v.Asker.Kind == CatchupAskerSession && v.Asker.ID != v.SessionID {
+			return catchupFail(what, "a session asker's id is not sid")
+		}
+	case *CatchupDispatchUnfollowResult:
+		return onlyWhen(what, "seq", v.Seq != nil, v.Contexts != 0, false)
 	}
 	return nil
 }

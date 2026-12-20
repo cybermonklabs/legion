@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -725,6 +726,12 @@ func DispatchDurables() []string {
 // access to _INBOX.>. No other grant in this package reaches the room subjects. A user
 // whose permissions a deployment writes itself (the hub components' permissions input)
 // has the deployment's grant and is outside this rule.
+//
+// Last, it publishes catch-up's removal of a session's follow for its own identity alone, the
+// subject listenerwire's endpoint builder gives for the machine id in the listener's spelling
+// (listenerwire.CatchupDispatchUnfollowSubject of bus.ListenerSpelling), so no other identity's
+// endpoint and no other grant of this package reaches it. A machine id the builder refuses gets no
+// row.
 func Dispatch(machineID string) Permissions {
 	listener := publishing(listenerGrant(machineID), dispatchLane, ciLane)
 	publish := listener.Publish
@@ -738,6 +745,9 @@ func Dispatch(machineID string) Permissions {
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
 	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
+	if unfollow, err := listenerwire.CatchupDispatchUnfollowSubject(bus.ListenerSpelling(machineID)); err == nil {
+		publish = append(publish, unfollow)
+	}
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),

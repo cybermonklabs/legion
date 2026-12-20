@@ -6,7 +6,13 @@ import {
   isNativeSessionId,
   isSubjectToken,
 } from "./envoy-native-subjects";
-import { isDigestHex, isWellFormedText, textBytes } from "./envoy-native-text";
+import {
+  isDigestHex,
+  isRandomId,
+  isWellFormedText,
+  RANDOM_ID_HEX_LENGTH,
+  textBytes,
+} from "./envoy-native-text";
 import { sha256Hex } from "./sha256";
 import { SUBJECT_MAX_BYTES } from "./subject";
 
@@ -21,8 +27,10 @@ import { SUBJECT_MAX_BYTES } from "./subject";
  * A session reaches the service on `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`
  * (`sessionServiceSubject`), through the one service export the session account imports
  * (`CATCHUP_SESSION_EXPORTS`). A Legion daemon reads on `envoy.catchup.v1.read.daemon.<token>`
- * (`daemonReadSubject`) and the operator replays on `envoy.catchup.v1.replay.operator.<identity>`
- * (`catchupReplaySubject`); the export covers neither.
+ * (`daemonReadSubject`), the operator replays on `envoy.catchup.v1.replay.operator.<identity>`
+ * (`catchupReplaySubject`) and Dispatch removes a session's follow on
+ * `envoy.catchup.v1.unfollow.dispatch.<identity>` (`catchupDispatchUnfollowSubject`); the export
+ * covers none of them.
  */
 
 /** The verbs of `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`, each a session operation. */
@@ -128,6 +136,11 @@ export const CATCHUP_DAEMON_READ_KIND = "daemon" as const;
  *  `envoy.catchup.v1.replay.operator.<identity>`. */
 export const CATCHUP_REPLAY_VERB = "replay" as const;
 export const CATCHUP_OPERATOR_KIND = "operator" as const;
+
+/** Who asks Dispatch to remove a session's follow: a person, or the session itself, whose request's
+ *  credential proves it. */
+export const CATCHUP_DISPATCH_ASKER_KINDS = ["person", "session"] as const;
+export type CatchupDispatchAskerKind = (typeof CATCHUP_DISPATCH_ASKER_KINDS)[number];
 
 /**
  * What a settle reports of the publish its reservation covered:
@@ -346,6 +359,23 @@ export const CATCHUP_BUDGET_RECORD_MAX_BYTES =
 /** The domain tag of `catchupBudgetKeyDigest`. */
 export const CATCHUP_BUDGET_KEY_DIGEST_TAG = "envoy-budget-key-v1" as const;
 
+/** The domain tag of `catchupDispatchUnfollowChangeId`. */
+export const CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG = "envoy.catchup.dispatch-unfollow.v1" as const;
+
+/** The caller kind of Dispatch's removal of a session's follow,
+ *  `envoy.catchup.v1.unfollow.dispatch.<identity>` (`catchupDispatchUnfollowSubject`), which serves
+ *  `unfollow` alone. */
+export const CATCHUP_DISPATCH_KIND = "dispatch" as const;
+
+/** The start of Dispatch's reply family under the reply root: Dispatch's inbox prefix is this and
+ *  its identity (`catchupDispatchReplyPrefix`), and the service acts on a removal only when its reply
+ *  subject starts with that prefix and a `.`. */
+export const CATCHUP_DISPATCH_INBOX_PREFIX = "_INBOX_envoy.dispatch." as const;
+
+/** The reply family of the session account's import, through which a session reaches the service:
+ *  the service acts on a session's request only when its reply subject starts with it. */
+export const CATCHUP_IMPORT_REPLY_PREFIX = "_R_." as const;
+
 /**
  * PENDING, not a final maximum: a person's decision on a byte bound for a context's topics
  * (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) is open, and no final
@@ -367,6 +397,32 @@ export const CATCHUP_REQUEST_MAX_BYTES = 2062289;
  * as two JSON bytes, and a receipt time with nine fractional digits. The catch-up form is smaller.
  */
 export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 12139;
+
+/** The most topics Dispatch's removal names, and the most UTF-8 bytes of a `person` asker's id, text
+ *  with no control character. */
+export const CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX = 16;
+export const CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES = 256;
+
+/**
+ * The encoded maxima of Dispatch's removal, each the encoding with every field at its longest, past
+ * which a decoder refuses: ids of 32 characters and numbers of 20 digits. The request is its
+ * punctuation and names, 85 bytes with a `session` asker; its request id and change id, 64; the
+ * session id at ENVOY_NATIVE_SESSION_ID_MAX_BYTES, 1,905, which JSON writes as it is;
+ * CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX topics of CATCHUP_LIMITS.topic_bytes, every byte counted as
+ * two JSON bytes, with their quotes and commas, 129,071; and a `session` asker's id, which is the
+ * session id, 1,905: 133,030 bytes. A `person` asker's id of CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
+ * each byte counted as two, gives 131,636, so a `session` asker's request is the longest. The success
+ * answer is its punctuation and names, 59 bytes, its request id and change id, 64, and `contexts`
+ * and `seq`, 40: 163 bytes. The longest refusal the endpoint answers, `unavailable` with its
+ * `retry_after_ms`, is 68 bytes of punctuation, names and code, its request id, 32, and the
+ * interval, 20: 120 bytes. The answer's decoder refuses an answer past 163 bytes, and one that
+ * carries a refusal past 120.
+ * `TestTheLargestDispatchUnfollowRequestAndAnswersEncodeWithinTheirStatedBytes` in
+ * packages/envoy/listenerwire/catchup_live_test.go builds the largest legal value of each.
+ */
+export const CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES = 133030;
+export const CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES = 163;
+export const CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES = 120;
 
 /** The response threshold of the session export: the program's setting R, never a fixed number. */
 export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;
@@ -416,6 +472,28 @@ export function catchupReplaySubject(identity: string): string {
   return subject;
 }
 
+/** Dispatch's removal of a session's follow, `envoy.catchup.v1.unfollow.dispatch.<identity>`, for
+ *  Dispatch's identity: its machine id in the listener's spelling, one subject token, so an identity
+ *  that holds `*` never widens the subject. */
+export function catchupDispatchUnfollowSubject(identity: string): string {
+  if (!isSubjectToken(identity)) refuse("not a Dispatch identity of one subject token", identity);
+  const verb: CatchupVerb = "unfollow";
+  const subject = `${ENVOY_CATCHUP_PREFIX}${verb}.${CATCHUP_DISPATCH_KIND}.${identity}`;
+  if (utf8Bytes(subject) > SUBJECT_MAX_BYTES)
+    refuse("a removal subject past the longest", identity);
+  return subject;
+}
+
+/** The prefix of Dispatch's reply family for its identity, `_INBOX_envoy.dispatch.<identity>`, one
+ *  subject token after CATCHUP_DISPATCH_INBOX_PREFIX: Dispatch's connection takes it as its inbox
+ *  prefix. */
+export function catchupDispatchReplyPrefix(identity: string): string {
+  if (!isSubjectToken(identity)) refuse("not a Dispatch identity of one subject token", identity);
+  const prefix = `${CATCHUP_DISPATCH_INBOX_PREFIX}${identity}`;
+  if (utf8Bytes(prefix) > SUBJECT_MAX_BYTES) refuse("a reply prefix past the longest", identity);
+  return prefix;
+}
+
 /** Whether `generation` can stand in a generation key: a stream identity whose every `.`-separated
  *  token is non-empty, since a key token may be neither empty nor start or end the key. */
 function isGenerationKeyIdentity(generation: string): boolean {
@@ -453,30 +531,53 @@ export function catchupDeadLetterDedupeKey(sid: string, ctx: string, digest: str
   return `${CATCHUP_DEAD_LETTER_DEDUPE_PREFIX}${sid}.${ctx}.${digest}`;
 }
 
+/** SHA-256, in lowercase hexadecimal, over `parts`, each as its UTF-8 byte length (an unsigned
+ *  64-bit big-endian integer) followed by its UTF-8 bytes, as the native digests are written
+ *  (`envoy-native-digest.ts`). */
+function lengthPrefixedSha256(parts: readonly string[]): string {
+  const encoded = parts.flatMap((text) => {
+    const bytes = textBytes(text);
+    const length = new Uint8Array(8);
+    new DataView(length.buffer).setBigUint64(0, BigInt(bytes.length));
+    return [length, bytes];
+  });
+  const all = new Uint8Array(encoded.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of encoded) {
+    all.set(part, at);
+    at += part.length;
+  }
+  return sha256Hex(all);
+}
+
 /**
  * The digest a budget record's entry holds for its reservation key, the sending session `sid` and
  * the logical publication's id, so a long publication id cannot make the record larger: SHA-256,
- * in lowercase hexadecimal, over CATCHUP_BUDGET_KEY_DIGEST_TAG, `sid` and `publicationId`, each as
- * its UTF-8 byte length (an unsigned 64-bit big-endian integer) followed by its UTF-8 bytes, as
- * the native digests are written (`envoy-native-digest.ts`). It refuses a session id that is not
- * one of the native path and an empty publication id.
+ * in lowercase hexadecimal, over CATCHUP_BUDGET_KEY_DIGEST_TAG, `sid` and `publicationId`, each
+ * written as `lengthPrefixedSha256` writes its parts. It refuses a session id that is not one of
+ * the native path and an empty publication id.
  */
 export function catchupBudgetKeyDigest(sid: string, publicationId: string): string {
   if (!isNativeSessionId(sid)) refuse("not a session id of the native path", sid);
   if (publicationId === "" || !isWellFormedText(publicationId)) {
     refuse("not a publication id", publicationId);
   }
-  const parts = [CATCHUP_BUDGET_KEY_DIGEST_TAG, sid, publicationId].flatMap((text) => {
-    const bytes = textBytes(text);
-    const length = new Uint8Array(8);
-    new DataView(length.buffer).setBigUint64(0, BigInt(bytes.length));
-    return [length, bytes];
-  });
-  const all = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-  let at = 0;
-  for (const part of parts) {
-    all.set(part, at);
-    at += part.length;
-  }
-  return sha256Hex(all);
+  return lengthPrefixedSha256([CATCHUP_BUDGET_KEY_DIGEST_TAG, sid, publicationId]);
+}
+
+/**
+ * The change id a context's commit of Dispatch's removal takes, derived from Dispatch's change id
+ * `change` and the context id `ctx`, so that a retry takes effect once in each context: the first
+ * 16 bytes of SHA-256 over CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG, `change` and `ctx`, each written
+ * as `catchupBudgetKeyDigest` writes its parts, as 32 lowercase hexadecimal characters, the form of
+ * every change id. It refuses a `change` that is not a change id and a `ctx` that is not a context
+ * id.
+ */
+export function catchupDispatchUnfollowChangeId(change: string, ctx: string): string {
+  if (!isRandomId(change)) refuse("not a change id", change);
+  if (!isContextId(ctx)) refuse("not a context id", ctx);
+  return lengthPrefixedSha256([CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG, change, ctx]).slice(
+    0,
+    RANDOM_ID_HEX_LENGTH
+  );
 }

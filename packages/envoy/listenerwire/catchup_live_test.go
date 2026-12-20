@@ -10,11 +10,15 @@ package listenerwire_test
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,6 +75,15 @@ var catchupBuilders = map[string]func(args []string) (string, error){
 	},
 	"CatchupBudgetKeyDigest": func(args []string) (string, error) {
 		return listenerwire.CatchupBudgetKeyDigest(args[0], args[1])
+	},
+	"CatchupDispatchUnfollowSubject": func(args []string) (string, error) {
+		return listenerwire.CatchupDispatchUnfollowSubject(args[0])
+	},
+	"CatchupDispatchReplyPrefix": func(args []string) (string, error) {
+		return listenerwire.CatchupDispatchReplyPrefix(args[0])
+	},
+	"CatchupDispatchUnfollowChangeID": func(args []string) (string, error) {
+		return listenerwire.CatchupDispatchUnfollowChangeID(args[0], args[1])
 	},
 }
 
@@ -149,6 +162,9 @@ var catchupCodecs = map[string]func([]byte) ([]byte, error){
 	"CatchupOwnerRetirementRequest":    catchupRoundTrip[listenerwire.CatchupOwnerRetirementRequest],
 	"CatchupPredecessorProgress":       catchupRoundTrip[listenerwire.CatchupPredecessorProgress],
 	"CatchupResolutionVector":          catchupRoundTrip[listenerwire.CatchupResolutionVector],
+	"CatchupDispatchUnfollowRequest":   catchupRoundTrip[listenerwire.CatchupDispatchUnfollowRequest],
+	"CatchupDispatchUnfollowAnswer":    catchupRoundTrip[listenerwire.CatchupDispatchUnfollowAnswer],
+	"CatchupDispatchUnfollowResult":    catchupRoundTrip[listenerwire.CatchupDispatchUnfollowResult],
 }
 
 // Each wire type has its committed vector file, every valid value of it decodes, encodes to its
@@ -631,6 +647,280 @@ func maximalProgress(t *testing.T) native.ProgressReport {
 		t.Fatalf("UNKNOWN: the largest inherited answer at %d bytes covers %d of %d predecessors (%v)", defaultMaxPayload, len(answer.Covered), len(chain), err)
 	}
 	return native.ProgressReport(answer.Covered)
+}
+
+// dispatchRequestText is a request of Dispatch's removal as JSON writes it, its fields in table
+// order, which may hold a value the encoder refuses.
+func dispatchRequestText(t *testing.T, sid string, topics []string, kind, id string) []byte {
+	t.Helper()
+	type asker struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	}
+	var text bytes.Buffer
+	encoder := json.NewEncoder(&text)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(struct {
+		RequestID string   `json:"request_id"`
+		SID       string   `json:"sid"`
+		Topics    []string `json:"topics"`
+		Change    string   `json:"change"`
+		Asker     asker    `json:"asker"`
+	}{maximalRequestID, sid, topics, maximalChangeID, asker{kind, id}}); err != nil {
+		t.Fatal(err)
+	}
+	return bytes.TrimSuffix(text.Bytes(), []byte("\n"))
+}
+
+// dispatchResultText is a success answer of Dispatch's removal whose result holds contexts and, when
+// seq is not empty, seq.
+func dispatchResultText(contexts, seq string) []byte {
+	if seq != "" {
+		seq = `,"seq":` + seq
+	}
+	return []byte(`{"request_id":"` + maximalRequestID + `","result":{"change":"` + maximalChangeID + `","contexts":` + contexts + seq + `}}`)
+}
+
+// dispatchRefusalText is a refusal answer of Dispatch's removal: transfer_pending with
+// retry_after_ms retry, a code longer than unavailable, so that it reaches past the refusal
+// answer's maximum with a legal number.
+func dispatchRefusalText(retry string) []byte {
+	return []byte(`{"request_id":"` + maximalRequestID + `","refusal":{"code":"transfer_pending","retry_after_ms":` + retry + `}}`)
+}
+
+// Case (27) of catchup-v-records, one row for each of its inputs, as src/envoy-catchup.test.ts runs
+// it: the request's decoder takes 16 topics, a person asker's id of 256 bytes and a session asker
+// whose id is a sid of 1,905 bytes, and refuses 17 topics, a person asker's id of 257 bytes, the
+// asker kind operator, a session asker whose id is not sid, each sid that fails the native
+// session-id rule, both bodies of a change in parts, and a valid request written past
+// CatchupDispatchUnfollowRequestMaxBytes in six-byte escapes; the answer's decoder takes contexts 0
+// and contexts above 0 with no seq, and a refusal answer of exactly
+// CatchupDispatchUnfollowRefusalAnswerMaxBytes, and refuses contexts 0 with a seq, a seq of 0, and
+// a refusal answer one byte longer, though it is within the success answer's maximum. Each
+// accepted value encodes back to its own text.
+func TestTheDispatchUnfollowDecodersDecideEachCaseOf27(t *testing.T) {
+	t.Parallel()
+	sixteen := make([]string, listenerwire.CatchupDispatchUnfollowTopicsMax)
+	for i := range sixteen {
+		sixteen[i] = fmt.Sprintf("notifications.topic.%d", i)
+	}
+	plainTopics := make([]string, listenerwire.CatchupDispatchUnfollowTopicsMax)
+	escapedTopics := make([]string, len(plainTopics))
+	for i := range plainTopics {
+		plainTopics[i] = fmt.Sprintf("notifications.%02x", i) + strings.Repeat("t", 2000)
+		var escaped strings.Builder
+		for _, b := range []byte(plainTopics[i]) {
+			fmt.Fprintf(&escaped, `\u%04x`, b)
+		}
+		escapedTopics[i] = `"` + escaped.String() + `"`
+	}
+	plain := dispatchRequestText(t, "ses_a", plainTopics, "person", "person-1")
+	escaped := regexp.MustCompile(`"topics":\[.*\]`).ReplaceAll(plain, []byte(`"topics":[`+strings.Join(escapedTopics, ",")+`]`))
+	var plainValue, escapedValue any
+	if json.Unmarshal(plain, &plainValue) != nil || json.Unmarshal(escaped, &escapedValue) != nil || !reflect.DeepEqual(plainValue, escapedValue) {
+		t.Fatalf("UNKNOWN: the escaped request is not the plain one's value")
+	}
+	if len(escaped) <= listenerwire.CatchupDispatchUnfollowRequestMaxBytes {
+		t.Fatalf("UNKNOWN: the escaped request is %d bytes, not past %d", len(escaped), listenerwire.CatchupDispatchUnfollowRequestMaxBytes)
+	}
+	partRequest, err := native.EncodeContextPartRequest(native.ContextPartRequest{
+		Change: maximalChangeID,
+		Items:  []native.ContextPartItem{{Kind: native.ContextPartTopicText, Bytes: []byte("notifications.topic.0")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := native.EncodeContextManifest(native.ContextManifest{
+		Change: maximalChangeID, Kind: native.ContextChangeUnfollow,
+		Topics: []native.ContextManifestTopic{{Digest: strings.Repeat("f", 64)}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusalAtMax, refusalPastMax := dispatchRefusalText("100000000000000"), dispatchRefusalText("1000000000000000")
+	if len(refusalAtMax) != listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes || len(refusalPastMax) != listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes+1 {
+		t.Fatalf("UNKNOWN: the refusal answers are %d and %d bytes, not %d and one more", len(refusalAtMax), len(refusalPastMax), listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes)
+	}
+	request := catchupRoundTrip[listenerwire.CatchupDispatchUnfollowRequest]
+	answer := catchupRoundTrip[listenerwire.CatchupDispatchUnfollowAnswer]
+	for _, row := range []struct {
+		name      string
+		body      []byte
+		roundTrip func([]byte) ([]byte, error)
+		accepted  bool
+	}{
+		{"16 topics", dispatchRequestText(t, "ses_a", sixteen, "person", "person-1"), request, true},
+		{"17 topics", dispatchRequestText(t, "ses_a", append(slices.Clone(sixteen), "notifications.topic.16"), "person", "person-1"), request, false},
+		{"a person asker with a 256-byte id", dispatchRequestText(t, "ses_a", sixteen[:1], "person", strings.Repeat("é", 128)), request, true},
+		{"a person asker with a 257-byte id", dispatchRequestText(t, "ses_a", sixteen[:1], "person", strings.Repeat("é", 128)+"a"), request, false},
+		{"a session asker whose id is a sid of 1,905 bytes", dispatchRequestText(t, maximalSessionID, sixteen[:1], "session", maximalSessionID), request, true},
+		{"an asker kind operator", dispatchRequestText(t, "ses_a", sixteen[:1], "operator", "operator-1"), request, false},
+		{"a session asker whose id is not sid", dispatchRequestText(t, "ses_a", sixteen[:1], "session", "ses_b"), request, false},
+		{"a sid that holds *", dispatchRequestText(t, "ses*a", sixteen[:1], "person", "person-1"), request, false},
+		{"a sid that holds >", dispatchRequestText(t, "ses>a", sixteen[:1], "person", "person-1"), request, false},
+		{"a sid that holds .", dispatchRequestText(t, "ses.a", sixteen[:1], "person", "person-1"), request, false},
+		{"a part request body", partRequest, request, false},
+		{"a manifest body", manifest, request, false},
+		{"a request of long topics written plainly", plain, request, true},
+		{"the same request with each topic byte in a six-byte escape", escaped, request, false},
+		{"contexts 0 and no seq", dispatchResultText("0", ""), answer, true},
+		{"contexts 0 and a seq", dispatchResultText("0", "7"), answer, false},
+		{"a seq of 0", dispatchResultText("2", "0"), answer, false},
+		{"contexts above 0 and no seq", dispatchResultText("2", ""), answer, true},
+		{"a refusal answer of exactly 120 bytes", refusalAtMax, answer, true},
+		{"a refusal answer of 121 bytes", refusalPastMax, answer, false},
+	} {
+		encoded, err := row.roundTrip(row.body)
+		switch {
+		case row.accepted && err != nil:
+			t.Errorf("%s: refused: %v", row.name, err)
+		case row.accepted && !bytes.Equal(encoded, row.body):
+			t.Errorf("%s: encodes to %.80s, want its own text %.80s", row.name, encoded, row.body)
+		case !row.accepted && err == nil:
+			t.Errorf("%s: decodes, and encodes to %.80s", row.name, encoded)
+		}
+	}
+}
+
+// R7's maxima of Dispatch's removal count every topic byte as two JSON bytes and numbers of 20
+// digits: CatchupDispatchUnfollowRequestMaxBytes, 133,030 bytes for a session asker, against 131,636
+// for a person asker, CatchupDispatchUnfollowResultAnswerMaxBytes, 163, and
+// CatchupDispatchUnfollowRefusalAnswerMaxBytes, 120, for unavailable with its retry interval. The
+// largest legal values, measured with the real encoder, reach less: notifications., 14 bytes of
+// each topic, is written as it is, and numbers stop at native.JSONSequenceMax. The largest request,
+// a session asker's, is longer than a person asker's; each fits its maximum, and the request's
+// decoder and the answer's, for a success and for a refusal, take their encoding padded to exactly
+// the maximum and refuse one byte more.
+func TestTheLargestDispatchUnfollowRequestAndAnswersEncodeWithinTheirStatedBytes(t *testing.T) {
+	t.Parallel()
+	if got := []int{listenerwire.CatchupDispatchUnfollowRequestMaxBytes, listenerwire.CatchupDispatchUnfollowResultAnswerMaxBytes, listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes}; !slices.Equal(got, []int{133030, 163, 120}) {
+		t.Errorf("the stated maxima are %v, want R7's 133,030, 163 and 120", got)
+	}
+	largest := listenerwire.CatchupDispatchUnfollowRequest{
+		RequestID: maximalRequestID,
+		SessionID: maximalSessionID,
+		Topics:    maximalTopics(listenerwire.CatchupDispatchUnfollowTopicsMax, listenerwire.CatchupTopicMaxBytes),
+		Change:    maximalChangeID,
+		Asker:     listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerSession, ID: maximalSessionID},
+	}
+	request, err := listenerwire.EncodeCatchup(largest)
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest removal request): %v", err)
+	}
+	byPerson := largest
+	byPerson.Asker = listenerwire.CatchupDispatchAsker{Kind: listenerwire.CatchupAskerPerson, ID: wideText(listenerwire.CatchupDispatchPersonIDMaxBytes)}
+	person := encodedSize(t, byPerson)
+	result, err := listenerwire.EncodeCatchup(listenerwire.CatchupDispatchUnfollowAnswer{
+		RequestID: maximalRequestID,
+		Result:    &listenerwire.CatchupDispatchUnfollowResult{Change: maximalChangeID, Contexts: maximalSeq, Seq: &maximalSeq},
+	})
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest success answer): %v", err)
+	}
+	retry := maximalSeq
+	refusal, err := listenerwire.EncodeCatchup(listenerwire.CatchupDispatchUnfollowAnswer{
+		RequestID: maximalRequestID,
+		Refusal:   &listenerwire.CatchupRefusal{Code: listenerwire.CatchupRefusalUnavailable, RetryAfterMs: &retry},
+	})
+	if err != nil {
+		t.Fatalf("EncodeCatchup(the largest refusal answer): %v", err)
+	}
+	t.Logf("the largest removal request encodes to %d bytes (%d with a person asker), the largest success answer to %d and the largest refusal answer to %d",
+		len(request), person, len(result), len(refusal))
+	if person >= len(request) {
+		t.Errorf("a person asker's largest request encodes to %d bytes, not below a session asker's %d", person, len(request))
+	}
+	for _, size := range []struct {
+		name      string
+		got, want int
+	}{
+		{"request", len(request), listenerwire.CatchupDispatchUnfollowRequestMaxBytes},
+		{"success answer", len(result), listenerwire.CatchupDispatchUnfollowResultAnswerMaxBytes},
+		{"refusal answer", len(refusal), listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes},
+	} {
+		if size.got > size.want {
+			t.Errorf("the largest removal %s encodes to %d bytes, past its stated %d", size.name, size.got, size.want)
+		}
+	}
+	for _, padded := range []struct {
+		name, marker string
+		raw          []byte
+		max          int
+		decode       func([]byte) error
+	}{
+		{"request", `,"change"`, request, listenerwire.CatchupDispatchUnfollowRequestMaxBytes, func(raw []byte) error {
+			_, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowRequest](raw)
+			return err
+		}},
+		{"success answer", `,"result"`, result, listenerwire.CatchupDispatchUnfollowResultAnswerMaxBytes, func(raw []byte) error {
+			_, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowAnswer](raw)
+			return err
+		}},
+		{"refusal answer", `,"refusal"`, refusal, listenerwire.CatchupDispatchUnfollowRefusalAnswerMaxBytes, func(raw []byte) error {
+			_, err := listenerwire.DecodeCatchup[listenerwire.CatchupDispatchUnfollowAnswer](raw)
+			return err
+		}},
+	} {
+		pad := func(spaces int) []byte {
+			return bytes.Replace(padded.raw, []byte(padded.marker), []byte(","+strings.Repeat(" ", spaces)+padded.marker[1:]), 1)
+		}
+		room := padded.max - len(padded.raw)
+		if err := padded.decode(pad(room)); err != nil {
+			t.Errorf("a removal %s of exactly its maximum, %d bytes, is refused: %v", padded.name, padded.max, err)
+		}
+		if err := padded.decode(pad(room + 1)); err == nil {
+			t.Errorf("a removal %s one byte past its maximum, %d bytes, decodes", padded.name, padded.max)
+		}
+	}
+}
+
+// The change id a context's commit of Dispatch's removal takes is its TypeScript twin's: each
+// committed row of CatchupDispatchUnfollowRequest.json, which src/envoy-catchup.test.ts runs too,
+// is CatchupDispatchUnfollowChangeID's answer, and is the first 16 bytes of SHA-256 over
+// CatchupDispatchUnfollowChangeTag, Dispatch's change id and the context id, each as its byte length
+// (an unsigned 64-bit big-endian integer) and its bytes, in lowercase hexadecimal, never the digest
+// without the tag; each refused row is refused.
+func TestTheDispatchUnfollowChangeIDIsItsTwinsDigest(t *testing.T) {
+	t.Parallel()
+	vectors, err := readCatchupVectors(t, "CatchupDispatchUnfollowRequest")
+	if err != nil {
+		t.Fatalf("CatchupDispatchUnfollowRequest has no committed vector: %v", err)
+	}
+	digest := func(parts ...string) string {
+		var input []byte
+		for _, part := range parts {
+			input = append(binary.BigEndian.AppendUint64(input, uint64(len(part))), part...)
+		}
+		sum := sha256.Sum256(input)
+		return hex.EncodeToString(sum[:16])
+	}
+	valid, refused := 0, 0
+	for _, row := range vectors.Builders {
+		if row.Fn != "CatchupDispatchUnfollowChangeID" {
+			continue
+		}
+		got, err := listenerwire.CatchupDispatchUnfollowChangeID(row.Args[0], row.Args[1])
+		if row.Want == nil {
+			refused++
+			if err == nil {
+				t.Errorf("CatchupDispatchUnfollowChangeID(%q, %q) = %q, want a refusal", row.Args[0], row.Args[1], got)
+			}
+			continue
+		}
+		valid++
+		if err != nil || got != *row.Want {
+			t.Errorf("CatchupDispatchUnfollowChangeID(%q, %q) = %q, %v; want its twin's %q", row.Args[0], row.Args[1], got, err, *row.Want)
+		}
+		if want := digest(listenerwire.CatchupDispatchUnfollowChangeTag, row.Args[0], row.Args[1]); *row.Want != want {
+			t.Errorf("the committed change id of (%q, %q) is %q, not the tagged digest %q", row.Args[0], row.Args[1], *row.Want, want)
+		}
+		if untagged := digest(row.Args[0], row.Args[1]); got == untagged {
+			t.Errorf("CatchupDispatchUnfollowChangeID(%q, %q) = %q, the digest without the tag", row.Args[0], row.Args[1], got)
+		}
+	}
+	if valid == 0 || refused == 0 {
+		t.Fatalf("UNKNOWN: the vector file holds %d valid and %d refused change-id rows, want at least one of each", valid, refused)
+	}
 }
 
 // readNativeCatchupVectors reads the native contracts' vector file name into v.

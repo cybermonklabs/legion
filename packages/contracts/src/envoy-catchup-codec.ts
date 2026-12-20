@@ -9,6 +9,8 @@ import {
   CATCHUP_CONTEXT_RECORD_KINDS,
   CATCHUP_CONTEXT_STATUSES,
   CATCHUP_CONTEXT_VALUE_VERSION,
+  CATCHUP_DISPATCH_ASKER_KINDS,
+  CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
   CATCHUP_LIMITS,
   CATCHUP_PASS_OUTCOMES,
   CATCHUP_RECORD_PROTOCOL,
@@ -25,6 +27,7 @@ import {
   type CatchupContextLossMark,
   type CatchupContextRecordKind,
   type CatchupContextStatus,
+  type CatchupDispatchAskerKind,
   type CatchupPassOutcome,
   type CatchupRefusalCode,
   type CatchupRefusalReason,
@@ -301,6 +304,27 @@ export interface CatchupReplayRequest {
 }
 
 export type CatchupReplayAnswer = CatchupAnswer<CatchupFramesResult>;
+
+export interface CatchupDispatchUnfollowRequest {
+  readonly request_id: string;
+  readonly sid: string;
+  readonly topics: readonly string[];
+  readonly change: string;
+  readonly asker: CatchupDispatchAsker;
+}
+
+export interface CatchupDispatchAsker {
+  readonly kind: CatchupDispatchAskerKind;
+  readonly id: string;
+}
+
+export interface CatchupDispatchUnfollowResult {
+  readonly change: string;
+  readonly contexts: number;
+  readonly seq?: number;
+}
+
+export type CatchupDispatchUnfollowAnswer = CatchupAnswer<CatchupDispatchUnfollowResult>;
 
 /** A queued read: exactly one of a catch-up request and an inherited read. */
 export interface CatchupQueuedRequest {
@@ -587,6 +611,9 @@ export interface CatchupWireTypes {
   CatchupBucketRecoveryRecord: CatchupBucketRecoveryRecord;
   CatchupPredecessorProgress: CatchupPredecessorProgress;
   CatchupResolutionVector: CatchupResolutionVector;
+  CatchupDispatchUnfollowRequest: CatchupDispatchUnfollowRequest;
+  CatchupDispatchUnfollowAnswer: CatchupDispatchUnfollowAnswer;
+  CatchupDispatchUnfollowResult: CatchupDispatchUnfollowResult;
 }
 
 /** The words of each closed list a field names. */
@@ -603,6 +630,7 @@ export const CATCHUP_CLOSED_LISTS: Record<CatchupClosedListName, readonly string
   context_change_kind: CATCHUP_CONTEXT_CHANGE_KINDS,
   context_loss_mark: CATCHUP_CONTEXT_LOSS_MARKS,
   resolution_outcome: CATCHUP_RESOLUTION_OUTCOMES,
+  dispatch_asker_kind: CATCHUP_DISPATCH_ASKER_KINDS,
 };
 
 /** Go's zero time, which a Go value writes for no time at all. */
@@ -1148,13 +1176,29 @@ const RULES: Record<string, (what: string, out: Fields) => void> = {
   CatchupContextCreation(what, out) {
     if ((out as Named<"create">).create !== true) fail(what, "create is not true");
   },
+  CatchupDispatchAsker(what, out) {
+    const { kind, id } = out as Named<"kind" | "id">;
+    if (kind === "person" && utf8Bytes(id as string) > CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES) {
+      fail(what, `a person's id past ${CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES} bytes`);
+    }
+  },
+  CatchupDispatchUnfollowRequest(what, out) {
+    const { sid, asker } = out as Named<"sid" | "asker">;
+    const { kind, id } = asker as CatchupDispatchAsker;
+    if (kind === "session" && id !== sid) fail(what, "a session asker's id is not sid");
+  },
+  CatchupDispatchUnfollowResult(what, out) {
+    const { contexts } = out as Named<"contexts">;
+    onlyWhen(what, out, "seq", contexts !== 0, false);
+  },
 };
 
 /**
  * The catch-up value of type `type` that JSON `text` holds. Throws for text its type refuses: not
  * one JSON value, a missing or malformed field, a value past its bound, an answer with neither or
  * both of result and refusal, a form its type does not allow, and for a record or a context value
- * a field it does not know, another protocol or `v`, or an encoding past its shape's bound.
+ * a field it does not know, another protocol or `v`, or an encoding past its shape's bound, or past
+ * its shape's refusal bound for an answer that carries a refusal.
  */
 export function decodeCatchup<K extends CatchupWireTypeName>(
   type: K,
@@ -1170,7 +1214,15 @@ export function decodeCatchup<K extends CatchupWireTypeName>(
   } catch (error) {
     fail(type, `not JSON: ${(error as Error).message}`);
   }
-  return decodeShape(type, type, value, text) as unknown as CatchupWireTypes[K];
+  const decoded = decodeShape(type, type, value, text) as Fields;
+  if (
+    shape.refusalMaxBytes !== undefined &&
+    "refusal" in decoded &&
+    utf8Bytes(text) > shape.refusalMaxBytes
+  ) {
+    fail(type, `a refusal answer longer than ${shape.refusalMaxBytes} bytes`);
+  }
+  return decoded as unknown as CatchupWireTypes[K];
 }
 
 function jsonText(text: string): string {

@@ -4,6 +4,10 @@ import {
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
@@ -155,6 +159,9 @@ export interface CatchupShape {
   readonly answer?: true;
   /** The longest encoding a decoder takes, in bytes. */
   readonly maxBytes?: number;
+  /** For an answer alone: the longest encoding a decoder takes of one that carries `refusal`, in
+   *  bytes, where its refusals are shorter than its result. */
+  readonly refusalMaxBytes?: number;
   readonly doc: string;
   readonly fields: readonly CatchupField[];
 }
@@ -180,7 +187,8 @@ export type CatchupClosedListName =
   | "context_status"
   | "context_change_kind"
   | "context_loss_mark"
-  | "resolution_outcome";
+  | "resolution_outcome"
+  | "dispatch_asker_kind";
 
 const seq = (min: 0 | 1 = 0): CatchupFieldType => ({ of: "count", min, max: JSON_SEQUENCE_MAX });
 
@@ -869,6 +877,86 @@ export const CATCHUP_SHAPES = {
     ],
   },
   CatchupReplayAnswer: answer("replay", { of: "object", shape: "CatchupFramesResult" }),
+  CatchupDispatchUnfollowRequest: {
+    kind: "body",
+    maxBytes: CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+    doc: "The request of Dispatch's removal of a session's follow, envoy.catchup.v1.unfollow.dispatch.<identity> (CatchupDispatchUnfollowSubject), one message and never parts: the session, one to CatchupDispatchUnfollowTopicsMax topics, Dispatch's change id and who asked. It names no context: the service finds the session's contexts from their heads. A session asker's id is sid, and its encoding is at most CatchupDispatchUnfollowRequestMaxBytes.",
+    fields: [
+      requestId,
+      {
+        name: "sid",
+        go: "SessionID",
+        type: { of: "session" },
+        doc: "The session whose follow is removed, a session id of the native path.",
+      },
+      {
+        name: "topics",
+        go: "Topics",
+        type: {
+          of: "list",
+          item: { of: "topic" },
+          minItems: 1,
+          maxItems: CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
+          unique: true,
+        },
+        doc: "The topics to remove, each once, one to CatchupDispatchUnfollowTopicsMax, each matched in each of its forms.",
+      },
+      {
+        ...changeId,
+        doc: "Dispatch's change id: 128 random bits Dispatch draws once and keeps for every retry, from which each context's change id is derived (CatchupDispatchUnfollowChangeID).",
+      },
+      {
+        name: "asker",
+        go: "Asker",
+        type: { of: "object", shape: "CatchupDispatchAsker" },
+        doc: "Who asked Dispatch for the removal.",
+      },
+    ],
+  },
+  CatchupDispatchAsker: {
+    kind: "body",
+    doc: "Who asked Dispatch for a removal: a person, by an id of at most CatchupDispatchPersonIDMaxBytes UTF-8 bytes, or the session itself, by its session id.",
+    fields: [
+      {
+        name: "kind",
+        go: "Kind",
+        type: { of: "enum", list: "dispatch_asker_kind" },
+        doc: "person or session.",
+      },
+      {
+        name: "id",
+        go: "ID",
+        type: { of: "text" },
+        doc: "The person's id, at most CatchupDispatchPersonIDMaxBytes UTF-8 bytes, or the session's id, which is the request's sid.",
+      },
+    ],
+  },
+  CatchupDispatchUnfollowResult: {
+    kind: "body",
+    doc: "What Dispatch's removal answers once every context of the session that followed a named topic holds its commit and each such commit has landed: Dispatch's change id, how many contexts hold the derived change, and the highest record seq of those commits that the stream still holds.",
+    fields: [
+      { ...changeId, doc: "Dispatch's change id, as the request named it." },
+      {
+        name: "contexts",
+        go: "Contexts",
+        type: seq(),
+        doc: "The number of the session's contexts that hold the derived change, found or newly committed.",
+      },
+      {
+        name: "seq",
+        go: "Seq",
+        type: seq(1),
+        optional: true,
+        doc: "The highest record seq among those commits whose records the stream still holds; absent when it holds none of them, as when contexts is 0.",
+      },
+    ],
+  },
+  CatchupDispatchUnfollowAnswer: {
+    ...answer("Dispatch removal", { of: "object", shape: "CatchupDispatchUnfollowResult" }),
+    maxBytes: CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+    refusalMaxBytes: CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+    doc: "The answer to Dispatch's removal: the request id of the attempt it answers, then its result or one refusal. Its encoding is at most CatchupDispatchUnfollowResultAnswerMaxBytes, the success answer's maximum, and at most CatchupDispatchUnfollowRefusalAnswerMaxBytes with a refusal, the longest refusal of the endpoint being unavailable with its retry interval.",
+  },
   CatchupQueuedRequest: {
     kind: "record",
     protocol: 2,
@@ -1895,6 +1983,9 @@ export const CATCHUP_WIRE_TYPES = [
   "CatchupBucketRecoveryRecord",
   "CatchupPredecessorProgress",
   "CatchupResolutionVector",
+  "CatchupDispatchUnfollowRequest",
+  "CatchupDispatchUnfollowAnswer",
+  "CatchupDispatchUnfollowResult",
 ] as const satisfies readonly CatchupShapeName[];
 export type CatchupWireTypeName = (typeof CATCHUP_WIRE_TYPES)[number];
 

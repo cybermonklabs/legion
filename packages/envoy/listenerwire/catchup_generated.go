@@ -172,6 +172,19 @@ const (
 // AllCatchupResolutionOutcomes is every CatchupResolutionOutcome, in its list's order.
 var AllCatchupResolutionOutcomes = []CatchupResolutionOutcome{CatchupResolutionPair, CatchupResolutionUnknown, CatchupResolutionUnavailable}
 
+// CatchupDispatchAskerKind is who asked Dispatch to remove a session's follow: a person, or the
+// session itself, whose request's credential proves it. Generated from
+// CATCHUP_DISPATCH_ASKER_KINDS.
+type CatchupDispatchAskerKind string
+
+const (
+	CatchupAskerPerson  CatchupDispatchAskerKind = "person"
+	CatchupAskerSession CatchupDispatchAskerKind = "session"
+)
+
+// AllCatchupDispatchAskerKinds is every CatchupDispatchAskerKind, in its list's order.
+var AllCatchupDispatchAskerKinds = []CatchupDispatchAskerKind{CatchupAskerPerson, CatchupAskerSession}
+
 // The caller kind of a Legion daemon's trusted read, and the verb and caller kind of the
 // operator's replay, which the session export covers neither of. Generated from
 // CATCHUP_DAEMON_READ_KIND, CATCHUP_REPLAY_VERB and CATCHUP_OPERATOR_KIND.
@@ -179,6 +192,19 @@ const (
 	CatchupDaemonReadKind = "daemon"
 	CatchupReplayVerb     = "replay"
 	CatchupOperatorKind   = "operator"
+)
+
+// The caller kind of Dispatch's removal of a session's follow, which serves unfollow alone and which
+// the session export does not cover; the start of Dispatch's reply family under the reply root
+// (CatchupDispatchReplyPrefix); the reply family of the session account's import, through which a
+// session reaches the service; and the domain tag of CatchupDispatchUnfollowChangeID. Generated from
+// CATCHUP_DISPATCH_KIND, CATCHUP_DISPATCH_INBOX_PREFIX, CATCHUP_IMPORT_REPLY_PREFIX and
+// CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG.
+const (
+	CatchupDispatchKind              = "dispatch"
+	CatchupDispatchInboxPrefix       = "_INBOX_envoy.dispatch."
+	CatchupImportReplyPrefix         = "_R_."
+	CatchupDispatchUnfollowChangeTag = "envoy.catchup.dispatch-unfollow.v1"
 )
 
 // CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
@@ -216,6 +242,22 @@ const (
 const (
 	CatchupBudgetRecordMaxBytes  = 966050
 	CatchupQueuedRequestMaxBytes = 12139
+)
+
+// The bounds of Dispatch's removal: the most topics it names, the most UTF-8 bytes of a person
+// asker's id, and the encoded maxima of its request, its success answer and its refusal answer; the
+// request's decoder refuses an encoding past the first, and the answer's one past the second, or
+// past the third when it carries a refusal. Generated from CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
+// CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES, CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+// CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES and
+// CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES, whose comment gives each derivation;
+// catchup_live_test.go builds the largest legal value of each.
+const (
+	CatchupDispatchUnfollowTopicsMax             = 16
+	CatchupDispatchPersonIDMaxBytes              = 256
+	CatchupDispatchUnfollowRequestMaxBytes       = 133030
+	CatchupDispatchUnfollowResultAnswerMaxBytes  = 163
+	CatchupDispatchUnfollowRefusalAnswerMaxBytes = 120
 )
 
 // The sender budget's bounds: the largest effective burst, which every writer refuses a setting
@@ -881,6 +923,74 @@ type CatchupReplayAnswer struct {
 	Refusal *CatchupRefusal `json:"refusal,omitempty"`
 }
 
+// CatchupDispatchUnfollowRequest is the request of Dispatch's removal of a session's follow,
+// envoy.catchup.v1.unfollow.dispatch.<identity> (CatchupDispatchUnfollowSubject), one message and
+// never parts: the session, one to CatchupDispatchUnfollowTopicsMax topics, Dispatch's change id
+// and who asked. It names no context: the service finds the session's contexts from their heads. A
+// session asker's id is sid, and its encoding is at most CatchupDispatchUnfollowRequestMaxBytes.
+// Compatibility: a field added later is optional, and a decoder ignores a field it does not know,
+// as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a
+// later service's body.
+type CatchupDispatchUnfollowRequest struct {
+	// The attempt's request id: 128 random bits the library draws for each attempt.
+	RequestID string `json:"request_id"`
+	// The session whose follow is removed, a session id of the native path.
+	SessionID string `json:"sid"`
+	// The topics to remove, each once, one to CatchupDispatchUnfollowTopicsMax, each matched in each
+	// of its forms.
+	Topics []string `json:"topics"`
+	// Dispatch's change id: 128 random bits Dispatch draws once and keeps for every retry, from which
+	// each context's change id is derived (CatchupDispatchUnfollowChangeID).
+	Change string `json:"change"`
+	// Who asked Dispatch for the removal.
+	Asker CatchupDispatchAsker `json:"asker"`
+}
+
+// CatchupDispatchAsker is who asked Dispatch for a removal: a person, by an id of at most
+// CatchupDispatchPersonIDMaxBytes UTF-8 bytes, or the session itself, by its session id.
+// Compatibility: a field added later is optional, and a decoder ignores a field it does not know,
+// as native's receipt answer and catch-up gap decoders do, so a client already deployed reads a
+// later service's body.
+type CatchupDispatchAsker struct {
+	// person or session.
+	Kind CatchupDispatchAskerKind `json:"kind"`
+	// The person's id, at most CatchupDispatchPersonIDMaxBytes UTF-8 bytes, or the session's id, which
+	// is the request's sid.
+	ID string `json:"id"`
+}
+
+// CatchupDispatchUnfollowResult is what Dispatch's removal answers once every context of the
+// session that followed a named topic holds its commit and each such commit has landed: Dispatch's
+// change id, how many contexts hold the derived change, and the highest record seq of those commits
+// that the stream still holds. Compatibility: a field added later is optional, and a decoder
+// ignores a field it does not know, as native's receipt answer and catch-up gap decoders do, so a
+// client already deployed reads a later service's body.
+type CatchupDispatchUnfollowResult struct {
+	// Dispatch's change id, as the request named it.
+	Change string `json:"change"`
+	// The number of the session's contexts that hold the derived change, found or newly committed.
+	Contexts uint64 `json:"contexts"`
+	// The highest record seq among those commits whose records the stream still holds; absent when it
+	// holds none of them, as when contexts is 0.
+	Seq *uint64 `json:"seq,omitempty"`
+}
+
+// CatchupDispatchUnfollowAnswer is the answer to Dispatch's removal: the request id of the attempt
+// it answers, then its result or one refusal. Its encoding is at most
+// CatchupDispatchUnfollowResultAnswerMaxBytes, the success answer's maximum, and at most
+// CatchupDispatchUnfollowRefusalAnswerMaxBytes with a refusal, the longest refusal of the endpoint
+// being unavailable with its retry interval. Compatibility: a field added later is optional, and a
+// decoder ignores a field it does not know, as native's receipt answer and catch-up gap decoders
+// do, so a client already deployed reads a later service's body.
+type CatchupDispatchUnfollowAnswer struct {
+	// The request id of the attempt this answers.
+	RequestID string `json:"request_id"`
+	// The result.
+	Result *CatchupDispatchUnfollowResult `json:"result,omitempty"`
+	// The refusal, in place of a result.
+	Refusal *CatchupRefusal `json:"refusal,omitempty"`
+}
+
 // CatchupQueuedRequest is a catch-up or inherited read as the endpoint stores it on its context's
 // subject of ENVOY_CATCHUP_REQUESTS: exactly one of the two requests, the caller's reply subject
 // and the endpoint's receipt time. Protocol 2 added inherited, beside request. Compatibility: it
@@ -1418,7 +1528,7 @@ type CatchupResolutionVector struct {
 
 // AllCatchupWireTypes is every catch-up wire type, each sent or stored on its own and each with its
 // committed vector testdata/catchup/<type>.json. Generated from CATCHUP_WIRE_TYPES.
-var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector"}
+var AllCatchupWireTypes = []string{"CatchupTailRequest", "CatchupTailAnswer", "CatchupCatchupRequest", "CatchupCatchupAnswer", "CatchupInheritedRequest", "CatchupInheritedAnswer", "CatchupRegisterRequest", "CatchupRegisterResult", "CatchupFollowRequest", "CatchupUnfollowRequest", "CatchupRetireRequest", "CatchupDeadLetterRequest", "CatchupDeadLetterAnswer", "CatchupReserveRequest", "CatchupReserveAnswer", "CatchupSettleRequest", "CatchupSettleAnswer", "CatchupStoredReadRequest", "CatchupStoredReadAnswer", "CatchupDaemonReadRequest", "CatchupDaemonReadAnswer", "CatchupReplayRequest", "CatchupReplayAnswer", "CatchupQueuedRequest", "CatchupContextRecord", "CatchupRepositoryAuthorityRecord", "CatchupPassRecord", "CatchupDeadLetterRecord", "CatchupDeadLetterNotice", "CatchupBudgetRecord", "CatchupContextHead", "CatchupContextCreation", "CatchupContextSync", "CatchupOwnerRetirementRequest", "CatchupRecoveryRecord", "CatchupBucketRecoveryRecord", "CatchupPredecessorProgress", "CatchupResolutionVector", "CatchupDispatchUnfollowRequest", "CatchupDispatchUnfollowAnswer", "CatchupDispatchUnfollowResult"}
 
 // AllCatchupContextValueTypes is every shape of kind context_value, each a wire type that carries
 // v, CatchupContextValueVersion, first. Generated from CATCHUP_SHAPES.
@@ -1426,7 +1536,7 @@ var AllCatchupContextValueTypes = []string{"CatchupContextHead", "CatchupContext
 
 // CatchupWireType is every catch-up wire type, which DecodeCatchup and EncodeCatchup take.
 type CatchupWireType interface {
-	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector
+	CatchupTailRequest | CatchupTailAnswer | CatchupCatchupRequest | CatchupCatchupAnswer | CatchupInheritedRequest | CatchupInheritedAnswer | CatchupRegisterRequest | CatchupRegisterResult | CatchupFollowRequest | CatchupUnfollowRequest | CatchupRetireRequest | CatchupDeadLetterRequest | CatchupDeadLetterAnswer | CatchupReserveRequest | CatchupReserveAnswer | CatchupSettleRequest | CatchupSettleAnswer | CatchupStoredReadRequest | CatchupStoredReadAnswer | CatchupDaemonReadRequest | CatchupDaemonReadAnswer | CatchupReplayRequest | CatchupReplayAnswer | CatchupQueuedRequest | CatchupContextRecord | CatchupRepositoryAuthorityRecord | CatchupPassRecord | CatchupDeadLetterRecord | CatchupDeadLetterNotice | CatchupBudgetRecord | CatchupContextHead | CatchupContextCreation | CatchupContextSync | CatchupOwnerRetirementRequest | CatchupRecoveryRecord | CatchupBucketRecoveryRecord | CatchupPredecessorProgress | CatchupResolutionVector | CatchupDispatchUnfollowRequest | CatchupDispatchUnfollowAnswer | CatchupDispatchUnfollowResult
 }
 
 // catchupClosedLists is the words of each closed list a field names.
@@ -1443,6 +1553,7 @@ var catchupClosedLists = map[string][]string{
 	"context_change_kind": []string{"registration", "follow", "unfollow", "retirement"},
 	"context_loss_mark":   []string{"kept", "stale"},
 	"resolution_outcome":  []string{"pair", "unknown", "unavailable"},
+	"dispatch_asker_kind": []string{"person", "session"},
 }
 
 // catchupRetryRefusals carry retry_after_ms and catchupTopicRefusals may name their topic.
@@ -1650,6 +1761,27 @@ var catchupShapes = map[string]catchupShape{
 	"CatchupReplayAnswer": {kind: catchupBody, answer: true, fields: []catchupField{
 		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
 		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupFramesResult", optional: true},
+		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
+	}},
+	"CatchupDispatchUnfollowRequest": {kind: catchupBody, maxBytes: 133030, fields: []catchupField{
+		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+		{json: "sid", goName: "SessionID", kind: catchupSession},
+		{json: "topics", goName: "Topics", kind: catchupList, item: &catchupField{kind: catchupTopic}, minItems: 1, maxItems: 16, unique: true},
+		{json: "change", goName: "Change", kind: catchupRandomID},
+		{json: "asker", goName: "Asker", kind: catchupObject, shape: "CatchupDispatchAsker"},
+	}},
+	"CatchupDispatchAsker": {kind: catchupBody, fields: []catchupField{
+		{json: "kind", goName: "Kind", kind: catchupEnum, list: "dispatch_asker_kind"},
+		{json: "id", goName: "ID", kind: catchupText},
+	}},
+	"CatchupDispatchUnfollowResult": {kind: catchupBody, fields: []catchupField{
+		{json: "change", goName: "Change", kind: catchupRandomID},
+		{json: "contexts", goName: "Contexts", kind: catchupCount, min: 0, max: 9007199254740991},
+		{json: "seq", goName: "Seq", kind: catchupCount, min: 1, max: 9007199254740991, optional: true},
+	}},
+	"CatchupDispatchUnfollowAnswer": {kind: catchupBody, answer: true, maxBytes: 163, refusalMaxBytes: 120, fields: []catchupField{
+		{json: "request_id", goName: "RequestID", kind: catchupRandomID},
+		{json: "result", goName: "Result", kind: catchupObject, shape: "CatchupDispatchUnfollowResult", optional: true},
 		{json: "refusal", goName: "Refusal", kind: catchupObject, shape: "CatchupRefusal", optional: true},
 	}},
 	"CatchupQueuedRequest": {kind: catchupRecord, protocol: 2, fields: []catchupField{

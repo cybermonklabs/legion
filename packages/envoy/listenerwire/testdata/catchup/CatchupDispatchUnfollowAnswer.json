@@ -1,0 +1,80 @@
+{
+  "description": "The answer to Dispatch's removal: its request id, then its result or one refusal. Its encoding is at most 163 bytes, and at most 120 with a refusal.",
+  "type": "CatchupDispatchUnfollowAnswer",
+  "valid": [
+    {
+      "name": "two contexts changed, the highest record seq 4096",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":2,\"seq\":4096}}"
+    },
+    {
+      "name": "no context followed a named topic",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":0}}"
+    },
+    {
+      "name": "a retry whose counted changes' records the stream no longer holds",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":2}}"
+    },
+    {
+      "name": "unavailable with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\",\"retry_after_ms\":1000}}"
+    },
+    {
+      "name": "bad_request",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
+    },
+    {
+      "name": "a refusal answer of exactly 120 bytes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\",\"retry_after_ms\":100000000000000}}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "a list, not an object",
+      "value": "[]"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "two JSON values",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":0}} {}"
+    },
+    {
+      "name": "no request id",
+      "value": "{\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":0}}"
+    },
+    {
+      "name": "neither result nor refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\"}"
+    },
+    {
+      "name": "both result and refusal",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":0},\"refusal\":{\"code\":\"bad_request\"}}"
+    },
+    {
+      "name": "contexts 0 and a seq",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":0,\"seq\":7}}"
+    },
+    {
+      "name": "a seq of 0",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":2,\"seq\":0}}"
+    },
+    {
+      "name": "unavailable with no retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "an encoding of 164 bytes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",                                    \"result\":{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":2,\"seq\":4096}}"
+    },
+    {
+      "name": "a refusal answer of 121 bytes, within the success answer's 163",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\",\"retry_after_ms\":1000000000000000}}"
+    }
+  ]
+}

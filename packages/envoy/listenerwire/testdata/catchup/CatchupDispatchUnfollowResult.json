@@ -1,0 +1,73 @@
+{
+  "description": "What Dispatch's removal answers: Dispatch's change id, how many contexts hold the derived change, and the highest record seq of those commits that the stream still holds, absent when it holds none.",
+  "type": "CatchupDispatchUnfollowResult",
+  "valid": [
+    {
+      "name": "three contexts, the highest record seq 4096",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":3,\"seq\":4096}"
+    },
+    {
+      "name": "no context",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":0}"
+    },
+    {
+      "name": "contexts whose records the stream no longer holds",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1}"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1,\"seq\":9,\"asker\":\"person-7f3a\"}",
+      "encoded": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1,\"seq\":9}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "null",
+      "value": "null"
+    },
+    {
+      "name": "no change",
+      "value": "{\"contexts\":1}"
+    },
+    {
+      "name": "a change id of 31 characters",
+      "value": "{\"change\":\"f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1}"
+    },
+    {
+      "name": "no contexts",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\"}"
+    },
+    {
+      "name": "contexts 0 and a seq",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":0,\"seq\":7}"
+    },
+    {
+      "name": "a seq of 0",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1,\"seq\":0}"
+    },
+    {
+      "name": "a negative count",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":-1}"
+    },
+    {
+      "name": "a fractional count",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1.5}"
+    },
+    {
+      "name": "a count in an exponent",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1e0}"
+    },
+    {
+      "name": "a count past the native JSON integer maximum",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":9007199254740992}"
+    },
+    {
+      "name": "a seq as a string",
+      "value": "{\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"contexts\":1,\"seq\":\"9\"}"
+    }
+  ]
+}

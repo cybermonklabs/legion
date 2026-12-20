@@ -374,9 +374,10 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call. Its publish deny is the base grant's with Dispatch's
-// lane taken off, envoy-dispatch publishing every event there and nothing on GitHub's lane, then
-// the listener's resume lane, which only a listener holding the session consumers' calls writes.
+// entries and no session consumer's call, and last publishes catch-up's removal endpoint for its own
+// identity. Its publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch
+// publishing every event there and nothing on GitHub's lane, then the listener's resume lane, which
+// only a listener holding the session consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
@@ -403,6 +404,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.FC.KV_envoy_webhook_redelivery.>",
 		"agentstream.*.control",
 		"dispatch.rooms.>",
+		"envoy.catchup.v1.unfollow.dispatch.example-host-a",
 	)
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},

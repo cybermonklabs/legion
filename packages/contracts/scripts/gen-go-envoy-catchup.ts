@@ -19,7 +19,17 @@ import {
   CATCHUP_DAEMON_READ_KIND,
   CATCHUP_DEAD_LETTER_DEDUPE_PREFIX,
   CATCHUP_DEAD_LETTER_NOTICE_SOURCE,
+  CATCHUP_DISPATCH_ASKER_KINDS,
+  CATCHUP_DISPATCH_INBOX_PREFIX,
+  CATCHUP_DISPATCH_KIND,
+  CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG,
+  CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
   CATCHUP_GENERATION_KEY_TOKEN,
+  CATCHUP_IMPORT_REPLY_PREFIX,
   CATCHUP_LIMITS,
   CATCHUP_OPERATOR_KIND,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
@@ -158,6 +168,13 @@ const LISTS: Record<
     all: "AllCatchupResolutionOutcomes",
     words: CATCHUP_RESOLUTION_OUTCOMES,
     doc: "CatchupResolutionOutcome is what ResolveRegistration gives for a registration: a pair, its position; unknown, which a complete and consistent read proves no position can decide; or unavailable. Generated from CATCHUP_RESOLUTION_OUTCOMES.",
+  },
+  dispatch_asker_kind: {
+    type: "CatchupDispatchAskerKind",
+    prefix: "CatchupAsker",
+    all: "AllCatchupDispatchAskerKinds",
+    words: CATCHUP_DISPATCH_ASKER_KINDS,
+    doc: "CatchupDispatchAskerKind is who asked Dispatch to remove a session's follow: a person, or the session itself, whose request's credential proves it. Generated from CATCHUP_DISPATCH_ASKER_KINDS.",
   },
 };
 
@@ -368,6 +385,9 @@ function renderShapeTable(name: string, shape: CatchupShape): string {
   if (shape.protocol !== undefined) head.push(`protocol: ${shape.protocol}`);
   if (shape.answer) head.push("answer: true");
   if (shape.maxBytes !== undefined) head.push(`maxBytes: ${shape.maxBytes}`);
+  if (shape.refusalMaxBytes !== undefined) {
+    head.push(`refusalMaxBytes: ${shape.refusalMaxBytes}`);
+  }
   const fields = shape.fields
     .map((field) => {
       const optional = field.optional ? ", optional: true" : "";
@@ -453,6 +473,19 @@ const (
 	CatchupOperatorKind   = ${JSON.stringify(CATCHUP_OPERATOR_KIND)}
 )
 
+// The caller kind of Dispatch's removal of a session's follow, which serves unfollow alone and which
+// the session export does not cover; the start of Dispatch's reply family under the reply root
+// (CatchupDispatchReplyPrefix); the reply family of the session account's import, through which a
+// session reaches the service; and the domain tag of CatchupDispatchUnfollowChangeID. Generated from
+// CATCHUP_DISPATCH_KIND, CATCHUP_DISPATCH_INBOX_PREFIX, CATCHUP_IMPORT_REPLY_PREFIX and
+// CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG.
+const (
+	CatchupDispatchKind              = ${JSON.stringify(CATCHUP_DISPATCH_KIND)}
+	CatchupDispatchInboxPrefix       = ${JSON.stringify(CATCHUP_DISPATCH_INBOX_PREFIX)}
+	CatchupImportReplyPrefix         = ${JSON.stringify(CATCHUP_IMPORT_REPLY_PREFIX)}
+	CatchupDispatchUnfollowChangeTag = ${JSON.stringify(CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG)}
+)
+
 // CatchupRecordProtocol is the protocol version every versioned catch-up record carries,
 // CatchupContextValueVersion the v every value of a context's records carries,
 // CatchupBudgetRecordVersion the v a sender's budget record carries, and
@@ -485,6 +518,22 @@ ${Object.entries(LIMIT_NAMES)
 const (
 	CatchupBudgetRecordMaxBytes  = ${CATCHUP_BUDGET_RECORD_MAX_BYTES}
 	CatchupQueuedRequestMaxBytes = ${CATCHUP_QUEUED_REQUEST_MAX_BYTES}
+)
+
+// The bounds of Dispatch's removal: the most topics it names, the most UTF-8 bytes of a person
+// asker's id, and the encoded maxima of its request, its success answer and its refusal answer; the
+// request's decoder refuses an encoding past the first, and the answer's one past the second, or
+// past the third when it carries a refusal. Generated from CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
+// CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES, CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+// CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES and
+// CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES, whose comment gives each derivation;
+// catchup_live_test.go builds the largest legal value of each.
+const (
+	CatchupDispatchUnfollowTopicsMax             = ${CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX}
+	CatchupDispatchPersonIDMaxBytes              = ${CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES}
+	CatchupDispatchUnfollowRequestMaxBytes       = ${CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES}
+	CatchupDispatchUnfollowResultAnswerMaxBytes  = ${CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES}
+	CatchupDispatchUnfollowRefusalAnswerMaxBytes = ${CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES}
 )
 
 // The sender budget's bounds: the largest effective burst, which every writer refuses a setting

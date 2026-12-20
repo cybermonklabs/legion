@@ -10,6 +10,12 @@ import {
   CATCHUP_CONTEXT_CREATION_MAX_BYTES,
   CATCHUP_CONTEXT_HEAD_MAX_BYTES,
   CATCHUP_CONTEXT_SYNC_MAX_BYTES,
+  CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG,
+  CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+  CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX,
   CATCHUP_LIMITS,
   CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES,
   CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES,
@@ -23,6 +29,9 @@ import {
   CATCHUP_VERBS,
   catchupBudgetKeyDigest,
   catchupDeadLetterDedupeKey,
+  catchupDispatchReplyPrefix,
+  catchupDispatchUnfollowChangeId,
+  catchupDispatchUnfollowSubject,
   catchupGenerationKey,
   catchupReplaySubject,
   parseCatchupGenerationKey,
@@ -32,6 +41,7 @@ import {
   type CatchupBudgetEntry,
   type CatchupBudgetRecord,
   type CatchupContextHead,
+  type CatchupDispatchUnfollowRequest,
   type CatchupRefusal,
   decodeCatchup,
   decodeCatchupAuthorityParts,
@@ -59,6 +69,7 @@ import {
   encodeEnvoyContextBinding,
   encodeEnvoyContextChallenge,
   encodeEnvoyContextManifest,
+  encodeEnvoyContextPartRequest,
 } from "./envoy-native-context-records";
 import { JSON_SEQUENCE_MAX, STREAM_ID_MAX_BYTES } from "./envoy-native-frames";
 import {
@@ -66,8 +77,9 @@ import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   sessionServiceSubject,
 } from "./envoy-native-subjects";
-import { wireText } from "./envoy-native-text";
+import { isRandomId, textBytes, wireText } from "./envoy-native-text";
 import { type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
+import { sha256Hex } from "./sha256";
 
 // The committed vectors of every catch-up wire type, packages/envoy/listenerwire/testdata/catchup/,
 // which the Go codec runs too (listenerwire/catchup_live_test.go). A valid value decodes, encodes
@@ -108,6 +120,10 @@ const BUILDERS: Record<string, (args: string[]) => string> = {
     catchupDeadLetterDedupeKey(sid, ctx, digest),
   CatchupBudgetKeyDigest: ([sid = "", publicationId = ""]) =>
     catchupBudgetKeyDigest(sid, publicationId),
+  CatchupDispatchUnfollowSubject: ([identity = ""]) => catchupDispatchUnfollowSubject(identity),
+  CatchupDispatchReplyPrefix: ([identity = ""]) => catchupDispatchReplyPrefix(identity),
+  CatchupDispatchUnfollowChangeID: ([change = "", ctx = ""]) =>
+    catchupDispatchUnfollowChangeId(change, ctx),
 };
 
 for (const type of CATCHUP_WIRE_TYPES) {
@@ -623,6 +639,16 @@ function largestBinding(): EnvoyContextBinding {
   };
 }
 
+/** n distinct followed subjects of `bytes` bytes each, every byte past `notifications.` one JSON
+ *  writes as two: the first nine of those bytes tell each apart, `"` for a 0 bit and `\` for a 1. */
+function wideTopics(n: number, bytes: number): string[] {
+  const tokenBytes = bytes - "notifications.".length;
+  return Array.from({ length: n }, (_, i) => {
+    const bits = [...i.toString(2).padStart(9, "0")].map((bit) => (bit === "0" ? '"' : "\\"));
+    return `notifications.${bits.join("")}${'"'.repeat(tokenBytes - bits.length)}`;
+  });
+}
+
 // A registration whose topics are at their pending bounds, every byte past notifications. one JSON
 // writes as two, with the token answer's fields of the committed vector and acknowledges at the
 // largest native binding, encodes to exactly CATCHUP_REQUEST_MAX_BYTES, as the Go twin measures
@@ -632,11 +658,7 @@ test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", ()
     "CatchupRegisterRequest",
     (vectors("CatchupRegisterRequest").valid[0] as VectorRow).value
   );
-  const tokenBytes = CATCHUP_LIMITS.topic_bytes - "notifications.".length;
-  const topics = Array.from({ length: CATCHUP_LIMITS.topics }, (_, i) => {
-    const bits = [...i.toString(2).padStart(9, "0")].map((bit) => (bit === "0" ? '"' : "\\"));
-    return `notifications.${bits.join("")}${'"'.repeat(tokenBytes - bits.length)}`;
-  });
+  const topics = wideTopics(CATCHUP_LIMITS.topics, CATCHUP_LIMITS.topic_bytes);
   const binding = largestBinding();
   const request = encodeCatchup("CatchupRegisterRequest", {
     ...register,
@@ -656,6 +678,243 @@ test("the largest registration request encodes to CATCHUP_REQUEST_MAX_BYTES", ()
     acknowledges: binding,
   });
   expect(manifest.length).toBeLessThanOrEqual(ENVOY_CONTEXT_MANIFEST_MAX_BYTES);
+});
+
+const DISPATCH_REQUEST_ID = "0123456789abcdef0123456789abcdef";
+const DISPATCH_CHANGE = "fedcba9876543210fedcba9876543210";
+
+/** A request of Dispatch's removal as JSON writes it, the request's fields in table order, which
+ *  may hold a value the encoder refuses. */
+function dispatchRequest(
+  fields: { sid?: string; topics?: readonly string[]; asker?: { kind: string; id: string } } = {}
+): string {
+  return JSON.stringify({
+    request_id: DISPATCH_REQUEST_ID,
+    sid: fields.sid ?? "ses_a",
+    topics: fields.topics ?? ["notifications.github.acme.widgets.pr.42"],
+    change: DISPATCH_CHANGE,
+    asker: fields.asker ?? { kind: "person", id: "person-1" },
+  });
+}
+
+/** A success answer of Dispatch's removal with these result fields after its change id. */
+function dispatchResult(result: { contexts: number; seq?: number }): string {
+  return JSON.stringify({
+    request_id: DISPATCH_REQUEST_ID,
+    result: { change: DISPATCH_CHANGE, ...result },
+  });
+}
+
+// Case (27) of catchup-v-records, as listenerwire's TestTheDispatchUnfollowDecodersDecideEachCaseOf27
+// runs it: each request and answer of the case decodes or is refused as R2 and R7 say, and each
+// accepted one encodes back to its own text. The largest request, a `session` asker's, the largest
+// success answer and the largest refusal answer, `unavailable` with its retry interval, each fit
+// their stated maximum, which counts every topic byte as two JSON bytes and numbers of 20 digits;
+// legal values reach less, since `notifications.` is written as it is and numbers stop at
+// JSON_SEQUENCE_MAX. Each decoder takes its encoding padded to exactly its maximum and refuses one
+// byte more, the answer's with a refusal at the refusal answer's maximum, 120 bytes, below the
+// success answer's 163: a refusal answer of 120 bytes decodes and one of 121 is refused.
+test("Dispatch's removal request and answer decode case (27), and the largest of each fits its maximum", () => {
+  const longestSid = "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES);
+  const sixteen = Array.from(
+    { length: CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX },
+    (_, i) => `notifications.topic.${i}`
+  );
+  const plainTopics = Array.from(
+    { length: CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX },
+    (_, i) => `notifications.${i.toString(16).padStart(2, "0")}${"t".repeat(2000)}`
+  );
+  const plain = dispatchRequest({ topics: plainTopics });
+  const sixByteEscapes = (text: string) =>
+    [...textBytes(text)].map((byte) => `\\u${byte.toString(16).padStart(4, "0")}`).join("");
+  const escaped = plain.replace(
+    /"topics":\[.*\]/,
+    `"topics":[${plainTopics.map((topic) => `"${sixByteEscapes(topic)}"`).join(",")}]`
+  );
+  expect(JSON.parse(escaped)).toEqual(JSON.parse(plain));
+  expect(escaped.length).toBeGreaterThan(CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES);
+  const requests: [string, string | Uint8Array, boolean][] = [
+    ["16 topics", dispatchRequest({ topics: sixteen }), true],
+    ["17 topics", dispatchRequest({ topics: [...sixteen, "notifications.topic.16"] }), false],
+    [
+      "a person asker with a 256-byte id",
+      dispatchRequest({ asker: { kind: "person", id: "é".repeat(128) } }),
+      true,
+    ],
+    [
+      "a person asker with a 257-byte id",
+      dispatchRequest({ asker: { kind: "person", id: `${"é".repeat(128)}a` } }),
+      false,
+    ],
+    [
+      "a session asker whose id is a sid of 1,905 bytes",
+      dispatchRequest({ sid: longestSid, asker: { kind: "session", id: longestSid } }),
+      true,
+    ],
+    [
+      "an asker kind operator",
+      dispatchRequest({ asker: { kind: "operator", id: "operator-1" } }),
+      false,
+    ],
+    [
+      "a session asker whose id is not sid",
+      dispatchRequest({ asker: { kind: "session", id: "ses_b" } }),
+      false,
+    ],
+    ["a sid that holds *", dispatchRequest({ sid: "ses*a" }), false],
+    ["a sid that holds >", dispatchRequest({ sid: "ses>a" }), false],
+    ["a sid that holds .", dispatchRequest({ sid: "ses.a" }), false],
+    [
+      "a part request body",
+      encodeEnvoyContextPartRequest({
+        change: DISPATCH_CHANGE,
+        items: [{ kind: "topic_text", index: 0, bytes: textBytes("notifications.topic.0") }],
+      }),
+      false,
+    ],
+    [
+      "a manifest body",
+      encodeEnvoyContextManifest({
+        change: DISPATCH_CHANGE,
+        kind: "unfollow",
+        topics: [{ t: "f".repeat(64), f: false }],
+        parts: 0,
+      }),
+      false,
+    ],
+    ["a request of long topics written plainly", plain, true],
+    ["the same request with each topic byte in a six-byte escape", escaped, false],
+  ];
+  for (const [name, body, accepted] of requests) {
+    const text = wireText(body, name);
+    const decode = () => decodeCatchup("CatchupDispatchUnfollowRequest", text);
+    if (accepted) {
+      expect({ name, text: encodeCatchup("CatchupDispatchUnfollowRequest", decode()) }).toEqual({
+        name,
+        text,
+      });
+    } else {
+      expect(decode, name).toThrow();
+    }
+  }
+  const refusalAnswer = (retryAfterMs: number) =>
+    JSON.stringify({
+      request_id: DISPATCH_REQUEST_ID,
+      refusal: { code: "transfer_pending", retry_after_ms: retryAfterMs },
+    });
+  const answers: [string, string, boolean][] = [
+    ["contexts 0 and no seq", dispatchResult({ contexts: 0 }), true],
+    ["contexts 0 and a seq", dispatchResult({ contexts: 0, seq: 7 }), false],
+    ["a seq of 0", dispatchResult({ contexts: 2, seq: 0 }), false],
+    ["contexts above 0 and no seq", dispatchResult({ contexts: 2 }), true],
+    ["a refusal answer of exactly 120 bytes", refusalAnswer(10 ** 14), true],
+    ["a refusal answer of 121 bytes", refusalAnswer(10 ** 15), false],
+  ];
+  expect([refusalAnswer(10 ** 14).length, refusalAnswer(10 ** 15).length]).toEqual([
+    CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+    CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES + 1,
+  ]);
+  for (const [name, text, accepted] of answers) {
+    const decode = () => decodeCatchup("CatchupDispatchUnfollowAnswer", text);
+    if (accepted) {
+      expect({ name, text: encodeCatchup("CatchupDispatchUnfollowAnswer", decode()) }).toEqual({
+        name,
+        text,
+      });
+    } else {
+      expect(decode, name).toThrow();
+    }
+  }
+
+  const largest: CatchupDispatchUnfollowRequest = {
+    request_id: DISPATCH_REQUEST_ID,
+    sid: longestSid,
+    topics: wideTopics(CATCHUP_DISPATCH_UNFOLLOW_TOPICS_MAX, CATCHUP_LIMITS.topic_bytes),
+    change: DISPATCH_CHANGE,
+    asker: { kind: "session", id: longestSid },
+  };
+  const request = encodeCatchup("CatchupDispatchUnfollowRequest", largest);
+  const byPerson = encodeCatchup("CatchupDispatchUnfollowRequest", {
+    ...largest,
+    asker: { kind: "person", id: '"'.repeat(CATCHUP_DISPATCH_PERSON_ID_MAX_BYTES) },
+  });
+  expect(byPerson.length).toBeLessThan(request.length);
+  expect(request.length).toBeLessThanOrEqual(CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES);
+  const result = encodeCatchup("CatchupDispatchUnfollowAnswer", {
+    request_id: DISPATCH_REQUEST_ID,
+    result: { change: DISPATCH_CHANGE, contexts: JSON_SEQUENCE_MAX, seq: JSON_SEQUENCE_MAX },
+  });
+  expect(result.length).toBeLessThanOrEqual(CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES);
+  const refusal = encodeCatchup("CatchupDispatchUnfollowAnswer", {
+    request_id: DISPATCH_REQUEST_ID,
+    refusal: { code: "unavailable", retry_after_ms: JSON_SEQUENCE_MAX },
+  });
+  expect(refusal.length).toBeLessThanOrEqual(CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES);
+  for (const [type, text, marker, max] of [
+    [
+      "CatchupDispatchUnfollowRequest",
+      request,
+      ',"change"',
+      CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+    ],
+    [
+      "CatchupDispatchUnfollowAnswer",
+      result,
+      ',"result"',
+      CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+    ],
+    [
+      "CatchupDispatchUnfollowAnswer",
+      refusal,
+      ',"refusal"',
+      CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+    ],
+  ] as const) {
+    const padded = (spaces: number) =>
+      text.replace(marker, `,${" ".repeat(spaces)}${marker.slice(1)}`);
+    const room = max - text.length;
+    expect(decodeCatchup(type, padded(room))).toEqual(decodeCatchup(type, text));
+    expect(() => decodeCatchup(type, padded(room + 1)), type).toThrow();
+  }
+  expect([
+    CATCHUP_DISPATCH_UNFOLLOW_REQUEST_MAX_BYTES,
+    CATCHUP_DISPATCH_UNFOLLOW_RESULT_ANSWER_MAX_BYTES,
+    CATCHUP_DISPATCH_UNFOLLOW_REFUSAL_ANSWER_MAX_BYTES,
+  ]).toEqual([133030, 163, 120]);
+});
+
+// The change id a context's commit of Dispatch's removal takes: the first 16 bytes of SHA-256 over
+// the domain tag, Dispatch's change id and the context id, each as its byte length (an unsigned
+// 64-bit big-endian integer) and its bytes, as 32 lowercase hexadecimal characters, the form of a
+// change id. Each committed row of CatchupDispatchUnfollowRequest.json, which the Go twin's
+// TestTheDispatchUnfollowChangeIDIsItsTwinsDigest runs too, is that digest, and differs from the
+// digest without the tag; each refused row is refused.
+test("the derived change id of Dispatch's removal matches its Go twin", () => {
+  const rows = (vectors("CatchupDispatchUnfollowRequest").builders ?? []).filter(
+    (row) => row.fn === "CatchupDispatchUnfollowChangeID"
+  );
+  expect(rows.some((row) => row.want !== null)).toBe(true);
+  expect(rows.some((row) => row.want === null)).toBe(true);
+  const digest = (...parts: string[]) => {
+    const bytes = parts.flatMap((part) => {
+      const text = textBytes(part);
+      const length = new Uint8Array(8);
+      new DataView(length.buffer).setBigUint64(0, BigInt(text.length));
+      return [...length, ...text];
+    });
+    return sha256Hex(new Uint8Array(bytes)).slice(0, 32);
+  };
+  for (const { args, want } of rows) {
+    const [change = "", ctx = ""] = args;
+    if (want === null) {
+      expect(() => catchupDispatchUnfollowChangeId(change, ctx), args.join(", ")).toThrow();
+      continue;
+    }
+    expect(catchupDispatchUnfollowChangeId(change, ctx)).toBe(want);
+    expect(want).toBe(digest(CATCHUP_DISPATCH_UNFOLLOW_CHANGE_TAG, change, ctx));
+    expect(want).not.toBe(digest(change, ctx));
+    expect(isRandomId(want)).toBe(true);
+  }
 });
 
 test("the largest predecessor progress encodes in CATCHUP_PREDECESSOR_PROGRESS_MAX_BYTES, and progress past sent_through is refused", () => {
