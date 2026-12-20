@@ -429,10 +429,10 @@ func (f *sharedFile) findImportUse(l *layout) importUse {
 	return u
 }
 
-// namedEmbeds refuses each //go:embed directive that a part, or the skeleton, holds where the file
-// imports embed by name, not blank, and that file selects nothing from embed: the file would need
-// the blank import of embed, which the shared file's own import line, which the join rebuilds, does
-// not hold.
+// namedEmbeds refuses each //go:embed directive that a part, or the skeleton, holds where the
+// shared file imports embed by name, not blank, and the part's or the skeleton's own code selects
+// nothing from embed: that part or the skeleton would need the blank import of embed, which the
+// shared file's own import line, which the join rebuilds, does not hold.
 func (f *sharedFile) namedEmbeds(u importUse) []string {
 	var named []int
 	for i, s := range f.specs {
