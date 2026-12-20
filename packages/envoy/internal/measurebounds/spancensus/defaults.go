@@ -38,11 +38,11 @@ func (r funcRef) String() string {
 // defaultSpan is a span an API arms when its caller sets nothing in its place.
 // A nats.go span's value and at are the pinned version's. A bus span leaves
 // them empty: its defaults are read at the commit, as the constants that the
-// bus's functions reading field fall back to. opt is the type of the options
-// that the API takes.
+// bus's functions reading field fall back to, or as the constant that no
+// option sets. opt is the type of the options that the API takes.
 type defaultSpan struct {
 	id, name, value, at string
-	field               string
+	field, constant     string
 	opt                 funcRef
 	setters             []funcRef
 }
@@ -70,9 +70,18 @@ var (
 	dialTimeout = &defaultSpan{id: "D4", name: "Timeout", value: "DefaultTimeout = 2 * time.Second", at: "nats.go:59",
 		opt: funcRef{natsPath, "Option"}, setters: []funcRef{{natsPath, "Timeout"}}}
 	requestWait = &defaultSpan{id: "D5", name: "requestWait", field: "requestWait",
-		opt: funcRef{busPath, "ConnectOption"}, setters: []funcRef{{busPath, "WithRequestWait"}}}
+		opt: busOption, setters: []funcRef{{busPath, "WithRequestWait"}}}
 	startGuard = &defaultSpan{id: "D5", name: "startGuard", field: "startGuard",
-		opt: funcRef{busPath, "ConnectOption"}, setters: []funcRef{{busPath, "WithStartHangGuard"}}}
+		opt: busOption, setters: []funcRef{{busPath, "WithStartHangGuard"}, withClock}}
+	bucketReadTimeout = &defaultSpan{id: "D5", name: "bucketReadTimeout", field: "bucketReadTimeout",
+		opt: busOption, setters: []funcRef{{busPath, "WithBucketReadTimeout"}, withClock}}
+	closeSettleBound = &defaultSpan{id: "D5", name: "closeSettleBound", field: "closeSettleBound",
+		opt: busOption, setters: []funcRef{{busPath, "WithCloseSettleBound"}}}
+	connectTimeout = &defaultSpan{id: "D5", name: "connectTimeout", constant: "connectTimeout"}
+
+	busOption = funcRef{busPath, "ConnectOption"}
+	withClock = funcRef{busPath, "WithClock"}
+	busSpans  = []*defaultSpan{requestWait, startGuard, bucketReadTimeout, closeSettleBound, connectTimeout}
 )
 
 var defaultAPIs = []*defaultAPI{
@@ -82,12 +91,12 @@ var defaultAPIs = []*defaultAPI{
 	{fn: funcRef{jetstreamPath, "NewWithAPIPrefix"}, fixed: 2, spans: []*defaultSpan{apiTimeout}},
 	{fn: funcRef{jetstreamPath, "NewWithDomain"}, fixed: 2, spans: []*defaultSpan{apiTimeout}},
 	{fn: funcRef{natsPath, "Connect"}, fixed: 1, spans: []*defaultSpan{dialTimeout}},
-	{fn: funcRef{busPath, "Connect"}, fixed: 1, spans: []*defaultSpan{requestWait, startGuard}},
-	{fn: funcRef{busPath, "ConnectOwningStream"}, fixed: 1, spans: []*defaultSpan{requestWait, startGuard}},
-	{fn: funcRef{busPath, "ConnectSessionConsumers"}, fixed: 3, spans: []*defaultSpan{requestWait, startGuard}},
+	{fn: funcRef{busPath, "Connect"}, fixed: 1, spans: busSpans},
+	{fn: funcRef{busPath, "ConnectOwningStream"}, fixed: 1, spans: busSpans},
+	{fn: funcRef{busPath, "ConnectSessionConsumers"}, fixed: 3, spans: busSpans},
 }
 
-var defaultSpans = []*defaultSpan{jsWait, flushTimeout, apiTimeout, dialTimeout, requestWait, startGuard}
+var defaultSpans = append([]*defaultSpan{jsWait, flushTimeout, apiTimeout, dialTimeout}, busSpans...)
 
 type spanSource struct{ value, at string }
 
@@ -187,15 +196,20 @@ func newDefaultTable(dirs []string, pkgs map[string]*pkgIndex) (*defaultTable, e
 		}
 	}
 	for _, s := range defaultSpans {
-		if s.field == "" {
+		switch {
+		case s.field == "" && s.constant == "":
 			t.sources[s] = []spanSource{{s.value, natsPath + "@" + natsVersion + "/" + s.at}}
 			continue
-		}
-		if bus != nil {
+		case bus == nil:
+		case s.constant != "":
+			if src, _, _, ok := bus.constSource(s.constant, bus.durationNames()); ok {
+				t.sources[s] = []spanSource{src}
+			}
+		default:
 			t.sources[s] = bus.fallbacks(s.field)
 		}
 		if len(t.sources[s]) == 0 {
-			return nil, fmt.Errorf("no constant of %s that its field %s falls back to", busPath, s.field)
+			return nil, fmt.Errorf("no constant of %s that its span %s defaults to", busPath, s.name)
 		}
 	}
 	return t, nil
@@ -259,9 +273,25 @@ func returnsCallOf(fd *funcDecl, setters map[funcRef]*funcDecl) bool {
 	return found
 }
 
+// constSource is the source of a directory-level duration constant of the
+// package's non-test files, and where it is declared.
+func (pk *pkgIndex) constSource(name string, durations map[string]bool) (spanSource, *srcFile, int, bool) {
+	v, ok := pk.vars[name]
+	if !ok || !v.isConst || v.f.scope || v.i >= len(v.spec.Values) || !durations[name] {
+		return spanSource{}, nil, 0, false
+	}
+	val := v.spec.Values[v.i]
+	line := v.f.tf.Line(v.spec.Names[v.i].Pos())
+	return spanSource{
+		value: name + " = " + collapse(v.f.src[v.f.tf.Offset(val.Pos()):v.f.tf.Offset(val.End())]),
+		at:    v.f.path + ":" + strconv.Itoa(line),
+	}, v.f, line, true
+}
+
 // fallbacks are the directory-level duration constants that a function of
-// the package's non-test files returns, or passes to cmp.Or beside x.field,
-// when it reads x.field: what the client arms where no option set field.
+// the package's non-test files returns, passes to cmp.Or beside x.field, or
+// assigns, when it reads x.field: what the client arms where no option set
+// field.
 func (pk *pkgIndex) fallbacks(field string) []spanSource {
 	type found struct {
 		f    *srcFile
@@ -277,17 +307,10 @@ func (pk *pkgIndex) fallbacks(field string) []spanSource {
 		if !ok || seen[id.Name] {
 			return
 		}
-		v, ok := pk.vars[id.Name]
-		if !ok || !v.isConst || v.f.scope || v.i >= len(v.spec.Values) || !durations[id.Name] {
-			return
+		if src, f, line, ok := pk.constSource(id.Name, durations); ok {
+			seen[id.Name] = true
+			list = append(list, found{f, line, src})
 		}
-		seen[id.Name] = true
-		val := v.spec.Values[v.i]
-		line := v.f.tf.Line(v.spec.Names[v.i].Pos())
-		list = append(list, found{v.f, line, spanSource{
-			value: id.Name + " = " + collapse(v.f.src[v.f.tf.Offset(val.Pos()):v.f.tf.Offset(val.End())]),
-			at:    v.f.path + ":" + strconv.Itoa(line),
-		}})
 	}
 	for _, f := range pk.files {
 		if f.scope || f.ast == nil {
@@ -304,6 +327,10 @@ func (pk *pkgIndex) fallbacks(field string) []spanSource {
 					return false
 				case *ast.ReturnStmt:
 					for _, r := range x.Results {
+						consider(r)
+					}
+				case *ast.AssignStmt:
+					for _, r := range x.Rhs {
 						consider(r)
 					}
 				case *ast.CallExpr:

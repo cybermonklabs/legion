@@ -202,14 +202,16 @@
 //	                                            jetstream/jetstream.go:461
 //	D4  nats.Connect            Timeout         DefaultTimeout 2 s, nats.go:59
 //	D5  bus.Connect, bus.ConnectOwningStream, bus.ConnectSessionConsumers
-//	                            requestWait, startGuard
+//	                            requestWait, startGuard, bucketReadTimeout,
+//	                            closeSettleBound, connectTimeout
 //
 // The nats.go lines are the pinned version's. The defaults of a D5 span are
-// read at the commit: each constant of the non-test files of
-// packages/envoy/internal/bus that is a named duration (as F2 reads one) and
-// that a function reading the field of the same name returns, or passes to
-// cmp.Or beside that field. The census and -defaults exit 2 when a D5 span
-// has none.
+// read at the commit from the non-test files of packages/envoy/internal/bus,
+// each a constant that is a named duration (as F2 reads one): connectTimeout
+// is the constant of that name, which no option sets; any other span's are
+// the constants that a function reading the client's field of the span's
+// name returns, passes to cmp.Or beside that field, or assigns. The census
+// and -defaults exit 2 when a D5 span has none.
 //
 // A function counts when its callee is a selector on its package's import,
 // alias included, or, in a file of that package, its bare name. A method
@@ -226,7 +228,10 @@
 // U cannot be seen, else name=left. A span's setters are nats.MaxWait,
 // nats.Context and testnats.MaxWait for D1, jetstream.WithDefaultTimeout and
 // testnats.RequestTimeout for D3, nats.Timeout for D4, bus.WithRequestWait
-// for requestWait and bus.WithStartHangGuard for startGuard, and each
+// for requestWait, bus.WithStartHangGuard for startGuard,
+// bus.WithBucketReadTimeout for bucketReadTimeout, bus.WithCloseSettleBound
+// for closeSettleBound, bus.WithClock for startGuard and bucketReadTimeout,
+// which it sets only where the test holds the clock it gives, and each
 // function of a scope directory whose one result is the API's option type
 // (nats.JSOpt, jetstream.JetStreamOpt, nats.Option, bus.ConnectOption), or a
 // slice of it, and that returns an expression holding a call of a setter,
