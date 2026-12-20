@@ -1912,9 +1912,9 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		update pull_request_window_facts
 		set head_sha = $3, draft = $4, updated_at = stamp.written_at,
 			event_at = greatest(event_at, $5),
-			changed_files = case when head_sha = $3 then changed_files end,
-			additions = case when head_sha = $3 then additions end,
-			deletions = case when head_sha = $3 then deletions end,
+			changed_files = changed_files, -- PLANTED FAULT: a read that moves the head keeps the counts
+			additions = additions,
+			deletions = deletions,
 			stack_head = case when $6 then stack_head else $3 end,
 			stack_base = case when $6 then stack_base else $7 end,
 			stack_number = case when $6 then stack_number else $8 end,
