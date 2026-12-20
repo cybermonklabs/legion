@@ -53,6 +53,26 @@ type ClaimHolder = { host: string; pid: number };
 type ClaimOptions = { writer?: boolean; handover?: boolean; onLost?: () => void };
 type AcquireOptions = ClaimOptions & { waitMs?: number; onWait?: (holder: ClaimHolder) => void };
 
+/** omp's SessionBlobTier, as a session manager reaches it through `storage.blobTier`. */
+export interface BlobTier {
+  store(hash: string, data: Buffer, mimeType: string | undefined): void;
+  sizes(hashes: readonly string[]): Promise<Map<string, number>>;
+  read(
+    hashes: readonly string[],
+    visit: (hash: string, data: Buffer) => Promise<void>
+  ): Promise<void>;
+  repair(
+    hashes: readonly string[],
+    local: (hash: string) => Promise<Buffer | null>
+  ): Promise<number>;
+  reference(sessionPath: string, hashes: readonly string[]): Promise<void>;
+  sweep(referenced: ReadonlySet<string>, beforeMs: number, apply: boolean): Promise<unknown>;
+  referencesComplete?(): Promise<boolean>;
+  markReferencesComplete?(): Promise<void>;
+  backfillReferences?(sessionPath: string, hashes: readonly string[]): Promise<void>;
+  referenced?(hashes: readonly string[]): Promise<Set<string>>;
+}
+
 /**
  * omp's IndexedSessionStorage, reduced to delegation: each operation goes to the backend, so a test
  * sees exactly what the provider's backend does. The claim methods are the provider's to set.
@@ -75,6 +95,7 @@ export class FakeIndexedSessionStorage {
   declare sessionClaimHolder?: (sessionId: string) => Promise<ClaimHolder | undefined>;
   declare retargetWriterClaim?: (sessionId: string, sessionPath: string) => void;
   declare releaseHeldClaims?: () => Promise<void>;
+  declare readonly blobTier?: BlobTier;
 
   constructor(readonly backend: Backend) {}
   async initialize() {
@@ -234,9 +255,22 @@ export interface TestHost {
   sessionLeaseId: typeof sessionLeaseId;
   sessionHeaderIdInPrefix: typeof sessionHeaderIdInPrefix;
   postmortem: FakePostmortem;
+  localBlob(hash: string): Promise<Buffer | null>;
+  logger: { warn(message: string, fields?: Record<string, unknown>): void };
+  warnUser(message: string): void;
+  /** What the provider wrote to omp's log, and the lines it showed the session's user, in order. */
+  readonly logged: { message: string; fields?: Record<string, unknown> }[];
+  readonly warned: string[];
 }
 
-export function testHost(env: Record<string, string>, postmortem = fakePostmortem()): TestHost {
+/** `localBlobs` stands for the machine's blob store, which omp's `localBlob` reads. */
+export function testHost(
+  env: Record<string, string>,
+  postmortem = fakePostmortem(),
+  localBlobs: ReadonlyMap<string, Buffer> = new Map()
+): TestHost {
+  const logged: TestHost["logged"] = [];
+  const warned: string[] = [];
   return {
     env,
     IndexedSessionStorage: FakeIndexedSessionStorage,
@@ -247,6 +281,11 @@ export function testHost(env: Record<string, string>, postmortem = fakePostmorte
     sessionLeaseId,
     sessionHeaderIdInPrefix,
     postmortem,
+    localBlob: async (hash) => localBlobs.get(hash) ?? null,
+    logger: { warn: (message, fields) => logged.push({ message, fields }) },
+    warnUser: (message) => warned.push(message),
+    logged,
+    warned,
   };
 }
 

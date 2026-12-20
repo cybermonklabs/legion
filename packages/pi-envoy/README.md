@@ -25,6 +25,8 @@ The provider uses the broker credentials configured by the existing `AGENT_SECRE
 It acts as the signed-in person on a box, or as the enrolled identity in a pod.
 It claims the sessions it writes as Oh My Pi's SQL store does: a second process that opens a held
 session moves to a new one, and a process whose lease another took over has its writes refused.
+It keeps a session's images in the store, so a session resumed on another machine gets them back;
+an image larger than the store takes is not stored, and a warning names it and its size.
 
 `omp-session-import` reads a JSON object on standard input with `url` and `files`.
 Each file has a destination `path`, a local `file`, `mtimeMs`, and optional `title`,

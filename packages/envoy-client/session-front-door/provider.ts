@@ -1,4 +1,5 @@
 import type { BrokerEnvironment } from "@legion/cipher-client/environment";
+import { FrontDoorBlobTier, namedBlobHashes } from "./blobs";
 import { FrontDoorClient, FrontDoorError } from "./client";
 import {
   type ClaimingStorage,
@@ -32,6 +33,12 @@ type Host = LeaseHost & {
   ) => Error;
   enoent(path: string): Error;
   eexist(path: string): Error;
+  /** The machine's blob store: bytes that hash to `hash`, else null (omp's `localBlob`). */
+  localBlob(hash: string): Promise<Buffer | null>;
+  /** omp's log (pi-utils `logger`), where the release's stores warn. */
+  logger: { warn(message: string, fields?: Record<string, unknown>): void };
+  /** One line the running omp mode shows its user as a warning. */
+  warnUser(message: string): void;
 };
 /** How a refusal maps to omp's errors: the path it names, a move's destination, and the leases the write was fenced under. */
 type Refusal = { path?: string; existingPath?: string; fences?: readonly Fence[] };
@@ -54,9 +61,18 @@ function isConflictSize(value: unknown): value is number | null {
   return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
 }
 
+/** The hashes a BLOBS_GONE or BLOB_PROOF_REQUIRED refusal names, or none when it names them wrongly. */
+function refusedHashes(error: FrontDoorError): string[] | undefined {
+  const { hashes } = error.detail;
+  return Array.isArray(hashes) && hashes.every((hash) => typeof hash === "string")
+    ? hashes
+    : undefined;
+}
+
 class FrontDoorBackend {
   readonly scopeReads = "range" as const;
   readonly leases: Leases;
+  readonly blobs: FrontDoorBlobTier;
   readonly #client: FrontDoorClient;
 
   constructor(
@@ -84,6 +100,14 @@ class FrontDoorBackend {
       },
       lease
     );
+    this.blobs = new FrontDoorBlobTier({
+      call: (op, body) => this.#client.json(op, body),
+      localBlob: (hash) => host.localBlob(hash),
+      logger: host.logger,
+      warnUser: (message) => host.warnUser(message),
+      addReferences: (path, hashes) =>
+        this.#write("blob-reference", { path, hashes }, [path], { path }, new Set(hashes)),
+    });
   }
 
   async init(): Promise<void> {}
@@ -116,16 +140,47 @@ class FrontDoorBackend {
     }
   }
 
-  /** A write of `paths`, fenced as the release fences it: behind each claim, and under each path's lease. */
+  /**
+   * A write of `paths`, fenced as the release fences it (behind each claim, under each path's
+   * lease), after the blobs it names land. It requires the named blobs this store landed or queued;
+   * when the front door finds one of them gone it lands it again from this machine and writes once
+   * more requiring none, and when it asks proof of holding a blob it uploads those this store or
+   * this machine holds and writes once more naming the rest unproven, as section 3c of the
+   * front door's contract has it.
+   */
   async #write(
     op: string,
     body: object,
     paths: readonly string[],
-    refusal: Refusal
+    refusal: Refusal,
+    named: ReadonlySet<string> = new Set()
   ): Promise<void> {
+    await this.blobs.land(named);
     const fences = this.leases.fencesOf(paths);
     await this.leases.awaitClaims(fences);
-    await this.#call(op, { ...body, fence: this.leases.fenceBody(fences) }, { ...refusal, fences });
+    const known = [...named].filter((hash) => this.blobs.knows(hash));
+    let requireBlobs = known.length > 0 ? known : undefined;
+    let allowUnproven: string[] | undefined;
+    for (let relanded = false, proved = false; ; ) {
+      const sent = { ...body, fence: this.leases.fenceBody(fences), requireBlobs, allowUnproven };
+      try {
+        await this.#call(op, sent, { ...refusal, fences });
+        return;
+      } catch (error) {
+        const hashes = error instanceof FrontDoorError ? refusedHashes(error) : undefined;
+        if (!(error instanceof FrontDoorError) || error.status !== 409 || !hashes) throw error;
+        if (error.code === "BLOBS_GONE" && !relanded) {
+          relanded = true;
+          await this.blobs.land(await this.blobs.reland(hashes));
+          requireBlobs = undefined;
+        } else if (error.code === "BLOB_PROOF_REQUIRED" && !proved) {
+          proved = true;
+          allowUnproven = await this.blobs.prove(hashes);
+        } else {
+          throw error;
+        }
+      }
+    }
   }
 
   claimsPath(path: string): boolean {
@@ -194,7 +249,13 @@ class FrontDoorBackend {
     title?: Title,
     expectedSize?: number | null
   ): Promise<void> {
-    await this.#write("write", { path, content, mtimeMs, title, expectedSize }, [path], { path });
+    await this.#write(
+      "write",
+      { path, content, mtimeMs, title, expectedSize },
+      [path],
+      { path },
+      namedBlobHashes(content)
+    );
   }
 
   async append(path: string, line: string, mtimeMs: number, expectedSize?: number): Promise<void> {
@@ -207,7 +268,9 @@ class FrontDoorBackend {
     mtimeMs: number,
     expectedSize?: number
   ): Promise<void> {
-    await this.#write("append", { path, lines, mtimeMs, expectedSize }, [path], { path });
+    const named = new Set<string>();
+    for (const line of lines) for (const hash of namedBlobHashes(line)) named.add(hash);
+    await this.#write("append", { path, lines, mtimeMs, expectedSize }, [path], { path }, named);
   }
 
   async updateSessionTitle(path: string, title: Title, mtimeMs: number): Promise<void> {
@@ -265,17 +328,24 @@ class FrontDoorBackend {
 
 /**
  * omp's storage module: an IndexedSessionStorage over the front door, which claims the sessions it
- * writes as the release's SQL store does. `options.lease` sets the lease timings, as the SQL store's
- * own option does; omp passes none.
+ * writes and keeps their blobs as the release's SQL store does. `options.lease` sets the lease
+ * timings, as the SQL store's own option does; omp passes none.
  */
 export default async function createStorage(host: Host, options: { lease?: LeaseTimings } = {}) {
   const backend = new FrontDoorBackend(host, options.lease ?? LEASE_TIMINGS);
-  const { leases } = backend;
+  const { leases, blobs } = backend;
   class FrontDoorSessionStorage extends host.IndexedSessionStorage {
-    /** The indexed storage's drain, then the claim releases in flight, so a closed session's lease is gone. */
+    readonly blobTier = blobs;
+
+    /**
+     * The indexed storage's drain, then the blob writes queued so far, then the claim releases in
+     * flight, so a closed session's lease is gone. A blob that still cannot land stays queued, and
+     * the drain does not reject for it.
+     */
     override async drain(path?: string): Promise<void> {
       try {
         await super.drain(path);
+        await blobs.land().catch(() => undefined);
       } finally {
         await leases.releasesSettled();
       }

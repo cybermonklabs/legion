@@ -1,0 +1,366 @@
+import { describe, expect, test } from "bun:test";
+import { createHash, randomUUID } from "node:crypto";
+import { natsBrokerStandIns } from "../src/__tests__/broker-stand-ins";
+import { frontDoor } from "./front-door-fixture";
+import { fakePostmortem, loadProvider, testHost } from "./host-fixture";
+
+const { servers, stubBroker, podEnvironment } = natsBrokerStandIns("front-door-blobs");
+
+type Body = Record<string, unknown>;
+type Call = { op: string; body: Body; status: number; code?: string };
+
+const sha256 = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
+const NAMED = /blob:sha256:([0-9a-f]{64})/g;
+
+/**
+ * A front door over an in-memory blob table and its references, as section 3c of the contract
+ * keeps them for one principal: `blob-store` checks the bytes' hash and records proof that the
+ * principal holds them; a reference to a hash none of the principal's paths names needs that proof
+ * (409 BLOB_PROOF_REQUIRED) unless the write allows it unproven; a write that requires a blob the
+ * table lacks is refused (409 BLOBS_GONE); reads answer only blobs the principal's paths name.
+ */
+function blobStore() {
+  const broker = stubBroker(3600);
+  const blobs = new Map<string, Buffer>();
+  const proofs = new Set<string>();
+  const refs = new Map<string, Set<string>>();
+  const files = new Map<string, string>();
+  const calls: Call[] = [];
+  let storeFailures = 0;
+  /** The largest blob the store takes, and the most blobs one read answers (the rest come back unread). */
+  let blobLimit = Number.POSITIVE_INFINITY;
+  let readCap = Number.POSITIVE_INFINITY;
+  const owned = (hash: string) => [...refs.values()].some((named) => named.has(hash));
+  const answer = (call: Call, response: Response) => {
+    call.status = response.status;
+    calls.push(call);
+    return response;
+  };
+  const refuse = (call: Call, status: number, code: string, extra: Body = {}) => {
+    call.code = code;
+    return answer(call, Response.json({ code, message: code, ...extra }, { status }));
+  };
+  const door = frontDoor(broker, servers, async (request) => {
+    const op = new URL(request.url).pathname.slice("/v1/".length);
+    const body = (await request.json()) as Body;
+    const call: Call = { op, body, status: 0 };
+    const hashes = (body.hashes ?? []) as string[];
+    switch (op) {
+      case "index":
+        return answer(call, Response.json({ entries: [] }));
+      case "blob-store": {
+        if (storeFailures > 0) {
+          storeFailures--;
+          return refuse(call, 503, "STORE_UNAVAILABLE");
+        }
+        const sent = body.blobs as { hash: string; data: string }[];
+        const decoded = sent.map(({ hash, data }) => ({ hash, data: Buffer.from(data, "base64") }));
+        if (decoded.some(({ data }) => data.length > blobLimit))
+          return refuse(call, 413, "TOO_LARGE");
+        if (decoded.some(({ hash, data }) => sha256(data) !== hash)) {
+          return refuse(call, 400, "BAD_REQUEST");
+        }
+        for (const { hash, data } of decoded) {
+          if (!blobs.has(hash)) blobs.set(hash, data);
+          proofs.add(hash);
+        }
+        return answer(call, Response.json({}));
+      }
+      case "blob-sizes":
+        return answer(
+          call,
+          Response.json({
+            sizes: Object.fromEntries(
+              hashes
+                .filter((hash) => owned(hash) && blobs.has(hash))
+                .map((hash) => [hash, blobs.get(hash)?.length])
+            ),
+          })
+        );
+      case "blob-read": {
+        const held = hashes.filter((hash) => owned(hash) && blobs.has(hash));
+        return answer(
+          call,
+          Response.json({
+            blobs: held
+              .slice(0, readCap)
+              .map((hash) => ({ hash, data: blobs.get(hash)?.toString("base64") })),
+            unread: held.slice(readCap),
+          })
+        );
+      }
+      case "blob-referenced":
+        return answer(call, Response.json({ hashes: hashes.filter(owned) }));
+      case "blob-reference":
+      case "write":
+      case "append": {
+        const path = body.path as string;
+        const text =
+          op === "write"
+            ? (body.content as string)
+            : op === "append"
+              ? (body.lines as string[]).join("")
+              : "";
+        const named =
+          op === "blob-reference"
+            ? hashes
+            : [...text.matchAll(NAMED)].map((match) => match[1] ?? "");
+        const gone = ((body.requireBlobs ?? []) as string[]).filter((hash) => !blobs.has(hash));
+        if (gone.length > 0) return refuse(call, 409, "BLOBS_GONE", { hashes: gone });
+        const allowed = new Set((body.allowUnproven ?? []) as string[]);
+        const unproven = named.filter(
+          (hash) => !owned(hash) && !proofs.has(hash) && !allowed.has(hash)
+        );
+        if (unproven.length > 0)
+          return refuse(call, 409, "BLOB_PROOF_REQUIRED", { hashes: unproven });
+        if (op === "write") files.set(path, text);
+        if (op === "append") files.set(path, (files.get(path) ?? "") + text);
+        const pathRefs = refs.get(path) ?? new Set<string>();
+        for (const hash of named) if (blobs.has(hash) && !allowed.has(hash)) pathRefs.add(hash);
+        refs.set(path, pathRefs);
+        return answer(call, Response.json({}));
+      }
+      default:
+        throw new Error(`unexpected operation ${op}`);
+    }
+  });
+
+  async function storage(localBlobs: ReadonlyMap<string, Buffer> = new Map()) {
+    const createStorage = await loadProvider();
+    const host = testHost(
+      { ...podEnvironment(broker.url), OMP_SESSION_FRONT_DOOR_URL: door.url },
+      fakePostmortem(),
+      localBlobs
+    );
+    const storage = await createStorage(host);
+    const tier = storage.blobTier;
+    if (!tier) throw new Error("the provider's storage has no blob tier");
+    return { storage, tier, host };
+  }
+
+  return {
+    blobs,
+    proofs,
+    refs,
+    files,
+    calls,
+    storage,
+    failStores(count: number) {
+      storeFailures = count;
+    },
+    limitBlobs(bytes: number) {
+      blobLimit = bytes;
+    },
+    capReads(count: number) {
+      readCap = count;
+    },
+    /** The ops the store answered, in order, with their status and refusal code. */
+    sequence() {
+      return calls
+        .filter((call) => call.op !== "index")
+        .map(({ op, status, code }) => (code ? `${op} ${status} ${code}` : `${op} ${status}`));
+    },
+    bodies(op: string) {
+      return calls.filter((call) => call.op === op).map((call) => call.body);
+    },
+  };
+}
+
+function image(text: string = randomUUID()) {
+  const data = Buffer.from(`image ${text}`);
+  return { data, hash: sha256(data) };
+}
+
+const naming = (...hashes: string[]) =>
+  `${JSON.stringify({ type: "message", images: hashes.map((hash) => `blob:sha256:${hash}`) })}\n`;
+
+describe("front-door blob tier", () => {
+  test("a blob lands before the transcript write that names it, and the write requires it", async () => {
+    const store = blobStore();
+    const { storage, tier } = await store.storage();
+    const { data, hash } = image();
+    tier.store(hash, data, "image/png");
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    expect(store.sequence()).toEqual(["blob-store 200", "write 200"]);
+    expect(store.bodies("blob-store")).toEqual([
+      { blobs: [{ hash, data: data.toString("base64"), mimeType: "image/png" }] },
+    ]);
+    expect(store.bodies("write")[0]).toMatchObject({ requireBlobs: [hash] });
+    expect(store.bodies("write")[0]?.allowUnproven).toBeUndefined();
+    expect([...(store.refs.get("/sessions/a.jsonl") ?? [])]).toEqual([hash]);
+  });
+
+  test("an append batch requires the blobs every line names", async () => {
+    const store = blobStore();
+    const { storage, tier } = await store.storage();
+    const first = image();
+    const second = image();
+    tier.store(first.hash, first.data, undefined);
+    tier.store(second.hash, second.data, undefined);
+    await storage.appendBatch("/sessions/a.jsonl", [naming(first.hash), naming(second.hash)], 1);
+    expect(store.bodies("append")[0]).toMatchObject({ requireBlobs: [first.hash, second.hash] });
+    expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set([first.hash, second.hash]));
+  });
+
+  test("a blob whose store keeps failing holds back each write naming it, and a drain lands it later", async () => {
+    const store = blobStore();
+    const { storage, tier } = await store.storage();
+    const { data, hash } = image();
+    // Three tries for the store's own land, three more for the write's.
+    store.failStores(6);
+    tier.store(hash, data, undefined);
+    const refused = await storage
+      .writeFull("/sessions/a.jsonl", naming(hash), 1)
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).message).toContain(hash);
+    expect(store.bodies("write")).toEqual([]);
+    expect(store.bodies("blob-store")).toHaveLength(6);
+    await storage.drain();
+    expect(store.blobs.get(hash)).toEqual(data);
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 2);
+    expect(store.files.get("/sessions/a.jsonl")).toBe(naming(hash));
+  });
+
+  test("bytes that do not hash to their reference are never stored, and the write lands without them", async () => {
+    const store = blobStore();
+    const { storage, tier } = await store.storage();
+    const { hash } = image();
+    tier.store(hash, Buffer.from("other bytes"), undefined);
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    expect(store.bodies("blob-store")).toEqual([]);
+    // Neither queued nor on this machine: the retry names it unproven, and the store references nothing.
+    expect(store.sequence()).toEqual(["write 409 BLOB_PROOF_REQUIRED", "write 200"]);
+    expect(store.bodies("write")[0]?.requireBlobs).toBeUndefined();
+    expect(store.bodies("write")[1]).toMatchObject({ allowUnproven: [hash] });
+    expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set());
+    expect(store.blobs.has(hash)).toBe(false);
+  });
+
+  test("a blob whose proof the store forgot is uploaded again from this machine, and the write retried", async () => {
+    const store = blobStore();
+    const { data, hash } = image();
+    const { storage, tier } = await store.storage(new Map([[hash, data]]));
+    tier.store(hash, data, "image/png");
+    await storage.drain();
+    // A restart of the front door forgets every proof, and no path of this principal names the blob yet.
+    store.proofs.clear();
+    await storage.writeFull("/sessions/a.jsonl", naming(hash), 1);
+    expect(store.sequence()).toEqual([
+      "blob-store 200",
+      "write 409 BLOB_PROOF_REQUIRED",
+      "blob-store 200",
+      "write 200",
+    ]);
+    expect(store.bodies("blob-store")[1]).toEqual({
+      blobs: [{ hash, data: data.toString("base64"), mimeType: "image/png" }],
+    });
+    expect(store.bodies("write")[1]).toMatchObject({ requireBlobs: [hash], allowUnproven: [] });
+    expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set([hash]));
+  });
+
+  test("a blob a delete took after it landed is landed again from this machine, and the write retried", async () => {
+    const store = blobStore();
+    const { data, hash } = image();
+    const { storage, tier } = await store.storage(new Map([[hash, data]]));
+    tier.store(hash, data, undefined);
+    await tier.reference("/sessions/a.jsonl", [hash]);
+    // An operator's sweep deletes the row after this store landed it.
+    store.blobs.delete(hash);
+    await storage.writeFull("/sessions/b.jsonl", naming(hash), 1);
+    expect(store.sequence()).toEqual([
+      "blob-store 200",
+      "blob-reference 200",
+      "write 409 BLOBS_GONE",
+      "blob-store 200",
+      "write 200",
+    ]);
+    expect(store.bodies("write")[0]).toMatchObject({ requireBlobs: [hash] });
+    expect(store.bodies("write")[1]?.requireBlobs).toBeUndefined();
+    expect(store.blobs.get(hash)).toEqual(data);
+  });
+
+  test("references a session's blobs under the session's fence, once they land", async () => {
+    const store = blobStore();
+    const { tier } = await store.storage();
+    const { data, hash } = image();
+    const other = image();
+    const path = `/sessions/2026-12-20T10-00-00-000Z_${randomUUID()}.jsonl`;
+    tier.store(hash, data, undefined);
+    await tier.reference(path, [hash]);
+    expect(store.sequence()).toEqual(["blob-store 200", "blob-reference 200"]);
+    const [reference] = store.bodies("blob-reference");
+    expect(reference).toMatchObject({ path, hashes: [hash], requireBlobs: [hash] });
+    expect(reference?.fence).toMatchObject({ leases: [{ claimed: false }] });
+    expect(await tier.referenced?.([hash, other.hash])).toEqual(new Set([hash]));
+  });
+
+  test("reads the blobs a session names in the release's batches, asking again for those held back", async () => {
+    const store = blobStore();
+    const { tier } = await store.storage();
+    const held = Array.from({ length: 101 }, (_, index) => image(`held ${index}`));
+    for (const { data, hash } of held) store.blobs.set(hash, data);
+    store.refs.set("/sessions/a.jsonl", new Set(held.map(({ hash }) => hash)));
+    const foreign = image("another principal's");
+    store.blobs.set(foreign.hash, foreign.data);
+    store.capReads(60);
+    const asked = [...held.map(({ hash }) => hash), foreign.hash];
+    const sizes = await tier.sizes(asked);
+    expect(sizes.size).toBe(101);
+    expect(sizes.has(foreign.hash)).toBe(false);
+    const read = new Map<string, Buffer>();
+    await tier.read(asked, async (hash, data) => {
+      read.set(hash, data);
+    });
+    expect(read).toEqual(new Map(held.map(({ hash, data }) => [hash, data])));
+    expect(store.bodies("blob-sizes").map((body) => (body.hashes as string[]).length)).toEqual([
+      100, 2, 100, 2,
+    ]);
+    const hashes = held.map(({ hash }) => hash);
+    expect(store.bodies("blob-read")).toEqual([
+      { hashes: hashes.slice(0, 100), maxBytes: 16 * 1024 * 1024 },
+      { hashes: hashes.slice(60, 100), maxBytes: 16 * 1024 * 1024 },
+      { hashes: hashes.slice(100), maxBytes: 16 * 1024 * 1024 },
+    ]);
+  });
+
+  test("a blob the store refuses for its size is left out, its user told once, and the write goes on", async () => {
+    const store = blobStore();
+    const big = image("a large screenshot");
+    const { storage, tier, host } = await store.storage(new Map([[big.hash, big.data]]));
+    store.limitBlobs(big.data.length - 1);
+    tier.store(big.hash, big.data, "image/png");
+    await storage.writeFull("/sessions/a.jsonl", naming(big.hash), 1);
+    await storage.writeFull("/sessions/b.jsonl", naming(big.hash), 2);
+    // One try: a size refusal is not tried again, nor sent again as proof from this machine.
+    expect(store.sequence()).toEqual([
+      "blob-store 413 TOO_LARGE",
+      "write 409 BLOB_PROOF_REQUIRED",
+      "write 200",
+      "write 409 BLOB_PROOF_REQUIRED",
+      "write 200",
+    ]);
+    expect(store.bodies("write")[1]).toMatchObject({ allowUnproven: [big.hash] });
+    expect(store.refs.get("/sessions/a.jsonl")).toEqual(new Set());
+    expect(host.warned).toEqual([
+      `Session image ${big.hash} (${big.data.length} bytes) is larger than the session store takes, so it is not stored there and will not be restored when this session is resumed on another machine.`,
+    ]);
+    expect(host.logged).toEqual([
+      {
+        message: "The session store refused a session image for its size",
+        fields: { hash: big.hash, bytes: big.data.length },
+      },
+    ]);
+  });
+
+  test("leaves the operator's blob acts to the database: repair and sweep refuse, the rest are absent", async () => {
+    const store = blobStore();
+    const { tier } = await store.storage();
+    await expect(tier.repair([], async () => null)).rejects.toThrow("omp gc --blobs");
+    await expect(tier.sweep(new Set(), 0, false)).rejects.toThrow("omp gc --blobs");
+    expect(tier.referencesComplete).toBeUndefined();
+    expect(tier.markReferencesComplete).toBeUndefined();
+    expect(tier.backfillReferences).toBeUndefined();
+    expect(store.calls.filter((call) => call.op !== "index")).toEqual([]);
+  });
+});
