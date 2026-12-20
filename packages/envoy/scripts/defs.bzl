@@ -62,8 +62,8 @@ def dispatch_build_test(
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds the whole test, preparation included, may take (deadline_test); the
-        inner's Go timeout is what is left of it once the builds are prepared, which
-        bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
+        inner's Go timeout is what is left of deadline.sh's budget, the deadline less 5 s, once
+        the builds are prepared, which bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
       env_inherit: variables the tests read from the leg, beyond the ones the preparation reads
         (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).

@@ -159,7 +159,7 @@ func runRemovingTheBuiltLegion(m *testing.M) int {
 			os.RemoveAll(legionDir)
 		}
 	}()
-	return m.Run()
+	return testwait.Run(m)
 }
 
 // fakeOMP speaks the RPC frames the listener sends as Oh My Pi does — the negotiation answered, a
