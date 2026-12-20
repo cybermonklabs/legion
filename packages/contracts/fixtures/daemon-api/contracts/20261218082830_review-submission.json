@@ -1,0 +1,76 @@
+{
+  "answers": [
+    {
+      "answer": "issue-record",
+      "addKeyPaths": [
+        "submittedReviews",
+        "submittedReviews.*",
+        "submittedReviews.*.claim",
+        "submittedReviews.*.entry",
+        "submittedReviews.*.event",
+        "submittedReviews.*.head",
+        "submittedReviews.*.number",
+        "submittedReviews.*.repo",
+        "submittedReviews.*.reviewId",
+        "submittedReviews.*.session",
+        "submittedReviews.*.submittedAt"
+      ]
+    },
+    {
+      "answer": "review-submit",
+      "change": "add",
+      "noBody": false,
+      "addKeyPaths": [
+        "head",
+        "reviewId"
+      ]
+    },
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "issues.*.submittedReviews",
+        "issues.*.submittedReviews.*",
+        "issues.*.submittedReviews.*.claim",
+        "issues.*.submittedReviews.*.entry",
+        "issues.*.submittedReviews.*.event",
+        "issues.*.submittedReviews.*.head",
+        "issues.*.submittedReviews.*.number",
+        "issues.*.submittedReviews.*.repo",
+        "issues.*.submittedReviews.*.reviewId",
+        "issues.*.submittedReviews.*.session",
+        "issues.*.submittedReviews.*.submittedAt"
+      ]
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/reviews/submit",
+      "change": "add",
+      "addFieldPaths": [
+        "body",
+        "comments",
+        "comments.*",
+        "comments.*.body",
+        "comments.*.line",
+        "comments.*.path",
+        "comments.*.side",
+        "event",
+        "grantId",
+        "head",
+        "pullRequest",
+        "pullRequest.number",
+        "pullRequest.repo"
+      ]
+    }
+  ],
+  "answerRows": [
+    {
+      "id": "review-submit",
+      "routes": [
+        "POST /legion/v1/reviews/submit"
+      ],
+      "noBody": false
+    }
+  ],
+  "enumeratedRows": []
+}
