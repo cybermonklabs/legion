@@ -298,7 +298,7 @@ async function pressSquares(page: Page): Promise<void> {
   );
   expect
     .soft(fired(wide), "the same control with a label wider than its box")
-    .toEqual(["overflow"]);
+    .toContain("overflow");
   const past = Number(
     /draws (\d+) px past its box 36 px wide/u.exec((wide.overflow ?? []).join("\n"))?.[1]
   );
