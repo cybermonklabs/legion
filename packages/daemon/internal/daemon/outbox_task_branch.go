@@ -327,9 +327,11 @@ func (r *outbox) joinBranchAt(ctx context.Context, row record.OutboxRow, kept ma
 // after an answer that was lost merges nothing more, never a commit pushed to the join branch
 // since. Under task attestations a need's head is the commit its record holds, and an input that
 // passes again at another commit within the join's attempt changes it: the join head kept beside
-// the earlier commit no longer serves, and is read again once the new one is merged. A join branch
-// GitHub does not have when its head is read is a plain error, no wait for a need's branch: the
-// row's next run makes it again.
+// the earlier commit no longer serves, and is read again once the new one is merged. The record
+// does not hold a recorded head to a full commit id, and the outbox decodes a kept head strictly,
+// so where a need's head is none the row keeps nothing and its next run reads the join head again.
+// A join branch GitHub does not have when its head is read is a plain error, no wait for a need's
+// branch: the row's next run makes it again.
 func (r *outbox) joinHead(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, row record.OutboxRow, kept, heads map[string]string, task, branch, onto string) (string, error) {
 	if head := kept[onto]; head != "" && keepsEvery(kept, heads) {
 		return head, nil
@@ -341,6 +343,13 @@ func (r *outbox) joinHead(ctx context.Context, github githubrest.Client, repo gh
 	// The outbox decodes a kept head strictly, as needHeads says.
 	if !record.IsCommitID(head) {
 		return "", fmt.Errorf("read the head of the join branch %s: GitHub answered %q, which is no full commit id", onto, head)
+	}
+	for _, key := range slices.Sorted(maps.Keys(heads)) {
+		if !record.IsCommitID(heads[key]) {
+			r.log.Info("outbox task branch keeps no join head: a need's head is no full commit id", "row", row.ID, "issue", row.Issue,
+				"task", task, "branch", branch, "need_head", heads[key], "join_head", head)
+			return head, nil
+		}
 	}
 	keep := maps.Clone(heads)
 	if keep == nil {

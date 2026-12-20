@@ -212,6 +212,48 @@ func TestAJoinHeadKeptBeforeAnInputPassesAgainIsReadAgain(t *testing.T) {
 	}
 }
 
+// The record holds a need's passed and joined head as it was given, which need not be a full commit
+// id, and the outbox decodes a kept head strictly: a row that kept one could never run again. Under
+// task attestations c's recorded head is c's branch name. GitHub makes the join's merge into d and
+// the answer is lost. The row keeps no head at all, and its retry decodes, reads the join head
+// again and joins.
+func TestANeedHeadThatIsNoCommitIDKeepsNoJoinHead(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, twoNeeds...)
+	a := rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
+	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
+	d := rig.branch(t, "d")
+	rig.attestNeeds(t, map[string]string{"a": a, "c": rig.branch(t, "c")}, "a", "c")
+	var mu sync.Mutex
+	lost := false
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodPost || r.URL.Path != "/repos/acme/widgets/merges" || lost || requestFields(t, r)["base"] != d {
+			return false
+		}
+		lost = true
+		if made := githubtest.TookThenLost(w, r, rig.github.Handler); made != http.StatusCreated && made != http.StatusNoContent {
+			t.Errorf("GitHub's merge into %s before the lost answer = %d, want it made", d, made)
+		}
+		return true
+	})
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
+	if err := rig.execute(row); err == nil {
+		t.Fatal("the run whose merge into d's branch lost its answer = nil, want its failure, retried")
+	}
+	if payload := rig.rawPayload(t, row); strings.Contains(payload, `"heads"`) {
+		t.Errorf("d's row after its failed run = %s, want it to keep no head: c's head is no full commit id", payload)
+	}
+
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("the row's retry: %v", err)
+	}
+}
+
 // A newer row of a task takes the kept heads off its older rows, the join branch's head with them,
 // so an older row that runs after it joins the needs and the join branch as they stand. R1 keeps
 // the needs' heads and the join branch's head, and GitHub makes its merge into d's branch and the
