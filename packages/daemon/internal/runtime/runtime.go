@@ -107,7 +107,11 @@ type Runtime interface {
 	AdoptWorkingCopy(ctx context.Context, loc Locator, id GitIdentity, branch string) error
 	// StartAtBranch has the shim of loc's process start the working copy every role of its issue
 	// shares at the issue's branch, for the issue's next change, and answers what the shim did. A
-	// refusal of the shim's own is ErrStartAtRefused.
+	// refusal of the shim's own is ErrStartAtRefused. The shim runs it within the runtime's budget for
+	// a request that snapshots the issue's working copy (slow_command_timeout_seconds), as the
+	// adoption and the read of the workspace's work run: a start that moves walks the working copy's
+	// tree twice (workspace.StartAtBranch), and the stream waits no longer than that budget and the
+	// RPC timeout for the answer (stream.Conn.StartAtBranch).
 	StartAtBranch(ctx context.Context, loc Locator, at StartAt) (StartedAt, error)
 	// ProvisionsWorkspaces is whether the runtime provisions each claim's workspace where its
 	// process runs (a pod's init containers, on the issue's own volume). When it does, the daemon
@@ -951,14 +955,6 @@ type WorkspaceWork struct {
 	MergedHeads []string
 }
 
-// StartAtBranchTimeout is how long the agent's side is given to start a next change's working copy
-// at its branch (Runtime.StartAtBranch): a fetch of two branches and up to seven more jj commands
-// (workspace.StartAtBranch). It is the runtimes' budget for the request, not a setting: a start
-// that cannot finish in this long fails, since the shim ends its commands at the budget and the
-// stream waits no longer than the budget and the RPC timeout for the answer
-// (stream.Conn.StartAtBranch).
-const StartAtBranchTimeout = 2 * time.Minute
-
 // StartAt names where Runtime.StartAtBranch starts the working copy every role of an issue shares:
 // Bookmark, the issue's branch, Base, the branch the merge the next change starts from went into
 // (the newest merge of the run in the issue's own repository), and MergedHead, the final head of
@@ -975,10 +971,12 @@ type StartAt struct {
 }
 
 // StartedAt is what the shim did with the working copy (Runtime.StartAtBranch): whether it started
-// a new working copy on the branch (Moved), the working copy's commit before (From), the branch's
-// commit the working copy stands on now (At), and whether origin's base holds a commit the branch
-// does not (BehindBase). From and At are commit ids: the shim's answer is held to that shape
-// (shimwire.StartAtBranchResult.Validate).
+// a new working copy on the branch (Moved), the working copy's commit before (From) — for a move,
+// the commit the move left, as the start's one snapshot before the move recorded it, and otherwise
+// the commit the last jj operation recorded, since a start that does not move takes no snapshot —
+// the branch's commit the working copy stands on now (At), and whether origin's base holds a
+// commit the branch does not (BehindBase). From and At are commit ids: the shim's answer is held to
+// that shape (shimwire.StartAtBranchResult.Validate).
 type StartedAt struct {
 	Moved      bool   `json:"moved"`
 	From       string `json:"from"`

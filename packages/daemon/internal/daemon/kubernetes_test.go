@@ -1220,7 +1220,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 		{"sandbox SlowCommandTimeout", opts.SlowCommandTimeout, cfg.SlowCommandTimeout},
 		{"tmux StopGrace", panes.StopGrace, cfg.WorkerStopTimeout},
 		{"tmux ProbeInterval", panes.ProbeInterval, cfg.ProbeInterval},
-		{"tmux AdoptTimeout", panes.AdoptTimeout, cfg.SlowCommandTimeout},
+		{"tmux SlowCommandTimeout", panes.SlowCommandTimeout, cfg.SlowCommandTimeout},
 	} {
 		if row.got != row.want {
 			t.Errorf("%s = %s, want %s", row.option, row.got, row.want)

@@ -3,12 +3,15 @@ package workspace
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -113,6 +116,49 @@ func (f *branchFixture) runner() func(args ...string) (string, error) {
 	return func(args ...string) (string, error) {
 		return RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), env, f.ws, nil, args)
 	}
+}
+
+// budgetRunner runs each command of one start as the shim runs a request's (internal/shim's
+// openWorkspace): RunCommand in the workspace, under one budget that every command of the request
+// shares, timed from the request's start. Into snapshotted it records each command that ran without
+// --ignore-working-copy, which jj begins with a snapshot of the working copy: the command's
+// arguments, joined by spaces.
+func (f *branchFixture) budgetRunner(budget time.Duration) (run func(args ...string) (string, error), snapshotted *[]string) {
+	f.t.Helper()
+	env := fixtureenv.Isolated(f.home)
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	f.t.Cleanup(cancel)
+	started := time.Now()
+	snapshotted = new([]string)
+	return func(args ...string) (string, error) {
+		if !slices.Contains(args, "--ignore-working-copy") {
+			*snapshotted = append(*snapshotted, strings.Join(args, " "))
+		}
+		return RunCommand(ctx, procgroup.NoReaper, budget, started, env, f.ws, nil, args)
+	}, snapshotted
+}
+
+// slowSnapshotJJ is a jj whose snapshot walks a tree as slowly as a large tree's under gVisor: a
+// stand-in for the fixture's jj that, run without --ignore-working-copy, first sleeps for walk,
+// inside the command as jj's own walk is, and then runs the fixture's jj; run with it, it runs the
+// fixture's jj at once.
+func (f *branchFixture) slowSnapshotJJ(walk time.Duration) string {
+	f.t.Helper()
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		f.t.Fatalf("the stand-in's walk needs sleep: %v", err)
+	}
+	script := "#!/bin/sh\n" +
+		"case \" $* \" in\n" +
+		"*' --ignore-working-copy '*) ;;\n" +
+		"*) '" + sleep + "' " + strconv.FormatFloat(walk.Seconds(), 'f', -1, 64) + " ;;\n" +
+		"esac\n" +
+		"exec '" + f.jj + "' \"$@\"\n"
+	path := filepath.Join(f.t.TempDir(), "jj")
+	if err := execfile.Write(path, []byte(script), 0o700); err != nil {
+		f.t.Fatalf("write the stand-in jj: %v", err)
+	}
+	return path
 }
 
 // work is the work ReadWork counts in the fixture's workspace, the read the idle release and the
@@ -287,7 +333,7 @@ func TestStartAtBranchRefusesToLeaveWorkOnlyTheWorkingCopyReaches(t *testing.T) 
 // here while its fetch runs, is read again right before the move, with a snapshot, and the start is
 // refused as it is for an edit made before the first read: the working copy does not move, and the
 // work the idle release and the pod update round count still holds the edit. The fault: the read
-// of the work a move would leave behind ran once, before the fetch, so the fetch's snapshot took the
+// of the work a move would leave behind ran once, before the fetch, so a later snapshot took the
 // edit into the old working copy and `jj new` left it where no working copy and no bookmark reaches.
 func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
 	t.Parallel()
@@ -319,6 +365,60 @@ func TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead(t *testing.T) {
 	}
 	if edit, counted := f.workingCopy(), f.work(); !slices.Contains(counted, edit) {
 		t.Fatalf("the work ReadWork counts after the refusal is %v, want the edited working copy %s in it", counted, edit)
+	}
+}
+
+// A snapshot walks every file of the working copy's tree, even where nothing changed: one walk of a
+// production repository's tree under gVisor took 56 s. Every command of a start shares one budget,
+// and the start of a workspace that provisioning left at the branch's commit walked the tree twice,
+// in its first read and in its fetch, so the fetch ran out of the start's two minutes while the
+// pod's index warm-up read the same tree, and the next change's task waited until its claim was
+// suspended and resumed. Neither walk is needed: a start that moves nothing leaves nothing behind,
+// and a fetch moves bookmarks alone. Here a stand-in jj walks for 4 s before each command that
+// snapshots, within a budget of 6 s: a start that takes no snapshot answers well within it, and the
+// start that took two timed out in its fetch.
+func TestStartAtBranchOfAWorkspaceAtTheBranchTakesNoSnapshot(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	at, before := f.read(nextBranch), f.workingCopy()
+	run, snapshotted := f.budgetRunner(6 * time.Second)
+
+	started, err := StartAtBranch(run, f.slowSnapshotJJ(4*time.Second), f.ws, nextBranch, "main", f.mergedHead)
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v; want the working copy left at %s within the budget, since a start that moves nothing needs no snapshot", err, at)
+	}
+	if want := (runtime.StartedAt{From: before, At: at}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	if len(*snapshotted) != 0 {
+		t.Fatalf("the start ran %q without --ignore-working-copy, each a walk of the whole tree; want none: nothing moves", *snapshotted)
+	}
+}
+
+// The start's one read with a snapshot is its guard of the work a move would leave behind, right
+// before the move (StartAtBranch's step 6), and the move is the only other command that snapshots,
+// since jj makes it only after a snapshot of its own. Every command before the guard runs with
+// --ignore-working-copy, so the guard is the first snapshot of an edit written before the start or
+// while it ran, and refuses the move that would leave it
+// (TestStartAtBranchRefusesAnEditWrittenAfterItsFirstRead).
+func TestStartAtBranchSnapshotsOnlyRightBeforeTheMove(t *testing.T) {
+	t.Parallel()
+	f := newBranchFixture(t)
+	old, parents := f.workingCopy(), f.read("parents(@)")
+	merged := f.squashMerge()
+	run, snapshotted := f.budgetRunner(time.Minute)
+
+	started, err := StartAtBranch(run, f.jj, f.ws, nextBranch, "main", f.mergedHead)
+	if err != nil {
+		t.Fatalf("StartAtBranch: %v", err)
+	}
+	if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+		t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+	}
+	guard := []string{f.jj, "log", "-r", sinceFirstRead(f.mergedHead, parents), "--no-graph", "-T", `commit_id ++ "\n"`, "--color=never", "-R", f.ws}
+	move := []string{f.jj, "new", byCommitID(merged), "--color=never", "-R", f.ws}
+	if want := []string{strings.Join(guard, " "), strings.Join(move, " ")}; !slices.Equal(*snapshotted, want) {
+		t.Fatalf("the start ran without --ignore-working-copy\n%q\nwant the guard of the work a move would leave behind, then the move\n%q", *snapshotted, want)
 	}
 }
 

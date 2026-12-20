@@ -428,8 +428,10 @@ type Options struct {
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
 	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
-	// same working copy.
+	// the start of the working copy at the issue's branch, and the read of whether the workspace
+	// holds work that origin does not hold. Each snapshots the same working copy, and a snapshot
+	// walks the whole tree: one walk of a large tree under gVisor took 56 s, and a start that moves
+	// walks it twice.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts

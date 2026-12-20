@@ -57,7 +57,7 @@ const (
 	// deployment's value, not a wait of this test's.
 	integrationRPCTimeout = 200 * time.Second
 	// slowCommandTimeout is slow_command_timeout_seconds's default (internal/config), which the
-	// daemon gives a shim's adoption as its own bound (AdoptTimeout). It runs on real time too.
+	// daemon gives a shim's adoption as its own bound (SlowCommandTimeout). It runs on real time too.
 	slowCommandTimeout = 300 * time.Second
 )
 

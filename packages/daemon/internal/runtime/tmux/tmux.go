@@ -124,8 +124,10 @@ type Options struct {
 	StopGrace time.Duration
 	// ProbeInterval is the sweep's period (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// AdoptTimeout bounds a working-copy adoption (slow_command_timeout_seconds).
-	AdoptTimeout time.Duration
+	// SlowCommandTimeout bounds each request a pane's shim answers by running jj over the issue's
+	// working copy, each of which snapshots it (slow_command_timeout_seconds): the adoption of a
+	// working copy and the start of the working copy at the issue's branch.
+	SlowCommandTimeout time.Duration
 	// ProviderEnvDir is the daemon-held directory of provider keys (config.ProviderEnvDir), one
 	// 0600 file per key: every pane's shim is started with `--provider-env-dir` on it and exports
 	// each file into OMP's environment alone. "" is none. New reads the key names once.
@@ -214,9 +216,9 @@ type Options struct {
 	// Clock is what the runtime's own bounds are measured on: the sweep's period (ProbeInterval),
 	// each tmux invocation's CommandTimeout, a launch's wait for its pane to run the pane's
 	// command (CommandTimeout again) and a stop's grace (StopGrace). The pause between two reads of
-	// a pane in those waits, the adoption timeout (AdoptTimeout, which the agent's connection
-	// measures) and Now's stamps stay the machine's. clock.Real when nil; a test hands it a
-	// clocktest.Fake and moves it.
+	// a pane in those waits, the slow-command timeout (SlowCommandTimeout, which the agent's
+	// connection measures) and Now's stamps stay the machine's. clock.Real when nil; a test hands it
+	// a clocktest.Fake and moves it.
 	Clock clock.Clock
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.
 	Log *slog.Logger
@@ -244,7 +246,7 @@ type Runtime struct {
 	agents               string
 	stopGrace            time.Duration
 	probeInterval        time.Duration
-	adoptTimeout         time.Duration
+	slowCommandTimeout   time.Duration
 	commandTimeout       time.Duration
 	conns                runtime.Conns
 	// paneEnv is the environment every pane gets (PaneUserEnvironment), which the scrub settles
@@ -356,8 +358,8 @@ func New(opts Options) (*Runtime, error) {
 		return nil, errors.New("tmux runtime: no Envoy URL")
 	case len(opts.Launchers) == 0:
 		return nil, errors.New("tmux runtime: no launcher")
-	case opts.StopGrace <= 0 || opts.ProbeInterval <= 0 || opts.AdoptTimeout <= 0:
-		return nil, errors.New("tmux runtime: the stop grace, probe interval, and adoption timeout must be positive")
+	case opts.StopGrace <= 0 || opts.ProbeInterval <= 0 || opts.SlowCommandTimeout <= 0:
+		return nil, errors.New("tmux runtime: the stop grace, probe interval, and slow command timeout must be positive")
 	case opts.Conns == nil:
 		return nil, errors.New("tmux runtime: no connection directory")
 	case (opts.DispatchURL == "") != (opts.DispatchTokenFile == ""):
@@ -451,7 +453,7 @@ func New(opts Options) (*Runtime, error) {
 		agents:                  agents,
 		stopGrace:               opts.StopGrace,
 		probeInterval:           opts.ProbeInterval,
-		adoptTimeout:            opts.AdoptTimeout,
+		slowCommandTimeout:      opts.SlowCommandTimeout,
 		commandTimeout:          opts.CommandTimeout,
 		conns:                   opts.Conns,
 		paneEnv:                 paneEnv,
@@ -860,8 +862,8 @@ func (r *Runtime) verifiedConn(ctx context.Context, loc runtime.Locator, pane st
 
 // AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
 // is branch, "" for the issue's own — the shared `jj metaedit --update-author` run in that working
-// copy — over the claim's connection, bounded by the adoption timeout. The recorded process must
-// still verify: the connection is its.
+// copy — over the claim's connection, bounded by the slow-command timeout. The recorded process
+// must still verify: the connection is its.
 func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
@@ -871,7 +873,7 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 	if err != nil {
 		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
 	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.adoptTimeout); err != nil {
+	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
 		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
 	}
 	return nil
@@ -879,8 +881,8 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 
 // StartAtBranch has the agent's shim start the working copy of the pane's own workspace at the
 // issue's branch (workspace.StartAtBranch, which the shim runs) over the claim's connection,
-// bounded by runtime.StartAtBranchTimeout. The recorded process must still verify, as for an
-// adoption: the connection is its.
+// bounded by the slow-command timeout, as the adoption is: a start that moves snapshots the same
+// working copy. The recorded process must still verify, as for an adoption: the connection is its.
 func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
 	pane, inc, err := r.paneOf(loc)
 	if err != nil {
@@ -890,7 +892,7 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}
-	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	started, err := conn.StartAtBranch(ctx, at, r.slowCommandTimeout)
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}

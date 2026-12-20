@@ -621,7 +621,7 @@ func (r *rig) newRuntime(adjust ...func(*Options)) *Runtime {
 		// moves, as the runtime's own 30 s command timeout is; and slow_command_timeout_seconds,
 		// which the agent's connection measures (AdoptWorkingCopy), not the runtime's clock.
 		ProbeInterval:        30 * time.Second,
-		AdoptTimeout:         300 * time.Second,
+		SlowCommandTimeout:   300 * time.Second,
 		Clock:                r.clock,
 		Conns:                r.stream,
 		Environ:              r.environ,
