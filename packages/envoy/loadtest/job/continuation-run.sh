@@ -6,7 +6,8 @@
 #
 # Modes (the first argument):
 #   cost              c-continuation-cost on the seed. stack.sh setup with LOADTEST_DISPATCH_COMMIT
-#                     at the head and LOADTEST_PG_BINDIR at the image's PostgreSQL 18, start, and
+#                     at the head, LOADTEST_PG_BINDIR at the image's PostgreSQL 18, and
+#                     LOADTEST_PG_LOCALE=en_US.UTF-8 (libc), start, and
 #                     seed --corpus issue-list-scale with LOADTEST_ISSUE_LIST_ISSUES at
 #                     CONTINUATION_ISSUES (178,440: issuelistseed.ProductionAt, production's 25
 #                     projects scaled, with no other seed beside it). Then issues_rank_list_order is
@@ -89,6 +90,11 @@
 #   render MODE       the submitter's, in its own pod: prints the Job of MODE (below). Touches no
 #                     cluster.
 #   help              prints this header.
+#
+# cost and negative-control read pg_database's datcollate, datctype and datlocprovider of
+# template1 before the seed, of dispatch_seed before the rank index build and of dispatch before
+# timing (check_stack_collation): each must be libc en_US.UTF-8, production's collation, or the run
+# ends with 4.
 #
 # The SQL hooks, of cost and negative-control alone (render refuses either for tests and copy):
 # CONTINUATION_SQL_BEFORE and CONTINUATION_SQL_AFTER each name one SQL file in the bucket by its
@@ -633,11 +639,16 @@ issues_updates() {
 # tree. The build record goes to the bucket. Every start of Dispatch waits up to
 # continuation_healthz seconds for its /healthz (LOADTEST_DISPATCH_HEALTHZ_SECONDS): the reset's
 # copy of the seed holds 178,440 issues that SQL wrote, whose rows Dispatch's boot states before it
-# listens, which takes longer than stack.sh's default of 120 s.
+# listens, which takes longer than stack.sh's default of 120 s. cost and negative-control set
+# LOADTEST_PG_LOCALE=en_US.UTF-8, production's collation; tests and copy leave it unset.
 setup_stack() {
   local built dirty want_dirty=false
   export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus
   export LOADTEST_DISPATCH_HEALTHZ_SECONDS=$continuation_healthz
+  case $mode in
+    cost | negative-control) export LOADTEST_PG_LOCALE=en_US.UTF-8 ;;
+    *) unset LOADTEST_PG_LOCALE ;;
+  esac
   unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_DISPATCH_SRC LOADTEST_PG_DIRECT
   if [ "$mode" = negative-control ]; then
     unset LOADTEST_DISPATCH_COMMIT
@@ -658,6 +669,25 @@ setup_stack() {
   upload "$out/setup.log" "$out/envoy-dispatch.json"
 }
 
+# check_stack_collation PORT DB: DB's datcollate, datctype and datlocprovider on the stack's Postgres
+# at PORT, to collation-DB.tsv and the bucket; anything but en_US.UTF-8 with the libc provider ends
+# the run with 4. A root reused from another run can hold a cluster or a seed made in another
+# locale, which setup does not rewrite, so each database a phase reads is checked, not the request.
+check_stack_collation() {
+  local port=$1 db=$2 collation collate ctype provider file=$out/collation-$2.tsv
+  collation=$("$pg_bin/psql" -X -v ON_ERROR_STOP=1 -At -F $'\t' \
+    -d "postgres://postgres@127.0.0.1:$port/$db?sslmode=disable" \
+    -c 'select datcollate, datctype, datlocprovider from pg_database where datname = current_database()') ||
+    fail "could not read the collation of $db"
+  IFS=$'\t' read -r collate ctype provider <<<"$collation"
+  printf 'database\tdatcollate\tdatctype\tdatlocprovider\n%s\t%s\n' "$db" "$collation" >"$file"
+  upload "$file"
+  collate=${collate//-/}
+  ctype=${ctype//-/}
+  [[ ${collate,,} = en_us.utf8 && ${ctype,,} = en_us.utf8 && $provider = c ]] ||
+    fail "$db must use en_US.UTF-8 for collation and ctype with the libc provider (collation-$db.tsv); use a fresh LOADTEST_ROOT and reseed; existing databases are not changed"
+}
+
 # limited_caller PORT: person-2 made a restricted member on P01's access list alone in the template
 # dispatch_seed, as access.AddPrincipal stores the row, so the filtered groups have a caller who
 # may read only the largest project: fewer issues than it may not. Its output to limited-caller.log.
@@ -676,6 +706,8 @@ run_cost() {
   [ "$mode" != negative-control ] || apply_negative_control
   setup_stack
   logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
+  pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
+  check_stack_collation "$pg_port" template1
   LOADTEST_ISSUE_LIST_ISSUES=$issues logged seed "$lt/stack.sh" seed --corpus issue-list-scale ||
     fail "stack.sh seed --corpus issue-list-scale failed (seed.log)"
   grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus issue-list-scale did not say the seed was done (seed.log)"
@@ -689,8 +721,8 @@ run_cost() {
   upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
   jq -e --argjson n "$issues" '.profile == "production-at(\($n))" and .issues == $n and .largest_project == "P01"' "$out/issue-list-corpus.json" >/dev/null ||
     fail "the seeded corpus is not ProductionAt($issues) with P01 its largest project (issue-list-corpus.json)"
-  pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
   # dispatch_seed: the template stack.sh seed leaves and stack.sh reset copies to dispatch.
+  check_stack_collation "$pg_port" dispatch_seed
   rank_index_build "$pg_port"
   limited_caller "$pg_port"
   run_sql_hook before "$pg_port" dispatch_seed
@@ -706,6 +738,7 @@ run_cost() {
   fi
 
   logged reset "$lt/stack.sh" reset "$out/dispatch.log" || fail "stack.sh reset failed (reset.log)"
+  check_stack_collation "$pg_port" dispatch
   dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
   mkdir -p -- "$work/secrets"
   printf 'postgres://postgres@127.0.0.1:%s/dispatch?sslmode=disable\n' "$pg_port" >"$pgfile"

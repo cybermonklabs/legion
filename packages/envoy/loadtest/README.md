@@ -4943,8 +4943,9 @@ issue pod: `job/continuation-job.yaml` clones the public repository at `CONTINUA
 branch's pushed head, and runs that tree's `job/continuation-run.sh` in one mode, which the
 script's header describes in full:
 
-- `cost`, on the seed: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT` at the head and the
-  image's PostgreSQL 18, `start`, and `seed --corpus issue-list-scale` at
+- `cost`, on the seed: `stack.sh setup` with `LOADTEST_DISPATCH_COMMIT` at the head, the
+  image's PostgreSQL 18 and `LOADTEST_PG_LOCALE=en_US.UTF-8` with the libc provider,
+  `start`, and `seed --corpus issue-list-scale` at
   `CONTINUATION_ISSUES=178440` (The issue list's corpus at a count of issues, above); then
   `issues_rank_list_order` built again on the seeded template by its migration's own `create index
   concurrently`, after a checkpoint, its size and the build's milliseconds and WAL bytes in
@@ -4985,6 +4986,14 @@ script's header describes in full:
   preflight's expectations differ from `cost`.
 - `render MODE` is the submitter's: it prints the Job of that mode and touches no cluster. `help`
   prints the script's header.
+
+`cost` and `negative-control` measure in production's collation, libc `en_US.UTF-8`:
+`setup_stack` exports `LOADTEST_PG_LOCALE=en_US.UTF-8` (the stack's settings, above, say what
+`setup` does with it). The run reads `datcollate`, `datctype` and `datlocprovider` of `template1`
+before the seed, of `dispatch_seed` before the rank index build and of the reset's `dispatch`
+before timing, each into `collation-<database>.tsv` in the run's output prefix, and a database in
+another locale or provider ends the run with 4.
+`tests` keeps its own cluster, and `copy` reads the copy as it stands.
 
 `loadgen continuation-cost -url <Dispatch on loopback> -pg-file <file> -token-file <file> -caller
 <login> -log <Dispatch's access log> -out <dir> [-project <key>] [-expect-total <n>]
