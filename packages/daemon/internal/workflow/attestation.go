@@ -414,8 +414,19 @@ func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue reco
 	return err == nil && record.IssueMerged(pr), err
 }
 
+// onMain is whether task's work is already on main by either way R7 names: its own pull request
+// merged (ownPullRequestMerged), or the base of its branch holds its passed head, the ancestry the
+// read of the base answers (PlanTask.PassedHeadOnBase, kept only while that head still stands). It
+// is the workflow core's onMain (core/workflow's onMain) over the record's fields.
+func (e *Engine) onMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
+	if task.PassedHead != "" && task.PassedHeadOnBase == task.PassedHead {
+		return true, nil
+	}
+	return e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+}
+
 // inputDone is whether need holds no stopped merge (stoppedMergeVerifies): it is done, or its steps
-// passed and its own pull request merged, so it stands as merged, as the workflow core's gate reads
+// passed and its work is already on main, so it stands as merged, as the workflow core's gate reads
 // it (core/workflow's inputDone).
 func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, need record.PlanTask) (bool, error) {
 	if need.State == record.TaskDone {
@@ -424,7 +435,7 @@ func (e *Engine) inputDone(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if !need.State.StepsPassed() {
 		return false, nil
 	}
-	return e.ownPullRequestMerged(ctx, tx, issue, stored, need)
+	return e.onMain(ctx, tx, issue, stored, need)
 }
 
 // inputsDone is whether each task that task needs holds it no more (inputDone).
@@ -441,13 +452,13 @@ func (e *Engine) inputsDone(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return true, nil
 }
 
-// returnable is the tasks of failed that a failure can send back: each whose own pull request has
-// not merged (ownPullRequestMerged). Merged work stands, so no path of a failure returns it.
+// returnable is the tasks of failed that a failure can send back: each whose work is not already on
+// main (onMain). Work on main stands, so no path of a failure returns it (R7).
 func (e *Engine) returnable(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, failed []string) ([]string, error) {
 	var back []string
 	for _, id := range failed {
 		task, _ := stored.TaskOf(id)
-		merged, err := e.ownPullRequestMerged(ctx, tx, issue, stored, task)
+		merged, err := e.onMain(ctx, tx, issue, stored, task)
 		if err != nil {
 			return nil, err
 		}

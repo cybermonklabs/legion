@@ -384,6 +384,7 @@ go_test(
         "no_count_gates_test.go",
         "notice_writers_doc_test.go",
         "nul_test.go",
+        "on_main_by_base_test.go",
         "open_change_todo_test.go",
         "owe_leaves_place_test.go",
         "owed_entry_reviewer_round_by_task_test.go",
