@@ -624,7 +624,10 @@ docs/site/src/content/docs/dispatch/server/api-errors.md	no
 docs/site/src/content/docs/dispatch/server/backfills.md	no
 docs/site/src/content/docs/dispatch/server/background-loops.md	no
 docs/site/src/content/docs/dispatch/server/checking-a-deploy.md	no
-docs/site/src/content/docs/dispatch/server/ci-reconcile.md	no
+docs/site/src/content/docs/dispatch/server/ci-backfill.md	no
+docs/site/src/content/docs/dispatch/server/ci-intake.md	no
+docs/site/src/content/docs/dispatch/server/ci-repair.md	no
+docs/site/src/content/docs/dispatch/server/ci-results-repair.md	no
 docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md	no
 docs/site/src/content/docs/dispatch/server/converting-a-pre-mortem.md	no
 docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md	no

@@ -2308,12 +2308,11 @@ Without the client secret, Dispatch refuses a link start with `503 GITHUB_LINK_U
 
 `verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
 rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
-CI reconcile pass, which the App's key runs, records a `tester` or `architect` check run only from
-that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the CI
-record, as the listener does under its verdict App. Set this one to the listener's verdict
-App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `verdictAppId` is not
-given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
-reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
+merge window takes a `tester` or `architect` check run only from that App and no `legion-verdict`
+run from any App, as the listener records them under its verdict App. Set this one to the
+listener's verdict App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where
+`verdictAppId` is not given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict
+App.
 
 `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
 Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
@@ -4176,7 +4175,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
-| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's CI reconcile pass accepts the same App's `tester` and `architect` check runs as the listener. |
+| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's merge window takes the same App's `tester` and `architect` check runs as the listener. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
 | `clusterArn` | `<N>-cluster` | The ECS cluster. |
 | `executionRoleArn`, `executionRoleName` | `<N>-execution-role` | The execution role's ARN and name, which the read policies attach to: both or neither. |
