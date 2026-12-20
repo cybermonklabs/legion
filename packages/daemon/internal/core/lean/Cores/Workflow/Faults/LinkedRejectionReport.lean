@@ -21,9 +21,11 @@ reach), `tellLateReview`, `rejectedAttestation`, and `settleRound`'s silence aft
 on main: `recordMergedDefects`, `goesOnFailed`)
 and `settleRound` (`:446-467`) over those functions as parameters (`reportWith`, `settleRoundWith`) and `step` over its
 `report` (`stepRep`); over the copy's functions they are the copy's (`reportWith_copy`, `settleRoundWith_copy`,
-`stepRep_copy`), and the plant `stepWith` is `stepRep` over s2's. The fix's other changes (`settleAttestations`' and
-`pullRequestEvent`'s guards on a task whose own pull request merged to main) are left as the copy has them: they read
-only such a task, which `c` is not.
+`stepRep_copy`), and the plant `stepWith` is `stepRep` over s2's. `reportWith` also takes, as a parameter, the copy's
+reading that the report alone decides a review GitHub does not decide (INFRA-3570 spec v135; LEGION 2026-12-20 18:41Z),
+which s2 did not have: the plant decides no review by its report, so at `b1` it settles the round as s2 did. The fix's
+other changes (`settleAttestations`' and `pullRequestEvent`'s guards on a task whose own pull request merged to main) are
+left as the copy has them: they read only such a task, which `c` is not.
 
 On b66fed97 the plant's run from (b1) looped and did not stall: the stale-evidence rerun (a SHARED fix, LEGION
 2026-12-18 07:39Z) rejoined `c` after each fresh fail. #10082's settle left `c` waiting at its merge's gate on that fail
@@ -38,19 +40,17 @@ reviewer's report (`acts1`), closed by `Settle` and `AgentAvailable`.
   its read due (M4); the state keeps `Inv` and `Kept`.
 - `planted1_staleOwnEvidence`: that state is the configuration of the SHARED stall `StaleOwnEvidence`
   (`ProgressClose.lean`; after-cutover PR: stale evidence): `c`'s own evidence for `a` is the fail the planted rule
-  wrote, at `a`'s current passed head. The copy writes no such fail (`control_reviewRoundOpen`).
-- `refutes : ¬ ValidReportAdvances stepWith` (`run_refutes`, the statement with its cases read from doc.go): at `b1` the
-  linked pull request's rejection holds no input to return (`ReviewRejectRefused`, `b1_review_told`), so clause 36
-  (LEGION's reviewer tell of 2026-12-17 22:48Z) says the report tells the reviewer and opens the round, moving no task;
-  the plant writes the fail, ends the reviewer's run and opens no round. Until INFRA-3570's spec v129 R7 the plant was
-  refuted by guarantee 1 (`FactKeepsProgress`): the read's answer left `c` waiting at its gate on a fail of `a` with no
-  next move. R7 takes a failure of work on main as standing, and the copy's settle, which the plant shares, now moves
-  `c` on past that fail, so the planted run no longer stalls and progress no longer refutes it; the report rule does.
-- `control_reviewRoundOpen`: the copy's step on the reviewer's report writes no fail of `a`, tells the reviewer that
-  the failure is main's and opens the round (`tellRejection`, `openRound`), and leaves `c` idle at its review with its
-  report taken. On b66fed97 the round's notice was `c`'s next move (M7); #10082 has no round notice (a SHARED fix:
-  `NoticeOwed` has no `reviewRound`), so the copy's result is the configuration of the SHARED stall `ReviewRoundOpen`
-  (`ProgressClose.lean`), and the same fact refutes guarantee 1 for the copy's step (`Stalls`, `ProgressStalls.lean`).
+  wrote, at `a`'s current passed head. The copy writes no such fail (`control_movesOn`).
+- `refutes : ¬ ValidReportAdvances stepWith` (`run_refutes`, the statement with its cases read from doc.go): at `b1`
+  GitHub does not decide `c`'s review, `a` being on main (`ReviewOnMain`, `b1_review_onMain`), so R9's clause of a
+  review its report alone decides says the report tells the reviewer once that the linked request decides nothing and
+  moves `c` on (INFRA-3570 spec v135, "A review round"); the plant writes the fail, ends the reviewer's run and tells no
+  one. Until spec v135 the clause was clause 36 (LEGION's reviewer tell of 2026-12-17 22:48Z: tell and open the round),
+  and before R7 guarantee 1 (`FactKeepsProgress`).
+- `control_movesOn`: the copy's step on the reviewer's report writes no fail of `a`, tells the reviewer once on
+  `o/r#13` at `l1` that the request decides nothing, ends the reviewer's run passed and leaves `c` waiting at its next
+  step's gate on `a`'s pass (the core's row8_b1). Until spec v135 the copy opened the round and left `c` idle at its
+  review, the configuration of the SHARED stall `ReviewRoundOpen`; that stall no longer arises at `b1`.
 -/
 
 namespace Workflow.Faults.LinkedRejectionReport
@@ -194,10 +194,12 @@ theorem settleRoundWith_copy : settleRoundWith rejectedAttestation tellRejection
   rfl
 
 /-- `report` (`Step.lean:714-897`) over `attOf`, `tellLate` and `round` in place of `attestationOf`, `tellLateReview` and
-`settleRound` (`reportWith_copy`). -/
+`settleRound`, and over `decides` in place of its reading that the report alone decides the review (`githubDecides`
+false, INFRA-3570 spec v135 and LEGION 2026-12-20 18:41Z), which s2 did not have (`reportWith_copy`). -/
 def reportWith (attOf : State → Task → Row → Run → Report → Bool → Bool → List Attestation × String × String)
     (tellLate : Stepping → Nat → Int64 → Handoff → Row → Stepping)
     (round : Stepping → Nat → Row → Round → Core.Time → Handoff → Notice → StepRecord → Stepping)
+    (decides : State → Task → Bool)
     (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
   if r.returnTo < 0 then
@@ -359,7 +361,7 @@ def reportWith (attOf : State → Task → Row → Run → Report → Bool → B
     let (merged, st') := recordMergedDefects st t row r
     st := if merged then goesOnFailed st' ti carried ended worked
       else if onMain t && (namedFailed st'.s t row).length > 0 then returnWork st' ti 0 carried "" ended worked
-      else if !githubDecides st'.s t (attestedInputs st'.s t t.«at») then
+      else if decides st'.s t then
         moveOn (tellRequestOnMain st' t row «at») ti carried ended worked
       else round st' ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
@@ -378,7 +380,9 @@ where
 
 theorem reportWith_settleStep_copy : reportWith.settleStep = report.settleStep := rfl
 
-theorem reportWith_copy : reportWith attestationOf tellLateReview settleRound = report := by
+theorem reportWith_copy :
+    reportWith attestationOf tellLateReview settleRound (fun x u => !githubDecides x u (attestedInputs x u u.«at»)) =
+      report := by
   funext s at_ r
   unfold reportWith report
   rw [reportWith_settleStep_copy]
@@ -404,9 +408,10 @@ theorem stepRep_copy : stepRep report = step := by
   rfl
 
 /-- The planted step: the copy's step with s2's `attestationOf`, `tellLateReview`, `rejectedAttestation` and its
-silence after a rejection that returns nothing in place of the copy's. -/
+silence after a rejection that returns nothing in place of the copy's, and with no review its report alone decides, as
+at s2. -/
 def stepWith : State → Event → State × List Effect :=
-  stepRep (reportWith attestationOfS2 tellLateReviewS2 settleRoundS2)
+  stepRep (reportWith attestationOfS2 tellLateReviewS2 settleRoundS2 fun _ _ => false)
 
 /-! ## The state of row8-check.md's case (b1) -/
 
@@ -513,12 +518,13 @@ theorem planted1_waits (reaches : Notice → Prop) :
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by unfold planted1; inv_dec rank,
     by decide +kernel, .read (by decide +kernel) (by decide +kernel)⟩
 
-/-- At `b1` the reviewer's report is valid and current on an attesting plan, no late review, and the linked pull
-request's rejection holds no input to return (`ReviewRejectRefused`): the copy tells the reviewer and opens the round,
-whose effect (`roundOf`) is a round. -/
-theorem b1_review_told :
+/-- At `b1` the reviewer's report is valid and current on an attesting plan, no late review, and GitHub does not decide
+`c`'s review: `a`, the one input it attests, is on main (`githubDecidesOf` false; LEGION 2026-12-20 18:41Z), and the
+report names no failure that goes on or returns (`ReviewOnMain`). The report alone decides it: the copy moves `c` on and
+tells the reviewer once that the linked request decides nothing (`tellRequestOnMain`). -/
+theorem b1_review_onMain :
     Workflow.Valid b1 reviewerReport ∧ b1.attests = true ∧ ¬ LateReviewed b1 reviewerReport ∧
-    ReviewRejectRefused b1 200 reviewerReport ∧ (∃ g ∈ roundOf b1 200 reviewerReport, g.kind = EffectRound) := by
+    Workflow.ReviewOnMain b1 200 reviewerReport := by
   decide +kernel
 
 /-- The state the planted report leaves is the configuration of the SHARED stall `StaleOwnEvidence`
@@ -527,59 +533,75 @@ head, and `c`'s own evidence for `a` is a fail at `a`'s current passed head (`Fa
 that fail. -/
 theorem planted1_staleOwnEvidence : Close.StaleOwnEvidence planted1 := by decide +kernel
 
-/-- Clause 36 of `valid_report_advances` refutes s2's linked rule: where the rejection holds no input to return, the
-report's stepping before the settle holds the round's effect, which the settle keeps; the plant's answer holds no round. -/
+/-- The R9 clause of a review GitHub does not decide (`ReviewOnMain`, INFRA-3570 spec v135, "A review round") refutes
+s2's linked rule: the clause's stepping before the settle holds either a late review's report_step effect or the tell
+that the linked request decides nothing, a role message, and the settle keeps every effect of its stepping; the plant's
+answer holds neither, ending the reviewer's run on the fail of `a` its round wrote. -/
 theorem refutes : ¬ ValidReportAdvances stepWith := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
-    h36, -⟩ := h.at b1 200 reviewerReport
-  obtain ⟨hv, ha, hl, hR, g, hg, hgk⟩ := b1_review_told
-  obtain ⟨pre, hS, -, -, -, -, -, ⟨l, hsame, -⟩, -⟩ := h36 hv ha hl hR
-  obtain ⟨m, hm, -⟩ := MergedFailureFrames.kindsKept_settleAttestations pre
-  have hmem : unId g ∈ pre.effects.map unId := by
-    unfold Same at hsame
-    rw [hsame]
-    exact List.mem_map_of_mem (List.mem_append_left _ (List.mem_append_right _ hg))
-  obtain ⟨f, hf, hfe⟩ := List.mem_map.1 hmem
-  have hk : f.kind = EffectRound := (congrArg Effect.kind hfe).trans hgk
-  unfold Settles at hS
-  have hout : f ∈ (stepWith b1 (NewReport 200 reviewerReport)).2 := by
-    rw [hS]
-    show f ∈ (settleAttestations pre).effects
-    rw [hm]
-    exact List.mem_append_left _ hf
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -,
+    h37, -⟩ := h.at b1 200 reviewerReport
+  obtain ⟨hv, -, -, hR⟩ := b1_review_onMain
   have hkinds : (stepWith b1 (NewReport 200 reviewerReport)).2.map (·.kind) =
       [EffectEndStep, EffectReadInputs, EffectReadInputs] := (planted1_waits (fun _ => True)).1
-  have hin := List.mem_map_of_mem (f := (·.kind)) hout
-  rw [hkinds, hk] at hin
-  simp only [List.mem_cons, List.not_mem_nil, or_false] at hin
-  rcases hin with e | e | e <;> exact absurd e (by decide)
+  -- every effect of a stepping the plant's answer settles is among the answer's kinds
+  have key : ∀ (st : Stepping) (k : String), Settles st (stepWith b1 (NewReport 200 reviewerReport)) →
+      st.effects.any (·.kind == k) = true → k ∈ [EffectEndStep, EffectReadInputs, EffectReadInputs] := by
+    intro st k hS hany
+    obtain ⟨f, hf, hfk⟩ := List.any_eq_true.1 hany
+    obtain ⟨m, hm, -⟩ := MergedFailureFrames.kindsKept_settleAttestations st
+    unfold Settles at hS
+    have hout : f ∈ (stepWith b1 (NewReport 200 reviewerReport)).2 := by
+      rw [hS]
+      show f ∈ (settleAttestations st).effects
+      rw [hm]
+      exact List.mem_append_left _ hf
+    have hin := List.mem_map_of_mem (f := (·.kind)) hout
+    rw [hkinds] at hin
+    have e : f.kind = k := beq_iff_eq.1 hfk
+    rw [← e]
+    exact hin
+  rcases h37 hv hR with ⟨st, hS, -, -, -, -, -, l, recorded, hst, -, hrec⟩ | ⟨-, pre, hS, hpre⟩
+  · have e1 : (recorded.map unId).any (·.kind == EffectReportStep) = recorded.any (·.kind == EffectReportStep) := by
+      rw [List.any_map]; rfl
+    have e2 : ((reportStep b1 200 reviewerReport).map unId).any (·.kind == EffectReportStep) =
+        (reportStep b1 200 reviewerReport).any (·.kind == EffectReportStep) := by
+      rw [List.any_map]; rfl
+    have hr : recorded.any (·.kind == EffectReportStep) = true := by
+      unfold Same at hrec
+      rw [← e1, hrec, e2]
+      decide +kernel
+    have hk := key st EffectReportStep hS (by rw [hst]; simp only [List.any_append, hr, Bool.or_true])
+    exact absurd hk (by decide)
+  · have hm : pre.effects.any (·.kind == EffectRoleMessage) = true := by
+      rw [hpre]
+      decide +kernel
+    exact absurd (key pre EffectRoleMessage hS hm) (by decide)
 
 /-- The statement with its cases read from doc.go refuses it too. -/
 theorem run_refutes : ¬ ValidReportAdvancesRule stepWith := fun h =>
   refutes ((validReportAdvancesRule_iff _).1 h)
 
-/-- The control, restated for #10082: the copy's step (row 8 fixed) meets the first fact's contract; on the reviewer's
-report it writes no fail of `a`, tells the reviewer that the failure is main's (`tellRejection`, a role message), opens
-the round (`openRound`) and asks `a`'s read. `c` stays idle at its reviewing step, its run open and its report taken:
-the configuration of the SHARED stall `ReviewRoundOpen` (`ProgressClose.lean`). On b66fed97 the round's notice was its
-next move (M7); #10082 owes no round notice, so the copy's result leaves `c` with no next move, and the same fact is a
-control of that stall (`Stalls`, `ProgressStalls.lean`): it refutes guarantee 1 for the copy's step. -/
-theorem control_reviewRoundOpen :
+/-- The control: the copy's step meets the first fact's contract, and on the reviewer's report it writes no fail of
+`a`, tells the reviewer once, on the linked pull request at the head its review decided at (`o/r#13` at `l1`), that the
+request decides nothing, and ends the reviewer's run passed (the core's row8_b1). After the fact `c` waits at its next
+step's gate on `a`'s pass, and is in no configuration of the SHARED stall `ReviewRoundOpen`: since INFRA-3570 spec v135
+the report alone decides a review GitHub does not decide, so no round opens on the linked request. -/
+theorem control_movesOn :
     FactActs step 210 [] [] b1 [] acts1 ∧
-      (step b1 reported).2.map (·.kind) = [EffectRoleMessage, EffectRound, EffectReadInputs] ∧
-      copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictRead)] ∧
-      Close.ReviewRoundOpen copied1 (copied1.tasks.getD 1 default) ∧
-      Stalls.Stalls b1 acts1 210 [] [] (copied1.tasks.getD 1 default) :=
-  ⟨acts1_copy, by decide +kernel, by decide +kernel, by decide +kernel,
-    ⟨b1_inv, b1_kept, acts1_copy, by decide +kernel, by decide +kernel, by decide +kernel,
-      fun _ => Stalls.idle_other_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel)
-        (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)⟩⟩
+      (step b1 reported).2.any (·.kind == EffectRoleMessage) = true ∧
+      (step b1 reported).2.any (fun e => e.kind == EffectEndStep && e.step.result == ResultPassed) = true ∧
+      (step b1 reported).1.told.any (·.key == "L-7:3:c:1:0:o/r#13:l1") = true ∧
+      copied1.evidence.map (fun a => (a.task, a.verdict)) = [("a", VerdictPass)] ∧
+      (copied1.tasks.getD 1 default).wait = WaitAttestation ∧
+      ¬ Close.ReviewRoundOpen copied1 (copied1.tasks.getD 1 default) :=
+  ⟨acts1_copy, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel⟩
 
 /--
-info: 'Workflow.Faults.LinkedRejectionReport.b1_review_told' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.Faults.LinkedRejectionReport.b1_review_onMain' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms b1_review_told
+#guard_msgs in #print axioms b1_review_onMain
 /-- info: 'Workflow.Faults.LinkedRejectionReport.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes
 /-- info: 'Workflow.Faults.LinkedRejectionReport.run_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -591,10 +613,8 @@ info: 'Workflow.Faults.LinkedRejectionReport.planted1_staleOwnEvidence' depends 
 -/
 #guard_msgs in #print axioms planted1_staleOwnEvidence
 /--
-info: 'Workflow.Faults.LinkedRejectionReport.control_reviewRoundOpen' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
+info: 'Workflow.Faults.LinkedRejectionReport.control_movesOn' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms control_reviewRoundOpen
+#guard_msgs in #print axioms control_movesOn
 
 end Workflow.Faults.LinkedRejectionReport
