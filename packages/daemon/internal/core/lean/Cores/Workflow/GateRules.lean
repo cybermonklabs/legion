@@ -199,7 +199,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let merged := mergedFailure st.s t row
-  let rejected := (row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested) && !merged
+  let rejected := rowRejects st.s t row && !merged
   if !implements t && (!joinedCurrent settled.tasks t || mayRejoinAttester st.s t && (rejected || unreported row)) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t && !merged &&
@@ -256,9 +256,25 @@ inputs again whatever the row says. -/
 def MayRejoin (x : State) (t : Task) : Prop := mayRejoinAttester x t = true
 
 /-- doc.go line 658: that work failed or requested changes, and its failure is no failure of work on main that stood
-(`MergedRow`, R7). -/
+(`MergedRow`, R7). As the Go's settle reads it (`rowRejects`, INFRA-3570 spec v135, "A review round"): a fail verdict
+counts only where the report decides (a reviewer's only where `t`'s own work is on main), and a request for changes on
+GitHub only where GitHub decides the step for the inputs it attests, read on the settle's stepping `x`
+(`rowRejects_iff`). -/
 def WorkRejected (s x : State) (t : Task) : Prop :=
-  ((stepRow s t).verdict = VerdictFail ∨ (stepRow s t).decision.state = DecisionChangesRequested) ∧ ¬ MergedRow s x t
+  rowRejects x t (stepRow s t) = true ∧ ¬ MergedRow s x t
+
+theorem rowRejects_iff (x : State) (t : Task) (row : Row) :
+    rowRejects x t row = true ↔ row.verdict = VerdictFail ∧ (row.role = Reviewer → onMain t = true) ∨
+      row.decision.state = DecisionChangesRequested ∧ githubDecides x t (attestedInputs x t t.«at») = true := by
+  unfold rowRejects verdictOf
+  by_cases hR : row.role = Reviewer <;> by_cases hM : onMain t = true <;> simp [hR, hM, VerdictFail]
+
+/-- A row the settle reads as a rejection failed or requested changes. -/
+theorem rowRejects_parts {x : State} {t : Task} {row : Row} (h : rowRejects x t row = true) :
+    row.verdict = VerdictFail ∨ row.decision.state = DecisionChangesRequested := by
+  rcases (rowRejects_iff x t row).mp h with ⟨h1, -⟩ | ⟨h1, -⟩
+  · exact Or.inl h1
+  · exact Or.inr h1
 
 /-- doc.go lines 726-728: that step's row holds only the completion a rejoin kept (a completion, no Commit and no
 Record) and no reviewer's own approval decides it (`unreported`; LEGION's ruling (A), 2026-12-19 12:50:38Z). -/

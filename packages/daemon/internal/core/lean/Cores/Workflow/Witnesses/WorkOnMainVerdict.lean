@@ -234,8 +234,8 @@ theorem control_pass_beside_linked_request :
 
 theorem case_tester_fail_tells_once :
     outcome (step (start implTest Tester "t" default [] true true) testFail) =
-      { moved [(ResultFailed, 0)] 2 TaskPassed with defects := [("m", Tester, "m1")], told := [ownTold],
-                                                     tells := [("t", ownFailTell)] } := by
+      { moved [(ResultFailed, 0)] 2 TaskPassed with defects := [("m", Tester, "m1")],
+          told := ["L-7:3:m:tester:1:0:task m's pull request:m1"], tells := [("t", ownFailTell)] } := by
   decide +kernel
 
 theorem control_tester_fail_tells_once :
@@ -352,8 +352,9 @@ theorem case_none_integration_beside_approval :
 Go's `TestAReviewOfWorkOnMainPassesAtItsReportsHead` (spec v135, "A review round": "The report of the step's agent
 moves the commit that the review step read to the head at which the agent reported"): `m`'s reviewer passes at `m1`
 beside an approval of `m0`, and its run ends at `m1` and `m`'s joined head is `m1` (`endingOf`, `passAttested`). The
-control is the round of work not on main, which GitHub still decides, approved at `m1`, the head its reviewer reports
-at with no verdict. -/
+control is the same approval at `m0` on work not on main, which GitHub still decides: the reviewer's completion at `m1`
+meets a round stuck on the approval set aside, and ends nothing. The fault the case catches is the approval's head
+written over the report's for work on main. -/
 
 /-- The commit each end of `m`'s run names, and `m`'s joined head. -/
 def endedAt (out : State × List Effect) : List String × String :=
@@ -366,8 +367,8 @@ theorem case_review_passes_at_report_head :
   decide +kernel
 
 theorem control_review_passes_at_report_head :
-    endedAt (step (start implReview Reviewer "v" (decision DecisionApproved "m1") [] true false) (review "")) =
-      (["m1"], "m1") := by
+    endedAt (step (start implReview Reviewer "v" (decision DecisionApproved "m0") [] true false) (review "")) =
+      ([], "m1") := by
   decide +kernel
 
 /-! ## An approved review with a fail verdict is taken as with none
