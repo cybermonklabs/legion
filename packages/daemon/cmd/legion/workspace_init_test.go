@@ -40,25 +40,15 @@ const winitRepo = "acme/widgets"
 // `workspace` path shadows the package where the clone is checked.
 const winitHelper = workspace.GitHubCredentialHelper
 
-// fakeJJ is the jj first on the issue volume's PATH. It records every invocation as one line,
-// "<WINIT_TAG> <argv>" without the runner's leading --config pin, and runs the real jj with that
-// pin and with WINIT_GIT_STARTER=jj, which each git that jj starts records (fakeGit) — with
-// WINIT_HOLD set, the `jj git init --colocate` that completes the directly filled clone
-// opens the directory's `release` fifo, writes its pid to its `held` fifo, waits on `release` until
-// the test closes its end there, and exits without initializing. A fresh provisioning's first jj
-// command is that init, so a process held there is mid-provisioning. With WINIT_CUT_CHECKOUT set,
-// `jj sparse reset` runs that stand-in script instead of the real jj, to simulate a checkout that
-// was cut short. Both are empty for every other case.
+// fakeJJ is the jj first on the issue volume's PATH. It records every invocation with a leading
+// space, without the runner's --config pin, and runs the real jj with that pin and with
+// WINIT_GIT_STARTER=jj, which each git that jj starts records (fakeGit). With WINIT_CUT_CHECKOUT
+// set, `jj sparse reset` runs that stand-in script instead of the real jj, to simulate a checkout
+// that was cut short. That variable is empty for every other case.
 const fakeJJ = `#!/bin/sh
 pin=
 case "$1" in --config=*) pin=$1; shift ;; esac
-printf '%s %s\n' "$WINIT_TAG" "$*" >> "$WINIT_JJ_LOG"
-if [ -n "$WINIT_HOLD" ] && [ "$1 $2 $3" = "git init --colocate" ]; then
-	exec 3< "$WINIT_HOLD/release"
-	printf '%s' "$$" > "$WINIT_HOLD/held"
-	read _ <&3
-	exit 1
-fi
+printf ' %s\n' "$*" >> "$WINIT_JJ_LOG"
 if [ -n "$WINIT_CUT_CHECKOUT" ] && [ "$1 $2" = "sparse reset" ]; then
 	exec "$WINIT_CUT_CHECKOUT" "$@"
 fi
@@ -193,8 +183,6 @@ func newIssueVolume(t *testing.T) *issueVolume {
 		"WINIT_CREDENTIAL_LOG": v.credentialLog,
 		"WINIT_FETCH_FAILURES": "",
 		"WINIT_FETCH_SLEEP":    "",
-		"WINIT_TAG":            "",
-		"WINIT_HOLD":           "",
 		"WINIT_CUT_CHECKOUT":   "",
 		"WINIT_GIT_CONFIG_LOG": "",
 		"WINIT_GIT_STARTER":    "",
@@ -544,7 +532,7 @@ func logLines(t *testing.T, path string) []string {
 	return strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
 }
 
-// jjCalls is every jj invocation the volume's PATH saw, "<tag> <argv>" each.
+// jjCalls is every jj invocation the volume's PATH saw, with a leading space on each line.
 func (v *issueVolume) jjCalls(t *testing.T) []string { return logLines(t, v.jjLog) }
 
 // codegraphCalls is every codegraph invocation the volume's PATH saw, one argv per line; nil
@@ -837,7 +825,7 @@ func TestWorkspaceInitProvisionsTheIssueWorkspace(t *testing.T) {
 	t.Parallel()
 	v := newIssueVolume(t).withRemote(t, "main")
 
-	p := v.start(t, "", "LEGION-42")
+	p := v.start(t, "LEGION-42")
 	code, printed := p.wait(t)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, p.stderr.String())
@@ -1206,20 +1194,15 @@ type initProcess struct {
 // lockedBuffer is a process's stderr, readable while the process still writes it.
 type lockedBuffer = testlog.Buffer
 
-// start runs workspace-init for issue as a separate process whose jj invocations carry tag, in
-// its own process group so a test can kill it with whatever it spawned.
-func (v *issueVolume) start(t *testing.T, tag, issue string, env ...string) *initProcess {
+// start runs workspace-init for issue as a separate process in its own process group so a test
+// can kill it with whatever it spawned.
+func (v *issueVolume) start(t *testing.T, issue string) *initProcess {
 	t.Helper()
 	p := &initProcess{lines: make(chan string, 16)}
 	p.cmd = exec.Command(legionCopy(t), append([]string{"workspace-init"}, v.args(issue)...)...)
 	overrides := maps.Clone(v.env)
 	overrides[testMainEnv] = "1"
-	overrides["WINIT_TAG"] = tag
 	overrides[provisionTokenFileEnv] = v.token
-	for _, entry := range env {
-		name, value, _ := strings.Cut(entry, "=")
-		overrides[name] = value
-	}
 	// The process under test runs the real git and jj, so it starts from fixtureenv.Isolated, as
 	// the test's own fixtures do, and the volume's overrides come after and win.
 	p.cmd.Env = fixtureenv.Isolated(t.TempDir())
@@ -1281,87 +1264,6 @@ func (p *initProcess) wait(t *testing.T) (code int, rest []string) {
 		t.Fatalf("wait for workspace-init: %v", err)
 	}
 	return p.cmd.ProcessState.ExitCode(), rest
-}
-
-// holder starts `provision` for LEGION-42 and returns once it is held inside its first jj command,
-// the shared clone's init (fakeJJ's WINIT_HOLD), where it stays until the test ends. That jj leads a
-// process group of its own (procgroup.Configure), which no kill of workspace-init reaches, so the
-// test holds the one writing end of the jj's `release` fifo (O_RDWR opens a fifo without waiting for
-// a reader) and the hold ends when that end closes: in holder's cleanup, which runs once start's has
-// ended workspace-init and waits, where /proc shows it, until the jj has exited; or as the kernel
-// closes it, when the test binary dies first.
-func (v *issueVolume) holder(t *testing.T) *initProcess {
-	t.Helper()
-	hold := t.TempDir()
-	for _, fifo := range []string{"held", "release"} {
-		if err := syscall.Mkfifo(filepath.Join(hold, fifo), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	release, err := os.OpenFile(filepath.Join(hold, "release"), os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	jj := 0
-	t.Cleanup(func() {
-		_ = release.Close()
-		if jj == 0 {
-			return
-		}
-		script := filepath.Join(v.bin, "jj")
-		testwait.WithinPolling(t, testwait.Bounded(t, 1<<60, 30*time.Second), testwait.Poll, "the held jj to exit", func() bool {
-			cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(jj) + "/cmdline")
-			return err != nil || !strings.Contains(string(cmdline), script)
-		})
-	})
-	p := v.start(t, "first", "LEGION-42", "WINIT_HOLD="+hold)
-	held := fifo(t, filepath.Join(hold, "held"), os.O_RDONLY, p)
-	if jj, err = strconv.Atoi(held); err != nil {
-		t.Fatalf("the held jj wrote %q to its held fifo, want its pid", held)
-	}
-	return p
-}
-
-// fifo opens one end of a fifo — which blocks until the holder opens the other — reads it to EOF
-// when reading, and closes it, bounded by the test binary's deadline less 30 s and by the holder's
-// staying alive and printing no line but its step lines (stepLine), which a provision prints as
-// each step before the hold ends.
-func fifo(t *testing.T, path string, flag int, holder *initProcess) string {
-	t.Helper()
-	type opened struct {
-		read []byte
-		err  error
-	}
-	done := make(chan opened, 1)
-	go func() {
-		var result opened
-		file, err := os.OpenFile(path, flag, 0)
-		if err == nil {
-			if flag == os.O_RDONLY {
-				result.read, err = io.ReadAll(file)
-			}
-			_ = file.Close()
-		}
-		result.err = err
-		done <- result
-	}()
-	deadline := time.After(testwait.Bounded(t, 1<<60, 30*time.Second))
-	for {
-		select {
-		case result := <-done:
-			if result.err != nil {
-				t.Fatalf("%s: %v", path, result.err)
-			}
-			return string(result.read)
-		case line, ok := <-holder.lines:
-			if ok && stepLine.MatchString(line) {
-				continue
-			}
-			t.Fatalf("the holder printed %q (open: %v) before reaching %s; stderr %q", line, ok, path, holder.stderr.String())
-		case <-deadline:
-			t.Fatalf("nothing opened the other end of %s before the test binary's deadline", path)
-		}
-	}
 }
 
 // holdsNoToken fails when any file under dir contains the provisioning token.

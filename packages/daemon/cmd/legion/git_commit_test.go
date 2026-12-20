@@ -108,8 +108,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 		// fifo, when it is not empty, runs the command under bash with ` <(printf %s <fifo>)`
 		// after args.
 		fifo string
-		// env is the session's variables, the session pair where it is nil.
-		env []string
 		// commits is whether git alone commits, and lines what the wrapper adds then.
 		commits bool
 		lines   []string
@@ -203,9 +201,6 @@ func TestGitWrapperTrailerAgreesWithGitOnEveryMessageForm(t *testing.T) {
 				tc.files(t, dir)
 			}
 			env := trailerEnv(t, trailerPath(git), session...)
-			if tc.env != nil {
-				env = trailerEnv(t, trailerPath(git), tc.env...)
-			}
 			args := make([]string, len(tc.args))
 			for i, arg := range tc.args {
 				args[i] = strings.ReplaceAll(arg, "{files}", dir)
