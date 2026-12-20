@@ -285,7 +285,8 @@ export class ConversationPage {
    *  compaction case's own row is found by its frame (`frameCompactions`). */
   recordsReference = false;
   /** `main`'s view of the same sessions, beside this one (`--main-web`): it opens each session
-   *  once this page has opened it, and clears its capture whenever this page does. */
+   *  once this page has opened it, and `clearCapture` clears its capture with this page's; a
+   *  navigation of either page clears that page's own capture alone. */
   beside: ConversationPage | undefined;
   /** On `main`'s view, each report its phases recorded: the drawing the head's view is judged
    *  against, which the run writes for a person to read. */

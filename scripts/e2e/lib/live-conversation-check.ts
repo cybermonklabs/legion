@@ -1,4 +1,6 @@
 import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   AGENT_STREAM_SOURCE_HEADING_SUFFIX,
   type AgentStreamToolKind,
@@ -32,10 +34,11 @@ import {
   type DrawnRow,
   displayRecordsWanted,
   frameCompactions,
-  type MainReference,
   mainCompactions,
+  type Observed,
   PAGE_ROWS,
   type PageRecord,
+  type PageRow,
   pageProblems,
   pageUnjudgedWords,
   type RecordedPage,
@@ -1104,21 +1107,13 @@ export function assess(
   };
 }
 
-export type Result = {
-  count: number;
+export type Result = Observed & {
   index: number;
-  source: boolean;
-  /** The conditions of the case's own check its row fails, where it fails it (`source`). */
-  misses?: string[];
-  wireKeys: string[];
-  transport: boolean;
   domId?: string;
   dispatchKey?: string;
   bodyLength?: number;
   openedFromFolded?: boolean;
   domDigest?: string;
-  /** Each row taken for the case, in the order the page draws them. */
-  rows: DrawnRow[];
   /** Why the rows drawn of the case's carriers (`Check.carriers`) fail it, by `carrierProblems`. */
   carried?: string[];
   /** For a picture case on the head, whether its row drew each picture's bytes. */
@@ -1210,6 +1205,57 @@ export type Report = {
   page?: RecordedPage;
   failures: string[];
 };
+
+/** The line of the run's log that shows a pair of rows whose words are not compared. */
+function unjudgedLine(
+  { phase, kind }: Pick<Report, "phase" | "kind">,
+  { when, row, of, main, head }: UnjudgedWords
+): string {
+  const side = ({ frame, words }: UnjudgedWords["main"]) =>
+    `${frame ?? "no frame"} ${JSON.stringify(words)}`;
+  return `Words not compared: ${phase} / ${kind}, ${when}, row ${row} of ${of}: main ${side(main)} | head ${side(head)}`;
+}
+
+/**
+ * The lines of the run's log for a case's report: its verdict, with `expectation` beside it, each
+ * failure, each check of its own that `main`'s view fails the same way (`mainFailsToo`), each
+ * failure of an observation `main`'s view drew otherwise meanwhile (`notJudged`), and each pair
+ * whose words the run did not compare (`unjudgedLine`).
+ */
+export function reportLines(item: Report, expectation: string): string[] {
+  return [
+    `${item.verdict ?? "FAIL"} ${item.phase} / ${item.kind}${expectation}`,
+    ...item.failures.map((failure) => `  ${failure}`),
+    ...(item.mainFailsToo ?? []).map((both) => `  main fails this check too: ${both}`),
+    ...(item.notJudged ?? []).map((failure) => `  not judged, main's view held still: ${failure}`),
+    ...(item.wordsNotCompared ?? []).map((pair) => unjudgedLine(item, pair)),
+  ];
+}
+
+/** The failure of a Pi mode's case drawn at or above a case whose `message_end` the journal
+ *  ended before its own (`Check.nativeOrder`). */
+const nativeOrderReversed = "native message_end order reversed against";
+
+/**
+ * The checks of a case whose failure the session's records decide, which both views read, rather
+ * than what one page draws: a Pi mode's `message_end` order against its rows' order, which the
+ * records decide where both pages draw those rows alike. No page-level check of order or place
+ * is one of them.
+ */
+const recordChecks: readonly string[] = [nativeOrderReversed];
+
+/**
+ * The failures of the head's report of a case (`head`) of a check the records decide
+ * (`recordChecks`) that `main`'s report of the same case (`main`) holds identically: the same
+ * check of the same journal rows in the same order. Beside `main`'s view they are set apart,
+ * beside the case's own conditions that `main`'s row fails too (`mainFailsToo`).
+ */
+export function sharedRecordFailures(head: readonly string[], main: readonly string[]): string[] {
+  return head.filter(
+    (failure) =>
+      recordChecks.some((check) => failure.includes(`: ${check} `)) && main.includes(failure)
+  );
+}
 
 /** The failure of a case's own check of its drawn row: its frame's shape, its source and its
  *  rendered content. */
@@ -1387,29 +1433,29 @@ export function historyProbeExcused(page: Omit<HistoryProbeRecord, "session">): 
   );
 }
 
+/** The failures of a view's own report that say it saw nothing to judge: no frame of a case, no
+ *  journal row of it, or no observation. */
+const unseen = ["no matching frame", "no native journal witness", ": no observation"];
+
 /**
  * Why `main`'s view of the same sessions (`view`) cannot stand as the drawing the head's view is
  * judged against: each console error of its page, each line of its Dispatch's log (`log`) that
  * refuses or fails what was asked of it (`dispatchLogRefusals`), and each failure of its own
- * reports that says it saw nothing to draw, rather than that `main` breaks the baseline's
- * expectation of what it drew.
+ * reports that says it saw nothing to draw (`unseen`) or never settled, rather than that `main`
+ * breaks the baseline's expectation of what it drew.
  */
 export function mainViewFailures(
   view: Pick<ConversationPage, "errors" | "recorded">,
   log: string
 ): string[] {
-  const unseen = [
-    "no matching frame",
-    "no native journal witness",
-    ": no observation",
-    "observation did not settle",
-  ];
   return [
     ...view.errors.map((error) => `main's view: ${error}`),
     ...dispatchLogRefusals(log).map((line) => `main's Dispatch's log refused or failed: ${line}`),
     ...view.recorded.flatMap(({ phase, kind, failures }) =>
       failures
-        .filter((failure) => unseen.some((words) => failure.includes(words)))
+        .filter((failure) =>
+          [...unseen, "observation did not settle"].some((words) => failure.includes(words))
+        )
         .map((failure) => `main's view: ${phase} / ${kind}: ${failure}`)
     ),
   ];
@@ -1422,12 +1468,71 @@ export type RunProof =
   | "reference recorded"
   | "head passed";
 
+/** A run's verdict: what it proves, that the head's view drew otherwise than `main`'s, that a
+ *  control failed as its table names (`Control`), or that the run proves nothing. */
+export type Verdict =
+  | RunProof
+  | "drawn otherwise than main"
+  | "control failed as expected"
+  | "invalid proof";
+
+const exitCodes: Record<Verdict, number> = {
+  "drawn as main draws": 0,
+  "reference recorded": 0,
+  "head passed": 0,
+  "negative control proved": 1,
+  "drawn otherwise than main": 1,
+  "invalid proof": 2,
+  "control failed as expected": 3,
+};
+
+/** A control of a step (`--control`): its patch, and the verdict and the failure of one case
+ *  (`<phase> / <kind>`) a run of the patched web must end with. */
+export type Control = {
+  name: string;
+  patch: string;
+  verdict: Verdict;
+  case: string;
+  failure: string;
+};
+
+/** The controls of c-old-clients step 1, by name. */
+export const OLD_CLIENTS_CONTROLS = join(
+  import.meta.dir,
+  "..",
+  "testdata",
+  "old-clients-step1-controls.json"
+);
+
+/** The control `name` of the table at `path` (`OLD_CLIENTS_CONTROLS`), or why there is none. */
+export async function readControl(path: string, name: string): Promise<Control> {
+  const table = fields(JSON.parse(await readFile(path, "utf8")));
+  const { patch, verdict, case: named, failure } = fields(table[name]);
+  if (
+    typeof patch !== "string" ||
+    typeof verdict !== "string" ||
+    !(verdict in exitCodes) ||
+    typeof named !== "string" ||
+    typeof failure !== "string"
+  ) {
+    throw new Error(
+      `--control names one of ${Object.keys(table).join(", ")}, the controls ${path} holds`
+    );
+  }
+  return { name, patch, verdict: verdict as Verdict, case: named, failure };
+}
+
 /**
  * A run's verdict and exit status: what it proves (`proves`) where every case passed, it holds no
  * failure of its own (`failures`), and its page logged no browser error, or only the history
  * probe's answers that `historyProbeExcused` excuses where the run may hold them (`excused`).
- * Beside `main`'s view (`main`), each reason that view cannot stand (`mainViewFailures`) is one
- * more failure. `failures` comes back with those reasons added.
+ * Beside `main`'s view (`main`), each reason that view cannot stand (`mainViewFailures`, its
+ * Dispatch's log read as empty where the run stopped before it read it) is one more failure, and
+ * a head whose cases fail where the run saw all it judged is drawn otherwise than `main`; a read
+ * `main`'s view drew otherwise meanwhile (`MAIN_HELD`) or a case that saw nothing (`unseen`)
+ * leaves the run invalid. A control's run (`control`) passes only with the verdict and the failure
+ * of its case its table names, and is invalid otherwise. `failures` comes back with those reasons
+ * added.
  */
 export function runVerdict({
   cases,
@@ -1436,29 +1541,55 @@ export function runVerdict({
   excused,
   main,
   proves,
+  control,
 }: {
   cases: readonly Report[];
   failures: readonly string[];
   browserErrors: readonly string[];
   excused?: Omit<HistoryProbeRecord, "session" | "errors">;
-  main?: { view: Pick<ConversationPage, "errors" | "recorded">; log: string };
+  main?: { view: Pick<ConversationPage, "errors" | "recorded">; log: string | undefined };
   proves: RunProof;
-}): { verdict: RunProof | "invalid proof"; exitCode: number; failures: string[] } {
-  const all = [...failures, ...(main === undefined ? [] : mainViewFailures(main.view, main.log))];
+  control?: Control;
+}): { verdict: Verdict; exitCode: number; failures: string[] } {
+  const all = [
+    ...failures,
+    ...(main === undefined ? [] : mainViewFailures(main.view, main.log ?? "")),
+  ];
   const browserHeld =
     excused === undefined
       ? browserErrors.length === 0
       : historyProbeExcused({ errors: [...browserErrors], ...excused });
-  const valid =
-    cases.length > 0 &&
-    cases.every((item) => item.failures.length === 0) &&
-    browserHeld &&
-    all.length === 0;
-  const verdict = valid ? proves : "invalid proof";
+  const failed = cases.filter((item) => item.failures.length > 0);
+  const drawnOtherwise =
+    main !== undefined &&
+    failed.every(
+      (item) =>
+        item.kind !== MAIN_HELD &&
+        !item.failures.some((failure) => unseen.some((words) => failure.includes(words)))
+    );
+  const verdict: Verdict =
+    cases.length === 0 || !browserHeld || all.length > 0
+      ? "invalid proof"
+      : failed.length === 0
+        ? proves
+        : drawnOtherwise
+          ? "drawn otherwise than main"
+          : "invalid proof";
+  if (control === undefined) return { verdict, exitCode: exitCodes[verdict], failures: all };
+  const named = cases.some(
+    (item) =>
+      `${item.phase} / ${item.kind}` === control.case && item.failures.includes(control.failure)
+  );
+  if (verdict === control.verdict && named) {
+    return { verdict: "control failed as expected", exitCode: 3, failures: all };
+  }
   return {
-    verdict,
-    exitCode: verdict === "invalid proof" ? 2 : verdict === "negative control proved" ? 1 : 0,
-    failures: all,
+    verdict: "invalid proof",
+    exitCode: 2,
+    failures: [
+      ...all,
+      `the control ${control.name} (${control.patch}) did not end ${control.verdict} with ${control.case}: ${control.failure}`,
+    ],
   };
 }
 
@@ -1974,8 +2105,15 @@ export function earlierTurnsCases(
 /** What `checkPhase` takes of a phase. */
 type PhaseOptions = Parameters<typeof preparePhase>[0];
 
-/** The drawing a phase is judged against: each case's record (`take`) and the page's. */
-type Drawing = Pick<MainReference, "take" | "takePage">;
+/** The drawing a phase is judged against: each case's record, or why it holds none (`take`), the
+ *  page's (`takePage`), and whether it is drawn from this run's own frames (`sameFrames`), as
+ *  `main`'s view beside this one draws the same sessions, so that each row must carry the frame
+ *  `main`'s row of the same order carries. */
+type Drawing = {
+  take: (phase: string, check: Pick<Check, "kind" | "operation">) => ReferenceCase | string;
+  takePage: (phase: string) => RecordedPage | undefined;
+  sameFrames: boolean;
+};
 
 /** The report a phase beside `main`'s view adds where `main`'s view drew otherwise once the
  *  head's had been read: a timing failure of the two reads, not a fault of the head's view. */
@@ -2004,22 +2142,18 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
     reference: {
       take: (_phase, check) => byCase.get(check) ?? "main's view recorded no such case",
       takePage: () => drawing.page,
+      sameFrames: true,
     },
   });
   const through = options.pages === undefined ? "" : " and its pages";
   const held: string[] = [];
   const heldWhen = new Set<string>();
   const stillDrawn = async (when: string, transport: "frame" | "replay", page: PageRecord) => {
-    const again = await mainRun.pageNow(transport);
-    if (JSON.stringify(again) === JSON.stringify(page)) return;
-    const longer = again.rows.length > page.rows.length ? again.rows : page.rows;
-    const at = longer.findIndex(
-      (_, index) => JSON.stringify(again.rows[index]) !== JSON.stringify(page.rows[index])
-    );
-    const what = at < 0 ? "its Send rows" : `row ${at + 1} of the page, ${longer[at]?.id},`;
+    const change = heldChange(page, await mainRun.pageNow(transport));
+    if (change === undefined) return;
     heldWhen.add(when);
     held.push(
-      `${when}: main's view drew ${what} otherwise after it was recorded, so the two views were not read as one`
+      `${when}: once recorded, main's view drew ${change}, so the two views were not read as one`
     );
   };
   await mainRun.live();
@@ -2037,8 +2171,9 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
   if (mainReplay !== undefined && headReplay !== undefined && replayed !== undefined) {
     await stillDrawn(`reload replay${through}`, "replay", replayed);
   }
-  main.recorded.push(...mainRun.report());
-  const reports = headRun.report(heldWhen);
+  const mainReports = mainRun.report();
+  main.recorded.push(...mainReports);
+  const reports = headRun.report(heldWhen, mainReports);
   if (held.length > 0) {
     reports.push({
       baseline: "shown",
@@ -2049,6 +2184,38 @@ export async function checkPhase(options: PhaseOptions): Promise<Report[]> {
     });
   }
   return reports;
+}
+
+/** What of a page row `main`'s view draws that a read of it again compares (`heldChange`): not
+ *  the frames the row is read against, whose times move with a newer frame of an unchanged row. */
+const drawnOf: [string, (row: PageRow) => unknown][] = [
+  ["another style", ({ style }) => style],
+  ["another source heading", ({ source }) => source],
+  ["other words", ({ words }) => words.drawn],
+];
+
+/**
+ * The first row `main`'s view drew otherwise when its page was read again (`again`) than when it
+ * was recorded (`page`), Send rows apart, and what it drew otherwise: undefined where it drew the
+ * same rows in the same order, styles, headings and words.
+ */
+export function heldChange(page: PageRecord, again: PageRecord): string | undefined {
+  for (const [what, before, after] of [
+    ["row", page.rows, again.rows],
+    ["Send row", page.sends, again.sends],
+  ] as const) {
+    for (let at = 0; at < Math.max(before.length, after.length); at++) {
+      const was = before[at];
+      const now = after[at];
+      const which = `${what} ${at + 1} of the page`;
+      if (was === undefined) return `${which}, ${now?.id}, which it had not drawn`;
+      if (now === undefined) return `no ${which}, which it had drawn as ${was.id}`;
+      if (now.id !== was.id) return `${which} as ${now.id}, which it had drawn as ${was.id}`;
+      const otherwise = drawnOf.find(([, of]) => of(now) !== of(was));
+      if (otherwise !== undefined) return `${which}, ${was.id}, in ${otherwise[0]}`;
+    }
+  }
+  return undefined;
 }
 
 /** A phase judged by one view (`preparePhase`), its observations in order. */
@@ -2074,8 +2241,10 @@ type PhaseRun = {
   replay: () => Promise<Observation | undefined>;
   pageNow: (transport: "frame" | "replay") => Promise<PageRecord>;
   /** The reports; each failure of an observation in `held`, which `main`'s view drew otherwise
-   *  once this view had been read, is kept as not judged (`Report`'s `notJudged`). */
-  report: (held?: ReadonlySet<string>) => Report[];
+   *  once this view had been read, is kept as not judged (`Report`'s `notJudged`), and each
+   *  failure of a check the records decide that `main`'s reports (`main`) hold identically is
+   *  set apart (`sharedRecordFailures`). */
+  report: (held?: ReadonlySet<string>, main?: readonly Report[]) => Report[];
 };
 
 async function preparePhase({
@@ -2121,8 +2290,8 @@ async function preparePhase({
    */
   journalLine?: (rows: TranscriptRow[]) => (frameId: string) => number | undefined;
   /**
-   * `main`'s own drawing of the same sessions (`MainReference`): each case is judged against what
-   * `main`'s view drew of it (`referenceProblems`), not against its baseline expectation.
+   * `main`'s own drawing of the same sessions: each case is judged against what `main`'s view
+   * drew of it (`referenceProblems`), not against its baseline expectation.
    */
   reference?: Drawing;
   /**
@@ -2335,12 +2504,15 @@ async function preparePhase({
       restyled: check !== undefined && drawnAsEvent(check, baseline, olderWeb),
       modelWords: modelWordsOf(check),
       placed: placedByMain(index),
+      sameFrames: reference?.sameFrames === true,
     });
   };
   // Every row of the page, taken by a case or not, in a run that records `main`'s drawing and in a
   // run judged against it, which pairs those rows with the rows `main`'s web drew of the same page.
   const keepsPage = reference !== undefined || view.recordsReference;
   const recordedPage = reference?.takePage(phase);
+  const pageAgainst = (page: PageRecord, wanted: PageRecord) =>
+    pageProblems(page, wanted, reference?.sameFrames === true);
   const inspect = async (
     transport: "frame" | "replay",
     wanted: readonly Baseline[] = expected,
@@ -2467,16 +2639,18 @@ async function preparePhase({
                 (selected[index]?.row || selected[index]?.hook) &&
                 judge(when, result, index, wanted).length > 0
             ) ||
-              (wantedPage !== undefined && pageProblems(page, wantedPage).length > 0))
+              (wantedPage !== undefined && pageAgainst(page, wantedPage).length > 0))
           ) {
             settledAt = undefined;
             return undefined;
           }
           // Omitted cases have no arrival to wait for. Give them one collective observation
           // window after the ordinary controls settle, then require the same result on replay.
+          // `main`'s view, which waits for no row, waits for a frame it captured to be drawn too.
           const projection = JSON.stringify([
             results.map(({ domId, domDigest, wireKeys }) => [domId, domDigest, wireKeys]),
             ...(keepsPage ? [page] : []),
+            ...(view.recordsReference ? [view.frames.length] : []),
           ]);
           const now = performance.now();
           if (settledAt === undefined || projection !== previous) {
@@ -2505,7 +2679,7 @@ async function preparePhase({
                 ? [check.kind]
                 : [];
             }),
-            ...(wantedPage !== undefined && pageProblems(page, wantedPage).length > 0
+            ...(wantedPage !== undefined && pageAgainst(page, wantedPage).length > 0
               ? [PAGE_ROWS]
               : []),
           ];
@@ -2618,7 +2792,7 @@ async function preparePhase({
         12000,
         view.signal
       ),
-    report: (held = new Set()) => {
+    report: (held = new Set(), main) => {
       const live = liveObservation;
       if (live === undefined) throw new Error(`${phase}: the live observation was never made`);
       const liveEarlier = liveEarlierTurns;
@@ -2828,6 +3002,10 @@ async function preparePhase({
         const id = cases[index]?.id;
         return { ...chosen, id: typeof id === "string" ? id : chosen.row && id?.(chosen.row) };
       });
+      const journalId = (index: number) => {
+        const row = selected[index]?.row;
+        return row === undefined ? "none" : (nativeWitness(row).id ?? `at line ${row.line}`);
+      };
       for (const [label, key, observed] of [
         ["before reload", "beforeReload", live.results],
         ["after reload", "afterReload", replay?.results ?? []],
@@ -2869,7 +3047,7 @@ async function preparePhase({
           const previous = nativeOrder[index - 1];
           if (previous && previous.shown >= current.shown) {
             reports[current.index]?.failures.push(
-              `${label}: native message_end order reversed against ${cases[previous.index]?.kind}`
+              `${label}: ${nativeOrderReversed} ${cases[previous.index]?.kind}, whose journal row ${journalId(previous.index)} ended before ${journalId(current.index)}`
             );
           }
         }
@@ -2904,6 +3082,18 @@ async function preparePhase({
             );
           }
         }
+      }
+      // Beside `main`'s view, a failure of a check the records decide that `main`'s report of the
+      // case holds identically is no fault of this web, as the case's own conditions that `main`'s
+      // row fails too are not.
+      for (const [index, report] of reports.entries()) {
+        const shared = sharedRecordFailures(report.failures, main?.[index]?.failures ?? []);
+        if (shared.length === 0) continue;
+        report.failures = report.failures.filter((failure) => !shared.includes(failure));
+        report.mainFailsToo = [
+          ...(report.mainFailsToo ?? []),
+          ...shared.map((failure) => `main: ${failure} | head: ${failure}`),
+        ];
       }
       if (!live.settled || !replay?.settled) {
         reports.push({
@@ -2975,11 +3165,11 @@ async function preparePhase({
             : recordedPage === undefined
               ? ["main's view recorded no rows of this phase's page"]
               : [
-                  ...pageProblems(live.page, recordedPage.beforeReload).map(
+                  ...pageAgainst(live.page, recordedPage.beforeReload).map(
                     (problem) => `${liveName}: ${problem}`
                   ),
                   ...(replay !== undefined && reloaded !== undefined
-                    ? pageProblems(replay.page, reloaded).map(
+                    ? pageAgainst(replay.page, reloaded).map(
                         (problem) => `${reloadName}: ${problem}`
                       )
                     : []),
@@ -3006,13 +3196,17 @@ async function preparePhase({
           phase,
         });
       }
-      // The settle report names an observation by `unsettled`'s words.
+      // A held read's failures: those it names, the settle report's in `unsettled`'s words, the
+      // order checks' of the observation they label, and each change across the reload.
+      const heldLive = [...held].some((when) => !when.startsWith("reload"));
+      const heldReplay = [...held].some((when) => when.startsWith("reload"));
       const heldBy = (failure: string) =>
-        [...held].some(
-          (when) =>
-            failure.startsWith(`${when}:`) ||
-            failure.startsWith(`the ${when.startsWith("reload") ? "reload" : "live"} observation `)
-        );
+        [...held].some((when) => failure.startsWith(`${when}:`)) ||
+        (heldLive &&
+          (failure.startsWith("before reload:") || failure.startsWith("the live observation "))) ||
+        (heldReplay &&
+          (failure.startsWith("after reload:") || failure.startsWith("the reload observation "))) ||
+        (held.size > 0 && /^(?:row \d+ of \d+: )?reload (?:changed|moved) /.test(failure));
       for (const report of reports) {
         const notJudged = report.failures.filter(heldBy);
         if (notJudged.length === 0) continue;
@@ -3020,7 +3214,8 @@ async function preparePhase({
         report.notJudged = notJudged;
       }
       for (const [index, report] of reports.entries()) {
-        if (report.failures.length === 0) {
+        // A report with failures not judged has no verdict, as one with failures has none.
+        if (report.failures.length === 0 && report.notJudged === undefined) {
           // A report this phase appended after its cases is judged by its own expectation, and a case
           // judged against `main`'s own drawing passes as what `main` drew of it.
           let wants = expected[index] ?? report.baseline;

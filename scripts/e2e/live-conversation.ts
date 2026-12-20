@@ -51,6 +51,7 @@ async function drive(): Promise<number> {
       "codex-tmux": { type: "string" },
       "codex-reference": { type: "string" },
       "copied-rows": { type: "boolean" },
+      control: { type: "string" },
       dispatch: { type: "string" },
       help: { short: "h", type: "boolean" },
       "history-page": { type: "boolean" },
@@ -72,7 +73,7 @@ async function drive(): Promise<number> {
                                        [--native-attachments plan|normal|mentions | --claude-stop --claude-commands --history-page --copied-rows
                                         | --sender-origin [--native-codex PATH] --send-order [--send-order-case 1|3] --codex-history
                                         | --codex-old-plugin (--codex-reference FILE | --older-dispatch)]
-                                       [--older-dispatch] [--main-web DIR]
+                                       [--older-dispatch] [--main-web DIR [--control NAME]]
        bun scripts/e2e/live-conversation.ts --codex-stages DIR --dispatch URL --listener URL --codex-thread ID
                                        --codex-tmux "TMUX -S SOCKET" --codex-bin PATH [--person NAME] [--chromium PATH]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
@@ -111,11 +112,14 @@ not compared with the frame's, and it keeps its own place for a Send. Dispatch's
 no error, no warning about an agent, a frame or a stream, and no 4xx or 5xx answer.
 --main-web DIR: with --baseline --plugins-from and --web-dist on the head's web (c-old-clients
 step 1), DIR is main's web app, which main's envoy-dispatch, SESSION_DELIVERY_MAIN_DISPATCH_BIN,
-serves beside the head's Dispatch on the same stack. Both views read the same sessions; each phase
-records main's view first, then judges the head's view against it: each case drawn as main's
-view drew it, once, in its style and words, and none lost or added, but for a row not the
-person's that this web draws as an event row, and a Send at its journal place. main's view's
-reports are written to main-view.json beside report.json.
+serves beside the head's Dispatch on the same stack. Both views read the same sessions; each
+observation reads main's page, then the head's, judged against it, then main's page again: each
+case drawn as main's view drew it, once, from the same frames, in its style and words, and none
+lost or added, but for a row not the person's that this web draws as an event row, and a Send at
+its journal place. main's view's reports are written to main-view.json beside report.json.
+--control NAME: with --main-web, the run is the step 1 control NAME of
+scripts/e2e/testdata/old-clients-step1-controls.json, and passes only with the verdict and the
+failure of a case that table names.
 The exposure guard still judges a legacy person's row of an event frame as that event.
 --send-order-case 1|3: with --send-order --baseline, the one case that baseline must fail. Case 1's
 control is the head with each accepted Send kept at its press place until a reload; case 3's is the
@@ -126,8 +130,9 @@ the terminal; --sender-origin's head run pastes its blocks into a Claude Code te
 interactive Oh My Pi (SESSION_DELIVERY_OMP). Those terminals run on the served model:
 ANTHROPIC_BASE_URL, SESSION_DELIVERY_MODEL_KEY_FILE and SESSION_DELIVERY_MODEL, as the stack's
 sessions do. A turn any session's model refused for its window fails the run.
-Exit 0: head passed, a Codex reference recorded, or the head's view matched main's view. Exit 1: baseline
-omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
+Exit 0: head passed, a Codex reference recorded, or the head's view drawn as main's view draws.
+Exit 1: baseline omissions, misattribution and ordering defects proved, or the head's view drawn
+otherwise than main's. Exit 2: invalid proof. Exit 3: a --control failed as its table names.`);
     return 0;
   }
   if (values["codex-stages"] !== undefined) {
@@ -242,6 +247,11 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
       "--main-web goes with --baseline --plugins-from --web-dist and SESSION_DELIVERY_MAIN_DISPATCH_BIN alone, the regular cases on the head's web beside main's"
     );
   }
+  if (values.control !== undefined && values["main-web"] === undefined) {
+    throw new Error(
+      "--control names a control of c-old-clients step 1, which runs with --main-web"
+    );
+  }
   if (
     values.baseline &&
     (((focused.includes("history-page") || focused.includes("copied-rows")) &&
@@ -308,8 +318,14 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     { senderOriginScenario },
     { sendOrderScenario },
     { copiedRowsScenario },
-    { dispatchLogRefusals, runVerdict, sessionWindows },
-    { reportLines },
+    {
+      dispatchLogRefusals,
+      OLD_CLIENTS_CONTROLS,
+      readControl,
+      reportLines,
+      runVerdict,
+      sessionWindows,
+    },
     { claudeQuestionScenario },
   ] = await Promise.all([
     import("./lib/live-conversation-browser"),
@@ -319,9 +335,12 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     import("./lib/live-conversation-send-order"),
     import("./lib/live-conversation-copied-rows"),
     import("./lib/live-conversation-check"),
-    import("./lib/live-conversation-reference"),
     import("./lib/live-conversation-terminal-cases"),
   ]);
+  const control =
+    values.control === undefined
+      ? undefined
+      : await readControl(OLD_CLIENTS_CONTROLS, values.control);
   const mergeBase = await driverMergeBase(
     {
       oldPlugin,
@@ -761,8 +780,8 @@ omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     ...((label === "reference" || historyControl) && {
       excused: { historyProbeErrors, historyProbeResponses, historyProbeFailures },
     }),
-    ...(mainPage !== undefined &&
-      mainDispatchLog !== undefined && { main: { view: mainPage, log: mainDispatchLog } }),
+    ...(mainPage !== undefined && { main: { view: mainPage, log: mainDispatchLog } }),
+    ...(control !== undefined && { control }),
     proves:
       mainWeb !== undefined
         ? "drawn as main draws"
