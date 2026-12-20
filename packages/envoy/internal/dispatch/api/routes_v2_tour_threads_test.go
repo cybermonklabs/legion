@@ -118,19 +118,6 @@ func threadsTourSteps() []tourStep {
 		commentState("rejected", func(t *testing.T, tour *routeTour) string { return tour.suggestion(t, tour.issue(t), false) },
 			map[string]any{"state": "rejected"}),
 		{
-			Method: http.MethodPost, Pattern: "/comments/{id}/rejections", Status: http.StatusOK,
-			// The suggestion has no anchor, so its reject writes no document and judges no token:
-			// a well-formed precondition is all the route asks of it.
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				return tourRequest{
-					Path: map[string]string{"id": tour.suggestion(t, tour.issue(t), false)},
-					Body: map[string]any{"precondition": map[string]any{"document": "sha256:" + strings.Repeat("0", 64)}},
-					As:   alice,
-				}
-			},
-			Missing: commentMissing,
-		},
-		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/comments", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				issue := tour.issue(t)

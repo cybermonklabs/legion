@@ -16,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/contracts/contractstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -481,7 +480,11 @@ func normalizedFixture(t *testing.T, name string) []byte {
 	if err != nil {
 		t.Fatalf("read %s: %v", path, err)
 	}
-	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: "fixture-" + name, Body: contractstest.Github(t, "pull_request", raw)})
+	body := map[string]any{}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatalf("decode %s: %v", path, err)
+	}
+	envelope := contracts.GithubEnvelope(contracts.GithubEnvelopeInput{Event: "pull_request", Delivery: "fixture-" + name, Body: body})
 	captured := capturedEnvelope{Topic: envelope.Topic, PayloadSummary: envelope.PayloadSummary}
 	if err := json.Unmarshal([]byte(envelope.Payload), &captured.Payload); err != nil {
 		t.Fatalf("decode the payload normalized from %s: %v", path, err)

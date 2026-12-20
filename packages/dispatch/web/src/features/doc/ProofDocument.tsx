@@ -28,7 +28,7 @@ import {
   isDocumentSchemaError,
   isDocumentUnloadable,
 } from "../../api/client";
-import { artifactBlocksQuery, issueAsksQuery, liveTextQueryOptions } from "../../api/queries";
+import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   Artifact,
@@ -138,6 +138,14 @@ function wholeBlockId(root: HTMLElement, prefix: string): string | undefined {
 }
 
 const CONTROL_CHARACTERS = /\p{Cc}/gu;
+
+/** The live document's text as the server reads it now. A read of it decides whether the editor
+ * may connect: the server answers `409 DOC_SCHEMA` for a stored tree outside the Proof schema. */
+export const liveTextQueryOptions = (artifactId: string) =>
+  queryOptions({
+    queryKey: ["artifact", artifactId, "text"],
+    queryFn: () => api.getArtifactText(artifactId),
+  });
 
 /** An ask of the owner's read, with the server's reading of its question beside it, which the
  *  open-decision link draws (`document-open-decision`). */

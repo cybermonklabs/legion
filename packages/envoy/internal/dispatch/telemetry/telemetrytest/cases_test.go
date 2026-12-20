@@ -81,11 +81,7 @@ func TestACIPublishIsTheEnvelopeTheCILaneStores(t *testing.T) {
 			if err := json.Unmarshal(messages[0].Data, &got); err != nil {
 				t.Fatal(err)
 			}
-			body, err := contracts.DecodeGithubEvent(row.event, raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			input := contracts.GithubEnvelopeInput{Event: row.event, Delivery: delivery, Body: body, EventID: got.EventID, TraceID: got.TraceID}
+			input := contracts.GithubEnvelopeInput{Event: row.event, Delivery: delivery, Body: decoded, EventID: got.EventID, TraceID: got.TraceID}
 			want := contracts.GithubCIEnvelope(input, raw)
 			if row.publish.Marker != "" {
 				want = contracts.GithubCIMarkerEnvelope(input, len(raw), row.publish.Marker)

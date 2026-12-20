@@ -453,14 +453,9 @@ func (s *Store) claim(ctx context.Context, kv bus.KeyValue, next prepared, value
 }
 
 // putIndexKeys writes value under entry's role key, then its issue key, each under ctx and a
-// per-call bound of its own (WithReadWait). A project controller's entry names no issue, so it has
-// its role key alone.
+// per-call bound of its own (WithReadWait).
 func (s *Store) putIndexKeys(ctx context.Context, kv bus.KeyValue, entry Entry, value []byte) error {
-	keys := []string{rolePrefix(entry.RoleToken) + entry.SessionID}
-	if entry.Issue != "" {
-		keys = append(keys, issuePrefix(entry.Issue)+entry.SessionID)
-	}
-	for _, key := range keys {
+	for _, key := range []string{rolePrefix(entry.RoleToken) + entry.SessionID, issuePrefix(entry.Issue) + entry.SessionID} {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("write legion agent %s: %w", entry.SessionID, err)
 		}

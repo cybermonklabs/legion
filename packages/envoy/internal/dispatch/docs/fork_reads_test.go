@@ -714,8 +714,7 @@ func TestForkReadsEveryReuseOfAWritesRenderingDescribesItsFork(t *testing.T) {
 			forkStep{
 				name: "AcceptSuggestion",
 				run: func(ctx context.Context) error {
-					_, err := service.AcceptSuggestion(ctx, artifactID, id, "Step 43 two is taken last", reuseAlice)
-					return err
+					return service.AcceptSuggestion(ctx, artifactID, id, "Step 43 two is taken last", reuseAlice)
 				},
 				reads: forkReads{read: 2},
 				sites: map[string]int{"fork": 1},

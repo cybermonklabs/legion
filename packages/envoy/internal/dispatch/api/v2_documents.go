@@ -44,12 +44,11 @@ var (
 // The refusals of what a document route's request names or meets beside its path's objects
 // (dispatch://INFRA-4071/spec R7).
 var (
-	roleDocumentNameRefusal          = apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName}
-	noSettledVersionRefusal          = apicode.Refusal{Condition: apicode.NoSettledVersion, Code: apicode.NoVersion}
-	reviewInvalidRefusal             = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
-	fileStoreDownRefusal             = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
-	documentPreconditionRefusal      = apicode.Refusal{Condition: apicode.DocumentPreconditionUnmet, Code: apicode.PreconditionFailed}
-	editPreconditionMalformedRefusal = apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition}
+	roleDocumentNameRefusal     = apicode.Refusal{Condition: apicode.RoleDocumentName, Code: apicode.ArtifactRoleName}
+	noSettledVersionRefusal     = apicode.Refusal{Condition: apicode.NoSettledVersion, Code: apicode.NoVersion}
+	reviewInvalidRefusal        = apicode.Refusal{Condition: apicode.ReviewInvalid, Code: apicode.InvalidReview}
+	fileStoreDownRefusal        = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
+	documentPreconditionRefusal = apicode.Refusal{Condition: apicode.DocumentPreconditionUnmet, Code: apicode.PreconditionFailed}
 	// specFormBrokenRefusal is the 409 SPEC_FORM of an approval request or an approval whose
 	// covered document breaks the form of The Spec, which the /api/v2 routes that run the
 	// shared judgment answer (requestApproval, queueApprovalReviews).

@@ -177,10 +177,6 @@ var v2CreateCalls = map[string]v2CreateCall{
 		postCall: postCall{succeeds: true, askBlock: acceptedAskBlock, body: map[string]any{"state": "accepted"}},
 		id:       func(f everyKindFixture) string { return f.suggestion },
 	},
-	// A held reject decides a suggestion and creates no row of a project-owned kind: called with the
-	// empty body, which names no precondition, it is refused 400 INVALID_PRECONDITION and writes
-	// nothing.
-	"POST /api/v2/comments/{id}/rejections": {postCall: noObject},
 	// A restore is one routeRow served at both versions with no /api/v1 routeDecl in postCalls; this
 	// Dispatch refuses every restore 409 RESTORE_NOT_AVAILABLE and writes nothing, creating no row of
 	// a project-owned kind, so it gets the empty body as postCalls' non-creating writes do.

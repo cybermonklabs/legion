@@ -24,8 +24,6 @@ import (
 	"time"
 
 	"golang.org/x/sync/errgroup"
-
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // --- Reconstruction: pure functions of the fetched logs and listings. ---
@@ -665,13 +663,13 @@ func dropResolvedOutsideText(st *replayState, texts map[string]string) {
 	}
 }
 
-// askBlockIDs are the block ids of markdown's question blocks, the blocks of a type that waits on
-// a person that the server's parser opens (pmdoc.QuestionBlocks).
+// askBlockIDs are the block ids of the typed ask block directives in markdown.
 func askBlockIDs(markdown string) []string {
-	blocks := pmdoc.QuestionBlocks(markdown)
-	ids := make([]string, len(blocks))
-	for i, block := range blocks {
-		ids[i] = block.ID
+	var ids []string
+	for _, line := range strings.Split(markdown, "\n") {
+		if m := askDirective.FindStringSubmatch(line); m != nil {
+			ids = append(ids, m[1])
+		}
 	}
 	return ids
 }
