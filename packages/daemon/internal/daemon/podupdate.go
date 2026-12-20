@@ -5064,7 +5064,7 @@ func startPodLack(rt any, issue, pod string, slot claim.Agent, role claim.Role, 
 // startPodLack, or its review commits), the moment its row records (record.WaitingStart.Since), and
 // of each claim of group that records no process and whose launch waits on pod
 // (supervise.Claim.AwaitsPod) because the pod was built without its role or the slot its token
-// names (startPodLack, claimSlot) or lacks the recorded review commits of its role, a review role
+// names (startPodLack, supervise.Claim.Slot) or lacks the recorded review commits of its role, a review role
 // on the issue by plans (podPlanRoles.reviews, runtime.IssuePodReviewCommits), the moment that
 // wait began (AwaitsPodSince), and of each claim of group whose process runs in pod, whose role
 // lacks those commits there and for which a delivery is held on pod (holds, reviewRolePods.held),
@@ -5107,7 +5107,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		if podOf(c.AwaitsPod) != pod {
 			continue
 		}
-		waits := startPodLack(rt, issue, pod, claimSlot(c), c.Role, "", podPlanRoles{}).Any()
+		waits := startPodLack(rt, issue, pod, c.Slot(), c.Role, "", podPlanRoles{}).Any()
 		if !waits {
 			_, waits = reviewCommitsLack(rt, issue, pod, c.Role, plans)
 		}
