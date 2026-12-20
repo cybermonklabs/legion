@@ -375,9 +375,9 @@ harness_test(
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part units compares
 # nats.yaml with a fresh render by the helm on PATH, which here is the declared helm
-# (bazel/tools/defs.bzl), so the render fetches nothing. Part open-docs reads two files of this
-# directory outside cluster/: the reading cluster.sh copies into the drive's pod, and the cgroup
-# sample it parses.
+# (bazel/tools/defs.bzl), so the render fetches nothing. cluster.sh reads three files of this
+# directory outside cluster/: commit-trigger.sql, which each step's reset installs on its copy, and
+# in part open-docs the reading it copies into the drive's pod and the cgroup sample it parses.
 # keep
 tool_harness_test(
     name = "cluster_test",
@@ -387,6 +387,7 @@ tool_harness_test(
         ["cluster/**"],
         exclude = ["cluster/*.test.sh"],
     ) + [
+        "commit-trigger.sql",
         "open-docs-2026-11-30.json",
         "testdata/opendocs/cgroup-sample.txt",
         ":common_scripts",
