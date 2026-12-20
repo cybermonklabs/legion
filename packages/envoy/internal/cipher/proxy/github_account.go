@@ -235,24 +235,56 @@ func githubSlotOf(routed []routedSecret, picked githubAccount) string {
 	return requests.SlotValue
 }
 
-// githubGraphQLBody is the body of a GraphQL request the chooser reads names from - a POST of
-// /graphql on GitHub's API host - read once, bounded by maxGraphQLBody, and put back on r for the
-// call to send on, byte for byte; nil for every other request, and for a body that could not be
-// read whole or is larger than the bound, which is sent on whole and names nothing.
-func githubGraphQLBody(r *http.Request, apiHost, host string) []byte {
+// githubGraphQL is one GraphQL request to GitHub's API host as the proxy reads it, once for every
+// reader of the call: the chooser (chooseGitHubAccount) reads the names it holds, and a write's
+// key and the call line read the mutation it makes. Its body is the request's bytes as read, which
+// readGitHubGraphQL put back on the request for the call to send, byte for byte; its document and
+// variables are the body read as GitHub reads it (parseGitHubGraphQL), and its tokens the
+// document's (graphQLTokens). The zero value is a request that is no GraphQL POST, or whose body
+// was not read whole, and holds nothing.
+type githubGraphQL struct {
+	body      []byte
+	document  string
+	variables map[string]any
+	tokens    []graphQLToken
+	// read says the body is a JSON object with a string query, and so that document, variables
+	// and tokens are its.
+	read bool
+}
+
+// readGitHubGraphQL is the GraphQL request r is, where it is a POST of /graphql on GitHub's API
+// host: its body read once, bounded by maxGraphQLBody, put back on r for the call to send on, byte
+// for byte, and parsed (parseGitHubGraphQL). For every other request, and for a body that could
+// not be read whole or is larger than the bound, which is sent on whole, it is the zero value.
+func readGitHubGraphQL(r *http.Request, apiHost, host string) githubGraphQL {
 	if r.Method != http.MethodPost || host != apiHost || r.URL.Path != "/graphql" || r.Body == nil || r.Body == http.NoBody {
-		return nil
+		return githubGraphQL{}
 	}
 	read, err := io.ReadAll(io.LimitReader(r.Body, maxGraphQLBody+1))
 	if err == nil && len(read) <= maxGraphQLBody {
 		r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(read)), int64(len(read))
-		return read
+		return parseGitHubGraphQL(read)
 	}
 	r.Body = struct {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(read), r.Body), r.Body}
-	return nil
+	return githubGraphQL{}
+}
+
+// parseGitHubGraphQL reads a GraphQL request's body as GitHub reads it: the document under
+// "query" and the variables under "variables", keys matched byte for byte, which a decode into a
+// struct would match without regard to case, and the document's tokens. A body that is no JSON
+// object with a string query keeps its bytes and is not read.
+func parseGitHubGraphQL(body []byte) githubGraphQL {
+	graphql := githubGraphQL{body: body}
+	var fields map[string]json.RawMessage
+	if len(body) == 0 || json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["query"], &graphql.document) != nil {
+		return githubGraphQL{body: body}
+	}
+	_ = json.Unmarshal(fields["variables"], &graphql.variables)
+	graphql.tokens, graphql.read = graphQLTokens(graphql.document), true
+	return graphql
 }
 
 // chooseGitHubAccount is the one chooser of the secret, and the installation of it, a GitHub
@@ -269,13 +301,13 @@ func githubGraphQLBody(r *http.Request, apiHost, host string) []byte {
 // GITHUB_REPOSITORY_SERVED_TWICE for two), which must cover every other name too. An owner-only
 // name is covered by an "owner/*" entry alone. A request naming nothing is GITHUB_ACCOUNT_UNNAMED.
 // No name the request does not spell is read, the placeholder it carries least of all.
-func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, body []byte, routed []routedSecret, owners repositoryOwners) (githubAccount, *accountRefusal) {
-	names, refusal := namedAccounts(r, body)
+func (s *Server) chooseGitHubAccount(ctx context.Context, r *http.Request, graphql githubGraphQL, routed []routedSecret, owners repositoryOwners) (githubAccount, *accountRefusal) {
+	names, refusal := namedAccounts(r, graphql)
 	if refusal != nil {
 		return githubAccount{}, refusal
 	}
 	if len(names) == 0 {
-		if names = nodeIDNames(body); len(names) > maxNodeRepositories {
+		if names = nodeIDNames(graphql); len(names) > maxNodeRepositories {
 			return githubAccount{}, &accountRefusal{http.StatusBadRequest, codeGitHubAccountUnnamed, fmt.Sprintf("this request names more than %d repositories by node id alone, more than the broker asks GitHub about for one call; %s", maxNodeRepositories, nameRepository)}
 		}
 	}
@@ -356,7 +388,7 @@ func covers(serves []string, name githubName) bool {
 // Cipher-Repository header's, the path's, the GraphQL body's (graphQLNames), and a REST search's
 // qualifiers. A header that is no OWNER/REPO is refused GITHUB_ACCOUNT_UNNAMED, since the request
 // named its repository and the name cannot be read.
-func namedAccounts(r *http.Request, body []byte) ([]githubName, *accountRefusal) {
+func namedAccounts(r *http.Request, graphql githubGraphQL) ([]githubName, *accountRefusal) {
 	var names []githubName
 	for _, value := range r.Header.Values(proxyrules.CipherRepositoryHeader) {
 		owner, repository, ok := githubname.SplitEntry(strings.TrimSpace(value))
@@ -371,7 +403,7 @@ func namedAccounts(r *http.Request, body []byte) ([]githubName, *accountRefusal)
 	if name, named := pathName(host, r.URL.Path); named {
 		names = addName(names, name)
 	}
-	for _, name := range graphQLNames(body) {
+	for _, name := range graphQLNames(graphql) {
 		names = addName(names, name)
 	}
 	if host != gitHubGitHost && strings.HasPrefix(r.URL.Path, "/search/") {
@@ -449,18 +481,6 @@ func searchNames(query string) []githubName {
 	return names
 }
 
-// graphQLRequest reads a GraphQL request's body as GitHub reads it: the document under "query" and
-// the variables under "variables", keys matched byte for byte, which a decode into a struct would
-// match without regard to case, and false for a body that is no JSON object with a string query.
-func graphQLRequest(body []byte) (document string, variables map[string]any, read bool) {
-	var fields map[string]json.RawMessage
-	if len(body) == 0 || json.Unmarshal(body, &fields) != nil || json.Unmarshal(fields["query"], &document) != nil {
-		return "", nil, false
-	}
-	_ = json.Unmarshal(fields["variables"], &variables)
-	return document, variables, true
-}
-
 // graphQLNames is the accounts a GraphQL request names, in this order and each once: each argument
 // list and input object of its document that holds owner: (with name: in the same list, the
 // repository), or login:, which names the account alone, each a string literal or a variable the
@@ -468,17 +488,17 @@ func graphQLRequest(body []byte) (document string, variables map[string]any, rea
 // (searchNames); and its variables' own owner with repo, name or repository (the first of them
 // held), repo or repository written OWNER/REPO, and login. A name: of no owner: names a label, a
 // branch or a file as often as a repository, and is read as none.
-func graphQLNames(body []byte) []githubName {
-	document, variables, read := graphQLRequest(body)
-	if !read {
+func graphQLNames(graphql githubGraphQL) []githubName {
+	if !graphql.read {
 		return nil
 	}
+	variables := graphql.variables
 	text := func(v any) string {
 		s, _ := v.(string)
 		return s
 	}
 	var names []githubName
-	for _, arguments := range graphQLArguments(graphQLTokens(document)) {
+	for _, arguments := range graphQLArguments(graphql.tokens) {
 		value := func(key string) string {
 			if variable, isVariable := strings.CutPrefix(arguments[key], "$"); isVariable {
 				return text(variables[variable])
@@ -637,11 +657,11 @@ func graphQLList(tokens []graphQLToken, open int) ([]map[string]string, int) {
 // nodeIDNames is the repositories the node ids of a GraphQL request hold, by id and each once: in
 // every string of its variables, at any depth, and in every string literal of its document, in
 // that order. It stops one past maxNodeRepositories, which is all the refusal of too many needs.
-func nodeIDNames(body []byte) []githubName {
-	document, variables, read := graphQLRequest(body)
-	if !read {
+func nodeIDNames(graphql githubGraphQL) []githubName {
+	if !graphql.read {
 		return nil
 	}
+	variables := graphql.variables
 	var names []githubName
 	add := func(text string) {
 		if id, holds := repositoryIDOfNodeID(text); holds && len(names) <= maxNodeRepositories {
@@ -664,7 +684,7 @@ func nodeIDNames(body []byte) []githubName {
 		}
 	}
 	walk(variables)
-	for _, token := range graphQLTokens(document) {
+	for _, token := range graphql.tokens {
 		if token.kind == 's' {
 			add(token.text)
 		}

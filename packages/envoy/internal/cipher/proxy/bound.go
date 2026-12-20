@@ -514,8 +514,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// anything of it is sent. The chosen secret and slot replace chosen for the decision, the
 	// swap, the watcher and the call line, and secret becomes the chosen secret's values.
 	var account githubAccount
+	// A GraphQL request, read once, bounded, and put back for the call (readGitHubGraphQL): every
+	// reader of the call reads this one parse. The zero value for every other request.
+	graphql := readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
 	if routed := githubRoutedFor(rules, info, chosen, values); holdsPlaceholder && routed != nil {
-		picked, refusal := s.chooseGitHubAccount(r.Context(), r, githubGraphQLBody(r, s.gitHubAPIHost, info.host), routed, githubOwnerLookup{s})
+		picked, refusal := s.chooseGitHubAccount(r.Context(), r, graphql, routed, githubOwnerLookup{s})
 		if refusal != nil {
 			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
 			return
