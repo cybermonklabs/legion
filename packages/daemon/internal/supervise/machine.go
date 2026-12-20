@@ -1663,8 +1663,9 @@ type Deps struct {
 	// does not know holds every copy of its issue. nil holds no delivery back.
 	IssueInTurn func(adoption AdoptionCopy) (claim.Token, bool)
 	// IssueBackgroundWork names a live claim holding the adoption: a claim of the adoption's issue
-	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn), or the
-	// adopting claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
+	// whose agent may work in the working copy the adoption is of (ClaimView.MayWorkIn) and that
+	// still works the issue's current run (internal/daemon's claimBackgroundWork), or the adopting
+	// claim itself, whatever copy it works in. nil holds no delivery. A hold that awaits
 	// a turn's report names when it lapses (AdoptionBackgroundHold.RetryAt), read on the
 	// machine's own Clock, and is not answered at or after that moment.
 	IssueBackgroundWork func(ctx context.Context, adoption AdoptionCopy) (AdoptionBackgroundHold, error)
