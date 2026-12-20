@@ -9,7 +9,8 @@ body: |-
   of as Dispatch being unreachable; a Dispatch read failed with the runtime's own error instead of
   saying Dispatch is unreachable; and an Envoy message send to such a listener ended unconfirmed
   instead of refused. The Legion daemon client, which already knew `ConnectionRefused`, now also
-  counts `FailedToOpenSocket` as a daemon it did not reach.
+  counts `FailedToOpenSocket`, and Bun 1.4's `ENOTFOUND` and `EAI_AGAIN`, as a daemon it did not
+  reach, so under either Bun a pane asks an unresolvable daemon again rather than failing at once.
 time: 2026-12-20T02:49:09Z
 custom:
   Issue: pr11038

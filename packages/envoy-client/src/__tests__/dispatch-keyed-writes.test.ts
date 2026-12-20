@@ -50,8 +50,9 @@ const refusedBun13 = () =>
 const resetBun13 = () =>
   Object.assign(new Error("The socket connection was closed"), { code: "ECONNRESET" });
 
-/** Bun 1.3's answers to one process's lookups of a name that does not resolve, which alternate
- *  between `FailedToOpenSocket` and `ConnectionRefused` (measured on Bun 1.3.14), from the first. */
+/** Bun 1.3's answers to lookups of a name that does not resolve, which alternate between
+ *  `ConnectionRefused` and `FailedToOpenSocket` (measured on Bun 1.3.14). This one starts at
+ *  `FailedToOpenSocket`, so the last of five attempts gives it. */
 const unresolvedBun13 = () => {
   let lookups = 0;
   return () =>

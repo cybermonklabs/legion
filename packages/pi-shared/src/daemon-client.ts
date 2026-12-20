@@ -692,7 +692,13 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
   }
   if (!(error instanceof Error)) return undefined;
   const code = "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ConnectionRefused" || code === "FailedToOpenSocket" || code === "ECONNREFUSED") {
+  if (
+    code === "ConnectionRefused" ||
+    code === "FailedToOpenSocket" ||
+    code === "ECONNREFUSED" ||
+    code === "ENOTFOUND" ||
+    code === "EAI_AGAIN"
+  ) {
     return "refused";
   }
   if (code === "ConnectionClosed" || code === "ECONNRESET" || code === "EPIPE") return "dropped";
