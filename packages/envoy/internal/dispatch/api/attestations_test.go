@@ -249,6 +249,32 @@ func TestAnAcceptanceWriteRefusesAllButTheAssignee(t *testing.T) {
 	}
 }
 
+// A person's write never takes /api/v2's no-op rule, which answers a body the record already holds
+// with the record: bob's write of alice's acceptance with her exact body, and alice's commits of the
+// daemon's acceptance with the end commit it already holds, each change nothing the record holds,
+// and each is refused 403 STEP_WRITER rather than answered with another writer's record.
+func TestAPersonsWriteOfAnotherWritersRunIsRefusedThoughItChangesNothing(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	issue := createTestIssue(t, handler, "LEG", "Records no other person changes")
+	hers := uuid.NewString()
+	if written := dispatchRequest(t, handler, http.MethodPut, "/api/v1/issues/"+issue+"/steps/"+hers, acceptanceBody(), "alice"); written.Code != http.StatusOK {
+		t.Fatalf("her acceptance: status=%d body=%s, want 200", written.Code, written.Body.String())
+	}
+	refused := dispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+hers, acceptanceBody(), "bob")
+	if code, _ := refusalOf(t, refused); refused.Code != http.StatusForbidden || code != "STEP_WRITER" {
+		t.Fatalf("bob's write of her acceptance with her body: status=%d body=%s, want 403 STEP_WRITER", refused.Code, refused.Body.String())
+	}
+
+	daemons := uuid.NewString()
+	putStepOK(t, handler, issue, daemons, withFields(acceptanceBody(), map[string]any{"actor": daemonSessionOf("LEG")}))
+	putCommitsOK(t, handler, "/api/v1", issue, daemons, map[string]any{"actor": daemonSessionOf("LEG"), "end_commit": hexOf("d")})
+	held := dispatchRequest(t, handler, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+daemons+"/commit-set", map[string]any{"end_commit": hexOf("d")}, "alice")
+	if code, _ := refusalOf(t, held); held.Code != http.StatusForbidden || code != "STEP_WRITER" {
+		t.Fatalf("her commits of the daemon's acceptance with the end commit it holds: status=%d body=%s, want 403 STEP_WRITER", held.Code, held.Body.String())
+	}
+}
+
 // The plan write takes each task's attesters, [] included, and answers them; a task written without
 // them answers null. A write at the plan's version that names attesters fills them in, at /api/v2
 // too, whose no-op rule reads the attesters as a change.

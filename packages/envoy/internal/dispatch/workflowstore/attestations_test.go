@@ -116,6 +116,20 @@ func TestAnAttestationIsReplacedOnlyByAWriteWhoseAttemptIsNotBelowIt(t *testing.
 		t.Fatalf("replacing the verdict alone appended %d tuples, want 1", tuples)
 	}
 
+	// The same attempt orders by entry: a lower entry changes nothing, a higher one replaces.
+	held := wholeLog(t, pool)
+	lowerEntry := same
+	lowerEntry.Entry, lowerEntry.Verdict = 0, VerdictFail
+	putAttestation(t, pool, lowerEntry, minute(5))
+	if after := wholeLog(t, pool); !reflect.DeepEqual(after, held) {
+		t.Fatalf("a write of the same attempt and a lower entry appended %d tuples, want none", len(after)-len(held))
+	}
+	higherEntry := same
+	higherEntry.Entry, higherEntry.Verdict = 2, VerdictFail
+	if replaced := putAttestation(t, pool, higherEntry, minute(6)); !reflect.DeepEqual(replaced, attestationOf(higherEntry, minute(6))) {
+		t.Fatalf("a write of the same attempt and a higher entry answered %+v, want its fact, %+v", replaced, attestationOf(higherEntry, minute(6)))
+	}
+
 	later := first
 	later.Attempt, later.Entry, later.SourceHead, later.ReadHead, later.Verdict, later.Report, later.Step =
 		2, 1, commitOf("d"), commitOf("e"), VerdictRead, "", uuid.NewString()
@@ -243,6 +257,54 @@ func TestAnOwnAcceptanceWritesOnlyARunOfAcceptanceItsWriterMade(t *testing.T) {
 				t.Fatalf("the refused write appended %d tuples, want none", len(after)-len(before))
 			}
 		})
+	}
+}
+
+// The plan's acceptance step is the daemon's run alone (AcceptanceSteps, the merge bot's read):
+// alice's acceptance at that very place, passed with an end commit, is no run of the step, which
+// answers its planned identity with no result. The daemon's run there, the control, is answered.
+func TestAnAssigneesAcceptanceIsNoRunOfThePlansAcceptanceStep(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	putPlan(t, pool, PlanWrite{ID: uuid.NewString(), Issue: "LEG-1", Generation: new(int64(1)), Source: new(PlanSourceDefault),
+		Tasks: []PlanTask{{ID: "default", Steps: []string{"implementer", "reviewer", "acceptance:owner"}}}}, minute(0))
+	passedAt := func(id string) StepWrite {
+		w := acceptanceOf(id)
+		w.Place, w.Result, w.EndedAt, w.EndCommit = new(3), new(ResultPassed), new(minute(1)), new(commitOf("e"))
+		return w
+	}
+	if _, err := tryPutOwn(pool, passedAt(uuid.NewString()), alice, minute(1)); err != nil {
+		t.Fatalf("alice's acceptance at the plan's acceptance step: %v", err)
+	}
+	read, err := AcceptanceSteps(context.Background(), pool, "LEG-1")
+	planned := Step{Task: "default", Place: 3, Generation: 1, Kind: StepKindStep, Role: RoleAcceptance}
+	if err != nil || len(read) != 1 || !reflect.DeepEqual(read[0].Step, planned) {
+		t.Fatalf("the plan's acceptance after alice's = %+v, %v; want its planned identity alone, %+v", read, err, planned)
+	}
+
+	daemons := uuid.NewString()
+	put(t, pool, passedAt(daemons), minute(2))
+	read, err = AcceptanceSteps(context.Background(), pool, "LEG-1")
+	if err != nil || len(read) != 1 || read[0].ID != daemons || read[0].Result != ResultPassed {
+		t.Fatalf("the plan's acceptance after the daemon's run = %+v, %v; want the daemon's run %s, passed", read, err, daemons)
+	}
+}
+
+// A person records an acceptance under a random (version 4) id alone: the daemon's derived run id,
+// a version 5 uuid of public values, is refused and makes no node, so the daemon's later write at
+// it makes the node, which names the daemon as its maker.
+func TestAnOwnAcceptanceRefusesTheDaemonsDerivedRunID(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	derived := uuid.NewSHA1(uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record")), []byte("LEG-1/1/default/step/2/1")).String()
+	before := wholeLog(t, pool)
+	if _, err := tryPutOwn(pool, acceptanceOf(derived), alice, minute(0)); !errors.Is(err, ErrStepInput) || !strings.Contains(err.Error(), "version 5") {
+		t.Fatalf("alice's acceptance at the daemon's derived id answered %v, want ErrStepInput naming version 5", err)
+	}
+	if after := wholeLog(t, pool); len(after) != len(before) {
+		t.Fatalf("the refused write appended %d tuples, want none", len(after)-len(before))
+	}
+	put(t, pool, startOf(implementer(derived), minute(1)), minute(1))
+	if maker := stepOf(t, pool, "LEG-1", derived).MadeBy; !reflect.DeepEqual(maker, daemon) || !stepOf(t, pool, "LEG-1", derived).MadeByDaemon() {
+		t.Fatalf("the daemon's run at its derived id was made by %+v, want the daemon", maker)
 	}
 }
 
