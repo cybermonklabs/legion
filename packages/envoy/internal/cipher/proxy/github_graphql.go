@@ -53,15 +53,14 @@ func blockStringValue(raw string) string {
 }
 
 // graphqlValue is one value of a document: a variable ($name), a string (its value, and the index
-// of its token, so its text can be replaced), an object (its fields in order), a list, or any other
-// scalar (a number, a boolean, null or an enum), which nothing here reads.
+// of its token, so its text can be replaced), an object (its fields in order), or any other value
+// (a list, a number, a boolean, null or an enum), which is read past and nothing here reads.
 type graphqlValue struct {
-	kind   byte // '$' variable, 's' string, 'o' object, 'l' list, 'x' any other
+	kind   byte // '$' variable, 's' string, 'o' object, 'x' any other
 	name   string
 	str    string
 	token  int
 	fields []graphqlArgument
-	items  []graphqlValue
 }
 
 // graphqlArgument is one argument of a field, or one field of an object value: its name and value.
@@ -422,19 +421,16 @@ func (p *graphqlParser) value() (graphqlValue, error) {
 		}
 		return graphqlValue{kind: 's', str: str, token: index}, nil
 	case t.kind == 'p' && t.text == "[":
-		v := graphqlValue{kind: 'l'}
 		for !p.is("]") {
 			if p.done() {
 				return graphqlValue{}, errGraphQLSyntax
 			}
-			item, err := p.value()
-			if err != nil {
+			if _, err := p.value(); err != nil {
 				return graphqlValue{}, err
 			}
-			v.items = append(v.items, item)
 		}
 		p.next()
-		return v, nil
+		return graphqlValue{kind: 'x'}, nil
 	case t.kind == 'p' && t.text == "{":
 		v := graphqlValue{kind: 'o'}
 		for !p.is("}") {

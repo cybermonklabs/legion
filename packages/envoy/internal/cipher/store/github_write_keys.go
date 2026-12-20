@@ -23,9 +23,9 @@ const (
 	GitHubWriteLapsed      = "lapsed"
 )
 
-// GitHubWriteAnswerBound is the most of an answer's body a row keeps: a larger answer is kept as its
+// githubWriteAnswerBound is the most of an answer's body a row keeps: a larger answer is kept as its
 // status alone, as the column's check holds it.
-const GitHubWriteAnswerBound = 1 << 20
+const githubWriteAnswerBound = 1 << 20
 
 // githubWriteKeep is how long a row is kept after its first send, and githubWritePrune how many of
 // the rows past it one admission deletes, so a burst of old rows is swept a hundred at a time by the
@@ -72,7 +72,7 @@ type GitHubWriteRow struct {
 
 // GitHubWriteOutcome is where a holder leaves its attempt: the state, and the answer GitHub gave it
 // that a joined write is answered with (a status of 0 where it gave none, a body past
-// GitHubWriteAnswerBound kept as none).
+// githubWriteAnswerBound kept as none).
 type GitHubWriteOutcome struct {
 	State     string
 	Status    int
@@ -217,7 +217,7 @@ func (s *Store) SettleGitHubWrite(ctx context.Context, attempt, holder string, o
 		status = new(int64(outcome.Status))
 	}
 	body := outcome.Body
-	if len(body) > GitHubWriteAnswerBound {
+	if len(body) > githubWriteAnswerBound {
 		body = nil
 	}
 	var objectURL *string

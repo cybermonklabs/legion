@@ -419,9 +419,24 @@ func (t *githubKeyedTransport) finish(delivered bool) {
 			outcome.State = store.GitHubWriteRefused
 		}
 	}
+	t.settle(ctx, outcome)
+}
+
+// settle leaves the attempt this call holds where outcome says, on ctx. A store write that fails is
+// logged: the row stays sending until its hold passes, when the next identical write claims it.
+func (t *githubKeyedTransport) settle(ctx context.Context, outcome store.GitHubWriteOutcome) {
 	if _, err := t.keys.SettleGitHubWrite(ctx, t.attempt, t.holder, outcome); err != nil {
 		t.log.Error(keyedStoreFailedMessage, "attempt", t.attempt, "state", outcome.State, "error", err.Error())
 	}
+}
+
+// settleClaimed settles the attempt this call claimed at once, on a context the command's going away
+// does not end, and marks it settled, so finish leaves it as it stands.
+func (t *githubKeyedTransport) settleClaimed(out *http.Request, outcome store.GitHubWriteOutcome) {
+	t.settled = true
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(out.Context()), keyedRecordBound)
+	defer cancel()
+	t.settle(ctx, outcome)
 }
 
 // keyedStoreFailedMessage is logged, at ERROR, when a keyed write's store write after its call
@@ -439,26 +454,14 @@ func (t *githubKeyedTransport) joined(out *http.Request, row store.GitHubWriteRo
 // command with that, as GitHub answers a write it made.
 func (t *githubKeyedTransport) found(out *http.Request, found *writeFound) (*http.Response, error) {
 	t.result.writeOutcome = writeOutcomeFound
-	t.settled = true
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(out.Context()), keyedRecordBound)
-	defer cancel()
-	if _, err := t.keys.SettleGitHubWrite(ctx, t.attempt, t.holder, store.GitHubWriteOutcome{
-		State: store.GitHubWriteDone, Status: found.status, Body: found.body, ObjectURL: found.objectURL,
-	}); err != nil {
-		t.log.Error(keyedStoreFailedMessage, "attempt", t.attempt, "state", store.GitHubWriteDone, "error", err.Error())
-	}
+	t.settleClaimed(out, store.GitHubWriteOutcome{State: store.GitHubWriteDone, Status: found.status, Body: found.body, ObjectURL: found.objectURL})
 	return keyedAnswer(out, found.status, found.body), nil
 }
 
 // unresolved leaves the attempt this call claimed unresolved, as it found it, and answers the
 // command that its outcome is unknown.
 func (t *githubKeyedTransport) unresolved(out *http.Request, row store.GitHubWriteRow, why string) (*http.Response, error) {
-	t.settled = true
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(out.Context()), keyedRecordBound)
-	defer cancel()
-	if _, err := t.keys.SettleGitHubWrite(ctx, t.attempt, t.holder, store.GitHubWriteOutcome{State: store.GitHubWriteUnresolved}); err != nil {
-		t.log.Error(keyedStoreFailedMessage, "attempt", t.attempt, "state", store.GitHubWriteUnresolved, "error", err.Error())
-	}
+	t.settleClaimed(out, store.GitHubWriteOutcome{State: store.GitHubWriteUnresolved})
 	return t.unknown(out, row, why)
 }
 
