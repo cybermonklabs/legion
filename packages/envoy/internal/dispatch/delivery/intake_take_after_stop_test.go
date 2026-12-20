@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -16,6 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// takeIdleOff turns the take's idle-transaction bound off for a test that holds the take open
+// across its own steps and so does not target that bound (duty.HoldOptions.TakeIdle).
+var takeIdleOff time.Duration
 
 // lateTake wraps one process's lease pool and holds the take of the durable's hold until the test
 // lets it go. duty sends the take in a transaction, which reaches lateTx; a take sent as one
@@ -161,6 +166,7 @@ func startIntakeWithHeldTake(t *testing.T, loseAnswer bool) (leases *lateTake, p
 	leases.loseAnswer = loseAnswer
 	durable := newHeldDurable(tuningFor(t), client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.holdClock = fakeIntakeClock()
+	durable.takeIdle = &takeIdleOff
 	run, cancel := context.WithCancel(ctx)
 	ending := make(chan struct{})
 	go func() {
@@ -254,6 +260,7 @@ func TestAnIntakeRetriesAnUnansweredTakesFailedLapseBeforeStandingBy(t *testing.
 	leases := &failFirstLapse{lateTake: held}
 	durable := newHeldDurable(tuningFor(t), client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.holdClock = fakeIntakeClock()
+	durable.takeIdle = &takeIdleOff
 	done := make(chan struct{})
 	go func() { durable.takeHold(ctx); close(done) }()
 	testwait.Receive(t, "the take to reach the database", held.reached)
@@ -289,6 +296,7 @@ func TestAnIntakeStoppingAfterAFailedLapseRetriesIt(t *testing.T) {
 	tuning.attempted.Store(&hook)
 	durable := newHeldDurable(tuning, client, leases, deliveryConsumerConfig, intakeKeyWithoutWindow, func(*intakeDelivery, intakeMessage) {})
 	durable.holdClock = fakeIntakeClock()
+	durable.takeIdle = &takeIdleOff
 	ctx, cancel := context.WithCancel(parent)
 	stopped := make(chan struct{})
 	go func() { defer close(stopped); durable.run(ctx) }()

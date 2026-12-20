@@ -54,7 +54,7 @@ func TestATakeWhoseCommitAnswerIsLostLapsesItsOwnRow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	pool := &lostCommitPool{Holds: database.Pool, pool: database.Pool}
-	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second})
+	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: &takeIdleOff})
 	if hold != nil || !errors.Is(err, errLostCommitAnswer) || errors.Is(err, duty.ErrTakeUnsettled) {
 		t.Fatalf("take whose commit answer is lost = %v, %v; want the commit error, a settled row and no hold", hold, err)
 	}
@@ -70,7 +70,7 @@ func TestATakeWhoseUnansweredCommitCannotBeLapsedReportsBothErrors(t *testing.T)
 	t.Parallel()
 	database := storetest.Open(t)
 	pool := &lostCommitPool{Holds: database.Pool, pool: database.Pool, failLapse: true}
-	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second})
+	hold, err := duty.TryHold(context.Background(), pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, TakeIdle: &takeIdleOff})
 	if hold != nil || !errors.Is(err, errLostCommitAnswer) || !errors.Is(err, duty.ErrTakeUnsettled) || !errors.Is(err, errLapseFailed) {
 		t.Fatalf("take with failed cleanup = %v, %v; want the commit and cleanup errors", hold, err)
 	}

@@ -68,6 +68,11 @@ type HoldOptions struct {
 	Token              string
 	Logger             *slog.Logger
 	Clock              clock.Clock
+	// TakeIdle overrides how long the take's transaction may sit idle before PostgreSQL ends it
+	// (takeIdleDefault). Production leaves it nil. A test that holds the take open across its own
+	// steps, and so does not target this bound, sets it to a zero duration, which turns the bound
+	// off, so the test cannot fail on a loaded machine for a reason it does not test.
+	TakeIdle *time.Duration
 }
 
 // The statements a hold sends. Every duration crosses as float seconds into make_interval, which
@@ -201,10 +206,17 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 	return h, nil
 }
 
-// takeBounds limits how long a stalled transaction can hold a row lock after its last statement.
-// The outbox renews every second, the shortest production renewal, so 500 ms leaves half that
-// interval for the holder's renewal after PostgreSQL ends the stalled transaction.
-const takeBounds = "set local idle_in_transaction_session_timeout = '500ms'"
+// takeIdleDefault limits how long a stalled transaction can hold a row lock after its last
+// statement. The outbox renews every second, the shortest production renewal, so 500 ms leaves
+// half that interval for the holder's renewal after PostgreSQL ends the stalled transaction. A
+// test that does not target it turns it off with HoldOptions.TakeIdle.
+const takeIdleDefault = 500 * time.Millisecond
+
+// takeBoundsQuery is the begin query that sets the take transaction's idle bound. A zero duration
+// turns the bound off, as PostgreSQL reads `idle_in_transaction_session_timeout = '0'`.
+func takeBoundsQuery(idle time.Duration) string {
+	return fmt.Sprintf("begin; set local idle_in_transaction_session_timeout = '%dms'", idle.Milliseconds())
+}
 
 // txBeginner opens the bounded transaction a take needs, in one round trip with its bounds. Both
 // *pgxpool.Pool and *store.Pool satisfy it.
@@ -238,7 +250,11 @@ func sendTake(ctx context.Context, db Holds, name string, holder uuid.UUID, opts
 	if !transactional {
 		return false, fmt.Errorf("take hold %q: the pool cannot open a transaction", name)
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; " + takeBounds})
+	idle := takeIdleDefault
+	if opts.TakeIdle != nil {
+		idle = *opts.TakeIdle
+	}
+	tx, err := pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: takeBoundsQuery(idle)})
 	if err != nil {
 		return false, takeError(name, err)
 	}

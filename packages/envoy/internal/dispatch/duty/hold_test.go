@@ -25,10 +25,18 @@ import (
 // holdName is the name every hold test takes; each test runs on a database of its own.
 const holdName = "dispatch-outbox"
 
+// takeIdleOff turns the take's idle-transaction bound off for a test that does not target it
+// (duty.HoldOptions.TakeIdle), so the test cannot fail on a loaded machine for that reason.
+var takeIdleOff time.Duration
+
 // mustTakeHold takes holdName for holder on db and fails the test when it is refused. The hold is
-// released when the test ends.
+// released when the test ends. It turns the take's idle-transaction bound off unless the caller
+// set one, since no caller of this helper targets that bound (duty.HoldOptions.TakeIdle).
 func mustTakeHold(t *testing.T, db duty.Holds, holder uuid.UUID, opts duty.HoldOptions) *duty.Hold {
 	t.Helper()
+	if opts.TakeIdle == nil {
+		opts.TakeIdle = &takeIdleOff
+	}
 	hold, err := duty.TryHold(context.Background(), db, holdName, holder, opts)
 	if err != nil {
 		t.Fatalf("take the hold: %v", err)

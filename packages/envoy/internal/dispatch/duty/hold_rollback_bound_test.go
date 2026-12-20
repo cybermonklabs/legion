@@ -68,7 +68,7 @@ func TestARefusedTakeBoundsItsRollback(t *testing.T) {
 	})
 	go func() {
 		defer close(finished)
-		hold, err := duty.TryHold(ctx, pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, Clock: fake})
+		hold, err := duty.TryHold(ctx, pool, holdName, uuid.New(), duty.HoldOptions{TTL: time.Hour, Renew: time.Second, Margin: time.Second, Clock: fake, TakeIdle: &takeIdleOff})
 		done <- answer{hold, err}
 	}()
 	rollback := testwait.Receive(t, "the refused take to start rollback", pool.reached)
