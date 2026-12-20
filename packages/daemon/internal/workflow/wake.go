@@ -272,12 +272,10 @@ var workspaceAfterReleaseFile string
 // and to one it did not.
 //
 // The wake's task is never the phase's work, and for the reviewer it still ends with the daemon's
-// two sentences of the review round (reviewround.Sentences), which the queue appends to it as to
-// every task of the reviewer (queuedRow, namingTheReviewRound): in reviewing, while the row holds
-// the task of an entry, they name that entry. The reason is the reviewer's normal path: one
-// waiting for CI it cannot judge yet is released after the idle period and woken by the CI
-// settlement, so the wake is its newest task, and the review it then submits moves the commit it
-// read only when its footer names the entry that stands. The text here names no entry itself.
+// sentence of the review round (reviewround.RoundSentence), which the queue appends to it as to
+// every task of the reviewer (queuedRow, namingTheReviewRound). The reason is the reviewer's
+// normal path: one waiting for CI it cannot judge yet is released after the idle period and woken
+// by the CI settlement, so the wake is its newest task.
 func WakeTask(kind, detail string, stop WakeStop) string {
 	preamble, away, backstop := wakeWords(stop)
 	switch kind {

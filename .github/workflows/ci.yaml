@@ -369,9 +369,10 @@ jobs:
             '{run_id: $run_id, run_attempt: $run_attempt, head_sha: $head_sha}' > "$RUNNER_TEMP/quality/provenance.json"
 
       # overwrite: a re-run of pr-title replaces the report an earlier attempt uploaded, whose
-      # provenance names that attempt, so the publisher reads this attempt's.
+      # provenance names that attempt, so the publisher reads this attempt's. With QUALITY_REPORT
+      # off there is no report, so no artifact, and quality-report-post.yaml posts no check.
       - name: Keep the quality report for its publisher
-        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
