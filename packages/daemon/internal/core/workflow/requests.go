@@ -328,8 +328,10 @@ func backwardJudge(s State, b Backward) backwardJudged {
 // applyBackward is a move back of the task at ti to target that nothing refuses. A move out of the
 // retro or the merge first carries the open defects of the task's generation (carry_defects, before
 // the start that names them); the task returns to the place (moveBack), its owner is told the
-// phase-finished notice in the move's words, and the reason is posted on the issue. A move back out
-// of the merge ends no retro beside it.
+// phase-finished notice in the move's words, and the reason is posted on the issue, but where the
+// move holds the start for the issue's open children: there the wait, named by the move's words,
+// stands in for the move, as main's engine posted no reason for a move its children guard held
+// (holdForChildren). A move back out of the merge ends no retro beside it.
 func (st *stepping) applyBackward(ti int, target int64, b Backward) {
 	s := st.s
 	t := taskAtIndex(s.Tasks, ti)
@@ -344,6 +346,9 @@ func (st *stepping) applyBackward(ti int, target int64, b Backward) {
 		st.emit(Effect{Kind: EffectCarryDefects, Step: StepRecord{Task: t.ID, Place: t.At, Role: here.Role}})
 	}
 	st.moveBack(ti, target, b.Reason, ended, worked)
+	if taskAtIndex(st.s.Tasks, ti).State == TaskHeldForChildren {
+		return
+	}
 	st.emit(Effect{Kind: EffectPost, Message: Message{Role: b.Role, Body: BackwardMoveReason(stands, to.Phase, b.Role, b.Reason)}})
 }
 
