@@ -261,6 +261,7 @@ go_test(
         "outbox_write_cost_test.go",
         "owed_entry_test.go",
         "owed_lease_test.go",
+        "own_pull_into_issue_test.go",
         "own_write_askers_test.go",
         "owning_architect_parentless_test.go",
         "owning_architect_test.go",
