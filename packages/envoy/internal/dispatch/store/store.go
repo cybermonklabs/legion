@@ -53,6 +53,12 @@ type Store struct {
 	// and before commit, on that transaction's backend. Nil in production. Unlike the SQL
 	// hooks above, it can compare the version row with the migration's identity and bytes.
 	afterMigrationRecord func(context.Context, pgmigrate.Migration, *pgx.Conn) error
+	// beforeMigrationTransaction runs on the connection that holds the migration key, after the
+	// key is granted and immediately before the runner opens its transaction under it
+	// (inMigrationLockTx). Nil in production. Its error fails that step. The carry-over test
+	// commits a transaction here, so its counts are still pending on the backend when the
+	// migration's transaction opens: a backend flushes no pending counters inside a transaction.
+	beforeMigrationTransaction func(context.Context, *pgx.Conn) error
 	// retirementHooks are the test hooks RetireIndexes runs (retirementHooks says when). Only a test
 	// sets them; the zero value, as Open leaves it, runs nothing.
 	retirementHooks retirementHooks
@@ -646,6 +652,11 @@ func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, n
 // fn follows pgx.BeginFunc's rule: nil commits, an error rolls back.
 func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
 	return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+		if s.beforeMigrationTransaction != nil {
+			if err := s.beforeMigrationTransaction(ctx, conn.Conn()); err != nil {
+				return err
+			}
+		}
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
 	})
 }
