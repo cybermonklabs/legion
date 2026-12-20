@@ -21,7 +21,7 @@ type Check struct {
 	ID string
 	// Job is the job's key under ci.yaml's jobs.
 	Job string
-	// Step is the step's label (StepLabel): its name, or for a step with none, its action.
+	// Step is the step's label (stepLabel): its name, or for a step with none, its action.
 	Step string
 	// FailsGroup says a failure of the step fails a group run. Evidence steps (failed-targets,
 	// untouched) run only on a run already failed, and say false.
@@ -245,15 +245,17 @@ type Workflow struct {
 	Jobs []WorkflowJob
 }
 
-// WorkflowJob is one job of a workflow: its key, its name, its if: and its steps.
+// WorkflowJob is one job of a workflow: its key, its name, its if:, the jobs it needs and its
+// steps.
 type WorkflowJob struct {
 	Key   string
 	Name  string
 	If    string
+	Needs []string
 	Steps []WorkflowStep
 }
 
-// WorkflowStep is one step: its label (StepLabel) and whether a failure of it leaves its job
+// WorkflowStep is one step: its label (stepLabel) and whether a failure of it leaves its job
 // failed (no continue-on-error that holds on the group route).
 type WorkflowStep struct {
 	Label           string
@@ -272,13 +274,15 @@ type rawStep struct {
 type rawJob struct {
 	Name  string    `yaml:"name"`
 	If    any       `yaml:"if"`
+	Needs any       `yaml:"needs"`
 	Steps []rawStep `yaml:"steps"`
 }
 
-// StepLabel names a step as RequiredChecks and GitHub's step list do: its name; for a step with
-// none, `uses <action>` without the action's ref, then for a cache step the literal head of its
-// key, then ` #<id>` where it has an id; for an unnamed run step, `run <first line>`.
-func StepLabel(s rawStep) string {
+// stepLabel names a step as RequiredChecks does: its name; for a step with none, `uses <action>`
+// without the action's ref, then for a cache step the literal head of its key, then ` #<id>` where
+// it has an id; for an unnamed run step, `run <first line>`. A run's steps are labelled by their
+// place in its own ci.yaml (LoadNative), since GitHub names an unnamed step by its action alone.
+func stepLabel(s rawStep) string {
 	if s.Name != "" {
 		return s.Name
 	}
@@ -321,9 +325,17 @@ func ParseWorkflow(data []byte) (Workflow, error) {
 			return Workflow{}, fmt.Errorf("job %s: %w", key, err)
 		}
 		job := WorkflowJob{Key: key, Name: raw.Name, If: expressionText(raw.If)}
+		switch needs := raw.Needs.(type) {
+		case string:
+			job.Needs = []string{needs}
+		case []any:
+			for _, need := range needs {
+				job.Needs = append(job.Needs, fmt.Sprint(need))
+			}
+		}
 		seen := map[string]bool{}
 		for _, s := range raw.Steps {
-			label := StepLabel(s)
+			label := stepLabel(s)
 			if seen[label] {
 				return Workflow{}, fmt.Errorf("job %s has two steps labelled %q; give one a name", key, label)
 			}

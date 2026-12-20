@@ -1,7 +1,6 @@
 package runner
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -196,6 +195,8 @@ type NativeEvidence struct {
 	// Untouched is the verdict of ci-ok's untouched step (pass, fail or unknown), empty where the
 	// step did not run.
 	Untouched string
+	// CiOkNeeds is ci-ok's needs: list in the run's own ci.yaml, the jobs its judge reads.
+	CiOkNeeds []string
 }
 
 // NativeJob is one job, or one leg of a matrix job, of a GitHub run.
@@ -257,6 +258,11 @@ func LoadNative(dir string) (NativeEvidence, error) {
 	if err != nil {
 		return n, fmt.Errorf("%s: %w", dir, err)
 	}
+	ciOk := workflow.Job("ci-ok")
+	if ciOk == nil || len(ciOk.Needs) == 0 {
+		return n, fmt.Errorf("%s: the run's ci.yaml has no ci-ok job with needs", dir)
+	}
+	n.CiOkNeeds = ciOk.Needs
 	var jobs []struct {
 		Name       string `json:"name"`
 		Conclusion string `json:"conclusion"`
@@ -396,19 +402,16 @@ func loadLeg(dir string) (*NativeLeg, error) {
 
 func readBEP(path string) (BEPRun, error) {
 	run := BEPRun{Summaries: map[string]string{}}
-	f, err := os.Open(path)
+	b, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
 		return run, nil
 	}
 	if err != nil {
 		return run, err
 	}
-	defer f.Close()
 	run.Present = true
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 1<<20), 64<<20)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+	for _, line := range bytes.Split(b, []byte("\n")) {
+		line = bytes.TrimSpace(line)
 		if len(line) == 0 {
 			continue
 		}
@@ -451,7 +454,7 @@ func readBEP(path string) (BEPRun, error) {
 			run.LastMessage = true
 		}
 	}
-	return run, scanner.Err()
+	return run, nil
 }
 
 // jobKey maps a GitHub job name to its ci.yaml job and leg: `<job> (<leg>)` for a matrix leg, the

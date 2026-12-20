@@ -2,6 +2,7 @@ package runner
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -284,9 +285,6 @@ func (n NativeEvidence) BrowserRecords() []BrowserRecord {
 	return records
 }
 
-// ciOkNeeds is ci-ok's needs: list in ci.yaml.
-var ciOkNeeds = []string{"gate", "targets", "pr-title", "test-arm64", "test-x86_64", "test-browser", "daily-report", "private-names"}
-
 // NativeVerdict reproduces ci-ok's conclusion of a GitHub group run from its evidence, as
 // ci-ok-judge.sh and ci-ok's other steps reach it: each needed job succeeded, or skipped itself
 // while targets succeeded, a failed test job admitted only where the untouched step said pass; on
@@ -314,8 +312,9 @@ func NativeVerdict(n NativeEvidence) Verdict {
 			result = "failure"
 		}
 		if job.Job != "ci-ok" {
-			for id, o := range n.jobOutcomes(job) {
-				if failsGroup[job.Job+"\x00"+id] && (o == Failed || o == Missing) {
+			outcomes := n.jobOutcomes(job)
+			for _, id := range slices.Sorted(maps.Keys(outcomes)) {
+				if o := outcomes[id]; failsGroup[job.Job+"\x00"+id] && (o == Failed || o == Missing) {
 					result = "failure"
 					v.Reasons = append(v.Reasons, fmt.Sprintf("%s: check %s %s", job.name(), id, o))
 				}
@@ -334,7 +333,7 @@ func NativeVerdict(n NativeEvidence) Verdict {
 		admitted = map[string]bool{"test-arm64": true, "test-x86_64": true, "test-browser": true}
 	}
 	targets := results["targets"]
-	for _, job := range ciOkNeeds {
+	for _, job := range n.CiOkNeeds {
 		if job == "private-names" {
 			continue
 		}
