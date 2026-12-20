@@ -9,10 +9,10 @@
 -- the removal holds the issue's owner lock that every comment, ask and upload of the issue waits
 -- on. This index is keyed by source_artifact_id alone, so the delete is one probe of it.
 --
+-- replaces: 20261125120101_issue_tree_related_checks_source_artifact_id_index.up.sql sha256:cf841b04930f37532d99eb5f1b715dfaf6140a4c959738eeb1c26c09d3d8d81a
 -- related_checks grows with every issue create, ask and decision block a check runs for. A
 -- concurrent build does not hold off its writers while it scans the table, so the migration runs
--- outside a transaction, alone in its file, as the census admits a concurrent build of any table's
--- size (pgmigrate's ConcurrentIndex). It is a performance index: no
+-- outside a transaction, alone in this marked migration. It is a performance index: no
 -- constraint and no later migration depends on it, and the release before reads and writes
 -- related_checks as it did. A failed concurrent build leaves an INVALID index of this name on
 -- related_checks, which the runner drops with DROP INDEX CONCURRENTLY and builds again on the next

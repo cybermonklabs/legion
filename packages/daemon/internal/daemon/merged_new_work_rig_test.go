@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -113,13 +114,13 @@ func newMNWRigOn(t *testing.T, pool *store.Pool, client dispatch.Client, githubA
 	r := &mnwRig{t: t, ctx: context.Background(), pool: pool, records: record.NewStore(), seen: &outboxFactHandler{},
 		notices: &outboxPublisher{}, now: mnwStart()}
 	r.engine = workflow.New(r.records, workflow.Config{Project: mnwProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Clock: r.clock}, quietLogger())
+		Linger: time.Hour, Clock: r.clock}, quietLogger(), workflowtest.Core)
 	r.admission = admit.New(r.records, r.engine, 4, mnwProject, quietLogger())
 	r.admission.UseClock(r.clock)
 	r.handlers = []intake.Handler{blockers.NewMirror(r.records, mnwProject), r.engine, r.admission, r.seen}
 	r.runner = &outbox{log: quietLogger(), pool: r.pool, records: r.records, dispatch: client, notices: r.notices, handlers: r.handlers,
 		tokens: outboxTokens{}, githubAPI: githubAPI, dispatchProject: mnwProject, project: mnwToken, stateDir: t.TempDir(), now: r.clock,
-		engine: r.engine}
+		engine: r.engine, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: r.clock}
 	r.w = &workflowRuntime{pool: r.pool, records: r.records, handlers: r.handlers, dispatch: client, dispatchProject: mnwProject,
 		bootID: "mnw-boot", gatedSteps: config.DesignGateRootIssues.Steps(), log: quietLogger()}
 	return r

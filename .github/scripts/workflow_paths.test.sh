@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for workflow_paths.py's YAML loader; .github/ci-notes/README.md describes the scope.
+# Tests for workflow_paths.py's YAML loader.
 # Run from anywhere: .github/scripts/workflow_paths.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
