@@ -471,6 +471,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A new member is additive and ignorable.
   A route decodes a body into the members it declares and ignores every other one (`api/server.go`, `decodeJSON`;
   the JSON upload, `jsonArtifactUpload`), and logs the ignored top-level names at debug with the route.
+  The one exception is a [delegated token](/legion/dispatch/server/credentials-and-scopes/#delegated-tokens)'s write on a route that declares a delegated operation (`routeDecl.Delegation`): a member outside that operation's text and placement fields is refused `403 DELEGATION_ONLY_TOKEN` (`delegationBodyRefusal` in `api/delegation_policy.go`).
   So a member whose loss changes what a request does (a precondition, a guard, a member that makes the request do something else) ships as a new route unless one of the exceptions below applies:
   build N would otherwise ignore it and do the request without it.
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
@@ -479,8 +480,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
   The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/kubernetes.md`, "Rolling back the release that records each task's needs").
   A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
-  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded and Dispatch's check of a Legion pull request fails closed, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
-  The `end_commit` of a step write (`api/steps.go`, `stepRecordInput`) needs no such order: only a person's acceptance sends it, and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
+  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded, `null`, which is not the `[]` of a task that needs no attestation, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
+  The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   A test hook (`/_test/…`, mounted only in a test process, never in a real deployment) refuses every member it does not declare (`decodeJSONTestHook`): no client of another build calls one.

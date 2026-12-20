@@ -63,7 +63,7 @@ Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; it may als
 A [Legion daemon token](#legion-status-scope) holds `legion-status` alone.
 With it, and only for its own project, the daemon opens and ends that project's one outage issue through `POST /api/v2/projects/{key}/legion-outages`; that route is not a form of issue creation, so `DISPATCH_ISSUE_CREATE_SCOPE` does not govern it and grants nothing else.
 A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
-See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens) and [approve-only tokens](#approve-only-tokens) for credentials limited to specific operations.
+See [read-only tokens](#read-only-tokens), [results tokens](#results-tokens), [approve-only tokens](#approve-only-tokens) and [delegated tokens](#delegated-tokens) for credentials limited to specific operations.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
 Only that caller decides whether to give a box sign-in `approve`.
@@ -133,6 +133,7 @@ A read-only token is any token that holds `read`, and it may only read.
 The broker mints it from a read entry (`BROKER_EXCHANGE_READ_ACCOUNTS`): that token holds the OAuth scope `read` alone and the project scope `none`, names a service and a fixed session, and names no person and no project.
 The broker refuses a result entry's request for `read` with `invalid_scope`; it never narrows a [results token](#results-tokens).
 It refuses `read` with `invalid_request` on an exchange for a job entry's token, which it mints whole, with no scope, and on one for a Dispatch sign-in's token, which it mints whole with its approved scopes (`Provider.decide`), and on a trade for the approve capability's proxy placeholder, since a trade narrowed to reading approves nothing, before it reads the trade's holder proof (`Provider.exchangeGrant`, `placeholderReadRefused`), all in `internal/cipher/oauth/exchange.go`.
+A trade for a registered session's [delegated token](#delegated-tokens) takes no `scope` and no `as_of`: before the exchange decides anything else (`Provider.exchangeGrant`), the broker refuses any form field but that trade's own with `400 invalid_request`, `DELEGATION_REQUEST_INVALID` (`delegationProfile` in `internal/cipher/oauth/delegation.go`).
 For every other exchange requesting `read`, the broker keeps the session, person or service, and projects the original exchange would have named.
 It uses the narrowed project scope `read-named`, `read-person` or `read-none` and can include a cut (`as_of`), the past time the token reads at.
 `brokerTokenVerifier` builds the verifier with `ciphertoken.Options.ServesReadOnly` set, so Dispatch accepts such a token and marks its credential read-only (`model.Credential.ReadOnly`), with its cut (`model.Credential.Cut`).
@@ -334,8 +335,8 @@ The Envoy listener and the NATS auth service take both shapes too, through the s
 A Legion daemon's own broker token holds the OAuth scope `legion-status` and no other.
 The broker grants that scope only to the token of an account entry whose fixed session is `legion-daemon:<PROJECT>` of the entry's own project, and Dispatch reads it only on a token scoped to one project.
 No other credential holds it: a personal token cannot (`400 TOKEN_SCOPES_INPUT`), and no credential holds it beside `person`.
-Dispatch reads it as the proof of the daemon's own token when writing an issue's step records, their ratings and experiments, its plans and its role holders.
-[`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go) defines which credentials may write those records; a broker token that proves the daemon's session but holds no `legion-status` writes none of them.
+Dispatch reads it as the proof of the daemon's own token on each write of an issue's records that asks [`isIssueDaemon`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/issue_role_holders.go), itself or through `requireIssueDaemon`, such as its step records, their ratings and experiments, its plans, its attestation records, its role holders and its handoffs' `step_session`.
+`isIssueDaemon` defines which credentials may write those records as the daemon; a step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`requireStepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`); a broker token that proves the daemon's session but holds no `legion-status` writes none of them as the daemon.
 A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
 
 ## Project scope
@@ -361,12 +362,12 @@ and *none* — a route that writes nothing and reads no row, whose answer it com
 The project check resolves the project the addressed object belongs to
 — an issue key, a project key, an artifact id, an ask id, a comment id or a message id, each by one read
 — and lets through a target of every project that `access.CredentialCovers` covers.
-It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still `403 PROJECT_SCOPE`.
-That refusal names the project the credential names, and nothing of the credential.
-An object of a private project that the credential does not name gets the same `403 PROJECT_SCOPE`, with the same message.
-A write whose path names a document by its id is the one write where the check also reads the caller's own projects: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets the same `403 PROJECT_SCOPE`, as an id no document has.
+It fails closed, so a target that resolves to no project at all (an object belonging to none) or to nothing at all (no such row, or an id Postgres will not read as a uuid) is still refused: `403 PROJECT_SCOPE`, or, for a [delegated token](#delegated-tokens)'s write on a route not marked `DelegationRead`, `403 DELEGATION_ONLY_TOKEN` (`projectScopeRefusal` in `internal/dispatch/api/delegation_policy.go`).
+A `403 PROJECT_SCOPE` names the project the credential names, and nothing of the credential.
+An object of a private project that the credential does not name gets the same refusal, with the same message.
+A write whose path names a document by its id is the one write where the check also reads the caller's own projects: when the person that the credential acts for is not on the access list of a private project that the credential names, a document of that project gets `403 PROJECT_SCOPE` from every credential, a delegated token's included, the answer every credential but a delegated token gets for an id no document has.
 Every other write that the credential's list covers passes the project check, whatever its person reads.
-A document that such a write names by its issue's or its project's key is then answered by the document check with the `404` of a document, an issue or a project that does not exist, while a key nobody holds gets `403 PROJECT_SCOPE`.
+A document that such a write names by its issue's or its project's key is then answered by the document check with the `404` of a document, an issue or a project that does not exist, while a key nobody holds is refused by the project check.
 So a scoped caller can tell an object that it may write from an id nobody holds: a write to the one reaches its handler, and a write to the other is refused.
 It cannot tell an id nobody holds from an object of a private project that it does not name.
 Failing closed does not close that existence oracle and does not claim to.
@@ -425,9 +426,9 @@ a cookie, a personal token, a Kubernetes service-account token and the shared to
 ## Sign-in required
 
 The sign-in check refuses writes by broker tokens that name a service but no person, unless their project scope is `named` or `public`.
-This exception admits both kinds of [job token](#job-tokens) and the `named` exchange account token that names no person.
+This exception admits both kinds of [job token](#job-tokens), the `named` exchange account token that names no person, and a [delegated token](#delegated-tokens) whose subject names a service and no person, since Dispatch reads every broker project scope as its base (`oauthwire.BaseProjectScope`), `delegated` and `read-named` as `named`.
 So it refuses an access token the broker issued to a machine nobody has signed in on, whose project scope is `person`, with `403 SIGN_IN_REQUIRED`, naming that service and `agent-secrets login`, the command that signs a person in on the machine.
-The rule names the project scopes that write and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it.
+The rule names the project scopes that write (`writingServiceScopes` in `internal/dispatch/api/project_scope.go`) and refuses every other, so it fails closed: a project scope the broker answers later is refused until this rule names it or `oauthwire.BaseProjectScope` reads it as one this rule names.
 It stands in front of every mutating route whatever its class, and outermost of the three, so such a caller is told it may make no write at all rather than which project the write it tried belongs to.
 Its reads are untouched: the machine reads everything its session may read, and what it may not do is write, because nobody signed in on that machine and no job entry lists it, so nobody stands behind the write.
 A broker token that names a person, a job's token and every other credential pass this check.
