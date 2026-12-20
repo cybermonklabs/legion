@@ -740,6 +740,7 @@ MODULES = {
         "Cores.Workflow.CaseRules",
     ],
     "Cores.Workflow.Fact": [
+        "Cores.Workflow.ReviewHandler",
         "Cores.Workflow.Step",
     ],
     "Cores.Workflow.Faults.ApprovalAfterRejoin": [
@@ -1425,6 +1426,7 @@ MODULES = {
         "Cores.Workflow.AgentWaitRules",
         "Cores.Workflow.C5Frames",
         "Cores.Workflow.Progress",
+        "Cores.Workflow.ProgressEntryMoves",
     ],
     "Cores.Workflow.Proofs": [
         "Cores.Workflow.AgentWaitRules",
@@ -1472,6 +1474,9 @@ MODULES = {
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
         "Cores.Workflow.Held",
+    ],
+    "Cores.Workflow.ReviewHandler": [
+        "Cores.Workflow.GateRules",
     ],
     "Cores.Workflow.RevokeRules": [
         "Cores.Workflow.Rows.Inputs",

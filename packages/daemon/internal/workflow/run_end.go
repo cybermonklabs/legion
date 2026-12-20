@@ -64,6 +64,7 @@ type runAt struct {
 // (EndRun), whose next change the settle judges again (changeAfterRunEnds). carried is what each
 // return the workflow core carried in the fact carries for its task (CarryReturn), keyed by the
 // issue's key and the task, which the start of the place that return reaches names (EnterStep).
+// slotStarts is each issue the settle wrote a start of that waits for a slot (SlotStartsAtSettle).
 type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
@@ -75,6 +76,7 @@ type factRuns struct {
 	parentChanged bool
 	endedRuns     map[string]bool
 	carried       map[string][]record.Defect
+	slotStarts    []string
 }
 
 // afterStart is a part of a move of issue that reads the start the move made (afterStarts).
@@ -404,6 +406,27 @@ func SlotOwedAccounted(ctx context.Context) {
 func noteSlotOwed(ctx context.Context) {
 	if runs, err := factRunsOf(ctx); err == nil {
 		runs.owesSlot = true
+	}
+}
+
+// SlotStartsAtSettle is each issue, once, whose start that waits for a slot the fact's settle wrote
+// (startOrOwe): a start the workflow core owed at once for a start handed to it (giveStarts), the
+// return out of awaiting_children's among them, or one the settle made itself. Admission's pass ran
+// before the settle, so its line held no such start, and admission owes the pass that holds it
+// (admit's Admission.SettleFact).
+func SlotStartsAtSettle(ctx context.Context) []string {
+	runs, _ := factRunsOf(ctx)
+	if runs == nil {
+		return nil
+	}
+	return runs.slotStarts
+}
+
+// noteSlotStart records issue in SlotStartsAtSettle where ctx's fact is settling: a start a handler
+// wrote before the settle stands in the line of the pass that fact runs.
+func noteSlotStart(ctx context.Context, issue string) {
+	if runs, err := factRunsOf(ctx); err == nil && runs.settled && !slices.Contains(runs.slotStarts, issue) {
+		runs.slotStarts = append(runs.slotStarts, issue)
 	}
 }
 

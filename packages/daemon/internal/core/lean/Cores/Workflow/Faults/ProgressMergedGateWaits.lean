@@ -14,8 +14,9 @@ The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attes
 `settleAttestations` (`:555`), `applyOnMain` (`:593`), `pullRequestEvent` (`:638`) and `report` (`:817`, `:822`,
 `:827`) call; `pullRequestEvent` calls `applyOnMain` (`:626`), `report` calls `settleRound` (`:831`), `report`'s
 `settleStep` (`:843`) and `settle` (`:1495`) call `settleAttestations`, and `step` calls `report`, `pullRequestEvent` and
-`settle` (`Step.lean:1503-1518`). #10082's engine review handler is the write `reviewWrite`, which admits any state
-(`Fact.lean:329-333`), so no copy of it reads the gate. So this module copies each of these functions over a gate `gate`
+`settle` (`Step.lean:1503-1518`). The engine's review handler (`EngineWrite.reviewHandler`, `ReviewHandler.lean`)
+reads the engine's own gate (`engineMergeAttested`), not the core's, so no copy of it reads this gate. So this module
+copies each of these functions over a gate `gate`
 (`passAttestedGate`, `moveOnGate`, `settleRoundGate`, `settleAttestationsGate`, `applyOnMainGate`,
 `pullRequestEventGate`, `reportGate`, `settleGate`, `stepGate`); over the copy's gate they are the copy's step
 (`stepGate_copy`), and the plant `stepWith` is `stepGate todayGate`: the copy's step with `mergeAttested` replaced by
