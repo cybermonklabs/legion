@@ -896,7 +896,7 @@ where the fix is a change to the change's own logic that no merge of the base re
 A design change that makes the head stale still sends it back under the design gate's rule.
 
 The merger takes no entry out of the merge queue, as the rule below says, and never moves an entry to change its place in the queue: an entry taken out and entered again goes to the back, and a push to a queued head starts its checks again.
-A merge group's checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one again.
+The merger re-runs no merge group's checks; a re-run of a group's failed jobs on the same commit, GitHub's standard retry, can pass only a group the queue still holds.
 Once GitHub takes an entry out, the pull request is no longer queued, and the merger takes it through its steps again: it enqueues the same head again, unless what it reads needs a merge of the base or sends the issue back.
 For a removal because checks failed, it reads the log of the job that failed on the merge group's commit, and the same check on the base.
 A failure of the change itself sends the issue back.
@@ -1144,6 +1144,11 @@ to take the running issues' links), the child stays held and the set-back says w
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
+A root held before any of its work ran — its task stopped, or its claim failed, before any worker
+of it began a turn — closes by its architect's `close_root`, as a root that started no phase does:
+no claim of the root but its architect's ever began a turn, no branch of its plan holds a commit
+its default branch lacks, and no pull request of it is open. Every other held root ends through
+its workflow or a person.
 At the close, Legion may open the [retro after a close](#the-retro-after-a-close).
 A later request for new work can start the next change described below.
 A `fail` recorded later on an issue that Legion closed by its checks sends the controller one

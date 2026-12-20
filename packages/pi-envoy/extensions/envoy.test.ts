@@ -17508,10 +17508,10 @@ describe("envoy OMP extension", () => {
       ).toEqual(Array(3).fill({ deliverAs: "aside", triggerTurn: true }));
     });
 
-    // An idle session starts a turn for an aside with `triggerTurn`, after an interrupt (an Esc,
-    // or the RPC `abort` a Legion daemon sends) and in plan mode too, unless the person interrupts
-    // after the send; a steer would join the steering queue a person's message waits in whenever
-    // the host turned busy before it checked.
+    // An idle session starts a turn for an aside with `triggerTurn`, in plan mode too, whatever
+    // interrupt (an Esc, or the RPC `abort` a Legion daemon sends) came before or after the send;
+    // a steer would join the steering queue a person's message waits in whenever the host turned
+    // busy before it checked.
     test("sends a card that reaches an idle session as an aside that starts a turn", async () => {
       const { agent, delivered, sends } = await bootDirectSession("idle-card-starts-a-turn", {
         idle: () => true,
@@ -23184,7 +23184,7 @@ describe("envoy OMP extension", () => {
     });
 
     // An ACP host serves several top-level sessions in one process, each with its own pi-envoy,
-    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1951-1972
+    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1956-1977
     // at the pin). The fork's instance leaving the source id must not forget the turns the source
     // session's own instance sent in: that instance still serves the id and still asks under it.
     test("a typed turn's note survives another instance in the process passing through its session", async () => {

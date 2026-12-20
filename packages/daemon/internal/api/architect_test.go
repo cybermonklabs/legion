@@ -764,8 +764,9 @@ func newArchitectHarness(t *testing.T, grants *credential.Grants, refusal *intak
 // newArchitectHarnessGating is newArchitectHarness for a deployment gating steps, which is what
 // register_gate resolves a registration's step against; nil steps take the shipped default, the
 // one step spec. The server is the daemon of testDispatchProject, and its log is the harness's
-// (serverLog), which a test reads.
-func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal) (*harness, *factRecorder, *statusRecorder) {
+// (serverLog), which a test reads. Each of adjust changes the server's Options before the server
+// is built.
+func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *credential.Grants, refusal *intake.Refusal, adjust ...func(*Options)) (*harness, *factRecorder, *statusRecorder) {
 	t.Helper()
 	h := newHarness(t)
 	if grants == nil {
@@ -774,7 +775,7 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 	// Dispatch shows the tree root LEGION-208 at event sequence 7, which register_gate reads before
 	// the approval; a test that reads other issues replaces the map.
 	facts, statuses := &factRecorder{refusal: refusal}, &statusRecorder{issues: map[string]dispatch.Issue{"LEGION-208": {Key: "LEGION-208", LastSeq: 7}}}
-	h.handler = NewServer("127.0.0.1", 8437, Options{
+	opts := Options{
 		Supervisor:          h.supervisor,
 		BootTokens:          h.tokens,
 		Project:             testProject,
@@ -789,7 +790,11 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 		Dispatch:            statuses,
 		AcceptanceRetryWait: time.Millisecond,
 		Log:                 slog.New(slog.NewTextHandler(h.serverLog, nil)),
-	}).Handler
+	}
+	for _, change := range adjust {
+		change(&opts)
+	}
+	h.handler = NewServer("127.0.0.1", 8437, opts).Handler
 	return h, facts, statuses
 }
 
