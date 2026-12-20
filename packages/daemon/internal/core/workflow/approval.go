@@ -301,24 +301,29 @@ func (st *stepping) resetApproval(ti int, why string, stale []int64, newCommit b
 // 07:4xZ): on a new commit (newCommit) a run already delivered at the first place reviewed an older
 // commit, so the start owed there supersedes it (its report is refused, HANDOFF_RUN_SUPERSEDED,
 // unspent); with no new commit such a run reviewed the commit that stands and is that place's one
-// start, so nothing more is owed.
+// start, so nothing more is owed. Whether that run was delivered is read before the withdrawal
+// (CHECK's trace of 07:46Z: read after it, a start owed or held and then withdrawn looked
+// delivered, and nothing ran at the first place).
 func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool) {
 	before := st.s.Tasks[ti]
+	joined := joinReruns(before, stale)
+	delivered := len(joined) > 0 && slices.Contains(before.Reruns, joined[0]) && rerunDelivered(st.s, before, joined[0])
 	st.supersedeReruns(before)
 	t := before
-	t.Reruns = joinReruns(before, stale)
+	t.Reruns = joined
 	st.s.Tasks = putTask(st.s.Tasks, ti, t)
-	if len(t.Reruns) == 0 || newCommit || !slices.Contains(before.Reruns, t.Reruns[0]) || !rerunDelivered(st.s, before, t.Reruns[0]) {
+	if newCommit || !delivered {
 		st.oweRerun(ti, why)
 	}
 	st.tellMerger(ti)
 }
 
-// rerunDelivered says whether the start of t's step at place was delivered before this step: the
-// run of that step's role there of the highest entry stands, and s no longer owes it.
+// rerunDelivered says whether the start of t's step at place was delivered: the run of that step's
+// role there of the highest entry stands, s no longer owes it, and no start of t waits for its agent
+// at that place (a held start raises no entry, so the highest run is an earlier one).
 func rerunDelivered(s State, t Task, place int64) bool {
 	step, ok := stepAt(t, place)
-	if !ok {
+	if !ok || slices.ContainsFunc(s.AgentWaiters, func(w AgentWaiter) bool { return w.Task == t.ID && w.Place == place }) {
 		return false
 	}
 	run, ok := entryRun(s.Runs, t.ID, place, step.Role)
