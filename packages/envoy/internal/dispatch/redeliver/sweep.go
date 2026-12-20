@@ -452,7 +452,7 @@ func (s *Sweeper) Sweep(ctx context.Context, opts Options) (Report, error) {
 			head.bound = later(cursor.Judged.DeliveredAt.Add(-listingLookback), floor)
 			head.judged = cursor.Judged.ID
 			if !now.Before(run.checked.Add(latenessCheckEvery)) {
-				head.check = &lateCheck{end: segment{bound: head.bound, judged: head.judged}, judged: cursor.Judged.DeliveredAt}
+				head.check = &checkState{End: head.bound, EndJudged: head.judged, JudgedAt: cursor.Judged.DeliveredAt}
 				head.bound = floor
 				run.checked = now
 				run.report.LatenessCheck = true
