@@ -65,8 +65,8 @@ type Writer interface {
 // headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
 // CarriesHead answer (cistore's HeadRecord, Marks and Carriage), and the two functions below read
 // cistore's retirement outcomes and stream refusal. These boundary helpers keep cistore's package
-// import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
-// linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
+// import in heads.go beside Writer, so pass.go, start.go and verify.go import no cistore and need no
+// line of the crossing list (packages/envoy/cmd/dispatch-modules/crossing.txt) for it.
 type (
 	headRecord   = cistore.HeadRecord
 	bucketMarks  = cistore.Marks

@@ -14,10 +14,13 @@ import (
 
 // The paths of a fixture repository, from its root.
 const (
-	dispatchDir = tables.EnvoyTree + "/internal/dispatch"
-	fixtureLint = tables.EnvoyTree + "/" + lintFile
-	fixtureBase = tables.EnvoyTree + "/" + baselineFile
-	fixtureMod  = "example.com/fixture"
+	dispatchDir         = tables.EnvoyTree + "/internal/dispatch"
+	fixtureLint         = tables.EnvoyTree + "/" + lintFile
+	fixtureCrossing     = tables.EnvoyTree + "/" + crossingFile
+	fixtureBase         = tables.EnvoyTree + "/" + baselineFile
+	fixtureCrossingList = tables.EnvoyTree + "/" + crossingListFile
+	fixtureKits         = tables.EnvoyTree + "/" + kitsFile
+	fixtureMod          = "example.com/fixture"
 )
 
 // fixtureList is the fixture's lint-packages.txt, from its root.
@@ -57,14 +60,38 @@ issues:
   max-same-issues: 0
 `
 
+// handCrossingFile is a crossing lint file with its two pairs of markers and nothing generated
+// between them.
+var handCrossingFile = `version: "2"
+run:
+  relative-path-mode: cfg
+  tests: true
+linters:
+  default: none
+  enable: [depguard]
+  settings:
+    depguard:
+      rules:
+        ` + rulesSection.begin + `
+        ` + rulesSection.end + `
+  exclusions:
+    rules:
+      ` + exclusionsSection.begin + `
+      ` + exclusionsSection.end + `
+`
+
 // fixture is a repository with dispatch-server.md, packages/envoy/go.mod of the module
-// example.com/fixture, the lint file, an empty baseline and lint list, and files added.
+// example.com/fixture, the two lint files, an empty baseline, crossing list, kit list and lint
+// list, and files added.
 func fixture(files map[string]string) map[string]string {
 	repo := map[string]string{
 		tables.ArchitectureDir + "/dispatch-server.md": "---\ntitle: Dispatch server\n---\nDispatch.\n",
 		tables.EnvoyTree + "/go.mod":                   "module " + fixtureMod + "\n\ngo 1.26\n",
 		fixtureLint:                                    handLintFile,
+		fixtureCrossing:                                handCrossingFile,
 		fixtureBase:                                    "",
+		fixtureCrossingList:                            "",
+		fixtureKits:                                    "",
 		fixtureList:                                    "",
 	}
 	for name, data := range files {
@@ -159,10 +186,18 @@ func mustWrite(t *testing.T, root string) map[string]rule {
 	return rules
 }
 
-// readFixtureLint reads back the rules and the depguard exclusions of the fixture's lint file.
+// readFixtureLint reads back the rules and the depguard exclusions of the fixture's lint file of
+// the module rules.
 func readFixtureLint(t *testing.T, root string) (map[string]rule, []exclusion) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fixtureLint)))
+	return readFixtureFile(t, root, fixtureLint)
+}
+
+// readFixtureFile reads back the rules and the depguard exclusions of one of the fixture's lint
+// files.
+func readFixtureFile(t *testing.T, root, name string) (map[string]rule, []exclusion) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,11 +208,14 @@ func readFixtureLint(t *testing.T, root string) (map[string]rule, []exclusion) {
 	return rules, exclusions
 }
 
-// outputs returns the bytes of write's three outputs in the fixture.
+// writeOutputFiles are write's outputs in a fixture, from its root.
+var writeOutputFiles = []string{fixtureLint, fixtureCrossing, fixtureList, fixtureBase, fixtureCrossingList, fixtureKits}
+
+// outputs returns the bytes of write's outputs in the fixture.
 func outputs(t *testing.T, root string) map[string]string {
 	t.Helper()
 	read := map[string]string{}
-	for _, name := range []string{fixtureLint, fixtureList, fixtureBase} {
+	for _, name := range writeOutputFiles {
 		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
 		if err != nil {
 			t.Fatal(err)

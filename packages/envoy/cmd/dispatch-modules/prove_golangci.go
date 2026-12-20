@@ -262,6 +262,8 @@ type goListPackage struct {
 	ImportPath     string
 	Incomplete     bool
 	GoFiles        []string
+	TestGoFiles    []string
+	XTestGoFiles   []string
 	IgnoredGoFiles []string
 	Error          *goListError
 	DepsErrors     []*goListError
@@ -310,10 +312,10 @@ func (pkg *goListPackage) errors() []string {
 // loadProblems reads the output of go list -e -json=<fields> -deps, with the fields that goListJSON
 // names, over the packages of rows, in the build context that label names, and names each row that
 // does not load: one whose package go list does not print; one whose file is not among the
-// package's GoFiles, so that the build leaves it out; one whose import does not load, by the
-// imported package's errors or by an error among DepsErrors that names it; and each row of a
-// package that is Incomplete or holds an error that none of the rows' imports explains. modulePath
-// is the module that packages/envoy holds.
+// package's GoFiles, or for a test file its TestGoFiles and XTestGoFiles, so that the build leaves it
+// out; one whose import does not load, by the imported package's errors or by an error among
+// DepsErrors that names it; and each row of a package that is Incomplete or holds an error that
+// none of the rows' imports explains. modulePath is the module that packages/envoy holds.
 func loadProblems(modulePath, label string, rows []*proofRow, out []byte) ([]string, error) {
 	pkgs := map[string]*goListPackage{}
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
@@ -345,12 +347,16 @@ func loadProblems(modulePath, label string, rows []*proofRow, out []byte) ([]str
 		}
 		for _, r := range pkgRows {
 			name := path.Base(r.File)
+			built := pkg.GoFiles
+			if strings.HasSuffix(name, "_test.go") {
+				built = slices.Concat(pkg.TestGoFiles, pkg.XTestGoFiles)
+			}
 			switch {
-			case slices.Contains(pkg.GoFiles, name):
+			case slices.Contains(built, name):
 			case slices.Contains(pkg.IgnoredGoFiles, name):
-				fail(r, "the build%s leaves out %s: go list puts it among %s's IgnoredGoFiles, not its GoFiles %v", label, r.File, importPath, pkg.GoFiles)
+				fail(r, "the build%s leaves out %s: go list puts it among %s's IgnoredGoFiles, not its GoFiles %v", label, r.File, importPath, built)
 			default:
-				fail(r, "go list%s gives %s no file %s among its GoFiles %v", label, importPath, name, pkg.GoFiles)
+				fail(r, "go list%s gives %s no file %s among its GoFiles %v", label, importPath, name, built)
 			}
 		}
 		explained := false
@@ -394,33 +400,39 @@ func importFailure(pkg, dep *goListPackage, imp string) string {
 func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }
 
 // lintContext runs golangci-lint over the packages of rows, all of one build context, in the run's
-// packages/envoy with GOWORK=off, depguard alone, and the JSON report in a file; reads the report;
-// and holds it to the rows.
+// packages/envoy with GOWORK=off, depguard alone, and the JSON report in a file, once with each lint
+// file; reads each report for the rules that write made in that file; and holds their findings
+// together to the rows.
 func (p *proof) lintContext(run *proofRun, exe, goos, goarch string, rows []*proofRow) ([]string, error) {
-	report, err := os.CreateTemp(filepath.Dir(run.Root), fmt.Sprintf("run%d-golangci-lint-*.json", run.Number))
-	if err != nil {
-		return nil, err
-	}
-	reportPath, err := filepath.Abs(report.Name())
-	if err := errors.Join(err, report.Close()); err != nil {
-		return nil, err
-	}
-	defer os.Remove(reportPath)
-	args := append([]string{"run", "-c", lintFile, "--enable-only", "depguard", "--output.json.path", reportPath, "--output.text.path", "stderr"}, fixturePatterns(rows)...)
-	_, stderr, exit, err := command(filepath.Join(run.Root, tables.EnvoyTree), contextEnv(goos, goarch), exe, args...)
-	if err != nil {
-		return nil, err
-	}
-	var data []byte
-	if exit == 0 || exit == 1 {
-		if data, err = os.ReadFile(reportPath); err != nil {
+	label := contextLabel(goos, goarch)
+	var findings []reportFinding
+	for _, l := range lists {
+		report, err := os.CreateTemp(filepath.Dir(run.Root), fmt.Sprintf("run%d-golangci-lint-*.json", run.Number))
+		if err != nil {
 			return nil, err
 		}
-	}
-	label := contextLabel(goos, goarch)
-	findings, err := readReport(exit, data, stderr, run.WriteRules)
-	if err != nil {
-		return runProblems(run, fmt.Sprintf("golangci-lint%s: %v", label, err)), nil
+		reportPath, err := filepath.Abs(report.Name())
+		if err := errors.Join(err, report.Close()); err != nil {
+			return nil, err
+		}
+		defer os.Remove(reportPath)
+		args := append([]string{"run", "-c", l.lint, "--enable-only", "depguard", "--output.json.path", reportPath, "--output.text.path", "stderr"}, fixturePatterns(rows)...)
+		_, stderr, exit, err := command(filepath.Join(run.Root, tables.EnvoyTree), contextEnv(goos, goarch), exe, args...)
+		if err != nil {
+			return nil, err
+		}
+		var data []byte
+		if exit == 0 || exit == 1 {
+			if data, err = os.ReadFile(reportPath); err != nil {
+				return nil, err
+			}
+		}
+		rules := slices.DeleteFunc(slices.Clone(run.WriteRules), func(rule string) bool { return listOf(rule) != l })
+		found, err := readReport(exit, data, stderr, rules)
+		if err != nil {
+			return runProblems(run, fmt.Sprintf("golangci-lint -c %s%s: %v", l.lint, label, err)), nil
+		}
+		findings = append(findings, found...)
 	}
 	return runProblems(run, compareReport(label, rows, findings)...), nil
 }

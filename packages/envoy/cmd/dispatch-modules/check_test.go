@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -122,21 +123,27 @@ func requireFailure(t *testing.T, r checkResult, want ...string) {
 	}
 }
 
-// editSections rewrites the fixture's generated sections with edit applied to the rules and the
-// exclusions that are committed there, printed as write prints them.
+// editSections rewrites the generated sections of the fixture's lint file of the module rules with
+// edit applied to the rules and the exclusions that are committed there, printed as write prints
+// them; editFileSections does so for the lint file name, from the fixture's root.
 func editSections(t *testing.T, root string, edit func(rules []rule, exclusions []exclusion) ([]rule, []exclusion)) {
 	t.Helper()
-	file := filepath.Join(root, filepath.FromSlash(fixtureLint))
+	editFileSections(t, root, fixtureLint, edit)
+}
+
+func editFileSections(t *testing.T, root, name string, edit func(rules []rule, exclusions []exclusion) ([]rule, []exclusion)) {
+	t.Helper()
+	file := filepath.Join(root, filepath.FromSlash(name))
 	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	read, err := readSections(lintFile, data)
+	read, err := readSections(path.Base(name), data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	rules, exclusions := edit(read.rules, read.exclusions)
-	data, err = fillSections(lintFile, data, rules, exclusions)
+	data, err = fillSections(path.Base(name), data, rules, exclusions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -629,8 +636,8 @@ func TestCheckHoldsTheBaselineToTheRefusedImports(t *testing.T) {
 			status: 1, failure: baselineFile + ":1: the rule dispatch-nothing is of no form that write makes"},
 		{name: "a line of an order rule of no module note", noWrite: true, files: map[string]string{fixtureBase: "internal/dispatch/text internal/dispatch/asks dispatch-module-order-zznote INFRA-2\n"},
 			status: 1, failure: baselineFile + ":1: the rule dispatch-module-order-zznote names the module \"zznote\", which has no module note dispatch-zznote.md"},
-		{name: "a line with a key that is no issue key", noWrite: true, files: map[string]string{fixtureBase: "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib infra-2\n"},
-			status: 1, failure: baselineFile + `:1: the issue key "infra-2" is not <PROJECT>-<number>`},
+		{name: "a line with a remover that is no issue key", noWrite: true, files: map[string]string{fixtureBase: "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib infra-2\n"},
+			status: 1, failure: baselineFile + `:1: the remover "infra-2" is neither an issue key, <PROJECT>-<number>, nor a plan part's name`},
 		{name: "a line of the order rule of a module that holds no package",
 			files:   map[string]string{fixtureBase: "internal/dispatch/asks internal/dispatch/text dispatch-module-order-issues INFRA-3\n"},
 			warning: "warning: unused baseline line: " + baselineFile + ": internal/dispatch/asks internal/dispatch/text dispatch-module-order-issues INFRA-3: write makes no rule dispatch-module-order-issues"},

@@ -10,10 +10,10 @@ import (
 )
 
 // policy says which rules refuse an import: from the module notes' closures (tables.Set.Closure),
-// tables.IsTestSupport and the fixed rules' own lists, and never from the rules that write prints.
-// So a generator that leaves out a refusal leaves a pair that check's fifth step, which reads
-// write's rules, does not ask for, and that TestTheBaselineHoldsEachRefusedPairAtTheHead, which
-// reads Refusals, does.
+// tables.IsTestSupport, the kit list and the fixed rules' own lists, and never from the rules that
+// write prints. So a generator that leaves out a refusal leaves a pair that check's fifth step,
+// which reads write's rules, does not ask for, and that TestTheBaselineHoldsEachRefusedPairAtTheHead,
+// which reads Refusals, does.
 type policy struct {
 	set        *tables.Set
 	fsys       fs.FS
@@ -38,6 +38,10 @@ type policy struct {
 	// caller asks Refusals, which asks fileModule, once for each import of a file. Neither it nor
 	// closures is guarded by a lock, so a policy is not safe for concurrent use.
 	fileModules map[string]fileModuleAnswer
+	// kits holds the directory of each name of kitsFile, repository-relative.
+	kits map[string]bool
+	// trees are the directories of dispatchTrees that exist (existingTrees).
+	trees []string
 }
 
 // fileModuleAnswer is what fileModule gives for a file: the module, or the error.
@@ -47,10 +51,17 @@ type fileModuleAnswer struct {
 }
 
 func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) {
+	kits, err := readKits(fsys)
+	if err != nil {
+		return nil, err
+	}
 	claims := set.ModuleClaims()
 	p := &policy{set: set, fsys: fsys, modulePath: modulePath, claims: claims, dirClaims: directoryClaims(claims),
 		importable: map[string]bool{}, libNotes: map[string]bool{}, eventsFiles: map[string]bool{},
-		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}}
+		closures: map[string][]string{}, fileModules: map[string]fileModuleAnswer{}, kits: map[string]bool{}, trees: existingTrees(fsys)}
+	for _, kit := range kits {
+		p.kits[tables.EnvoyTree+"/"+kit] = true
+	}
 	for _, c := range claims {
 		if c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module {
 			p.wireFamilies = append(p.wireFamilies, c.Path+"/")
@@ -89,7 +100,16 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 }
 
 // Refusals gives, sorted, every rule that refuses an import of imp, an import path, in file, a
-// repository-relative non-test Go file:
+// repository-relative Go file under packages/envoy, a test file, a file of infra/ or any other.
+// Dispatch's files are those that a module's claim decides and those of the trees of
+// dispatchTrees, and Dispatch's packages under internal/ those that a module holds and those of
+// those trees. Over a Dispatch file:
+//   - dispatch-reaches-envoy-through-public-packages, where the import is a package under internal/
+//     that is none of Dispatch's, no kit of kitsFile and not Cipher's;
+//   - dispatch-cipher-published-only, where the import is one of Cipher's packages.
+//
+// Over any other file, dispatch-internal-from-dispatch-only, where the import is one of Dispatch's
+// packages under internal/. And over a non-test file that a module's claim decides:
 //   - the order rule dispatch-module-order-<m> of the module m whose claim decides the file, where
 //     the imported package's module is outside m's closure, and for lib also an import of pgx or of
 //     net/http;
@@ -103,20 +123,32 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 //   - in a use case's package, dispatch-usecase-<op>, where the import is pgx or another use case;
 //   - in a wire family or a module's own events file, dispatch-wire-families, where the import is
 //     not of the standard library or the wire kit, or is net/http;
-//   - dispatch-cipher-published-only, where the import is one of Cipher's packages;
 //   - dispatch-test-support-from-tests-only, where the import is a package of test support of this
 //     Go module and the file's package is not.
 //
-// A file that no module's claim decides is under no rule. It fails where two notes' claims decide
-// the file alike.
+// It fails where two notes' claims decide the file alike.
 func (p *policy) Refusals(file, imp string) ([]string, error) {
 	owner, err := p.fileModule(file)
-	if err != nil || owner == "" {
+	if err != nil {
 		return nil, err
 	}
 	dir := path.Dir(file)
 	target, own := p.packageDir(imp)
 	var refused []string
+	if owner != "" || p.treeFile(file) {
+		if own && under(target, internalDir) && !p.heldInternal(target) && !(p.importable[target] && p.kits[target]) && !cipherPackage(target) {
+			refused = append(refused, reachesRule)
+		}
+		if own && cipherPackage(target) {
+			refused = append(refused, cipherRule)
+		}
+	} else if own && p.heldInternal(target) {
+		refused = append(refused, stayRule)
+	}
+	if owner == "" || !tables.IsNonTestGo(file) {
+		slices.Sort(refused)
+		return refused, nil
+	}
 	if contract := p.contractModule(dir); contract != "" && contract == owner {
 		if !p.contractAllows(owner, imp, target, own) {
 			refused = append(refused, contractPrefix+owner)
@@ -135,14 +167,24 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 	if p.inWireRule(file) && !p.wireAllows(imp) {
 		refused = append(refused, wireRule)
 	}
-	if own && cipherPackage(target) {
-		refused = append(refused, cipherRule)
-	}
 	if own && p.importable[target] && tables.IsTestSupport(target) && !tables.IsTestSupport(dir) {
 		refused = append(refused, testSupportRule)
 	}
 	slices.Sort(refused)
 	return refused, nil
+}
+
+// treeFile says whether file lies in a tree of dispatchTrees.
+func (p *policy) treeFile(file string) bool {
+	return slices.ContainsFunc(p.trees, func(tree string) bool { return strings.HasPrefix(file, tree+"/") })
+}
+
+// heldInternal says whether dir is one of Dispatch's importable packages under internal/: one that a
+// module holds, or one of a tree of dispatchTrees.
+func (p *policy) heldInternal(dir string) bool {
+	return under(dir, internalDir) && p.importable[dir] && (p.holder(dir) != "" || slices.ContainsFunc(p.trees, func(tree string) bool {
+		return under(dir, tree)
+	}))
 }
 
 // Rules gives, sorted, the names of the rules that the notes and the walk call for: an order rule
@@ -151,15 +193,19 @@ func (p *policy) Refusals(file, imp string) ([]string, error) {
 // dispatch-lib-envoy-packages beside lib's; a contract rule for each module with a package named
 // contract directly under a directory it claims; a use-case rule for each importable package below
 // a path of usecases; dispatch-wire-families where a module claims its family or its events file;
-// and, where a claim names Go code of packages/envoy, the Cipher rule and, where an importable
-// package of test support exists, the test-support rule. A rule that would deny nothing and allow
-// nothing is no rule: depguard refuses to load one.
+// where a claim names non-test Go code of packages/envoy and an importable package of test support
+// exists, the test-support rule; where a claim names Go code of packages/envoy, test files alone
+// among it, or a tree of dispatchTrees exists, dispatch-reaches-envoy-through-public-packages and
+// the Cipher rule; and dispatch-internal-from-dispatch-only where one of Dispatch's importable
+// packages under internal/ exists. A rule that would deny nothing and allow nothing is no rule: depguard
+// refuses to load one.
 func (p *policy) Rules() []string {
 	held := map[string]bool{} // the modules that hold an importable package
-	support := false
+	support, stays := false, false
 	for dir := range p.importable {
 		held[p.holder(dir)] = true
 		support = support || tables.IsTestSupport(dir)
+		stays = stays || p.heldInternal(dir)
 	}
 	var names []string
 	for _, m := range p.set.Modules {
@@ -184,20 +230,27 @@ func (p *policy) Rules() []string {
 		}
 	}
 	wire := len(p.wireFamilies) > 0 || len(p.eventsFiles) > 0
-	code := false
+	code, dispatch := false, false
 	for _, c := range p.claims {
-		if _, ok := tables.EnvoyRel(c.Path); ok && (c.Kind == tables.DirectoryClaim || tables.IsNonTestGo(c.Path)) {
-			code = true
+		if _, ok := tables.EnvoyRel(c.Path); ok && (c.Kind == tables.DirectoryClaim || strings.HasSuffix(c.Path, ".go")) {
+			dispatch = true
+			code = code || c.Kind == tables.DirectoryClaim || tables.IsNonTestGo(c.Path)
 		}
+	}
+	if len(p.trees) > 0 {
+		dispatch = true
 	}
 	if wire {
 		names = append(names, wireRule)
 	}
-	if code {
-		names = append(names, cipherRule)
-		if support {
-			names = append(names, testSupportRule)
-		}
+	if code && support {
+		names = append(names, testSupportRule)
+	}
+	if dispatch {
+		names = append(names, reachesRule, cipherRule)
+	}
+	if stays {
+		names = append(names, stayRule)
 	}
 	slices.Sort(names)
 	return slices.Compact(names)
@@ -368,7 +421,8 @@ func pgx(imp string) bool { return strings.HasPrefix(imp, "github.com/jackc/pgx/
 
 func netHTTP(imp string) bool { return imp == "net/http" || strings.HasPrefix(imp, "net/http/") }
 
-// cipherPackage says whether dir, a directory under packages/envoy, is one of Cipher's packages.
+// cipherPackage says whether dir, a directory under packages/envoy, is one of Cipher's packages:
+// internal/cipher, internal/ciphertoken and internal/cipherclient, each with the tree below it.
 func cipherPackage(dir string) bool {
-	return under(dir, tables.EnvoyTree+"/internal/cipher") || under(dir, tables.EnvoyTree+"/internal/ciphertoken")
+	return under(dir, internalDir+"/cipher") || under(dir, internalDir+"/ciphertoken") || under(dir, internalDir+"/cipherclient")
 }

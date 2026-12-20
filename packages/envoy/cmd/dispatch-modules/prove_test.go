@@ -61,6 +61,11 @@ func namedProofRows(modulePath string) []namedProofRow {
 		{2, "use case zzbeta to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", []string{usecasePrefix + "zzbeta"}},
 		{2, "use case zzgroup/zzop to github.com/jackc/pgx/v5", "github.com/jackc/pgx/v5", []string{usecasePrefix + "zzgroup-zzop"}},
 		{2, "generated file of graph to internal/dispatch/zzprove/appp", own("internal/dispatch/zzprove/appp"), []string{order("graph")}},
+		{2, "a file of the code that stays to internal/dispatch/zzprove/libp", own("internal/dispatch/zzprove/libp"), []string{stayRule}},
+		{2, "a file of the code that stays to dispatchwire", own("dispatchwire"), nil},
+		{2, "a test file of the code that stays to internal/dispatch/zzprove/libp", own("internal/dispatch/zzprove/libp"), []string{stayRule}},
+		{2, "asks to internal/zzprovestay", own("internal/zzprovestay"), []string{reachesRule}},
+		{2, "a test file of asks to internal/zzprovestay", own("internal/zzprovestay"), []string{reachesRule}},
 	}
 	for _, m := range []string{"api", "asks", "documents"} {
 		contract := []string{contractPrefix + m}
@@ -253,6 +258,7 @@ var runOfKind = map[string]int{
 	kindPair: 1, kindNest: 1, kindBelow: 1, kindBelowSupport: 1, kindStarts: 1, kindLegacy: 1, kindLibPlatform: 1,
 	kindWireKit: 2, kindFamily: 2, kindEvents: 2, kindFileClaim: 2, kindSibling: 2, kindControl: 2, kindBraced: 2,
 	kindFileOnly: 2, kindBaseline: 2, kindCipher: 2, kindTestSupport: 2, kindUsecase: 2, kindContract: 2, kindGenerated: 2,
+	kindCrossing: 2,
 }
 
 // proofGap is one gap that the inventory finds in the proof's rows, with its kind.
@@ -680,14 +686,22 @@ func ruleKind(name string) string {
 }
 
 // appliesTo gives the rules that the policy puts over a file, so a row whose import such a rule
-// does not refuse is a passing row of that rule's kind.
+// does not refuse is a passing row of that rule's kind: the stay rule over a file of the code that
+// stays, the two Dispatch-direction crossing rules over a Dispatch file, and the module rules over a
+// non-test file that a module's claim decides.
 func appliesTo(pol *policy, file string) []string {
 	owner, err := pol.fileModule(file)
-	if err != nil || owner == "" {
+	if err != nil {
 		return nil
 	}
+	if owner == "" && !pol.treeFile(file) {
+		return []string{stayRule}
+	}
+	rules := []string{reachesRule, cipherRule}
+	if owner == "" || !tables.IsNonTestGo(file) {
+		return rules
+	}
 	dir := path.Dir(file)
-	var rules []string
 	if pol.contractModule(dir) == owner {
 		rules = append(rules, contractPrefix+owner)
 	} else {
@@ -702,7 +716,6 @@ func appliesTo(pol *policy, file string) []string {
 	if pol.inWireRule(file) {
 		rules = append(rules, wireRule)
 	}
-	rules = append(rules, cipherRule)
 	if !tables.IsTestSupport(dir) {
 		rules = append(rules, testSupportRule)
 	}
@@ -742,7 +755,7 @@ func (in *proofInventory) rules(t *testing.T) {
 	for _, problem := range in.p.coverage() {
 		in.gap("rule with no refused row", "%s", problem)
 	}
-	for _, kind := range []string{orderPrefix + "<name>", libEnvoyRule, wireRule, cipherRule, testSupportRule, usecasePrefix + "<name>", contractPrefix + "<name>"} {
+	for _, kind := range []string{orderPrefix + "<name>", libEnvoyRule, wireRule, cipherRule, testSupportRule, usecasePrefix + "<name>", contractPrefix + "<name>", reachesRule, stayRule} {
 		if !kinds[kind] {
 			in.gap("kind of rule with no refused row", "no run's Rules names a rule of the kind %s", kind)
 		} else if !passing[kind] {
@@ -1252,8 +1265,8 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 				t.Errorf("the glob claim's other row is %q, a %s in %s; want a control in a directory below the claim's", control.Name, control.Kind, control.File)
 			}
 			imp := claimed.Imports[0]
-			if got, ctrl := claimed.Expected(imp), control.Expected(imp); !slices.Equal(got, []string{orderPrefix + "asks"}) || len(ctrl) > 0 {
-				t.Errorf("the glob claim's import of %s expects %s, and in its control %s; want asks' order rule and a pass", imp, verdict(got), verdict(ctrl))
+			if got, ctrl := claimed.Expected(imp), control.Expected(imp); !slices.Equal(got, []string{orderPrefix + "asks"}) || !slices.Equal(ctrl, []string{stayRule}) {
+				t.Errorf("the glob claim's import of %s expects %s, and in its control %s; want asks' order rule, and %s in a file of the code that stays", imp, verdict(got), verdict(ctrl), stayRule)
 			}
 		})
 
@@ -1264,8 +1277,8 @@ func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 			if !slices.Equal(claimed.Imports, []string{target}) {
 				t.Errorf("the app-owned claim's row imports %v, want loadtest's scratch package %s", claimed.Imports, target)
 			}
-			if got, side := claimed.Expected(target), sibling.Expected(target); !slices.Equal(got, []string{orderPrefix + "app"}) || len(side) > 0 || sibling.Kind != kindSibling {
-				t.Errorf("the claimed file expects %s and its %s %s expects %s; want %sapp's refusal and none", verdict(got), sibling.Kind, sibling.File, verdict(side), orderPrefix)
+			if got, side := claimed.Expected(target), sibling.Expected(target); !slices.Equal(got, []string{orderPrefix + "app"}) || !slices.Equal(side, []string{stayRule}) || sibling.Kind != kindSibling {
+				t.Errorf("the claimed file expects %s and its %s %s expects %s; want %sapp's refusal, and %s in a file of the code that stays", verdict(got), sibling.Kind, sibling.File, verdict(side), orderPrefix, stayRule)
 			}
 			if text := treeText(2, file); strings.Contains(text, "go:build") || !strings.Contains(text, target) {
 				t.Errorf("run 2 writes %s as %q; want it anew with no build line and the planted import", file, text)

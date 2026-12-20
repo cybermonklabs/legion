@@ -47,11 +47,12 @@ exports_files(
     ],
 )
 
-# The configuration of the boundary check (//.github/scripts:dispatch_boundary).
+# The two configurations of the boundary check (//.github/scripts:dispatch_boundary).
 # keep
 exports_files(
     [
         ".golangci-boundaries.yml",
+        ".golangci-crossing.yml",
     ],
     visibility = [
         "//.github/scripts:__pkg__",

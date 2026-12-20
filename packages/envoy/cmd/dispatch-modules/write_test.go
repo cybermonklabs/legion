@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -274,17 +275,19 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 			tables.EnvoyTree + "/cmd/dispatch/main.go": "package main\n",
 		}))
 		mustWrite(t, root)
-		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fixtureLint)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		read, err := readSections(lintFile, data)
-		if err != nil {
-			t.Fatal(err)
-		}
 		var names []string
-		for _, r := range read.rules {
-			names = append(names, r.Name)
+		for _, name := range []string{fixtureLint, fixtureCrossing} {
+			data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(name)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			read, err := readSections(path.Base(name), data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range read.rules {
+				names = append(names, r.Name)
+			}
 		}
 		slices.Sort(names)
 		// asks' closure holds lib, the one other module that holds a package, so its order rule would
@@ -357,13 +360,23 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 		}))
 		root := writeRepo(t, claimed)
 		mustWrite(t, root)
-		if got, want := outputs(t, root), outputs(t, plain); !maps.Equal(got, want) {
-			t.Errorf("a claim internal/weborigin/dispatch_*_test.go changed write's outputs")
-		}
-		putFiles(t, root, map[string]string{tables.EnvoyTree + "/internal/weborigin/dispatch_first_test.go": "package weborigin\n"})
-		mustWrite(t, root)
-		if got, want := outputs(t, root), outputs(t, plain); !maps.Equal(got, want) {
-			t.Errorf("a first test file that the claim matches changed write's outputs")
+		// The module rules read no test file, so their outputs stay as they are; the crossing
+		// rules read the claimed test files as Dispatch's.
+		entry := "**/" + tables.EnvoyTree + "/internal/weborigin/dispatch_*_test.go"
+		for _, state := range []string{"with no file that the claim matches", "with a first test file that the claim matches"} {
+			got, want := outputs(t, root), outputs(t, plain)
+			delete(got, fixtureCrossing)
+			delete(want, fixtureCrossing)
+			if !maps.Equal(got, want) {
+				t.Errorf("%s, a claim internal/weborigin/dispatch_*_test.go changed write's outputs but %s", state, crossingFile)
+			}
+			crossing, _ := readFixtureFile(t, root, fixtureCrossing)
+			if !slices.Contains(crossing[reachesRule].Files, entry) || !slices.Contains(crossing[cipherRule].Files, entry) || !slices.Contains(crossing[stayRule].Files, "!"+entry) {
+				t.Errorf("%s, the crossing rules' files are %v, %v and %v; want %s in the first two and !%s in %s", state,
+					crossing[reachesRule].Files, crossing[cipherRule].Files, crossing[stayRule].Files, entry, entry, stayRule)
+			}
+			putFiles(t, root, map[string]string{tables.EnvoyTree + "/internal/weborigin/dispatch_first_test.go": "package weborigin\n"})
+			mustWrite(t, root)
 		}
 	})
 
@@ -388,7 +401,7 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 		t.Parallel()
 		lines := []string{
 			"internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-2",
-			"internal/dispatch/asks internal/cipher/oauthwire dispatch-cipher-published-only INFRA-1",
+			"internal/dispatch/asks internal/weborigin dispatch-module-order-asks INFRA-1",
 		}
 		root := writeRepo(t, base(map[string]string{fixtureBase: lines[0] + "\n" + lines[1] + "\n"}))
 		mustWrite(t, root)
@@ -462,32 +475,210 @@ func TestNoRuleIsWrittenWithoutAFile(t *testing.T) {
 	})
 }
 
-func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
+// crossingRepo is the fixture of the crossing rules: lib and asks, asks with a claim of test files
+// alone beside a package no module holds; a command of Dispatch's that no note claims; a kit, which asks' clock.go
+// imports; Envoy's bus; one of Cipher's packages; a command of the code that stays, with a test
+// file; and the module infra. Each other Go file imports the package that imports names for it, and
+// lists are written over the fixture's. lib claims cmd/dispatch, so that ./cmd/dispatch/..., which
+// write always lists, covers a package.
+func crossingRepo(imports map[string]string, lists map[string]string) map[string]string {
+	repo := moduleRepo(map[string]*moduleSpec{
+		"lib":  {nil, []string{dispatchDir + "/text", tables.EnvoyTree + "/cmd/dispatch"}},
+		"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks", tables.EnvoyTree + "/internal/weborigin/dispatch_*_test.go"}},
+	}, map[string]string{
+		fixtureKits:                        "internal/clock\n",
+		tables.EnvoyTree + "/infra/go.mod": "module " + fixtureMod + "/infra\n\ngo 1.26\n",
+	})
+	for file, pkg := range map[string]string{
+		tables.EnvoyTree + "/cmd/dispatch/main.go":                    "main",
+		tables.EnvoyTree + "/cmd/code-rules/main.go":                  "main",
+		tables.EnvoyTree + "/internal/lint/zz/zz.go":                  "zz",
+		dispatchDir + "/text/text.go":                                 "text",
+		dispatchDir + "/asks/asks.go":                                 "asks",
+		dispatchDir + "/asks/asks_test.go":                            "asks",
+		tables.EnvoyTree + "/internal/weborigin/weborigin.go":         "weborigin",
+		tables.EnvoyTree + "/internal/weborigin/dispatch_one_test.go": "weborigin",
+		tables.EnvoyTree + "/cmd/spec-check/main.go":                  "main",
+		tables.EnvoyTree + "/internal/bus/bus.go":                     "bus",
+		tables.EnvoyTree + "/internal/clock/clock.go":                 "clock",
+		tables.EnvoyTree + "/internal/cipher/oauthwire/oauthwire.go":  "oauthwire",
+		tables.EnvoyTree + "/cmd/listener/main.go":                    "main",
+		tables.EnvoyTree + "/cmd/listener/main_test.go":               "main",
+		tables.EnvoyTree + "/infra/core/core.go":                      "core",
+	} {
+		text := "package " + pkg + "\n"
+		if imp, ok := imports[file]; ok {
+			text += "\nimport _ \"" + fixtureMod + "/" + imp + "\"\n"
+		}
+		repo[file] = text
+	}
+	repo[dispatchDir+"/asks/clock.go"] = "package asks\n\nimport _ \"" + fixtureMod + "/internal/clock\"\n"
+	maps.Copy(repo, lists)
+	return repo
+}
+
+func TestTheCrossingRulesFromASmallNoteSet(t *testing.T) {
 	t.Parallel()
-	real, err := os.ReadFile(filepath.Join(realEnvoy(t), lintFile))
-	if err != nil {
-		t.Fatal(err)
+	root := writeRepo(t, crossingRepo(nil, nil))
+	boundaries := mustWrite(t, root)
+	for _, name := range []string{reachesRule, cipherRule, stayRule} {
+		if _, ok := boundaries[name]; ok {
+			t.Errorf("%s holds the crossing rule %s, which %s holds", lintFile, name, crossingFile)
+		}
+	}
+	for _, name := range []string{orderPrefix + "asks", testSupportRule} {
+		if r, ok := boundaries[name]; ok && !slices.Contains(r.Files, "!$test") {
+			t.Errorf("%s files = %v, want !$test: a module rule reads no test file", name, r.Files)
+		}
+	}
+	rules, _ := readFixtureFile(t, root, fixtureCrossing)
+	own := func(rel string) string { return fixtureMod + "/" + rel }
+	dispatchFiles := []string{
+		"**/" + dispatchDir + "/asks/**.go",
+		"**/" + tables.EnvoyTree + "/internal/weborigin/dispatch_*_test.go",
+		"**/" + dispatchDir + "/text/**.go",
+		"**/" + tables.EnvoyTree + "/cmd/dispatch/**.go",
+		"**/" + dispatchDir + "/**.go",
+		"**/" + tables.EnvoyTree + "/cmd/spec-check/**.go",
+		"**/" + tables.EnvoyTree + "/cmd/code-rules/**.go",
+		"**/" + tables.EnvoyTree + "/internal/lint/**.go",
+	}
+	cipher := []string{own("internal/cipher$"), own("internal/cipher/"), own("internal/ciphertoken$"), own("internal/ciphertoken/"), own("internal/cipherclient$"), own("internal/cipherclient/")}
+	stayFiles := []string{"**/" + tables.EnvoyTree + "/**.go"}
+	for _, entry := range dispatchFiles {
+		stayFiles = append(stayFiles, "!"+entry)
+	}
+	held := []string{own("internal/dispatch/asks$"), own("internal/dispatch/text$"), own("internal/lint/zz$")}
+	for _, want := range []rule{
+		{Name: reachesRule, ListMode: "lax", Files: dispatchFiles, Deny: []string{own("internal/")},
+			Allow: append(append(slices.Clone(held), own("internal/clock$")), cipher...)},
+		{Name: cipherRule, ListMode: "lax", Files: dispatchFiles, Deny: cipher},
+		{Name: stayRule, ListMode: "lax", Files: stayFiles, Deny: held},
+	} {
+		got, ok := rules[want.Name]
+		if !ok || got.ListMode != want.ListMode || !slices.Equal(got.Files, want.Files) || !slices.Equal(got.Deny, want.Deny) || !slices.Equal(got.Allow, want.Allow) {
+			t.Errorf("%s in %s is %+v, %v; want %+v", want.Name, crossingFile, got, ok, want)
+		}
+	}
+	if len(rules) != 3 {
+		t.Errorf("%s holds the rules %v, want the three crossing rules alone", crossingFile, slices.Sorted(maps.Keys(rules)))
+	}
+
+	reaches, cipherOnly, stay := compiled(t, rules[reachesRule]), compiled(t, rules[cipherRule]), compiled(t, rules[stayRule])
+	for _, tc := range []struct {
+		file string
+		// dispatch says that the file is Dispatch's code, which the first two rules read and the
+		// stay rule does not.
+		dispatch bool
+	}{
+		{dispatchDir + "/asks/asks_test.go", true},
+		{dispatchDir + "/text/text.go", true},
+		{dispatchDir + "/zzonly/zzonly_test.go", true},
+		{tables.EnvoyTree + "/internal/weborigin/dispatch_one_test.go", true},
+		{tables.EnvoyTree + "/cmd/spec-check/main.go", true},
+		{tables.EnvoyTree + "/cmd/code-rules/main.go", true},
+		{tables.EnvoyTree + "/internal/lint/zz/zz.go", true},
+		{tables.EnvoyTree + "/internal/weborigin/weborigin.go", false},
+		{tables.EnvoyTree + "/cmd/listener/main_test.go", false},
+		{tables.EnvoyTree + "/infra/core/core.go", false},
+	} {
+		file := "/" + tc.file
+		if reaches.matchesFile(file) != tc.dispatch || cipherOnly.matchesFile(file) != tc.dispatch || stay.matchesFile(file) == tc.dispatch {
+			t.Errorf("%s: matched by %s %v, %s %v, %s %v; want %v, %v and %v", tc.file, reachesRule, reaches.matchesFile(file),
+				cipherRule, cipherOnly.matchesFile(file), stayRule, stay.matchesFile(file), tc.dispatch, tc.dispatch, !tc.dispatch)
+		}
 	}
 	for _, tc := range []struct {
-		name, lint string
-	}{{"a file written by hand", handLintFile}, {tables.EnvoyTree + "/" + lintFile, string(real)}} {
+		r          compiledRule
+		file, imp  string
+		refusedNow bool
+	}{
+		{reaches, dispatchDir + "/asks/asks_test.go", own("internal/bus"), true},
+		{reaches, dispatchDir + "/asks/asks_test.go", own("internal/dispatch/text"), false},
+		{reaches, dispatchDir + "/asks/asks_test.go", own("internal/lint/zz"), false},
+		{stay, tables.EnvoyTree + "/cmd/listener/main_test.go", own("internal/lint/zz"), true},
+		{reaches, dispatchDir + "/asks/asks_test.go", own("internal/clock"), false},
+		{reaches, dispatchDir + "/asks/asks_test.go", own("internal/cipher/oauthwire"), false},
+		{reaches, dispatchDir + "/asks/asks_test.go", own("internal/cipherclient"), false},
+		{reaches, dispatchDir + "/asks/asks_test.go", own("internal/cipherclient/accountsessiontest"), false},
+		{cipherOnly, dispatchDir + "/asks/asks_test.go", own("internal/cipherclient/accountsessiontest"), true},
+		{reaches, dispatchDir + "/asks/asks_test.go", own("dispatchwire"), false},
+		{cipherOnly, dispatchDir + "/asks/asks_test.go", own("internal/cipherclient"), true},
+		{cipherOnly, dispatchDir + "/asks/asks_test.go", own("internal/ciphertoken/ciphertokentest"), true},
+		{stay, tables.EnvoyTree + "/infra/core/core.go", own("internal/dispatch/text"), true},
+		{stay, tables.EnvoyTree + "/cmd/listener/main_test.go", own("internal/dispatch/asks"), true},
+		{stay, tables.EnvoyTree + "/cmd/listener/main_test.go", own("internal/bus"), false},
+	} {
+		if got := tc.r.refuses(tc.file, tc.imp); got != tc.refusedNow {
+			t.Errorf("%s refuses %s in %s: %v, want %v", tc.r.name, tc.imp, tc.file, got, tc.refusedNow)
+		}
+	}
+}
+
+func TestEachLineSExclusionGoesToTheFileOfItsRule(t *testing.T) {
+	t.Parallel()
+	root := writeRepo(t, crossingRepo(map[string]string{
+		dispatchDir + "/text/text.go":            "internal/dispatch/asks",
+		tables.EnvoyTree + "/infra/core/core.go": "internal/dispatch/text",
+	}, map[string]string{
+		fixtureBase:         "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-1\n",
+		fixtureCrossingList: "infra/core/core.go internal/dispatch/text " + stayRule + " rm-cut-envoy-infra\n",
+	}))
+	mustWrite(t, root)
+	_, boundaries := readFixtureLint(t, root)
+	_, crossing := readFixtureFile(t, root, fixtureCrossing)
+	order := exclusion{Path: `^internal/dispatch/text/[^/]+\.go$`, Text: `^import 'example\.com/fixture/internal/dispatch/asks' is not allowed from list 'dispatch-module-order-lib'`}
+	stays := exclusion{Path: `^infra/core/core\.go$`, Text: `^import 'example\.com/fixture/internal/dispatch/text' is not allowed from list '` + stayRule + `'`}
+	if want := []exclusion{{Path: `^hand\.go$`, Text: `^import 'example\.com/forbidden'`}, order}; !slices.Equal(boundaries, want) {
+		t.Errorf("the exclusions of %s are %v, want the hand-written one and the baseline line's, %v", lintFile, boundaries, want)
+	}
+	if want := []exclusion{stays}; !slices.Equal(crossing, want) {
+		t.Errorf("the exclusions of %s are %v, want the crossing line's alone, %v", crossingFile, crossing, want)
+	}
+	check, exact := checkBoth(t, root)
+	requirePasses(t, check)
+	requirePasses(t, exact)
+}
+
+func TestWriteKeepsEveryLineOutsideItsMarkers(t *testing.T) {
+	t.Parallel()
+	real := map[string]string{}
+	for _, l := range lists {
+		data, err := os.ReadFile(filepath.Join(realEnvoy(t), l.lint))
+		if err != nil {
+			t.Fatal(err)
+		}
+		real[l.lint] = string(data)
+	}
+	for _, tc := range []struct {
+		name string
+		// file is the fixture's lint file that the case writes, and lint its text.
+		file, lint string
+	}{
+		{"a file written by hand", fixtureLint, handLintFile},
+		{"a crossing file written by hand", fixtureCrossing, handCrossingFile},
+		{tables.EnvoyTree + "/" + lintFile, fixtureLint, real[lintFile]},
+		{tables.EnvoyTree + "/" + crossingFile, fixtureCrossing, real[crossingFile]},
+	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := writeRepo(t, moduleRepo(map[string]*moduleSpec{
 				"lib":  {nil, []string{dispatchDir + "/text"}},
 				"asks": {[]string{"dispatch-lib"}, []string{dispatchDir + "/asks"}},
 			}, map[string]string{
-				fixtureLint:                   tc.lint,
+				tc.file:                       tc.lint,
 				fixtureBase:                   "internal/dispatch/text internal/dispatch/asks dispatch-module-order-lib INFRA-1\n",
+				fixtureCrossingList:           "internal/dispatch/asks/asks_test.go internal/bus " + reachesRule + " rm-cut-after-bus\n",
 				dispatchDir + "/asks/asks.go": "package asks\n",
 				dispatchDir + "/text/text.go": "package text\n",
 			}))
-			rules := mustWrite(t, root)
-			written := outputs(t, root)[fixtureLint]
+			mustWrite(t, root)
+			rules, _ := readFixtureFile(t, root, tc.file)
+			written := outputs(t, root)[tc.file]
 			if got, want := outsideMarkers(written), outsideMarkers(tc.lint); got != want {
 				t.Errorf("write changed the lint file outside its markers:\n%s\nwant:\n%s", got, want)
 			}
-			sections, err := readSections(lintFile, []byte(written))
+			sections, err := readSections(path.Base(tc.file), []byte(written))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -549,7 +740,8 @@ func TestTheCommandsRefuseBadUsageAndARunOutsidePackagesEnvoy(t *testing.T) {
 		{"no command", "", nil, 2, "no command"},
 		{"an unknown command", "", []string{"zzunknown"}, 2, `unknown command "zzunknown"`},
 		{"an argument to write", "", []string{"write", "extra"}, 2, "write takes no argument"},
-		{"an argument to check but --exact", "", []string{"check", "--fast"}, 2, "check takes no argument but --exact"},
+		{"an argument to check but --exact and --base", "", []string{"check", "--fast"}, 2, "check takes --exact and --base <commit>, each once"},
+		{"--base with no commit", "", []string{"check", "--exact", "--base"}, 2, "check takes --exact and --base <commit>, each once"},
 		{"an argument to patterns", "", []string{"patterns", "extra"}, 2, "patterns takes no argument"},
 		{"check without go.mod", tables.EnvoyTree + "/go.mod", []string{"check"}, 1, "go.mod is absent"},
 		{"patterns without notes", tables.ArchitectureDir, []string{"patterns"}, 1, "../../.dispatch/architecture is absent"},

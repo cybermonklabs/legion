@@ -227,6 +227,17 @@ def tree_checks_targets():
         ],
     )
 
+    # Job test-arm64: the boundary check's crossing lint runs, one for each tag set of each module and
+    # platform, and its failure where go_build_tags.py prints no set (stand-ins for go and python3).
+    harness_test(
+        name = "dispatch_boundary_test",
+        src = "dispatch-boundary.test.sh",
+        data = [
+            "dispatch-boundary.sh",
+            "test-lib.sh",
+        ],
+    )
+
     # None of the tree's lint checks carries a class tag, so each runs in test-arm64. The two checks
     # that ask Bazel about the tree (the image trigger check and the test inventory) are no target,
     # since a Bazel test cannot run Bazel: they are steps of ci.yaml's targets job. The Gazelle diff
@@ -381,37 +392,59 @@ def tree_checks_targets():
     # Job test-arm64: "Dispatch reaches Envoy through public packages" (dispatch-boundary.sh says
     # how), in packages/envoy. The host go installs golangci-lint and fetches the modules the job's
     # module cache lacks: no-sandbox, requires-network. It reads the event (GITHUB_EVENT_NAME) to
-    # choose check or check --exact. Its data are the files the check reads, so a change to any of
+    # choose check or check --exact, and holds the crossing list and the kit list to the base,
+    # LEGION_BASE_SHA, which with-legion-base.sh hands it once it has checked that the checkout holds
+    # the commit; with no LEGION_BASE_SHA it fails, naming it, but where the run carries the no-base
+    # fact CI_COMPARISON_KIND=none. Its data are the files the check reads, so a change to any of
     # them reaches it.
     harness_test(
         name = "dispatch_boundary",
         timeout = "long",
-        src = "dispatch-boundary.sh",
+        src = "with-legion-base.sh",
+        args = [
+            "DISPATCH_MODULES_BASE",
+            ".github/scripts/dispatch-boundary.sh",
+        ],
         checkout = True,
         data = [
+            "dispatch-boundary.sh",
             "dispatch-modules-mode.sh",
+            # The tag sets of each crossing lint run.
+            "go_build_tags.py",
             # The module notes, which check and prove read and prove copies whole.
             "//:dispatch_architecture",
             # The workspace and module files the host go reads, packages/envoy/go.mod among them,
             # whose ignore lines check reads.
             "//:go_work",
             "//packages/envoy:.golangci-boundaries.yml",
+            "//packages/envoy:.golangci-crossing.yml",
             # The go_files of the module's packages, which check reads, and the files those packages
             # embed and the sources of the packages they import, which golangci-lint loads and go
             # run of ./cmd/dispatch-modules builds.
             "//packages/envoy:go_tree",
+            # Every file of packages/envoy, infra/ and the test files among them, which the crossing
+            # lint loads and check reads.
+            "//packages/envoy:tree",
             # This tree and internal/dispatch's, below, every file of Dispatch's server: where a
             # denied import or a raw NATS handle would be written, and the list of the packages
             # golangci-lint loads, internal/dispatch/tables/lint-packages.txt.
             "//packages/envoy/cmd/dispatch:tree",
             "//packages/envoy/cmd/dispatch-modules:baseline.txt",
+            "//packages/envoy/cmd/dispatch-modules:crossing.txt",
+            "//packages/envoy/cmd/dispatch-modules:shared-kits.txt",
             "//packages/envoy/internal/dispatch:tree",
             # The module the script builds golangci-lint from.
             "//tools:pinned_golangci_lint",
+            # The move maps, whose manifests check --base reads for the rewrites a carried map makes.
+            "//tools/moves/registry:all_files",
             # The pin the check reads golangci-lint's version from (GolangciVersion).
             "//tools/quality/internal/tools:golangci.go",
         ],
-        env_inherit = ["GITHUB_EVENT_NAME"],
+        env_inherit = [
+            "CI_COMPARISON_KIND",
+            "GITHUB_EVENT_NAME",
+            "LEGION_BASE_SHA",
+        ],
         tags = [
             "no-sandbox",
             "requires-network",

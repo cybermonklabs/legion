@@ -14,7 +14,7 @@
 // reason IsNoHolderReason accepts.
 //
 // KeptRoleWindow and MaxRoleKeeps are in this public package, not in internal/bus, because the
-// depguard rule dispatch-reaches-envoy-through-public-packages (.golangci-boundaries.yml at the
+// depguard rule dispatch-reaches-envoy-through-public-packages (.golangci-crossing.yml at the
 // module root) keeps Dispatch out of internal/bus. The listener reads KeptRoleWindow only.
 package roleholder
 

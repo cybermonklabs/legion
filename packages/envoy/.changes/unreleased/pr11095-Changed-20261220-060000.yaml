@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+  The boundary check now holds the line between Dispatch's code and the code that stays in
+  packages/envoy in both directions, test files and infra/ included, with a lint file of its own,
+  .golangci-crossing.yml, which runs with test files loaded for each module, for linux/arm64 and
+  darwin/arm64, under each tag set of go_build_tags.py. dispatch-modules write generates its three
+  rules from the module notes, the trees that are Dispatch's code whatever a note claims inside
+  them, and the shared kits of
+  cmd/dispatch-modules/shared-kits.txt; each crossing import that stands is
+  a line of cmd/dispatch-modules/crossing.txt, one for each importing file and imported package,
+  naming its remover. check reads every Go file's imports whatever its build constraint, and
+  refuses a crossing line whose import no longer stands and a kit that no file of Dispatch's code
+  imports; check --base refuses a crossing line or a kit that the base does not hold, but for one
+  that a move map the pull request carries rewrites (a file_rename, go_decl_extract or file_split
+  of the line's importing file or imported package, or a file_rename of the kit) with the list
+  among its non_go_targets, so both lists only shrink. A baseline line's remover may now be a plan
+  part's name as well as an issue key.
+time: 2026-12-20T06:00:00Z
+custom:
+  Issue: pr11095

@@ -51,8 +51,8 @@ func runWrite(dir string, args []string, stdout io.Writer) error {
 	return nil
 }
 
-// writeOutputs makes write's three outputs, writing nothing: the lint file with its two generated
-// sections, lint-packages.txt, and the baseline with its lines sorted.
+// writeOutputs makes write's outputs, writing nothing: the two lint files with their generated
+// sections, lint-packages.txt, and the baseline, the crossing list and the kit list sorted.
 func writeOutputs(repo repository) ([]output, error) {
 	m, err := buildModel(repo)
 	if err != nil {
@@ -61,22 +61,28 @@ func writeOutputs(repo repository) ([]output, error) {
 	return outputsOf(repo, m)
 }
 
-// outputsOf prints the model into write's three outputs, writing nothing.
+// outputsOf prints the model into write's outputs, writing nothing.
 func outputsOf(repo repository, m *model) ([]output, error) {
-	data, err := os.ReadFile(filepath.Join(repo.envoy, lintFile))
-	if err != nil {
-		return nil, err
+	var outs []output
+	for _, l := range lists {
+		data, err := os.ReadFile(filepath.Join(repo.envoy, l.lint))
+		if err != nil {
+			return nil, err
+		}
+		rules, exclusions := m.sections(l)
+		lint, err := fillSections(l.lint, data, rules, exclusions)
+		if err != nil {
+			return nil, err
+		}
+		if err := readBack(l.lint, lint, rules, exclusions); err != nil {
+			return nil, err
+		}
+		outs = append(outs, output{l.lint, lint})
 	}
-	lint, err := fillSections(lintFile, data, m.Rules, m.Exclusions)
-	if err != nil {
-		return nil, err
-	}
-	if err := readBack(lintFile, lint, m); err != nil {
-		return nil, err
-	}
-	return []output{
-		{lintFile, lint},
-		{lintPackagesFile, []byte(strings.Join(m.Patterns, "\n") + "\n")},
-		{baselineFile, formatBaseline(m.Baseline)},
-	}, nil
+	return append(outs,
+		output{lintPackagesFile, []byte(strings.Join(m.Patterns, "\n") + "\n")},
+		output{baselineFile, formatBaseline(m.Baseline)},
+		output{crossingListFile, formatBaseline(m.Crossing)},
+		output{kitsFile, formatKits(m.Kits)},
+	), nil
 }
