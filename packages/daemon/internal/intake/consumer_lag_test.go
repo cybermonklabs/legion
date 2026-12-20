@@ -45,10 +45,10 @@ func TestConsumerLagCountsWhatWaitsAndCallsAConsumerStalledWhenNoneIsHandledFor6
 	awaitWaiting(t, stream, github, 3)
 
 	lags := consumers.Lag(ctx)
-	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, github, wakeConsumerName(spec.Project)}) {
+	if names := lagNames(lags); !slices.Equal(names, []string{dispatch, github, WakeConsumerName(spec.Project)}) {
 		t.Fatalf("Lag names %q, want the Dispatch, GitHub and listener-wake consumers", names)
 	}
-	for _, lag := range []ConsumerLag{lagNamed(t, lags, dispatch), lagNamed(t, lags, wakeConsumerName(spec.Project))} {
+	for _, lag := range []ConsumerLag{lagNamed(t, lags, dispatch), lagNamed(t, lags, WakeConsumerName(spec.Project))} {
 		if lag.Waiting != 0 || !lag.OldestAt.IsZero() || lag.Stalled || lag.Unavailable != "" {
 			t.Errorf("%s = %+v, want nothing waiting and nothing unavailable", lag.Name, lag)
 		}
@@ -210,7 +210,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 		fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, clock.Now().UnixMilli())))
 	awaitWaiting(t, stream, dispatchConsumerName(spec.Project), 1)
 	awaitWaiting(t, stream, githubConsumerName(spec.Project), 3)
-	awaitWaiting(t, stream, wakeConsumerName(spec.Project), 1)
+	awaitWaiting(t, stream, WakeConsumerName(spec.Project), 1)
 	clock.advance(consumerStallAfter + time.Second)
 
 	started := time.Now()
@@ -222,7 +222,7 @@ func TestConsumerLagCountsEveryConsumerWhileNATSRefusesTheOldestMessageRead(t *t
 	want := []ConsumerLag{
 		{Name: dispatchConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 		{Name: githubConsumerName(spec.Project), Waiting: 3, Stalled: true, Unavailable: refused},
-		{Name: wakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
+		{Name: WakeConsumerName(spec.Project), Waiting: 1, Stalled: true, Unavailable: refused},
 	}
 	if !slices.Equal(lags, want) {
 		t.Fatalf("Lag with the stored-message get refused =\n%+v\nwant\n%+v", lags, want)

@@ -49,6 +49,8 @@ Tools, deadlines, checks and tags compose with services. A part inherits its bas
 unless it selects its own; tools and checks are per target.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
+go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
+loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers.
 
 A wrapped go_test: a test with services, tools, a deadline, a check or a tag, and go_tagged_test.
 Its public label runs the go_test `<name>_inner`, the inner test: the same go_test, tagged
@@ -60,7 +62,8 @@ there and passes on to the inner; data and target_compatible_with go on both. Th
 args too, inert as only its public test runs it, so a reader of a go_test's args
 (.github/scripts/go_name_lists.py) still finds each part's list of tests; with shared_inner it
 keeps none, and a go_test_part with shared runs the same inner, compiled and linked once, with args
-of its own (the wrapper's args name the inner, which that reader reads).
+of its own (the wrapper names the inner in its args, or in LEGION_WRAPPED_TEST when it runs tools,
+and that reader reads either).
 - deadline: the hard outer deadline, in whole seconds (//bazel/sh:defs.bzl, deadline_test): the
   public test runs the inner, setup and cleanup included, under //bazel/sh:deadline.sh, is tagged
   deadline:<seconds>, and takes the shortest timeout category that covers it. The inner gets no
@@ -79,6 +82,7 @@ of its own (the wrapper's args name the inner, which that reader reads).
 wrapper.sh runs the inner for a tagged or checked test, and says how.
 """
 
+load("@bazel_skylib//lib:shell.bzl", "shell")
 load(
     "@rules_go//go:def.bzl",
     _go_binary = "go_binary",
@@ -271,6 +275,16 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         keep_inner_args = not shared_inner,
     )
 
+def go_analysis_test(name, tools = [], **kwargs):
+    """The go_test of a package of code-rule analyzers (packages/envoy/internal/lint), the kind
+    Gazelle writes there (that directory's `# gazelle:map_kind`), so a new analyzer's test needs no
+    hand edit. analysistest loads a test's testdata packages with go list, so a test whose package
+    has a testdata directory runs the declared go (the tool go, bazel/tools/defs.bzl); the
+    inventory test of internal/lint itself, which has none, runs no go and declares none."""
+    if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
+        tools = tools + ["go"]
+    go_test(name = name, tools = tools, **kwargs)
+
 # A wrapper's run attributes belong to its public test. Keep the user's env on the inner too so
 # a part can inherit it without inheriting the generated tool env of the public test. Visibility
 # is also needed on both: source collectors in another package can name the inner Go test.
@@ -420,6 +434,13 @@ def anchored(names):
     `^(A|B)$`; the `$` is written `$$`, since Bazel expands make variables in a test's args."""
     return "^(" + "|".join(names) + ")$$"
 
+# The args of a go_test_part that runs every benchmark of its package once and no test, so a
+# benchmark that fails or does not finish fails CI: BenchmarkKeystrokeOnTheFixtureBesideReads
+# waited out its binary's deadline for five days before INFRA-7430 found it, since CI ran no
+# benchmark. `$$` is `$`, as in anchored. Which packages have such a part:
+# docs/testing/running-tests-with-bazel.md#benchmarks-a-gate-reads.
+BENCH_ONCE = ["-test.run", "^$$", "-test.bench", ".", "-test.benchtime", "1x"]
+
 # Parts inherit user env and build attributes from the inner, and run attributes from the public
 # test. The public test's env also holds generated tool variables: inheriting those would give a
 # part tools it did not name, or point LEGION_WRAPPED_TEST at its parent's binary.
@@ -482,13 +503,16 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     (service_test_tags). Explicit data replaces of's data plus test_files and pins.
 
     shared runs of's inner Go test itself, compiled and linked once for of and every shared part,
-    under a deadline wrapper of the part's own with the part's args (_shared_part). That wrapper
-    loads no images, so a part of a requires-docker test is refused shared."""
+    under a deadline wrapper of the part's own with the part's args (_shared_part), which runs the
+    part's tools as any other part's wrapper does. That wrapper loads no images and runs no check,
+    so a part of a requires-docker test, or one given a check, is refused shared."""
     public, build = _of(name, of)
     if shared:
         if images or _image_inheritance(public):
             fail("%s: shared runs the binary of %s, a requires-docker test, under a deadline wrapper of its own, which loads no images: give it a part of its own (not shared), which takes them or images = []" % (name, of))
-        _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, kwargs)
+        if check:
+            fail("%s: shared runs the binary of %s under a deadline wrapper of its own, which runs no check: give it a part of its own (not shared), which takes one" % (name, of))
+        _shared_part(name, of, public, build, args, data, deadline, tools, cacheable, services, job_services, kwargs)
         return
     of_services, of_job_services = _service_inheritance(public)
     inherited = [attr for attr in ["env", "env_inherit"] if attr not in kwargs]
@@ -540,7 +564,7 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
 # The attributes a shared part may give: those of its run. Its binary is of's inner as built.
 _SHARED_PART_ATTRS = ["env", "env_inherit", "size", "timeout", "tags", "flaky", "visibility"]
 
-def _shared_part(name, of, public, build, args, data, deadline, cacheable, services, job_services, attrs):
+def _shared_part(name, of, public, build, args, data, deadline, tools, cacheable, services, job_services, attrs):
     """go_test_part's shared: a deadline wrapper, as _go_test_or_wrapper writes of's, that runs of's
     inner Go test with this part's args, so of and its shared parts take one compile and link of the
     package. of is a go_test with a deadline and shared_inner, whose inner keeps no args: an
@@ -548,7 +572,10 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
     differ. The part takes of's data, env, env_inherit, size, timeout, tags and
     target_compatible_with unless it gives its own, its data in addition to of's inner's, and of's
     services and job_services unless it names its own, as go_test_part's other parts do; with
-    services, the wrapper is deadline_test's service owner."""
+    services, the wrapper is deadline_test's service owner. Its tools are its own, as every part's:
+    with tools, with_tools_test is that wrapper, so with-tools.sh puts each tool first on PATH and
+    sets its variables before it runs the inner, as the service owner's runner when there are
+    services."""
     if build["name"] == public["name"] or public["kind"] not in ["sh_test", "service_test", "timed_service_test"]:
         fail("%s: shared runs the inner Go test of a go_test with a deadline, and %s is none" % (name, of))
     if build.get("args"):
@@ -576,9 +603,8 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
             [key for key in env_inherit if key not in env],
             [key for key in JOB_URLS if key not in env],
         )
-    deadline_test(
+    run = dict(
         name = name,
-        src = ":" + build["name"],
         deadline = deadline_of(public) if deadline == None else deadline,
         data = build["data"] if data == None else merge_data(data, build["data"]),
         args = _PANIC_ON_EXIT0 + args,
@@ -590,6 +616,10 @@ def _shared_part(name, of, public, build, args, data, deadline, cacheable, servi
         job_services = given_job_services,
         **attrs
     )
+    if tools:
+        with_tools_test(test = ":" + build["name"], tools = tools, **run)
+    else:
+        deadline_test(src = ":" + build["name"], **run)
 
 def go_tagged_test(name, of, tag, deadline = None, check = None, tools = [], cacheable = False, services = None, job_services = None, images = None, **attrs):
     """The tests of the build tag `tag` of the package of the go_test `of`, written before it in
@@ -670,6 +700,23 @@ def go_tagged_inner(name, of, tag, data = None):
         tags = ["ci-inner", "manual"],
     )
 
+def _vet_each_tag_set(goos, goarch, tool):
+    """The lines that end a vet's bash script, run in the module whose root is this package: a go
+    vet of the module, with the vet tool at `tool` run through go-vet-tool.sh, for each tag set
+    go_build_tags.py prints for goos and goarch, each set printed before its vet. goos, goarch and
+    tool are shell text, tool inside double quotes. Every set is vetted before the script fails, so
+    one run's log holds the findings of each."""
+    root = "../" * (native.package_name().count("/") + 1)
+    return [
+        "sets=$$(python3 %s.github/scripts/go_build_tags.py . %s %s)" % (root, goos, goarch),
+        "status=0",
+        "while IFS= read -r flag; do",
+        "  echo \"Vetting for %s/%s with $$flag\"" % (goos, goarch),
+        "  GOOS=%s GOARCH=%s GO_VET_TOOL=\"%s\" go vet -vettool=%s.github/scripts/go-vet-tool.sh \"$$flag\" ./... || status=1" % (goos, goarch, tool, root),
+        "done <<< \"$$sets\"",
+        "exit \"$$status\"",
+    ]
+
 def go_vet_darwin(name, data = [], tags = [], deadline = None):
     """The darwin vet of the Go module whose root is this package.
 
@@ -680,7 +727,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     version) and the trees of the other modules this one imports through go.work. Each vet runs
     cmd/vet through .github/scripts/go-vet-tool.sh, which keeps the tag set out of the key go vet
     caches each package's vet under, so a package that two sets build alike is vetted once (that
-    script says why).
+    script says why). The loop is _vet_each_tag_set's.
 
     Its build cache is the directory LEGION_DARWIN_VET_GOCACHE names, which it inherits, where that
     is set, and else the GOCACHE the unit passes (.bazelrc's test:ci --test_env=GOCACHE). A step of
@@ -697,7 +744,6 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
       deadline: the hard outer deadline of the vet, in seconds (step_test).
     """
     directory = native.package_name()
-    root = "../" * (directory.count("/") + 1)
     step_test(
         name = name,
         timeout = "long",
@@ -707,12 +753,9 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
             "-eo",
             "pipefail",
             "-c",
-            "if [ -n \"$${LEGION_DARWIN_VET_GOCACHE:-}\" ]; then export GOCACHE=\"$$LEGION_DARWIN_VET_GOCACHE\"; fi; " +
-            "tool=$$(go env GOTOOLDIR)/vet; " +
-            "flags=$$(python3 " + root + ".github/scripts/go_build_tags.py . darwin arm64); " +
-            "while IFS= read -r flag; do echo \"Vetting for darwin with $$flag\"; " +
-            "GOOS=darwin GOARCH=arm64 GO_VET_TOOL=\"$$tool\" go vet -vettool=" + root +
-            ".github/scripts/go-vet-tool.sh \"$$flag\" ./...; done <<< \"$$flags\"",
+            "\n".join([
+                "if [ -n \"$${LEGION_DARWIN_VET_GOCACHE:-}\" ]; then export GOCACHE=\"$$LEGION_DARWIN_VET_GOCACHE\"; fi",
+            ] + _vet_each_tag_set("darwin", "arm64", "$$(go env GOTOOLDIR)/vet")),
         ],
         data = [
             ":tree",
@@ -725,5 +768,60 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
         tags = tags + [
             "no-sandbox",
             "requires-network",
+        ],
+    )
+
+def go_code_rules_vet(name, command, tags = []):
+    """The code-rule vet of the Go module whose root is this package.
+
+    The test builds the module's cmd/code-rules, the multichecker of every analyzer of
+    internal/lint, prints its analyzers (`code-rules help`), and runs GOOS=linux
+    go vet -vettool=<it> <flag> ./... in the module for each flag .github/scripts/go_build_tags.py
+    prints for linux and the machine's GOARCH, in _vet_each_tag_set's loop. A finding is a line
+    `<file>:<line>:<column>: <analyzer>: <detail>` and fails go vet, so the test.
+
+    It runs `command`, bazel/sh/checkout.sh in the tree of its declared files (source_tree), with
+    the declared go and module proxy (bazel/tools/defs.bzl), in the sandbox, as go_vet_linux runs,
+    so Bazel reuses a result until a file of the module, go_build_tags.py or go-vet-tool.sh
+    changes. The go tool gives go a GOCACHE under the test's own TEST_TMPDIR, so the vet starts
+    from an empty build cache, as it must: a vet result's cache key holds only the files the build
+    compiles, and some analyzers also read the files it leaves out (pass.IgnoredFiles; each says so
+    in its doc), so a cache an earlier tree warmed would reuse a package's result after a change to
+    one of those. The sets share that one cache, and code-rules runs through
+    .github/scripts/go-vet-tool.sh, which keeps the multichecker's -tags flag out of each package's
+    vet key (that script says why), so a package two sets build alike is compiled and vetted once.
+    The vet's cgo compiles (pg_query_go, which cmd/code-rules and the module link) use the runner's
+    C compiler, as go_vet_linux's do.
+
+    Args:
+      name: the test's name.
+      command: an sh_binary of bazel/sh/checkout.sh whose data are the module's tree, //:go_work
+        and //:bazel_pins.
+      tags: the test's tags.
+    """
+    directory = native.package_name()
+    with_tools_test(
+        name = name,
+        timeout = "long",
+        args = ["--in", directory, "--"] + [shell.quote(word) for word in [
+            "bash",
+            "-c",
+            "\n".join([
+                "set -euo pipefail",
+                "tool=$$TEST_TMPDIR/code-rules",
+                "go build -o \"$$tool\" ./cmd/code-rules",
+                "\"$$tool\" help",
+                "arch=$$(go env GOARCH)",
+            ] + _vet_each_tag_set("linux", "$$arch", "$$tool")),
+        ]],
+        data = [
+            "//.github/scripts:go-vet-tool.sh",
+            "//.github/scripts:go_build_tags.py",
+        ],
+        tags = tags,
+        test = command,
+        tools = [
+            "go",
+            "source_tree",
         ],
     )

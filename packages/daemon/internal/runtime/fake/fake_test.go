@@ -478,10 +478,10 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	ctx := context.Background()
 	conn := NewConn()
 
-	if err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
+	if _, err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
-	if err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
+	if _, err := conn.Prompt(ctx, "delivery-1", "plan LEGION-208"); err != nil {
 		t.Fatalf("prompt: %v", err)
 	}
 	prompts := conn.Prompts()
@@ -521,13 +521,13 @@ func TestConnRecordsWhatTheDaemonAskedOfTheAgent(t *testing.T) {
 	}
 
 	conn.RefusePrompt("the agent is busy")
-	err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
+	_, err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
 	if !errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatalf("a scripted refusal: got %v, want one wrapping runtime.ErrPromptRefused", err)
 	}
 	lost := errors.New("connection reset")
 	conn.FailPrompt(lost)
-	err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
+	_, err = conn.Prompt(ctx, "delivery-2", "test LEGION-208")
 	if !errors.Is(err, lost) || errors.Is(err, runtime.ErrPromptRefused) {
 		t.Fatalf("a scripted transport failure: got %v, want %v and no refusal", err, lost)
 	}
@@ -615,7 +615,7 @@ func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
 	conn.SetStartAtBranch(answer)
 
 	good := runtime.StartAt{Bookmark: "legion/ACME-1", Base: "main", MergedHead: strings.Repeat("c", 40)}
-	if started, err := conn.StartAtBranch(context.Background(), good, runtime.StartAtBranchTimeout); err != nil || started != answer {
+	if started, err := conn.StartAtBranch(context.Background(), good, time.Minute); err != nil || started != answer {
 		t.Fatalf("StartAtBranch with a merged head = %+v, %v; want the scripted %+v", started, err, answer)
 	}
 
@@ -623,7 +623,7 @@ func TestStartAtBranchValidatesLikeTheWire(t *testing.T) {
 		{Bookmark: "legion/ACME-1", Base: "main"},
 		{Bookmark: "legion/ACME-1", Base: "main", MergedHead: "main; rm -rf /"},
 	} {
-		if _, err := conn.StartAtBranch(context.Background(), bad, runtime.StartAtBranchTimeout); !errors.Is(err, shimwire.ErrMalformedFrame) {
+		if _, err := conn.StartAtBranch(context.Background(), bad, time.Minute); !errors.Is(err, shimwire.ErrMalformedFrame) {
 			t.Fatalf("StartAtBranch with a malformed start %+v = %v, want shimwire.ErrMalformedFrame", bad, err)
 		}
 	}

@@ -876,8 +876,10 @@ export class AgentStreamPublisher {
   #conversation: AgentStreamConversationFrame | undefined;
   /** Keys the host has settled. A settled message is final; see the class note. */
   readonly #settled = new Set<string>();
-  /** When each message was last put on the wire, so a token storm costs one frame per
-   *  `snapshotIntervalMs` rather than one per delta. */
+  /** When each message held in the ring was last put on the wire, by a live frame (`#show`) or by
+   *  a frame `#publishHistory` sends (a catch-up, a reannounce). A token storm costs one frame per
+   *  `snapshotIntervalMs` rather than one per delta, and `backfill` sends again only a held row
+   *  no frame has carried. */
   readonly #publishedAt = new Map<string, number>();
   /** The last sequence number handed out. Seeded from the clock, so it is monotonic across the
    *  session's processes as well as within one: see `SEQ_PER_MS`. `reset` never touches it. */
@@ -1078,14 +1080,24 @@ export class AgentStreamPublisher {
     if (this.#cleared !== undefined) this.#publishHistory(subject, 0);
   }
 
-  /** Fill in older events from an external journal scan without displacing held live rows. */
+  /**
+   * Fill in older events from an external journal scan without displacing held live rows. A row of
+   * the scan the ring already holds goes out with the scan's when no frame has put it on the wire:
+   * a restore of the transcript that ran first keeps such a row for replays alone
+   * (`restoreHistory`), and the scan is how a viewer already watching sees it.
+   */
   backfill(subject: string, rows: readonly PositionedAgentStreamEvent[]): void {
     if (rows.length === 0) return;
     const before = this.#seq;
     const held = new Map(this.#history);
     this.#history.clear();
     for (const { event, position } of rows) {
-      this.#keep(event, false, undefined, undefined, position);
+      if (this.#keep(event, false, undefined, undefined, position).entry !== undefined) continue;
+      const key = readSlot(event, position.at)?.key;
+      const unsent = key === undefined ? undefined : held.get(key);
+      if (unsent !== undefined && !this.#publishedAt.has(unsent.key)) {
+        held.set(unsent.key, { ...unsent, seq: ++this.#seq });
+      }
     }
     for (const [key, entry] of held) this.#history.set(key, entry);
     this.#evict();
@@ -1094,6 +1106,7 @@ export class AgentStreamPublisher {
 
   #publishHistory(subject: string, after: number): void {
     if (!this.watched) return;
+    const sent = new Set<number>();
     for (const frame of this.#replay("", this.#attachedHistory(subject)).frames) {
       if (
         frame.seq > after &&
@@ -1102,7 +1115,12 @@ export class AgentStreamPublisher {
           frame.kind === "tool-result")
       ) {
         this.#deps.publish(subject, JSON.stringify(frame));
+        sent.add(frame.seq);
       }
+    }
+    const now = this.#deps.now();
+    for (const entry of this.#history.values()) {
+      if (sent.has(entry.seq)) this.#publishedAt.set(entry.key, now);
     }
   }
 
@@ -1207,7 +1225,7 @@ export class AgentStreamPublisher {
    * away. The `{tokens: 0, contextWindow, percent: null}` answer reports a window and no figure,
    * so it leaves the slot as it is, neither replacing nor clearing it.
    *
-   * In Oh My Pi 18.18.6-sami.20261215-204018 (`.omp-pin`), `ExtensionRunner` returns undefined
+   * In Oh My Pi 18.18.6-sami.20261219-064046 (`.omp-pin`), `ExtensionRunner` returns undefined
    * before it binds the host's context actions. After binding, `SessionStats.getContextUsage`
    * returns a window of zero when the model has no usable window or there is no model.
    * The `percent: null` guard stays for an older pinned build,

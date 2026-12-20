@@ -482,6 +482,12 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+  Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
+  through the file it last opened at the rollout's path, so a rollout moved away while the
+  session runs still tells it: Codex keeps appending to the file it opened. "Load earlier turns"
+  reads that file too. When another file takes the path's place, the plugin first reads the file
+  it held to its end, then reads the new file on from after the last line it read, or whole where
+  the new file does not hold that line, as a copy taken before that line was written does not.
 - A BTW is answered by a separate `codex app-server` that forks the session's conversation
   ephemerally with plugins and hooks off, a read-only sandbox and no approvals
   (`src/codex/codex-cli.ts`); the session's own conversation is left as it was.
@@ -1197,8 +1203,9 @@ in the session's Dispatch state directory carries the same name. Its negative co
 first case again against the committed `dist/envoy-channel.js` of `BASE_REV` (default
 `0306bcbe16df-`, the last revision without the fallback), which registers the folder name instead.
 It needs `bun`, `curl`, `jq`, `go` and `nats-server`
-(`go install github.com/nats-io/nats-server/v2@v2.15.4`, the version `packages/envoy/go.mod`
-pins: the listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
+(`GOWORK=off go -C packages/envoy build -o "$(go env GOPATH)/bin/nats-server" github.com/nats-io/nats-server/v2`
+builds the version `packages/envoy/go.mod` pins, from that module's go.mod and go.sum: the listener
+refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
 authentication: the two hook payloads are written by the script, and that the field arrives
 at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
 image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as

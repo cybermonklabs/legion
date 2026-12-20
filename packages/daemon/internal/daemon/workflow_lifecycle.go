@@ -8,15 +8,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	"golang.org/x/sync/errgroup"
-
 	"github.com/sjawhar/envoy/natsconn"
-
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"golang.org/x/sync/errgroup"
 )
 
 // connect opens Envoy's JetStream and this project's durable consumers, so a missing
@@ -71,7 +69,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// records again, says nothing.
 	servesNone := len(w.repositories.liveNames()) == 0
 	// The give-up bound takes intake's production values (ConsumerSpec's defaults), and a give-up's
-	// notice wakes its outbox lane through the records' own lane wake once it commits.
+	// notice wakes its outbox lane through the records' own lane wake once it commits, while a
+	// give-up of a Dispatch event wakes the issue reconcile to read that event's issue from Dispatch
+	// at once (wakeIssueReconcile), and the Dispatch consumer created past a gap wakes it to read
+	// every issue of the project (wakeIssueRelist).
 	// The GitHub consumer sends each failed watched run to the alert route, including cancellations
 	// with no newer replacement (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced).
 	spec := intake.ConsumerSpec{
@@ -79,10 +80,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		WatchedWorkflows: cfg.Projects[cfg.Project].WatchedWorkflows, Alerts: w.alerts,
 		WatchedRunReplaced: w.watchedRunReplaced, AckWait: cfg.WorkerRPCTimeout,
 		NakDelay: time.Second, Logger: w.log, Now: w.clockNow, KeptSweepTicks: w.keptSweepTicks,
-		ReviewPermission: w.reviewerCanWrite, ReviewBody: w.reviewBody,
+		ReviewPermission:  w.reviewerCanWrite,
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
-		WakeOutbox: w.wakeOutbox,
-		RankWatch:  w.admission.RankWatch,
+		WakeOutbox: w.wakeOutbox, DispatchGivenUp: w.wakeIssueReconcile, DispatchGap: w.wakeIssueRelist,
+		RankWatch: w.admission.RankWatch,
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
 	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
@@ -185,6 +186,12 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		w.outbox.Run(pg.Worker(running, pg.ClassSupervise))
 		return nil
 	})
+	if w.startFailures != nil {
+		group.Go(func() error {
+			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))
+			return nil
+		})
+	}
 	group.Go(func() error {
 		w.pollHoldRelease(pg.Worker(running, pg.ClassSupervise))
 		return nil

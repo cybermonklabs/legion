@@ -8,9 +8,61 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// The secrets broker's airlock proxy URL carries the grant `agent-secrets` opened for the daemon,
+// as its password, and every process of the host can read a tmux client's argv while it runs. A
+// daemon started inside `agent-secrets NAME -- legion start` holds that URL in HTTPS_PROXY and
+// https_proxy, and each such start opens a grant of its own, so the private server an earlier
+// daemon forked holds another. Neither the scrub of that server's tables nor a launch puts the
+// URL on tmux's command line, and the server's global table, which every pane inherits, holds
+// neither name: the pane's agent is given the proxy as a file (config.MaterializeProviderKeys,
+// read by the shim's --provider-env-dir). The rig records every argv the runtime hands tmux, and
+// a scrub and a launch hand it some.
+func TestRealTmuxPutsTheAirlockProxyOnNoTmuxArgv(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	const grant = "airlock-grant-7d1e"
+	proxy := func(grant string) string { return "http://agent-secrets:" + grant + "@127.0.0.1:47123" }
+	environ := slices.DeleteFunc(slices.Clone(r.environ), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.EqualFold(name, "HTTPS_PROXY") || strings.EqualFold(name, "HTTP_PROXY")
+	})
+	under := func(grant string) func(*Options) {
+		return func(o *Options) {
+			o.Environ = append(slices.Clone(environ), "HTTPS_PROXY="+proxy(grant), "https_proxy="+proxy(grant))
+		}
+	}
+	if _, err := r.newRuntime(under("earlier-grant-0c4a")).ensureSession(ctx); err != nil {
+		t.Fatalf("make the private session under an earlier daemon's grant: %v", err)
+	}
+	rt := r.newRuntime(under(grant))
+	if _, err := rt.ScrubServerEnvironment(ctx); err != nil {
+		t.Fatalf("ScrubServerEnvironment: %v", err)
+	}
+	if _, err := rt.Spawn(ctx, r.spec("LEGION-8", "LEGION-8", claim.RoleArchitect)); err != nil {
+		t.Fatalf("Spawn: %v", err)
+	}
+	argvs := r.recorded()
+	if !slices.ContainsFunc(argvs, func(argv []string) bool { return slices.Contains(argv, "new-window") }) {
+		t.Fatalf("UNKNOWN: the rig recorded no launch among %d tmux argvs, so it read no launch's command line", len(argvs))
+	}
+	for _, argv := range argvs {
+		if slices.ContainsFunc(argv, func(word string) bool { return strings.Contains(word, grant) }) {
+			t.Errorf("a tmux argv carries the airlock proxy's grant: %s", strings.ReplaceAll(strings.Join(argv, " "), grant, "<grant>"))
+		}
+	}
+	globals := environmentOf(t, rt, globalTable)
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy"} {
+		if _, held := globals[name]; held {
+			t.Errorf("the server's global table holds %s, which every pane would inherit", name)
+		}
+	}
+}
 
 // The daemon's own tmux clients, and the private server one of them forks, run as the daemon's
 // own Unix user, so they carry that user's HOME, USER and LOGNAME and never the pane user's: tmux
@@ -22,6 +74,7 @@ import (
 // The row stands a shell of its own in for the operator's: it records the HOME it ran under and
 // then execs /bin/sh, so a bootstrap window that ran it leaves the file behind.
 func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	account := thisAccount(t)
@@ -76,6 +129,7 @@ func TestRealTmuxTheBootstrapWindowRunsAsTheDaemonsOwnUser(t *testing.T) {
 // marker of a name the pane environment carries, so a pane of a daemon that holds the name is
 // told the daemon's own value.
 func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
+	t.Parallel()
 	r := newRig(t)
 	ctx := testwait.Context(t)
 	const display = ":9"
@@ -117,6 +171,7 @@ func TestRealTmuxScrubClearsTheSessionsUnsetMarkers(t *testing.T) {
 // same server again, setting that name and checking the function it leaves alone. A window opened
 // afterwards, whose command tmux runs with no shell between, holds the function byte for byte.
 func TestRealTmuxScrubKeepsAnExportedBashFunctionAtTheDaemonsValue(t *testing.T) {
+	t.Parallel()
 	const name = "BASH_FUNC_rlocation%%"
 	r := newRig(t)
 	ctx := testwait.Context(t)

@@ -714,9 +714,8 @@ test("mid-turn, an empty box refuses Send, says why on screen once it is pressed
     await expect(send).toBeDisabled();
     await expect(send).toHaveAccessibleDescription("Type a message first.");
     await expect(send).toHaveAttribute("title", "Type a message first.");
-    // At rest the line under the box reads nothing: how to send is a rule of the page, which
-    // the question mark under the box holds (INFRA-812, R6), and the reason belongs to a press
-    // nobody has made yet.
+    // At rest the line under the box reads nothing: how to send is explained on the help page,
+    // and the reason belongs to a press nobody has made yet.
     await expect(hint).toHaveText("");
 
     const sent = (await getSentMessages()).length;
@@ -726,17 +725,20 @@ test("mid-turn, an empty box refuses Send, says why on screen once it is pressed
     await expect(hint).toHaveText("Type a message first.");
     expect((await hint.boundingBox())?.height ?? 0).toBeGreaterThan(8);
     await field.press("Enter");
-    // Neither the forced click nor Enter may send while the box is empty, and a send that never
-    // happens marks nothing to wait on: this window is the check. One would be a POST made in
-    // the task of the gesture that made it and recorded by the fake Envoy a server hop later, so
-    // 500 ms of real time is many frames past where it would show.
-    await page.waitForTimeout(500);
-    expect(await getSentMessages()).toHaveLength(sent);
 
     await field.fill("status?");
     await expect(send).toBeEnabled();
     await expect(send).not.toHaveAttribute("aria-describedby");
     await expect(hint).toHaveText("");
+
+    // Neither the forced click nor Enter may send while the box is empty, and a send that never
+    // happens marks nothing to wait on. One would be a POST made in the task of the gesture that
+    // made it, and the fake Envoy records sends in the order they reach it, so the send this
+    // Enter makes is the later fact they are read after: it is the only message sent since.
+    await field.press("Enter");
+    await expect
+      .poll(async () => (await getSentMessages()).slice(sent).map(({ message }) => message))
+      .toEqual(["status?"]);
   } finally {
     await context.close();
   }
@@ -873,7 +875,6 @@ test("the composer completes the session's slash commands and sends a picked one
   try {
     await page.goto(`/agents/${commander.session_id}/live`);
     const input = page.getByTestId("agent-composer").locator("textarea");
-    await expect(input).toHaveAccessibleName(/\/ for commands/);
 
     await input.fill("/");
     const list = page.getByRole("listbox", { name: "Slash commands" });
@@ -1039,12 +1040,6 @@ test("a session that has published nothing renders as empty, not as a conversati
     await expect(page.getByTestId("agent-conversation")).toBeVisible();
     await expect(page.getByTestId("agent-thread-empty")).toHaveText(
       "Nothing yet. This session's next turn appears here as it happens."
-    );
-    // What this view keeps of the conversation is no longer printed on the page: it is one of
-    // the three rules the question mark under the message box holds (INFRA-812, R6).
-    await frontLiveView(page).getByTestId("agent-help").click();
-    await expect(frontLiveView(page).getByTestId("agent-help-popover")).toContainText(
-      "relayed while this page is open"
     );
   } finally {
     await context.close();

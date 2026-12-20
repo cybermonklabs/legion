@@ -168,15 +168,25 @@ func bazelBinary(command string, getenv func(string) string) (string, bool, erro
 	if root == "" || relative == "" {
 		return "", true, fmt.Errorf("Bazel runfile for %s requires TEST_SRCDIR and %s", command, variable)
 	}
+	binary, err := Runfile(root, relative)
+	if err != nil {
+		return "", true, fmt.Errorf("Bazel runfile for %s: %w", command, err)
+	}
+	return binary, true, nil
+}
+
+// Runfile is the executable file relative names under root, a Bazel test's TEST_SRCDIR: the two
+// joined, refused where the file is missing, is no regular file or has no execute bit.
+func Runfile(root, relative string) (string, error) {
 	binary := filepath.Join(root, filepath.FromSlash(relative))
 	info, err := os.Stat(binary)
 	if err != nil {
-		return "", true, fmt.Errorf("read Bazel runfile for %s: %w", command, err)
+		return "", err
 	}
 	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
-		return "", true, fmt.Errorf("Bazel runfile for %s is not an executable file: %s", command, binary)
+		return "", fmt.Errorf("%s is not an executable file", binary)
 	}
-	return binary, true, nil
+	return binary, nil
 }
 
 // buildDir is the one directory this process builds into, made on first use.

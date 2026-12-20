@@ -59,7 +59,7 @@ function inboxCountOf(
 
 /** The Inbox number's four reads. The sign-in read gates the waiting count and unread total,
  *  exactly as `useIsHuman` does. With no overrides, these reads fetch and the credential list
- *  keeps its query's poll; `READER_ONLY` leaves that work to the shell's count reader.
+ *  keeps its query's poll; `READER_ONLY` leaves that work to the shell (`useInboxCountReads`).
  *  Return the reads without reading fetch state, so only a caller drawing a pending mark
  *  subscribes to it. */
 function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
@@ -71,6 +71,14 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
   return { viewer, waiting, credentials, unread };
 }
 
+/** Holds the Inbox number's reads on every page: fetches them and keeps the credential list's
+ *  poll. The shell calls it from a component that draws nothing (`app.tsx`'s `ShellReads`), so an
+ *  answer of theirs draws that component again and not the shell; each element that shows the
+ *  number reads it itself, as a reader only. */
+export function useInboxCountReads(): void {
+  useInboxReads();
+}
+
 /** The one number the Inbox entry carries, wherever it is drawn - the sidebar's rail and the
  *  compact header's link (`inboxNumber`). Its three parts come from three reads, none of them the
  *  Inbox's own: the count of asks waiting on the reader (`asksWaitingCountQuery`, asked only for a
@@ -78,15 +86,16 @@ function useInboxReads(reader: Partial<typeof READER_ONLY> = {}) {
  *  with `credentialRequestsOf`'s reading), and the unread total (`myRepliesCountQuery`).
  *  `useInboxReads` opens these and their sign-in gate once. Each site draws its own badge; the
  *  number is this one. A site that draws it reads it with its mark
- *  (`useDrawnInboxCount`); this hook is for a reader of the number alone, as the shell is for its
- *  icon rail, whose Inbox name carries no mark. It is undefined while any of the three has not
+ *  (`useDrawnInboxCount`); this hook is for a reader of the number alone, as the issue frame's
+ *  icon rail is, whose Inbox name carries no mark. Its reads are readers only (`READER_ONLY`): the
+ *  shell holds them (`useInboxCountReads`). It is undefined while any of the three has not
  *  answered or its first read failed, and a site then draws the entry without a number: a sum
  *  that counted an unread list as empty would be a number that is not the reader's. A read that
  *  answered once keeps its answer through a later refresh that fails. A snooze that ends moves
  *  the number at the next count read, not at its moment: the server applies its own clock when it
  *  is read. */
 export function useInboxCount(): number | undefined {
-  const { waiting, credentials, unread } = useInboxReads();
+  const { waiting, credentials, unread } = useInboxReads(READER_ONLY);
   return inboxCountOf(waiting.data, credentialRequestsOf(credentials), unread.data);
 }
 
@@ -102,8 +111,8 @@ export function useInboxCount(): number | undefined {
  *  Query draws a caller again for every property of a read it has read, so the reads' fetches
  *  draw again only what marks the number, never a caller of `useInboxCount`. Its reads are
  *  readers only (`READER_ONLY`); `useInboxReads` opens the same four reads and takes the waiting
- *  count's and unread total's gate from their sign-in read for both hooks. The shell's own
- *  `useInboxCount` holds them on every page, fetches them and polls the credential list.
+ *  count's and unread total's gate from their sign-in read for both hooks. The shell holds them
+ *  on every page (`useInboxCountReads`), fetches them and polls the credential list.
  *
  *  The mark is each read's own fetch state, with no timer. A read's first fetch, which a mount
  *  starts, marks the number from that render; any other fetch - an invalidation, the credential

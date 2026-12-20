@@ -74,7 +74,17 @@ func approvesReviewOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key stri
 			if task.JoinedInputs == nil {
 				task.JoinedInputs = map[string]string{}
 			}
-			task.JoinedInputs["head:"+task.Task] = pr.HeadSHA
+			evidence, err := engine.store.Attestations(ctx, tx, key, issue.Generation)
+			if err != nil {
+				return err
+			}
+			inputs, ready := s.plan.ReadInputs(task.Task, evidence)
+			if !ready {
+				t.Fatal("the task's inputs are not ready for the read the test writes")
+			}
+			// A read of the PR head that found every input the task carries, and the inputs it compared.
+			task.JoinedInputs[record.HeadReadKey(task.Task)] = pr.HeadSHA
+			task.JoinedInputs[record.ReadInputsKey(task.Task)] = record.ReadInputsDigest(inputs)
 			if err := engine.store.SetJoinedHeads(ctx, tx, key, issue.Generation, task.Task, pr.HeadSHA, task.JoinedInputs); err != nil {
 				return err
 			}

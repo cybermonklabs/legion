@@ -39,12 +39,12 @@ Usage: check-session-consumer-list.sh --listener <path> --work <dir>
 
 Run the listener at <path> against a throwaway NATS server through a proxy that rewrites the
 stream's consumer list answers, and prove, per case:
-  missing-only  positions 256 to 511 reported missing: the sweep asks offsets 0, 256 and 512,
+  missing-only  positions 256 to 511 reported missing: the sweep asks offsets 0, 255 and 510,
                 deletes the stale consumer at 512 with its floor recorded, and deletes and
                 records nothing for the missing ones
   boundary      the live consumer at position 100 replaced by the server's unnamed stand-in and
                 reported missing, positions after 256 reported missing: the next offset is still
-                256 and the stale consumer at 256 is deleted with its floor recorded
+                255 and the stale consumer at 256 is deleted with its floor recorded
   refusal       the first page refused as a cluster with no meta leader refuses it: the sweep
                 reports the error and deletes nothing; the grant probe's page passes unchanged
 

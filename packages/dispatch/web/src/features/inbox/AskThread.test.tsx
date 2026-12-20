@@ -9,14 +9,28 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  IssueAskRow,
+  MyReplyRow,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import * as routes from "../refs/routes";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { AskThread, type AskThreadQuery, useUnsentReply } from "./AskThread";
+import { threadOwner } from "./list-row";
 import { setReplyDraft } from "./reply-drafts";
 
 beforeAll(async () => {
@@ -371,6 +385,23 @@ async function pressReply(view: RenderResult, text: string): Promise<void> {
   await user.click(view.getByRole("button", { name: "Reply" }));
 }
 
+// The reply is a comment of the ask's issue (`askCommentRequest`), so its mention of the issue's
+// own role nobody holds is kept for the role's next session (`keptForIssueRole` in the Go API):
+// the picker's row says so, as every box that writes a comment of the issue does.
+test("the reply box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const view = render(replyPage(signedInClient()));
+  try {
+    const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(userEvent.setup(), field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 // A reply goes as the reader wrote it, so the indented code it opens with stays code, and its
 // landing lets the ask's draft go, since the draft is the very text it sent. A box of whitespace
 // alone sends nothing.
@@ -674,4 +705,52 @@ test("the thread's read of its unsent reply draws again only when that text chan
   view.rerender(<Thread ask={{ ...answeredAsk, answer: null, state: "open" }} />);
   act(() => setReplyDraft(answeredAsk.id, { text: "Ship it", writtenSettled: true }));
   expect(drawn).toEqual(["", "Ship", "Ship it"]);
+});
+
+// The Inbox's reading column draws an ask's whole thread, and the column draws again whenever the
+// thread's row is read again - a reply elsewhere, a read mark, a row added above it - and the read
+// hands back the row's unchanged issue as a new object of the same value. A reply already on
+// screen is not drawn again then, since a long thread drawn whole at each read holds the page
+// while it draws.
+test("a thread row read again with its issue unchanged draws none of the thread's replies again", () => {
+  const row = {
+    issue: { key: "CORE-1", title: "Ship it" },
+    kind: "ask",
+    last_reply_at: "2026-09-09T02:00:00Z",
+    thread_id: answeredAsk.id,
+  } as unknown as MyReplyRow;
+  const replies = ["comment-1", "comment-2", "comment-3"].map((id) => ({
+    ...reply,
+    body: "Looks right.",
+    id,
+  }));
+  const thread = { data: { ...read, replies } } as unknown as AskThreadQuery;
+  const drawnReplies = spyOn(routes, "itemRoute");
+  const queryClient = new QueryClient();
+  const page = (shown: MyReplyRow) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskThread
+          ask={answeredAsk}
+          order="oldest"
+          showComposer={false}
+          thread={thread}
+          threadOn={threadOwner(shown)}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(row));
+  try {
+    // The newest two show; the oldest is folded behind its control.
+    const shown = view.container.querySelectorAll("[data-reply]").length;
+    expect(shown).toBe(2);
+    expect(drawnReplies).toHaveBeenCalledTimes(shown);
+    const readAgain = { ...row, issue: { key: "CORE-1", title: "Ship it" } };
+    view.rerender(page({ ...readAgain, last_reply_at: "2026-09-09T03:00:00Z" } as MyReplyRow));
+    expect(drawnReplies).toHaveBeenCalledTimes(shown);
+  } finally {
+    view.unmount();
+    drawnReplies.mockRestore();
+  }
 });

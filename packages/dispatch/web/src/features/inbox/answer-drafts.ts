@@ -1,4 +1,4 @@
-import { type Dispatch, type SetStateAction, useCallback } from "react";
+import { type Dispatch, type SetStateAction, useCallback, useMemo } from "react";
 
 import { type DraftKind, draftStore } from "./draft-store";
 
@@ -24,6 +24,20 @@ interface AnswerDraft extends AnswerPick {
 export const NO_PICK: AnswerPick = { held: false, other: false, selected: [] };
 
 const EMPTY_ANSWER_DRAFT: AnswerDraft = { ...NO_PICK, questionBack: undefined, text: "" };
+
+/**
+ * The words in one answer box, as its form holds them: read at a press, written by the box and
+ * by the form's own writes, and drawn by the box alone (`useAnswerWords` in `useAskAnswerForm.ts`),
+ * so a keystroke draws the box and its sends, never the card around them. The form draws only
+ * facts of the words, which change far less often: whether the box holds any, or still holds a
+ * question back (`useWordsFact`).
+ */
+export interface AnswerWords {
+  readonly read: () => string;
+  readonly set: Dispatch<SetStateAction<string>>;
+  /** Calls `listener` whenever the words change, until the function it answers is called. */
+  readonly subscribe: (listener: () => void) => () => void;
+}
 
 function samePick(left: AnswerPick, right: AnswerPick): boolean {
   return (
@@ -113,29 +127,35 @@ function withText(current: AnswerDraft, next: SetStateAction<string>): AnswerDra
   };
 }
 
-/** The ask's draft text and its setter; the component re-renders whenever any form changes the
- *  ask's draft. */
-export function useAnswerDraft(askId: string): [string, Dispatch<SetStateAction<string>>] {
-  const [draft, setDraft] = store.useDraft(askId);
-  const write = useCallback(
-    (next: SetStateAction<string>) => setDraft((current) => withText(current, next)),
-    [setDraft]
+/** The ask's draft words (`AnswerWords`), one source for each ask id. Taking them subscribes the
+ *  caller to nothing: a component that draws them or a fact of them subscribes itself. */
+export function useAnswerDraft(askId: string): AnswerWords {
+  return useMemo(
+    () => ({
+      read: () => store.read(askId).text,
+      set: (next: SetStateAction<string>) => setAnswerDraft(askId, next),
+      subscribe: (listener: () => void) => store.subscribe(askId, listener),
+    }),
+    [askId]
   );
-  return [draft.text, write];
 }
 
-/** The ask's draft pick and its setter, beside its text (`useAnswerDraft`). */
+/** The ask's draft pick and its setter, beside its text (`useAnswerDraft`). The component draws
+ *  again when the pick changes, not when the words beside it do: the pick is read as one value,
+ *  its parts written out, and taken back apart only when that value changes. */
 export function useAnswerPick(askId: string): [AnswerPick, Dispatch<SetStateAction<AnswerPick>>] {
-  const [draft, setDraft] = store.useDraft(askId);
-  const write = useCallback(
-    (next: SetStateAction<AnswerPick>) =>
-      setDraft((current) => {
-        const pick = nextOf<AnswerPick>(next, current);
-        return { ...current, held: pick.held, other: pick.other, selected: pick.selected };
-      }),
-    [setDraft]
+  const written = store.useSelected(askId, (draft) =>
+    JSON.stringify([draft.held, draft.other, draft.selected])
   );
-  return [draft, write];
+  const pick = useMemo<AnswerPick>(() => {
+    const [held, other, selected] = JSON.parse(written) as [boolean, boolean, string[]];
+    return { held, other, selected };
+  }, [written]);
+  const write = useCallback(
+    (next: SetStateAction<AnswerPick>) => setAnswerPick(askId, next),
+    [askId]
+  );
+  return [pick, write];
 }
 
 /** Writes an ask's draft text by the ask's id, from outside every field for it: what a press of
@@ -154,8 +174,7 @@ export function setAnswerPick(askId: string, next: SetStateAction<AnswerPick>): 
 
 /** The words sent as a question back, or undefined for a draft that predates the field. */
 export function useAnswerQuestionBack(askId: string): string | undefined {
-  const [draft] = store.useDraft(askId);
-  return draft.questionBack;
+  return store.useSelected(askId, (draft) => draft.questionBack);
 }
 
 /** Records the question back at its press, but only if the draft still holds those words. */

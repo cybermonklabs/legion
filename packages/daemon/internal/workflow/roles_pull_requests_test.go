@@ -28,7 +28,7 @@ func cleanMergeState(t *testing.T, pool *pgxpool.Pool, repo string, number int) 
 
 func reviewerReview(repo string, number int, head, state string, id int64) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: head, HeadSHA: head,
-		Author: testReviewApp, Body: reviewBody("review "+state, head),
+		Author: testReviewApp, Body: "review " + state, Submitted: reviewerSubmitted(head),
 		SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 }
 
@@ -91,9 +91,10 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Run("the merger, started at the retro's completion", func(t *testing.T) {
 		t.Parallel()
 		pool, engine, root := seed(t, phase.Retro)
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
-		mustSpend(t, "retro completes", applyFacts(t, pool, engine)("retro-done", intake.HandoffComplete{
-			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
+		implementer := wakeTokenOf(t, root.Key, claim.RoleImplementer)
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer})
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{
+			Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer, Summary: "retro done", Commit: "head"}))
 		namesBoth(t, "started merger", lastStart(t, pool, root.Key, claim.RoleMerger))
 	})
 
@@ -265,7 +266,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		mustSpend(t, "the approval of "+linkedPR, apply("approve-linked", approveLinked))
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
-		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
 			Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 		merger := lastStart(t, pool, root.Key, claim.RoleMerger)
 		namesBoth(t, "started merger", merger)
@@ -289,7 +290,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 			Branch: "legion/LEGION-208", Base: "legion/LEGION-208-ci-base", HeadSHA: "head-43", Failing: []string{}})
 		refused := func(repo string, number int, head string, id int64) intake.PullRequestReview {
 			return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: "approved", CommitID: head, Author: testReviewApp,
-				Body: reviewBody("ship it", headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
+				Body: "ship it", Submitted: reviewerSubmitted(headTwo), SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 		}
 		mustSpend(t, "the refused review of sjawhar/legion#43", apply("refused-43", refused("sjawhar/legion", 43, "head-43", 5)))
 		if pr := storedPullRequest(t, pool, "sjawhar/legion", 43); pr == nil || pr.ReviewDecision != nil {
@@ -297,7 +298,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		}
 		mustSpend(t, "the refused review of "+linkedPR, apply("refused-linked", refused(deployLink.Repo, deployLink.Number, reviewLinkedHead, 6)))
 		if pr := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); pr == nil || pr.ReviewDecision == nil || pr.ReviewDecision.State != "" ||
-			!strings.Contains(pr.ReviewDecision.Refused, "footer names "+headTwo) {
+			!strings.Contains(pr.ReviewDecision.Refused, "it was submitted at "+headTwo) {
 			t.Fatalf("after the refused review of %s it is %+v, want no decision and the refusal kept for the stuck notice", linkedPR, pr)
 		}
 	})

@@ -28,7 +28,9 @@ type serializeRun struct {
 // serializeSpec is the row of a run: the issue stands in merging, so the dequeue writes the
 // merge-queue read, but for the handoff route's, which stands in implementing with its implementer
 // mid-launch, and for the start read's, in implementing with its implementer's handoff recorded
-// (the start reads the pull request of such a task alone). Its facts take no fact lock.
+// (the start reads the pull request of such a task by its branch, as it lists the branch of every
+// begun task on which the record holds no open or merged pull request). Its facts take no fact
+// lock.
 func serializeSpec(name, recorder string) replayRowSpec {
 	spec := replayRowSpec{name: name, at: phase.Merging, unserialized: true}
 	switch recorder {
@@ -179,22 +181,29 @@ func TestAKeptFactAndARecorderSerializeOnThePullRequest(t *testing.T) {
 	// of links reads each link Dispatch shows (DaemonBooted.Links). Each is held at the start of its
 	// apply, past the stream point it read, before the dequeue is stored, so the dequeue is newer
 	// than the recording; the consumers are open by then (the intake stage precedes the runtime's
-	// reads), so the dequeue is delivered while the recorder is held.
+	// reads), so the dequeue is delivered while the recorder is held. The start read also lists the
+	// branch of the boot links run's task, which runs in merging, finds the pull request open there
+	// and records it (issuePullRequest), so that run holds the start read's opened until the run
+	// ends: a second recorder left free would record the pull request before the dequeue reads it,
+	// and the dequeue would then apply at once, with nothing to keep.
 	for _, recorder := range []string{"start read", "boot links"} {
 		t.Run(recorder, func(t *testing.T) {
 			b := newReplayBoot(t)
 			r := b.row(serializeSpec(recorder, recorder))
 			r.runs(t)
 			r.pull.open()
+			isRecorder := replayIsOpenedRead
 			switch recorder {
 			case "start read":
 				r.handedOff()
 			case "boot links":
 				r.pull.arm()
 				b.showLinks(r)
+				r.hold("before", replayIsOpenedRead)
+				isRecorder = replayIsBoot
 			}
 			dequeue := r.eventID("dequeue")
-			read := r.hold("before", replayIsRecorder)
+			read := r.hold("before", isRecorder)
 			held := r.hold("kept-read", replayIsEvent(dequeue))
 			b.bootUnwaited(nil)
 			read.awaitReached(t, "the "+recorder)

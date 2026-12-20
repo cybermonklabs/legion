@@ -347,7 +347,7 @@ fi
 # Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
 # server no group, so it calls no model.
 #
-# With the stand-in, the server also ends a Define at 30s (DISPATCH_TEST_DEFINE_BOUND, under the
+# With the stand-in, the server also ends a Define at 10s (DISPATCH_TEST_DEFINE_BOUND, under the
 # same DISPATCH_TEST_HOOKS=1) in place of its own 150 s (api.DefineBound,
 # internal/dispatch/api/definitions.go), and with a model of the caller's it keeps its own, since a
 # real model can take longer. The rows of e2e/ask-card-define-ends.e2e.ts hold a Define in the
@@ -355,12 +355,16 @@ fi
 # 145-second bound, which a deployment sets 5 s under the server's so the page's reason comes
 # first; the server's bound is the one wait of theirs no page clock moves, so they wait it out.
 # Their page must answer before that bound ends the Define, two real-time events no order of
-# events can fix, so the bound is at least five times the slowest real time from the first press
-# to the answer of rows (e) and (h): 5,979 ms, (h) in a Legion pod under load. Every row reports
-# its own as the annotation define-answer-after-real-ms, and the slowest of rows (e) and (h) in a
-# CI run sets the margin from then on. No other row's Define comes near the bound: the stand-in
-# answers every Define at once unless a row holds it. A caller that set the variable itself keeps
-# its own value, as it does for the settle delay below.
+# events can fix: Postgres arms the bound as the Define's transaction begins
+# (boundDefineStatements), and the insert must already be held when the page answers. Rows (a), (d)
+# and (i) hold their Define until the row lets it go, which must come before the bound too. So the
+# bound is the least whole second five times the slowest real time from the first press to the
+# answer of any of these rows, which each reports as the annotation define-answer-after-real-ms:
+# the slowest of 470 recorded in CI's browser lane and on four workers was 1,817 ms, so 10 s. A CI
+# run whose slowest such time passes a fifth of the bound sets it anew.
+# No other row's Define comes near the bound: the stand-in answers every Define at once unless a
+# row holds it. A caller that set the variable itself keeps its own value, as it does for the
+# settle delay below.
 model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
@@ -377,7 +381,7 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
-    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-30s}"
+    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-10s}"
   )
 fi
 
@@ -463,6 +467,20 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 # pgxpool's 30m and 1m.
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
+# How many Postgres connections the server's pools open in all, read before the sweep below and
+# passed under the same DISPATCH_TEST_HOOKS=1: each pool is scaled down toward, never below, the
+# smallest size that still serves its callers (store.ScaledPoolSizes), so at 30 the shared pool
+# holds 7 connections in place of production's 64 and the lease pool 7 in place of 36. Postgres
+# plans a statement once for each connection it runs on, and a prepared statement again on each
+# of its first five runs there, so a server that spreads a shard's statements over more
+# connections plans them more often. Medians of five runs of shard 20 (INFRA-8839): in
+# ask-body-today at production's sizes a stack kept about 19 request connections, and its server
+# planned 44k of its 150k statements in 14.6 s; at 30 it planned 36k in 12.9 s. The shard's rows
+# took 714.5 s in place of 725.5 s, and no spec of it took more than 0.3 s longer. No colon, as
+# for DISPATCH_TEST_POOL_IDLE above: a caller that set the variable
+# keeps its value, and an empty value keeps production's pool sizes.
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+
 # How often the delivery reconcile pass runs, read before the sweep below and passed under the
 # same DISPATCH_TEST_HOOKS=1. Unset is the server's own five minutes
 # (delivery.ReconcileInterval), which is longer than any row's window, so nothing changes for a
@@ -471,6 +489,17 @@ pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
   delivery_reconcile_env=(DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL="$DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL")
+fi
+
+# How often the server stamps its row in the registry of live processes, read before the sweep
+# below and passed under the same DISPATCH_TEST_HOOKS=1. Unset is the server's own five seconds
+# (processes.HeartbeatInterval), and the live window, which paces the schema-admission re-check
+# (docs.Service.RunSchemaAdmission), stays three beats of it (cmd/dispatch/startup_preflight.go).
+# The concurrent-edit witness's targets set it (packages/dispatch/BUILD.bazel), since each of their
+# rows waits for one re-check to run (e2e/witness/recheck.ts).
+process_heartbeat_env=()
+if [ -n "${DISPATCH_TEST_PROCESS_HEARTBEAT:-}" ]; then
+  process_heartbeat_env=(DISPATCH_TEST_PROCESS_HEARTBEAT="$DISPATCH_TEST_PROCESS_HEARTBEAT")
 fi
 
 # Whether the server keeps a parent's status in line with its children's
@@ -663,6 +692,7 @@ exec "${listen[@]}" env \
   "${nats_env[@]}" \
   "${port_env[@]}" \
   "${delivery_reconcile_env[@]}" \
+  "${process_heartbeat_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
@@ -671,6 +701,7 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW="$listener_takeover_window" \
   DISPATCH_TEST_MARK_WAIT="$mark_wait" \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
+  DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
