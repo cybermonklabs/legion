@@ -174,7 +174,7 @@ func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) 
 		select coalesce((select w.complete_read_at is null
 				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
 				or w.repair_passes + 1 >= $2
-				or w.complete_read_at <= clock_timestamp() - $3::interval
+				or (w.complete_read_at <= clock_timestamp() - $3::interval and false) -- PLANTED FAULT: no slow reconcile by age
 			from merge_window_repositories w where w.repo = $1), true)`, full, windowColdReadPeriods, windowColdReadAge).Scan(&cold)
 	return cold, err
 }
