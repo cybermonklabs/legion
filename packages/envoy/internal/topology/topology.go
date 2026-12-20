@@ -179,13 +179,14 @@ func (e *UnansweredRead) Error() string {
 
 func (e *UnansweredRead) Unwrap() error { return e.Err }
 
-// errReadBound is the cause of the context readConfig bounds a read with.
+// errReadBound is the cause readConfig gives its own bound, which tells that bound's end from an
+// end of the caller's context.
 var errReadBound = errors.New("the read's bound passed")
 
 // readConfig reads the config object of the info answer on subject, a stream's or a consumer's,
 // bounded by requestTimeout within ctx, and reports false, with no error, where the answer is the
-// error code missing: a stream or a consumer the hub lacks. A read that bound ends returns an
-// UnansweredRead.
+// error code missing: a stream or a consumer the hub lacks. A read that bound ends while ctx lasts
+// returns an UnansweredRead.
 func readConfig(ctx context.Context, conn Requester, subject string, missing uint16) (rawConfig, bool, error) {
 	bounded, cancel := context.WithTimeoutCause(ctx, requestTimeout, errReadBound)
 	defer cancel()

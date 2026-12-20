@@ -156,6 +156,11 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 			h.applied(t, stores)
 			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
 		}},
+		{name: "durable create on a held stream", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"create"`, prepare: func(t *testing.T, h *hub) {
+			if _, err := h.applyIn(t, stores, reconcile.FreshNames); err != nil {
+				t.Fatalf("Apply in the fresh mode returned %v, want the stream without its durable", err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -186,23 +191,46 @@ func TestApplyNamesTheChangeOfAWriteAnsweredTemporarilyUnavailable(t *testing.T)
 	}
 }
 
+// deadlineAnswers answers a request whose subject starts with prefix with context.DeadlineExceeded
+// at once, as a transport could, while no context has ended.
+type deadlineAnswers struct {
+	reconcile.Requester
+	prefix string
+}
+
+func (d *deadlineAnswers) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if strings.HasPrefix(subject, d.prefix) {
+		return nil, context.DeadlineExceeded
+	}
+	return d.Requester.RequestWithContext(ctx, subject, data)
+}
+
 // A read no member answers ends at its own bound (requestTimeout) as an UnansweredRead, which is
-// momentary, while the caller's context lasts; a read the caller's deadline ends first is neither.
+// momentary, while the caller's context lasts; a read the caller's deadline ends first, and a
+// deadline error the read's bound did not cause, are neither.
 func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
 	t.Parallel()
 	row := revisionsRow(t)
+	info := "$JS.API.STREAM.INFO." + row.Name()
 	for _, tc := range []struct {
 		name       string
 		deadline   time.Duration
+		requester  func(h *hub) reconcile.Requester
 		unanswered bool
 	}{
-		{name: "the read's own bound", unanswered: true},
-		{name: "the caller's deadline", deadline: time.Second},
+		{name: "the read's own bound", unanswered: true, requester: func(h *hub) reconcile.Requester {
+			return &lateAnswers{Requester: h.api, prefix: info, delay: time.Hour}
+		}},
+		{name: "the caller's deadline", deadline: time.Second, requester: func(h *hub) reconcile.Requester {
+			return &lateAnswers{Requester: h.api, prefix: info, delay: time.Hour}
+		}},
+		{name: "a deadline error the bound did not cause", requester: func(h *hub) reconcile.Requester {
+			return &deadlineAnswers{Requester: h.api, prefix: info}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := startHub(t)
-			late := &lateAnswers{Requester: h.api, prefix: "$JS.API.STREAM.INFO." + row.Name(), delay: time.Hour}
 			ctx := testwait.Context(t)
 			if tc.deadline > 0 {
 				var cancel context.CancelFunc
@@ -210,11 +238,11 @@ func TestApplyTellsAReadItsBoundEndedFromOneTheCallerEnded(t *testing.T) {
 				defer cancel()
 			}
 			began := time.Now()
-			_, err := reconcile.Apply(ctx, late, []topology.Store{row}, reconcile.FixedNames)
+			_, err := reconcile.Apply(ctx, tc.requester(h), []topology.Store{row}, reconcile.FixedNames)
 			elapsed := time.Since(began)
 			var read *reconcile.UnansweredRead
 			if errors.As(err, &read) != tc.unanswered || reconcile.IsMomentary(err) != tc.unanswered || !errors.Is(err, context.DeadlineExceeded) {
-				t.Fatalf("Apply whose read %s ended returned %v, want an UnansweredRead and a momentary error: %t", tc.name, err, tc.unanswered)
+				t.Fatalf("Apply whose read ended by %s returned %v, want an UnansweredRead and a momentary error: %t", tc.name, err, tc.unanswered)
 			}
 			if tc.unanswered && elapsed < reconcile.RequestTimeout {
 				t.Fatalf("Apply's unanswered read ended after %s, before its bound of %s", elapsed, reconcile.RequestTimeout)
