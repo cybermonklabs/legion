@@ -460,6 +460,28 @@ func main() {
 			c.Routes[r.Method+" "+p] = ids
 		}
 	}
+	// Sites are listed in siteID order, not walk order, so the file's bytes depend only on what the
+	// census found.
+	order := make([]int, len(c.Sites))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortFunc(order, func(a, b int) int { return strings.Compare(id(c.Sites[a]), id(c.Sites[b])) })
+	moved := make([]int, len(order))
+	sites, sorted := make([]site, len(order)), make([]review, len(order))
+	for to, from := range order {
+		moved[from] = to
+		sites[to], sorted[to] = c.Sites[from], reviews[from]
+	}
+	c.Sites, reviews = sites, sorted
+	for name, ids := range c.Routes {
+		renumbered := make([]int, len(ids))
+		for i, from := range ids {
+			renumbered[i] = moved[from]
+		}
+		slices.Sort(renumbered)
+		c.Routes[name] = renumbered
+	}
 	raw, err := json.MarshalIndent(c, "", " ")
 	fail(err)
 	fail(os.WriteFile(*out, append(raw, '\n'), 0o644))
