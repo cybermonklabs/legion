@@ -88,7 +88,7 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 		}},
 		{"pull request files", repoPath + "/pulls/7/files", `[{"filename":"one"}]`, `[{"filename":"two"}]`, func(c *Client) (int, error) {
 			var items int
-			err := c.ListPullRequestFiles(ctx, "acme", "widgets", 7, 30, nil, func(body []byte) error {
+			err := c.ListPullRequestFiles(ctx, "acme", "widgets", 7, 100, 30, nil, func(body []byte) error {
 				var files []json.RawMessage
 				err := json.Unmarshal(body, &files)
 				items += len(files)
