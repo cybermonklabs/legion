@@ -989,6 +989,8 @@ var callerCodes = []apicode.Code{
 //     every code that resolution answers (callerCodes);
 //   - a route that needs a scope, or a value of whose request needs one: OAUTH_SCOPE_REQUIRED;
 //   - a route that resolves an id written short: the prefix layer's ID_AMBIGUOUS and its 404s;
+//   - a route whose {id} names a comment: the THREAD_FORBIDDEN of a comment with no issue and no
+//     document (refuseOwnerlessComment);
 //   - a write: the login check's LOGIN_CHANGED and the sign-in check's SIGN_IN_REQUIRED, the
 //     project check's PROJECT_SCOPE for a project's write (a row that names its project in its
 //     body declares its own 404 for a project out of reach instead) or PROJECT_SCOPE_DEPLOYMENT
@@ -1064,6 +1066,9 @@ func openAPIOperationCodes(route apiRoute) map[string]any {
 			if !notFound.IsZero() {
 				codes = append(codes, notFound)
 			}
+		}
+		if ids.Kind == "comment" {
+			codes = append(codes, apicode.ThreadForbidden)
 		}
 	}
 	tooLarge := route.bodyLimit().TooLarge

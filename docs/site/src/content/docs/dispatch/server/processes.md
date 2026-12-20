@@ -36,7 +36,7 @@ Turning `DISPATCH_PARENT_STATUS_RULE` on is a crossing of its own, which a setti
 
 **A build keeps the earlier build's requests answerable while both serve** (see [Two builds at once](#two-builds-at-once) for each surface).
 A route either build serves answers a body either build sends: a member one build does not declare is ignored rather than refused, so a request still does what it asks for, and a member whose loss would change what a request does ships as a route of its own instead, but for the exceptions that [Two builds at once](#two-builds-at-once), Request bodies, names.
-A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND`, or `404 NO_ROUTE` under `/api/v2`, with `no route for <METHOD> <path>` (`writeNoRoute`, `internal/dispatch/routes/router.go`), which the page retries on either code and the `dispatch` command on `404 NOT_FOUND` alone, so that the next attempt can reach the other build.
+A route is added freely and removed only in the release after the one that stops calling it, and a page or command that reaches a build without a route it wants is answered `404 NOT_FOUND`, or `404 NO_ROUTE` under `/api/v2`, with `no route for <METHOD> <path>` (`writeNoRoute`, `internal/dispatch/routes/router.go`), on a connection the answer closes, which the page retries on either code and the `dispatch` command on `404 NOT_FOUND` alone, so that the next attempt, on a new connection, can reach the other build.
 So the two surfaces a client crosses a roll on, the body it sends and the route it sends it to, are the earlier build's as much as this one's for the length of the roll.
 
 **The release that moves live updates to `/ws/live` and adds keyed writes deploys with no server of the earlier release running**, because of its API rather than its schema.
@@ -506,10 +506,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Routes.**
   A route is added freely.
   Build N answers a route that only build N+1 serves with the JSON `404 NOT_FOUND` `no route for <METHOD> <path>`, or `404 NO_ROUTE` with the same message under `/api/v2` (`writeNoRoute`), and it answers a known path asked with a method it does not serve the same way (see `internal/dispatch/routes` package documentation).
+  That answer closes its connection (`Connection: close`).
   The page (`web/src/api/client.ts`), on either code, and the `dispatch` command (`packages/envoy-client/src/dispatch-http.ts`), on `404 NOT_FOUND` alone (`isNoRoute` in each), send that request again, with the same body, after 1, 2 and 4 seconds, each wait jittered by a quarter:
-  no handler ran, and the next attempt can reach the other build.
+  no handler ran, and the next attempt goes on a new connection, which kube-proxy and the front door spread across every ready process, so it can reach the other build.
   After the last attempt they say that the action is not offered yet because a release is in progress.
   A route is removed only in the release after the one that stops calling it, so no page or command still serving calls a route that is gone.
+
+- **A comment with no issue and no document.**
+  No route of this build writes one, and this build holds no rule of who reads one, so it gives none of its text to any reader: every route whose `{id}` names a comment answers such a comment `403 THREAD_FORBIDDEN`, after the request's credential, scope, session and project checks and before its body, its `Idempotency-Key` or its handler is read (`refuseOwnerlessComment`, `api/ownerless_comment_guard.go`), and the reads of the reference graph skip it, as they skip a direct message (`ItemKind.andOwned`, `refs/item_blocks.go`).
+  So a later build may write a post to one session as such a comment while this build serves beside it, or after a rollback to this build.
 
 - **Query values and opaque tokens** (a cursor, a `kind`, an enum value in a query): reader-first.
   The release that reads a new value or token shape ships before the release that sends or mints it.

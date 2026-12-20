@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Dispatch answers no request of a comment that has no issue and no document. Every route whose
+  `{id}` names a comment, each method on `/api/v1` and `/api/v2`, refuses such a comment with 403
+  `THREAD_FORBIDDEN` before its body, its idempotency key or its handler is read, after the request's
+  own credential, scope, session and project checks. The reference reads skip it as they skip a
+  direct message: `GET /api/v1/references` and `GET /api/v2/references` answer a reference to it or
+  to one of its blocks 404 and list no edge at it, `reference-targets` answers it gone, and an id a
+  comment route is given short names no such comment. No write of this build makes such a comment,
+  so no answer changes today: a later build that writes a post to one session as such a comment can
+  serve beside this one without this one giving the post's text to any reader.
+
+  Dispatch's no-route 404 closes its connection, so a client that sends again during a rollout does
+  so on a new connection, which can reach a process of the other build.
+
+  The edge listener passes to a session, on its own agent subject, the frame of a post to that
+  session that a later Dispatch build writes as a comment with no issue and no document: the post, a
+  reply in its conversation, a broadcast's copy, an Ask Rewrite side question and a Define side
+  question. Every other frame that names no project is withheld as before.
+time: 2026-12-20T19:00:00Z
+custom:
+  Issue: INFRA-9372

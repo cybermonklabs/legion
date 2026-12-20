@@ -1422,11 +1422,17 @@ func contentType(path string) string {
 // to /api/v2, and Sunset while an end is set and ahead, which endAPIV1 set before the mux ran. A
 // route's gate that answers as a path no route serves (googleSignInHere) writes it directly, so the
 // request's one access-log line is its route's own, as every request's is.
+//
+// The answer closes its connection. While a release rolls out, and after a rollback, a process of
+// the older build answers this to a route only the newer build serves, and the client sends the
+// request again on its schedule: on a new connection, which a load balancer can hand to a process of
+// the newer build, where a kept one would reach the same process every time.
 func writeNoRoute(w http.ResponseWriter, req *http.Request) {
 	code, status, hint := apicode.NotFound.V1Name(), apicode.NotFound.V1Status(), "GET /api/v1 lists every route"
 	if isReservedPath(filepath.Clean("/"+req.URL.Path), apiV2Roots) {
 		code, status, hint = apicode.NoRoute.Name(), apicode.NoRoute.Status(), "GET /api/v2 lists every route"
 	}
+	w.Header().Set("Connection", "close")
 	api.WriteJSON(w, status, map[string]string{
 		"code":  code,
 		"error": "no route for " + req.Method + " " + req.URL.Path,

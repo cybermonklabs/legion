@@ -46,10 +46,10 @@ const withheldPrototypeKey = "prototype_key"
 // withheldDispatchProjectUnread is the reason envoy_edge_github_withheld_total counts a Dispatch
 // frame under that the edge cannot place in a project: no payload, or a payload the session's
 // plugin reads as no event (dispatchFrameEvent, contracts.DispatchPayloadIsEvent), an event that
-// names no project and no issue and is no person's message in the session's own conversation
-// (dispatchDirectMessage), or two projects that disagree (dispatchEventProject). The frame cannot
-// be shown to be of a project the token lists, so it is withheld; the log line names its subject
-// and this reason, never its content.
+// names no project and no issue and is neither a person's message in the session's own
+// conversation (dispatchDirectMessage) nor a post to the session (dispatchDirectPost), or two
+// projects that disagree (dispatchEventProject). The frame cannot be shown to be of a project the
+// token lists, so it is withheld; the log line names its subject and this reason, never its content.
 const withheldDispatchProjectUnread = "dispatch_project_unread"
 
 // frameKeyWithheld is the verdict on a frame whose read of a field the edge judges by answered err
@@ -115,8 +115,9 @@ func frameAnswerUnknownVerdict() frameVerdict {
 // is withheld, on every branch and before its subject or topic is judged, unless its payload is an
 // event the session's plugin shows (contracts.DispatchPayloadIsEvent) of a project the token lists
 // (dispatchFrameWithheld, dispatchEventProject), or a person's message in the session's own
-// conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
-// project is withheld under dispatch_project_unread.
+// conversation or a post to the session, on its own agent subject (dispatchDirectMessage,
+// dispatchDirectPost); one the edge cannot place in a project is withheld under
+// dispatch_project_unread.
 //
 //   - a GitHub event is the repository rule's (relayVerdict), with no reader withheld
 //     answer_unknown, and one whose envelope names a topic that is no GitHub event's is withheld;
@@ -333,15 +334,15 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 // key holds "dispatch", as the plugin tells one, packages/envoy-client/src/delivery.ts) and true
 // when it withholds it: under withheldProjectNotHeld when the project of the event it carries
 // (dispatchFrameEvent, dispatchEventProject) is not one of projects, under
-// withheldDispatchProjectUnread when the edge cannot place the event in a project and it is no
-// person's message to the session on its own agent subject (dispatchDirectMessage), and under
-// ambiguous_key or prototype_key when the source, the payload or a field of the event is a key
-// readers disagree on. It answers false for any other frame, for a Dispatch frame of one of
-// projects, and for such a direct message, each of which the rest of the rule then judges; the
-// verdict beside false is a drop, so a caller that ignores the bool withholds the frame. Every edge
-// token is an outside token, restricted to the projects it lists, and edgeFrameVerdict runs at the
-// edge alone (sessionRelays.edgeWithholds, relaySocket.forward), so a listener that is no edge one
-// hands a Dispatch frame on as before.
+// withheldDispatchProjectUnread when the edge cannot place the event in a project and it is neither
+// a person's message to the session nor a post to it, on its own agent subject
+// (dispatchDirectMessage, dispatchDirectPost), and under ambiguous_key or prototype_key when the
+// source, the payload or a field of the event is a key readers disagree on. It answers false for any
+// other frame, for a Dispatch frame of one of projects, and for such a message or post, each of
+// which the rest of the rule then judges; the verdict beside false is a drop, so a caller that
+// ignores the bool withholds the frame. Every edge token is an outside token, restricted to the
+// projects it lists, and edgeFrameVerdict runs at the edge alone (sessionRelays.edgeWithholds,
+// relaySocket.forward), so a listener that is no edge one hands a Dispatch frame on as before.
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
 	source, _, err := exactFrameField(data, "source")
 	if err != nil {
@@ -367,6 +368,9 @@ func dispatchFrameWithheld(data []byte, sessionID string, projects []string, sub
 		return frameDrops(withheldDispatchProjectUnread), true
 	}
 	direct, err := dispatchDirectMessage(event, delivery, sessionID)
+	if err == nil && !direct {
+		direct, err = dispatchDirectPost(event, delivery, sessionID)
+	}
 	switch {
 	case err != nil:
 		return frameKeyWithheld(err), true
@@ -460,7 +464,7 @@ var (
 // other type is none, and is withheld as a frame the edge cannot place in a project. A comment
 // mention's event names its project on every send (lockEventOwner stamps the first send's event,
 // and a re-send reads it back), so it never reaches here; one whose event names no project is a
-// comment.created event, which this refuses.
+// comment.created event, which this refuses and dispatchDirectPost judges.
 func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
 	target := "session:" + sessionID
 	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "message.created" ||
@@ -478,6 +482,60 @@ func dispatchDirectMessage(event map[string]json.RawMessage, delivery json.RawMe
 	thread := jsonText(message["thread_target"])
 	return jsonKeysAmong(message, directMessageKeys...) && jsonText(message["issue_key"]) == "" &&
 		jsonText(message["target"]) == target && (thread == "" || thread == target), nil
+}
+
+// directPostKeys are the keys a post to one session's frame may hold in its event's payload
+// (dispatchDirectPost), whose event holds directMessageEventKeys: the comment a later Dispatch build
+// writes for such a post - its id, its owner columns, which name no issue, document or ask, the
+// session it is to, the broadcast it is a copy of, its author, its body, the thread it answers, its
+// times, its edit and delete marks, its one mention, its attempts and the block it replies to.
+var directPostKeys = []string{"id", "issue_key", "artifact_id", "artifact_name", "direct_session_id", "broadcast_id",
+	"author", "body", "body_truncated", "reply_to", "answers", "ask_id", "thread_root_id", "created_at", "edited_at",
+	"deleted_at", "deleted_by", "mentions", "deliveries", "reply_block"}
+
+// dispatchDirectPost reports whether event, the event of a targeted Dispatch payload whose delivery
+// is delivery and that names no project and no issue (dispatchEventProject), is a post to sessionID
+// that a later Dispatch build writes as a comment with no issue and no document: the post that
+// starts the session's conversation, a reply in it, a broadcast's copy to the session, an Ask
+// Rewrite side question or a Define side question. Such a post is the session's own, as a person's
+// message in its conversation is (dispatchDirectMessage), and the edge passes it on the session's
+// own agent subject. Its frame holds the post and nothing else: a comment.created event of
+// directMessageEventKeys that names no document; a payload of directPostKeys that names no issue,
+// document or ask, names sessionID in direct_session_id, a broadcast's id or none, one mention, of
+// sessionID, and attempts, each to sessionID, which a Define side question records none of; and a
+// delivery line of the attempt, the mode, the comment's own id and sessionID's target alone.
+func dispatchDirectPost(event map[string]json.RawMessage, delivery json.RawMessage, sessionID string) (bool, error) {
+	target := "session:" + sessionID
+	if !jsonKeysAmong(event, directMessageEventKeys...) || jsonText(event["type"]) != "comment.created" || !jsonNull(event["artifact_id"]) {
+		return false, nil
+	}
+	line, err := exactJSONObject(delivery)
+	if err != nil || line == nil || !jsonKeysAmong(line, "attempt", "mode", "comment_id", "target") || jsonText(line["target"]) != target {
+		return false, err
+	}
+	post, err := exactJSONObject(event["payload"])
+	if err != nil || post == nil {
+		return false, err
+	}
+	if !jsonKeysAmong(post, directPostKeys...) || jsonText(post["id"]) == "" || jsonText(line["comment_id"]) != jsonText(post["id"]) ||
+		jsonText(post["direct_session_id"]) != sessionID || !jsonNull(post["issue_key"]) || !jsonNull(post["artifact_id"]) ||
+		!jsonNull(post["ask_id"]) || !jsonEmptyText(post["artifact_name"]) || !jsonNullOrText(post["broadcast_id"]) {
+		return false, nil
+	}
+	mentions, listed, err := jsonObjectList(post["mentions"])
+	if err != nil || !listed || len(mentions) != 1 || jsonText(mentions[0]["target"]) != target {
+		return false, err
+	}
+	attempts, listed, err := jsonObjectList(post["deliveries"])
+	if err != nil || !listed {
+		return false, err
+	}
+	for _, attempt := range attempts {
+		if jsonText(attempt["target"]) != target {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // exactJSONObject is the top-level fields of the JSON object doc by their exact keys, read once
@@ -532,6 +590,46 @@ func jsonText(raw json.RawMessage) string {
 		return ""
 	}
 	return text
+}
+
+// jsonNull reports whether raw is absent or null.
+func jsonNull(raw json.RawMessage) bool {
+	return raw == nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// jsonNullOrText reports whether raw is absent, null or a string.
+func jsonNullOrText(raw json.RawMessage) bool {
+	var text *string
+	return raw == nil || json.Unmarshal(raw, &text) == nil
+}
+
+// jsonEmptyText reports whether raw is absent or the empty string.
+func jsonEmptyText(raw json.RawMessage) bool {
+	var text *string
+	return raw == nil || json.Unmarshal(raw, &text) == nil && text != nil && *text == ""
+}
+
+// jsonObjectList is each object of the JSON array raw holds, each read by its exact keys
+// (exactJSONObject), none for an absent or null raw, and false for a raw that is no array of
+// objects. A key of an object that readers disagree on is errAmbiguousFrameKey or
+// errPrototypeFrameKey.
+func jsonObjectList(raw json.RawMessage) ([]map[string]json.RawMessage, bool, error) {
+	if jsonNull(raw) {
+		return nil, true, nil
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(raw, &items) != nil {
+		return nil, false, nil
+	}
+	objects := make([]map[string]json.RawMessage, len(items))
+	for index, item := range items {
+		object, err := exactJSONObject(item)
+		if err != nil || object == nil {
+			return nil, false, err
+		}
+		objects[index] = object
+	}
+	return objects, true, nil
 }
 
 // jsonKeysAmong reports whether every key of fields is one of keys.

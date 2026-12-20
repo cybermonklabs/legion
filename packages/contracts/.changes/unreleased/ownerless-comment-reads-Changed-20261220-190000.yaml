@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The committed `/api/v2` OpenAPI document (`schemas/dispatch-openapi-v2/`) lists 403
+  `THREAD_FORBIDDEN` on every operation whose `{id}` names a comment: the refusal of a comment
+  that has no issue and no document.
+time: 2026-12-20T19:00:00Z
+custom:
+  Issue: INFRA-9372

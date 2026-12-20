@@ -259,9 +259,10 @@ func pickPrefixCandidate(kind, prefix string, found []Candidate) (Candidate, boo
 
 // itemPrefixCandidates is the asks or comments prefix names, oldest id first. An ask and a
 // comment are owned by an issue or by a document (asks_one_owner, comments_one_owner), so either
-// scope narrows the uuid range by the column that owns the row. An item who may not see is none
-// of them, nor is one reads leaves out (Viewer.Projects, itemProject). Its errors name the table
-// it reads, which kind chooses and does not spell (ResolvePrefix).
+// scope narrows the uuid range by the column that owns the row; a comment with neither is none of
+// them (ItemKind.andOwned). An item who may not see is none of them, nor is one reads leaves out
+// (Viewer.Projects, itemProject). Its errors name the table it reads, which kind chooses and does
+// not spell (ResolvePrefix).
 func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor, kind string, scope Scope, prefix string, reads model.Viewer, origins text.Origins) ([]Candidate, error) {
 	lower, upper, ok := uuidRange(prefix)
 	if !ok || scope.Version != 0 || scope.IssueKey != "" && scope.Document != "" {
@@ -284,7 +285,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	case scope.Document != "":
 		scoped = ` and item.artifact_id = (select id from artifacts where ref_key = ` + args.param(scope.Document) + `)`
 	}
-	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, itemProject)
+	visible := ItemKind(kind).andOwned("item") + args.andVisible(who, kind, `item.id::text`) + args.andReads(reads, itemProject)
 	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
 		       `+ItemKind(kind).postMarkColumns("item")+`
 		from `+table+` item

@@ -35,7 +35,9 @@ type DocumentBlock struct {
 // finding the store holds gone, or one reserved for an author who is not who, has no entry,
 // whatever the caller resolved first. A block of a document or of an item is read for a caller
 // that has already resolved it for who through TargetNames, which binds each block kind's
-// predicate, so its statement binds none.
+// predicate, so its statement binds none. A block of a comment with neither an issue nor a
+// document has no entry whatever the caller resolved, as a direct message's has none
+// (ItemKind.andOwned, messageBlockTexts).
 //
 // It is TargetNames' companion for a reader that draws a block whole rather than by its name,
 // which stops at the block's stored excerpt: each kind is read in one statement whatever the
@@ -82,6 +84,10 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 			}
 			continue
 		}
+		owned := ""
+		if clause := item.andOwned("item"); clause != "" {
+			owned = ` and exists (select from ` + tables.items + ` item where item.id = b.` + tables.item + clause + `)`
+		}
 		rows, err := q.Query(ctx, `
 			select b.node_id, held.text
 			from `+tables.blocks+` b
@@ -90,7 +96,7 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 				where t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
 				order by t.revision desc limit 1
 			) held on true
-			where b.node_id = any($1) and b.position is not null and held.text is not null`, nodes)
+			where b.node_id = any($1) and b.position is not null and held.text is not null`+owned, nodes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
 		}

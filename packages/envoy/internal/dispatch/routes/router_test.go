@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -2350,6 +2351,69 @@ func TestAMethodAKnownPathDoesNotServeIsJSONNoRoute(t *testing.T) {
 		if !reflect.DeepEqual(body, want) {
 			t.Fatalf("%s %s body = %v, want %v", method, path, body, want)
 		}
+	}
+}
+
+// The 404 of a path no route serves, and of a method a known /api path does not serve, closes its
+// connection, under /api/v1 and /api/v2 alike, with its status and code as they were: the client's
+// next request opens a new connection. While a release rolls out, a client that meets a process of
+// the older build sends again on its schedule, and on a new connection, which a load balancer can
+// hand to a process of the newer build. A route the process serves keeps its connection, so the
+// next request reuses it.
+func TestTheNoRouteAnswerClosesItsConnection(t *testing.T) {
+	t.Parallel()
+	handler, _ := newTestRouter(t)
+	server := httptest.NewServer(handler)
+	defer testwait.Returns(t, "the no-route test server to close", server.Close)
+	client := server.Client()
+	// send answers the response to method path, its body, and whether it went on a connection an
+	// earlier request opened.
+	send := func(method, path string) (*http.Response, string, bool) {
+		t.Helper()
+		var connection httptrace.GotConnInfo
+		trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { connection = info }}
+		request, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), method, server.URL+path, strings.NewReader(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer response.Body.Close()
+		body, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatalf("read %s %s: %v", method, path, err)
+		}
+		return response, string(body), connection.Reused
+	}
+	type noRoute struct{ method, path, code string }
+	cases := []noRoute{
+		{http.MethodGet, "/api/v1/does-not-exist", "NOT_FOUND"},
+		{http.MethodGet, "/api/v2/does-not-exist", "NO_ROUTE"},
+		{http.MethodPost, "/api/v1/delivery/runs/7", "NOT_FOUND"},
+	}
+	// A later build serves a session's answer to a post sent it at this path, which this one serves
+	// under no method.
+	const post = "5a660655-04ad-4ce0-8a9b-93dd03c412b7"
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		cases = append(cases,
+			noRoute{method, "/api/v1/comments/" + post + "/direct-replies", "NOT_FOUND"},
+			noRoute{method, "/api/v2/comments/" + post + "/direct-replies", "NO_ROUTE"})
+	}
+	for _, test := range cases {
+		response, body, _ := send(test.method, test.path)
+		if response.StatusCode != http.StatusNotFound || !strings.Contains(body, `"code":"`+test.code+`"`) ||
+			!strings.Contains(body, `"error":"no route for `+test.method+" "+test.path+`"`) {
+			t.Errorf("%s %s: status %d, body %s; want 404 %s, no route for it", test.method, test.path, response.StatusCode, body, test.code)
+		}
+		if _, _, reused := send(http.MethodGet, "/api/v1"); reused {
+			t.Errorf("the request after %s %s went on the connection that answered it", test.method, test.path)
+		}
+	}
+	send(http.MethodGet, "/api/v1")
+	if response, body, reused := send(http.MethodGet, "/api/v1"); response.StatusCode != http.StatusOK || !reused {
+		t.Errorf("GET /api/v1 after GET /api/v1: status %d, reused its connection %v, body %.200s; want 200 on the same connection", response.StatusCode, reused, body)
 	}
 }
 

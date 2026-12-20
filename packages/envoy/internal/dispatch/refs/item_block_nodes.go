@@ -56,7 +56,8 @@ type itemBlockNode struct {
 // its item at that revision. A block of a comment carries its comment's EditedAt and delete mark
 // (ItemKind.postMarkColumns), as the comment's own node does; a part of an ask carries neither.
 // A part of an ask carries its type (ask_blocks.type), and a block of an item a project document
-// owns that document's name, both read by the same statement (itemBlockNode).
+// owns that document's name, both read by the same statement (itemBlockNode). A block of a comment
+// with neither an issue nor a document is none of them (ItemKind.andOwned).
 //
 // Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
 // row rather than two (visibleStoredKind), as the block loader reads a document's blocks: the
@@ -91,7 +92,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		left join issues i on i.key = t.issue_key
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
-		where b.node_id = any($1) and ($2 or b.position is not null)
+		where b.node_id = any($1) and ($2 or b.position is not null)`+kind.andOwned("t")+`
 		and `+seen, ids, includeRemoved, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("load %s block nodes: %w", string(kind), err)

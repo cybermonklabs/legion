@@ -213,6 +213,7 @@ go_library(
         "openapi_write_recipients.go",
         "own_dismiss.go",
         "owner.go",
+        "ownerless_comment_guard.go",
         "p0_scope.go",
         "parent_status_fix.go",
         "parent_status_rule.go",

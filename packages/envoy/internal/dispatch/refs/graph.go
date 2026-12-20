@@ -1634,7 +1634,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 // anchored version, else the document that owns it, at the version current when it was written
 // (written_version). A comment written on no document belongs to its issue. A reply shares its
 // head's owner, and so the owner its reference, and the reference of the block it names, are
-// written under.
+// written under. A comment with neither an issue nor a document resolves to no node
+// (ItemKind.andOwned).
 //
 // A comment a project document owns carries that document's name beside its node
 // (projectDocumentName), read from the row that gives its reference the document's slug.
@@ -1655,7 +1656,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2"), ids, VisibilityArg(who))
+		where c.id::text = any($1) and `+VisibleKind("comment", "c.id::text", "$2")+ItemComment.andOwned("c"), ids, VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}

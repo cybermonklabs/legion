@@ -1439,6 +1439,10 @@ func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
 		handler = s.readV2Body(decoder, handler)
 	}
+	// Inside the prefix layer and a write's checks below, outside the body's decoder, the keyed
+	// layer and the handler: a comment with no issue and no document is refused before any of the
+	// route reads it or its body (refuseOwnerlessComment).
+	handler = s.refuseOwnerlessComment(route, handler)
 	if route.Method != http.MethodGet {
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
