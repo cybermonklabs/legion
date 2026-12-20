@@ -2,11 +2,12 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import * as timers from "node:timers/promises";
 import type { Y } from "@legion/proof-editor/sync-wire";
 
+import * as ports from "../harness-ports";
 import type { DispatchProcess } from "../harness-processes";
-import type { DocWire, WireClose } from "../witness/doc-wire";
-import { awaitRecheck } from "../witness/recheck";
+import type { DocWire, WireClose, WireFrame } from "../witness/doc-wire";
+import { awaitRecheck, recheckEachProcess } from "../witness/recheck";
 import type { RoomProbe } from "../witness/room-probe";
-import { recheckEachProcess, type Settling, settle } from "../witness/settle";
+import { type Settling, settle } from "../witness/settle";
 import type { StoredState } from "../witness/shadow";
 import * as shadow from "../witness/shadow";
 import * as surfaces from "../witness/surfaces";
@@ -19,11 +20,14 @@ afterEach(() => {
 /** A clock advanced by each store read makes a stale quiet window fail deterministically,
  *  without a duration assertion that a loaded runner can accidentally satisfy. The run reads
  *  `processes`, and `otherSource` lays the harness over another source commit, so that each of
- *  them serves another build than the harness's. */
+ *  them serves another build than the harness's. `onRead` runs at each store read, numbered from
+ *  1, once the clock has moved. */
 function rig({
+  onRead,
   otherSource = false,
   processes = [],
 }: {
+  onRead?: (read: number) => void;
   otherSource?: boolean;
   processes?: DispatchProcess[];
 } = {}) {
@@ -33,6 +37,7 @@ function rig({
   const read = spyOn(shadow, "readStored").mockImplementation(async () => {
     reads++;
     now += 500;
+    onRead?.(reads);
     return { doc: { destroy: () => undefined }, head: 1, state: "unchanged" } as StoredState & {
       doc: Y.Doc;
     };
@@ -122,10 +127,11 @@ test("a writer's admission that changes between reads keeps the settle from endi
 });
 
 /** Serves each process's re-check counts: its n-th read answers the n-th `[passes, closed]` of
- *  `served`, and every later read the last. Each process names a live window of `window` ms, so
- *  the wait for a pass gets three times that. `onRead` runs before each read answers. */
+ *  `served`, and every later read the last; a process `served` names as null serves none, as a
+ *  previous release answers 404. Each process names a live window of `window` ms, so the wait for a
+ *  pass gets three times that. `onRead` runs before each read answers. */
 function rechecks(
-  served: Readonly<Partial<Record<DispatchProcess, readonly (readonly [number, number])[]>>>,
+  served: Readonly<Partial<Record<DispatchProcess, readonly (readonly [number, number])[] | null>>>,
   {
     onRead,
     window = 200,
@@ -136,8 +142,9 @@ function rechecks(
     const read = (reads[process] ?? 0) + 1;
     reads[process] = read;
     onRead?.(process, read);
-    const answers = served[process] ?? [];
-    const [passes, closed] = answers[Math.min(read, answers.length) - 1] ?? [0, 0];
+    const answers = served[process];
+    if (answers === null) return null;
+    const [passes, closed] = answers?.[Math.min(read, answers.length) - 1] ?? [0, 0];
     return { closed, live_window_ms: window, passes };
   });
   restores.push(() => spy.mockRestore());
@@ -398,12 +405,23 @@ test("a process of this run's own build that serves no re-check counts fails the
   expect(row.reads()).toBe(0);
 });
 
-test("a writer whose connection a re-check ended in another build's window has its replacement answered once, before the settle reads", async () => {
-  const row = rig({ otherSource: true, processes: ["a"] });
-  uncounted();
+/** Page A's writer on `writer#1`, which a re-check closes with 4412 at the settle's `closeAt`-th
+ *  store read after another build's window, or as that window starts where `closeAt` is 0; its
+ *  page opens `writer#2` at read `reopenAt`, which the server admits and sends the room's state at
+ *  read `answerAt`. Answers the rig of a run whose one process serves no re-check count. */
+function reconnectingWriter({
+  answerAt,
+  closeAt,
+  reopenAt,
+}: {
+  answerAt: number;
+  closeAt: number;
+  reopenAt: number;
+}) {
+  let connection = "writer#1";
   const wire = quietWire();
-  row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
-  windows(() => {
+  Object.assign(wire, { current: () => connection });
+  const close = () =>
     wire.closes.push({
       at: Date.now(),
       by: "server",
@@ -412,29 +430,138 @@ test("a writer whose connection a re-check ended in another build's window has i
       page: "A",
       unsent: 0,
     });
+  const row = rig({
+    onRead: (read) => {
+      if (read === closeAt) close();
+      if (read === reopenAt) connection = "writer#2";
+      if (read !== answerAt) return;
+      const at = Date.now();
+      wire.admissions.push({
+        at,
+        connection: "writer#2",
+        page: "A",
+        phase: "after-merge",
+        scope: "read-write",
+      });
+      wire.frames.push({
+        at,
+        connection: "writer#2",
+        direction: "in",
+        frame: { kind: "sync", step: "step2" },
+      } as unknown as WireFrame);
+    },
+    otherSource: true,
+    processes: ["a"],
   });
-  const pending = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<void>();
-  const replaced: (string | undefined)[] = [];
-  const admitted = spyOn(surfaces, "awaitAdmission").mockImplementation(
-    async (_wire, _timeout, before) => {
-      replaced.push(before);
-      entered.resolve();
-      await pending.promise;
-      return { connection: "writer#2", scope: "readonly", synced: true };
-    }
-  );
-  restores.push(() => admitted.mockRestore());
-  let finished = false;
-  const rechecked = recheckEachProcess(row.driving, []).then(() => {
-    finished = true;
+  row.driving.pages.set("A", { wire } as surfaces.DocumentPage);
+  uncounted();
+  windows(closeAt === 0 ? close : undefined);
+  return row;
+}
+
+// Without its replacement's answer, either close below leaves the settle quiet by the third read
+// after it: the page's current connection stays the closed one, whose admission no longer changes.
+test("a writer whose connection a re-check ended in another build's window holds the settle after it until its replacement is answered", async () => {
+  const row = reconnectingWriter({ answerAt: 6, closeAt: 0, reopenAt: 2 });
+  await recheckEachProcess(row.driving, []);
+  expect(row.reads()).toBeGreaterThan(6);
+});
+
+test("a writer whose connection a re-check ends during the settle after another build's window holds that settle until its replacement is answered", async () => {
+  const row = reconnectingWriter({ answerAt: 9, closeAt: 2, reopenAt: 4 });
+  await recheckEachProcess(row.driving, []);
+  expect(row.reads()).toBeGreaterThan(9);
+});
+
+test("a run of one process that serves its re-check counts and one of another build that serves none waits on the first's count and gives the second a live window", async () => {
+  // The harness laid over another source puts both processes on another build, as Dispatch B's
+  // previous release is: `binaryB` is read once, from the environment, when its module loads.
+  const row = rig({ otherSource: true, processes: ["a", "b"] });
+  rechecks({
+    a: [
+      [1, 0],
+      [1, 0],
+      [2, 0],
+    ],
+    b: null,
   });
-  // Without the wait the re-check ends first, and the row fails here rather than at its timeout.
-  await Promise.race([entered.promise, rechecked]);
-  expect(finished).toBe(false);
-  expect(row.reads()).toBe(0);
-  pending.resolve();
-  await rechecked;
-  expect(replaced).toEqual(["writer#1"]);
+  const waits = windows();
+  await recheckEachProcess(row.driving, []);
+  expect(waits).toEqual([17_000]);
   expect(row.reads()).toBeGreaterThanOrEqual(2);
+  expect(row.driving.record.order.events.map(({ what }) => what)).toEqual([
+    "a schema-admission re-check ran on every process that serves its count",
+    "waited a schema-admission re-check window for processes of another build that serve no count",
+  ]);
+  expect(row.driving.record.order.events).toMatchObject([
+    { detail: { after: { a: { passes: 2 } }, before: { a: { passes: 1 } } } },
+    { detail: { processes: ["b"] } },
+  ]);
+});
+
+test("a process of another build that serves a re-check count which never rises fails the wait, with no live window in its place", async () => {
+  const row = rig({ otherSource: true, processes: ["a"] });
+  rechecks({ a: [[4, 0]] }, { window: 20 });
+  const waits = windows();
+  await expect(recheckEachProcess(row.driving, [])).rejects.toThrow(
+    "a schema-admission re-check ran on every process within 3 live windows of 20 ms"
+  );
+  expect(waits).toEqual([]);
+  expect(row.reads()).toBe(0);
+});
+
+/** Serves the process-local hooks on a listener of its own, answering each request `answer` and
+ *  recording it, with every Dispatch port of the harness pointed at it. */
+function hookServer(answer: () => { status: number; body: unknown }) {
+  const requests: string[] = [];
+  const listener = Bun.serve({
+    fetch(request) {
+      requests.push(`${request.method} ${new URL(request.url).pathname}`);
+      const { body, status } = answer();
+      return Response.json(body, { status });
+    },
+    hostname: "127.0.0.1",
+    port: 0,
+  });
+  if (listener.port === undefined) throw new Error("the fake hook server reports no port");
+  const original = ports.harnessPorts();
+  const port = { port: listener.port, variable: "DISPATCH_E2E_PORT" };
+  const selected = spyOn(ports, "harnessPorts").mockReturnValue({
+    ...original,
+    dispatch: port,
+    dispatchA: port,
+    dispatchB: port,
+  });
+  restores.push(
+    () => selected.mockRestore(),
+    () => void listener.stop(true)
+  );
+  return requests;
+}
+
+test("schemaRechecks answers a process's counts, and null where the process serves none: a route that answers 404, or 405", async () => {
+  let answer = { body: { closed: 1, live_window_ms: 3_000, passes: 4 } as unknown, status: 200 };
+  const requests = hookServer(() => answer);
+  expect(await surfaces.schemaRechecks("a")).toEqual({
+    closed: 1,
+    live_window_ms: 3_000,
+    passes: 4,
+  });
+  for (const status of [404, 405]) {
+    answer = { body: { error: "not found" }, status };
+    expect(await surfaces.schemaRechecks("a"), String(status)).toBeNull();
+  }
+  expect(requests).toEqual(Array(3).fill("GET /api/v1/artifacts/_test/schema-rechecks"));
+});
+
+test("schemaRechecks refuses any other answer: a 500, or a 200 whose counts are not numbers", async () => {
+  let answer = { body: { error: "fleet unavailable" } as unknown, status: 500 };
+  hookServer(() => answer);
+  await expect(surfaces.schemaRechecks("a")).rejects.toThrow(
+    "process a answered its schema re-check counts 500"
+  );
+  answer = { body: { closed: 0, live_window_ms: 3_000, passes: "4" }, status: 200 };
+  await expect(surfaces.schemaRechecks("a")).rejects.toThrow(
+    "process a answered its schema re-check counts 200"
+  );
 });

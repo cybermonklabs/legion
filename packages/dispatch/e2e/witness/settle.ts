@@ -1,28 +1,17 @@
-/** How the witness waits for a run's rooms to settle (`settle`), and for the schema-admission
- *  re-check between its two verdicts (`recheckEachProcess`). `run.ts` drives each run through
- *  both, and notes what it does on the run's record with `note`. */
+/** How the witness waits for a run's rooms to settle (`settle`). `run.ts` and `recheck.ts` drive
+ *  each run through it, and note what they do on the run's record with `note`. */
 
-import { setTimeout as sleep } from "node:timers/promises";
-
-import { binaryB, type DispatchProcess } from "../harness-processes";
-import { liveWindowSeconds } from "../seed";
+import type { DispatchProcess } from "../harness-processes";
 import { expect } from "../test";
-import type { WireClose } from "./doc-wire";
-import { awaitRecheck, awaitReplacements, type HeldConnections, holdConnections } from "./recheck";
 import type { WitnessRecord } from "./record";
 import type { RoomProbe } from "./room-probe";
 import { readStored } from "./shadow";
-import { admissionOf, type DocumentPage, readText, schemaRechecks } from "./surfaces";
+import { admissionOf, type DocumentPage, readText } from "./surfaces";
 
 /** How long the frames must be quiet, the store and every read unchanged, for a room to count as
  *  settled: six times the harness's settlement delay (`e2e/run-server.sh`, 250 ms), which covers a
  *  settlement, its version and the catch-up of the other process. */
 const QUIET_MS = 1_500;
-
-/** How long a process that serves no schema-admission re-check count gets to run a pass of its
- *  own: the re-check runs every live window of the registry (`RunSchemaAdmission`,
- *  `processes.LiveWindow`), and 2 s more lets that pass end. */
-export const RECHECK_WINDOW_MS = (liveWindowSeconds + 2) * 1_000;
 
 /** What settling and the re-check read of a run, all of which the run's `Driving` (`run.ts`)
  *  holds. */
@@ -62,25 +51,19 @@ function lastSyncAt(frames: readonly { readonly at: number; readonly frame: { ki
 /** Waits until nothing moves: no sync, close or navigation on any writer's wire, and no sync or
  *  close on any room observer the run still observes, for `QUIET_MS`, and the store, the live text
  *  on each of `targets` (by default each process the run reads), each such room and each writer's
- *  admission the same on two reads in a row. Where `connections` holds each writer's connection
- *  from before a re-check, it first waits, once, for the replacement of each writer whose held
- *  connection the re-check ended (`awaitReplacements`): a caller settles after the re-check's
- *  closes have reached their pages, and a close after that moves the quiet window as any close
- *  does. */
+ *  admission the same on two reads in a row. While `pending` answers true, something the caller
+ *  waits for that those reads cannot show is still moving, and no read counts. */
 export async function settle(
   driving: Settling,
   what: string,
   {
-    connections,
+    pending,
     targets = driving.processes,
   }: {
-    readonly connections?: HeldConnections;
+    readonly pending?: () => boolean;
     readonly targets?: readonly DispatchProcess[];
   } = {}
 ): Promise<void> {
-  if (connections !== undefined) {
-    await awaitReplacements(connections, (cap) => remaining(driving, cap));
-  }
   const wires = [...driving.pages.values()].map((page) => page.wire);
   const probes = [...driving.probes.values()].filter(
     (probe) => !driving.retiredProbes.has(probe.process)
@@ -110,6 +93,7 @@ export async function settle(
         const same = fingerprint === last;
         last = fingerprint;
         stored.doc.destroy();
+        if (pending?.() === true) return false;
         return same && Date.now() - moved >= QUIET_MS;
       },
       {
@@ -119,67 +103,4 @@ export async function settle(
       }
     )
     .toBe(true);
-}
-
-/** Whether `target` may serve another build than this run's, one that may serve no re-check
- *  count: Dispatch B running another binary (`DISPATCH_E2E_BINARY_B`), or every process of a run
- *  that lays this harness over another source (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` naming
- *  another commit than the source). A server this run built from its own tree serves the count. */
-function servesAnotherBuild(driving: Settling, target: DispatchProcess): boolean {
-  if (target === "b" && binaryB !== undefined) return true;
-  const { harness, source } = driving.record.commits;
-  return harness !== null && source !== null && harness !== source;
-}
-
-/** Waits for one schema-admission re-check on each process the run reads. It asks each process
- *  for its re-check count, and `awaitRecheck` waits on the count of each that serves one. A process
- *  of another build that serves none, as a previous release does, gets one whole live window and
- *  2 s instead, and the run then settles, each writer whose connection from before the wait a
- *  re-check ended having its replacement answered first; a process of this run's own build that
- *  serves none fails the run. `others` are the closes of every socket the run holds but the
- *  writers' (`awaitRecheck`). */
-export async function recheckEachProcess(
-  driving: Settling,
-  others: readonly (readonly WireClose[])[]
-): Promise<void> {
-  const writers = [...driving.pages.values()].map((page) => page.wire);
-  const connections = holdConnections(writers);
-  const counted: DispatchProcess[] = [];
-  const uncounted: DispatchProcess[] = [];
-  for (const target of driving.processes) {
-    if ((await schemaRechecks(target)) !== null) counted.push(target);
-    else if (servesAnotherBuild(driving, target)) uncounted.push(target);
-    else {
-      throw new Error(
-        `${target} serves this run's own build, which serves GET /api/v1/artifacts/_test/schema-rechecks, ` +
-          "and answered it 404 or 405: the route is missing or the process's test hooks are off. A " +
-          "process of another build is named by DISPATCH_E2E_BINARY_B (Dispatch B), or for every " +
-          "process by DISPATCH_E2E_WITNESS_HARNESS_COMMIT naming another commit than the source; " +
-          "a DISPATCH_E2E_SERVER_BIN of another commit's build needs that harness commit set"
-      );
-    }
-  }
-  // Each process runs the re-check on its own ticker, so the window runs while the counts are awaited.
-  const window = uncounted.length > 0 ? sleep(RECHECK_WINDOW_MS) : undefined;
-  if (counted.length > 0) {
-    const recheck = await awaitRecheck({
-      others,
-      processes: counted,
-      remaining: (cap) => remaining(driving, cap),
-      writers,
-    });
-    note(
-      driving,
-      "a schema-admission re-check ran on every process that serves its count",
-      recheck
-    );
-  }
-  if (window === undefined) return;
-  await window;
-  note(
-    driving,
-    "waited a schema-admission re-check window for processes of another build that serve no count",
-    { processes: uncounted }
-  );
-  await settle(driving, "the re-check window", { connections });
 }

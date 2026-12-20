@@ -355,13 +355,12 @@ export interface WitnessCase {
   /** Where set, why this release leaves the case as `main` gives it: every row asserts `main`'s
    *  measured result (`atMergeBase`). */
   readonly keepsMainResult?: string;
-  /** Where set, why a page of this release that takes its reconnect's answer from a process of the
-   *  previous release reads it as `main` reads it: this release's page reads the answer's messages
-   *  as one arrival from the answer-start message that heads it, and that process writes no such
-   *  message, so the page reads each message alone. The case runs only where b serves that
-   *  release, with no rollback row (`topologiesOf`, `rollsBack`), and its row whose reconnecting
-   *  page has its socket on b (`typist-on-b`) asserts `main`'s measured result (`atMergeBase`);
-   *  its other rows assert the change's. */
+  /** Where set, the case stands for the no-marker compatibility limit alone, and this says why its
+   *  row reads `main`'s result. The case runs only where b serves the previous release, with no
+   *  rollback row (`topologiesOf`, `rollsBack`). Its row whose reconnecting page has its socket on
+   *  b (`typist-on-b`) asserts `main`'s measured result (`atMergeBase`) for this reason, as every
+   *  such row of a reconnecting order does (`noMarkerLimited`, `expectations.ts`); its other rows
+   *  assert the change's. */
   readonly noMarkerLimit?: string;
 }
 
@@ -2292,6 +2291,13 @@ const lineCases: readonly WitnessCase[] = [
   ...listKindCases,
 ];
 
+/** Why a page of this release that takes its reconnect's answer from a process of the previous
+ *  release reads it as `main` reads it: this release's page reads the answer's messages as one
+ *  arrival from the answer-start message that heads it, and that process writes no such message,
+ *  so the page reads each message alone (`noMarkerLimited`, `expectations.ts`). */
+export const noMarkerLimitWhy =
+  "the no-marker compatibility limit: B takes its reconnect's answer from the previous release, which heads it with no answer-start message, so B reads A's copy and the delete of the item it replaces apart, as main does";
+
 /** K-tab-delete-word with B away while A's Tab reaches the room (`b-away`): B takes the Tab only in
  *  its reconnect's answer, A's copy in an Update and the delete of the item it replaces in the
  *  closing SyncStep2. B on b, in `@typist-on-b`, reads those two messages apart, and A's copy
@@ -2313,8 +2319,7 @@ const noMarkerLimitCase: WitnessCase = {
   fixture: dropSeed.fixture,
   id: "K-tab-delete-word-no-marker-limit",
   line: 5,
-  noMarkerLimit:
-    "the no-marker compatibility limit: B takes its reconnect's answer from the previous release, which heads it with no answer-start message, so B reads A's copy and the delete of the item it replaces apart, as main does, and KDROP comes back as at main",
+  noMarkerLimit: `${noMarkerLimitWhy}, and KDROP comes back as at main`,
   orders: { oneProcess: [], twoProcesses: ["b-away"] },
   placement: { "b-away": itemTwo(nestedList, untouchedTarget) },
   seed: dropSeed.name,

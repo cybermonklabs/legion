@@ -31,8 +31,8 @@
  *
  *  It runs on the server and web of the build under test, reading routes, test hooks and tables
  *  of that build; the re-check's count is the one hook it reads that the server serves for it. A
- *  process of another build, which may serve no count, gets a whole live window for its re-check
- *  instead (`recheckEachProcess`, `settle.ts`). */
+ *  process of another build that serves no count gets a whole live window for its re-check
+ *  instead (`recheckEachProcess`, `recheck.ts`). */
 
 import { execFile } from "node:child_process";
 import { open, stat } from "node:fs/promises";
@@ -65,7 +65,7 @@ import { type Browser, type BrowserContext, expect, type TestInfo } from "../tes
 import { placeOf, surfaceBlocks } from "./blocks";
 import { ordersOf, type WitnessStep, type Writer } from "./cases";
 import { answerTaking, type DocWire, summariseUpdate, updateOf, type WireFrame } from "./doc-wire";
-import { answerStartFault, mergeBaseMode } from "./expectations";
+import { answerTakingFault, mergeBaseMode, noMarkerLimited } from "./expectations";
 import {
   expectationOf,
   holdsWord,
@@ -74,6 +74,7 @@ import {
   netChange,
   type SurfaceRead,
 } from "./judge";
+import { RECHECK_WINDOW_MS, recheckEachProcess } from "./recheck";
 import {
   emptyRecord,
   type PageRead,
@@ -97,14 +98,7 @@ import {
   type WitnessRun,
   writerLogins,
 } from "./run-plan";
-import {
-  note,
-  RECHECK_WINDOW_MS,
-  recheckEachProcess,
-  remaining,
-  type Settling,
-  settle,
-} from "./settle";
+import { note, remaining, type Settling, settle } from "./settle";
 import {
   applyAndRead,
   containsUpdate,
@@ -399,10 +393,33 @@ async function takeAnswer(driving: Driving, page: DocumentPage): Promise<void> {
   );
 }
 
+/** Requires that B took the room's answer on its reconnect `connection` as its row's class reads
+ *  it (`answerTakingFault`), and notes how B took it: each message, each Stateless message, and
+ *  where A's copy and the delete of what it replaces came. */
+function requireAnswerTaking(
+  driving: Driving,
+  page: DocumentPage,
+  connection: string | undefined
+): void {
+  const replacement = driving.held.get("A") ?? [];
+  const taking = answerTaking(
+    page.wire.queued("in"),
+    connection ?? "",
+    replacement.map(summariseUpdate)
+  );
+  note(driving, "B's reconnect queued the room's answer", { connection, ...taking });
+  const fault = answerTakingFault(
+    { mergeBase: mergeBaseMode, topology: driving.run.topology },
+    taking
+  );
+  if (fault !== undefined) throw new Error(fault);
+}
+
 /** `b-offline`: B's held typing is never sent on its first connection. Its reconnect is still held
  *  while the other writer's replacement reaches the room; releasing B out lets the handshake
  *  begin, then the room's SyncStep2 carrying that replacement must be queued on B's new
- *  connection before B takes it. */
+ *  connection before B takes it. A row of the no-marker limit (`noMarkerLimited`) also requires
+ *  that B took that answer as its class reads it. */
 async function offlineTypist(driving: Driving): Promise<void> {
   const page = typistPage(driving);
   await severHeld(driving, page, "severed B's connections while its step was held");
@@ -416,6 +433,10 @@ async function offlineTypist(driving: Driving): Promise<void> {
     connection,
     capture: "packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json",
   });
+  const { order, topology } = driving.run;
+  if (noMarkerLimited({ mergeBase: mergeBaseMode, order, topology })) {
+    requireAnswerTaking(driving, page, connection);
+  }
   await takeAnswer(driving, page);
 }
 
@@ -424,7 +445,7 @@ async function offlineTypist(driving: Driving): Promise<void> {
  *  SyncStep1. ygo writes that answer as Updates and a closing SyncStep2, and the delete of what
  *  A's copy replaces names clocks of a client whose every struct B holds, so it rides in the
  *  SyncStep2: B must take A's copy in one message and that delete in a later one. Where the
- *  answer-start message heads that answer is the row's own condition (`answerStartFault`). */
+ *  answer-start message heads that answer is the row's own condition (`answerTakingFault`). */
 async function awayTypist(driving: Driving): Promise<void> {
   const page = typistPage(driving);
   if (driving.run.steps.some(({ step }) => step.writer === "api")) {
@@ -452,23 +473,7 @@ async function awayTypist(driving: Driving): Promise<void> {
     process: room.process,
   });
   const connection = await releaseUntilAnswer(driving, page);
-  const taking = answerTaking(
-    page.wire.queued("in"),
-    connection ?? "",
-    replacement.map(summariseUpdate)
-  );
-  note(driving, "B's reconnect queued the room's answer", { connection, ...taking });
-  const fault = answerStartFault(
-    { mergeBase: mergeBaseMode, topology: driving.run.topology },
-    taking.stateless
-  );
-  if (fault !== undefined) throw new Error(fault);
-  if (taking.copyAt < 0 || taking.deleteAt <= taking.copyAt) {
-    throw new Error(
-      "B did not take A's copy in one message and the delete of what it replaces in a later " +
-        `one: the copy in message ${taking.copyAt}, the delete in message ${taking.deleteAt}`
-    );
-  }
+  requireAnswerTaking(driving, page, connection);
   await takeAnswer(driving, page);
 }
 

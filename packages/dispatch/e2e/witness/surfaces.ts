@@ -448,6 +448,15 @@ export function admissionOf(wire: DocWire): Admission {
   };
 }
 
+/** Whether the server has answered `wire`'s current connection: admitted it and sent it the room's
+ *  state, or closed it. `replaced` is a connection the page held before, which stays `current`
+ *  until the page opens its next: while it does, no answer counts. */
+export function admissionAnswered(wire: DocWire, replaced?: string): boolean {
+  const admission = admissionOf(wire);
+  if (replaced !== undefined && admission.connection === replaced) return false;
+  return (admission.scope !== undefined && admission.synced) || admission.closed !== undefined;
+}
+
 /** Waits, within `timeoutMs`, until the server has admitted `wire`'s current connection and sent
  *  it the room's state, or closed it; answers how it answered. `replaced` is the connection the
  *  page held before a reload, which stays `current` until the reloaded page opens its own: the
@@ -459,19 +468,11 @@ export async function awaitAdmission(
 ): Promise<Admission> {
   const after = replaced === undefined ? "" : ` on a connection after ${replaced}`;
   await expect
-    .poll(
-      () => {
-        const admission = admissionOf(wire);
-        if (replaced !== undefined && admission.connection === replaced) return false;
-        const admitted = admission.scope !== undefined && admission.synced;
-        return admitted || admission.closed !== undefined;
-      },
-      {
-        intervals: [50, 100, 250, 500],
-        message: `the server answered ${wire.page}'s document socket${after}`,
-        timeout: timeoutMs,
-      }
-    )
+    .poll(() => admissionAnswered(wire, replaced), {
+      intervals: [50, 100, 250, 500],
+      message: `the server answered ${wire.page}'s document socket${after}`,
+      timeout: timeoutMs,
+    })
     .toBe(true);
   return admissionOf(wire);
 }

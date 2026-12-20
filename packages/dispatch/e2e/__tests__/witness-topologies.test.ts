@@ -7,6 +7,7 @@ import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { fixture } from "../../web/src/__tests__/pmdoc-fixtures";
 import {
+  noMarkerLimitWhy,
   type OrderId,
   ordersOf,
   type WitnessCase,
@@ -15,7 +16,10 @@ import {
 } from "../witness/cases";
 import {
   answerStartFault,
+  answerTakingFault,
   mainResults,
+  noMarkerLimitDecision,
+  noMarkerLimited,
   resultFailures,
   rowExpectation,
 } from "../witness/expectations";
@@ -694,6 +698,98 @@ test("a no-marker limit row with B's socket on a, this release, fails naming the
   expect(answerStartFault(mergeBase, [DOCUMENT_ANSWER_START_MESSAGE])).toStartWith(
     "marker present: "
   );
+});
+
+test("the no-marker limit moves exactly the cross-build rows in which B reconnects with its socket on b, each to main's result citing the decision; B reconnecting to a, and every row of one build, keeps the change's result", () => {
+  const rows = (crossBuild: boolean) =>
+    witnessCases.flatMap((entry) =>
+      ([1, 2] as const).flatMap((processes) =>
+        ordersOf(entry, processes).flatMap((order) =>
+          topologiesOf(entry, processes, crossBuild).map((name) => ({
+            case: entry,
+            label: `${entry.id} ${order} @${name}`,
+            mergeBase: false,
+            order,
+            topology: topologyOf(entry, processes, name),
+          }))
+        )
+      )
+    );
+  const limited = rows(true).filter(noMarkerLimited);
+  expect(limited.map(({ label }) => label)).toEqual([
+    "K-tab b-offline @typist-on-b",
+    "K-tab-delete-word-no-marker-limit b-away @typist-on-b",
+  ]);
+  for (const row of limited) {
+    const wanted = rowExpectation(row);
+    expect(wanted.class, row.label).toBe("lost as at main");
+    expect(wanted.why, row.label).toEndWith(`; ${noMarkerLimitDecision}`);
+  }
+  expect(rows(false).filter(noMarkerLimited)).toEqual([]);
+  const reconnecting = (crossBuild: boolean) =>
+    rows(crossBuild).filter(
+      ({ order, topology }) =>
+        (order === "b-offline" || order === "b-away") &&
+        !noMarkerLimited({ mergeBase: false, order, topology })
+    );
+  expect(reconnecting(true).map(({ label }) => label)).toEqual([
+    "K-tab b-offline @replacer-on-b",
+    "K-tab-delete-word-no-marker-limit b-away @replacer-on-b",
+  ]);
+  for (const row of [...reconnecting(true), ...reconnecting(false)]) {
+    expect(rowExpectation(row).class, row.label).toBe("preserved");
+  }
+});
+
+test("K-tab b-offline @typist-on-b, B reconnecting on b, the previous release, asserts main's measured result, KEPT lost, for the no-marker limit; with B on b serving this release (one build, the control) it keeps R3, KEPT carried", () => {
+  const tab = named("K-tab");
+  const atMain = measuredAtMergeBase.get("K-tab b-offline");
+  if (atMain === undefined) throw new Error("the merge base measured no K-tab b-offline");
+  const lost = fixture("witness-K-nested").pm_json;
+  const carried = typed(lost);
+  const limit = rowExpectation(plan(tab.id, "b-offline", "typist-on-b"));
+  expect(limit).toEqual({
+    class: "lost as at main",
+    namedLosses: ["word KEPT"],
+    placement: atMain.placement,
+    why: `${noMarkerLimitWhy}; ${noMarkerLimitDecision}`,
+  });
+  expect(resultFailures(limit, judged(tab, lost))).toEqual([]);
+  expect(misplaced(lost, limit)).toEqual([]);
+  expect([
+    ...resultFailures(limit, judged(tab, carried)),
+    ...misplaced(carried, limit),
+  ]).not.toEqual([]);
+  const oneBuild = rowExpectation(plan(tab.id, "b-offline", "default"));
+  expect(oneBuild.class).toBe("preserved");
+  expect(resultFailures(oneBuild, judged(tab, carried))).toEqual([]);
+  expect(misplaced(carried, oneBuild)).toEqual([]);
+  expect([
+    ...resultFailures(oneBuild, judged(tab, lost)),
+    ...misplaced(lost, oneBuild),
+  ]).not.toEqual([]);
+});
+
+test("K-tab b-offline @typist-on-b fails itself where B's answer was headed by the answer-start message, or where A's copy did not come in an earlier message than the delete; headed by none, the copy first (the control), it reads by its class", () => {
+  const row = plan("K-tab", "b-offline", "typist-on-b");
+  const apart = { copyAt: 0, deleteAt: 1, stateless: [] };
+  expect(answerTakingFault(row, apart)).toBeUndefined();
+  expect(
+    answerTakingFault(row, { ...apart, stateless: [DOCUMENT_ANSWER_START_MESSAGE] })
+  ).toStartWith("marker present: ");
+  for (const [copyAt, deleteAt] of [
+    [0, 0],
+    [1, 0],
+    [-1, 1],
+  ] as const) {
+    expect(
+      answerTakingFault(row, { copyAt, deleteAt, stateless: [] }),
+      `${copyAt} ${deleteAt}`
+    ).toBe(
+      "B did not take A's copy in one message and the delete of what it replaces in a later " +
+        `one: the copy in message ${copyAt}, the delete in message ${deleteAt}`
+    );
+  }
 });
 
 test("a measured result with duplicates holds every surface to exactly those duplicates", () => {

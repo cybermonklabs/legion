@@ -1,18 +1,29 @@
-/** The witness's wait for one schema-admission re-check: each server process runs the re-check on
- *  its own ticker, every live window of its registry (`docs.Service.RunSchemaAdmission`), and counts
- *  each pass and the writable document sockets it closed (`GET /api/v1/artifacts/_test/schema-rechecks`,
- *  `surfaces.ts`). The wait reads each process's count, then polls until every count has passed that
- *  reading, within three live windows; a server whose re-check never runs fails it there. Where the
+/** The witness's wait for one schema-admission re-check between a run's two verdicts
+ *  (`recheckEachProcess`): each server process runs the re-check on its own ticker, every live
+ *  window of its registry (`docs.Service.RunSchemaAdmission`), and counts each pass and the writable
+ *  document sockets it closed (`GET /api/v1/artifacts/_test/schema-rechecks`, `surfaces.ts`). The
+ *  wait reads each process's count, then polls until every count has passed that reading, within
+ *  three live windows; a server whose re-check never runs fails it there (`awaitRecheck`). Where the
  *  passes closed sockets, it then waits until every close reached its socket and each writer page
  *  whose socket closed was answered on a connection of its own again, so the verdict read after it
- *  is the one the pages hold once the re-check is done with them. */
+ *  is the one the pages hold once the re-check is done with them. A process of another build that
+ *  serves no count gets a whole live window instead. */
+
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE } from "@legion/contracts";
 
-import type { DispatchProcess } from "../harness-processes";
+import { binaryB, type DispatchProcess } from "../harness-processes";
+import { liveWindowSeconds } from "../seed";
 import { expect } from "../test";
 import type { DocWire, WireClose } from "./doc-wire";
-import { awaitAdmission, type SchemaRechecks, schemaRechecks } from "./surfaces";
+import { note, remaining, type Settling, settle } from "./settle";
+import { admissionAnswered, awaitAdmission, type SchemaRechecks, schemaRechecks } from "./surfaces";
+
+/** How long a process that serves no schema-admission re-check count gets to run a pass of its
+ *  own: the re-check runs every live window of the registry (`RunSchemaAdmission`,
+ *  `processes.LiveWindow`), and 2 s more lets that pass end. */
+export const RECHECK_WINDOW_MS = (liveWindowSeconds + 2) * 1_000;
 
 /** What the wait saw: each process's counts at its start and once every pass had run. */
 export interface RecheckRun {
@@ -42,34 +53,46 @@ function revokedSince(closes: readonly WireClose[], since: number): readonly Wir
 }
 
 /** Each writer page's connection when a wait for a re-check began, and when that was (`at`). */
-export interface HeldConnections {
+interface HeldConnections {
   readonly at: number;
   readonly connections: ReadonlyMap<DocWire, string | undefined>;
 }
 
-/** Holds each of `writers`' connections now, for `awaitReplacements`. */
-export function holdConnections(writers: readonly DocWire[]): HeldConnections {
+/** Holds each of `writers`' connections now, for `awaitReplacements` and `replacementUnanswered`. */
+function holdConnections(writers: readonly DocWire[]): HeldConnections {
   return {
     at: Date.now(),
     connections: new Map(writers.map((wire) => [wire, wire.current()] as const)),
   };
 }
 
+/** Each writer, with its held connection, whose held connection a re-check pass ended since
+ *  `held.at`: the page opens a replacement for it. */
+function revokedHeld(held: HeldConnections): [DocWire, string][] {
+  return [...held.connections].flatMap(([wire, connection]) =>
+    connection !== undefined &&
+    revokedSince(wire.closes, held.at).some((close) => close.connection === connection)
+      ? [[wire, connection] as [DocWire, string]]
+      : []
+  );
+}
+
 /** Waits until each writer whose held connection a re-check pass ended since `held.at` has its
  *  replacement connection answered, admitted and sent the initial state, or refused; `remaining`
  *  caps each wait at what is left of the run's deadline. */
-export async function awaitReplacements(
+async function awaitReplacements(
   held: HeldConnections,
   remaining: (cap: number) => number
 ): Promise<void> {
-  for (const [wire, connection] of held.connections) {
-    if (
-      connection !== undefined &&
-      revokedSince(wire.closes, held.at).some((close) => close.connection === connection)
-    ) {
-      await awaitAdmission(wire, remaining(60_000), connection);
-    }
+  for (const [wire, connection] of revokedHeld(held)) {
+    await awaitAdmission(wire, remaining(60_000), connection);
   }
+}
+
+/** Whether a writer whose held connection a re-check pass ended since `held.at` has its
+ *  replacement still unanswered: `awaitReplacements` read at one moment, without waiting. */
+function replacementUnanswered(held: HeldConnections): boolean {
+  return revokedHeld(held).some(([wire, connection]) => !admissionAnswered(wire, connection));
 }
 
 /** `target`'s re-check counts, which every process `awaitRecheck` is handed serves. */
@@ -143,4 +166,67 @@ export async function awaitRecheck({
     .toBeGreaterThanOrEqual(closed);
   await awaitReplacements(held, remaining);
   return run;
+}
+
+/** Whether `target` may serve another build than this run's, one that may serve no re-check
+ *  count: Dispatch B running another binary (`DISPATCH_E2E_BINARY_B`), or every process of a run
+ *  that lays this harness over another source (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` naming
+ *  another commit than the source). A server this run built from its own tree serves the count. */
+function servesAnotherBuild(driving: Settling, target: DispatchProcess): boolean {
+  if (target === "b" && binaryB !== undefined) return true;
+  const { harness, source } = driving.record.commits;
+  return harness !== null && source !== null && harness !== source;
+}
+
+/** Waits for one schema-admission re-check on each process the run reads. It asks each process
+ *  for its re-check count, and `awaitRecheck` waits on the count of each that serves one. A process
+ *  of another build that serves none, as a previous release does, gets one whole live window and
+ *  2 s instead, and the run then settles, never while a writer whose connection from before the
+ *  wait a re-check ended still waits for its replacement's answer, a close the settle sees
+ *  included; a process of this run's own build that serves none fails the run. `others` are the
+ *  closes of every socket the run holds but the writers' (`awaitRecheck`). */
+export async function recheckEachProcess(
+  driving: Settling,
+  others: readonly (readonly WireClose[])[]
+): Promise<void> {
+  const writers = [...driving.pages.values()].map((page) => page.wire);
+  const held = holdConnections(writers);
+  const counted: DispatchProcess[] = [];
+  const uncounted: DispatchProcess[] = [];
+  for (const target of driving.processes) {
+    if ((await schemaRechecks(target)) !== null) counted.push(target);
+    else if (servesAnotherBuild(driving, target)) uncounted.push(target);
+    else {
+      throw new Error(
+        `${target} serves this run's own build, which serves GET /api/v1/artifacts/_test/schema-rechecks, ` +
+          "and answered it 404 or 405: the route is missing or the process's test hooks are off. A " +
+          "process of another build is named by DISPATCH_E2E_BINARY_B (Dispatch B), or for every " +
+          "process by DISPATCH_E2E_WITNESS_HARNESS_COMMIT naming another commit than the source; " +
+          "a DISPATCH_E2E_SERVER_BIN of another commit's build needs that harness commit set"
+      );
+    }
+  }
+  // Each process runs the re-check on its own ticker, so the window runs while the counts are awaited.
+  const window = uncounted.length > 0 ? sleep(RECHECK_WINDOW_MS) : undefined;
+  if (counted.length > 0) {
+    const recheck = await awaitRecheck({
+      others,
+      processes: counted,
+      remaining: (cap) => remaining(driving, cap),
+      writers,
+    });
+    note(
+      driving,
+      "a schema-admission re-check ran on every process that serves its count",
+      recheck
+    );
+  }
+  if (window === undefined) return;
+  await window;
+  note(
+    driving,
+    "waited a schema-admission re-check window for processes of another build that serve no count",
+    { processes: uncounted }
+  );
+  await settle(driving, "the re-check window", { pending: () => replacementUnanswered(held) });
 }

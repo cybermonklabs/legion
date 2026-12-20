@@ -2,9 +2,9 @@
  *
  *  Every page runs this release. In a cross-build run (`DISPATCH_E2E_BINARY_B` on two processes)
  *  b serves the previous release's server: a row that puts a page's socket or the API there asserts
- *  its one-build result, but for the no-marker limit (`WitnessCase.noMarkerLimit`), and a rollback
- *  row reads through b alone what this release stored, so no row asserts what a page of the
- *  previous release does.
+ *  its one-build result, but for the no-marker limit (`noMarkerLimited`), and a rollback row reads
+ *  through b alone what this release stored, so no row asserts what a page of the previous release
+ *  does.
  *  A page promoter of this release removes matching duplicate runs (R2).
  *
  *  mainResults keeps the losses the witness child recorded at main, separate from knownLoss's
@@ -20,7 +20,15 @@
 import { DOCUMENT_ANSWER_START_MESSAGE } from "@legion/contracts/dispatch-api-limits";
 
 import { binaryB, harnessProcessCount } from "../harness-processes";
-import { KEPT, type MeasuredResult, type OrderId, type StepEdit, type WitnessCase } from "./cases";
+import {
+  KEPT,
+  type MeasuredResult,
+  noMarkerLimitWhy,
+  type OrderId,
+  type StepEdit,
+  type WitnessCase,
+} from "./cases";
+import type { AnswerTaking } from "./doc-wire";
 import { type Judgement, netChange } from "./judge";
 import { measuredAtMergeBase } from "./merge-base-results";
 import type { PlacementExpectation } from "./placement";
@@ -220,13 +228,36 @@ function placed(placement: PlacementExpectation | undefined): { placement?: Plac
   return placement === undefined ? {} : { placement };
 }
 
-/** What the Stateless messages B's reconnect was sent (`AnswerTaking.stateless`) must be for a
- *  `b-away` row to read as its class, which `rowExpectation` gives the no-marker limit by topology
- *  alone: no answer-start message where B's socket is on b, which serves the previous release, and
- *  the answer-start message where it is on a serving this release's head, whose server writes it
- *  once it pins the marker release. Any other Stateless message, such as a refusal, says nothing of
- *  the marker. Answers why a run breaks that, naming the marker, so a run whose builds do not fit
- *  its class fails so, not as a word lost or kept. */
+/** The orders in which page B reconnects and takes the other writer's step in the answer to its
+ *  reconnect. */
+const reconnectOrders: Readonly<Partial<Record<OrderId, true>>> = {
+  "b-away": true,
+  "b-offline": true,
+};
+
+/** The decision every row of the no-marker limit rests on, which its reason cites. */
+export const noMarkerLimitDecision =
+  "v34's fifth R5 limit, decided in dispatch://LINUX-3417/comment/5109fcaa-8687-4eb9-ab6d-65ab1caed7df";
+
+/** Whether `row` stands for the no-marker compatibility limit (`noMarkerLimitWhy`): B reconnects,
+ *  in `b-offline` or `b-away`, with its socket on b in `typist-on-b`, which runs only where b serves
+ *  the previous release. A merge-base row asserts `main`'s result by its own route. */
+export function noMarkerLimited(row: Pick<RowPlace, "mergeBase" | "order" | "topology">): boolean {
+  return (
+    !row.mergeBase &&
+    row.topology.name === "typist-on-b" &&
+    row.topology.writers.B === "b" &&
+    reconnectOrders[row.order] === true
+  );
+}
+
+/** What the Stateless messages B's reconnect was sent (`AnswerTaking.stateless`) must be for a row
+ *  of a reconnecting order to read as its class, which `rowExpectation` gives the no-marker limit
+ *  by topology alone: no answer-start message where B's socket is on b, which serves the previous
+ *  release, and the answer-start message where it is on a serving this release's head, whose
+ *  server writes it once it pins the marker release. Any other Stateless message, such as a
+ *  refusal, says nothing of the marker. Answers why a run breaks that, naming the marker, so a run
+ *  whose builds do not fit its class fails so, not as a word lost or kept. */
 export function answerStartFault(
   row: Pick<RowPlace, "mergeBase" | "topology">,
   stateless: readonly string[]
@@ -240,6 +271,24 @@ export function answerStartFault(
   return `marker present: B's reconnect on ${on} was sent the answer-start message (Stateless messages ${JSON.stringify(stateless)}), where the row's class needs a server that writes none`;
 }
 
+/** Why B's taking of the answer to its reconnect does not fit its row's class, where it does not:
+ *  its Stateless messages do not fit the marker the class needs (`answerStartFault`), or A's copy
+ *  did not come in one message and the delete of what it replaces in a later one. Only an answer
+ *  split so is read apart where no answer-start message heads it; one message is one arrival
+ *  whatever heads it. */
+export function answerTakingFault(
+  row: Pick<RowPlace, "mergeBase" | "topology">,
+  taking: Pick<AnswerTaking, "copyAt" | "deleteAt" | "stateless">
+): string | undefined {
+  const fault = answerStartFault(row, taking.stateless);
+  if (fault !== undefined) return fault;
+  if (taking.copyAt >= 0 && taking.deleteAt > taking.copyAt) return undefined;
+  return (
+    "B did not take A's copy in one message and the delete of what it replaces in a later " +
+    `one: the copy in message ${taking.copyAt}, the delete in message ${taking.deleteAt}`
+  );
+}
+
 /** What `row` asserts of its run (`RowClass`), and why. */
 export function rowExpectation(row: RowPlace): RowExpectation {
   const { order, topology } = row;
@@ -247,10 +296,18 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   if (witnessCase.expected === "not producible") {
     return { class: "not producible", why: "the live schema cannot produce the step" };
   }
-  const keptWhy =
-    witnessCase.keepsMainResult ??
-    (!row.mergeBase && topology.name === "typist-on-b" ? witnessCase.noMarkerLimit : undefined);
-  const keptAtMain = keptWhy === undefined ? undefined : witnessCase.atMergeBase?.[order];
+  const limitWhy = noMarkerLimited(row)
+    ? `${witnessCase.noMarkerLimit ?? noMarkerLimitWhy}; ${noMarkerLimitDecision}`
+    : undefined;
+  const keptWhy = witnessCase.keepsMainResult ?? limitWhy;
+  // A limit row of a case that names no result of its own takes the one the merge base measured.
+  const keptAtMain =
+    keptWhy === undefined
+      ? undefined
+      : (witnessCase.atMergeBase?.[order] ??
+        (limitWhy === undefined
+          ? undefined
+          : measuredAtMergeBase.get(`${witnessCase.id} ${order}`)));
   if (keptWhy !== undefined && keptAtMain !== undefined) {
     return {
       class: "lost as at main",
@@ -258,6 +315,12 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       placement: keptAtMain.placement,
       why: keptWhy,
     };
+  }
+  if (limitWhy !== undefined) {
+    throw new Error(
+      `${witnessCase.id} ${order}: ${limitWhy}, and no measured result names main's result, ` +
+        "so the row would assert nothing"
+    );
   }
   const placement = witnessCase.placement?.[order];
   const main = mainResults.get(`${witnessCase.id} ${order} ${topology.processes}`);
