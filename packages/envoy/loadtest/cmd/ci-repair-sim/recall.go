@@ -491,7 +491,7 @@ func (ob *observers) classify(requests []RequestLine, lastSent func(*Head, time.
 				attempt = [2]int64{run.ID, int64(r.Attempt)}
 			}
 			line.Need = needOf(KindWorkflowRun, r.ID, r.At)
-		case ReadStatuses:
+		case ReadStatus:
 			line.Need = "5"
 		default:
 			continue

@@ -147,7 +147,7 @@ func callsReading(dir string, world WorldSummary) Reading {
 }
 
 func isRead(kind string) bool {
-	return slices.Contains([]string{ReadCheckRun, ReadSuite, ReadSuiteRuns, ReadRun, ReadAttempt, ReadStatuses}, kind)
+	return slices.Contains([]string{ReadCheckRun, ReadSuite, ReadSuiteRuns, ReadRun, ReadAttempt, ReadStatus}, kind)
 }
 
 // backlogReading is plan line 787's due backlog and its oldest age: at 1x the oldest due need waits

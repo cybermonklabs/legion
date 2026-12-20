@@ -90,7 +90,7 @@ func findReRun(t *testing.T, w *World, keep func(*WorkflowRun) bool) *WorkflowRu
 // check run 404 before GitHub created it, queued, then completed; a suite in progress during its
 // second attempt with that attempt's runs counted, completed after; a workflow run at its newest
 // attempt and at one attempt; a suite's newest-attempt runs paged by 100 to its count; and a
-// commit's status list, which the run never fills. The Counter counts every read under the repair's
+// status context's GraphQL read, which finds no status, since the run sends none. The Counter counts every read under the repair's
 // caller kind and User-Agent.
 func TestTheStandInAnswersTheRepairsReadsFromTheTruth(t *testing.T) {
 	rig := newStandInRig(t)
@@ -178,7 +178,7 @@ func TestTheStandInAnswersTheRepairsReadsFromTheTruth(t *testing.T) {
 
 	statuses := rig.read(t, second.SuiteDoneAt, lanerepair.Object{Kind: "status", Repo: repo, HeadSHA: run.Head.SHA, Name: "ci/marked"})
 	if len(statuses) != 1 || statuses[0].Status != http.StatusOK {
-		t.Errorf("the status list of %s answered %+v, want one 200", run.Head.SHA, statuses)
+		t.Errorf("the status read of %s answered %+v, want one 200", run.Head.SHA, statuses)
 	}
 
 	for _, r := range rig.counter.Requests() {

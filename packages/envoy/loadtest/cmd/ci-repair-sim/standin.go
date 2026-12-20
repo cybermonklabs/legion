@@ -41,12 +41,12 @@ const (
 	ReadSuiteRuns = "suite_runs"
 	ReadRun       = "workflow_run"
 	ReadAttempt   = "attempt"
-	ReadStatuses  = "statuses"
+	ReadStatus    = "status"
 )
 
 // StandIn is the run's GitHub: it answers the repair's reads (a check run, a suite, a workflow run
-// and one attempt of it, a suite's newest-attempt runs listed with filter=latest, and a commit's
-// status list) from the world's true state at the moment of the read, never from what was
+// and one attempt of it, a suite's newest-attempt runs listed with filter=latest, and a status
+// context's GraphQL read, Commit.status.context(name:)) from the world's true state at the moment of the read, never from what was
 // delivered, so it knows what each read finds whatever the run withheld. It answers the App's own
 // endpoints (its installation, a token mint) only to a JWT the App's key signed, a repository read
 // only with a token it minted, and every other path 404, which it logs as unplanned. Each answer
@@ -214,6 +214,11 @@ func (s *StandIn) answer(r *http.Request, at time.Time, line *RequestLine) (int,
 			repos = append(repos, map[string]any{"id": id, "name": name, "full_name": repo})
 		}
 		return http.StatusOK, map[string]any{"total_count": len(repos), "repositories": repos}
+	case len(parts) == 1 && parts[0] == "graphql" && r.Method == http.MethodPost:
+		// The repair's one GraphQL read is a status context's (cievents' readStatusContext). The
+		// world sends no status, so no commit holds the context.
+		line.Kind = ReadStatus
+		return http.StatusOK, map[string]any{"data": map[string]any{"repository": map[string]any{"object": map[string]any{"status": nil}}}}
 	case len(parts) < 5 || parts[0] != "repos":
 		return http.StatusNotFound, notFound
 	}
@@ -299,11 +304,6 @@ func (s *StandIn) answer(r *http.Request, at time.Time, line *RequestLine) (int,
 			return http.StatusNotFound, notFound
 		}
 		return http.StatusOK, bodies.WorkflowRun(run.Attempts[id-1], at)
-	case len(rest) == 3 && rest[0] == "commits" && rest[2] == "statuses":
-		line.Kind = ReadStatuses
-		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-		line.Page = max(page, 1)
-		return http.StatusOK, []any{}
 	}
 	return http.StatusNotFound, notFound
 }
