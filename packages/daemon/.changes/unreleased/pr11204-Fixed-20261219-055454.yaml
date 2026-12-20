@@ -15,4 +15,4 @@ body: >-
   the root's return restarts is owed its turn rather than read as having completed it.
 time: 2026-12-19T05:54:54Z
 custom:
-    Issue: INFRA-6532
+    Issue: pr11204
