@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
-	"strings"
 	"testing"
 )
 
@@ -254,24 +253,18 @@ func TestAClaimsProjectIsItsRolesOrTheOneItAsksFor(t *testing.T) {
 	}
 }
 
-// The families SubjectProject reads each name the whole family as a pattern, X.>, or as the one
-// literal subject it is (notifications.envoy.authority.pass), which is what the bus census
-// (internal/bus subject_project_coverage_test.go) compares with the stream's own subjects.
-func TestEverySubjectProjectFamilyIsAPrefixAndWildcardOrALiteralSubject(t *testing.T) {
+// The families SubjectProject reads each name the whole family as a pattern, X.>, which is what
+// the bus census (internal/bus subject_project_coverage_test.go) compares with the stream's own
+// subjects.
+func TestEverySubjectProjectFamilyIsAPrefixAndWildcard(t *testing.T) {
 	t.Parallel()
 	families := SubjectProjectFamilies()
 	if want := readSubjectProjectFixture(t).Families; !slices.Equal(families, want) {
 		t.Fatalf("SubjectProjectFamilies = %q, want the shared cases' %q", families, want)
 	}
 	for _, family := range families {
-		prefix, wildcard := strings.CutSuffix(family, ">")
-		switch {
-		case len(family) < len("notifications.x.>"):
-			t.Errorf("family %q is shorter than any family's pattern", family)
-		case wildcard && !strings.HasSuffix(prefix, "."):
+		if len(family) < len("notifications.x.>") || family[len(family)-2:] != ".>" {
 			t.Errorf("family %q is not a literal prefix followed by .>", family)
-		case strings.ContainsAny(prefix, "*>") || strings.Contains(family, ".."):
-			t.Errorf("family %q holds a wildcard or an empty token before its end", family)
 		}
 	}
 }

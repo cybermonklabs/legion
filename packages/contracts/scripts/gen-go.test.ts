@@ -35,8 +35,6 @@ const historicalTreeShapesOutput = resolve(
 const generated = [
   output,
   envelopeOutput,
-  resolve(import.meta.dir, "../src/envelope.generated.ts"),
-  resolve(import.meta.dir, "../../envoy/listenerwire/native/envelope_generated.go"),
   ...dispatchToolsOutput,
   blockSchemaOutput,
   blockSchemaTypes,
@@ -46,10 +44,6 @@ const generated = [
   ...dispatchFrameOutputs,
   historicalTreeShapesOutput,
   resolve(import.meta.dir, "../../daemon/internal/dispatch/keyed_generated.go"),
-  resolve(import.meta.dir, "../../envoy/listenerwire/legion_project_token_generated.go"),
-  resolve(import.meta.dir, "../../envoy/listenerwire/native/subjects_generated.go"),
-  resolve(import.meta.dir, "../../envoy/listenerwire/native/records_generated.go"),
-  resolve(import.meta.dir, "../../envoy/listenerwire/native/frames_generated.go"),
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");
@@ -137,6 +131,22 @@ describe.skipIf(skip)("gen-go", () => {
     expect(stderr).toBe("");
     expect(exitCode).toBe(0);
 
+    // The envelope's Go mirror is the listener's wire package's, where its clients read it
+    // without a server package, and internal/contracts names the same types.
+    const envelope = await Bun.file(envelopeOutput).text();
+    expect(envelope).toContain(`package listenerwire`);
+    expect(envelope).toContain(`type EnvelopeSender struct {
+\tSessionID string   \`json:"session_id"\`
+\tMachine   string   \`json:"machine,omitempty"\`
+\tCwd       string   \`json:"cwd,omitempty"\`
+\tTitle     string   \`json:"title,omitempty"\`
+\tRoles     []string \`json:"roles,omitempty"\`
+}`);
+    expect(envelope).toContain(`func (e Envelope) Validate() error {`);
+    const source = await Bun.file(output).text();
+    expect(source).toContain(`type Envelope = listenerwire.Envelope`);
+    expect(source).toContain(`type EnvelopeSender = listenerwire.EnvelopeSender`);
+    expect(source).not.toContain(`type Envelope struct`);
     expect(await Bun.file(questionSchema).exists()).toBe(false);
   }, 120_000);
 
