@@ -79,15 +79,17 @@ func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	}
 }
 
-// A run Dispatch writes itself is no CI evidence: a `Legion verification` success of App 5341240,
-// the App the approval check names, at a head does not make that name pass, though the CI checks
-// map gives the name that App, and the merge window's own run and legion-verdict are left out the
-// same way; a run of a listed name by another App, and every other run, stay. Mutant: the list not
-// applied (SelectionInput keeps every run; the name passes).
+// A run Dispatch writes itself is no CI evidence (dispatch://INFRA-7388/comment/a7ac99d8-aeaa-47c7-88e0-2c5df0a504f1):
+// a `Legion verification` success of App 5341240, the verification writer's App, at a head does
+// not make that name pass, though the CI checks map gives the name that App; it reads absent,
+// saying a run Dispatch writes proves no check. legion-verdict by the verdict App, and the merge
+// window's own runs by name (merge-window, Legion merge order, merge-bot) by any App, are left out
+// the same way; a run of legion-verdict or Legion verification by another App, and every other
+// run, stay. Mutant: the list not applied (SelectionInput keeps every run; the name passes).
 func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	t.Parallel()
-	const legionApp, verdictApp, windowApp = 5341240, 5341305, 1027519
-	written := NewWritten(windowApp, verdictApp, "Legion verification", legionApp)
+	const legionApp, verdictApp, windowApp = 5341240, 5341241, 5341305
+	checks := NewDispatchChecks(verdictApp, "Legion verification", legionApp)
 	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)
 	run := func(id int64, name string, app int64) cievidence.CheckRun {
 		return cievidence.CheckRun{ID: id, AppID: app, Name: name, Status: cievidence.RunCompleted, Conclusion: cievidence.ConclusionSuccess,
@@ -97,10 +99,12 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 		run(1, "Legion verification", legionApp),
 		run(2, "merge-window", windowApp),
 		run(3, "legion-verdict", verdictApp),
-		run(4, "Legion verification", 15368),
+		run(4, "legion-verdict", 15368),
 		run(5, "lint", legionApp),
+		run(6, "Legion merge order", windowApp),
+		run(7, "merge-bot", legionApp),
 	}}
-	input := SelectionInput(head, written)
+	input := SelectionInput(head, checks)
 	var kept []int64
 	for _, r := range input.Runs {
 		kept = append(kept, r.ID)
@@ -110,7 +114,8 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	}
 	input.Map = cichecks.Map{Apps: map[string]int64{"Legion verification": legionApp}}
 	input.OpenCurrent, input.Repo, input.Place = false, "acme/widgets", "acme/widgets at the head"
-	if got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]; got.Conclusion == "success" {
-		t.Errorf("a Legion verification success of App %d reads %+v; want it no pass, since Dispatch writes that run", legionApp, got)
+	got := cichecks.Select(input, []string{"Legion verification"})["Legion verification"]
+	if got.Case != cichecks.CaseAbsent || !strings.Contains(got.Detail, "Dispatch writes") {
+		t.Errorf("a Legion verification success of App %d reads %+v; want absent, saying a run Dispatch writes proves no check", legionApp, got)
 	}
 }
