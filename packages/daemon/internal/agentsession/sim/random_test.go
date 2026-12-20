@@ -64,8 +64,8 @@ type plan struct {
 	// killOnStart kills, and pauseOnStart pauses past its lease, the lease's holder once n tools
 	// have started, so it dies or sleeps while a tool runs.
 	killOnStart, pauseOnStart int
-	// restartAt restarts the executor, and loseAt loses its machine, once n tools have started and
-	// no command is in flight; cancelAt sends a cancel then. A machine loss kills the lease's
+	// restartAt restarts the executor, and loseAt loses its machine, once n tools have started, at
+	// the end of the commands in flight; cancelAt sends a cancel then. A machine loss kills the lease's
 	// holder with it: a holder that attached a call learns that its record is gone only when it
 	// acquires again.
 	restartAt, loseAt, cancelAt int
@@ -293,10 +293,7 @@ type simDriver struct {
 	killBefore, killAfter, pauseAt, dropWrite atomic.Int64
 }
 
-var (
-	errLost       = errors.New("sim: the answer to this call was lost")
-	errNoExecutor = errors.New("sim: no executor serves the machine")
-)
+var errLost = errors.New("sim: the answer to this call was lost")
 
 // enter holds a call of a paused driver until it wakes, and refuses every call of a dead one.
 func (s *simDriver) enter() error {
@@ -415,50 +412,39 @@ func (l *driverLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Eve
 	return l.Log.AppendInput(ctx, sid, in, opts)
 }
 
-// driverExec is the executor as one driver reaches it. While the machine has no executor, a
-// command fails, as a dead executor's client would.
+// driverExec is the executor as one driver reaches it: each command runs while the machine holds
+// its executor in service, and fails while none serves, as a dead executor's client would.
 type driverExec struct{ s *simDriver }
 
-func (e driverExec) executor() (*executor.Executor, error) {
-	if err := e.s.enter(); err != nil {
-		return nil, err
-	}
-	ex := e.s.w.m.current()
-	if ex == nil {
-		return nil, errNoExecutor
-	}
-	return ex, nil
-}
-
 func (e driverExec) Run(ctx context.Context, r executor.Run) error {
-	ex, err := e.executor()
-	if err != nil {
+	if err := e.s.enter(); err != nil {
 		return err
 	}
-	defer e.s.w.inFlight()()
-	e.s.w.sentRun(ctx, r.Epoch, r.Call)
-	return ex.Run(ctx, r)
+	return e.s.w.m.serve(func(ex *executor.Executor) error {
+		e.s.w.sentRun(ctx, r.Epoch, r.Call)
+		return ex.Run(ctx, r)
+	})
 }
 
 func (e driverExec) Kill(ctx context.Context, k executor.Kill) error {
-	ex, err := e.executor()
-	if err != nil {
+	if err := e.s.enter(); err != nil {
 		return err
 	}
-	defer e.s.w.inFlight()()
-	return ex.Kill(ctx, k)
+	return e.s.w.m.serve(func(ex *executor.Executor) error { return ex.Kill(ctx, k) })
 }
 
 func (e driverExec) Reconcile(ctx context.Context, r executor.Reconcile) (executor.Reconciliation, error) {
-	ex, err := e.executor()
-	if err != nil {
+	if err := e.s.enter(); err != nil {
 		return executor.Reconciliation{}, err
 	}
-	defer e.s.w.inFlight()()
-	rec, err := ex.Reconcile(ctx, r)
-	if err == nil {
-		e.s.w.reconciled(ctx, r.Epoch, r.Calls)
-	}
+	var rec executor.Reconciliation
+	err := e.s.w.m.serve(func(ex *executor.Executor) error {
+		var err error
+		if rec, err = ex.Reconcile(ctx, r); err == nil {
+			e.s.w.reconciled(ctx, r.Epoch, r.Calls)
+		}
+		return err
+	})
 	return rec, err
 }
 
@@ -496,9 +482,6 @@ type simWorld struct {
 	faultDriver *simDriver
 	fired       map[string]bool
 	dupsInTurn  map[string]bool
-	// commands counts the executor commands in flight: an executor restarts or a machine dies only
-	// between them, since an executor in this process cannot die inside a call.
-	commands atomic.Int64
 }
 
 type recon struct {
@@ -569,12 +552,6 @@ func (w *simWorld) stepped(s *simDriver, from core.State, e core.Event) {
 		run.start = from
 	}
 	run.events = append(run.events, e)
-}
-
-// inFlight counts an executor command until the func it answers is called.
-func (w *simWorld) inFlight() func() {
-	w.commands.Add(1)
-	return func() { w.commands.Add(-1) }
 }
 
 // holder is the driver of alive that holds the session's live lease, nil for none.
@@ -794,12 +771,11 @@ func runPlan(t *testing.T, db *database, p plan) planRun {
 			}
 		}
 		n := len(tokens)
-		quiet := w.commands.Load() == 0
-		if p.restartAt > 0 && n >= p.restartAt && !fired("restartAt") && quiet {
+		if p.restartAt > 0 && n >= p.restartAt && !fired("restartAt") {
 			w.fire("restartAt")
 			w.m.restart()
 		}
-		if p.loseAt > 0 && n >= p.loseAt && !fired("loseAt") && quiet {
+		if p.loseAt > 0 && n >= p.loseAt && !fired("loseAt") {
 			w.fire("loseAt")
 			w.m.lose()
 			if s := w.holder(alive); s != nil {

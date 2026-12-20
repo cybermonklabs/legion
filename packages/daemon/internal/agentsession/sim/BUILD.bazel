@@ -64,3 +64,11 @@ exports_files(
         "//packages/daemon/internal/core/agentsession:__pkg__",
     ],
 )
+
+# Every patch of controls/, for //scripts:simulation_control_patches, which holds each to one
+# go_control_test.
+filegroup(
+    name = "control_patches",
+    srcs = glob(["controls/*.patch"]),
+    visibility = ["//scripts:__pkg__"],
+)

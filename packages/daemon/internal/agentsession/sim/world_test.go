@@ -429,18 +429,37 @@ type machine struct {
 	tools *tools
 	log   *execLog
 
-	mu sync.Mutex
+	// mu holds the executor in service: each driver command holds it read-locked from start to
+	// end, so stop, which takes it to write, waits for the commands in flight, and an executor
+	// never closes, nor a new one opens the directory, under a command.
+	mu sync.RWMutex
 	ex *executor.Executor
 }
 
+// errNoExecutor is a driver command while no executor serves the machine, as a dead executor's
+// client meets it.
+var errNoExecutor = errors.New("sim: no executor serves the machine")
+
 // current is the executor that serves the machine now, nil while none does.
 func (m *machine) current() *executor.Executor {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
 	return m.ex
 }
 
-// stop takes the machine's executor out of service: from now until start, current answers nil.
+// serve runs a driver's command on the executor that serves the machine, holding it in service
+// until the command returns.
+func (m *machine) serve(command func(*executor.Executor) error) error {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.ex == nil {
+		return errNoExecutor
+	}
+	return command(m.ex)
+}
+
+// stop takes the machine's executor out of service once no driver command is in it: from then
+// until start, current answers nil and serve errNoExecutor.
 func (m *machine) stop() *executor.Executor {
 	m.mu.Lock()
 	defer m.mu.Unlock()

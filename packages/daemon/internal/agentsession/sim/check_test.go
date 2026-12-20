@@ -265,6 +265,9 @@ func checkTrace(evs []event.Event, o *observed) []violation {
 		if c.status != event.StatusMayHaveRun {
 			continue
 		}
+		// The schedules never mark a call whose starting record's toolwrap lives (the executor runs
+		// in this process and leaves no starting record behind a marking); the replay's comparison
+		// with the model covers that case.
 		if v := o.marked[id]; v.rec != nil && (v.rec.State != executor.StateStarting || v.alive) {
 			add("MayHaveRunOnlyWithoutRecord", "call %s was marked may-have-run while the executor's record said %s (toolwrap alive %t)", id, v.rec.State, v.alive)
 		}
