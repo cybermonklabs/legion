@@ -70,9 +70,16 @@ type Event struct {
 	WorkflowRunID  string
 }
 
-// SourceEventID is the event's identity, "<run id>:<kind>": its source_event_id and its
-// Nats-Msg-Id, so a repeat of one event stores one message.
-func (e Event) SourceEventID() string { return e.RunID + ":" + string(e.Kind) }
+// SourceEventID is the event's identity: its source_event_id and its Nats-Msg-Id, so a repeat of
+// one event stores one message. It is "<run id>:<kind>", and "<run id>:published:<workflow run
+// id>" for published, so that a later upload's published is a new event. The runner still records
+// one published per run (emitLocked keeps one event per kind) until t-re-outputs sends the second.
+func (e Event) SourceEventID() string {
+	if e.Kind == EventPublished {
+		return e.RunID + ":" + string(e.Kind) + ":" + e.WorkflowRunID
+	}
+	return e.RunID + ":" + string(e.Kind)
+}
 
 // Publisher publishes a run's events. Publish returns nil only once the stream has stored the
 // event, or holds it already under its SourceEventID; the caller retries an error with the same
@@ -96,6 +103,9 @@ type EventSettings struct {
 // (natsgrant.MergeBotRunner) covers every token, so a value with a dot or a wildcard in it would
 // publish on another project's subject.
 var projectToken = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// ValidProjectToken reports whether token can name a Legion project in a run event's subject.
+func ValidProjectToken(token string) bool { return projectToken.MatchString(token) }
 
 // OpenPublisher connects to the bus as the runner's own identity and answers its publisher and
 // the closer of that connection. It connects in the background, so a runner starts and tests
@@ -159,7 +169,7 @@ const publishWait = 15 * time.Second
 // so a try after a lost acknowledgement leaves the stream one message per (run, event). It
 // answers nil only on the stream's acknowledgement, a duplicate's included.
 func (p *publisher) Publish(ctx context.Context, e Event) error {
-	body, err := json.Marshal(payloadOf(e))
+	body, err := e.MarshalPayload()
 	if err != nil {
 		return err
 	}
@@ -186,33 +196,93 @@ func (p *publisher) Publish(ctx context.Context, e Event) error {
 	return err
 }
 
-// payloadOf is an event's own fields, each kind's group left out where it is empty, as the plan's
-// Interfaces name them.
-func payloadOf(e Event) map[string]any {
-	payload := map[string]any{
-		"source_event_id": e.SourceEventID(), "run_id": e.RunID, "repository": e.Repository,
-		"staging_id": e.StagingID, "push": e.Push, "sha": e.SHA, "arch": e.Arch,
-		"occurred_at": e.OccurredAt.UTC().Format(time.RFC3339Nano),
+// payload is an event's payload on the bus: the fields every event carries, and its kind's group.
+// A group's fields are pointers so that the kind's own fields are written even when zero and the
+// other kinds' are left out. MarshalPayload writes it and UnmarshalPayload reads it, the one
+// mapping between Event and the wire.
+type payload struct {
+	SourceEventID string    `json:"source_event_id"`
+	RunID         string    `json:"run_id"`
+	Repository    string    `json:"repository"`
+	StagingID     string    `json:"staging_id"`
+	Push          int       `json:"push"`
+	SHA           string    `json:"sha"`
+	Arch          string    `json:"arch"`
+	OccurredAt    time.Time `json:"occurred_at"`
+
+	ExecutorService  *string `json:"executor_service,omitempty"`
+	RequestedTargets *int    `json:"requested_targets,omitempty"`
+	SelectionDigest  *string `json:"selection_digest,omitempty"`
+
+	Verdict             *Verdict `json:"verdict,omitempty"`
+	Cause               *string  `json:"cause,omitempty"`
+	FailedTargets       *int     `json:"failed_targets,omitempty"`
+	FailedTargetsDigest *string  `json:"failed_targets_digest,omitempty"`
+
+	Reason             *string `json:"reason,omitempty"`
+	Detail             *string `json:"detail,omitempty"`
+	FailuresSeen       *int    `json:"failures_seen,omitempty"`
+	FailuresSeenDigest *string `json:"failures_seen_digest,omitempty"`
+
+	ArtifactName   *string `json:"artifact_name,omitempty"`
+	ArtifactDigest *string `json:"artifact_digest,omitempty"`
+	WorkflowRunID  *string `json:"workflow_run_id,omitempty"`
+}
+
+// MarshalPayload is the event's payload: its identity, the fields every event carries, with
+// occurred_at in UTC, and its kind's group alone, as the plan's Interfaces name them.
+func (e Event) MarshalPayload() ([]byte, error) {
+	p := payload{
+		SourceEventID: e.SourceEventID(), RunID: e.RunID, Repository: e.Repository, StagingID: e.StagingID,
+		Push: e.Push, SHA: e.SHA, Arch: e.Arch, OccurredAt: e.OccurredAt.UTC(),
 	}
 	switch e.Kind {
 	case EventStarted:
-		payload["executor_service"] = e.ExecutorService
-		payload["requested_targets"] = e.RequestedTargets
-		payload["selection_digest"] = e.SelectionDigest
+		p.ExecutorService, p.RequestedTargets, p.SelectionDigest = &e.ExecutorService, &e.RequestedTargets, &e.SelectionDigest
 	case EventFinished:
-		payload["verdict"] = string(e.Verdict)
-		payload["cause"] = e.Cause
-		payload["failed_targets"] = e.FailedTargets
-		payload["failed_targets_digest"] = e.FailedTargetsDigest
+		p.Verdict, p.Cause, p.FailedTargets, p.FailedTargetsDigest = &e.Verdict, &e.Cause, &e.FailedTargets, &e.FailedTargetsDigest
 	case EventUnavailable:
-		payload["reason"] = e.Reason
-		payload["detail"] = e.Detail
-		payload["failures_seen"] = e.FailuresSeen
-		payload["failures_seen_digest"] = e.FailuresSeenDigest
+		p.Reason, p.Detail, p.FailuresSeen, p.FailuresSeenDigest = &e.Reason, &e.Detail, &e.FailuresSeen, &e.FailuresSeenDigest
 	case EventPublished:
-		payload["artifact_name"] = e.ArtifactName
-		payload["artifact_digest"] = e.ArtifactDigest
-		payload["workflow_run_id"] = e.WorkflowRunID
+		p.ArtifactName, p.ArtifactDigest, p.WorkflowRunID = &e.ArtifactName, &e.ArtifactDigest, &e.WorkflowRunID
 	}
-	return payload
+	return json.Marshal(p)
+}
+
+// UnmarshalPayload reads a payload of kind that MarshalPayload wrote. It refuses one whose
+// source_event_id is not the identity of the event it holds.
+func UnmarshalPayload(kind EventKind, data []byte) (Event, error) {
+	var p payload
+	if err := json.Unmarshal(data, &p); err != nil {
+		return Event{}, err
+	}
+	e := Event{
+		Kind: kind, RunID: p.RunID, Repository: p.Repository, StagingID: p.StagingID,
+		Push: p.Push, SHA: p.SHA, Arch: p.Arch, OccurredAt: p.OccurredAt,
+	}
+	fill(&e.ExecutorService, p.ExecutorService)
+	fill(&e.RequestedTargets, p.RequestedTargets)
+	fill(&e.SelectionDigest, p.SelectionDigest)
+	fill(&e.Verdict, p.Verdict)
+	fill(&e.Cause, p.Cause)
+	fill(&e.FailedTargets, p.FailedTargets)
+	fill(&e.FailedTargetsDigest, p.FailedTargetsDigest)
+	fill(&e.Reason, p.Reason)
+	fill(&e.Detail, p.Detail)
+	fill(&e.FailuresSeen, p.FailuresSeen)
+	fill(&e.FailuresSeenDigest, p.FailuresSeenDigest)
+	fill(&e.ArtifactName, p.ArtifactName)
+	fill(&e.ArtifactDigest, p.ArtifactDigest)
+	fill(&e.WorkflowRunID, p.WorkflowRunID)
+	if p.SourceEventID != e.SourceEventID() {
+		return Event{}, fmt.Errorf("payload source_event_id %q is not the event's identity %q", p.SourceEventID, e.SourceEventID())
+	}
+	return e, nil
+}
+
+// fill sets *field to *value when the payload carried the value.
+func fill[T any](field *T, value *T) {
+	if value != nil {
+		*field = *value
+	}
 }

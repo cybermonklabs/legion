@@ -149,13 +149,13 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state, last-seen and merge-state buckets' subjects (withStateBuckets),
 // JetStream's stream names and the known-session bucket's purge (sinceMergeBase), each added to
-// every set built on listenerGrant, the two grants Dispatch gained (withLegionStateDurable,
-// withRoomSubjects), added to the Dispatch set alone, the merge-state purge and the selection
-// bucket, added to the listener's two sets alone, and the creates and updates of streams Host
-// lost (withoutStreamConfiguration). The listener's two sets end their publish list with the
-// selection bucket's reads and writes (withSelectionBucket), which the fresh consumer naming mode
-// needs, while Host, Dispatch, the session's set and the daemon's gain none of them. Every row
-// compares the full list.
+// every set built on listenerGrant, the grants Dispatch gained (withLegionStateDurable,
+// withRunnerEventsDurable, withRoomSubjects), added to the Dispatch set alone, the merge-state
+// purge and the selection bucket, added to the listener's two sets alone, and the creates and
+// updates of streams Host lost (withoutStreamConfiguration). The listener's two sets end their
+// publish list with the selection bucket's reads and writes (withSelectionBucket), which the fresh
+// consumer naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none
+// of them. Every row compares the full list.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	var base mergeBase
 	readJSON(t, "testdata/merge-base-grants.json", &base)
@@ -167,7 +167,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id))), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withRunnerEventsDurable(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -232,6 +232,22 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 			"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
+		),
+		Subscribe: dispatch.Subscribe,
+	}
+}
+
+func withRunnerEventsDurable(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
+	require.GreaterOrEqual(t, after, 0)
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.merge-bot-runner-events.>",
 		),
 		Subscribe: dispatch.Subscribe,
 	}

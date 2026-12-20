@@ -1,0 +1,43 @@
+kind: Added
+body: |-
+  The merge bot has a durable pull consumer, `merge-bot-runner-events`, on `ENVOY_NOTIFICATIONS`
+  for the merge bot runner's run events and the `runner-results.yaml` workflow events of every
+  repository (`mergebot.RunnerConsumer`). It applies each event once: the handlers' writes, a
+  `(run_id, event)` row and the durable's stream position commit in one transaction, and the
+  message is acknowledged only after that commit. A runner event's `event` is its
+  `source_event_id` after `<run id>:`, and a workflow event's is its action and `run_attempt`.
+  The stored position names the stream's identity (`bus.StreamIDMetadataKey`), read at the bind and
+  checked against each message's stream before its apply: after `ENVOY_NOTIFICATIONS` is created
+  again, the position is set back to the new stream's start, with one Error line, so its events are
+  applied rather than acknowledged unapplied, and a reader still bound to the old stream sends the
+  new stream's message back and binds again. Each handler call runs under a 20 s deadline. An apply
+  that fails in the event's decode or a handler sends the message back to the durable after 10 s;
+  the third such failure of one stream sequence, counted in `merge_bot_runner_event_failures` so
+  every Dispatch replica shares the bound, and not by JetStream's delivery count, parks the event in
+  `merge_bot_runner_events_parked` (stream ID, sequence, subject, payload, delivery count, last
+  error, time) with the position move in one transaction, logs one Error line and counts it
+  (`RunnerConsumerSettings.Parked`), so an event behind a poisoned one waits at most 90 s. A store
+  error never counts and goes back after 10 s too: Postgres unreachable, a failed count write, and,
+  inside a handler before its deadline, a lost connection or a Postgres error of class 08, 40, 53,
+  57 or 58. `RunnerConsumer.ReplayParked(ctx, streamID, streamSequence)` applies a parked event again
+  through the same handlers, writing its identity row and removing its parked row in one
+  transaction; its HTTP route comes with the reader's wiring. `Run` returns only when its context
+  ends: after a failed bind, a consumer leader change, a lost or reconnecting connection, or a
+  durable deleted or created again with its stream, it logs one WARN line, waits 100 ms doubling to
+  5 s, and binds again, which creates the durable when it is absent and never deletes it. Nothing
+  starts the reader in this release. Migration `20261220213341_merge_bot_runner_events` adds the
+  tables `merge_bot_runner_event_positions`, `merge_bot_runner_events`,
+  `merge_bot_runner_events_parked` and `merge_bot_runner_event_failures`.
+
+  `natsgrant.Dispatch` (and so `DispatchPermissions`) adds the info, both create forms, the pull
+  and the acknowledgements of `merge-bot-runner-events`, and no delete of it; the durable is not in
+  `DispatchDurables()`.
+
+  The runner's `published` event's `source_event_id` and `Nats-Msg-Id` are now
+  `<run id>:published:<workflow run id>`, so that a later upload's `published` is a new event; the
+  runner still records one `published` per run until the outputs task sends the second. The
+  runner's events cross the bus through one typed payload codec, `runner.Event.MarshalPayload` and
+  `runner.UnmarshalPayload`, which the consumer reads with.
+time: 2026-12-20T23:56:07.906149766Z
+custom:
+    Issue: pr11351

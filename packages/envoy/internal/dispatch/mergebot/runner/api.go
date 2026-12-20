@@ -145,6 +145,9 @@ var (
 	stagingRef = regexp.MustCompile(`^automation/merge-bot(?:-run)?/([0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})/([1-9][0-9]{0,8})$`)
 )
 
+// ValidRepository reports whether repo is owner/name, each part letters, digits, '_', '.' or '-'.
+func ValidRepository(repo string) bool { return repoName.MatchString(repo) }
+
 // check refuses a request the runner cannot run, naming the field and never the credential.
 func (req Request) check(repo string) error {
 	refuse := func(format string, args ...any) error {
