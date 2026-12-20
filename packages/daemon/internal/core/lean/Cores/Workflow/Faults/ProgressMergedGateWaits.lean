@@ -10,13 +10,14 @@ input never gives, and the settle's last pass does not return a task whose work 
 (`Faults/MergedGateWaits.lean`, `todayGate`, `:27-35`).
 
 The plant puts that gate back as a whole step. The gate (`mergeAttested`, `Attest.lean:892-900`) is called only by
-`passAttested` (`Attest.lean:941`), which is called only by `moveOn` (`Step.lean:289`), which `settleRound` (`:462`),
-`settleAttestations` (`:507`), `settleSignOffs` (`Step.lean:1155`), `applyOnMain` (`:545`), `pullRequestEvent`
-(`:587`) and `report` (`:740`, `:745`, `:750`) call; `pullRequestEvent` calls `applyOnMain` (`:575`), `report` calls
-`settleRound` (`:754`), `report`'s `settleStep` (`:766`) and `settle` call `settleAttestations`, `settle` and `signOff`
-(`Step.lean:1161, 1234`) call `settleSignOffs`, and `step` calls `report`, `pullRequestEvent`, `settle` and `signOff`
-(`Step.lean:1238-1250`). #10082's engine review handler is the write `reviewWrite`, which admits any state
-(`Fact.lean:329-333`), so no copy of it reads the gate. So this module copies each of these functions over a gate `gate`
+`passAttested` (`Attest.lean:973`), which is called only by `moveOn` (`Step.lean:288`), which `settleRound` (`:491`),
+`settleAttestations` (`:573`), `settleSignOffs` (`Step.lean:1160`), `applyOnMain` (`:611`), `pullRequestEvent`
+(`:656`) and `report` (`:835`, `:840`, `:845`) call; `pullRequestEvent` calls `applyOnMain` (`:644`), `report` calls
+`settleRound` (`:849`), `report`'s `settleStep` (`:861`) and `settle` (`:1189`) call `settleAttestations`, `settle`
+and `signOff` (`Step.lean:1189`, `:1269`) call `settleSignOffs` through `settleSignOffsToRest` (`:1172`), and `step`
+calls `report`, `pullRequestEvent`, `settle` and `signOff` (`Step.lean:1275-1285`). The engine's review handler
+(`EngineWrite.reviewHandler`, `ReviewHandler.lean`) reads the engine's own gate (`engineMergeAttested`), not the
+core's, so no copy of it reads this gate. So this module copies each of these functions over a gate `gate`
 (`passAttestedGate`, `moveOnGate`, `settleRoundGate`, `settleAttestationsGate`, `settleSignOffsGate`, `applyOnMainGate`,
 `pullRequestEventGate`, `reportGate`, `settleGate`, `signOffGate`, `stepGate`); over the copy's gate they are the
 copy's step (`stepGate_copy`), and the plant `stepWith` is `stepGate todayGate`: the copy's step with `mergeAttested`
