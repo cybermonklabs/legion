@@ -74,7 +74,8 @@ test(
       await settledNaming(
         "the hook's handoff file naming the new id (writeSessionHandoff)",
         writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER),
-        () => `${UNCANCELLABLE}; ${run.state()}`,
+        run.state,
+        UNCANCELLABLE,
       )
       await waitFor(
         async () => run.sessions.includes(AFTER),
@@ -115,7 +116,8 @@ test(
       await settledNaming(
         "the hook's handoff file naming the new id (writeSessionHandoff)",
         writeSessionHandoff(sessionHandoffFile(run.stateDirectory, process.pid), AFTER),
-        () => `${UNCANCELLABLE}; ${run.state()}`,
+        run.state,
+        UNCANCELLABLE,
       )
       await waitFor(
         async () => run.broker.subscribed.includes(control),

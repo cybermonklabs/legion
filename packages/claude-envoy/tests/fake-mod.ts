@@ -75,7 +75,8 @@ export async function startFakeMod(
     /** The server's exit, where the caller started it: the probe for its socket, and each `send`,
      *  throws naming that exit and what the server wrote (`wrote`), once the server has exited. */
     readonly exited?: Promise<unknown>
-    /** What the server has written so far, which the probe names once the server has exited. */
+    /** What the server has written so far, which the probe and each `send` name once the server has
+     *  exited. */
     readonly wrote?: () => string
     /** Aborted once the caller's row has ended, at its guard included: the probe for the socket
      *  stops, naming that, and so does the polling after it, as `stop` stops it. A caller that

@@ -55,21 +55,25 @@ export async function releaseInTurn(releases: readonly Release[]): Promise<void>
 /**
  * `promise`'s value, waited on until the row's deadline (`settled`). A give-up names `what`, as
  * `settled` does, and so does the promise's own failure; each ends with what `state` reports then,
- * where one is given. A call this stops waiting for keeps running: nothing here cancels it.
+ * where one is given. A call this stops waiting for keeps running: nothing here cancels it, and a
+ * give-up says so with `abandoned`, where one is given; a failure of the call itself, which ended
+ * it, does not.
  */
 export async function settledNaming<T>(
   what: string,
   promise: Promise<T>,
   state?: () => string,
+  abandoned?: string,
 ): Promise<T> {
   const tail = (): string => (state === undefined ? "" : `; ${state()}`)
-  // A value either way, so the late failure of a call this gave up on is never left unhandled.
+  // A value either way, so that the call's own failure is told apart from settled giving up.
   const outcome = promise.then(
     (value) => ({ value }),
     (error: unknown) => ({ error }),
   )
   const ended = await settled(what, outcome).catch((error: unknown) => {
-    throw new Error(`${messageFor(error)}${tail()}`, { cause: error })
+    const left = abandoned === undefined ? "" : `; ${abandoned}`
+    throw new Error(`${messageFor(error)}${left}${tail()}`, { cause: error })
   })
   if ("error" in ended) {
     throw new Error(`${what} failed: ${messageFor(ended.error)}${tail()}`, { cause: ended.error })

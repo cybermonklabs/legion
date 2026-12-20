@@ -2,7 +2,7 @@
 // it joins it, and never takes its place. The /clear row's forcing controls run outside CI, so
 // these rows hold the rule there.
 import { expect, test } from "bun:test"
-import { afterReleases, processState, releaseInTurn } from "./row-release"
+import { afterReleases, processState, releaseInTurn, settledNaming, UNCANCELLABLE } from "./row-release"
 
 /** Above the kernel's largest process id (2^22), so no process has it. */
 const NO_SUCH_PID = 42_424_242
@@ -41,6 +41,25 @@ test("after a row that passed, every release runs when one before it fails, and 
 test("with every release clean, the row ends with its own failure as it is", async () => {
   const own = new Error("the row's own failure")
   expect(await afterReleases(own, [() => Promise.resolve()])).toBe(own)
+})
+
+test("a call that fails on its own is named with its state, and not said to keep running", async () => {
+  const own = new Error("the prefix is too long")
+  const thrown = await settledNaming(
+    "the state directory",
+    Promise.reject(own),
+    () => "state read",
+    UNCANCELLABLE,
+  ).then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+  expect(thrown).toBeInstanceOf(Error)
+  expect(thrown).toMatchObject({ cause: own })
+  const message = (thrown as Error).message
+  expect(message).toContain("the state directory")
+  expect(message).toContain("state read")
+  expect(message).not.toContain(UNCANCELLABLE)
 })
 
 test.skipIf(process.platform !== "linux")(

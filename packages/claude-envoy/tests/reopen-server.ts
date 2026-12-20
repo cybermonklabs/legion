@@ -213,7 +213,8 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
   const stateDirectory = await settledNaming(
     "the server's state directory (modSocketScratch's mkdtemp)",
     modSocketScratch("ce-reopen-"),
-    () => UNCANCELLABLE,
+    undefined,
+    UNCANCELLABLE,
   )
   const relay = deliverSubject(options.sessionId)
   const broker = new FakeNatsServer({
@@ -287,7 +288,8 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
         settledNaming(
           `the removal of the state directory ${stateDirectory}`,
           rm(stateDirectory, { recursive: true, force: true }),
-          () => UNCANCELLABLE,
+          undefined,
+          UNCANCELLABLE,
         ),
     ])
   }
