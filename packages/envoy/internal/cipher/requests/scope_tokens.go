@@ -166,7 +166,9 @@ func (m *Machine) mintRouted(ctx context.Context, g requestedSecret, served poli
 		}
 		m.giveBack(ctx, alone)
 	}()
+	// uninstalled is the refusal of each account the App has no installation on, and its account.
 	var uninstalled []error
+	var uninstalledOn []string
 	for _, account := range scope.Accounts {
 		part := accountPart(scope, account)
 		key, _ := scopeKeyOf(secretType, source, spend, part)
@@ -175,7 +177,7 @@ func (m *Machine) mintRouted(ctx context.Context, g requestedSecret, served poli
 			return mint(minting, request)
 		})
 		if errors.Is(err, secrets.ErrMintNoInstallation) {
-			uninstalled = append(uninstalled, err)
+			uninstalled, uninstalledOn = append(uninstalled, err), append(uninstalledOn, account)
 			continue
 		}
 		if err != nil {
@@ -191,8 +193,11 @@ func (m *Machine) mintRouted(ctx context.Context, g requestedSecret, served poli
 			parts[account] = scopeUnused
 		}
 	}
+	if len(minted) == 0 && len(uninstalled) == 1 {
+		return secrets.Minted{}, parts, uninstalled[0]
+	}
 	if len(minted) == 0 {
-		return secrets.Minted{}, parts, errors.Join(uninstalled...)
+		return secrets.Minted{}, parts, fmt.Errorf("%w, nor on %s", uninstalled[0], strings.Join(uninstalledOn[1:], " or "))
 	}
 	return composeInstallations(minted), parts, nil
 }
