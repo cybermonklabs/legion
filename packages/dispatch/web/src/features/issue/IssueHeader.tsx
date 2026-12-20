@@ -179,7 +179,7 @@ export function IssueHeader({
     }
     if (refusalKey === refusalSeen.current) return;
     refusalSeen.current = refusalKey;
-    onRevealSidebar?.();
+    // CONTROL 7: the fold stays closed on a refusal.
     const [label] = refusalKey.split("\n");
     requestAnimationFrame(() => {
       sidebar?.querySelector(sidebarRowSelector(label ?? ""))?.scrollIntoView({ block: "nearest" });
