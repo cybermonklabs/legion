@@ -86,6 +86,7 @@ filegroup(
 # once it is listed.
 exports_files(
     [
+        "check-intake-receiver-image.sh",
         "check-operating-limits-linked.sh",
         "check-private-names.sh",
         "ci-tools.sh",
@@ -112,6 +113,7 @@ exports_files(
         "postgres-service-settings.sh",
         "repo-paths.sh",
         "squawk-migrations.sh",
+        "test-intake-receiver-image.sh",
         "test-lib.sh",
         "with-legion-base.sh",
         "workflow_expressions.py",
