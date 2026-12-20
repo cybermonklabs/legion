@@ -265,21 +265,14 @@ func (c *Client) SuiteCheckRunsPageJSON(ctx context.Context, token, owner, repo 
 	return c.rawCIRead(ctx, token, path, PollResponseLimit)
 }
 
-// statusContextQuery reads the newest status of one context of one commit: its state, time and
-// creator, with the creator's database id whichever kind of account it is.
-const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt creator{__typename login ... on Bot{databaseId} ... on User{databaseId} ... on Organization{databaseId}}}}}}}}`
-
-// StatusContextJSON reads the newest status of the context statusContext at commit sha in one
-// GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
-// no filter by context, so one context can sit pages deep there.
-func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
-	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
-		"owner": owner, "name": repo, "oid": sha, "context": statusContext,
-	})
-	if err != nil {
-		return nil, 0, err
-	}
-	return body, status, nil
+// CommitStatusesPageJSON reads page page of a commit's status list, newest first, 100 to a page,
+// each status with its creator (`GET /repos/{owner}/{repo}/commits/{sha}/statuses?per_page=100&page=N`).
+// The list holds every status of every context, so the repair pages it for one context's newest
+// status of each creator.
+func (c *Client) CommitStatusesPageJSON(ctx context.Context, token, owner, repo, sha string, page int) ([]byte, int, error) {
+	path := RepoPath(owner, repo) + "/commits/" + url.PathEscape(sha) + "/statuses?per_page=" + strconv.Itoa(objectsPerPage) +
+		"&page=" + strconv.Itoa(page)
+	return c.rawCIRead(ctx, token, path, PollResponseLimit)
 }
 
 // rawCIRead is one GET of path within limit bytes, its body and status as GitHub answered them.

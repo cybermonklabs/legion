@@ -14,7 +14,7 @@ Each row of `ci_repair_needs` is one object a need owes, with the time the need 
 2. a GitHub Actions suite a held run names that the record lacks or holds open, once its newest attempt's workflow run is stored completed;
 3. a completed suite short of its newest attempt's runs: one `filter=latest` listing of its runs, 100 to a page;
 4. a run the record holds unresolved;
-5. a run, suite or status context stored from a marker: for a status, one GraphQL query of the context's newest status at the commit;
+5. a run, suite or status context stored from a marker: for a status, the commit's status list, read to its end or 10 pages, gives each creator's newest status of the context;
 6. a completed workflow job whose check run the record lacks or holds open;
 7. an attempt missing below a workflow run's newest stored attempt;
 8. a completed GitHub Actions suite with no workflow run: the run its runs' URL names;

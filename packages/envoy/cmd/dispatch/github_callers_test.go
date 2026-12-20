@@ -121,7 +121,7 @@ import (
 //     (ciRepairStep, with its own client), whose row seeds one need of each reader so its pass
 //     reads a check run (CheckRunJSON), a suite (CheckSuiteJSON), a workflow run (WorkflowRunJSON),
 //     an attempt (WorkflowRunAttemptJSON), a page of a suite's runs (SuiteCheckRunsPageJSON) and a
-//     status context's newest status (StatusContextJSON, a GraphQL query). envoy-dispatch ci-backfill
+//     page of a commit's status list (CommitStatusesPageJSON). envoy-dispatch ci-backfill
 //     (ci_backfill_run.go, CommitStatusList and ReadListPages) is a process of its own with a counter
 //     of its own, which no path of the server reaches: TestTheBackfillsCallsCountUnderCIBackfill
 //     holds its calls to ci_backfill.
@@ -232,8 +232,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/check-runs") {
 			checkRunListings.Add(1)
 		}
-		if strings.HasPrefix(r.URL.Path, "/repos/"+ciRepairCensusRepo+"/") ||
-			r.URL.Path == "/graphql" && r.Header.Get("User-Agent") == ciRepairUserAgent {
+		if strings.HasPrefix(r.URL.Path, "/repos/"+ciRepairCensusRepo+"/") {
 			repairReads.Store(r.Method+" "+r.URL.Path, r.Header.Get("User-Agent"))
 		}
 	}})
@@ -620,18 +619,13 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			}
 			step.Run(t.Context(), time.Now().Add(time.Minute))
 			for _, read := range []string{"/check-runs/9101", "/check-suites/9200", "/actions/runs/9450", "/actions/runs/9500/attempts/2",
-				"/check-suites/9300/check-runs"} {
+				"/check-suites/9300/check-runs", "/commits/" + sha + "/statuses"} {
 				agent, sent := repairReads.Load(http.MethodGet + " /repos/" + ciRepairCensusRepo + read)
 				if !sent {
 					t.Errorf("the repair's pass sent no GET %s of %s", read, ciRepairCensusRepo)
 				} else if agent != ciRepairUserAgent {
 					t.Errorf("the repair's GET %s carried User-Agent %q, want %q", read, agent, ciRepairUserAgent)
 				}
-			}
-			// The status context ci/marked is read by one GraphQL query, which the store names by its
-			// User-Agent alone: the query's commit is in its body.
-			if _, sent := repairReads.Load(http.MethodPost + " /graphql"); !sent {
-				t.Errorf("the repair's pass sent no GraphQL query for its status context, of %s at %s", ciRepairCensusRepo, sha)
 			}
 		}},
 		{"webhook_redelivery", "the webhook redelivery sweep", "webhook_redelivery", func(t *testing.T) {

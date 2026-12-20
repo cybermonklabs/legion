@@ -40,7 +40,8 @@
 --                        GitHub Actions' (App 15368) or one that names no App.
 --   gave_up_at           origin plus 24 hours where a read was recorded at or after origin: the
 --                        need gives up once that time passes.
---   requests             the GitHub requests the read spends: a listing's pages, 1 otherwise.
+--   requests             the GitHub requests the read spends: a listing's pages, a status context's
+--                        10 (the most pages of the commit's status list it reads), 1 otherwise.
 -- Needs 1 to 8 are of the heads someone can still ask about: an open pull request's head or former
 -- head, or the final head of a pull request merged in the last 30 days. Need 9 is of an open pull
 -- request's head, a merged pull request's final head, and the merge-group and default-branch push
@@ -293,7 +294,7 @@ need5 as (
     where s.body_omitted
     union all
     select 'status'::text, 0::bigint, c.context, c.repo, c.head_sha, 0::bigint, 0, 5,
-        coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 1
+        coalesce(c.last_delivery_at, c.first_stored_at), c.read_at, c.read_status, false, false, 10
     from askable a
     join ci_commit_statuses c on lower(c.repo) = a.repo and c.head_sha = a.head_sha
     where c.body_omitted
