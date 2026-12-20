@@ -9,12 +9,11 @@
 # reads every fact from its environment, and runs git only to parse the head's message for its
 # trailers, so a test drives it from fixtures with no network.
 #
-# What there is to catch: the merge queue tests every change on the tree it lands as, the merge
-# bot tests a staging ref of main and its whole batch before it lands any of it, and ci.yaml runs
-# on no push (.github/ci-notes/ci-job-targets.md#routes-and-events says
-# why), so a commit that reached main another way — an admin
-# merge, a direct push, a ruleset bypass — was tested by nothing at its push. This decision is what
-# finds one, and the run the workflow then starts is what tests it.
+# What there is to catch: the merge queue tests every change on the tree it lands as, and the
+# merge bot tests a staging ref of main and its whole batch before it lands any of it, so ci.yaml
+# runs on no push to main. A commit that reached main another way — an admin merge, a direct push,
+# a ruleset bypass — was tested by nothing at its push. This decision is what finds one, and the
+# run the workflow then starts is what tests it.
 #
 # Why the push's head alone answers for the whole push: a passing run of the tree the head names
 # tested main as the push leaves it, every commit under the head included. The queue lands a group

@@ -3,7 +3,9 @@ name: Image Candidate
 # A branch's image, built by a run that held no write scope, pushed here as data once that run has
 # ended green. This is the default branch's copy of the workflow: it checks out nothing and runs no
 # code of the run it reads.
-# why: .github/ci-notes/image-candidate.md#what-this-workflow-pushes-and-why-on-workflow_run
+# A workflow_run job runs main's copy of this file whatever the branch's copy says, so a branch
+# cannot change what holds packages: write. Its images carry no attestation, so a consumer that
+# verifies one refuses a candidate.
 on:
   workflow_run:
     workflows: [Release Envoy Listener]
@@ -13,7 +15,9 @@ permissions: {}
 
 jobs:
   # One leg per image a Release Envoy Listener run hands over, each image named by its artifact.
-  # why: .github/ci-notes/image-candidate.md#which-runs-it-admits
+  # Only a dispatch's run of a branch builds the head its tag names, and main publishes through its
+  # own push jobs; check-release-credentials.sh refuses this job without the `if:`'s last three
+  # terms, or with a checkout.
   listener:
     name: listener candidate (${{ matrix.image }})
     # The run's name is its run-name where the workflow sets one, so the file's path names the
@@ -59,7 +63,8 @@ jobs:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
     steps:
       # The optional row's leg pushes nothing for a run that holds no archive of its artifact.
-      # why: .github/ci-notes/image-candidate.md#which-leg-may-find-no-archive
+      # A branch from before the loadtest legs builds no loadtest image. No listener row is
+      # optional: a leg that finds no archive would then hide a run that lost its envoy archive.
       - name: Look for the run's archives
         id: archives
         if: matrix.optional
@@ -89,7 +94,6 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       # Each leg's archive is pushed by the digest of its one manifest, read back and hashed, and
       # the index of the legs takes the run's head commit as its tag.
-      # why: .github/ci-notes/image-candidate.md#what-the-push-checks
       - name: Push the candidate
         if: steps.archives.outputs.absent != 'true'
         run: |
