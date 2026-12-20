@@ -3,8 +3,11 @@ package sandbox
 import (
 	"fmt"
 
+	k8sruntime "k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/util/flowcontrol"
 )
@@ -25,10 +28,13 @@ type kubeClients struct {
 	kube kubernetes.Interface
 }
 
-// runtimeClients are the runtime's two client sets: informers for its informers' lists and
-// watches, and requests for every other request it makes (clientConfigs).
+// runtimeClients are the runtime's client sets: informers for its informers' lists and watches,
+// requests for every other request it makes (clientConfigs), and marks, the REST client of the
+// gateway-class mark's requests over the requests' configuration (markClient), which New hands
+// the runtime where Options names none.
 type runtimeClients struct {
 	informers, requests kubeClients
+	marks               rest.Interface
 }
 
 // clients are the runtime's client sets of rc (clientConfigs).
@@ -42,7 +48,11 @@ func clients(rc *rest.Config) (runtimeClients, error) {
 	if err != nil {
 		return runtimeClients{}, err
 	}
-	return runtimeClients{informers: informers, requests: requests}, nil
+	marks, err := markClient(requestConfig)
+	if err != nil {
+		return runtimeClients{}, err
+	}
+	return runtimeClients{informers: informers, requests: requests, marks: marks}, nil
 }
 
 // clientConfigs are the runtime's two configurations of rc: the requests' (requestConfig), and the
@@ -79,4 +89,30 @@ func clientsOf(rc *rest.Config) (kubeClients, error) {
 		return kubeClients{}, fmt.Errorf("sandbox runtime: kubernetes client: %w", err)
 	}
 	return kubeClients{dyn: dyn, kube: kube}, nil
+}
+
+// markClient is the REST client of the gateway-class mark's requests over rc: Sandboxes of
+// sandboxGVR under /apis, sent as JSON and answered as a typed client reads an answer, a
+// Kubernetes Status decoded into its error and any other body into a generic one at its code.
+// Given the runtime's requests' configuration (requestConfig), it shares their limiter and their
+// bound, so the boot's mark writes wait their turn among the boot's other requests. Every request
+// of it is built with MaxRetries(0) (gateway_class.go): client-go would otherwise send a request
+// answered 429, or 5xx with Retry-After, again up to ten times before its caller saw the answer
+// (rest/request.go), and the write it sends again would carry a mark read before a change
+// committed meanwhile.
+func markClient(rc *rest.Config) (rest.Interface, error) {
+	config := rest.CopyConfig(rc)
+	config.GroupVersion = &schema.GroupVersion{Group: sandboxGVR.Group, Version: sandboxGVR.Version}
+	config.APIPath = "/apis"
+	config.ContentType = k8sruntime.ContentTypeJSON
+	config.AcceptContentTypes = k8sruntime.ContentTypeJSON
+	config.NegotiatedSerializer = scheme.Codecs.WithoutConversion()
+	if config.UserAgent == "" {
+		config.UserAgent = rest.DefaultKubernetesUserAgent()
+	}
+	client, err := rest.RESTClientFor(config)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: the gateway-class mark's REST client: %w", err)
+	}
+	return client, nil
 }
