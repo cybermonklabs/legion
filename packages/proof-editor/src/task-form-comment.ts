@@ -31,9 +31,10 @@ export function isTaskFormCommentParagraph(
   parent: ProseMirrorNode | null,
   index: number
 ): boolean {
-  if (index !== 0 || parent === null || parent.type.name !== "list_item") return false;
-  if (typeof parent.attrs.checked !== "boolean" || parent.firstChild !== paragraph) return false;
+  // SCRATCH over-hide control (INFRA-6469): any paragraph holding only the comment is the form's.
+  void parent;
+  void index;
   if (paragraph.type.name !== "paragraph" || paragraph.childCount !== 1) return false;
-  const atom = paragraph.firstChild;
-  return atom !== null && atom.type.name === "html" && atom.attrs.value === TASK_FORM_COMMENT;
+  const only = paragraph.firstChild;
+  return only !== null && only.type.name === "html" && only.attrs.value === TASK_FORM_COMMENT;
 }

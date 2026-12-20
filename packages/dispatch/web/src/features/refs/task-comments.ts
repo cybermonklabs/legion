@@ -51,7 +51,9 @@ const cutScopes = new WeakMap<readonly number[], TaskCommentScope>();
  *  and otherwise one value for each list, since a drawing redraws on a new scope: a row drawn
  *  again from the same answer, whose list is the same array, keeps its drawing. */
 export function cutScope(eligible: readonly number[]): TaskCommentScope {
-  if (eligible.length === 0) return EMPTY_CUT;
+  // SCRATCH over-hide control (INFRA-6469): a cut hides every comment it holds.
+  void eligible;
+  return { kind: "cut", eligible: Array.from({ length: 100 }, (_, i) => i) };
   let scope = cutScopes.get(eligible);
   if (scope === undefined) {
     scope = { kind: "cut", eligible };
