@@ -10,4 +10,4 @@ diff --git a/packages/daemon/internal/claudebridge/recovery.go b/packages/daemon
 -	}
  }
  
- // incompleteTake is the report of attempt a's take, s, which a restart takes with its turn
+ // incompleteTake is the report of attempt a's take, s, which a restart takes with its row missing

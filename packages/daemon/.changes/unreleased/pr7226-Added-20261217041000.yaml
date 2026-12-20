@@ -3,7 +3,7 @@ body: |-
   The Claude Code bridge's transcript_unread answer and receipts line of a person's Send carry its
   report of the take (taken) where evidence other than the Send's row proves the take, its echo or
   a result naming it alone (row_unsaved), or where this start's recovery found the take with its
-  turn incomplete and no row of it in the restored transcript (turn_incomplete, with the tool
+  row missing from the restored transcript (turn_incomplete, with the tool
   names the journal's output records of its turn carry, whether the journal can say the turn used
   no tool, whether the turn reached its own result, and that its history was lost). Where a
   restart keeps a take whose row the restored transcript lacks, and the Send's client holds its

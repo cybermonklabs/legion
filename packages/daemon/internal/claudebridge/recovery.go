@@ -44,11 +44,11 @@ import (
 //
 // A person's Send a stop targeted with its intent to withdraw it (a JournalStopTarget that names
 // its message) is never handed over again, so no instruction a stop interrupted runs twice. Once
-// a read succeeds, one the journal holds a take of is taken with its turn incomplete. One with no
-// take and no row gets the withdrawal the stop meant for it, late and unnamed by the stop's answer
-// (withdrawStopped), only where its absence proves what it proves for complete context loss: the
-// journal holds the capture's witness that its turn reached no model (absenceUnproved). Any other
-// is undecided.
+// a read succeeds, one the journal holds a take of is taken, with its row missing where the read
+// finds none. One with no take and no row gets the withdrawal the stop meant for it, late and
+// unnamed by the stop's answer (withdrawStopped), only where its absence proves what it proves for
+// complete context loss: the journal holds the capture's witness that its turn reached no model
+// (absenceUnproved). Any other is undecided.
 // Every other frame of the stop's turn, an agent's message among them, is never withdrawn and is
 // decided by its own evidence, but one the journal holds a take of is never handed over again
 // either. Where a crash lost the rows of such a taken frame of either kind before its turn reached
@@ -1256,10 +1256,10 @@ func (b *bridge) leaveUndecided(s *attemptState, d delivery, why string) {
 
 // recoverTake decides attempt s, d's, whose take the journal holds, on read, a read that
 // succeeded: handed over once more on complete context loss (replayBar) and no stop targeted it,
-// and taken otherwise, its turn incomplete unless the restored transcript holds it or a turn it
+// and taken otherwise, with its row missing unless the restored transcript holds it or a turn it
 // began and no stop meant to withdraw it, or holds the stopped turn a start wrote of it
 // (repair.go). The log says why it is not handed over again. A person's Send whose client takes
-// receipts, taken with its turn incomplete and no row of it in read, gets the report of that take
+// receipts, taken with no row of it in read, gets the report of that take
 // (incompleteTake), which its cannot-tell answer and line carry; a take whose row read lacks is
 // told so at once where its client holds its line (recordRowless).
 func (b *bridge) recoverTake(s *attemptState, d delivery, read recoveryRead) {
@@ -1307,13 +1307,13 @@ func (b *bridge) recordRowless(s *attemptState, d delivery, found bool) {
 	}
 }
 
-// incompleteTake is the report of attempt a's take, s, which a restart takes with its turn
-// incomplete and whose row its read did not find (takenReport). Tools is every tool name the
-// output records of its turn after its handover carry, in record order. Where they carry none,
-// ToolRecord says none only where nothing could have started a tool the journal did not record:
-// the handover's capture started durably before it, no model response of that capture followed
-// it, and no append of its turn failed. TurnEnded is a turn sealed by its own result rather than
-// by Claude Code's exit, which no stop targeted.
+// incompleteTake is the report of attempt a's take, s, which a restart takes with its row missing
+// from its read (takenReport). Tools is every tool name the output records of its turn after its
+// handover carry, in record order. Where they carry none, ToolRecord says none only where nothing
+// could have started a tool the journal did not record: the handover's capture started durably
+// before it, no model response of that capture followed it, and no append of its turn failed.
+// TurnEnded is a turn sealed by its own result rather than by Claude Code's exit, which no stop
+// targeted.
 func (b *bridge) incompleteTake(a JournalAttempt, s *attemptState) takenReport {
 	h := s.handover
 	r := takenReport{Reason: takenTurnIncomplete, HistoryLost: true}
