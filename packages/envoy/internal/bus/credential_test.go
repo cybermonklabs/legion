@@ -514,7 +514,7 @@ const (
 // HoldsSeed's cost is linear in its input: its work on an input 16 times as long grows about 16
 // times, under costBound, where a quadratic cost grows about 256 times. The work is what HoldsSeed
 // counts for one call (bus.HoldsSeedWork): the steps of its scans, their checksums and its
-// decodings, which is where its whole cost is. A count needs no clock, so neither a slower or
+// decodings. A count needs no clock, so neither a slower or
 // loaded runner nor this package's other parallel rows change it, as they change any measure of
 // time. The reads run on a goroutine the row waits for with testwait.Receive, whose one bound is
 // the test binary's deadline less its margin, so a quadratic cost, which would take hours at

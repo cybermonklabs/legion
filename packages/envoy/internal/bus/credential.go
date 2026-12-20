@@ -260,8 +260,7 @@ func seedInRuns(text string, work *uint64) bool {
 // to 'D'; the two bits after those it masks away. Then its checksum over the 34 bytes before it.
 // nkeys v0.5.1 also requires those two masked bits and the last two bits to be zero (strkey.go
 // decode and decodeSeedRaw), so it refuses a third letter 'B' to 'D' and a last letter other than
-// the canonical one, which nkeys v0.4 reads as the same seed: windowIsSeed does not ask it. Its
-// checksum adds its steps to *work.
+// the canonical one, which nkeys v0.4 reads as the same seed: windowIsSeed does not ask it.
 func windowIsSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] < 'A' || window[2] > 'D' {
@@ -276,7 +275,7 @@ func windowIsSeed(window []byte, work *uint64) bool {
 // the algorithm's letter and an 'A' its zero bits spell, and the checksum over the 36 bytes before
 // it. Only a window that meets those is decoded by nkeys, which also holds the algorithm to one
 // its type may take; nkeys v0.5 is the oldest reader of such a seed, and it reads only the
-// canonical spelling. Its checksum adds its steps to *work.
+// canonical spelling.
 func windowIsPQSeed(window []byte, work *uint64) bool {
 	if window[0] != 'S' || strings.IndexByte("ONCAUX", window[1]) < 0 ||
 		window[2] != 'P' || window[3] != 'Q' || window[5] != 'A' || !checksumHolds(window, 36*8, work) {
