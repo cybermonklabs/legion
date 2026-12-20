@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // memoryGuardIssue is the issue whose pod's guard reports the kills below.
@@ -66,7 +67,7 @@ func boundMemoryGuardKills(t *testing.T) (*store.Pool, record.Store, *memoryGuar
 	records := record.NewStore()
 	putOutboxIssue(t, pool, records, record.Issue{Key: memoryGuardIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Tree: memoryGuardIssue, Project: "LEGION", Title: memoryGuardIssue, Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token, err := claim.NewToken("legion", memoryGuardIssue, claim.RoleTester)
@@ -113,7 +114,7 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	row := claimStoredOutboxRow(t, runner, rows[0])
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)
@@ -155,7 +156,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	kills := &memoryGuardKills{}
 	kills.bind(pool, []intake.Handler{engine})
 	token := claim.ControllerToken("legion")
@@ -175,7 +176,7 @@ func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleT
 	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
 	publisher := &outboxPublisher{}
 	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now}
+	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	for run := range 2 {
 		if err := runner.RunOnce(ctx); err != nil {
 			t.Fatalf("run %d: %v", run, err)
@@ -231,7 +232,7 @@ func TestMemoryGuardAKernelKillReachesIntakeWithItsCauseUnderTheSameEventID(t *t
 		t.Fatalf("the outbox holds %d role messages of %s, want the one note of the one kill", len(rows), memoryGuardIssue)
 	}
 	publisher := &outboxPublisher{}
-	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher}
+	runner := &outbox{log: quietLogger(), pool: pool, records: records, notices: publisher, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	row := claimStoredOutboxRow(t, runner, rows[0])
 	if err := runner.execute(ctx, row); err != nil {
 		t.Fatalf("run the note's row: %v", err)

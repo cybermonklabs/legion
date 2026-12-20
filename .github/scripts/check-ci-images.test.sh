@@ -332,14 +332,6 @@ default_image=$REGISTRY@$NATS
 nginx_image=\$default_image
 docker pull -q "\$nginx_image" >/dev/null
 YAML
-  # The controller exchange proof starts its own Postgres, and runs the worker image of the
-  # commit under test, which IMAGE_FROM covers.
-  cat > "$root/scripts/e2e/controller-exchange.sh" <<YAML
-#!/usr/bin/env bash
-pg_image=$REGISTRY@$NATS
-docker run -d "\$pg_image" postgres
-docker run --rm --entrypoint /bin/sh "\$image" -c true
-YAML
   # MODULE.bazel, which CI's reach names: one oci.pull, at a digest the rows hold, which the
   # loader below loads.
   cat > "$root/MODULE.bazel" <<YAML

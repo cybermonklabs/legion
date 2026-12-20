@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // seedStage3 is a project at Stage 3: one root in review whose Dispatch status write has failed
@@ -264,7 +265,7 @@ func seedTaskState(s *seeding) composition {
 			ArtifactID: "plan-tasks", Source: record.PlanSourceOwner,
 			GivenBy: s.token(cfg.Project, key, claim.RoleArchitect), GivenAt: now.Add(-time.Hour)}
 		tasks := []record.PlanTask{
-			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3, Rounds: 2}},
+			{Task: "a", Needs: []string{"b", "c", "d", "e"}, Merges: true, Counts: record.ReturnCounts{Pass: 3}},
 			{Task: "b"}, {Task: "c"}, {Task: "d"}, {Task: "e"},
 		}
 		steps := make([]record.PlanStep, 0, len(tasks)+1)
@@ -371,7 +372,7 @@ func seedTaskState(s *seeding) composition {
 		if err != nil {
 			return err
 		}
-		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger()).WriteIssue(ctx, tx, *recorded)
+		return workflow.New(s.records, workflow.Config{Project: cfg.Project}, quietLogger(), workflowtest.Core).WriteIssue(ctx, tx, *recorded)
 	})
 	s.in("the only task of "+single, func(ctx context.Context, tx pgx.Tx) error {
 		version := record.PlanVersion{Issue: single, Generation: generation, Source: record.PlanSourceDefault, GivenAt: now}
