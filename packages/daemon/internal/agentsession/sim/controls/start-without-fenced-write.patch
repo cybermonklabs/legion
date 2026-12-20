@@ -1,0 +1,21 @@
+--- a/packages/daemon/internal/agentsession/executor/executor.go
++++ b/packages/daemon/internal/agentsession/executor/executor.go
+@@ -299,9 +299,6 @@
+ 	}
+ 	s := e.session(r.Session)
+ 	defer s.mu.Unlock()
+-	if err := e.observe(s, r.Session, r.Epoch); err != nil {
+-		return err
+-	}
+ 	path := recordPath(e.cfg.Dir, r.Session, r.Call)
+ 	if rec, err := readRecord(path); err != nil {
+ 		return err
+@@ -343,7 +340,7 @@
+ 	})
+ 	if err == nil {
+ 		started.Epoch = r.Epoch
+-		_, err = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
++		_, _ = e.cfg.Log.Write(ctx, r.Session, r.Epoch, started)
+ 	}
+ 	if err != nil {
+ 		sup.abort(e.cfg.Grace)

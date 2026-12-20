@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -30,11 +31,24 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testLog writes each line it is given to the test's log.
-type testLog struct{ t testing.TB }
+// testLogger is a logger of warnings and errors into t's log. A connection or a gateway can log as
+// it closes after its test ended, when testing panics on a log call, so lines after the test's
+// cleanup are dropped.
+func testLogger(t testing.TB) *slog.Logger {
+	l := &testLog{t: t}
+	t.Cleanup(func() { l.done.Store(true) })
+	return slog.New(slog.NewTextHandler(l, &slog.HandlerOptions{Level: slog.LevelWarn}))
+}
 
-func (l testLog) Write(p []byte) (int, error) {
-	l.t.Log(strings.TrimRight(string(p), "\n"))
+type testLog struct {
+	t    testing.TB
+	done atomic.Bool
+}
+
+func (l *testLog) Write(p []byte) (int, error) {
+	if !l.done.Load() {
+		l.t.Log(strings.TrimRight(string(p), "\n"))
+	}
 	return len(p), nil
 }
 
@@ -491,8 +505,7 @@ type front struct {
 func newFront(t *testing.T, log *gatewayLog, executorName string) *front {
 	t.Helper()
 	ctx := testwait.Context(t)
-	logger := slog.New(slog.NewTextHandler(testLog{t}, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, Version: "sim", Logger: logger})
+	g, err := gateway.New(ctx, log, gateway.Options{Agent: "sim", Executor: executorName, Version: "sim", Logger: testLogger(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -518,6 +531,7 @@ func (f *front) dial() {
 	f.cancel = cancel
 	f.client = &acpClient{}
 	f.client.conn = acp.NewClientSideConnection(f.client, clientEnd, clientEnd)
+	f.client.conn.SetLogger(testLogger(f.t))
 	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
 	if err := req.ClientCapabilities.Meta.Set(gateway.Namespace, map[string]int{"version": gateway.ExtensionsVersion}); err != nil {
 		f.t.Fatal(err)
