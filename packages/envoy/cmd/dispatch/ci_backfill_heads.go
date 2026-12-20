@@ -86,7 +86,7 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead) (bool, 
 	if err != nil {
 		return false, err
 	}
-	return !head.Known || !head.Whole(), nil
+	return !head.Known, nil
 }
 
 // heldContexts are the status contexts the record holds at h, which its status list is read until
