@@ -194,9 +194,19 @@
 # before reopening its live view. `kill -USR2 <pid>` restarts only Oh My Pi the same way: a
 # SIGKILL, then `omp --resume <session file>` under the same id, done at `Oh My Pi restart
 # complete:`. Both also work with `--serve --plugins-from <rev>`.
+# `touch <evidence>/pi-clean-restart` restarts Oh My Pi as a pod's replacement stops its agent
+# instead: SIGTERM to omp alone, up to 30 s (a deployed pod's terminationGracePeriodSeconds) for
+# it to exit, then SIGKILL to what is left of its process group, as the kubelet sends once that
+# grace is over. The run then reads the transcript's last record, which on a clean exit is Oh My
+# Pi's session_exit record (#recordSessionExit, session/agent-session.ts at the pin, written once
+# the session holds an assistant reply or a call left pending), and resumes the session as the
+# kill path does. It is done at `Oh My Pi clean restart complete:`, which says how omp ended and
+# whether the transcript ends in session_exit, quoting that record or the record it ends in.
 # The run publishes no test events and runs no windows. Stop it with Ctrl-C or SIGTERM to the
-# script. Teardown stops every process and drops the database. Do not give --serve with
-# --disruptions, --expect-lost or --resume-plugins-from.
+# script. Teardown stops every process and drops the run's database, and with --pi-sql-session
+# that session's database too, once it has written that session's rows into the evidence
+# directory (below). Do not give --serve with --disruptions, --expect-lost or
+# --resume-plugins-from.
 # For a local RUM proof, give --serve all four DISPATCH_RUM_* settings and the loopback
 # DISPATCH_TEST_RUM_INTAKE_ORIGIN capture origin. Only the isolated Dispatch process gets these values.
 #
@@ -290,8 +300,13 @@
 # the banner names it, and the run writes conversation.json, as --conversation-fixtures does,
 # naming it as piSql (its id, row key, home, fifo, logs, database and DSN file) beside pi and cc,
 # and again after each restart. `touch <evidence>/pi-sql-restart` SIGKILLs it and resumes it under
-# the same id, done at `Oh My Pi on SQL restart complete:`. Teardown drops its database with
-# Dispatch's and removes the DSN file.
+# the same id, done at `Oh My Pi on SQL restart complete:`, and `touch
+# <evidence>/pi-sql-clean-restart` restarts it as pi-clean-restart restarts pi, reading the last
+# record from its row, done at `Oh My Pi on SQL clean restart complete:`. The session's rows go
+# with its database, so at teardown, once the session has stopped, the run writes what that
+# database still holds into sessions/pi-sql/ in the evidence directory, omp_session_files.jsonl
+# (each row with the session's whole stored text as `text`) and omp_session_leases.jsonl, before
+# it drops the database with Dispatch's and removes the DSN file.
 #
 # --codex-plugins-from <rev>[,<rev>...], which only --real-sessions takes, runs the one Codex
 # thread, in one Codex home with one plugin state directory, on several codex-envoy plugins in
@@ -322,7 +337,8 @@
 # Inputs (required ones refuse to start without them):
 #   LEGION_TEST_PG_DSN            required: a loopback Postgres with pgvector, as
 #                                 postgres://<user>@127.0.0.1:<port>/<db>?sslmode=disable; the run
-#                                 creates a database of its own there and drops it on exit
+#                                 creates a database of its own there and drops it on exit, and
+#                                 under --pi-sql-session a second one, Oh My Pi's sessions database
 #   SESSION_DELIVERY_MODEL_KEY_FILE  the model key's file (default /var/run/model-gateway-key/key,
 #                                 where every role pod mounts the model gateway's key); the run
 #                                 reads it into no variable it exports, hands it to Oh My Pi and
@@ -409,7 +425,8 @@
 # ANTHROPIC_BASE_URL when set, and Codex alone SESSION_DELIVERY_CODEX_MODEL_KEY. Only bunx gets
 # BUN_INSTALL_CACHE_DIR when set.
 # Everything started is stopped on exit by the pid it was started as, and the Codex session of
-# --real-sessions as codex-next stops it; the database is dropped; the evidence directory is kept.
+# --real-sessions as codex-next stops it; the run's databases are dropped, --pi-sql-session's after
+# its rows are written into the evidence directory; the evidence directory is kept.
 # Manual only, never CI: it needs a model provider.
 #
 # Exit status: 0 every count as expected and the order held (or, with --expect-lost, every named
@@ -555,8 +572,10 @@ if [[ -n "$serve" && -z "${DISPATCH_TEST_RUM_INTAKE_ORIGIN:+set}" &&
       -n "${DISPATCH_RUM_APPLICATION_ID:+set}${DISPATCH_RUM_CLIENT_TOKEN:+set}${DISPATCH_RUM_SITE:+set}${DISPATCH_RUM_ENV:+set}" ]]; then
   refuse "--serve with RUM settings requires DISPATCH_TEST_RUM_INTAKE_ORIGIN to keep telemetry on this machine"
 fi
-# conversation.json, for a browser driver: the conversation fixtures' stack writes it, and so does
-# --pi-sql-session's, whose driver finds the SQL-storage session there.
+# conversation.json, for a browser driver: the conversation fixtures' stack writes it for its own
+# driver, live-conversation.ts, and --pi-sql-session's writes it too, for a person or a browser
+# drive kept outside this repository (c-live-standard's step 5, run by hand or as a served Job),
+# which finds the SQL-storage session there as piSql; nothing in this repository reads that key.
 writes_manifest=""
 [[ -z "$conversation_fixtures$pi_sql_session" ]] || writes_manifest=1
 
@@ -681,7 +700,8 @@ done
 
 readonly held_port="$repo_root/scripts/e2e/lib/held-port.py"
 # lib/loopback-dsn.sh for run_database_url_env, the helper a proof that writes a PostgreSQL server
-# reads its caller's DSN with, and psql_env, which runs psql on that DSN by its variable's name,
+# reads its caller's DSN with, run_database_postgres_url_env, its URL form for --pi-sql-session,
+# and psql_env, which runs psql on that DSN by its variable's name,
 # lib/port-file.sh for read_port_file, which this proof's own await_port_file waits with, and
 # lib/report-port.sh for reported_port, which reads the port a process that bound port 0 itself
 # reported in its log. None of the three reads a variable of this shell. This proof sources no
@@ -712,42 +732,16 @@ database="session_delivery_$$_$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')"
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" "this run creates and force-drops a database there" || refuse "$database_url"
 # --pi-sql-session: the SQL-storage session's own database, read here for the same reason. Oh My
-# Pi hands the contents of its DSN file to `new SQL` (session-storage-config.ts at the pin), and
-# Bun's SQL client takes a URL, not the keyword/value string the rewrite gives, so pi_sql_url turns
-# that string, which libpq has read back, into a postgres:// URL with every value percent-encoded;
-# a keyword such a URL would not carry is refused rather than dropped. The string reaches python3
-# through its environment, and xtrace is off while either is in hand.
-readonly pi_sql_url_py='
-import os, re, sys, urllib.parse
-words = {key: re.sub(r"\\(.)", r"\1", value)
-         for key, value in re.findall(r"(\w+)=\x27((?:[^\x27\\]|\\.)*)\x27", os.environ["PI_SQL_CONNINFO"])}
-others = sorted(set(words) - {"host", "port", "user", "password", "dbname", "sslmode"})
-if others:
-    sys.exit("sets " + ", ".join(others) + ", which the postgres:// URL of the SQL-storage session does not carry")
-quote = lambda value: urllib.parse.quote(value, safe="")
-host = "[" + words["host"] + "]" if ":" in words["host"] else words["host"]
-user = quote(words["user"]) + (":" + quote(words["password"]) if "password" in words else "") + "@" if "user" in words else ""
-port = ":" + quote(words["port"]) if "port" in words else ""
-query = "?sslmode=" + quote(words["sslmode"]) if "sslmode" in words else ""
-print("postgres://" + user + host + port + "/" + quote(words["dbname"]) + query)
-'
-# pi_sql_url: replaces pi_sql_dsn, the connection string, with its postgres:// URL and returns 0,
-# or with python3's refusal and returns 1.
-pi_sql_url() {
-  local -
-  set +x
-  local out status=0
-  out=$(PI_SQL_CONNINFO=$pi_sql_dsn python3 -c "$pi_sql_url_py" 2>&1) || status=$?
-  pi_sql_dsn=$out
-  return "$status"
-}
+# Pi hands the contents of its DSN file to `new SQL` (session-storage-config.ts at the pin), which
+# takes a postgres:// URL and not the keyword/value string run_database_url_env gives, so
+# run_database_postgres_url_env (lib/loopback-dsn.sh) gives the URL, and refuses a DSN it cannot
+# carry.
 pi_sql_database=""
 pi_sql_dsn=""
 if [[ -n "$pi_sql_session" ]]; then
   pi_sql_database="${database}_omp_sessions"
-  run_database_url_env pi_sql_dsn LEGION_TEST_PG_DSN "$pi_sql_database" "this run creates and force-drops a sessions database there" ||
-    refuse "$pi_sql_dsn"
-  pi_sql_url || refuse "LEGION_TEST_PG_DSN $pi_sql_dsn"
+  run_database_postgres_url_env pi_sql_dsn LEGION_TEST_PG_DSN "$pi_sql_database" \
+    "this run creates and force-drops a sessions database there" || refuse "$pi_sql_dsn"
 fi
 work=${SESSION_DELIVERY_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/$me.XXXXXXXX")}
 mkdir -p "$work/logs" "$work/bin" "$work/sessions" "$work/ports"
@@ -816,6 +810,32 @@ drop_database() {
   printf '%s: could not drop database %s\n' "$me" "$1" >&2
   return 1
 }
+# The whole stored text of the session row t of the SQL-storage session's database: the row's
+# content, then its omp_session_files_parts in start_offset order, as
+# packages/daemon/internal/ompsessions reads a session back.
+readonly pi_sql_text="t.content || coalesce((select string_agg(p.content, '' order by p.start_offset)
+  from omp_session_files_parts p where p.path = t.path), '')"
+# pi_sql_psql QUERY: QUERY's rows, unaligned, from the SQL-storage session's database.
+pi_sql_psql() {
+  PGCONNECT_TIMEOUT=5 PGOPTIONS='-c statement_timeout=30000' \
+    psql_env LEGION_TEST_PG_DSN -X -q -At -v ON_ERROR_STOP=1 -c "\\c \"$pi_sql_database\"" -c "$1"
+}
+# keep_pi_sql_rows: what the SQL-storage session's database still holds once the session has
+# stopped, written into the evidence directory before cleanup drops the database, so a reading
+# keeps it: sessions/pi-sql/omp_session_files.jsonl, one JSON line per row, its content replaced by
+# the session's whole stored text (`text`, pi_sql_text), and sessions/pi-sql/omp_session_leases.jsonl,
+# one line per lease row.
+keep_pi_sql_rows() {
+  local table query
+  for table in omp_session_files omp_session_leases; do
+    query="select to_jsonb(t) from $table t order by t.session_id"
+    [[ "$table" == omp_session_leases ]] ||
+      query="select (to_jsonb(t) - 'content') || jsonb_build_object('text', $pi_sql_text) from omp_session_files t order by t.path"
+    pi_sql_psql "$query" >"$work/sessions/pi-sql/$table.jsonl" 2>>"$work/logs/pi-sql-rows.log" ||
+      printf '%s: could not keep the %s rows of database %s; see %s\n' "$me" "$table" "$pi_sql_database" \
+        "$work/logs/pi-sql-rows.log" >&2
+  done
+}
 cleanup() {
   local status=$? label
   trap - EXIT
@@ -840,7 +860,10 @@ cleanup() {
   if [[ -n "$database_created" ]] && ! drop_database "$database"; then
     [[ -z "$conversation_fixtures" ]] || status=2
   fi
-  [[ -z "$pi_sql_database_created" ]] || drop_database "$pi_sql_database"
+  if [[ -n "$pi_sql_database_created" ]]; then
+    keep_pi_sql_rows
+    drop_database "$pi_sql_database"
+  fi
   printf '%s: evidence kept in %s\n' "$me" "$work"
   exit "$status"
 }
@@ -2168,14 +2191,60 @@ pi_setting() {
   { (cd "${home[$1]}/cwd" && isolated_exec "" HOME="${home[$1]}/home" TMPDIR="${home[$1]}/tmp" -- \
     "$omp" config get "$2" --json) 2>/dev/null | jq -r '.value' 2>/dev/null; } || printf 'unread'
 }
-# restart_omp LABEL NAME: SIGKILLs the Oh My Pi session LABEL and resumes it from its transcript
-# under the same id, back once the listener holds a registration of the resumed process; NAME is
-# how a failure calls the session.
+# clean_stop_omp LABEL: stops the Oh My Pi session LABEL as a pod's replacement stops its agent:
+# SIGTERM to omp alone, then up to 30 s, a deployed pod's terminationGracePeriodSeconds (the
+# sandbox runtime's golden manifests), for it to exit, then SIGKILL to what is left of its process
+# group, as the kubelet sends once that grace is over. Sets clean_stop to how omp ended.
+clean_stop_omp() {
+  local label=$1 p=${pid[$1]} started=$SECONDS status=0
+  kill -TERM "$p" 2>/dev/null || true
+  while running "$p" && ((SECONDS - started < 30)); do sleep 0.2; done
+  if running "$p"; then
+    clean_stop="did not exit within 30 s of its SIGTERM and was SIGKILLed"
+    kill -KILL "$p" 2>/dev/null || true
+    wait "$p" 2>/dev/null || true
+  else
+    wait "$p" 2>/dev/null || status=$?
+    clean_stop="exited with status $status $((SECONDS - started)) s after its SIGTERM"
+  fi
+  kill -KILL -- "-$p" 2>/dev/null || true
+  unset "pid[$label]"
+}
+# exit_record LABEL: prints whether the Oh My Pi session LABEL's stored transcript (its file for
+# pi, its row's pi_sql_text for pi-sql) ends in the session_exit record Oh My Pi appends as it
+# exits (#recordSessionExit, session/agent-session.ts at the pin), quoting that record's data, or
+# else the record it ends in; returns 1 for the latter.
+exit_record() {
+  local last=""
+  if [[ "$1" == pi-sql ]]; then
+    last=$(pi_sql_psql "select $pi_sql_text from omp_session_files t where t.path = '${transcript[pi-sql]//\'/\'\'}'" |
+      grep -v '^$' | tail -n 1) || true
+  else
+    last=$(grep -v '^$' "${transcript[$1]}" | tail -n 1) || true
+  fi
+  if jq -e '.type == "custom" and .customType == "session_exit"' >/dev/null 2>&1 <<<"$last"; then
+    printf 'its transcript ends in session_exit %s\n' "$(jq -c .data <<<"$last")"
+    return 0
+  fi
+  local seen
+  seen=$(jq -ce '{type, customType}' <<<"$last" 2>/dev/null) || seen="none it can read"
+  printf 'its transcript does not end in session_exit: its last record is %s\n' "$seen"
+  return 1
+}
+# restart_omp LABEL NAME [clean]: restarts the Oh My Pi session LABEL and resumes it from its
+# transcript under the same id, back once the listener holds a registration of the resumed
+# process; NAME is how a failure calls the session. It SIGKILLs the session, or with `clean` stops
+# it as clean_stop_omp does and sets exit_seen to what exit_record read once omp had ended.
 restart_omp() {
   local label=$1 previous
   previous=$(instance_id "$label") ||
     fail "could not read the client instance ID for $2 session ${sid[$label]}"
-  kill_label "$label" KILL
+  if [[ "${3:-}" == clean ]]; then
+    clean_stop_omp "$label"
+    exit_seen=$(exit_record "$label") || true
+  else
+    kill_label "$label" KILL
+  fi
   close_fd "$label"
   start_omp "$label" "${transcript[$label]}"
   await "$label" "$(err_log "$label")" 300 instance_id "$label" "$previous"
@@ -2256,9 +2325,17 @@ if [[ -n "$serve" ]]; then
     printf 'restart Claude Code  kill -USR1 %s\n' "$$"
   fi
   printf 'restart Oh My Pi     kill -USR2 %s\n' "$$"
-  [[ -z "$pi_sql_session" ]] ||
+  printf 'clean restart        touch %s: SIGTERM, not SIGKILL, done at the note\n' "$work/pi-clean-restart"
+  printf '                     Oh My Pi clean restart complete:\n'
+  if [[ -n "$pi_sql_session" ]]; then
     printf 'restart SQL Oh My Pi touch %s, done at the note Oh My Pi on SQL restart complete:\n' "$work/pi-sql-restart"
-  printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and drops the database\n' "$$"
+    printf 'clean restart SQL    touch %s: SIGTERM, not SIGKILL, done at the note\n' "$work/pi-sql-clean-restart"
+    printf '                     Oh My Pi on SQL clean restart complete:\n'
+  fi
+  teardown_drops="drops the database"
+  [[ -z "$pi_sql_session" ]] ||
+    teardown_drops="drops both databases, the SQL session's rows first written into $work/sessions/pi-sql"
+  printf 'stop it with         Ctrl-C, or kill %s: the teardown stops every process and %s\n' "$$" "$teardown_drops"
   note "serving; this run publishes nothing and judges nothing until it is stopped"
   while true; do
     if ((restart_cc_requested)) && [[ -n "$no_session_persistence" ]]; then
@@ -2292,6 +2369,18 @@ if [[ -n "$serve" ]]; then
       restart_omp pi-sql "Oh My Pi on SQL storage"
       write_manifest
       note "Oh My Pi on SQL restart complete: session ${sid[pi-sql]} registered again (omp pid ${pid[pi-sql]})"
+    fi
+    if [[ -e "$work/pi-clean-restart" ]]; then
+      rm -f -- "$work/pi-clean-restart"
+      restart_omp pi "Oh My Pi" clean
+      [[ -z "$writes_manifest" ]] || write_manifest
+      note "Oh My Pi clean restart complete: session ${sid[pi]} registered again (omp pid ${pid[pi]}); the omp before it ${clean_stop}, and ${exit_seen}"
+    fi
+    if [[ -n "$pi_sql_session" && -e "$work/pi-sql-clean-restart" ]]; then
+      rm -f -- "$work/pi-sql-clean-restart"
+      restart_omp pi-sql "Oh My Pi on SQL storage" clean
+      write_manifest
+      note "Oh My Pi on SQL clean restart complete: session ${sid[pi-sql]} registered again (omp pid ${pid[pi-sql]}); the omp before it ${clean_stop}, and ${exit_seen}"
     fi
     if [[ -n "$real_sessions" && -e "$work/codex-next" ]]; then
       rm -f -- "$work/codex-next"

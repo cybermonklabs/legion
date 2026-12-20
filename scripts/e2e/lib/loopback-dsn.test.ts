@@ -10,12 +10,15 @@ import {
 import { join } from "node:path";
 import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { SQL } from "bun";
 
 // loopback-dsn.py's tests: the helper reads each DSN with the real libpq of this host, so every
 // case asserts the answer libpq gave the helper rather than a pattern of the DSN's text. The
 // next block drives lib/loopback-dsn.sh's run_database_url, which the proofs call and lib/rig.sh
-// sources, and pins the connection string it answers with. A host with no python3 fails them,
-// naming it; a host with no libpq skips them naming it, and fails them so under GITHUB_ACTIONS.
+// sources, and pins the connection string it answers with, and the block after it drives
+// run_database_postgres_url_env, the --url mode, and pins the URL. A host with no python3 fails
+// them, naming it; a host with no libpq skips them naming it, and fails them so under
+// GITHUB_ACTIONS.
 // The helper trace block runs lib/loopback-dsn.sh's helpers under `set -x` over stand-ins for
 // python3 and psql, and reads where the trace holds the DSN.
 
@@ -396,6 +399,100 @@ host.describe("lib/loopback-dsn.sh's run_database_url names the run's own databa
   });
 });
 
+/** The shell a URL case runs: lib/loopback-dsn.sh sourced, and its run_database_postgres_url_env
+ *  called as envoy-session-delivery.sh calls it, on the DSN in `variable`. $1 is the checkout, $2
+ *  the variable's name, $3 the database and $4 WHAT. */
+const urlRig = `set -euo pipefail
+. "$1/scripts/e2e/lib/loopback-dsn.sh"
+run_database_postgres_url_env url "$2" "$3" "$4" || { printf '%s\\n' "$url" >&2; exit 1; }
+printf '%s\\n' "$url"
+`;
+
+/** What run_database_postgres_url_env answered for dsn and database: its exit status, the URL it
+ *  assigned, and the line it failed with. */
+function postgresUrl(
+  dsn: string,
+  database: string
+): { code: number; url: string; refusal: string } {
+  const run = Bun.spawnSync(["bash", "-c", urlRig, "url", root, variable, database, what], {
+    env: { ...process.env, [variable]: dsn },
+    stderr: "pipe",
+    stdout: "pipe",
+  });
+  return {
+    code: run.exitCode,
+    url: run.stdout.toString().trim(),
+    refusal: run.stderr.toString().trim(),
+  };
+}
+
+// The URL goes to Bun's SQL client, which Oh My Pi opens its SQL session storage with, so each
+// accepted row also checks that client reads every value back; the helper has already read the
+// URL back with libpq. Each refused row carries the password, which no refusal may print.
+host.describe(
+  "lib/loopback-dsn.sh's run_database_postgres_url_env gives the run's database as a URL",
+  () => {
+    test("the DSN a run is given becomes a URL naming that database", () => {
+      const answer = postgresUrl(
+        "postgres://legion_test@127.0.0.1:5433/postgres?sslmode=disable",
+        "session_delivery_1_omp_sessions"
+      );
+      expect(answer).toEqual({
+        code: 0,
+        url: "postgres://legion_test@127.0.0.1:5433/session_delivery_1_omp_sessions?sslmode=disable",
+        refusal: "",
+      });
+      const read = new SQL(answer.url).options;
+      expect([read.username, read.port, read.database]).toEqual([
+        "legion_test",
+        5433,
+        "session_delivery_1_omp_sessions",
+      ]);
+    });
+
+    test("a user, a password and a database that need it are percent-encoded, on ::1", () => {
+      const encoded = "p%3A%2F%40q%27x";
+      const answer = postgresUrl(`postgres://u%40x:${encoded}@[::1]:5433/db`, "d b");
+      expect(answer).toEqual({
+        code: 0,
+        url: `postgres://u%40x:${encoded}@[::1]:5433/d%20b`,
+        refusal: "",
+      });
+      const read = new SQL(answer.url).options;
+      expect([read.username, read.password, read.port, read.database]).toEqual([
+        "u@x",
+        "p:/@q'x",
+        5433,
+        "d b",
+      ]);
+    });
+
+    const refused: [string, string, string][] = [
+      [
+        "a password with no user",
+        `host=127.0.0.1 password=${password} dbname=db`,
+        "sets a password and no user, and a postgres:// URL holds a password only after a user name",
+      ],
+      [
+        "a keyword the URL does not carry",
+        `postgres://u:${password}@127.0.0.1:5433/db?application_name=proof`,
+        "sets application_name, which a postgres:// URL of the run's database does not carry",
+      ],
+      [
+        "a port that is no number",
+        `postgres://u:${password}@localhost:5432@10.1.2.3/db`,
+        "gives a port that is no number, which a postgres:// URL does not carry",
+      ],
+    ];
+    for (const [name, dsn, refusal] of refused) {
+      test(`${name} is refused by name, and no URL or password is printed`, () => {
+        const answer = postgresUrl(dsn, "db_1");
+        expect(answer).toEqual({ code: 1, url: "", refusal: `${variable} ${refusal}` });
+      });
+    }
+  }
+);
+
 /** The shell a traced case runs: the lib sourced, then the case's CALL under `set -x`, with the
  *  DSN in the environment as `variable` and stand-ins for python3 and psql first on PATH. $1 is
  *  the checkout, and $2 the call. */
@@ -444,6 +541,10 @@ describe("lib/loopback-dsn.sh's helpers trace no DSN of their own", () => {
   const byName: [string, string][] = [
     ["require_loopback_env", `require_loopback_env answer ${variable} "${what}"`],
     ["run_database_url_env", `run_database_url_env answer ${variable} ppd_1 "${what}"`],
+    [
+      "run_database_postgres_url_env",
+      `run_database_postgres_url_env answer ${variable} ppd_1 "${what}"`,
+    ],
   ];
   for (const [name, call] of byName) {
     test(`${name} reads the DSN by its variable's name, and the trace holds none of it`, () => {

@@ -4,6 +4,7 @@
 usage:
   loopback-dsn.py NAME WHAT
   loopback-dsn.py NAME WHAT --dbname DATABASE
+  loopback-dsn.py NAME WHAT --url DATABASE
 
 NAME is the environment variable that holds the DSN. WHAT is what the run does on that server,
 in a few words, and a refusal that is about the host ends with it. The DSN is read from the
@@ -37,6 +38,13 @@ a line break in a string the caller writes into a file, and a byte that is no UT
 surrogate (U+DCFF for the byte 0xFF) that no file can carry back to psql. A refusal names the
 database, the host, and every keyword libpq does not read back as the DSN sets it.
 
+`--url DATABASE` prints the same connection as a `postgres://` URL, for a client that takes no
+keyword/value string: Bun's SQL client, to which Oh My Pi hands the contents of its
+OMP_SESSION_SQL_DSN_FILE. It refuses what `--dbname` refuses, a keyword such a URL does not carry
+(it carries host, port, user, password, dbname and sslmode), a password with no user name, which a
+URL holds only after one, and a port that is no number. Every other value is percent-encoded, and
+libpq reads the URL back before the helper prints it, as it reads back the `--dbname` string.
+
 libpq's own parser reads the DSN (PQconninfoParse, through ctypes), because a shell pattern and
 libpq disagree about which text is the host:
 
@@ -61,11 +69,15 @@ import ctypes
 import ctypes.util
 import os
 import sys
+import urllib.parse
 
 USAGE = __doc__.split("\n\n", 2)[1]
 
 #: The three host names this helper accepts.
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+#: The keywords the --url mode writes into a postgres:// URL; it refuses every other one.
+URL_KEYWORDS = ("dbname", "host", "password", "port", "sslmode", "user")
 
 
 class Refusal(Exception):
@@ -216,10 +228,45 @@ def host_and_keywords(dsn, what):
     return host, read
 
 
-def rewritten(dsn, what, database):
-    """Return the connection string that names database on the host dsn names, or raise the
-    Refusal it earns. libpq reads the string back: the check is libpq's answer, not the rebuild.
+def postgres_url(host, want):
+    """Return the postgres:// URL of the keywords want holds, on host, every value
+    percent-encoded, or raise the Refusal for a keyword such a URL does not carry or for a
+    password with no user name, which a URL holds only after one."""
+    others = sorted(set(want) - set(URL_KEYWORDS))
+    if others:
+        raise Refusal(
+            f"sets {', '.join(others)}, which a postgres:// URL of the run's database does not"
+            " carry"
+        )
+    if "password" in want and "user" not in want:
+        raise Refusal(
+            "sets a password and no user, and a postgres:// URL holds a password only after a"
+            " user name"
+        )
+    port = want.get("port", "0")
+    if not (port.isascii() and port.isdigit()):
+        raise Refusal("gives a port that is no number, which a postgres:// URL does not carry")
+
+    def encoded(value):
+        return urllib.parse.quote(value, safe="")
+
+    userinfo = ""
+    if "user" in want:
+        secret = f":{encoded(want['password'])}" if "password" in want else ""
+        userinfo = f"{encoded(want['user'])}{secret}@"
+    authority = f"[{host}]" if ":" in host else host
+    if "port" in want:
+        authority += f":{port}"
+    query = f"?sslmode={encoded(want['sslmode'])}" if "sslmode" in want else ""
+    return f"postgres://{userinfo}{authority}/{encoded(want['dbname'])}{query}"
+
+
+def rewritten(dsn, what, database, url=False):
+    """Return the connection string, or with url the postgres:// URL, that names database on the
+    host dsn names, or raise the Refusal it earns. libpq reads what it returns back: the check is
+    libpq's answer, not the rebuild.
     """
+    kind, short = ("URL", "URL") if url else ("connection string", "string")
     host, read = host_and_keywords(dsn, what)
     # Every value the DSN sets reaches the rebuilt string, and libpq decodes a percent sign, so
     # a value can hold a character that does not print where the DSN's own text holds none.
@@ -228,17 +275,17 @@ def rewritten(dsn, what, database):
         if code is not None:
             raise Refusal(
                 f"gives {keyword} U+{code:04X}, a character that does not print: it reaches the"
-                " rewritten connection string, where a caller writes that string into a file,"
+                f" rewritten {kind}, where a caller writes that {short} into a file,"
                 " and this refusal prints no value that holds one"
             )
     want = dict(read, dbname=database)
-    string = connection_string(want)
+    string = postgres_url(host, want) if url else connection_string(want)
     got = parsed(libpq(), string.encode("utf-8", "surrogateescape"))
     lost = sorted(keyword for keyword in want if got.get(keyword) != want[keyword])
     if lost:
         raise Refusal(
             f"cannot be rewritten to name the database {shown(database)} on the host {host}:"
-            f" the rewritten connection string loses what the DSN sets for {', '.join(lost)}"
+            f" the rewritten {kind} loses what the DSN sets for {', '.join(lost)}"
         )
     return string
 
@@ -248,8 +295,8 @@ def main(argv):
         print(__doc__, end="")
         return 0
     mode, database, rest = "host", "", argv
-    if len(argv) == 4 and argv[2] == "--dbname" and argv[3] != "":
-        mode, database, rest = "dbname", argv[3], argv[:2]
+    if len(argv) == 4 and argv[2] in ("--dbname", "--url") and argv[3] != "":
+        mode, database, rest = argv[2][2:], argv[3], argv[:2]
     if len(rest) != 2:
         print(USAGE, file=sys.stderr)
         return 2
@@ -259,10 +306,10 @@ def main(argv):
         print(f"{name} is not set", file=sys.stderr)
         return 1
     try:
-        if mode == "dbname":
-            print(rewritten(dsn, what, database))
-        else:
+        if mode == "host":
             print(host_and_keywords(dsn, what)[0])
+        else:
+            print(rewritten(dsn, what, database, url=mode == "url"))
     except Refusal as refusal:
         print(f"{name} {refusal}", file=sys.stderr)
         return 1

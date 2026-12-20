@@ -14,11 +14,14 @@
 # itself (`local -`), as lib/process-tree.sh's names_dir does for its environment read, so
 # a run under `bash -x` traces no password from inside them. A caller's own line that passes a DSN
 # still carries it into the trace. So a caller whose DSN is the value of NAME itself, `"$NAME"` at
-# the call, passes NAME alone, to require_loopback_env, run_database_url_env or psql_env. A caller
-# that keeps the DSN or a connection string in a variable of its own traces it wherever it expands
-# that variable, unless the shell's xtrace is off there: envoy-session-delivery.sh and
-# dispatch-session-settings.sh hand Dispatch the string run_database_url_env gave them from a
-# subshell that turns xtrace off first.
+# the call, passes NAME alone, to require_loopback_env, run_database_url_env,
+# run_database_postgres_url_env or psql_env. A caller that keeps the DSN or a connection string in
+# a variable of its own traces it wherever it expands that variable, unless the shell's xtrace is
+# off there: envoy-session-delivery.sh and dispatch-session-settings.sh hand Dispatch the string
+# run_database_url_env gave them from a subshell that turns xtrace off first, and
+# envoy-session-delivery.sh --pi-sql-session writes the URL run_database_postgres_url_env gave it
+# for its second database, Oh My Pi's sessions database, into Oh My Pi's DSN file from such a
+# subshell too.
 
 # require_loopback_dsn VAR NAME DSN WHAT assigns VAR the host libpq reads from DSN, which is
 # 127.0.0.1, localhost or ::1, and returns 0. For a DSN the guard refuses it assigns VAR the
@@ -157,6 +160,16 @@ run_database_url_env() {
   run_database_url "$1" "$2" "${!2-}" "$3" "$4"
 }
 
+# run_database_postgres_url_env VAR NAME DATABASE WHAT is run_database_url_env, but assigns VAR the
+# connection as a postgres:// URL (lib/loopback-dsn.py --url), for a client that takes no
+# keyword/value string: Bun's SQL client, which Oh My Pi opens its SQL session storage with. It
+# refuses what run_database_url_env refuses, and a DSN the URL cannot carry, which the helper names.
+run_database_postgres_url_env() {
+  local -
+  set +x
+  _loopback_dsn "$1" "$2" "${!2-}" "$4" --url "$3"
+}
+
 # psql_env NAME ARG… runs psql on the DSN the variable NAME holds, with ARG… after it, and
 # returns psql's status. It gives psql the URL without its password as an argument and the password
 # in PGPASSWORD, so no process argument holds it. The DSN is read here rather than at the call, for
@@ -233,11 +246,11 @@ end
     -c "$reset_sql" >/dev/null
 }
 
-# _loopback_dsn VAR NAME DSN WHAT [--dbname DATABASE] assigns VAR what lib/loopback-dsn.py
-# printed for the DSN, which is the host, the rebuilt connection string or the one refusal line,
-# and returns that helper's own status. require_loopback_dsn and run_database_url share this one
-# call to it. The locals' names are ones no caller passes: printf -v would otherwise assign the
-# local.
+# _loopback_dsn VAR NAME DSN WHAT [--dbname|--url DATABASE] assigns VAR what lib/loopback-dsn.py
+# printed for the DSN, which is the host, the rebuilt connection string or URL, or the one refusal
+# line, and returns that helper's own status. require_loopback_dsn, run_database_url and
+# run_database_postgres_url_env share this one call to it. The locals' names are ones no caller
+# passes: printf -v would otherwise assign the local.
 #
 # The DSN goes to the helper through the environment of this command substitution's own subshell.
 # `env NAME=$DSN python3 …` would put the password in env(1)'s argument list, which
