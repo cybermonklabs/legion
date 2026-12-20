@@ -1099,7 +1099,10 @@ func keepRoleMessageFrom(parent context.Context, cfg listenerDeliveryHandlerConf
 // or when that second send is lost too; then the keep publishes it again under the same id once the
 // connection is back, within ctx (bus.Reconnected). Either way it reads back the copy a duplicate
 // names. Every other failure, of a publish or a read, and a chain that runs out of ctx, is a keep
-// that failed.
+// that failed. Once the stream has refused a send under the current id as in process, every later
+// failure under that id wraps errEarlierAttemptInProcess, also one after the keep publishes again on
+// a reconnect: that earlier publish may still be stored. The read of a duplicate that moves the keep
+// to its next link settles the id, so the next link starts with no such refusal.
 //
 // A duplicate is a repeat unless an unanswered send under the same id may have stored the copy
 // (bus.ErrUnacknowledged, or a Resent answer: the bus's second send or publishPastInProcess's) and
@@ -1134,7 +1137,14 @@ func storeKeptRoleCopyFrom(ctx context.Context, cfg listenerDeliveryHandlerConfi
 	// ownSend records whether an unanswered send under msgID may have stored this keep's copy,
 	// so a later failure still says maybe stored and a duplicate is read back as possibly its own.
 	ownSend := pending != ""
+	// inProcess records that the stream refused a send under msgID as in process
+	// (earlierAttemptInProcess). It stays apart from ownSend: the earlier publish may be another
+	// sender's, so it neither makes a duplicate this keep's own nor says a send of it went unanswered.
+	inProcess := false
 	fail := func(err error) error {
+		if inProcess && !earlierAttemptInProcess(err) {
+			err = fmt.Errorf("%w: %w", errEarlierAttemptInProcess, err)
+		}
 		if ownSend && !mayHaveStored(err) {
 			err = fmt.Errorf("%w: %w", bus.ErrUnacknowledged, err)
 		}
@@ -1152,6 +1162,7 @@ func storeKeptRoleCopyFrom(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			return publish(ctx, subject, item, msgID, keep)
 		})
 		ownSend = ownSend || ack.Resent || mayHaveStored(err)
+		inProcess = inProcess || earlierAttemptInProcess(err)
 		if bus.Reconnected(ctx, err) {
 			continue
 		}
@@ -1173,6 +1184,7 @@ func storeKeptRoleCopyFrom(ctx context.Context, cfg listenerDeliveryHandlerConfi
 			return held, true, nil
 		}
 		msgID = first + ":after:" + strconv.FormatUint(ack.Sequence, 10)
+		inProcess = false
 	}
 }
 
