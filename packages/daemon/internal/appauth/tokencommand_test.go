@@ -1269,9 +1269,9 @@ func TestTokenModeCloseEndsARunningCommand(t *testing.T) {
 }
 
 // The command is told the owner whose installation token the daemon wants and whether it wants
-// a read-only one, and nothing else: an operator's command maps those onto --target and the read
-// profile's name. It is told no repository, since the token reaches every repository the
-// installation holds.
+// a read-only one: an operator's command maps those onto --target and the read profile's name.
+// It is also told the repositories the token names (LEGION_GITHUB_REPOSITORY), which the tests
+// of the command's environment read; this fake records the owner and the flag alone.
 func TestTokenModeTellsTheCommandTheOwnerAndTheReadOnlyFlag(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	broker := newFakeBroker(t, []string{"acme"}, now.Add(time.Hour))

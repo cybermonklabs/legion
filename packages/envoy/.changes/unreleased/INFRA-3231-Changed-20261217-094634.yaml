@@ -7,10 +7,10 @@ body: |-
   and what it did not use goes back to the deployment's limiter and the group's ceiling at once,
   so a call waiting on them starts at that moment. A call that used more than it reserved takes
   the rest as debt, which the calls after it wait out. A call the provider reported no usage for,
-  such as one whose stream broke, keeps its whole reservation, and so does each call of the
-  answerer. A call whose wait for the refill alone would pass its 120 s bound is still refused at
-  once, as before, though the first calls' refunds might serve it sooner: with a ceiling of 200,000
-  tokens a minute, about the 16th to 18th Define of a burst sent at once is refused.
+  such as one whose stream broke, keeps its whole reservation. A call whose wait for the refill
+  alone would pass its 120 s bound is still refused at once, as before, though the first calls'
+  refunds might serve it sooner: with a ceiling of 200,000 tokens a minute, about the 16th to 18th
+  Define of a burst sent at once is refused.
 time: 2026-12-17T09:46:34Z
 custom:
     Issue: INFRA-3231

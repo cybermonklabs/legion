@@ -595,6 +595,12 @@
 // also refreshes affected issue reads and listings, including work that had the priority or has
 // none.
 //
+// Each write of an access group appends access_group.changed (access.PutGroup, access.DeleteGroup).
+// The payload contains only name and change. The change is created, updated or deleted. The event
+// has no issue or project owner. It has null issue_key, empty project and zero seq. It sends no
+// wake or NATS subject. The dashboard reads every question map again, as it does on
+// project.access_changed.
+//
 // github_repository.invalidated carries repository_ids and every_repository. The delivery intake
 // appends it as the system actor github-events, in the transaction that applies a verified GitHub
 // authority event naming repositories by numeric id or naming every repository. A delivery applied
