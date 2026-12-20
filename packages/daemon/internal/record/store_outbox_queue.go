@@ -522,6 +522,23 @@ func (s *Postgres) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, statu
 	return nil
 }
 
+// DropEndedCorePoints deletes the core_point rows of project that core asked for obligation, that
+// no lane has leased and that this build can read (outboxread.LockReadable).
+func (s *Postgres) DropEndedCorePoints(ctx context.Context, tx pgx.Tx, project, core string, obligation ObligationRef) error {
+	const points = `kind = $1 and project = $2 and lease_until is null
+		and payload @> jsonb_build_object('core', $3::text, 'obligation', jsonb_build_object('kind', $4::text, 'subject', $5::text, 'episode', $6::bigint))`
+	args := []any{string(OutboxKindCorePoint), project, core, obligation.Kind, obligation.Subject, obligation.Episode}
+	locked, err := outboxread.LockReadable(ctx, tx, points, args...)
+	if err != nil {
+		return fmt.Errorf("drop the points of ended obligation %s/%s episode %d: %w", obligation.Kind, obligation.Subject, obligation.Episode, err)
+	}
+	if _, err := tx.Exec(ctx, "delete from outbox where "+points+" and outbox.id = any($7) and "+string(outboxReadable),
+		append(args, locked.IDs)...); err != nil {
+		return fmt.Errorf("drop the points of ended obligation %s/%s episode %d: %w", obligation.Kind, obligation.Subject, obligation.Episode, err)
+	}
+	return nil
+}
+
 // DropOutboxRow deletes row where this build can read it (outboxread.LockReadable), and answers
 // whether it did.
 func (s *Postgres) DropOutboxRow(ctx context.Context, tx pgx.Tx, row OutboxRow) (bool, error) {
