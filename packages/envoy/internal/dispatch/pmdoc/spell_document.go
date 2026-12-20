@@ -40,7 +40,7 @@ func newDocumentSpeller(doc *Node, spanCells int, recordLayout bool) *documentSp
 
 func (s *documentSpeller) newBlocks() {
 	for index, block := range s.doc.Children {
-		if holdsCandidate(block) {
+		if HoldsCandidate(block) {
 			s.blocks[index] = newBlockSpeller(block, index == 0)
 		}
 	}

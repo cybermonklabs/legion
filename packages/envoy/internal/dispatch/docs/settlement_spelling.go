@@ -26,9 +26,13 @@ const settlementSpellingRounds = 2
 // nothing, and the settlement versions the read's spelling within the byte bound, the tree
 // unchanged (capped, cappedSpelling).
 // A round that finds a commit landed after the state it read writes nothing and starts again from a
-// read. After settlementSpellingRounds rounds whose following read still holds a loss, the
-// settlement defers: it versions nothing, commits the repairs it wrote, leaves the document owing a
-// settlement and arms one once it has committed (commitVersion).
+// read. A read after a repair that holds the very tree the repair wrote, where the repair's bytes
+// read back as that tree, is versioned in the spelling the repair wrote and spelled no more:
+// spelled again, its blocks that the stored version does not hold would start at their first
+// choice, and could lose where that spelling did not. After settlementSpellingRounds rounds whose
+// following read still holds a loss, the settlement defers: it versions nothing, commits the
+// repairs it wrote, leaves the document owing a settlement and arms one once it has committed
+// (commitVersion).
 func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) (settlementRead, error) {
 	s, room, tx, ledger := st.service, st.room, st.tx, st.ledger
 	for round := 0; ; round++ {
@@ -65,7 +69,9 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 			if err := s.srv.BroadcastUpdate(ctx, room, update); err != nil {
 				return read, fmt.Errorf("broadcast a document's spelling: %w", err)
 			}
-			st.repaired = append(st.repaired, repair.written...)
+			if repair.wrote != nil {
+				st.repaired = append(st.repaired, repair.wrote.Losses...)
+			}
 		}
 		if read, err = s.readSettlementTree(st.state, st.doc, room, s.afterSettleAuthorsTake, true); err != nil {
 			return read, err
@@ -74,6 +80,12 @@ func (st *settlement) repairSpellings(ctx context.Context, read settlementRead) 
 			return read, fmt.Errorf("store the room's updates through the settlement's spelled read: %w", err)
 		}
 		st.versioned = read.tree
+		if wrote := repair.wrote; wrote != nil && wrote.ReadBack.Tree != nil &&
+			read.tree.EqualWithBlockIDs(wrote.Tree) && read.tree.Equal(wrote.ReadBack.Tree) {
+			spelling := *wrote
+			spelling.Tree, spelling.Losses = read.tree, nil
+			st.repairedRead = &spelling
+		}
 	}
 }
 
@@ -88,8 +100,16 @@ func settlementSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 }
 
 // spelling is settlementSpelling of tree, spelled once in this settlement: a tree it spelled
-// already, unchanged, is given that spelling again (pmdoc.Spellings).
+// already, unchanged, is given that spelling again (pmdoc.Spellings), and the read that holds the
+// tree a repair wrote is given that repair's spelling (repairSpellings). Every other tree starts at
+// the latest version's spelling of each block that version holds unchanged (storedSeeds).
 func (st *settlement) spelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	if st.repairedRead != nil && tree == st.repairedRead.Tree {
+		return *st.repairedRead, nil
+	}
+	if err := st.seeds.seed(tree); err != nil {
+		return pmdoc.DocumentSpelling{}, err
+	}
 	spelled := st.spellings.Spelled()
 	spelling, err := st.spellings.Spell(settlementForm, tree)
 	if st.spellings.Spelled() > spelled {
@@ -130,11 +150,12 @@ func cappedSpelling(tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 }
 
 // spellingRepair is what one round of a settlement's spelling repair (repairSpelling) did: wrote
-// the repair (written, its losses), skipped it because the room's encode with it would pass the
-// decode cap (capped), or wrote nothing, for a commit after the log opened or for nothing to repair.
+// the repair (wrote, the spelling it wrote, its losses among it), skipped it because the room's
+// encode with it would pass the decode cap (capped), or wrote nothing, for a commit after the log
+// opened or for nothing to repair.
 type spellingRepair struct {
-	written []pmdoc.Loss
-	capped  bool
+	wrote  *pmdoc.DocumentSpelling
+	capped bool
 }
 
 // repairSpelling writes the spelling of doc's tree as it stands into doc (settlementSpelling), where
@@ -205,7 +226,7 @@ func (st *settlement) repairSpelling(doc *crdt.Doc, origin any) (repair spelling
 		if repair.capped {
 			return nil
 		}
-		repair.written = spelling.Losses
+		repair.wrote = &spelling
 		return pmdoc.Update(txn, fragment, spelling.Tree)
 	}, origin)
 	return repair, err

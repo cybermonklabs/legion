@@ -16,7 +16,7 @@ func spelledWith(t testing.TB, tree *Node, room int) (DocumentSpelling, *documen
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !holdsCandidate(tree) {
+	if !HoldsCandidate(tree) {
 		spelling, err := Spell(valid, room)
 		if err != nil {
 			t.Fatal(err)
@@ -147,7 +147,7 @@ func requireSpelledAsTheWholeRender(t *testing.T, name string, doc *Node) int {
 		if len(gotOffsets) != len(wholeOffsets) {
 			t.Fatalf("%s: the splice of block %d answers %d offsets, want the whole render's %d", name, index, len(gotOffsets), len(wholeOffsets))
 		}
-		if holdsCandidate(block) {
+		if HoldsCandidate(block) {
 			spliced++
 		}
 	}

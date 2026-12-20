@@ -737,7 +737,7 @@ func TestEachWriterSpellsItsTextOrItsNearestSpelling(t *testing.T) {
 			documents := roundTripCorpus(t)
 			documents = append(documents, generatedDocument(t, 1<<14))
 			for index, doc := range documents {
-				if !holdsCandidate(doc) {
+				if !HoldsCandidate(doc) {
 					continue
 				}
 				for at, b := range newDocumentSpeller(doc, maxSpanCells, false).blocks {

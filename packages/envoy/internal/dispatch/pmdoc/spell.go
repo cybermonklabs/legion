@@ -46,7 +46,7 @@ type Loss struct {
 // rendering reads back as (the tree given where nothing of it is lost, and the tree as written for
 // an unspelled form, Form.Unspelled), the losses, the rendering with its offsets and layout, and
 // that rendering read back (ReadBack, ParseRendering's), which a write that reads its rendering
-// again shares. Rendered is false where the tree holds no candidate (holdsCandidate): nothing was
+// again shares. Rendered is false where the tree holds no candidate (HoldsCandidate): nothing was
 // rendered, and the caller renders the tree as it always does. Fits is whether the rendering is
 // within the room Spell was given. Fitted is whether the room brought the rendering within it: the
 // rendering with no room passed the room, and the fit (documentSpeller.fit) brought it within, by
@@ -69,7 +69,7 @@ type DocumentSpelling struct {
 }
 
 // Spell is doc as a write stores it. Where doc holds no candidate of the five writers
-// (holdsCandidate) it renders nothing and returns doc. Otherwise each node holding a writer's
+// (HoldsCandidate) it renders nothing and returns doc. Otherwise each node holding a writer's
 // shape goes down its ladder (rung) until its block reads back in both parses, each block on its
 // own, and the tree returned is the parse of the bytes stored (documentSpeller.spelling). Where
 // the rendering is longer than room (room > 0), the nodes take, from the document's end, each its
@@ -79,7 +79,7 @@ type DocumentSpelling struct {
 // the spelling with no fallback, and Fits false.
 func Spell(doc ValidDocument, room int) (DocumentSpelling, error) {
 	tree := doc.Node()
-	if tree == nil || !holdsCandidate(tree) {
+	if tree == nil || !HoldsCandidate(tree) {
 		return DocumentSpelling{Tree: tree, Fits: true}, nil
 	}
 	return spellWithin(tree, room)
@@ -136,7 +136,7 @@ type unboundRendering struct {
 // write spelled holds none, so a write that stores a rendering holding one names a writer that did
 // not spell (docs' applyLiveOperation).
 func NearestLosses(doc *Node) []Loss {
-	if doc == nil || !holdsCandidate(doc) {
+	if doc == nil || !HoldsCandidate(doc) {
 		return nil
 	}
 	s, err := spellDocument(doc, maxSpanCells, false)
@@ -182,7 +182,7 @@ func (f Form) Spell(tree *Node) (DocumentSpelling, error) {
 	if !f.unspelled {
 		return Spell(valid, f.room)
 	}
-	if !holdsCandidate(valid.doc) {
+	if !HoldsCandidate(valid.doc) {
 		return DocumentSpelling{Tree: valid.doc, Fits: true}, nil
 	}
 	spelling, err := spellWithin(valid.doc, f.room)
@@ -222,7 +222,7 @@ func LossyAsBaseBytes(tree *Node) (string, error) {
 // given (renderAsGiven); nil where tree holds no candidate, or is no valid document, which the
 // render then refuses.
 func asGivenRungs(tree *Node, spanCells int) (*spellRungs, error) {
-	if tree == nil || tree.Type != "doc" || tree.Validate() != nil || !holdsCandidate(tree) {
+	if tree == nil || tree.Type != "doc" || tree.Validate() != nil || !HoldsCandidate(tree) {
 		return nil, nil
 	}
 	s, err := spellDocument(tree, spanCells, false)
@@ -238,13 +238,13 @@ func asGivenRungs(tree *Node, spanCells int) (*spellRungs, error) {
 	return rungs, nil
 }
 
-// holdsCandidate reports whether doc holds a node of the five writers that a render may write
+// HoldsCandidate reports whether doc holds a node of the five writers that a render may write
 // otherwise than as it stands (ladderNodes): a front-matter node, an HTML node, a code span holding
 // a line break or a run of two backticks (which its first choice's delimiter, three, would open a
 // fence with at a line start), a title holding a line break, an image's link title with no link to
 // write it on (unlinkedTitle), or a language that holds whitespace, a backslash or an ampersand or
 // opens with a tilde (languageCandidate). A tree holding none renders once and reads nothing back.
-func holdsCandidate(doc *Node) bool {
+func HoldsCandidate(doc *Node) bool {
 	held, read := false, 0
 	Walk(doc, func(node *Node) bool {
 		var reach int
@@ -256,7 +256,7 @@ func holdsCandidate(doc *Node) bool {
 	return held
 }
 
-// nodeIsCandidate reports whether node is one holdsCandidate looks for, and the bytes of its text
+// nodeIsCandidate reports whether node is one HoldsCandidate looks for, and the bytes of its text
 // and attributes it read to tell, each whole.
 func nodeIsCandidate(node *Node) (bool, int) {
 	switch node.Type {

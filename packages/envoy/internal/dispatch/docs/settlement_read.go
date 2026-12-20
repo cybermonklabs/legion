@@ -54,6 +54,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		return settleDone, st.stoppedShort(err)
 	}
 	st.latest = latest
+	st.seeds = seedsOf(latest.markdown)
 	if err := s.lockSettlementCursor(ctx, tx, room); err != nil {
 		if s.shuttingDown(room) {
 			s.log().Warn("dispatch: skip shutdown document settlement while cursor lock is held", "room", room, "error", err)

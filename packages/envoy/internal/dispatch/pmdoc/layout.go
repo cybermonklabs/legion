@@ -626,7 +626,7 @@ func (s *splicer) keep(from, to int) bool {
 
 // render reads and renders the new document's next block, which changes old block old, or stands
 // for no old block where old is -1 (G3, G4, G5, G6, G7, G8). The renderer records the offsets of
-// the blocks it identifies as it writes them. A block holding a ladder node (holdsCandidate) is
+// the blocks it identifies as it writes them. A block holding a ladder node (HoldsCandidate) is
 // spelled in place as the whole render spells it (blockSpeller.spellAt), each rung a function of
 // the block alone; one whose reading runs past its bytes, that takes its last rung, that is taken
 // out or that changes its list marker class declines, and the document is rendered whole.
@@ -642,7 +642,7 @@ func (s *splicer) render(old int) bool {
 	}
 	var spelled *blockSpeller
 	var written *Node
-	if holdsCandidate(node) {
+	if HoldsCandidate(node) {
 		if spelled = newBlockSpeller(node, index == 0); spelled.removed {
 			return false
 		}

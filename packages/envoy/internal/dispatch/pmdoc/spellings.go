@@ -38,7 +38,7 @@ func (s *Spellings) Spell(form Form, tree *Node) (DocumentSpelling, error) {
 	if err != nil || !spelling.Rendered {
 		return spelling, err
 	}
-	s.spelled = append(s.spelled, spelledTree{form: form, tree: copySeeded(tree), given: spelling.Tree == tree, spelling: spelling})
+	s.spelled = append(s.spelled, spelledTree{form: form, tree: cloneNode(tree), given: spelling.Tree == tree, spelling: spelling})
 	return spelling, nil
 }
 
@@ -50,20 +50,4 @@ func (s *Spellings) Spelled() int { return len(s.spelled) }
 // (EqualWithBlockIDs), with each node seeded at the same rungs.
 func spelledAs(a, b *Node) bool {
 	return equalNode(a, b, func(x, y *Node) bool { return x.source == y.source && attrsEqual(x.Attrs, y.Attrs) })
-}
-
-// copySeeded is a copy of node and everything under it, each node's seed included, which cloneNode
-// leaves out.
-func copySeeded(node *Node) *Node {
-	if node == nil {
-		return nil
-	}
-	out := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Text: node.Text, Marks: cloneMarks(node.Marks), source: node.source}
-	if len(node.Children) > 0 {
-		out.Children = make([]*Node, len(node.Children))
-		for index, child := range node.Children {
-			out.Children[index] = copySeeded(child)
-		}
-	}
-	return out
 }

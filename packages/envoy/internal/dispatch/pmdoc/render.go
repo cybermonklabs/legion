@@ -259,7 +259,7 @@ const (
 // renderDocument is render, validating doc first only when validate says so and recording the
 // renderer's layout as well when recordLayout says so: ValidDocument's rendering passes false for
 // the tree it validated once already. It writes doc as Spell stores it: a tree holding a candidate
-// (holdsCandidate) down each node's ladder until each block reads back (documentSpeller), and any
+// (HoldsCandidate) down each node's ladder until each block reads back (documentSpeller), and any
 // other tree in one render. A nil or non-doc tree is refused either way, every refusal of the
 // renderer's own runs either way, and a panic is an ErrPanic either way.
 func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
@@ -267,7 +267,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	if err := checkedDoc(doc, validate); err != nil {
 		return nil, err
 	}
-	if holdsCandidate(doc) {
+	if HoldsCandidate(doc) {
 		s := newDocumentSpeller(doc, spanCells, recordLayout)
 		if err := s.settle(); err != nil {
 			return nil, err
@@ -1542,7 +1542,7 @@ func writtenTree(node *Node, lineBreaks, alike bool) *Node {
 	if marksKept && childrenKept {
 		return node
 	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks, Children: children}
+	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks, Children: children, source: node.source}
 }
 
 func renderedMarks(marks []Mark) ([]Mark, bool) {
@@ -1608,7 +1608,7 @@ func childrenAsWritten(node *Node, lineBreaks, alike bool) ([]*Node, bool) {
 			copy(out, children[:index])
 		}
 		if mergeable {
-			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Marks: previous.Marks, Children: previous.Children}
+			out[len(out)-1] = &Node{Type: "text", Attrs: previous.Attrs, Marks: previous.Marks, Children: previous.Children, source: previous.source}
 			run = append(run, previous.Text, clean.Text)
 			continue
 		}
@@ -1725,7 +1725,7 @@ func charactersWrittenTree(node *Node, literalBlocks bool) *Node {
 	case holdsNul(node):
 		written = withNulsWritten(node, children)
 	case !kept:
-		written = &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+		written = &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 	}
 	return literalLineFeeds(written)
 }
@@ -1745,7 +1745,7 @@ func literalLineFeeds(node *Node) *Node {
 		if !HasMark(node, "inlineCode") || !HoldsALoneCR(node.Text) {
 			return node
 		}
-		return &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+		return &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children, source: node.source}
 	case "html":
 		value, held := attrsOf[HTMLAttrs](node.Attrs.Core).Value.Get()
 		if !held || !HoldsALoneCR(value) {
@@ -1753,10 +1753,10 @@ func literalLineFeeds(node *Node) *Node {
 		}
 		attrs := node.Attrs
 		attrs.Core = HTMLAttrs{Value: Some(LoneCRLineFeeds(value))}
-		return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: node.Children}
+		return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: node.Children, source: node.source}
 	case "frontmatter":
 		if children, changed := textLineFeeds(node.Children); changed {
-			return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+			return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 		}
 	case "code_block":
 		return codeBlockLineFeeds(node)
@@ -1770,7 +1770,7 @@ func codeBlockLineFeeds(node *Node) *Node {
 	if !changed {
 		return node
 	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 }
 
 // languagesAsTheBaseWrites is node, a tree as written (asWritten), with each code block's language
@@ -1794,7 +1794,7 @@ func languagesAsTheBaseWrites(node *Node) *Node {
 	if children == nil {
 		return node
 	}
-	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 }
 
 // languageLinesAsCode is code block node with the lines after its language's first line ending
@@ -1825,7 +1825,7 @@ func languageLinesAsCode(node *Node) *Node {
 	case moved != "":
 		children = append([]*Node{{Type: "text", Text: moved}}, children...)
 	}
-	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children}
+	return &Node{Type: node.Type, Attrs: attrs, Text: node.Text, Marks: node.Marks, Children: children, source: node.source}
 }
 
 // languageLines is a code block's language cut where the release before ends its info string, at
@@ -1847,7 +1847,7 @@ func textLineFeeds(nodes []*Node) ([]*Node, bool) {
 		if !changed {
 			out, changed = slices.Clone(nodes), true
 		}
-		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children}
+		out[index] = &Node{Type: node.Type, Attrs: node.Attrs, Text: LoneCRLineFeeds(node.Text), Marks: node.Marks, Children: node.Children, source: node.source}
 	}
 	return out, changed
 }
@@ -1893,7 +1893,7 @@ func LoneCRLineFeeds(text string) string {
 // what that parser's preprocessor reads one as.
 func withNulsWritten(node *Node, children []*Node) *Node {
 	attrs, _ := node.Attrs.mapStrings(node.Type, false, nulAsReplacement)
-	out := &Node{Type: node.Type, Attrs: attrs, Text: nulAsReplacement(node.Text), Marks: slices.Clone(node.Marks), Children: children}
+	out := &Node{Type: node.Type, Attrs: attrs, Text: nulAsReplacement(node.Text), Marks: slices.Clone(node.Marks), Children: children, source: node.source}
 	for i := range out.Marks {
 		mark := &out.Marks[i]
 		mark.Attrs, _ = mark.Attrs.mapStrings(mark.Type, false, nulAsReplacement)
@@ -1908,15 +1908,15 @@ func withNulsWritten(node *Node, children []*Node) *Node {
 // many lines costs one walk of its nodes, not a walk of the rest of them at each line.
 func writtenLineBreaks(nodes []*Node) []*Node {
 	out := make([]*Node, 0, len(nodes))
-	appendText := func(text string, marks []Mark) {
+	appendText := func(text string, marks []Mark, source sourceRungs) {
 		if text == "" {
 			return
 		}
 		if last := len(out) - 1; last >= 0 && out[last].Type == "text" && marksEqual(out[last].Marks, marks) {
-			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks}
+			out[last] = &Node{Type: "text", Text: out[last].Text + text, Marks: marks, source: out[last].source}
 			return
 		}
-		out = append(out, &Node{Type: "text", Text: text, Marks: marks})
+		out = append(out, &Node{Type: "text", Text: text, Marks: marks, source: source})
 	}
 	onlyWhitespaceAfter := make([]bool, len(nodes))
 	whitespace := true
@@ -1928,7 +1928,7 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 	for index, node := range nodes {
 		switch {
 		case node.Type == "hardbreak" && attrsOf[HardbreakAttrs](node.Attrs.Core).IsInline.Value():
-			appendText(" ", nil)
+			appendText(" ", nil, sourceRungs{})
 		case node.Type == "text" && !HasMark(node, "inlineCode") && strings.Contains(node.Text, "\n"):
 			value := node.Text
 			lastNonWhitespace := len(strings.TrimRightFunc(value, unicode.IsSpace))
@@ -1936,20 +1936,20 @@ func writtenLineBreaks(nodes []*Node) []*Node {
 			for {
 				lineEnd := strings.IndexByte(value[lineStart:], '\n')
 				if lineEnd < 0 {
-					appendText(value[lineStart:], node.Marks)
+					appendText(value[lineStart:], node.Marks, node.source)
 					break
 				}
 				lineEnd += lineStart
-				appendText(value[lineStart:lineEnd], node.Marks)
+				appendText(value[lineStart:lineEnd], node.Marks, node.source)
 				if lastNonWhitespace <= lineEnd+1 && onlyWhitespaceAfter[index] {
-					appendText("\n", node.Marks)
+					appendText("\n", node.Marks, node.source)
 				} else {
 					out = append(out, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 				}
 				lineStart = lineEnd + 1
 			}
 		case node.Type == "text":
-			appendText(node.Text, node.Marks)
+			appendText(node.Text, node.Marks, node.source)
 		default:
 			out = append(out, node)
 		}

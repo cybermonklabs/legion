@@ -22,7 +22,9 @@ type Node struct {
 	Marks    []Mark
 	Children []*Node
 	// source is the rung each ladder the node stands on starts it at: the one its markdown writes
-	// it at, where a parse read it (sourceRungs). No comparison, JSON or output reads it.
+	// it at, where a parse read it, or a stored version's equal block (Seeds) wrote it at
+	// (sourceRungs). A copy of the node keeps it, since it stands for the same bytes. No comparison
+	// but a spelling's memo (Spellings), and no JSON or output, reads it.
 	source sourceRungs
 }
 

@@ -39,11 +39,12 @@ func seedPastTheBound() (seed, stored string) {
 }
 
 // A write spells each tree it stores once. A settlement of a room a browser's edit left holding
-// shapes no markdown spells spells its read once and the read after its repair once (pmdoc.Spellings):
-// the base spelled its read four times, rendering it, finding its losses, in the repair's
-// transaction and once more to version the repaired read. A seed whose spelling with no bound
-// passes the bound spells once, within the bound (seedInForm): the base spelled it with no bound
-// first.
+// shapes no markdown spells spells its read once, and versions the read after its repair, which
+// holds the tree the repair wrote, in the repair's own spelling, which reads back as that tree
+// (repairSpellings): the base spelled its read four times, rendering it, finding its losses, in the
+// repair's transaction and once more to version the repaired read. A seed whose spelling with no
+// bound passes the bound spells once, within the bound (seedInForm): the base spelled it with no
+// bound first.
 func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
 	// Not parallel: it records every spelling the package makes (documentSpellings).
 	t.Run("a settlement that repairs its room", func(t *testing.T) {
@@ -53,8 +54,8 @@ func TestAWriteSpellsEachOfItsTreesOnce(t *testing.T) {
 		settleBrowserWrite(t, service, artifactID)
 		spelled := record.rendered()
 		requireStored(t, service, artifactID, roundTripSpelledRoom, nil)
-		if len(spelled) != 2 || rendersOf(spelled, roundTripSpelledRoom) != 2 {
-			t.Fatalf("the settlement spelled %d trees, want the read and the repaired read, each writing the stored text:\n%s", len(spelled), renderedList(spelled))
+		if len(spelled) != 1 || rendersOf(spelled, roundTripSpelledRoom) != 1 {
+			t.Fatalf("the settlement spelled %d trees, want the read alone, writing the stored text:\n%s", len(spelled), renderedList(spelled))
 		}
 	})
 	t.Run("a seed whose spelling with no bound passes the bound", func(t *testing.T) {

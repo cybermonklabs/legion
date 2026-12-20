@@ -765,8 +765,11 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 				rendered = true
 			}
 			// The trial writes its tree in its spelling, as the write's run in this build's own
-			// form does (finishBatch, spellWrite), and stages the spelling nowhere: a trial
-			// stores nothing.
+			// form does (finishBatch, spellWrite), from the same seeds, and stages the spelling
+			// nowhere: a trial stores nothing.
+			if err := writeSeeds(ctx, artifactID).seed(retry.valid.Node()); err != nil {
+				return err
+			}
 			spelling, renderErr := pmdoc.Spell(retry.valid, 0)
 			valid, markdown, offsets := retry.valid, spelling.Markdown, spelling.Offsets
 			switch {
@@ -1439,7 +1442,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		// the write takes. A markdown upload carries no shape no markdown spells, so the tree is
 		// the parse's own but where a bound took a fallback, whose read-back is then of another
 		// rendering too.
-		spelling, err := spellWrite(ctx, artifactID, form, pathReplace, target)
+		spelling, err := spellParsedWrite(ctx, artifactID, form, pathReplace, target)
 		if err != nil {
 			return &textRefusalError{err}
 		}
@@ -3386,7 +3389,8 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 //
 // Without a write of its own, nothing spelled the tree it reads, so where that tree's rendering
 // passes the document byte bound, the version stores the rendering the fallbacks bring within it,
-// the tree unchanged (versionRendering).
+// the tree unchanged (versionRendering), each block the latest version holds unchanged starting at
+// that version's spelling (storedSeeds).
 func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, actor *model.Actor) (renderedTree, authorCapture, error) {
 	tx, _ := txFromContext(ctx)
 	if write := joinedLiveWrite(ctx, room); write != nil {
@@ -3480,6 +3484,9 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 		capture = capture.withoutInflight(actor)
 	}
 	if tree, err = storableVersionTree(ctx, tx, room, tree); err != nil {
+		return renderedTree{}, authorCapture{}, err
+	}
+	if err := writeSeeds(ctx, room).seed(tree); err != nil {
 		return renderedTree{}, authorCapture{}, err
 	}
 	rendered, err := versionRendering(tree)

@@ -149,6 +149,9 @@ type liveWrite struct {
 	// abandons (releaseFork), since the transaction's later versions still compare against it, and
 	// goes when the write ends (finishLiveWrite).
 	readTree *pmdoc.Node
+	// seeds is the latest version's seeds the transaction's writes start their trees at, read once
+	// a write (writeSeeds).
+	seeds *storedSeeds
 	// credits are the authors of the transaction's content changes no version the transaction
 	// wrote lists (Ledger.recordVersion takes out each author a version lists), and creditedBy the
 	// append that recorded each one's latest change, which its pending row names; actor made the
@@ -253,7 +256,19 @@ const (
 // spelling is staged on the transaction's live write of the document, path naming the write in
 // the line its losses are logged with once its transaction commits (Ledger.logLosses); a write that
 // runs in no live write stages nothing, and its caller takes the losses itself.
+//
+// Each block of tree the latest version holds unchanged starts at that version's spelling
+// (storedSeeds).
 func spellWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
+	if err := writeSeeds(ctx, artifactID).seed(tree); err != nil {
+		return pmdoc.DocumentSpelling{}, err
+	}
+	return spellParsedWrite(ctx, artifactID, form, path, tree)
+}
+
+// spellParsedWrite is spellWrite of a tree a parse of the write's own markdown made, whose bytes
+// seed it already (ReplaceText): the latest version does not.
+func spellParsedWrite(ctx context.Context, artifactID string, form pmdoc.Form, path string, tree *pmdoc.Node) (pmdoc.DocumentSpelling, error) {
 	spelling, err := form.Spell(tree)
 	if err != nil {
 		return pmdoc.DocumentSpelling{}, renderTreeError(err)

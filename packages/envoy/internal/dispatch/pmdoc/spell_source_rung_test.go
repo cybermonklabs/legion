@@ -34,6 +34,17 @@ func TestAStoredSpellingWithinARoomIsTakenAndSpelledAgainAsStored(t *testing.T) 
 	}
 }
 
+// writerRungRows are a block of each writer's node that markdown writes at a faithful rung past
+// its first choice: stored is its markdown, first its spelling from first choice.
+var writerRungRows = []struct{ name, stored, first string }{
+	{"a link title written with its references", "[x](https://u.test \"a&#10;b\")\n", "[x](https://u.test \"a\nb\")\n"},
+	{"an image title written with its references", "![x](i.png \"a&#10;b\")\n", "![x](i.png \"a\nb\")\n"},
+	{"a linked image's link title written with its references", "[![x](i.png)](https://u.test \"a&#10;b\")\n", "[![x](i.png)](https://u.test \"a\nb\")\n"},
+	{"a code span behind the short delimiter before a raw title", "` &\n`` ` [x](https://u.test \"a\nb\")\n", "` &\n`` ` [x](https://u.test \"a&#10;b\")\n"},
+	{"a code span behind the short delimiter", "a `x``y` b\n", "a ```x``y``` b\n"},
+	{"a heading's code span written setext", "h ```a``b```\n---\n", "## h ```a``b```\n"},
+}
+
 // Each writer's node that markdown writes at a faithful rung past its first choice is spelled
 // again at that rung: an upload of those bytes stores them as they stand. The same tree with no
 // rung read from markdown, as a room's edit holds it, is spelled from its first choice and writes
@@ -41,14 +52,7 @@ func TestAStoredSpellingWithinARoomIsTakenAndSpelledAgainAsStored(t *testing.T) 
 // opens a fence at the paragraph's start stepped to its references with that code span.
 func TestEachWriterIsSpelledAgainAtTheRungItsMarkdownWrites(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, stored, first string }{
-		{"a link title written with its references", "[x](https://u.test \"a&#10;b\")\n", "[x](https://u.test \"a\nb\")\n"},
-		{"an image title written with its references", "![x](i.png \"a&#10;b\")\n", "![x](i.png \"a\nb\")\n"},
-		{"a linked image's link title written with its references", "[![x](i.png)](https://u.test \"a&#10;b\")\n", "[![x](i.png)](https://u.test \"a\nb\")\n"},
-		{"a code span behind the short delimiter before a raw title", "` &\n`` ` [x](https://u.test \"a\nb\")\n", "` &\n`` ` [x](https://u.test \"a&#10;b\")\n"},
-		{"a code span behind the short delimiter", "a `x``y` b\n", "a ```x``y``` b\n"},
-		{"a heading's code span written setext", "h ```a``b```\n---\n", "## h ```a``b```\n"},
-	} {
+	for _, row := range writerRungRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			parsed, err := ParseForWrite(row.stored, nil)

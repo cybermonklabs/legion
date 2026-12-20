@@ -61,11 +61,9 @@ var roundTripLosses = []string{"writer=frontmatter shape=fence-line", "writer=ht
 
 // roundTripSpells is markdown an upload carries holding the shapes markdown spells: a title holding
 // a blank line, one holding a carriage return, a language holding a line feed, one opening with
-// tildes and holding a backtick, and a level-one heading holding a code span's line feed.
+// tildes and holding a backtick, and a level-one heading holding a code span's line feed. Each is
+// written at a rung its writer lists, so an upload stores it as it stands.
 const roundTripSpells = "see [x](https://u.test \"a&#10;&#10;b\")\n\nsee [y](https://u.test \"a&#13;b\")\n\n```a&#10;b\nx\n```\n\n~~~\\~~a`b\nx\n~~~\n\n`c\nd`\n===\n"
-
-// roundTripSpellsStored is how the head stores roundTripSpells.
-const roundTripSpellsStored = "see [x](https://u.test \"a\n&#10;b\")\n\nsee [y](https://u.test \"a&#13;b\")\n\n```a&#10;b\nx\n```\n\n~~~\\~~a`b\nx\n~~~\n\n`c\nd`\n===\n"
 
 func roundTripService(t *testing.T) (*Service, string, *storetest.LockedLog) {
 	t.Helper()
@@ -162,7 +160,8 @@ func requireNamedLossVersion(t *testing.T, service *Service, artifactID, title s
 
 // requireStored fails unless the latest version stores markdown, its parse is written where written
 // is not nil (the tree the write wrote, for a row whose writers read back), and the room holds the
-// stored version's tree and renders its bytes.
+// stored version's tree and renders its bytes, each block it holds unchanged at the stored
+// version's spelling, as the room's next write starts it (pmdoc.Seeds).
 func requireStored(t *testing.T, service *Service, artifactID, markdown string, written *pmdoc.Node) {
 	t.Helper()
 	stored := latestVersionMarkdown(t, service, artifactID)
@@ -183,6 +182,9 @@ func requireStored(t *testing.T, service *Service, artifactID, markdown string, 
 		got, _ := room.JSON()
 		want, _ := back.JSON()
 		t.Fatalf("the room holds %s, want the stored version's tree, %s", got, want)
+	}
+	if seeds, err := pmdoc.StoredSeeds(stored); err == nil {
+		seeds.Seed(room)
 	}
 	if roomMarkdown, err := pmdoc.Render(room); err != nil || roomMarkdown != stored {
 		t.Fatalf("the room renders %q, %v, want the stored %q", roomMarkdown, err, stored)
@@ -229,18 +231,18 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 	t.Run("a seed upload", func(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
-		var answer string
+		var written WrittenText
 		if err := joinedWrite(service, func(ctx context.Context) (err error) {
-			answer, err = service.SeedText(ctx, artifactID, roundTripSpells, alice)
+			written, err = WriteDocumentText(ctx, service, artifactID, roundTripSpells, alice, nil, true, nil)
 			return err
 		}); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
-		if answer != roundTripSpellsStored {
-			t.Fatalf("the seed answers %q, want %q", answer, roundTripSpellsStored)
+		if written.Markdown != roundTripSpells {
+			t.Fatalf("the seed answers %q, want %q", written.Markdown, roundTripSpells)
 		}
 		settleBrowserWrite(t, service, artifactID)
-		requireStored(t, service, artifactID, roundTripSpellsStored, parsed(t, roundTripSpells))
+		requireStored(t, service, artifactID, roundTripSpells, parsed(t, roundTripSpells))
 		requireLossLines(t, logs, "seed", "")
 	})
 
@@ -248,18 +250,18 @@ func TestTheRenderersWritersRoundTripOnEveryWritePath(t *testing.T) {
 		t.Parallel()
 		service, artifactID, logs := roundTripService(t)
 		seedRoom(t, service, artifactID, "Start.\n", nil)
-		var answer string
+		var written WrittenText
 		if err := joinedWrite(service, func(ctx context.Context) (err error) {
-			answer, err = service.ReplaceText(ctx, artifactID, roundTripSpells, alice, nil)
+			written, err = WriteDocumentText(ctx, service, artifactID, roundTripSpells, alice, nil, false, nil)
 			return err
 		}); err != nil {
 			t.Fatalf("replace: %v", err)
 		}
-		if answer != roundTripSpellsStored {
-			t.Fatalf("the replacement answers %q, want %q", answer, roundTripSpellsStored)
+		if written.Markdown != roundTripSpells {
+			t.Fatalf("the replacement answers %q, want %q", written.Markdown, roundTripSpells)
 		}
 		settleBrowserWrite(t, service, artifactID)
-		requireStored(t, service, artifactID, roundTripSpellsStored, parsed(t, roundTripSpells))
+		requireStored(t, service, artifactID, roundTripSpells, parsed(t, roundTripSpells))
 		requireLossLines(t, logs, "replace", "")
 	})
 

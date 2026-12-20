@@ -597,6 +597,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   The writer preserves a carriage return as `&#13;` in a text node outside code, in a link or image title and in an image alt.
   It doubles a literal backslash right before a character it writes as a reference, in text, in a link or image destination and in a footnote label.
   Paragraph and heading bodies in `dispatch-exchange-v1` use the same spelling.
+  A write keeps each block the latest version holds unchanged in that version's spelling: a settlement, a snapshot or named version and every edit start such a block at the rung its stored bytes wrote it at, where those bytes are that rung's exactly, so an edit of one block does not respell another.
+  An upload starts each block at the rung its own bytes write it at instead.
   A current-text read serves a stored rendering only when its renderer version is this build's (`pmdoc.RendererVersion`); otherwise it answers this build's rendering of the room.
   The room may already cache that rendering.
   Numbered historical versions retain their stored bytes.

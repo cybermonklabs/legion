@@ -23,7 +23,7 @@ func TestAWriteSpellsATreeOnceInOneFormAndRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	changed := copySeeded(paragraph)
+	changed := cloneNode(paragraph)
 	changed.Children[0].Children = append(changed.Children[0].Children, &Node{Type: "text", Text: " changed"})
 	seeded, err := ParseForWrite("[x](https://u.test \"a&#10;b\")\n", nil)
 	if err != nil {
@@ -35,11 +35,11 @@ func TestAWriteSpellsATreeOnceInOneFormAndRoom(t *testing.T) {
 		firstForm, againForm Form
 		spelled              int
 	}{
-		{"the same tree again, copied", paragraph, copySeeded(paragraph), Form{}, Form{}, 1},
+		{"the same tree again, copied", paragraph, cloneNode(paragraph), Form{}, Form{}, 1},
 		{"the same tree in the same room", paragraph, paragraph, Form{}.Within(len(unbound.Markdown) - 1), Form{}.Within(len(unbound.Markdown) - 1), 1},
 		{"a changed tree", paragraph, changed, Form{}, Form{}, 2},
-		{"the same tree in another room", paragraph, copySeeded(paragraph), Form{}, Form{}.Within(len(unbound.Markdown) - 1), 2},
-		{"the same tree with no seeds", seeded, cloneNode(seeded), Form{}, Form{}, 2},
+		{"the same tree in another room", paragraph, cloneNode(paragraph), Form{}, Form{}.Within(len(unbound.Markdown) - 1), 2},
+		{"the same tree with no seeds", seeded, withoutSeeds(cloneNode(seeded)), Form{}, Form{}, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
