@@ -15,8 +15,7 @@ it, and what it leaves of the task:
 - M2 `held_releases` (`ProgressRelease2.lean`): the close's `AgentAvailable` releases a held start nothing blocks: the
   task waits for nothing and runs with its start owed (M1) or its merge in another issue's branch (M7), or is
   verifying at its merge; `held_moves` reads that as a next move or a finished task. It needs no hypothesis beyond
-  `Inv`: `Occupants` reads every occupant (LEGION decision 11), and `HeldOccupantCx.cx_unreleased` is the state, now
-  outside `Inv`, where an occupant held for its children breaks the release.
+  `Inv`: `Occupants` reads every occupant (LEGION decision 11).
 - M3 `report_releases`: the worker's report of the open run, where rule 17 takes it (`Taken`), is what the core's step
   answers (`report_afterTaken`, `report_taken`), its answer meets R9 read from doc.go
   (`valid_report_advances_rule_settle`), and the row rule 17 writes for it is completed at the report's time
@@ -71,7 +70,9 @@ theorem finished_verifying {t : Task} (h : t.state = TaskVerifying) : Finished t
 
 /-- Each notice a configuration owes names its task and place. -/
 theorem noticeOwed_place {s : State} {t : Task} {n : Notice} (h : NoticeOwed s t n) : n.task = t.id ∧ n.place = t.«at» := by
-  cases h <;> exact ⟨rfl, rfl⟩
+  cases h with
+  | stopped _ _ _ _ _ ht hp _ _ => exact ⟨ht, hp⟩
+  | _ => exact ⟨rfl, rfl⟩
 
 /-- With distinct ids, the task of a list of `t`'s id is the one at `t`'s index. -/
 theorem task_at_index {l : List Task} (hN : (l.map (·.id)).Nodup) {i : Nat} (hi : i < l.length) {u : Task}
@@ -395,11 +396,11 @@ theorem waitsOn_releases {s : State} {t u : Task} (hu : Finished u = true) : ¬ 
   cases h <;> simp_all
 
 /-- **M6 for a task that has not started** (`needsWait`): once the need is done the case's premise fails for it, and
-once every need is done, in a tree that does not linger, the task's case is M9 (`startReady`). -/
+once every need is done, the task's case is M9 (`startReady`). -/
 theorem needsWait_releases {s : State} {t u : Task} (hu : NeedDone s u) :
-    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), s.lingers = false → Unstarted t →
+    ¬ ¬ NeedDone s u ∧ ∀ (reaches : Notice → Prop), Unstarted t →
       (∀ n ∈ t.needs, ∃ v ∈ s.tasks, v.id = n ∧ NeedDone s v) → NextMove reaches s t :=
-  ⟨fun h => h hu, fun _ hl ht hn => NextMove.startReady hl ht hn⟩
+  ⟨fun h => h hu, fun _ ht hn => NextMove.startReady ht hn⟩
 
 /-! ## M7 -/
 
@@ -463,7 +464,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
   have himpT : phaseAt t = Implementing := himp
   have hstepT : (stepAt t t.«at»).2 = true := hstep
   have hheadT : (rowAt s.rows t.id (rolePlace t Implementer) Implementer).commit = pr.head := hhead
-  obtain ⟨⟨⟨hN, -, -⟩, -⟩, ⟨hl, -⟩, -, -⟩ := hI
+  obtain ⟨⟨⟨hN, -, -⟩, -⟩, -, -, -⟩ := hI
   have hmem : t ∈ s.tasks := getD_mem_of_lt hi
   have hti : taskIndex s.tasks t.id = (i, true) := by
     obtain ⟨hf, hlt, hid⟩ := Workflow.taskIndex_found (List.mem_map_of_mem (f := (·.id)) hmem)
@@ -494,7 +495,7 @@ theorem pullRequestElsewhere_releases (s : State) (i : Nat) («at» : Core.Time)
       show pullRequestEvent { s with pullRequest := pr } «at» (ownEvent t pr) = _
       unfold pullRequestEvent
       simp only [ownEvent, Bool.not_true, Bool.false_eq_true, ↓reduceIte, hti, hstand', bne_self_eq_false, hsp',
-        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true, hl,
+        Bool.and_false, Bool.false_or, hcl, hmg, Bool.or_false, hhead, hc, Bool.false_and, beq_self_eq_true,
         Bool.not_false, hlets, Bool.and_self, Id.run_pure, Id.run_bind]
       rfl
     case wtask => exact endingOf_task _ _ _ _ _
@@ -608,6 +609,7 @@ theorem pullRequestClosed_releases (s : State) (i : Nat) (reaches : Notice → P
   | pullRequestClosed _ _ hc =>
     have h2 : (PullRequestOpen : String) = PullRequestClosed := hc
     exact absurd h2 (by decide)
+  | stopped _ _ _ _ hk _ _ _ _ => rw [hk]; decide
   | _ => dsimp only; decide
 
 /-! ## M8 -/

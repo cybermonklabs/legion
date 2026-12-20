@@ -79,19 +79,18 @@ theorem rf_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Rf X G a) (hb : R
   · exact hb
 
 /-- A write of a stepping that keeps its open runs and its generation, whatever else it writes. -/
-theorem rf_update {x : Stepping} {issue tree owner : String} {lingers mergerOwed : Bool}
+theorem rf_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {evidence : List Attestation} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
-    {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {outOfWorkflow : Bool} {ownArchitect : String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at' : Core.Time}
+    {runningAgents : List AgentOccupant} {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
-    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
+    Rf X G ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      ownArchitect, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns⟩,
+      effects, at'⟩ :=
   h
 
 theorem rf_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Rf X G m) (hk : ∀ y, Rf X G y → Rf X G (k y)) :
@@ -334,12 +333,6 @@ theorem Rf.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {cl
   rw [rememberRunningAgent_spec]
   exact h
 
-theorem Rf.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Rf X G st) :
-    Rf X G (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
-  rw [hr]
-  exact h
-
 theorem Rf.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Rf X G st) :
     Rf X G (setAgentWaitFailure st episode failed) := by
   obtain ⟨ws, hr⟩ := setAgentWaitFailure_eq st episode failed
@@ -397,22 +390,6 @@ theorem Rf.waitAttestation {st : Stepping} {ti : Nat} (h : Rf X G st) : Rf X G (
 theorem Rf.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Rf X G st) :
     Rf X G (mergerCompleted st r entry) := by
   ok_unfold [Workflow.mergerCompleted]
-  repeat' rf_step
-
-theorem Rf.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Rf X G st) :
-    Rf X G (holdRetro st ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' rf_step
-
-theorem Rf.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Rf X G st) : Rf X G (awaitChildren st ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' rf_step
-
-theorem Rf.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Rf X G st) :
-    Rf X G (holdsStart st t mb c n).2 := by
-  show RfP X G _
-  ok_unfold [Workflow.holdsStart]
   repeat' rf_step
 
 theorem Rf.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round} (h : Rf X G st) :
@@ -555,10 +532,6 @@ theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) :
   rw [hB]
   exact ⟨List.filter_sublist.trans h.1, h.2⟩
 
-theorem Rf.releaseHeldRetro {st : Stepping} (h : Rf X G st) : Rf X G (releaseHeldRetro st) := by
-  ok_unfold [Workflow.releaseHeldRetro, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' rf_step
-
 theorem Rf.joinCarried {st : Stepping} (h : Rf X G st) : Rf X G (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' rf_step
@@ -687,17 +660,12 @@ theorem agentAvailable_runsKept (s : State) (t : Core.Time) (generation : Int64)
   · exact runsKept_same s
   · simp only [id_bind, id_pure, id_run]
     split
-    · split
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
-        rf_pass
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1)
-          (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_) ?_)
-        · rf_pass
-        · rf_pass
-    · split
-      · exact runsKept_fst rfl h0
-      · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
-        rf_pass
+    · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1)
+        (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_) ?_)
+      · rf_pass
+      · rf_pass
+    · refine runsKept_fst rfl (forIn_inv (fun b : Stepping × Nat => Rf s.openRuns s.generation b.1) h0 ?_)
+      rf_pass
 
 theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept s (awaitAgent s t start) := by
   have h0 : Rf s.openRuns s.generation { s, effects := [], «at» := t } := rf_init s t
@@ -708,11 +676,20 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
   · exact runsKept_of (Rf.waitAgent (Rf.forgetRunningAgent (Rf.mootOwed h0)))
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
-  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleAttestations (rf_init s t))))))
+  runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.endOverRuns
+    (Rf.settleAttestations (rf_init s t)))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
+
+/-- The boot's conversion of a task held for its children at its merge opens no run: it changes nothing, or it is the
+live entry of that task (`Rf.enter`). -/
+theorem convertLegacyMerge_runsKept (s : State) (t : Core.Time) (p : StartPlace) :
+    RunsKept s (convertLegacyMerge s t p) := by
+  unfold convertLegacyMerge
+  split
+  · exact runsKept_of (Rf.enter (rf_init s t))
+  · exact runsKept_same s
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/
@@ -743,6 +720,9 @@ theorem step_runs_sublist (s : State) (e : Event) :
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [if_pos h8]; exact agentAvailable_runsKept s e.«at» s.generation (some e.point)
   rw [if_neg h8]
+  by_cases h9 : (e.kind == EventConvertLegacyMerge) = true
+  · rw [if_pos h9]; exact convertLegacyMerge_runsKept s e.«at» e.starting
+  rw [if_neg h9]
   exact runsKept_same s
 
 /-- At most one open run per task, place and role after every event of `stepFn`, from every state that meets it. -/

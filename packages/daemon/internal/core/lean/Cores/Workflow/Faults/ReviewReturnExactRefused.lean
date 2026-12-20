@@ -2,17 +2,17 @@ import Cores.Workflow.Rows.ReturnWhole
 import Cores.Workflow.Faults.ReviewReturnSol
 
 /-!
-# Two returns that meet the statement before the exact list, refused by `ReturnWhole`
+# A return that meets the statement before the exact list, refused by `ReturnWhole`
 
-Each is the copy's `returnWork` with one wrong change that `ReturnExactR3`, the statement before `ReturnExact`'s
-exact list, does not see, and each meets it (`*_meets_r3`):
+It is the copy's `returnWork` with one wrong change that `ReturnExactR3`, the statement before `ReturnExact`'s exact
+list, does not see, and it meets it (`strayMoot_meets_r3`):
 
-- `strayMoot`: the return also withdraws, before its entry, each obligation Owed holds for another task;
-- `childrenInstead`: each `owe_task` the return adds is an `await_children` instead, its open kept.
+- `strayMoot`: the return also withdraws, before its entry, each obligation Owed holds for another task.
 
-The exact list refuses each on a concrete stepping (`*_refused`): there no children hold the start and no agent is
-busy, so the entry owes an `owe_task` after the withdrawals it may emit (`MootOf`), and the first effect each return
-adds is neither.
+The exact list refuses it on a concrete stepping (`strayMoot_refused`): there no agent is busy, so the entry owes an
+`owe_task` after the withdrawals it may emit (`MootOf`), and the first effect the return adds is neither. The second
+plant, `childrenInstead` (each `owe_task` an `await_children`), left with the start held for open children (LEGION's
+decision of 2026-12-17 22:45Z).
 -/
 
 namespace Workflow.Faults.ReviewReturnExactRefused
@@ -101,73 +101,23 @@ def strayMoot : ReturnFn := withAdded fun st T m => strayMoots st T.id ++ m
 theorem strayMoot_meets_r3 : ReturnExactR3 strayMoot := by
   refine meets_r3_of _ (fun st T m i => ?_) (fun st T m sp h => ?_) (fun st T m h => ?_)
   · rw [List.countP_append, List.countP_eq_zero.mpr fun x hx => by
-      simp [isStart, strayMoots_kind st T.id x hx, EffectMoot, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]]
+      simp [isStart, strayMoots_kind st T.id x hx, EffectMoot, EffectOweTask, EffectAwaitAgent]]
     simp
   · rw [List.countP_append, h, List.countP_eq_zero.mpr fun x hx => by
-      simp [wrongStart, isStart, strayMoots_kind st T.id x hx, EffectMoot, EffectOweTask, EffectAwaitAgent,
-        EffectAwaitChildren]]
+      simp [wrongStart, isStart, strayMoots_kind st T.id x hx, EffectMoot, EffectOweTask, EffectAwaitAgent]]
   · exact opensRight_prepend _ _ (fun x hx => by rw [strayMoots_kind st T.id x hx]; decide) h
-
-/-! ## A wait on open children in place of the owed task -/
-
-/-- An `owe_task` held as a wait on open children; any other effect as it is. -/
-def heldOwe (e : Effect) : Effect := if e.kind = EffectOweTask then { e with kind := EffectAwaitChildren } else e
-
-theorem heldOwe_of_ne {e : Effect} (h : e.kind ≠ EffectOweTask) : heldOwe e = e := by
-  simp [heldOwe, h]
-
-theorem isStart_held (i : String) (e : Effect) : isStart i (heldOwe e) = isStart i e := by
-  unfold heldOwe
-  split
-  · rename_i h
-    simp [isStart, h, EffectOweTask, EffectAwaitChildren]
-  · rfl
-
-theorem wrong_held (sp : StartSpec) (e : Effect) (h : wrongStart sp e = false) : wrongStart sp (heldOwe e) = false := by
-  unfold heldOwe
-  split
-  · rename_i hk
-    revert h
-    simp only [wrongStart, goodStart, isStart, hk]
-    simp (config := { decide := true }) [EffectOweTask, EffectAwaitChildren, EffectAwaitAgent]
-    intro h1 h2
-    exact (h1 h2).1.1
-  · exact h
-
-/-- The copy's return, each `owe_task` it adds held as a wait on open children. -/
-def childrenInstead : ReturnFn := withAdded fun _ _ m => m.map heldOwe
-
-theorem childrenInstead_meets_r3 : ReturnExactR3 childrenInstead := by
-  refine meets_r3_of _ (fun st T m i => ?_) (fun st T m sp h => ?_) (fun st T m h => ?_)
-  · rw [List.countP_map]
-    exact List.countP_congr fun e _ => by simp only [Function.comp, isStart_held]
-  · rw [List.countP_map]
-    exact List.countP_eq_zero.mpr fun e he => by
-      simp only [Function.comp, wrong_held sp e (by simpa using List.countP_eq_zero.mp h e he)]; decide
-  · intro k e he hk
-    rw [List.getElem?_map] at he
-    cases hm : m[k]? with
-    | none => simp [hm] at he
-    | some e0 =>
-      simp only [hm, Option.map_some, Option.some.injEq] at he
-      have hne : e0.kind ≠ EffectOweTask := fun h0 => by
-        subst he
-        simp [heldOwe, h0, EffectAwaitChildren, EffectOweTask, EffectAwaitAgent] at hk
-      rw [heldOwe_of_ne hne] at he
-      subst he
-      obtain ⟨o, ho, hr⟩ := h k e0 hm hk
-      refine ⟨o, by rw [List.getElem?_map, ho]; simp [heldOwe_of_ne (by rw [hr.1]; decide)], hr⟩
 
 /-! ## The refusals -/
 
-/-- Where no children hold the start and no agent is busy, the first effect the return adds is a withdrawal the
-entry may emit or the `owe_task` it owes. -/
+/-- Where no agent is busy, the first effect the return adds is a withdrawal the entry may emit or the `owe_task` it
+owes. Restated to LEGION's decision of 2026-12-17 22:45Z: no open children hold the start, so the premise that they do
+not is gone. -/
 theorem ready_head {st : Stepping} {t : Task} {c : Handoff} {reason : String} {ended : Notice}
-    {E rest : List Effect} (hnc : ¬ ChildrenHold st.s t ended.phase) (hnb : ¬ Busy st.s t)
+    {E rest : List Effect} (hnb : ¬ Busy st.s t)
     (hE : EnteredAs st t c reason ended E)
     (hh : ((E ++ rest).head?).any (fun e => e.kind != EffectOweTask && !decide (MootOf st t (stepAt t t.«at»).1 e)) =
       true) : False := by
-  obtain ⟨ms, ot, op, tail, hA, hms, hot, -⟩ := hE.2.2 hnc hnb
+  obtain ⟨ms, ot, op, tail, hA, hms, hot, -⟩ := hE.2 hnb
   subst hA
   cases ms with
   | nil =>
@@ -206,19 +156,7 @@ theorem strayMoot_refused : ¬ ReturnWhole strayMoot := by
     (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
     (fun h => absurd h (by decide))).2.2.2.2
   rw [no_left hM (by decide), List.nil_append] at hadd
-  refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
-    (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_
-  rw [← hadd]
-  decide
-
-/-- The `await_children` where no children hold the start. -/
-theorem childrenInstead_refused : ¬ ReturnWhole childrenInstead := by
-  intro h
-  obtain ⟨M, E, rest, hadd, hM, hE, -⟩ := (h.2 fixing 0 0 default "" default default (by decide) (by decide)
-    (by decide) (by decide) (by decide) (by unfold ImplementsAtSteps; decide) (by unfold Working; decide)
-    (fun h => absurd h (by decide))).2.2.2.2
-  rw [no_left hM (by decide), List.nil_append] at hadd
-  refine ready_head (rest := rest) (EnterExact.not_childrenHold_default _ _)
+  refine ready_head (rest := rest)
     (fun hb => absurd ((EnterExact.busy_iff _ _).mp hb) (by decide)) hE ?_
   rw [← hadd]
   decide
@@ -228,20 +166,8 @@ info: 'Workflow.Faults.ReviewReturnExactRefused.strayMoot_meets_r3' depends on a
 -/
 #guard_msgs in #print axioms strayMoot_meets_r3
 /--
-info: 'Workflow.Faults.ReviewReturnExactRefused.childrenInstead_meets_r3' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms childrenInstead_meets_r3
-/--
 info: 'Workflow.Faults.ReviewReturnExactRefused.strayMoot_refused' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms strayMoot_refused
-/--
-info: 'Workflow.Faults.ReviewReturnExactRefused.childrenInstead_refused' depends on axioms: [propext,
- Classical.choice,
- Quot.sound]
--/
-#guard_msgs in #print axioms childrenInstead_refused
 
 end Workflow.Faults.ReviewReturnExactRefused

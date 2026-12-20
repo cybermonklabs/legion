@@ -5,7 +5,7 @@ import Cores.Workflow.ProgressHeldChain
 /-!
 # Guarantee 1's close is HeldReleaseFix's close (INFRA-6532)
 
-HeldReleaseFix 216cc20f models the close of a fact as `HeldRelease.closeFact s at mid hs` (`HeldRelease.lean:58-77`):
+HeldReleaseFix 216cc20f models the close of a fact as `HeldRelease.closeFact s at mid hs` (`HeldRelease.lean:59-88`):
 the core's `Settle`, the engine's writes `mid : State → State`, each start the fact handed the core given
 (`SettleStartAgain` of its place with entry 0 and no role, then `AwaitAgent`), then the hand-on (`AgentAvailable` at
 the generation the hand-offs leave). Guarantee 1's close (`Progress.closeFact step s at mid post`, `Fact.lean`) is the
@@ -103,7 +103,6 @@ theorem inv_two_held_starts :
       Workflow.staleWait s2 w = "" ∧ Workflow.staleWait s2 u = "") ∧
       HeldRelease.LoadContract s2 ∧
       ∀ («at» : Core.Time) (mid : State → State) (hs : List Owe),
-        (HeldRelease.handed s2 «at» mid hs).1.lingers = false →
         HeldRelease.LoadContract (HeldRelease.handed s2 «at» mid hs).1 →
         ∀ j, ¬ StartReady (HeldRelease.closeFact s2 «at» mid hs).1 j := by
   have hI : Inv s2 := by inv_dec (fun _ => 0)

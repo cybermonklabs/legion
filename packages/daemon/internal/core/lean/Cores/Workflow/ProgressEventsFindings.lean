@@ -30,7 +30,7 @@ open Workflow Progress
 /-- Unfold the statement's predicates the kernel decides, then decide. -/
 macro "kdecide" : tactic => `(tactic| (
   try dsimp only [Rows.Contract, Rows.ImplementsAtSteps, OneMerge, OwesApart, EntriesBelow, RunsApart, NoHolds,
-    Occupants, Readmitted, StartMatches, IdleCarried, IdsPositive]
+    NoOwnerStop, MovableStop, Occupants, Readmitted, StartMatches, IdleCarried, IdsPositive]
   decide +kernel))
 
 def implStep : LineStep :=
@@ -90,7 +90,7 @@ theorem apart_fact_iff : FactActs step 101 [] [] apart0 [] apartActs ↔ OwesApa
     exact hc.2.2.2.2.2.2.1
   · intro h
     have hok : EventOK apart1 hand := by
-      refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
+      refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_, ?_⟩
       all_goals intro hk
       all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
     refine ⟨[], [], EngineWrite.readmit _ _ apart_readmitted,
@@ -133,24 +133,25 @@ theorem apart_no_progress (reaches : Notice → Prop) :
   | notice _ hn _ =>
     cases hn
     all_goals first
+      | exact absurd ‹idleTask.state = TaskHeld› (by kdecide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Accepting›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Implementing›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Merging›) (by decide)
       | exact absurd (hph.symm.trans ‹phaseAt idleTask = Reviewing›) (by decide)
   | mergeQueued hm => exact absurd (hph.symm.trans hm.2.1) (by decide)
   | needsWait hu _ _ _ _ => exact absurd hu.2.2 (by kdecide)
-  | startReady _ hu _ => exact absurd hu.2.2 (by kdecide)
+  | startReady hu _ => exact absurd hu.2.2 (by kdecide)
 
 /-- **The `OwesApart` split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; the SHARED row
 "Re-admission carrying open runs (OwesApart)"): `apart0` meets the statement's premises (`InvL`, `Kept`: no evidence),
 the fact meets `FactActsL`, no hold stands at its first state or after its write, the re-admission leaves an owe beside
 the old generation's open run, and the task has no next move after the fact. -/
 theorem apart_stalls :
-    InvL apart0 ∧ Progress.Kept apart0 ∧ FactActsL step 101 [] [] apart0 [] apartActs ∧ NoHolds apart0 ∧
-    NoHolds apart1 ∧ ¬ OwesApart apart1 ∧
+    InvL apart0 ∧ Progress.Kept apart0 ∧ FactActsL step 101 [] [] apart0 [] apartActs ∧ NoOwnerStop apart0 ∧
+    NoOwnerStop apart1 ∧ ¬ OwesApart apart1 ∧
       ∀ reaches, ¬ Progressing reaches (factOf step apart0 apartActs 101 [] []) := by
   have hok : EventOK apart1 hand := by
-    refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
+    refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_, ?_⟩
     all_goals intro hk
     all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
   refine ⟨invL_of apart0_inv, Progress.kept_empty rfl, ?_, by kdecide, by kdecide, apart_not, apart_no_progress⟩

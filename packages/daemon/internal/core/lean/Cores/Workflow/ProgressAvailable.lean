@@ -3,12 +3,12 @@ import Cores.Workflow.ProgressEvents
 /-!
 # An agent's hand-on keeps the invariant within a fact
 
-INFRA-6532. `agentAvailable` (`Step.lean:729-768`), the core's `AgentAvailable` and its `WorkPoint` of a start, runs two
+INFRA-6532. `agentAvailable` (`Step.lean:823-856`), the core's `AgentAvailable` and its `WorkPoint` of a start, runs two
 passes over the held starts. The first (for `AgentAvailable` alone) withdraws each held start that is stale
 (`invalidAgentWait`); a stale start is no task's held start (`HeldStart` reads a valid one), so the withdrawal keeps the
 invariant (`removeAgentWait_stale_keeps`). The second releases each held start that may start: its task waits for its
-agent there, runs and stands at a step (`invalidAgentWait`, `agentWaitReady`); its wait ends, nothing holds its start
-(`NoHolds`), and its start is entered as the release of a wait enters it (`enterReady` with `fromAgent`).
+agent there, runs and stands at a step (`invalidAgentWait`, `agentWaitReady`); its wait ends and its start is entered
+as the release of a wait enters it (`enterReady` with `fromAgent`).
 -/
 
 namespace Workflow.ProgressAvailable
@@ -56,14 +56,13 @@ theorem removeAgentWait_stale_keeps {P : List (String × Int64)} {st : Stepping}
   obtain ⟨c1, c2, c6, c7, c8, c9, c11⟩ := hc.parts
   have hsub : ∀ w ∈ (removeAgentWait st i).s.agentWaiters, w ∈ st.s.agentWaiters := fun w hw =>
     mem_of_drop_one (l := st.s.agentWaiters) hw
-  obtain ⟨n1, n2, n3, n4, n5, n6⟩ := hN
   have hheld : ∀ t, (∃ j, HeldStart st.s t j) → ∃ j, HeldStart (removeAgentWait st i).s t j := fun t hh => by
     obtain ⟨w, hw, hW⟩ := heldStart_iff.mp hh
     refine heldStart_iff.mpr ⟨w, mem_drop_one hw fun he => hi ?_, hW⟩
     rw [← he]
-    exact hW.2.2.2.2.1
+    exact hW.2.2.2.2
   refine ⟨contract0_mk c1 c2 (fun w hw => c6 w (hsub w hw)) c7 c8 c9 (noMergeWaits_sub c11 hsub),
-    ⟨n1, n2, n3, n4, n5, fun w hw => n6 w (hsub w hw)⟩,
+    hN,
     fun t ht => ⟨(hL t ht).1, fun hr hwa => hheld t ((hL t ht).2.1 hr hwa), fun hq => ?_⟩, hO⟩
   exact ProgressSettle.carried_of ((hL t ht).2.2 hq) (hheld t) rfl rfl fun _ hic => hic
 
@@ -135,14 +134,12 @@ theorem ready_running {s : State} {i : Nat} (h : agentWaitReady s i = true) :
   unfold agentWaitReady at h
   simp only [Id.run] at h
   by_cases hc : (!(taskIndex s.tasks (s.agentWaiters.getD i default).task).2 ||
-      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).state != TaskRunning ||
-      (s.agentWaiters.getD i default).childrenHeld ||
-      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).agentHeldByChildren) = true
+      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).state != TaskRunning) = true
   · simp only [hc, ↓reduceIte] at h
     exact absurd h (by decide)
   · simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not,
       Bool.not_eq_true] at hc
-    exact ⟨by simpa using hc.1.1.1, hc.1.1.2⟩
+    exact ⟨by simpa using hc.1, hc.2⟩
 
 /-! ## The second pass: the release of each held start that may start -/
 
@@ -155,7 +152,7 @@ abbrev heldIdx (st : Stepping) (i : Nat) : Nat := (taskIndex st.s.tasks (heldW s
 /-- The task it holds. -/
 abbrev heldT (st : Stepping) (i : Nat) : Task := st.s.tasks.getD (heldIdx st i) default
 
-/-- The release's first writes (`Step.lean:755-760`): the start's close, its wait withdrawn, its task's wait ended. -/
+/-- The release's first writes (`Step.lean:848-853`): the start's close, its wait withdrawn, its task's wait ended. -/
 def released (st : Stepping) (i : Nat) : Stepping :=
   let st1 := removeAgentWait (emit st { (default : Effect) with
     kind := EffectClose
@@ -163,18 +160,9 @@ def released (st : Stepping) (i : Nat) : Stepping :=
                outcome := Core.Started } }).2 i
   { st1 with s.tasks := putTask st1.s.tasks (heldIdx st i) { heldT st i with wait := "" } }
 
-/-- The hold's read of the released start (`Step.lean:761`). -/
-abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
-  holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
-
-/-- The release where a hold holds the start (`Step.lean:763-765`). -/
-abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
-  rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
-
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:766-767`). -/
+/-- The release enters the start after ending its wait (`Step.lean:854-855`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
-  enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
+  enterReady (released st i) ((released st i).s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
 
@@ -195,8 +183,7 @@ structure ReleaseFacts (st : Stepping) (i : Nat) : Prop where
   place : (heldT st i).«at» = (heldW st i).place
   step : (stepAt (heldT st i) (heldT st i).«at»).2 = true
   claim : claimOf st.s (heldT st i) (heldT st i).«at» = (heldW st i).claim
-  unheld : (heldT st i).state ≠ TaskHeld ∧ (heldT st i).state ≠ TaskHeldForChildren ∧
-    (heldT st i).state ≠ TaskAwaitingChildren ∧ (heldT st i).agentHeldByChildren = false
+  unheld : (heldT st i).state ≠ TaskHeld
   alone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i
   noOccupant : ∀ o ∈ st.s.runningAgents, o.task ≠ (heldT st i).id
 
@@ -213,7 +200,7 @@ theorem releaseFacts {P : List (String × Int64)} {st : Stepping} {i : Nat} (h :
   have halone : ∀ u ∈ st.s.tasks, u.id = (heldT st i).id → u = heldT st i := fun u hu he =>
     task_of_id hN hti' hu he
   refine ⟨hlt, hmem, hti', hid, hrun, hw, hat, by rw [hat]; exact hok, by rw [hat]; exact hcl,
-    h.2.1.2.2.2.2.1 _ hmem, halone, fun o ho he => ?_⟩
+    by rw [hrun]; decide, halone, fun o ho he => ?_⟩
   obtain ⟨u, hu, hu', hidle⟩ := h.2.2.2.2 o ho
   obtain rfl := halone u hu (hu'.trans he)
   rcases hidle with ⟨hi, -⟩ | ⟨-, hj⟩
@@ -230,38 +217,12 @@ theorem released_index {P : List (String × Int64)} {st : Stepping} {i : Nat} (h
   rw [released_tasks]
   exact taskIndex_putTask h.1.1.1 hlt rfl
 
-/-- The hold reads nothing under the invariant, and writes at most the released task's told holds. -/
-theorem heldHold_task {P : List (String × Int64)} {st : Stepping} {i : Nat} (h : InvAt P st.s)
-    (hlt : heldIdx st i < st.s.tasks.length) :
-    (heldHold st i).1 = false ∧ Fr (released st i) (heldHold st i).2 ∧
-      view ((heldHold st i).2.s.tasks.getD (heldIdx st i) default) = view (releasedT st i) ∧
-      (heldHold st i).2.s.tasks.length = st.s.tasks.length := by
-  have hget : (released st i).s.tasks.getD (heldIdx st i) default = releasedT st i := by
-    rw [released_tasks]; exact getD_putTask_self hlt _
-  obtain ⟨h1, hF⟩ := fr_holdsStart (released st i) (releasedT st i) (heldW st i).start.movedBack
-    (heldW st i).start.report default h.2.1.2.1 h.2.1.2.2.1 h.2.1.2.2.2.1
-    (by rw [released_index h hlt, hget])
-  refine ⟨h1, hF, ?_, ?_⟩
-  · rw [view_getD hF.1.tasks, hget]
-  · rw [length_of_view hF.1.tasks, released_tasks, putTask, List.length_set]
 
-/-- **A release where a hold holds the start keeps the invariant**: under the invariant no hold holds it; on a wrapped
-counter the release only adds effects. -/
-theorem releaseHeld_keeps {P : List (String × Int64)} {st : Stepping} {i : Nat} (hb : ProgressEntry.Keeps P st)
-    (hval : invalidAgentWait st.s (heldW st i) = "") (hready : agentWaitReady st.s i = true)
-    (hh : (heldHold st i).1 = true) : ProgressEntry.Keeps P (releaseHeld st i) := by
-  rcases hb with hb | hi
-  · refine Or.inl (hb.grows ?_)
-    exact ((grows_released st i).trans (grows_holdsStart _ _ _ _ _)).trans (grows_rememberHeldRetroAgent _ _)
-  · rw [(heldHold_task hi (releaseFacts hi hval hready).lt).1] at hh
-    exact absurd hh (by decide)
-
-/-- **An agent's hand-on keeps the invariant within a fact**, given what a release keeps where nothing holds its
-start. -/
+/-- **An agent's hand-on keeps the invariant within a fact**, given what a release keeps. -/
 theorem agentAvailable_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core.Time} {g : Int64}
     {point : Option WorkPoint} (h : InvAt P s)
     (hfree : ∀ (st : Stepping) (i : Nat), ProgressEntry.Keeps P st →
-      invalidAgentWait st.s (heldW st i) = "" → agentWaitReady st.s i = true → (heldHold st i).1 = false →
+      invalidAgentWait st.s (heldW st i) = "" → agentWaitReady st.s i = true →
       ProgressEntry.Keeps P (releaseFree st i)) :
     ∃ st : Stepping, agentAvailable s at_ g point = (st.s, st.effects) ∧ ProgressEntry.Keeps P st := by
   have h0 : ProgressEntry.Keeps P { s, effects := [], «at» := at_ } := ProgressEntry.Keeps.start h
@@ -282,7 +243,6 @@ theorem agentAvailable_keeps_of {P : List (String × Int64)} {s : State} {at_ : 
               p.subject != agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) ||
             !agentWaitReady b.1.s b.2) = true then
           ForInStep.yield (b.1, b.2 + 1)
-        else if (heldHold b.1 b.2).1 = true then ForInStep.yield (releaseHeld b.1 b.2, b.2)
         else ForInStep.yield (releaseFree b.1 b.2, b.2))).1 := by
     intro l b0 hb0
     refine keeps_forIn _ _ _ hb0 fun _ _ b hb => ?_
@@ -291,22 +251,14 @@ theorem agentAvailable_keeps_of {P : List (String × Int64)} {s : State} {at_ : 
     · rename_i hg
       simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
         Bool.not_eq_false] at hg
-      split
-      · rename_i hh
-        exact releaseHeld_keeps hb hg.1.1.2 hg.2 hh
-      · rename_i hh
-        exact hfree b.1 b.2 hb hg.1.1.2 hg.2 (by simpa using hh)
+      exact hfree b.1 b.2 hb hg.1.1.2 hg.2
   unfold agentAvailable
   dsimp only [Id.run, pure, bind]
   split
   · exact ⟨_, rfl, h0⟩
   · split
-    · split
-      · exact ⟨_, rfl, hmoot _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (hmoot _ h0)⟩
-    · split
-      · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+    · exact ⟨_, rfl, hstart _ _ (hmoot _ h0)⟩
+    · exact ⟨_, rfl, hstart _ _ h0⟩
 
 /-! ## `AgentAvailable` and a `WorkPoint` -/
 
@@ -322,10 +274,10 @@ theorem step_workPoint {s : State} {e : Event} (hk : e.kind = EventWorkPoint) :
   · simp [step, hk, hp, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent,
       EventSettle, EventSettleStart, EventWorkPoint]
 
-/-- The release where nothing holds the start keeps the invariant, for every list of starts still owed. -/
+/-- The release keeps the invariant, for every list of starts still owed. -/
 def ReleasesKeep : Prop :=
   ∀ (P : List (String × Int64)) (st : Stepping) (i : Nat), ProgressEntry.Keeps P st →
-    invalidAgentWait st.s (heldW st i) = "" → agentWaitReady st.s i = true → (heldHold st i).1 = false →
+    invalidAgentWait st.s (heldW st i) = "" → agentWaitReady st.s i = true →
     ProgressEntry.Keeps P (releaseFree st i)
 
 theorem eventKeeps_agentAvailable_of (hR : ReleasesKeep) : EventKeeps step EventAgentAvailable := by

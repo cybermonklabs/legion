@@ -15,11 +15,16 @@ to close it. Two moves of the copy at `origin/infra-6532/s2-on-cutover` 324e7d84
   `MergedNeverBack.lean`). Site 1 is now a control of that rule: the copy's settle and `settleOld` agree at the merged
   task (`site1_control`); `Faults/OnMainStaleJoinSkips.lean` plants the skip the decision removed.
 - Site 5: the task's own pull request event moved a passed task that stands before its line's end, its own pull request
-  merged, into its retro hold, so it lost its pass (`movesMerged`: today's answer, the copy's answer with the task's own
-  pull request not yet marked merged). `pull_request_event_rule` (`PullRequestEventRule`) refuses it: the rule gives
-  the recorded pull request and no effect.
+  merged, on to its retro (`movesMerged`: today's answer, the copy's answer with the task's own pull request not yet
+  marked merged). `pull_request_event_rule` (`PullRequestEventRule`) refuses it: the rule gives the recorded pull
+  request and no effect.
 
 `controls` shows the copy rejoins the merged task `i` as it does the open one, and leaves merged `b` as it was.
+
+Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-6532 p-core-holds): the copy at 324e7d84 read whether the
+tree lingers, and site 5's fixture held its retro for an open child, so today's move took the task into its retro hold;
+with those holds gone, the old settle reads no linger and today's move takes the task on to its retro's place, a
+change of the merged task all the same.
 -/
 
 namespace Workflow.Faults.MergedStands
@@ -56,9 +61,9 @@ def bodyOld (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppin
                                 head := row.commit, verdict := row.verdict, summary := row.summary,
                                 body := row.report } ended worked)
 
-/-- The copy's `settleAttestations` at 324e7d84. -/
+/-- The copy's `settleAttestations` at 324e7d84, without the lingering tree LEGION removed at 2026-12-17 22:45Z. -/
 def settleOld (st : Stepping) : Stepping :=
-  if (!st.s.attests || st.s.lingers) = true then st
+  if (!st.s.attests) = true then st
   else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (bodyOld (finishAttested st).s))
 
 def testStep : LineStep :=
@@ -89,14 +94,12 @@ def staleJoin (pull : String) : Stepping :=
 
 def retroStep : LineStep := { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }
 
-/-- Task `b` passed at its implementation, before its retro, its own pull request in `pull`; the issue holds an open
-child, so the retro is held. -/
+/-- Task `b` passed at its implementation, before its retro, its own pull request in `pull`. -/
 def passedBefore (pull : String) : State :=
   { (default : State) with
     issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect", movedAt := 100,
     pullRequest := { (default : PullRequest) with
       state := PullRequestMerged, head := "b1", repo := "o/r", number := 12, task := "b", mergeState := "clean" },
-    openChildren := [{ key := "LEG-9", status := "todo", cycle := "" }],
     tasks := [
       { (default : Task) with
         id := "b", line := [implStep, retroStep], «at» := 1, state := TaskPassed, passedHead := "b1",
@@ -124,14 +127,15 @@ def movesMerged (s : State) (e : Event) : State × List Effect :=
 /-! ## The controls and the refutations -/
 
 /-- The copy rejoins the task `i` whose join went stale, its own pull request merged or open, as `settleOld` does. The
-copy's pull request event leaves merged `b` passed with no effect; today's moved it with three. -/
+copy's pull request event leaves merged `b` passed at its place with no effect; today's moved it on to its retro's
+place, with effects. -/
 theorem controls :
     ((settleAttestations (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleOld (staleJoin PullRequestMerged)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     ((settleAttestations (staleJoin PullRequestOpen)).s.tasks.map (·.joinAttempt)) = [0, 2] ∧
     (step (passedBefore PullRequestMerged) prEvent).2 = [] ∧
-    ((step (passedBefore PullRequestMerged) prEvent).1.tasks.map (·.state)) = [TaskPassed] ∧
-    todayOut.2.length = 3 ∧ (todayOut.1.tasks.map (·.state)) = [TaskHeldForChildren] := by
+    ((step (passedBefore PullRequestMerged) prEvent).1.tasks.map (·.«at»)) = [1] ∧
+    todayOut.2 ≠ [] ∧ (todayOut.1.tasks.map (·.«at»)) = [2] := by
   decide +kernel
 
 /-- Site 1, a control of LEGION's 2026-12-18 20:16Z rule: at the merged task whose join went stale, the copy's settle
@@ -141,7 +145,7 @@ theorem site1_control :
       (settleOld (staleJoin PullRequestMerged)).effects = (settleAttestations (staleJoin PullRequestMerged)).effects := by
   decide +kernel
 
-/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave three. -/
+/-- Site 5: the rule gives no effect at a merged passed task's own pull request event; today's gave some. -/
 theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   intro h
   have h1 := h (passedBefore PullRequestMerged) prEvent rfl
@@ -149,9 +153,7 @@ theorem refutes_pull_request : ¬ PullRequestEventRule movesMerged := by
   have hp : movesMerged (passedBefore PullRequestMerged) prEvent = todayOut := by
     simp only [movesMerged, and_self, ↓reduceIte]
   rw [hp, ← h2] at h1
-  have := congrArg (fun o : State × List Effect => o.2.length) h1
-  simp only [controls.2.2.2.1, controls.2.2.2.2.2.1, List.length_nil] at this
-  exact absurd this (by decide)
+  exact controls.2.2.2.2.2.1 (by rw [h1]; exact controls.2.2.2.1)
 
 /-- info: 'Workflow.Faults.MergedStands.controls' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms controls

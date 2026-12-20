@@ -8,11 +8,11 @@ starts apart `OccupantsApart`, and distinct task ids) holds after three events o
 
 - `delivered_keeps`: a delivery closes the owed starts it names (`closeOwed`), which starts nothing.
 - `agentAvailable_keeps`: an agent-available fact, or a held start's work point. Each stale held start is mooted;
-  each held start the event starts is held again (`holdsStart`, its task in a state other than running) or entered
-  ready (`enterReady … true …`). The ready entry puts in the occupant `rememberRunningAgent` records, whose names are
-  the agent the release read free: `agentWaitReady` found no other occupant, not held by its children, under the
-  agent the start runs as (`ready_facts`). Each release changes the occupants the next waiter reads, so the loop
-  carries `AgentInv` from one waiter to the next.
+  each held start the event starts is entered ready (`enterReady … true …`): nothing holds it again for children or a
+  retro (LEGION's decision of 2026-12-17 22:45Z). The ready entry puts in the occupant `rememberRunningAgent` records,
+  whose names are the agent the release read free: `agentWaitReady` found no other occupant under the agent the start
+  runs as (`ready_facts`). Each release changes the occupants the next waiter reads, so the loop carries `AgentInv`
+  from one waiter to the next.
 - `pullRequest_keeps`: a pull request event changes only the pull request, tells the owner, or moves the
   implementing task on, which `moveOn_keeps` (`StartAgentMove.lean`) covers.
 
@@ -41,55 +41,6 @@ theorem tellEnded_default (st : Stepping) : tellEnded st default = st := by
   unfold tellEnded
   have : ((default : Notice).kind != "") = false := by decide
   simp only [this, Bool.false_eq_true, ↓reduceIte]
-
-theorem holdRetro_fields (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) :
-    ∃ t' : Task, (holdRetro st ti t hold default).s.tasks = st.s.tasks.set ti t' ∧ t'.id = t.id ∧
-      t'.state = TaskHeldForChildren ∧ Kept st.s (holdRetro st ti t hold default).s := by
-  unfold holdRetro
-  simp only [Id.run_bind, Id.run_pure, putTask, tellEnded_default]
-  split
-  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact ⟨_, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-
-theorem awaitChildren_fields (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
-    (awaitChildren st ti t mb c n).s.tasks = st.s.tasks.set ti { t with state := TaskAwaitingChildren } ∧
-      Kept st.s (awaitChildren st ti t mb c n).s := by
-  obtain ⟨cs, h⟩ := awaitChildren_eq st ti t mb c n
-  rw [h]
-  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-
-/-- A start `holdsStart` holds: the task at its index is put, of its id, in a state other than running. -/
-theorem holdsStart_held {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
-    (hh : (holdsStart st t mb c default).1 = true) :
-    ∃ t' : Task, (holdsStart st t mb c default).2.s.tasks = st.s.tasks.set (taskIndex st.s.tasks t.id).1 t' ∧
-      t'.id = t.id ∧ t'.state ≠ TaskRunning ∧ Kept st.s (holdsStart st t mb c default).2.s := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t (default : Notice).phase
-    · rw [holdsStart_none rfl hr hc] at hh
-      simp at hh
-    · rw [holdsStart_children rfl hr hc]
-      obtain ⟨h1, h2⟩ := awaitChildren_fields st (taskIndex st.s.tasks t.id).1 t mb c default
-      exact ⟨_, h1, rfl, awaitingChildren_ne_running, h2⟩
-  · rw [holdsStart_retro rfl hr]
-    obtain ⟨t', h1, h2, h3, h4⟩ := holdRetro_fields st (taskIndex st.s.tasks t.id).1 t (retroHoldOf st.s t).1
-    exact ⟨t', h1, h2, by rw [h3]; exact heldForChildren_ne_running, h4⟩
-
-/-- A start `holdsStart` does not hold: at most the told record of the task's retro hold is reset. -/
-theorem holdsStart_free {st : Stepping} {t : Task} {mb : Bool} {c : Handoff}
-    (hh : (holdsStart st t mb c default).1 = false) :
-    (holdsStart st t mb c default).2 = st ∨
-      (holdsStart st t mb c default).2 =
-        { st with s.tasks := st.s.tasks.set (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } } := by
-  cases hr : (retroHoldOf st.s t).2
-  · cases hc : childrenHold st t (default : Notice).phase
-    · rw [holdsStart_none rfl hr hc]
-      split
-      · exact Or.inr rfl
-      · exact Or.inl rfl
-    · rw [holdsStart_children rfl hr hc] at hh
-      simp at hh
-  · rw [holdsStart_retro rfl hr] at hh
-    simp at hh
 
 /-- A held start's ready entry at a merge the issue may take: the task verifies, and no occupant is put in. -/
 theorem enterReady_take_fields (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
@@ -168,12 +119,13 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
     exact absurd h (by decide)
 
 /-- What a release reads of the held start `i` it starts: its task is at a place of the list, the start's claim is
-the step's, and no other occupant, not held by its children, shares the agent the start runs as. -/
+the step's, and no other occupant shares the agent the start runs as. No occupant is held by children (LEGION's
+decision of 2026-12-17 22:45Z), so the release sets none aside. -/
 theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.runningAgentsKnown = true)
     (hw : s.agentWaiters.getD i default = w) (ht : s.tasks.getD (taskIndex s.tasks w.task).1 default = t)
     (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) :
     (taskIndex s.tasks w.task).1 < s.tasks.length ∧ claimOf s t t.«at» = w.claim ∧
-      ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+      ∀ b ∈ s.runningAgents, b.task ≠ t.id →
         agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false := by
   have hf := invalidAgentWait_found hv
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
@@ -182,7 +134,7 @@ theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.r
   obtain ⟨hst, -, hcl, -⟩ := invalidAgentWait_wants hv
   rw [ht] at hst hcl
   refine ⟨hlt, by rw [hat]; exact hcl, ?_⟩
-  obtain ⟨-, -, hnr, -⟩ := (waitReady_iff s i).2 hr
+  obtain ⟨-, hnr, -⟩ := (waitReady_iff s i).2 hr
   rw [hw] at hnr
   unfold WaitAgentOf at hnr
   rw [taskWithId_eq, ite_eq_left hf, ht] at hnr
@@ -190,10 +142,10 @@ theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.r
   rw [ite_eq_left hst, ← hat] at hnr
   unfold RunsUnder at hnr
   rw [ite_eq_left hk] at hnr
-  intro b hb hbt hbc
+  intro b hb hbt
   cases hm : agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩
   · rfl
-  · exact (hnr ⟨b, hb, fun h => hbt (h.trans hid.symm), hbc, (sameAgent_iff _ _).2 hm⟩).elim
+  · exact (hnr ⟨b, hb, fun h => hbt (h.trans hid.symm), (sameAgent_iff _ _).2 hm⟩).elim
 
 /-! ## Occupants put in by task, without a forget -/
 
@@ -245,21 +197,22 @@ theorem put_quiet {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFram
   refine ⟨⟨by rw [F.known]; exact hk, hR.sorted hsorted, ?_⟩, ?_⟩
   · intro u hu hlu hru
     have hux : u.id ≠ x := fun h => hnotx _ ⟨u, hu, rfl, hlu, hru⟩ h
-    obtain ⟨a, ha, hat, hac, hao⟩ :=
+    obtain ⟨a, ha, hat, hao⟩ :=
       hcov u (F.other hu hux) (by simpa using hux) ((F.live hux).1 hlu) ((F.reserves u).1 hru)
-    exact ⟨a, hR.keep ha (by rw [hat]; exact hux), hat, hac, by rw [frame_agent F hR hux]; exact hao⟩
-  · intro a ha b hb hab hac hbc hla hlb
+    exact ⟨a, hR.keep ha (by rw [hat]; exact hux), hat, by rw [frame_agent F hR hux]; exact hao⟩
+  · intro a ha b hb hab hla hlb
     have hax := hnotx _ hla
     have hbx := hnotx _ hlb
-    exact hap a (hR.mem ha hax) b (hR.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
+    exact hap a (hR.mem ha hax) b (hR.mem hb hbx) hab (by simpa using hax) (by simpa using hbx)
       (F.liveId hax hla) (F.liveId hbx hlb)
 
 /-- A release that starts its task keeps the contract and the occupants apart, where the occupant it puts in holds
-the agent the start runs as and shares it with no other occupant not held by its children. -/
+the agent the start runs as and shares it with no other occupant. No occupant is held by children (LEGION's decision
+of 2026-12-17 22:45Z), so the new occupant is apart from every other one. -/
 theorem put_started {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X) {v : AgentOccupant}
-    (hv : v.task = x) (hR : S.runningAgents = put B.runningAgents v byTask) (hvc : v.childrenHeld = false)
+    (hv : v.task = x) (hR : S.runningAgents = put B.runningAgents v byTask)
     (hvo : Occupies v (agentOf S X))
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x → b.childrenHeld = false →
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x →
       agentsMatch ⟨v.agent, v.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false)
     (hsnap : SnapshotBut B [x]) (hap : ApartBut B [x]) : RunningSnapshot S ∧ OccupantsApart S := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
@@ -272,19 +225,19 @@ theorem put_started {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFr
   · intro u hu hlu hru
     by_cases hux : u.id = x
     · rw [F.same hu hux]
-      exact ⟨v, hvmem, hv.trans F.putId.symm, hvc, hvo⟩
-    · obtain ⟨a, ha, hat, hac, hao⟩ :=
+      exact ⟨v, hvmem, hv.trans F.putId.symm, hvo⟩
+    · obtain ⟨a, ha, hat, hao⟩ :=
         hcov u (F.other hu hux) (by simpa using hux) ((F.live hux).1 hlu) ((F.reserves u).1 hru)
-      exact ⟨a, hE.keep ha (by rw [hat]; exact hux), hat, hac, by rw [frame_agent F hE hux]; exact hao⟩
-  · intro a ha b hb hab hac hbc hla hlb
+      exact ⟨a, hE.keep ha (by rw [hat]; exact hux), hat, by rw [frame_agent F hE hux]; exact hao⟩
+  · intro a ha b hb hab hla hlb
     by_cases hax : a.task = x
     · rw [honly a ha hax]
       have hbx : b.task ≠ x := fun h => hab (hax.trans h.symm)
-      exact hfree b (hE.mem hb hbx) hbx hbc
+      exact hfree b (hE.mem hb hbx) hbx
     · by_cases hbx : b.task = x
       · rw [honly b hb hbx, agentsMatch_comm]
-        exact hfree a (hE.mem ha hax) hax hac
-      · exact hap a (hE.mem ha hax) b (hE.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
+        exact hfree a (hE.mem ha hax) hax
+      · exact hap a (hE.mem ha hax) b (hE.mem hb hbx) hab (by simpa using hax) (by simpa using hbx)
           (F.liveId hax hla) (F.liveId hbx hlb)
 
 theorem inv_of_frame {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X)
@@ -328,14 +281,15 @@ theorem startIdentity_congr {s s' : State} {t t' : Task} (hk : s'.runningAgentsK
 /-! ## One release -/
 
 /-- The ready entry of a released start keeps the invariant: `H` is the loop's state `B` with the released task `t`
-put at its index as `t2`, of the same id, place, line and owner's retro. -/
+put at its index as `t2`, of the same id, place, line and owner's retro. No occupant is held by children (LEGION's
+decision of 2026-12-17 22:45Z), so the agent the release read free is free of every other occupant. -/
 theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim : String} {mb : Bool}
     {c : Handoff} {reason : String} {failed : FailedInput}
     (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
     (hHt : H.s.tasks = B.tasks.set ti t2) (hHk : Kept B H.s)
     (h2id : t2.id = t.id) (h2at : t2.«at» = t.«at») (h2line : t2.line = t.line)
     (h2or : t2.ownersRetro = t.ownersRetro) (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id →
       agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false) :
     AgentInv (enterReady H t2 (stepAt t t.«at»).1 claim mb c reason default true failed).s := by
   have hd : C5Frames.DistinctTasks B := hB.2.2
@@ -401,7 +355,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       startIdentity_congr hHk.known hHk.agents h2id h2at _ _
     let v : AgentOccupant :=
       { task := t2.id, place := t2.«at», agent := (startIdentity B t (stepAt t t.«at»).1 claim).planned,
-        claimAgent := (startIdentity B t (stepAt t t.«at»).1 claim).claim, childrenHeld := false }
+        claimAgent := (startIdentity B t (stepAt t t.«at»).1 claim).claim }
     have hra : S.runningAgents = put B.runningAgents v byTask := by
       rw [hSr]
       unfold startedAgents
@@ -410,7 +364,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
       put_pairwise_task hsnap.2.1 v
     have hcl : (startIdentity B t (stepAt t t.«at»).1 claim).claim ≠ "" :=
       startIdentity_claim_ne B t _ hg.2.2.1
-    refine inv_of_frame F (put_started F (v := v) h2id hra rfl ?_ ?_ hsnap hap)
+    refine inv_of_frame F (put_started F (v := v) h2id hra ?_ ?_ hsnap hap)
     · -- the occupant holds the agent the start runs as
       unfold agentOf
       rw [hstep]
@@ -423,7 +377,7 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
         (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1.1)]
       exact ⟨startIdentity_planned B t _ claim, rfl⟩
     · -- the release read the agent free
-      exact fun b hb hbt hbc => hfree b hb hbt hbc
+      exact fun b hb hbt => hfree b hb hbt
   · -- the step reserves no agent: no occupant is put in
     have hra : S.runningAgents = B.runningAgents := by
       rw [hSr]
@@ -440,83 +394,23 @@ theorem ready_keeps {B : State} {H : Stepping} {ti : Nat} {t t2 : Task} {claim :
     · rw [← hstep]
       exact hmg
 
-/-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant where
-`holdsStart` holds the task: its retro waits for children, or it waits for its open children. -/
-theorem release_hold {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff}
-    (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
-    (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
-    (hh : (holdsStart st3 { t with wait := "" } mb c default).1 = true) :
-    AgentInv (rememberHeldRetroAgent (holdsStart st3 { t with wait := "" } mb c default).2
-      ({ t with wait := "" } : Task).id).s := by
-  have hd : C5Frames.DistinctTasks B := hB.2.2
-  have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
-  have hidx : taskIndex st3.s.tasks ({ t with wait := "" } : Task).id = (ti, true) := by
-    rw [h3t]
-    exact index_set hd hti hidB.symm
-  obtain ⟨t', hHt, h'id0, h'st, hHk⟩ := holdsStart_held hh
-  have h'id : t'.id = t.id := h'id0
-  rw [hidx] at hHt
-  generalize (holdsStart st3 { t with wait := "" } mb c default).2 = H at hHt hHk ⊢
-  dsimp only at hHt
-  rw [h3t, List.set_set] at hHt
-  show AgentInv (rememberHeldRetroAgent H t.id).s
-  have hHidx : taskIndex H.s.tasks t.id = (ti, true) := by
-    rw [hHt, ← h'id]
-    exact index_set hd hti (h'id.trans hidB.symm)
-  have hget : H.s.tasks.getD (taskIndex H.s.tasks t.id).1 default = t' := by
-    rw [hHidx, hHt]
-    exact C5Frames.getD_set_self hti
-  have hput : PutAgents H.s.runningAgents (rememberHeldRetroAgent H t.id).s.runningAgents t.id := by
-    by_cases hs : t'.state = TaskHeldForChildren
-    · rw [rememberHeldRetroAgent_agents H t.id t' (by rw [hHidx]) hget hs]
-      rcases heldRetroAgents_cases H.s t' with h | ⟨v, hv, h⟩
-      · exact Or.inl h
-      · exact Or.inr ⟨v, hv.trans h'id, h⟩
-    · rw [rememberHeldRetroAgent_other H t.id (by rw [hget]; exact hs)]
-      exact Or.inl rfl
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq H t.id
-  rw [hra] at hput ⊢
-  rw [hHk.agents, h3k.agents] at hput
-  have F : EntryFrame B { H.s with runningAgents := ra } ti t.id t' :=
-    ⟨hd, hti, hidB, h'id, hHt, hHk.known.trans h3k.known, hHk.arch.trans h3k.arch,
-      fun u _ => owed_same (hHk.owed.trans h3k.owed) u⟩
-  exact inv_of_frame F (put_quiet F hput (snapshotBut_of hB.1 _) (apartBut_of' hB.2.1 _) (fun h => h'st h.1.1))
-
-/-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant where
-`holdsStart` does not hold the task: its ready entry. -/
+/-- A release of the held start of `t`, at index `ti` of the loop's state `B`, keeps the invariant: its ready entry.
+Nothing holds the released start again for children or a retro (LEGION's decision of 2026-12-17 22:45Z), so the
+release enters the task, its wait left, at once. -/
 theorem release_enter {B : State} {st3 : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff}
     {claim reason : String} {failed : FailedInput}
     (hB : AgentInv B) (hti : ti < B.tasks.length) (ht : B.tasks.getD ti default = t)
     (h3t : st3.s.tasks = B.tasks.set ti { t with wait := "" }) (h3k : Kept B st3.s)
     (hclaim : claimOf B t t.«at» = claim)
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
-      agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false)
-    (hh : (holdsStart st3 { t with wait := "" } mb c default).1 = false) :
-    AgentInv (enterReady (holdsStart st3 { t with wait := "" } mb c default).2
-      ((holdsStart st3 { t with wait := "" } mb c default).2.s.tasks.getD ti default) (stepAt t t.«at»).1 claim mb c
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ t.id →
+      agentsMatch (startIdentity B t (stepAt t t.«at»).1 claim) ⟨b.agent, b.claimAgent⟩ = false) :
+    AgentInv (enterReady st3 (st3.s.tasks.getD ti default) (stepAt t t.«at»).1 claim mb c
       reason default true failed).s := by
-  have hd : C5Frames.DistinctTasks B := hB.2.2
-  have hidB : (B.tasks.getD ti default).id = t.id := by rw [ht]
-  have hidx : taskIndex st3.s.tasks ({ t with wait := "" } : Task).id = (ti, true) := by
+  have hget : st3.s.tasks.getD ti default = { t with wait := "" } := by
     rw [h3t]
-    exact index_set hd hti hidB.symm
-  have hfacts := holdsStart_free hh
-  generalize (holdsStart st3 { t with wait := "" } mb c default).2 = H at hfacts ⊢
-  obtain ⟨t2, hHt, h2id, h2at, h2line, h2or, hHk⟩ : ∃ t2 : Task, H.s.tasks = B.tasks.set ti t2 ∧ t2.id = t.id ∧
-      t2.«at» = t.«at» ∧ t2.line = t.line ∧ t2.ownersRetro = t.ownersRetro ∧ Kept B H.s := by
-    rcases hfacts with rfl | rfl
-    · exact ⟨_, h3t, rfl, rfl, rfl, rfl, h3k⟩
-    · refine ⟨{ t with wait := "", retroHeldTold := [] }, ?_, rfl, rfl, rfl, rfl,
-        h3k.owed, h3k.agents, h3k.known, h3k.arch⟩
-      show st3.s.tasks.set (taskIndex st3.s.tasks _).1 _ = _
-      rw [hidx]
-      dsimp only
-      rw [h3t, List.set_set]
-  have hget : H.s.tasks.getD ti default = t2 := by
-    rw [hHt]
     exact C5Frames.getD_set_self hti
   rw [hget]
-  exact ready_keeps hB hti ht hHt hHk h2id h2at h2line h2or hclaim hfree
+  exact ready_keeps hB hti ht h3t h3k rfl rfl rfl rfl hclaim hfree
 
 /-- A pull request event keeps the invariant wherever a move of the implementing task, a merge's end of its hold, and
 the end of a hold as work on main keep it: it changes only the pull request and the time of the move, tells the owner,
@@ -583,7 +477,7 @@ local macro "moot_pass" : tactic => `(tactic| (
 
 set_option hygiene false in
 /-- A pass of `agentAvailable`'s starting loop, from `hb : AgentInv b.1.s`: a held start the event does not start
-changes nothing; one it starts is held again or entered. -/
+changes nothing; one it starts is entered. -/
 local macro "release_pass" : tactic => `(tactic| (
   split
   · exact hb
@@ -593,13 +487,8 @@ local macro "release_pass" : tactic => `(tactic| (
     have h3' : invalidAgentWait b.1.s (b.1.s.agentWaiters.getD b.2 default) = "" := by simpa using h3
     have h5' : agentWaitReady b.1.s b.2 = true := by simpa using h5
     obtain ⟨hlt, hcl, hfree⟩ := ready_facts hb.1.1 rfl rfl h3' h5'
-    split
-    · rename_i hh
-      dsimp only [Id.run, ForInStep.value]
-      exact release_hold hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hh
-    · rename_i hh
-      dsimp only [Id.run, ForInStep.value]
-      exact release_enter hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hcl hfree (by simpa using hh)))
+    dsimp only [Id.run, ForInStep.value]
+    exact release_enter hb hlt rfl rfl ⟨rfl, rfl, rfl, rfl⟩ hcl hfree))
 
 /-- A delivered owed start is closed: the invariant holds after it. -/
 theorem delivered_keeps (s : State) (e : Core.EffectID) (h : AgentInv s) :
@@ -609,8 +498,9 @@ theorem delivered_keeps (s : State) (e : Core.EffectID) (h : AgentInv s) :
   exact (List.mem_filter.1 ho).1
 
 /-- An agent-available fact, or a held start's work point, keeps the invariant: each stale held start is mooted,
-and each held start it starts is held again or entered, its occupant put in under the agent its release read
-free. -/
+and each held start it starts is entered, its occupant put in under the agent its release read free. Nothing holds a
+released start again for children or a retro, and no lingering tree stops the release (LEGION's decision of
+2026-12-17 22:45Z). -/
 theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) (point : Option WorkPoint)
     (h : AgentInv s) : AgentInv (agentAvailable s at_ generation point).1 := by
   unfold agentAvailable
@@ -618,21 +508,15 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
   · exact h
   · simp only [Id.run_bind, id_bind, id_pure, id_run]
     split
-    · split
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
-        intro _ _ b hb
+    · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s)
+        (forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_) ?_
+      · intro _ _ b hb
         moot_pass
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s)
-          (forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_) ?_
-        · intro _ _ b hb
-          moot_pass
-        · intro _ _ b hb
-          release_pass
-    · split
-      · exact h
-      · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
-        intro _ _ b hb
+      · intro _ _ b hb
         release_pass
+    · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
+      intro _ _ b hb
+      release_pass
 
 /-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
 owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or moves it on

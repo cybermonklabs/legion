@@ -11,7 +11,7 @@ import (
 var c5Settle = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.endOverRuns_pass", "Workflow.settle_start_only_ends", "Workflow.settle_start_leaves_nothing_owed",
 	"Workflow.await_agent_opens_one_start", "Workflow.await_agent_held_changes_nothing", "Workflow.good_awaitAgent",
-	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns", "Workflow.Ok.releaseHeldRetro",
+	"Workflow.good_settle", "Workflow.good_settleStart", "Workflow.Ok.endOverRuns",
 	"Workflow.Ok.joinCarried", "Workflow.await_agent_coverage", "Workflow.await_agent_again_coverage",
 	"Workflow.run_end_coverage", "Workflow.await_agent_opens_at_most_one", "Workflow.await_agent_free_coverage")
 
@@ -32,7 +32,6 @@ func TestLean_good_awaitAgent(t *testing.T)      { c5Settle.Check(t, "Workflow.g
 func TestLean_good_settle(t *testing.T)          { c5Settle.Check(t, "Workflow.good_settle") }
 func TestLean_good_settleStart(t *testing.T)     { c5Settle.Check(t, "Workflow.good_settleStart") }
 func TestLean_Ok_endOverRuns(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.endOverRuns") }
-func TestLean_Ok_releaseHeldRetro(t *testing.T)  { c5Settle.Check(t, "Workflow.Ok.releaseHeldRetro") }
 func TestLean_Ok_joinCarried(t *testing.T)       { c5Settle.Check(t, "Workflow.Ok.joinCarried") }
 func TestLean_await_agent_coverage(t *testing.T) { c5Settle.Check(t, "Workflow.await_agent_coverage") }
 func TestLean_await_agent_again_coverage(t *testing.T) {
@@ -118,7 +117,7 @@ func TestLean_MergerHandOff_owed_beside_live_start(t *testing.T) {
 var startAgentStep = leanlink.NewTheorems("../../lean", "Cores.Workflow.StartAgentStep",
 	"Workflow.StartAgentStep.entered_quiet", "Workflow.StartAgentStep.entered_started",
 	"Workflow.StartAgentStep.move_entry_keeps", "Workflow.StaleEntry.stale_entry_waiting_refused",
-	"Workflow.StaleEntry.stale_entry_attestation_refused", "Workflow.StaleEntry.stale_entry_children_refused",
+	"Workflow.StaleEntry.stale_entry_attestation_refused",
 	"Workflow.StaleEntry.stale_entry_running_reowes")
 
 func TestLean_StartAgentStep_entered_quiet(t *testing.T) {
@@ -135,9 +134,6 @@ func TestLean_StaleEntry_stale_entry_waiting_refused(t *testing.T) {
 }
 func TestLean_StaleEntry_stale_entry_attestation_refused(t *testing.T) {
 	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_attestation_refused")
-}
-func TestLean_StaleEntry_stale_entry_children_refused(t *testing.T) {
-	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_children_refused")
 }
 func TestLean_StaleEntry_stale_entry_running_reowes(t *testing.T) {
 	startAgentStep.Check(t, "Workflow.StaleEntry.stale_entry_running_reowes")
@@ -260,16 +256,9 @@ func TestLean_Faults_RunEndOwnEnds_refutes(t *testing.T) {
 	runEndOwnEnds.Check(t, "Workflow.Faults.RunEndOwnEnds.refutes")
 }
 
-var settleReleaseFirst = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.SettleReleaseFirst",
-	"Workflow.Faults.SettleReleaseFirst.refutes")
-
-func TestLean_Faults_SettleReleaseFirst_refutes(t *testing.T) {
-	settleReleaseFirst.Check(t, "Workflow.Faults.SettleReleaseFirst.refutes")
-}
-
 var c5SettleRunEnd = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Settle",
 	"Workflow.settle_run_end_owes", "Workflow.settle_run_end_coverage", "Workflow.AddsOwes.settleAttestations",
-	"Workflow.AddsOwes.releaseHeldRetro", "Workflow.AddsOwes.joinCarried")
+	"Workflow.AddsOwes.joinCarried")
 
 func TestLean_settle_run_end_owes(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.settle_run_end_owes")
@@ -280,21 +269,18 @@ func TestLean_settle_run_end_coverage(t *testing.T) {
 func TestLean_AddsOwes_settleAttestations(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.settleAttestations")
 }
-func TestLean_AddsOwes_releaseHeldRetro(t *testing.T) {
-	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.releaseHeldRetro")
-}
 func TestLean_AddsOwes_joinCarried(t *testing.T) {
 	c5SettleRunEnd.Check(t, "Workflow.AddsOwes.joinCarried")
 }
 
-var releaseKeepsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.ReleaseKeepsOwed",
-	"Workflow.Faults.ReleaseKeepsOwed.refutes", "Workflow.Faults.ReleaseKeepsOwed.unchanged")
+var joinKeepsOwed = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.JoinKeepsOwed",
+	"Workflow.Faults.JoinKeepsOwed.refutes", "Workflow.Faults.JoinKeepsOwed.control")
 
-func TestLean_Faults_ReleaseKeepsOwed_refutes(t *testing.T) {
-	releaseKeepsOwed.Check(t, "Workflow.Faults.ReleaseKeepsOwed.refutes")
+func TestLean_Faults_JoinKeepsOwed_refutes(t *testing.T) {
+	joinKeepsOwed.Check(t, "Workflow.Faults.JoinKeepsOwed.refutes")
 }
-func TestLean_Faults_ReleaseKeepsOwed_unchanged(t *testing.T) {
-	releaseKeepsOwed.Check(t, "Workflow.Faults.ReleaseKeepsOwed.unchanged")
+func TestLean_Faults_JoinKeepsOwed_control(t *testing.T) {
+	joinKeepsOwed.Check(t, "Workflow.Faults.JoinKeepsOwed.control")
 }
 
 var awaitAgentRepeat = leanlink.NewTheorems("../../lean", "Cores.Workflow.AwaitAgentRepeat",

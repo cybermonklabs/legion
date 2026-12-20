@@ -27,8 +27,8 @@ each hand-off, then the hand-on. A start handed in the settle still waits behind
 (`startBusy` reads every wait of the current generation that is not stale, `Step.lean`'s `agentBusyUnder`), so it
 overtakes none of them.
 
-- `agent_available_none_ready`: an agent-available fact of the state's generation, over an issue that does not linger
-  and a state that keeps the loader's contracts (`LoadContract`), leaves no held start that may start (`StartReady`):
+- `agent_available_none_ready`: an agent-available fact of the state's generation, over a state that keeps the loader's
+  contracts (`LoadContract`), leaves no held start that may start (`StartReady`):
   no held start waits for an agent that no running step holds while no earlier held start waits for it.
 - `close_releases_held` (`ReleasesHeld closeFact`): at the close of every fact whose hand-offs leave such a record, no
   held start is left that may start.
@@ -105,11 +105,11 @@ def LoadContract (s : State) : Prop := WaitersRunNothing s ∧ HeldStartsOwned s
 
 instance (s : State) : Decidable (LoadContract s) := by unfold LoadContract; infer_instance
 
-/-- The guarantee over a close: at the close of every fact whose hand-offs leave a record of an issue that does not
-linger and that keeps the loader's contracts, no held start is left that may start. -/
+/-- The guarantee over a close: at the close of every fact whose hand-offs leave a record that keeps the loader's
+contracts, no held start is left that may start. No tree lingers (LEGION's decision of 2026-12-17 22:45Z). -/
 def ReleasesHeld (close : State → Core.Time → (State → State) → List Owe → State × List Effect) : Prop :=
   ∀ (s : State) («at» : Core.Time) (mid : State → State) (hs : List Owe),
-    (handed s «at» mid hs).1.lingers = false → LoadContract (handed s «at» mid hs).1 →
+    LoadContract (handed s «at» mid hs).1 →
       ∀ j, ¬ StartReady (close s «at» mid hs).1 j
 
 /-! ## The tasks a start leaves -/
@@ -215,11 +215,11 @@ theorem runsUnder_mono {s s' : State} {x except : String} {a : AgentIdentity} {t
   rw [hk]
   by_cases hkn : s.runningAgentsKnown = true
   · rw [ite_eq_left hkn] at h ⊢
-    obtain ⟨o, ho, h1, h2, h3⟩ := h
-    exact ⟨o, hR.keep ho (hfree o ho), h1, h2, h3⟩
+    obtain ⟨o, ho, h1, h2⟩ := h
+    exact ⟨o, hR.keep ho (hfree o ho), h1, h2⟩
   · rw [ite_eq_right hkn] at h ⊢
-    obtain ⟨u, hu, h1, h2, h3, h4, h5, h6, h7, h8⟩ := h
-    refine ⟨u, ?_, h1, h2, h3, h4, h5, h6, h7, by rw [hc]; exact h8⟩
+    obtain ⟨u, hu, h1, h2, h3, h4, h5, h6, h7⟩ := h
+    refine ⟨u, ?_, h1, h2, h3, h4, h5, h6, by rw [hc]; exact h7⟩
     rw [ht]
     refine mem_set_of_ne hu fun he => ?_
     rw [← he, h4] at hT
@@ -258,49 +258,26 @@ theorem StartFrom.startFrame {B : Stepping} {i : Nat} {s' : State} {effs : List 
   obtain ⟨-, hid⟩ := taskIndex_found_proof hf
   unfold StartFrom at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4⟩ := h
+  obtain ⟨h1, h2, h3⟩ := h
   generalize hT : B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD i default).task).1 default = T
-    at h1 h2 h3 h4 hid
-  rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
-  · rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s
-        (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-          else { T with wait := "" })) with _ | _
-    · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullState == PullRequestMerged &&
-          (if HoldPoint { T with wait := "" } then { T with wait := "", retroHeldTold := [] }
-            else { T with wait := "" }).pullMergedIntoIssueBase) with _ | _
-      · obtain ⟨hs, -⟩ := h4 hr ht hm
-        subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, ?_⟩
-        · show (if _ then _ else _ : Task).id = _
-          split <;> exact hid
-        · show (if _ then _ else _ : Task).wait = _
-          split <;> rfl
-        · rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
-            he | ⟨v, hv, he⟩
-          · exact Or.inl he
-          · exact Or.inr ⟨v, hv.trans hid, he⟩
-      · obtain ⟨hs, -⟩ := h3 hr ht hm
-        subst hs
-        refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-        · show (if _ then _ else _ : Task).id = _
-          split <;> exact hid
-        · show (if _ then _ else _ : Task).wait = _
-          split <;> rfl
-    · obtain ⟨hs, -⟩ := h2 hr ht
+    at h1 h2 h3 hid
+  rcases ht : ((stepAt T T.«at»).1.phase == Merging && takesMergeAtMove B.s { T with wait := "" }) with _ | _
+  · rcases hm : ((stepAt T T.«at»).1.phase == Merging &&
+        ({ T with wait := "" } : Task).pullState == PullRequestMerged &&
+        ({ T with wait := "" } : Task).pullMergedIntoIssueBase) with _ | _
+    · obtain ⟨hs, -⟩ := h3 ht hm
       subst hs
-      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, ?_, ?_, Or.inl rfl⟩
-      · show (if _ then _ else _ : Task).id = _
-        split <;> exact hid
-      · show (if _ then _ else _ : Task).wait = _
-        split <;> rfl
-  · obtain ⟨hs, -⟩ := h1 hr
+      refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
+      rcases startedAgents_cases B.s T (stepAt T T.«at»).1 (B.s.agentWaiters.getD i default).claim with
+        he | ⟨v, hv, he⟩
+      · exact Or.inl he
+      · exact Or.inr ⟨v, hv.trans hid, he⟩
+    · obtain ⟨hs, -⟩ := h2 ht hm
+      subst hs
+      exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
+  · obtain ⟨hs, -⟩ := h1 ht
     subst hs
-    refine ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, ?_⟩
-    rcases heldRetroAgents_cases B.s T with he | ⟨v, hv, he⟩
-    · exact Or.inl he
-    · exact Or.inr ⟨v, hv.trans hid, he⟩
+    exact ⟨_, rfl, rfl, rfl, rfl, hf, rfl, hid, rfl, Or.inl rfl⟩
 
 theorem getD_erase_lt {l : List AgentWaiter} {i k : Nat} (hk : k < i) (hi : i < l.length) :
     (l.take i ++ l.drop (i + 1)).getD k default = l.getD k default := by
@@ -401,15 +378,15 @@ theorem sameAgent_right_self {a b : AgentIdentity} (h : SameAgent a b) : SameAge
 agent (`waitAgentOf_twin`), which the ready one's rule refuses (`WaitReady`'s earlier-waiter clause). -/
 theorem not_ready_of_twin {s : State} {i : Nat} {x : String} (hi : StartReady s i)
     (hx : (s.agentWaiters.getD i default).task = x) (hW : WaitersRunNothing s) {e : AgentWaiter}
-    (he : e ∈ s.agentWaiters.take i) (hgen : e.generation = s.generation) (hch : e.childrenHeld = false)
+    (he : e ∈ s.agentWaiters.take i) (hgen : e.generation = s.generation)
     (hfresh : staleWait s e = "")
-    (hrun : (taskWithId s e.task).any (fun u => u.state == TaskRunning && !u.agentHeldByChildren) = true)
+    (hrun : (taskWithId s e.task).any (fun u => u.state == TaskRunning) = true)
     (hep : e.episode ≠ 0) (hname : SameAgent ⟨e.agent, e.claimAgent⟩ ⟨e.agent, e.claimAgent⟩) : e.task ≠ x := by
   intro hex
   have hfree : ∀ o ∈ s.runningAgents, o.task ≠ (s.agentWaiters.getD i default).task := by
     rw [hx]; exact free_of_ready hi hx hW
   have hw := waitAgentOf_twin hi.2.2.1 hfresh hep (hex.trans hx.symm) hfree
-  have hne := hi.2.2.2.2.2.2 e he hgen hch hfresh hrun
+  have hne := hi.2.2.2.2.2 e he hgen hfresh hrun
   rw [hw] at hne
   exact hne hname
 
@@ -427,24 +404,24 @@ theorem notReady_before {s s' : State} {i k : Nat} {x : String} {X : Task}
     rw [F.waiters]; exact getD_erase_lt hk hlen
   have htask : ∀ id, id ≠ x → taskWithId s' id = taskWithId s id :=
     fun id hne => taskWithId_set_ne F.found F.tasks F.id hne
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := hr
-  rw [hwk] at h1 h2 h3 h4 h5 h6 h7
+  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hr
+  rw [hwk] at h1 h2 h3 h4 h5 h6
   have hwx : (s.agentWaiters.getD k default).task ≠ x := fun he => stale_of_started F he h3
   have hst := staleWait_congr F.gen (htask _ hwx) F.arch
   have hag := waitAgentOf_congr (htask _ hwx) F.known F.agents hwx
-  refine ⟨h1, h2.trans F.gen, hst.symm.trans h3, ?_, h5, fun hrun => h6 ?_, ?_⟩
+  refine ⟨h1, h2.trans F.gen, hst.symm.trans h3, ?_, fun hrun => h5 ?_, ?_⟩
   · rw [htask _ hwx] at h4; exact h4
   · rw [hag]
     exact runsUnder_mono F.known F.arch F.tasks hT F.agents hfree hrun
-  · intro e he hgen hch hfresh hrun hsame
+  · intro e he hgen hfresh hrun hsame
     have hmem : e ∈ s.agentWaiters := List.mem_of_mem_take he
     have hiTake : e ∈ s.agentWaiters.take i :=
       (List.take_prefix_take_left (Nat.le_of_lt hk)).subset he
     have hex : e.task ≠ x :=
-      not_ready_of_twin hi hx hW hiTake hgen hch hfresh hrun (hO e hmem) (sameAgent_right_self hsame)
+      not_ready_of_twin hi hx hW hiTake hgen hfresh hrun (hO e hmem) (sameAgent_right_self hsame)
     have he' : e ∈ s'.agentWaiters.take k := by
       rw [F.waiters, take_erase_le (Nat.le_of_lt hk) hlen]; exact he
-    refine h7 e he' (hgen.trans F.gen.symm) hch ?_ ?_ ?_
+    refine h6 e he' (hgen.trans F.gen.symm) ?_ ?_ ?_
     · rw [staleWait_congr F.gen (htask _ hex) F.arch]; exact hfresh
     · rw [htask _ hex]; exact hrun
     · rw [hag]; exact hsame
@@ -502,30 +479,29 @@ theorem pass_none_ready :
 
 /-! ## The guarantee -/
 
-/-- **An agent-available fact leaves no held start that may start.** Of the state's generation, over an issue that does
-not linger and a state that keeps the loader's contracts: no held start waits for an agent that no running step
-holds while no earlier held start of the generation waits for it. -/
-theorem agent_available_none_ready (s : State) («at» : Core.Time) (hl : s.lingers = false) (hC : LoadContract s) :
+/-- **An agent-available fact leaves no held start that may start.** Of the state's generation, over a state that keeps
+the loader's contracts: no held start waits for an agent that no running step holds while no earlier held start of the
+generation waits for it. No tree lingers (LEGION's decision of 2026-12-17 22:45Z). -/
+theorem agent_available_none_ready (s : State) («at» : Core.Time) (hC : LoadContract s) :
     ∀ j, ¬ StartReady (step s (NewAgentAvailable «at» s.generation)).1 j := by
-  have hp := (agent_available s (NewAgentAvailable «at» s.generation) rfl rfl).2 hl
+  have hp := agent_available s (NewAgentAvailable «at» s.generation) rfl rfl
   obtain ⟨hW, hO⟩ := hC
   refine pass_none_ready _ 0 _ _ hp (by omega) (fun k hk => absurd hk (Nat.not_lt_zero k)) ?_ hW
   exact fun w hw => hO w (List.filter_sublist.subset hw)
 
 /-- **At a fact's close no held start is left that may start** (`ReleasesHeld`): the hand-on runs after every
 hand-off of the close, over the record they leave. -/
-theorem close_releases_held : ReleasesHeld closeFact := fun _ «at» _ _ hl hC =>
-  agent_available_none_ready _ «at» hl hC
+theorem close_releases_held : ReleasesHeld closeFact := fun _ «at» _ _ hC =>
+  agent_available_none_ready _ «at» hC
 
 /-- The close starts the first held start that may start in the queue the hand-on reconciles from the record the
 hand-offs leave: its `Close` `started` is among the close's effects. -/
-theorem close_starts_earliest (s : State) («at» : Core.Time) (mid : State → State) (hs : List Owe)
-    (hl : (handed s «at» mid hs).1.lingers = false) (j : Nat)
+theorem close_starts_earliest (s : State) («at» : Core.Time) (mid : State → State) (hs : List Owe) (j : Nat)
     (hj : StartReady (reconciled (handed s «at» mid hs).1 «at»).s j)
     (hfirst : ∀ k < j, ¬ StartReady (reconciled (handed s «at» mid hs).1 «at»).s k) :
     startedClose (reconciled (handed s «at» mid hs).1 «at») j ∈ (closeFact s «at» mid hs).2 := by
-  have hp := (agent_available (handed s «at» mid hs).1
-    (NewAgentAvailable «at» (handed s «at» mid hs).1.generation) rfl rfl).2 hl
+  have hp := agent_available (handed s «at» mid hs).1
+    (NewAgentAvailable «at» (handed s «at» mid hs).1.generation) rfl rfl
   exact List.mem_append_right _ (startPass_reaches _ 0 _ _ j hp (Nat.zero_le j)
     (by rw [Nat.zero_add]; exact ready_lt hj) (fun k _ hk => hfirst k hk) hj)
 
@@ -549,7 +525,7 @@ def hHolds : State :=
   { (default : State) with
     issue := "L-208", tree := "L-208", generation := 3, owner := "L-208/architect", runningAgentsKnown := true,
     tasks := [xTask "a" "ia" TaskRunning 1, xTask "h" "ih" TaskRunning 1, xTask "u" "iu" "waiting" 0],
-    runningAgents := [{ task := "h", place := 1, agent := "x", claimAgent := "ih", childrenHeld := false }] }
+    runningAgents := [{ task := "h", place := 1, agent := "x", claimAgent := "ih" }] }
 
 /-- `a`'s start, found busy at 100 while `h`'s step holds `x`: the core holds it (episode 1). -/
 def heldA : State := (step hHolds (NewAwaitAgent 100 (startOf "a" "ia"))).1
@@ -566,7 +542,7 @@ def startU (s : State) : State :=
   { s with
     tasks := s.tasks.map fun t => if t.id == "u" then { t with state := TaskRunning, «at» := 1, wait := "" } else t,
     runningAgents := put s.runningAgents
-      { task := "u", place := 1, agent := "x", claimAgent := "iu", childrenHeld := false } byTask }
+      { task := "u", place := 1, agent := "x", claimAgent := "iu" } byTask }
 
 /-- `u`'s start, as the settle hands it to the core. -/
 def uStart : Owe := startOf "u" "iu"
@@ -593,7 +569,7 @@ theorem fixed_starts_a :
     before.agentWaiters.map (fun w => (w.task, w.episode)) = [("a", 1)] ∧
     (handed before 300 startU [uStart]).1.agentWaiters.map (·.task) = ["a", "u"] ∧
     (handed before 300 startU [uStart]).1.runningAgents = [] ∧
-    (handed before 300 startU [uStart]).1.lingers = false ∧ LoadContract (handed before 300 startU [uStart]).1 ∧
+    LoadContract (handed before 300 startU [uStart]).1 ∧
     startsEpisode (closeFact before 300 startU [uStart]).2 1 = true ∧
     ((closeFact before 300 startU [uStart]).2.filter (·.kind == EffectOweTask)).map (·.owe.task) = ["a"] ∧
     (closeFact before 300 startU [uStart]).1.agentWaiters.map (·.task) = ["u"] := by
@@ -601,7 +577,7 @@ theorem fixed_starts_a :
 
 /-- The same case by the theorem: no held start is left that may start. -/
 theorem fixed_releases : ∀ j, ¬ StartReady (closeFact before 300 startU [uStart]).1 j :=
-  close_releases_held before 300 startU [uStart] (by decide +kernel) (by decide +kernel)
+  close_releases_held before 300 startU [uStart] (by decide +kernel)
 
 /-! ## The axioms check -/
 

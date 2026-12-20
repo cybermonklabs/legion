@@ -313,10 +313,10 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
     refine ⟨rfl, fun j hj => ⟨fun hr => ?_, fun hu => ?_, fun _ _ => rfl⟩, fun _ => Nat.le_refl _⟩
     · exfalso
       unfold returnsLacking at hr
-      rcases hg with hg | hg <;> simp [hg] at hr
+      simp [hg] at hr
     · exfalso
       unfold rejoinsUnread at hu
-      rcases hg with hg | hg <;> simp [hg] at hu
+      simp [hg] at hu
   · refine hfin _ (SettleFrame.forIn_pos st.s.tasks st _ P ⟨hc, rfl, fun j _ => ⟨fun h => absurd h (Nat.not_lt_zero _),
       fun h => absurd h (Nat.not_lt_zero _), fun _ => rfl⟩, fun _ => Nat.le_refl _⟩ ?_)
     intro n hn x hx
@@ -354,7 +354,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
       rw [hstepEq]
       obtain ⟨hlen', hothers, hkey, hstl, hge, hent⟩ := returnInput_spec x (st.s.tasks.getD n default).id
         (lastImplementation (X n)) (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default n hkk (by omega) hidn
-        (by rw [hxn]; exact ha) (by rw [hxn]; exact hrr) (by rw [hxn]; exact hm)
+        (by rw [hxn]; exact ha) (by rw [hxn]; exact hm)
       rw [hxn] at hkey hent
       have hkeyR : Returned (X n) ((returnInput x (st.s.tasks.getD n default).id (lastImplementation (X n))
           (lackingWhy st.s (st.s.tasks.getD n default) (X n)) default).s.tasks.getD n default) := hkey

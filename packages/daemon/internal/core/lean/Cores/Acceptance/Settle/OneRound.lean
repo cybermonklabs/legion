@@ -58,11 +58,11 @@ theorem oneRoundOut_is_not_a_settle :
     ¬ AttestationsSettled chainCase oneRoundOut ∧ ¬ SettleMovesFor (patched chainCase oneRoundOut) := by
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
-    exact not_one_round oneRoundOut m ((hr rfl rfl).1 1 (by decide)) (by decide +kernel)
+    exact not_one_round oneRoundOut m ((hr rfl).1 1 (by decide)) (by decide +kernel)
   · have hb := h chainCase (by decide)
     rw [patched_bad] at hb
     obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
-    exact not_one_round oneRoundOut m ((hr rfl rfl).1 1 (by decide)) (by decide +kernel)
+    exact not_one_round oneRoundOut m ((hr rfl).1 1 (by decide)) (by decide +kernel)
 
 /--
 info: 'Workflow.Acceptance.Settle.OneRound.oneRoundOut_is_not_a_settle' depends on axioms: [propext,

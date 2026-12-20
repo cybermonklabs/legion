@@ -44,14 +44,14 @@ def firstStartCase (head : String) : State :=
 
 /-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`. -/
 def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let mut st := finishAttested st
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
     let (_, ready) := joinInputs settled.tasks t
-    if !implements t && !onMain t && ready &&
+    if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
         !joinedCurrent settled.tasks t then
       st := rejoinAttester st ti
@@ -63,11 +63,12 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&
-        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then
+        !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
+          (!row.decision.person || row.commit != "" || row.record != "")) then
       continue
     let (word, writer) := handoffOf step.phase
     let word := if writer != row.role then "" else word
@@ -80,7 +81,7 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/
 def plant (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (oldSettleAttestations st) none)))
+  let st := returnLacking (joinCarried (endOverRuns (oldSettleAttestations st) none))
   (st.s, st.effects)
 
 def taskIn (s : State) (id : String) : Task := (taskOf s.tasks id).1

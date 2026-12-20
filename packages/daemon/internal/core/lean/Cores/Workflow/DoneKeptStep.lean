@@ -209,6 +209,23 @@ theorem pastOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
        repeat' kp_step
        all_goals exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
 
+/-- Reading the task after writing it back preserves `EnterPast` when the write keeps its shape, state and place. -/
+theorem EnterPast.put_fresh {a y z : Stepping} {T : Task} (hy : KeepsPast a y) (hz : KeepsPast a z) (id : String)
+    (hsh : shape T = shape (y.s.tasks.getD (taskIndex z.s.tasks id).1 default))
+    (hst : T.state = (y.s.tasks.getD (taskIndex z.s.tasks id).1 default).state)
+    (hat : T.«at» = (y.s.tasks.getD (taskIndex z.s.tasks id).1 default).«at») :
+    EnterPast a ((putTask y.s.tasks (taskIndex z.s.tasks id).1 T).getD (taskIndex z.s.tasks id).1 default) := by
+  by_cases hlt : (taskIndex z.s.tasks id).1 < y.s.tasks.length
+  · have hg : (putTask y.s.tasks (taskIndex z.s.tasks id).1 T).getD (taskIndex z.s.tasks id).1 default = T := by
+      simp [putTask, List.getD_eq_getElem?_getD, hlt]
+    rw [hg]
+    exact EnterPast.congr (EnterPast.fresh hy hz id) hsh hst hat
+  · have hg : putTask y.s.tasks (taskIndex z.s.tasks id).1 T = y.s.tasks :=
+      List.set_eq_of_length_le (Nat.le_of_not_gt hlt)
+    rw [hg]
+    exact EnterPast.fresh hy hz id
+
+attribute [local irreducible] putTask in
 theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (agentAvailable s at_ g point) := by
   have ha : KeepsPast (ref s) { s, effects := [], «at» := at_ } := KeepsPast.refl _ hN
@@ -220,7 +237,7 @@ theorem pastOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point 
     all_goals first
       | exact pastOut_same hN []
       | (refine pastOut_keeps (X := _) ?_
-         repeat' kp_step)
+         repeat' (first | refine EnterPast.put_fresh ?_ ?_ _ rfl rfl rfl | kp_step))
 
 /-- An `AwaitAgent` changes nothing, owes its start at once (`enterReady`), or holds it in a wait (`waitAgent`):
 `AwaitAgentRepeat.awaitAgent_cases`. -/
@@ -236,6 +253,15 @@ theorem pastOut_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.ta
   · exact pastOut_keeps (KeepsPast.enterReady (KeepsPast.refl _ hN) (hE ti hT.1))
   · exact pastOut_keeps (KeepsPast.waitAgent
       (KeepsPast.forgetRunningAgent (KeepsPast.mootOwed (KeepsPast.refl _ hN))) (hE ti hT.1))
+
+/-- The boot's conversion of a task held for its children at its merge changes nothing, or is the live entry of that
+task (`enter`). -/
+theorem pastOut_convertLegacyMerge (s : State) (t : Core.Time) (p : StartPlace) (hN : (s.tasks.map (·.id)).Nodup) :
+    PastOut s (convertLegacyMerge s t p) := by
+  unfold convertLegacyMerge
+  split
+  · exact pastOut_keeps (KeepsPast.enter (KeepsPast.refl _ hN))
+  · exact pastOut_same hN []
 
 /-- Every step of the copy, from a state with distinct task ids, writes a stepping the walk reaches. -/
 theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : PastOut s (step s e) := by
@@ -259,7 +285,7 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
     exact pastOut_keeps (KeepsPast.returnLacking (KeepsPast.joinCarried
-      (KeepsPast.releaseHeldRetro (KeepsPast.endOverRuns (KeepsPast.settleAttestations (KeepsPast.refl _ hN))))))
+      (KeepsPast.endOverRuns (KeepsPast.settleAttestations (KeepsPast.refl _ hN)))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
@@ -267,8 +293,11 @@ theorem step_pastOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact pastOut_agentAvailable _ _ _ _ hN
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
-    exact pastOut_same hN []
+  · by_cases h10 : (e.kind == EventConvertLegacyMerge) = true
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact pastOut_convertLegacyMerge _ _ _ hN
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact pastOut_same hN []
 
 end DoneKept
 

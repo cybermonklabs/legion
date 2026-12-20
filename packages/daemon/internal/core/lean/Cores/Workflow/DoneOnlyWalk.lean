@@ -229,12 +229,6 @@ theorem KeepsDone.rememberRunningAgent {a x : Stepping} {t : Task} {step : LineS
   rw [hra]
   exact KeepsDone.mk h rfl rfl rfl
 
-theorem KeepsDone.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsDone a x) :
-    KeepsDone a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsDone.mk h rfl rfl rfl
-
 theorem KeepsDone.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsDone a x) :
     KeepsDone a (removeAgentWait x i) :=
   KeepsDone.mk h rfl rfl rfl
@@ -611,31 +605,6 @@ theorem KeepsDone.stuckRound {a x : Stepping} {t : Task} {row : Row} {before r :
     KeepsDone a (stuckRound x t row before r) := by
   ok_unfold [Workflow.stuckRound]
   repeat' kd_step
-
-theorem KeepsDone.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' kd_step
-  all_goals first
-    | exact TaskOK.notDone ht rfl (by dsimp only; decide)
-    | (split <;> exact TaskOK.notDone ht rfl (by dsimp only; decide))
-
-theorem KeepsDone.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : TaskOK a.s ti t) : KeepsDone a (awaitChildren x ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' kd_step
-  all_goals exact TaskOK.notDone ht rfl (by dsimp only; decide)
-
-theorem KeepsDone.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDoneP a (holdsStart x t mb c n) := by
-  have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
-  show KeepsDoneP a _
-  ok_unfold [Workflow.holdsStart]
-  repeat' kd_step
-  all_goals first
-    | exact hti
-    | exact TaskOK.congr hti rfl rfl rfl
-
 theorem KeepsDone.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (takeMerge x t step claim n) := by
   have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
@@ -657,13 +626,13 @@ theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kd_step
   all_goals exact ht
 
+/-- Restated to LEGION's decision of 2026-12-17 22:45Z: no hold writes the entered task (`holdRetro`,
+`awaitChildren`), so the premise on the entered task left with them. -/
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
-    {ended : Notice} (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (enter x t movedBack carried reason ended) := by
+    {ended : Notice} (h : KeepsDone a x) : KeepsDone a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
   repeat' kd_step
-  all_goals first
-    | (guard_target =ₛ EnterOK a t; exact ht)
-    | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.forgetRunningAgent h) ht) t.id
+  all_goals exact KeepsDone.fresh_id (KeepsDone.forgetRunningAgent h) t.id
 
 theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsDone a init) (hf : ∀ y t, KeepsDone a y → KeepsDone a (f y t)) : KeepsDone a (l.foldl f init) := by
@@ -798,8 +767,7 @@ theorem KeepsDone.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carri
   · exact h
   · have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
     exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
-      (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
-        (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+      (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))))
 
 /-- The settle's return of a task: written running at its last implementation step, then entered. -/
 theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsDone a p) :
@@ -808,8 +776,7 @@ theorem KeepsDone.returnMoved {a p : Stepping} {id : String} {why : FailedInput}
   dsimp only
   have hs : (returnedInput p.s id).state ≠ TaskDone := by simp only [returnedInput]; decide
   exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom
-    (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))
-      (EnterOK.notDone (KeepsDone.fresh_id h id) rfl hs)))
+    (KeepsDone.enter (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task _) rfl hs))))
 
 /-- The settle's last pass returns or rejoins tasks, and makes none done. -/
 theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (returnLacking x) := by
@@ -867,8 +834,8 @@ theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : Ste
   repeat' kd_step
   all_goals exact EnterOK.congr (KeepsDone.fresh_at h hti) rfl rfl rfl
 
-/-- What an entry (`Entry`, `enters`) leaves of the entered task's state: its own, or one that is not done (held for
-its children at its retro, awaiting them, or verifying at the merge's take). -/
+/-- What an entry (`Entry`, `enters`) leaves of the entered task's state: its own, or one that is not done (verifying
+at the merge's take). No entry holds a task for its children (LEGION's decision of 2026-12-17 22:45Z). -/
 theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
     (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
@@ -876,41 +843,28 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
   have hw : ∀ X : Task, (X.state = T'.state ∨ X.state ≠ TaskDone) →
       ((B.s.tasks.set i X).getD i default).state = T'.state ∨ ((B.s.tasks.set i X).getD i default).state ≠ TaskDone :=
     fun X hX => by rw [getD_set_self hi]; exact hX
-  have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').state = T'.state ∨
-      (if HoldPoint T' then { T' with retroHeldTold := [] } else T').state ≠ TaskDone := by
-    split <;> exact Or.inl rfl
-  have hbusy : ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } : Task).state =
-      T'.state ∨
-      ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with wait := WaitAgent } : Task).state ≠
-        TaskDone := by
-    split <;> exact Or.inl rfl
-  have hverify :
-      ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } : Task).state =
-        T'.state ∨
-      ({ (if HoldPoint T' then { T' with retroHeldTold := [] } else T') with state := TaskVerifying } : Task).state ≠
-        TaskDone :=
+  have hbusy : ({ T' with wait := WaitAgent } : Task).state = T'.state ∨
+      ({ T' with wait := WaitAgent } : Task).state ≠ TaskDone := Or.inl rfl
+  have hverify : ({ T' with state := TaskVerifying } : Task).state = T'.state ∨
+      ({ T' with state := TaskVerifying } : Task).state ≠ TaskDone :=
     Or.inr (show TaskVerifying ≠ TaskDone by decide)
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [hout (h3 hh hc ha)]; exact hw _ (Or.inl rfl)
-      · refine SettleAttest.by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
-          (fun ho => by rw [hout ho]; exact hw _ hverify) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait)
-          (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [hout (h2 hh hc)]; exact hw _ (Or.inr (show TaskAwaitingChildren ≠ TaskDone by decide))
-  · rw [hout (h1 hh)]; exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
+  obtain ⟨h3, h4, h5, h6, h7⟩ := h
+  by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+  · rw [hout (h3 ha)]; exact hw _ (Or.inl rfl)
+  · refine SettleAttest.by_prop (h4 ha)
+      (fun hb => And.intro (h5 ha hb) (And.intro (h6 ha hb) (h7 ha hb)))
+      (fun ho => by rw [hout ho]; exact hw _ hbusy) (fun hr => ?_)
+    obtain ⟨i5, i6, i7⟩ := hr
+    refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht))
+      (fun ho => by rw [hout ho]; exact hw _ hverify) (fun hr => ?_)
+    obtain ⟨j6, j7⟩ := hr
+    exact SettleAttest.by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ (Or.inl rfl))
+      (fun ho => by rw [hout ho]; exact hw _ (Or.inl rfl))
 
 /-- A move of a task the gate of the walk did not make done leaves it done only where the reference holds it done, it
 merges, or the plan does not attest (`DoneBefore`): the merge's gate a move reads (`passAttested`) runs only for a
@@ -989,17 +943,6 @@ theorem KeepsDone.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c :
   have hdm := DoneOnly.moveOn_doneBefore (c := c) (n := n) (w := w) h' hti hd
   unfold Workflow.applyOnMain
   exact KeepsDone.put hm rfl rfl rfl (DoneOnly.TaskOK.recorded (hm.task ti) hdm rfl rfl)
-
-theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' kd_step
-  all_goals
-    rename_i ti y hy hc _ _
-    by_cases hti : ti < y.s.tasks.length
-    · exact EnterOK.notDone (KeepsDone.fresh_at hy hti) rfl (by dsimp only; decide)
-    · exfalso
-      rw [getD_default_of_le (by omega)] at hc
-      exact hc (by decide)
 
 /-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
 task that runs. -/

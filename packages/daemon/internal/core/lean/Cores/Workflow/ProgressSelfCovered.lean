@@ -270,10 +270,11 @@ inductive ModelledWrite : State → State → Prop
   | clearHandoff (s : State) (id : String) (rows : List Row) (linked : List PullRequest) :
       HandoffCleared s id rows linked → ModelledWrite s { s with rows, linked }
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      ModelledWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" })
-  | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
-      i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      ModelledWrite s (childrenHeld s i cw since mf)
+      ModelledWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "",
+                                                                    stopCause := StopLostRole })
+  | keepLostStop (s : State) (i : Nat) : i < s.tasks.length → (s.tasks.getD i default).state = TaskHeld →
+      (s.tasks.getD i default).wait = "" →
+      ModelledWrite s (withTask s i { (s.tasks.getD i default) with stopCause := StopLostRole })
 
 /-- Each modelled write is an engine write. -/
 theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, EngineWrite s s' Q R := by
@@ -295,14 +296,13 @@ theorem ModelledWrite.write {s s' : State} (h : ModelledWrite s s') : ∃ Q R, E
   | moved m h1 => exact ⟨_, _, .moved s m h1⟩
   | clearHandoff id rows linked h1 => exact ⟨_, _, .clearHandoff s id rows linked h1⟩
   | stopTask i h1 h2 => exact ⟨_, _, .stopTask s i h1 h2⟩
-  | childrenHold i cw since mf h1 h2 => exact ⟨_, _, .childrenHold s i cw since mf h1 h2⟩
+  | keepLostStop i h1 h2 h3 => exact ⟨_, _, .keepLostStop s i h1 h2 h3⟩
 
 /-- **Every engine write the copy models keeps `SelfCovered`**, wherever the written state has distinct task ids
-(`Contract`): the writes but six keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
-plan, the first step's plan and the run's row a first start writes leave no task passed; the engine's move, the stop of
-a lost role and the hold on the issue's children each write a task that keeps its id and is not passed (verifying,
-done, running, held or awaiting its children), and keep every other task (`selfCovered_unpassed`). #10082's review
-handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any state: `round_write_breaks`. -/
+(`Contract`): the writes but five keep what it reads (`selfCovered_congr`); a re-admission that does not carry the
+plan, the first step's plan and the run's row a first start writes leave no task passed; the engine's move and the stop of
+a lost role each write a task that keeps its id and is not passed, and keep every other task (`selfCovered_unpassed`).
+#10082's review handler (`reviewWrite`) and the unmodelled writes (`unlisted`) admit any state: `round_write_breaks`. -/
 theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tasks.map (·.id)).Nodup)
     (h : SelfCovered s) : SelfCovered s' := by
   cases hw with
@@ -337,7 +337,7 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
     exact absurd hp (by decide)
   | firstPlan s' hr =>
     intro t ht _ hp
-    rw [(hr.2.1 t ht).1.1] at hp
+    rw [(hr.2.1 t ht).1] at hp
     exact absurd hp (by decide)
   | runStarted s' hr =>
     intro t ht _ hp
@@ -365,11 +365,8 @@ theorem write_selfCovered {s s' : State} (hw : ModelledWrite s s') (hN : (s'.tas
   | moved => exact h
   | clearHandoff => exact h
   | stopTask i => exact selfCovered_unpassed rfl (show TaskHeld ≠ TaskPassed by decide) hN h
-  | childrenHold i cw since mf =>
-    have hw : SelfCovered (withTask s i { (s.tasks.getD i default) with
-        «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf }) :=
-      selfCovered_unpassed rfl (show TaskAwaitingChildren ≠ TaskPassed by decide) hN h
-    refine selfCovered_congr ?_ ?_ ?_ hw <;> rfl
+  | keepLostStop i _ hs =>
+    exact selfCovered_unpassed rfl (fun hp => absurd (hs.symm.trans hp) (by decide)) hN h
 
 /-- **Every engine write the copy models keeps `NoMergeWaits`** (no held start is a merge's, `Progress.lean`): each
 keeps the held starts but the re-admissions, whose held starts name the phases held starts before them named, or none
@@ -385,7 +382,7 @@ theorem write_noMergeWaits {s s' : State} (hw : ModelledWrite s s') (h : NoMerge
     obtain ⟨-, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case readmitFresh hr =>
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case firstPlan hr =>
     obtain ⟨-, -, he⟩ := hr
@@ -677,7 +674,7 @@ def r4'Moved : Task := { r4Task with «at» := 3 }
 theorem moveActs_ok (moved : Task) (hm : EngineWrite r4Pre (withTask r4Pre 0 moved) [("a", 3)] [])
     (hc : Contract (withTask r4Pre 0 moved)) (hc' : Contract { withTask r4Pre 0 moved with
       openRuns := r4Pre.openRuns ++ [lintRun] })
-    (hn : NoHolds (withTask r4Pre 0 moved)) (ho : Occupants (withTask r4Pre 0 moved))
+    (hn : NoOwnerStop (withTask r4Pre 0 moved)) (ho : Occupants (withTask r4Pre 0 moved))
     (hl : (lintRun.task, lintRun.place) = ("a", (3 : Int64)))
     (hrun : EngineWrite (withTask r4Pre 0 moved) { withTask r4Pre 0 moved with
       openRuns := r4Pre.openRuns ++ [lintRun] } [] [(lintRun.task, lintRun.place)])

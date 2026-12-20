@@ -18,8 +18,9 @@ set_option linter.unusedSimpArgs false
 
 /-! ## The run end -/
 
-/-- doc.go: a task stands in a step at `place` where it is running, or held for a cause other than its children, its
-Wait is "", and `place` is its At and a place of its line. -/
+/-- doc.go: a task stands in a step at `place` where it is running, or stopped (held by its owner's stop or its lost
+role's, the two causes LEGION's decision of 2026-12-18 15:01Z keeps), its Wait is "", and `place` is its At and a place
+of its line. -/
 def StandsAt (t : Task) (place : Int64) : Prop :=
   (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ t.«at» = place ∧ (stepAt t place).2 = true
 
@@ -34,13 +35,13 @@ def Restarts (starting : Option StartPlace) (r : OpenRun) : Prop :=
 instance (starting : Option StartPlace) (r : OpenRun) : Decidable (Restarts starting r) := by
   cases starting <;> unfold Restarts <;> infer_instance
 
-/-- doc.go: of a run of the issue's Generation, its task is no task of the state, stands in no step at its Place, or
-stands there while Lingers, unless that step is the task's merge and MergeCannotLand is false. -/
+/-- doc.go: of a run of the issue's Generation, its task is no task of the state or stands in no step at its Place.
+Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R41): no tree lingers, so a run whose task stands at
+its Place is never over because the tree lingers (nor kept at the merge while the merge can land). -/
 def LeftItsStep (s : State) (r : OpenRun) : Prop :=
   match taskWithId s r.task with
   | none => True
-  | some t => ¬ StandsAt t r.place ∨
-      s.lingers = true ∧ ¬ ((stepAt t r.place).1.phase = Merging ∧ s.mergeCannotLand = false)
+  | some t => ¬ StandsAt t r.place
 
 instance (s : State) (r : OpenRun) : Decidable (LeftItsStep s r) := by
   unfold LeftItsStep; split <;> infer_instance
@@ -175,29 +176,7 @@ theorem runOver_true_iff (s : State) (r : OpenRun) (starting : Option StartPlace
           rw [← stepStanding_iff]
           rcases hst : stepStanding T with ⟨place, stands⟩
           simp only
-          by_cases hb : (!stands || place != r.place) = true
-          · simp only [hb, ↓reduceIte, true_iff]
-            left
-            simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq] at hb
-            rintro ⟨h1, h2⟩
-            rcases hb with hb | hb
-            · rw [hb] at h1; exact absurd h1 (by decide)
-            · exact hb h2
-          · simp only [hb, Bool.false_eq_true, ↓reduceIte]
-            simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not,
-              Bool.not_eq_false] at hb
-            obtain ⟨hs, hp⟩ := hb
-            subst hp
-            simp only [hs, and_self, not_true_eq_false, false_or, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne,
-              ne_eq, not_and, Bool.not_eq_false]
-            constructor
-            · rintro ⟨hl, hm⟩
-              exact ⟨hl, fun hme => hm.resolve_left fun h => h hme⟩
-            · rintro ⟨hl, hm⟩
-              refine ⟨hl, ?_⟩
-              by_cases hme : (stepAt T r.place).1.phase = Merging
-              · exact Or.inr (hm hme)
-              · exact Or.inl hme
+          cases stands <;> simp [bne_iff_ne]
       · simp only [bne_iff_ne, ne_eq, hg, not_false_eq_true, ↓reduceIte, true_or]
     · simp
 

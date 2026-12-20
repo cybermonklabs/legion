@@ -59,7 +59,7 @@ theorem Fr.attestKR {a b : Stepping} (h : Fr a b) : AttestKR a b := ⟨h.2, fun 
 
 /-- A done task that waits for nothing carries all `Carried` asks. -/
 theorem carried_doneTask (s : State) (u : Task) (hs : u.state = TaskDone) (hw : u.wait = "") : Carried s u := by
-  refine ⟨Or.inr (Or.inr (Or.inr hs)), Or.inl hw, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_,
+  refine ⟨Or.inr (Or.inr (Or.inr (Or.inl hs))), Or.inl hw, fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_,
     fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact absurd (hs.symm.trans h) (by decide)
   · rcases h with h | h
@@ -79,9 +79,9 @@ theorem doneTask_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P
         s.tasks := putTask st.s.tasks i { st.s.tasks.getD i default with state := TaskDone, wait := "" } } := by
   have hTm : st.s.tasks.getD i default ∈ st.s.tasks := getD_mem hi
   refine putTask_keeps h hi _ rfl rfl rfl ?_ ?_ ?_ (fun x hx _ => hx) (Or.inr fun _ => carried_doneTask _ _ rfl rfl)
-  · intro hI
-    exact ⟨by dsimp only; decide, by dsimp only; decide, by dsimp only; decide,
-      ((invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm).2.2.2⟩
+  · intro _
+    dsimp only
+    decide
   · intro hs
     exact absurd hs (by dsimp only; decide)
   · intro hI o ho hid
@@ -259,7 +259,7 @@ theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : 
     refine putTask_keeps h2 (by rw [hmt]; exact hi) _ (by rw [hmt, hT]) (by rw [hmt, hT]) (by rw [hmt, hT]) ?_ ?_ ?_
       ?_ ?_
     · intro _
-      refine ⟨?_, ?_, ?_, (hc.noHolds.2.2.2.2.1 T hTm).2.2.2⟩ <;> (dsimp only; rw [hrun]; decide)
+      dsimp only; rw [hrun]; decide
     · intro hs
       dsimp only at hs
       rw [hrun] at hs
@@ -360,7 +360,7 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
   have hiM : ti < M.2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hi
   generalize hT0 : st.s.tasks.getD ti default = T at hT hv hTm hmono hQ ⊢
-  obtain ⟨hid, hline, hneeds, hat, hst, -, -, hheld, -⟩ := view_eq hv
+  obtain ⟨hid, hline, hneeds, hat, hst, -⟩ := view_eq hv
   split
   · -- the merge's gate is read: the task runs (a passed task stands past its line's end)
     rename_i hg
@@ -388,10 +388,9 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
         rw [hMt]
         refine putTask_keeps (hKM _ hQ) hiM { t with wait := "" } (by rw [hMt]) (by rw [hMt]) (by rw [hMt]) ?_ ?_
           ?_ (fun x hx _ => hx) (Or.inl ?_)
-        · intro hI
-          have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ (getD_mem hiM)
-          rw [hMt] at hn
-          exact hn
+        · intro _
+          rw [hst, hrun.1]
+          decide
         · intro hs
           dsimp only at hs
           rw [hst, hrun.1] at hs
@@ -406,11 +405,12 @@ theorem passAttested_keeps {P : List (String × Int64)} {st : Stepping} (h : Kee
       refine ⟨?_, fun hb => Bool.noConfusion hb⟩
       refine putTask_keeps hQ hi { t with wait := "" } (by rw [hT0]; exact hid) (by rw [hT0]; exact hline)
         (by rw [hT0]; exact hneeds) ?_ ?_ ?_ (fun x hx _ => hx) (Or.inl ?_)
-      · intro hI
-        have hn := (invAt_iff.mp hI).1.noHolds.2.2.2.2.1 _ hTm
+      · intro _
         dsimp only
-        rw [hst, hheld]
-        exact hn
+        rw [hst]
+        rcases hT with hT | hT
+        · exact fun h => absurd (hT.1.symm.trans h) (by decide)
+        · exact fun h => absurd (hT.1.symm.trans h) (by decide)
       · intro hs
         dsimp only at hs
         rw [hst] at hs
@@ -448,8 +448,7 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
         T'.wait = "" ∧ T'.id = (st.s.tasks.getD ti default).id ∧ T'.line = (st.s.tasks.getD ti default).line ∧
           T'.needs = (st.s.tasks.getD ti default).needs ∧ T'.«at» = (st.s.tasks.getD ti default).«at» ∧
           T'.state = (st.s.tasks.getD ti default).state ∧
-          T'.ownersRetro = (st.s.tasks.getD ti default).ownersRetro ∧
-          T'.agentHeldByChildren = (st.s.tasks.getD ti default).agentHeldByChildren) := by
+          T'.ownersRetro = (st.s.tasks.getD ti default).ownersRetro) := by
   refine ⟨(SettleFrame.passAttested_frame st ti).1.1.length, ?_⟩
   have hv := passRecorded_view st ti
   have hw0 := passRecorded_wait st ti
@@ -469,7 +468,7 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
   have hiM : ti < M.2.s.tasks.length := by
     rw [hW.1.length]; simpa [putTask] using hi
   generalize hT0 : st.s.tasks.getD ti default = T at hT hv hw0 ⊢
-  obtain ⟨hid, hline, hneeds, hat, hst, -, hretro, hheld, -⟩ := view_eq hv
+  obtain ⟨hid, hline, hneeds, hat, hst, -, hretro, -⟩ := view_eq hv
   split
   · rename_i hg
     simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
@@ -489,23 +488,23 @@ theorem passAttested_task (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.lengt
       · intro _
         dsimp only
         rw [getD_putTask_self hiM, hMt]
-        exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld⟩
+        exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro⟩
       · rename_i hw
         intro _
         dsimp only
         rw [hMt] at hw ⊢
         simp only [bne_iff_ne, ne_eq, Decidable.not_not] at hw
-        exact ⟨hw, hid, hline, hneeds, hat, hst, hretro, hheld⟩
+        exact ⟨hw, hid, hline, hneeds, hat, hst, hretro⟩
   · split
     · intro _
       dsimp only
       rw [getD_putTask_self hi]
-      exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro, hheld⟩
+      exact ⟨rfl, hid, hline, hneeds, hat, hst, hretro⟩
     · rename_i hch
       intro _
       dsimp only
       rw [hT0]
-      exact ⟨hw0 (by simpa using hch), rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      exact ⟨hw0 (by simpa using hch), rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## The axioms check -/
 

@@ -11,8 +11,9 @@ statement word for word). `settle_passes` reads its first pass as `AttestationsS
 Each relation fixes its output: two outputs of one input are one (`settle_moves_determines`, `settled_determines`).
 Where the tasks' ids are distinct, the contract `settle_moves` takes, the copy's `settleAttestations` meets both, so
 each holds of the copy's output and of nothing else (`settle_moves_is_the_copy`, `settled_is_the_copy`,
-`settle_moves_iff`). Where the plan does not attest or the tree lingers, the relation names its output, the input.
-Elsewhere the chain of the pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
+`settle_moves_iff`). Where the plan does not attest, the relation names its output, the input (no tree lingers since
+LEGION's decision of 2026-12-17 22:45Z, so a lingering tree is no longer such a case). Elsewhere the chain of the
+pass's steps (`SettleAttest.SettleChain`) names it, each part whole: it starts from the
 rounds whole (`RoundsWrite`, which the copy's finish is, `finishAttested_eq`); a rejoin is `rejoinedFrom`; a move
 starts from the pass recorded (`passedFrom`) and leaves its whole output at the input's time (`MovesFrom`: past the
 last place an `EntryOutput` whose task's state reads the input's Attests, else the whole `Entry`); a held move is the
@@ -20,8 +21,8 @@ gate read, then the wait (`HeldMove`); any other task is left (`chain_determines
 
 ## The relation before the restatement, kept as a record
 
-Before INFRA-6532 restated it, the relation did not fix its output: on an attesting plan whose tree does not linger
-it admitted outputs the copy never gives. That relation is kept here under `Old` names (`OldMovesBody`, `OldSettled`,
+Before INFRA-6532 restated it, the relation did not fix its output: on an attesting plan it admitted outputs the copy
+never gives. That relation is kept here under `Old` names (`OldMovesBody`, `OldSettled`,
 and the parts they read: `OldMovesFrom`, `OldMovedOn`, `OldHeldMove`, `OldMovedStep`, `OldSettleStep`,
 `OldAttestRule`, `OldSettleChain`). The new relation is at least as strong (`oldMovesBody_of`, `oldSettled_of`), and
 each kernel-checked pair that showed a part free is restated: the old relation admits the copy's output and that
@@ -29,24 +30,31 @@ output with the one part changed, the two differ in that part, and the new relat
 
 - `soloCase` (ProofsSettle.lean) has one task `x` that waits for attestation at its one place, its implementer row
   completed. The copy moves `x` past that place, passed, and emits its phase-finished notice and the end of its run
-  (`soloOut`, `soloOut_writes`). Each `free_<field>` is such a pair: 27 state fields and the effects (`free_effects`,
-  ids; `free_effects_read`, a read the rule does not ask for) under `OldSettled`, and the time and the six `Kept`
+  (`soloOut`, `soloOut_writes`). Each `free_<field>` is such a pair: 21 state fields and the effects (`free_effects`,
+  ids; `free_effects_read`, a read the rule does not ask for) under `OldSettled`, and the time and the three `Kept`
   state fields under `OldMovesBody` only.
 - `retroCase` is `soloCase` with a retro after `x`'s one step. The copy enters the retro: it keeps a run of the
-  implementer there and owes the task. `free_runs_owed` gives the copy's output and `holdOut`, `x` held for its
-  children at the retro with no run kept and nothing owed, both under `OldSettled`. They differ in the tasks, runs,
-  owed tasks, Beneath, last effect id and effects (`holdOut_writes`).
+  implementer there and owes the task. `free_runs_owed` gives the copy's output and `busyOut`, `x`'s start at the
+  retro held for its busy agent with no run kept and nothing owed, both under `OldSettled`. They differ in the tasks,
+  runs, owed tasks, held starts, running agents and effects (`busyOut_writes`).
+
+LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R29, R37, R41, R42) removed the fields ChildrenWait,
+ChildrenWaitedAt, OpenChildren, Beneath, Resting, Lingers, TreeWaits and MergeCannotLand, so their pairs left the
+record with them; `free_runs_owed`'s held output, once `x` held for its children at the retro from a stepping whose
+Beneath `AttestFrame` left free, is now the start held for a busy agent from a stepping whose running agents it leaves
+free.
 
 Why the fields were free, and what fixes each now. In `OldMovedStep` the stepping `B` that a move starts from was tied
 to the stepping before it only by `AttestFrame`: runs, owed, applied, `MovedAt`, each task's place, and effects that
 are tells and reads; `MovedStep` and `MovedOn` now start the move from `passedFrom X k`, the stepping before it with the
 pass recorded. Past the last place, `OldMovesFrom` fixed only the output's tasks, runs, rows and owed (from `B`) and
 its effects up to their ids, and the task's state read `B`'s Attests (`doneState`); `MovesFrom` now states that output
-whole and reads the input's Attests (doc.go 551, 558-559). An `Entry` chose its case on `B`'s Beneath, Resting,
-OpenChildren, ChildrenWait, PullRequest and CloseHeld, which the stepping `passedFrom` names now fixes. Nothing in a
-move tied the output's time to the input's; `MovedStep` now keeps it. The old `RoundsWrite` (now `RoundsFrame`, a
-frame) and `AttestFrame` admitted tells and reads the rule does not ask for; `RoundsWrite` is now the rounds whole and
-`HeldMove` the gate read whole.
+whole and reads the input's Attests (doc.go 551, 558-559). An `Entry` chose its case on `B`'s running agents and held
+starts (whether the step's agent is busy), PullRequest and CloseHeld (and, before LEGION's decision of 2026-12-17
+22:45Z, on its Beneath, Resting, OpenChildren and ChildrenWait), which the stepping `passedFrom` names now fixes.
+Nothing in a move tied the output's time to the input's; `MovedStep` now keeps it. The old `RoundsWrite` (now
+`RoundsFrame`, a frame) and `AttestFrame` admitted tells and reads the rule does not ask for; `RoundsWrite` is now the
+rounds whole and `HeldMove` the gate read whole.
 -/
 
 namespace Workflow.SettleDetermined
@@ -61,21 +69,18 @@ instance (s : State) (T : Task) (m : List Effect) : Decidable (EndsStep s T m) :
 
 /-! ## The relations fix the settle -/
 
-/-- `settle_moves`' relation fixes its output: two outputs of one input are one. -/
+/-- `settle_moves`' relation fixes its output: two outputs of one input are one. Restated with `settle_moves` to
+LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R41): the idle case is the plan that does not attest alone. -/
 theorem settle_moves_determines {st A A' : Stepping} (hA : MovesBody st A) (hA' : MovesBody st A') : A = A' := by
-  by_cases h : st.s.attests = false ∨ st.s.lingers = true
+  by_cases h : st.s.attests = false
   · exact (hA.1 h).trans (hA'.1 h).symm
   · have ha : st.s.attests = true := by
       cases hx : st.s.attests
-      · exact absurd (Or.inl hx) h
+      · exact absurd hx h
       · rfl
-    have hl : st.s.lingers = false := by
-      cases hx : st.s.lingers
-      · rfl
-      · exact absurd (Or.inr hx) h
     obtain ⟨-, -, -, -, _m, -, -, hr⟩ := hA
     obtain ⟨-, -, -, -, _m', -, -, hr'⟩ := hA'
-    exact chain_determines (hr ha hl).2 (hr' ha hl).2
+    exact chain_determines (hr ha).2 (hr' ha).2
 
 /-- Where the tasks' ids are distinct, an output in `settle_moves`' relation is the copy's settle. -/
 theorem settle_moves_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (hA : MovesBody st A) :
@@ -183,9 +188,10 @@ def OldSettleChain (st A : Stepping) : Prop :=
     X (finishedTasks st.s).length = A ∧
     (∀ k, k < (finishedTasks st.s).length → OldSettleStep st k (X k) (X (k + 1))) ∧ RoundsFrame st (X 0)
 
-/-- `settle_moves`' relation before the restatement. -/
+/-- `settle_moves`' relation before the restatement. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570
+R41) as `settle_moves` was: Lingers left the copy, so the idle case and the rule read the plan's Attests alone. -/
 def OldMovesBody (st out : Stepping) : Prop :=
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -194,7 +200,7 @@ def OldMovesBody (st out : Stepping) : Prop :=
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-      (st.s.attests = true → st.s.lingers = false →
+      (st.s.attests = true →
         (∀ j, j < st.s.tasks.length → OldAttestRule st j (out.s.tasks.getD j default) m) ∧
         OldSettleChain st out)
 
@@ -261,21 +267,17 @@ theorem entry_attests {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact (hout (h3 hh hc ha)).trans rfl
-      · refine SettleAttest.by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => (hout ho).trans rfl) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
-    · exact (hout (h2 hh hc)).trans rfl
-  · exact (hout (h1 hh)).trans rfl
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+  · exact (hout (h1 ha)).trans rfl
+  · refine SettleAttest.by_prop (h2 ha)
+      (fun hb => And.intro (h3 ha hb) (And.intro (h4 ha hb) (h5 ha hb)))
+      (fun ho => (hout ho).trans rfl) (fun hr => ?_)
+    obtain ⟨i5, i6, i7⟩ := hr
+    refine SettleAttest.by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => (hout ho).trans rfl)
+      (fun hr => ?_)
+    obtain ⟨j6, j7⟩ := hr
+    exact SettleAttest.by_bool j6 j7 (fun ho => (hout ho).trans rfl) (fun ho => (hout ho).trans rfl)
 
 /-- A move keeps whether the plan attests. -/
 theorem movesFrom_attests {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -340,8 +342,8 @@ theorem oldRule_of {st : Stepping} {j : Nat} {outT : Task} {m : List Effect} (h 
 /-- Every output of `settle_moves`' relation is an output of the relation before the restatement. -/
 theorem oldMovesBody_of {st A : Stepping} (h : MovesBody st A) : OldMovesBody st A := by
   obtain ⟨h1, h2, h3, h4, m, hm, hall, hr⟩ := h
-  exact ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl =>
-    ⟨fun j hj => oldRule_of ((hr ha hl).1 j hj), oldChain_of (hr ha hl).2⟩⟩
+  exact ⟨h1, h2, h3, h4, m, hm, hall, fun ha =>
+    ⟨fun j hj => oldRule_of ((hr ha).1 j hj), oldChain_of (hr ha).2⟩⟩
 
 /-- Every output of `AttestationsSettled` is an output of it before the restatement. -/
 theorem oldSettled_of {st A : Stepping} (h : AttestationsSettled st A) : OldSettled st A :=
@@ -381,9 +383,10 @@ abbrev carried0 (st : Stepping) : Handoff :=
     (stepRow st.s (st.s.tasks.getD 0 default))
 
 /-- An input with one task, running and waiting for attestation, that the rounds leave as it is and that moves on by
-the rule where no merge's gate is read, on an attesting plan whose tree does not linger. -/
+the rule where no merge's gate is read, on an attesting plan. Restated to LEGION's decision of 2026-12-17 22:45Z
+(INFRA-3570 R41): no tree lingers, so the input no longer says its tree does not. -/
 def OneMove (st : Stepping) : Prop :=
-  st.s.attests = true ∧ st.s.lingers = false ∧ st.effects = [] ∧ st.s.tasks.length = 1 ∧
+  st.s.attests = true ∧ st.effects = [] ∧ st.s.tasks.length = 1 ∧
     finishedTasks st.s = st.s.tasks ∧
     (st.s.tasks.getD 0 default).state = TaskRunning ∧ (st.s.tasks.getD 0 default).wait = WaitAttestation ∧
     SettleAttest.MovesOn st.s (st.s.tasks.getD 0 default) ∧ ¬ GateRead (st.s.tasks.getD 0 default) ∧
@@ -402,7 +405,7 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     (hids : A.s.tasks.map (·.id) = st.s.tasks.map (·.id))
     (hends : EndsStep st.s (st.s.tasks.getD 0 default) A.effects) :
     OldMovesBody st A := by
-  obtain ⟨ha, hl, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
+  obtain ⟨ha, he, hlen, hfin, hrun, hw, hmo, hng, hrej, hX⟩ := hO
   have hlenA : A.s.tasks.length = 1 := by
     have := congrArg List.length hids
     simp only [List.length_map] at this
@@ -411,10 +414,8 @@ theorem one_move {st A B : Stepping} (hO : OneMove st) (hAF : AttestFrame (settl
     unfold OldMovedStep
     dsimp only
     exact ⟨fun _ => ⟨B, hAF, hB, hMF⟩, fun h => absurd h hng⟩
-  refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ _ => ⟨fun j hj => ?_, ?_⟩⟩
-  · rcases h with h | h
-    · rw [ha] at h; cases h
-    · rw [hl] at h; cases h
+  refine ⟨fun h => ?_, happ, hmv, hids, A.effects, by rw [he]; rfl, fun j => ?_, fun _ => ⟨fun j hj => ?_, ?_⟩⟩
+  · rw [ha] at h; cases h
   · rcases j with _ | j
     · obtain ⟨f, hf, hk, ht, -⟩ := hends
       exact Or.inr (Or.inr ⟨Or.inl hw, Or.inr ⟨f, hf, Or.inl ⟨hk, ht⟩⟩⟩)
@@ -707,50 +708,6 @@ theorem free_ownArchitect :
   settled_pair (fun A => A.s.ownArchitect) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
     (by decide +kernel)
 
-/-- ChildrenWait: doc.go:164-166; only a move held on open children writes it (doc.go:653-660). -/
-theorem free_childrenWait :
-    OldSettled soloCase soloOut ∧
-      OldSettled soloCase
-        (soloWith fun s => { s with childrenWait := { (default : ChildrenWait) with owner := "x" } }) ∧
-      soloOut.s.childrenWait ≠
-        (soloWith fun s => { s with childrenWait := { (default : ChildrenWait) with owner := "x" } }).s.childrenWait ∧
-      ¬ AttestationsSettled soloCase
-        (soloWith fun s => { s with childrenWait := { (default : ChildrenWait) with owner := "x" } }) :=
-  settled_pair (fun A => A.s.childrenWait) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
-/-- ChildrenWaitedAt: doc.go:167-168; only a move held on open children writes it (doc.go:658). -/
-theorem free_childrenWaitedAt :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with childrenWaitedAt := 1 }) ∧
-      soloOut.s.childrenWaitedAt ≠ (soloWith fun s => { s with childrenWaitedAt := 1 }).s.childrenWaitedAt ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with childrenWaitedAt := 1 }) :=
-  settled_pair (fun A => A.s.childrenWaitedAt) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
-/-- OpenChildren: doc.go:169-171, the issue's open Dispatch children. -/
-theorem free_openChildren :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with openChildren := [default] }) ∧
-      soloOut.s.openChildren ≠ (soloWith fun s => { s with openChildren := [default] }).s.openChildren ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with openChildren := [default] }) :=
-  settled_pair (fun A => A.s.openChildren) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
-/-- Beneath: doc.go:172-173, the issues beneath it whose work has still to happen. -/
-theorem free_beneath :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with beneath := ["c"] }) ∧
-      soloOut.s.beneath ≠ (soloWith fun s => { s with beneath := ["c"] }).s.beneath ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with beneath := ["c"] }) :=
-  settled_pair (fun A => A.s.beneath) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
-/-- Resting: doc.go:174-176, the roots whose design-gate step rests on the issue's approval. -/
-theorem free_resting :
-    OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with resting := [default] }) ∧
-      soloOut.s.resting ≠ (soloWith fun s => { s with resting := [default] }).s.resting ∧
-      ¬ AttestationsSettled soloCase (soloWith fun s => { s with resting := [default] }) :=
-  settled_pair (fun A => A.s.resting) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
-
 /-- Linked: doc.go:122-125; only a reviewer's start drops their decisions (doc.go:623). -/
 theorem free_linked :
     OldSettled soloCase soloOut ∧ OldSettled soloCase (soloWith fun s => { s with linked := [default] }) ∧
@@ -845,13 +802,6 @@ theorem free_generation :
       ¬ MovesBody soloCase (soloWith fun s => { s with generation := 1 }) :=
   moves_pair (fun A => A.s.generation) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
 
-/-- Lingers: doc.go:32, the tree lingers; the settle of the attestations runs only where it does not (doc.go:662). -/
-theorem free_lingers :
-    OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with lingers := true }) ∧
-      soloOut.s.lingers ≠ (soloWith fun s => { s with lingers := true }).s.lingers ∧
-      ¬ MovesBody soloCase (soloWith fun s => { s with lingers := true }) :=
-  moves_pair (fun A => A.s.lingers) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-
 /-- OutOfWorkflow: doc.go:49-50, the issue is out of the workflow. -/
 theorem free_outOfWorkflow :
     OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with outOfWorkflow := true }) ∧
@@ -866,24 +816,11 @@ theorem free_openRuns :
       ¬ MovesBody soloCase (soloWith fun s => { s with openRuns := [default] }) :=
   moves_pair (fun A => A.s.openRuns) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
 
-/-- TreeWaits: doc.go:197-199, the tree runs nothing yet for a cause other than its linger. -/
-theorem free_treeWaits :
-    OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with treeWaits := true }) ∧
-      soloOut.s.treeWaits ≠ (soloWith fun s => { s with treeWaits := true }).s.treeWaits ∧
-      ¬ MovesBody soloCase (soloWith fun s => { s with treeWaits := true }) :=
-  moves_pair (fun A => A.s.treeWaits) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-
-/-- MergeCannotLand: doc.go:200-206, the issue's merge can no longer land in the tree. -/
-theorem free_mergeCannotLand :
-    OldMovesBody soloCase soloOut ∧ OldMovesBody soloCase (soloWith fun s => { s with mergeCannotLand := true }) ∧
-      soloOut.s.mergeCannotLand ≠ (soloWith fun s => { s with mergeCannotLand := true }).s.mergeCannotLand ∧
-      ¬ MovesBody soloCase (soloWith fun s => { s with mergeCannotLand := true }) :=
-  moves_pair (fun A => A.s.mergeCannotLand) (b := true) (extra := []) (by decide +kernel) (by decide +kernel)
-
 /-! ## `retroCase`: a move that enters a retro -/
 
-/-- The implementer's retro, which stands after the line's last step. -/
-def retroStep : LineStep := { (default : LineStep) with phase := Retro, role := Implementer }
+/-- The implementer's retro, which stands after the line's last step, under the claim `i`. The claim lets the retro's
+agent be busy (`AgentBusyUnder` asks a claim); LEGION's decision of 2026-12-17 22:45Z gave it one, for `busyOut`. -/
+def retroStep : LineStep := { (default : LineStep) with phase := Retro, role := Implementer, claim := "i" }
 
 /-- `soloCase` with a retro after `x`'s one step: the move enters the retro. -/
 def retroCase : Stepping :=
@@ -895,73 +832,93 @@ abbrev retroTask : Task := retroCase.s.tasks.getD 0 default
 /-- The copy's settle of `retroCase`: `x` enters its retro, a run of the implementer kept there and the task owed. -/
 def retroOut : Stepping := settleAttestations retroCase
 
-/-- The copy's settle of `retroCase` with Beneath `["c"]`: `x` held for its children at its retro, no run kept and
-nothing owed. The old relation fixed the output's Beneath to that of the stepping the move starts from, and
-`AttestFrame` left that stepping's Beneath free, so it admitted this output for `retroCase`. -/
-def holdOut : Stepping := settleAttestations { retroCase with s.beneath := ["c"] }
+/-- A step of another task, `y`, running under the claim agent `i`, the retro's. -/
+def busyOccupant : AgentOccupant := { task := "y", place := 1, agent := "", claimAgent := "i" }
 
-/-- `x` held for its children at its retro, its retro-held code told. -/
-def holdTask : Task :=
-  { retroTask with «at» := 2, wait := "", state := TaskHeldForChildren, retroHeldTold := [signOffChildInWorkflow] }
+/-- The copy's settle of `retroCase` with its running agents known and `busyOccupant` among them: `x`'s start at its
+retro held for its busy agent, no run kept and nothing owed. The old relation fixed the output's running agents to
+those of the stepping the move starts from, and `AttestFrame` left that stepping's running agents free, so it admitted
+this output for `retroCase`. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R29): the held output
+was `x` held for its children at its retro, from a stepping whose Beneath `AttestFrame` left free; no task is held
+for its children, so the start held for a busy agent stands in its place. -/
+def busyOut : Stepping :=
+  settleAttestations { retroCase with s.runningAgentsKnown := true, s.runningAgents := [busyOccupant] }
 
-/-- The two outputs differ in the tasks, runs, owed tasks, Beneath, last effect id and effects, and in nothing else:
-the copy owes the task and opens its wait before the phase-finished notice and the end of the run; the held move tells
-the retro-held notice after the phase-finished one. -/
-theorem holdOut_writes :
+/-- `x` at its retro, waiting for its agent. -/
+def busyTask : Task := { retroTask with «at» := 2, wait := WaitAgent }
+
+/-- The held start of `x`'s retro: claim `i`, its claim agent `i`, episode 1, carrying the implementer's handoff. -/
+def busyWaiter : AgentWaiter :=
+  { (default : AgentWaiter) with
+    task := "x", place := 2, role := Implementer, claim := "i", claimAgent := "i", episode := 1,
+    start := { (default : Owe) with
+      claim := "i", role := Implementer, task := "x", place := 2, phase := Retro,
+      report := { (default : Handoff) with word := "implement", role := Implementer } } }
+
+/-- The two outputs differ in the tasks, runs, owed tasks, held starts, running agents and effects, and in nothing
+else: the copy owes the task and opens its wait before the phase-finished notice and the end of the run; the held
+start writes `await_agent` and opens the start's wait in their place. -/
+theorem busyOut_writes :
     retroOut.s.runs ≠ [] ∧ retroOut.s.owed ≠ [] ∧
-      holdOut.s =
-        { retroOut.s with tasks := [holdTask], runs := [], owed := [], beneath := ["c"], lastEffect := 3 } ∧
-      retroOut.s.tasks = [{ retroTask with «at» := 2, wait := "" }] ∧ holdOut.«at» = retroOut.«at» ∧
+      busyOut.s =
+        { retroOut.s with
+          tasks := [busyTask], runs := [], owed := [], agentWaiters := [busyWaiter], runningAgentsKnown := true,
+          runningAgents := [busyOccupant] } ∧
+      retroOut.s.tasks = [{ retroTask with «at» := 2, wait := "" }] ∧ busyOut.«at» = retroOut.«at» ∧
       retroOut.effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-      holdOut.effects.map (·.kind) = [EffectNotice, EffectNotice, EffectEndStep] := by
+      busyOut.effects.map (·.kind) = [EffectAwaitAgent, EffectOpen, EffectNotice, EffectEndStep] := by
   decide +kernel
 
-/-- The stepping the held move starts from under the old relation: `settleAt retroCase 0` with `x`'s wait left and
-Beneath `["c"]`, which `AttestFrame` leaves free. -/
-def retroB : Stepping :=
-  { settleAt retroCase 0 with s.tasks := [{ retroTask with wait := "" }], s.beneath := ["c"] }
+/-- The stepping the held start's move starts from under the old relation: `settleAt retroCase 0` with `x`'s wait
+left and `busyOccupant` running, which `AttestFrame` leaves free. -/
+def busyB : Stepping :=
+  { settleAt retroCase 0 with
+    s.tasks := [{ retroTask with wait := "" }], s.runningAgentsKnown := true, s.runningAgents := [busyOccupant] }
 
-theorem retro_frame : AttestFrame (settleAt retroCase 0) retroB :=
+theorem busy_frame : AttestFrame (settleAt retroCase 0) busyB :=
   ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, [],
     (List.append_nil _).symm, by simp⟩
 
-theorem retro_movesFrom :
-    OldMovesFrom retroB 0 (carried0 retroCase) (ending0 retroCase).1 (ending0 retroCase).2 holdOut.s
-      holdOut.effects := by
+theorem busy_movesFrom :
+    OldMovesFrom busyB 0 (carried0 retroCase) (ending0 retroCase).1 (ending0 retroCase).2 busyOut.s
+      busyOut.effects := by
   unfold OldMovesFrom
   dsimp only
   refine ⟨fun h => absurd h (by decide +kernel), fun _ => ?_⟩
   unfold Entry
   dsimp only
-  refine ⟨fun _ => ?_, fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
-    fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel), fun h => absurd h (by decide +kernel),
-    fun h => absurd h (by decide +kernel)⟩
+  refine ⟨fun h => absurd h (by decide +kernel), fun _ _ => ?_, fun _ h => absurd (by decide +kernel) h,
+    fun _ h => absurd (by decide +kernel) h, fun _ h => absurd (by decide +kernel) h⟩
   exact ⟨by decide +kernel, by decide +kernel⟩
 
-theorem retro_settled : OldSettled retroCase holdOut :=
+theorem busy_settled : OldSettled retroCase busyOut :=
   ⟨by decide +kernel,
-    one_move (by decide +kernel) retro_frame rfl retro_movesFrom (by decide +kernel) (by decide +kernel)
+    one_move (by decide +kernel) busy_frame rfl busy_movesFrom (by decide +kernel) (by decide +kernel)
       (by decide +kernel) (by decide +kernel)⟩
 
 /-- Runs and Owed: doc.go:94-98 and 106-107. Entering the retro keeps a run of its role and claim at a new entry,
-owes the task and Owed keeps it (doc.go:620-625); the move holds the start instead only where Beneath, Resting or
-OpenChildren of the issue holds it (doc.go:642-652), and the input's three are empty. The old relation admitted the
-held output, from a stepping whose Beneath `AttestFrame` left free (`retroB`); the new one refuses it. -/
+owes the task and Owed keeps it (doc.go:620-625); the move holds the start instead only where the retro's agent is
+busy (doc.go:597-612), and the input knows no running agent and holds no other task. The old relation admitted the
+held output, from a stepping whose running agents `AttestFrame` left free (`busyB`); the new one refuses it.
+Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R29): the held output was `x` held for its children
+at its retro, from a stepping whose Beneath `AttestFrame` left free; no task is held for its children, so the start
+held for a busy agent (`busyOut`) stands in its place, and the pair still shows the runs and owed tasks free. -/
 theorem free_runs_owed :
-    OldSettled retroCase retroOut ∧ OldSettled retroCase holdOut ∧
-      retroOut.s.runs ≠ holdOut.s.runs ∧ retroOut.s.owed ≠ holdOut.s.owed ∧
-      ¬ AttestationsSettled retroCase holdOut :=
-  have hr : retroOut.s.runs ≠ holdOut.s.runs := by decide +kernel
-  ⟨oldSettled_of (copy_settled retroCase (by decide)), retro_settled, hr, by decide +kernel,
+    OldSettled retroCase retroOut ∧ OldSettled retroCase busyOut ∧
+      retroOut.s.runs ≠ busyOut.s.runs ∧ retroOut.s.owed ≠ busyOut.s.owed ∧
+      ¬ AttestationsSettled retroCase busyOut :=
+  have hr : retroOut.s.runs ≠ busyOut.s.runs := by decide +kernel
+  ⟨oldSettled_of (copy_settled retroCase (by decide)), busy_settled, hr, by decide +kernel,
     settled_refused (by decide) (fun A => A.s.runs) hr⟩
 
-/-- The relation before the restatement did not fix the settle: two outputs both in it, at one attesting input whose
-tree does not linger, differ. -/
+/-- The relation before the restatement did not fix the settle: two outputs both in it, at one attesting input,
+differ. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R41): no tree lingers, so the input no longer
+says its tree does not. -/
 theorem old_moves_not_determined :
-    ¬ ∀ st A A' : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true → st.s.lingers = false →
+    ¬ ∀ st A A' : Stepping, (st.s.tasks.map (·.id)).Nodup → st.s.attests = true →
       OldMovesBody st A → OldMovesBody st A' → A = A' := fun h =>
   free_issue.2.2.1 (congrArg (fun A : Stepping => A.s.issue)
-    (h soloCase _ _ (by decide) (by decide) (by decide) free_issue.1.2 free_issue.2.1.2))
+    (h soloCase _ _ (by decide) (by decide) free_issue.1.2 free_issue.2.1.2))
 
 /-! ## Controls: the relations and the shape check can fail at `soloCase`
 
@@ -981,7 +938,7 @@ theorem solo_rejects :
     simp only [List.length_append] at this
     exact List.eq_nil_of_length_eq_zero (by omega)
   subst hm'
-  obtain ⟨f, hf, -⟩ := (((hr rfl rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
+  obtain ⟨f, hf, -⟩ := (((hr rfl).1 0 (by decide)).2.2.1 (by decide +kernel) (Or.inl (by decide +kernel))).1
   exact absurd hf (by simp)
 
 /-- `SoloShape` rejects the copy's output with other runs. -/
@@ -1187,26 +1144,6 @@ info: 'Workflow.SettleDetermined.free_ownArchitect' depends on axioms: [propext,
 -/
 #guard_msgs in #print axioms free_ownArchitect
 /--
-info: 'Workflow.SettleDetermined.free_childrenWait' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_childrenWait
-/--
-info: 'Workflow.SettleDetermined.free_childrenWaitedAt' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_childrenWaitedAt
-/--
-info: 'Workflow.SettleDetermined.free_openChildren' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_openChildren
-/--
-info: 'Workflow.SettleDetermined.free_beneath' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_beneath
-/--
-info: 'Workflow.SettleDetermined.free_resting' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_resting
-/--
 info: 'Workflow.SettleDetermined.free_linked' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_linked
@@ -1247,10 +1184,6 @@ info: 'Workflow.SettleDetermined.free_generation' depends on axioms: [propext, C
 -/
 #guard_msgs in #print axioms free_generation
 /--
-info: 'Workflow.SettleDetermined.free_lingers' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms free_lingers
-/--
 info: 'Workflow.SettleDetermined.free_outOfWorkflow' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms free_outOfWorkflow
@@ -1259,29 +1192,21 @@ info: 'Workflow.SettleDetermined.free_openRuns' depends on axioms: [propext, Cla
 -/
 #guard_msgs in #print axioms free_openRuns
 /--
-info: 'Workflow.SettleDetermined.free_treeWaits' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.SettleDetermined.busyOut_writes' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms free_treeWaits
+#guard_msgs in #print axioms busyOut_writes
 /--
-info: 'Workflow.SettleDetermined.free_mergeCannotLand' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.SettleDetermined.busy_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms free_mergeCannotLand
+#guard_msgs in #print axioms busy_frame
 /--
-info: 'Workflow.SettleDetermined.holdOut_writes' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.SettleDetermined.busy_movesFrom' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms holdOut_writes
+#guard_msgs in #print axioms busy_movesFrom
 /--
-info: 'Workflow.SettleDetermined.retro_frame' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'Workflow.SettleDetermined.busy_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms retro_frame
-/--
-info: 'Workflow.SettleDetermined.retro_movesFrom' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms retro_movesFrom
-/--
-info: 'Workflow.SettleDetermined.retro_settled' depends on axioms: [propext, Classical.choice, Quot.sound]
--/
-#guard_msgs in #print axioms retro_settled
+#guard_msgs in #print axioms busy_settled
 /--
 info: 'Workflow.SettleDetermined.free_runs_owed' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

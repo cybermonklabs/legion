@@ -74,7 +74,7 @@ func codecList[T any](g *codecGen, some func(*codecGen) T) []T {
 }
 
 func (g *codecGen) state() workflow.State {
-	return workflow.State{Issue: g.text(), Tree: g.text(), Generation: g.num(), Owner: g.text(), Lingers: g.flag(),
+	return workflow.State{Issue: g.text(), Tree: g.text(), Generation: g.num(), Owner: g.text(),
 		MergerOwed: g.flag(), Receipts: codecList(g, (*codecGen).mergerReceipt), Attests: g.flag(),
 		Evidence: codecList(g, (*codecGen).attestation), Told: codecList(g, (*codecGen).told),
 		PullRequest: g.pullRequest(), Implementer: g.text(), MovedAt: core.Time(g.num()),
@@ -82,10 +82,7 @@ func (g *codecGen) state() workflow.State {
 		Rows: codecList(g, (*codecGen).row), Applied: codecList(g, (*codecGen).applied),
 		Owed: codecList(g, (*codecGen).owed), LastEffect: core.EffectID(g.num()),
 		PlanRoles: codecList(g, (*codecGen).text), OutOfWorkflow: g.flag(), OwnArchitect: g.text(),
-		ChildrenWait: g.childrenWait(), ChildrenWaitedAt: core.Time(g.num()),
-		OpenChildren: codecList(g, (*codecGen).openChild), Beneath: codecList(g, (*codecGen).text),
-		Resting: codecList(g, (*codecGen).restingRoot),
-		Linked:  codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
+		Linked: codecList(g, (*codecGen).pullRequest), CloseHeld: g.flag(),
 		Entries: codecList(g, func(g *codecGen) workflow.RoleEntry {
 			return workflow.RoleEntry{Role: g.text(), Entry: g.num()}
 		}), AgentWaiters: codecList(g, (*codecGen).agentWaiter), RunningAgentsKnown: g.flag(),
@@ -144,28 +141,15 @@ func (g *codecGen) stuckTold() workflow.StuckTold {
 	return workflow.StuckTold{State: g.text(), Hold: g.text()}
 }
 
-func (g *codecGen) childrenWait() workflow.ChildrenWait {
-	return workflow.ChildrenWait{Owner: g.text(), Start: workflow.Phase(g.text()), Reason: g.text(),
-		Since: core.Time(g.num()), Children: codecList(g, (*codecGen).text)}
-}
-
-func (g *codecGen) openChild() workflow.OpenChild {
-	return workflow.OpenChild{Key: g.text(), Status: g.text(), Cycle: g.text()}
-}
-
-func (g *codecGen) restingRoot() workflow.RestingRoot {
-	return workflow.RestingRoot{Key: g.text(), Steps: codecList(g, (*codecGen).text),
-		Phase: workflow.Phase(g.text())}
-}
-
 func (g *codecGen) task() workflow.Task {
 	return workflow.Task{ID: g.text(), Line: codecList(g, (*codecGen).lineStep), At: g.num(),
 		State: workflow.TaskState(g.text()), Pass: g.num(), OwnersRetro: g.flag(),
-		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
+		Needs:      codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(), AgentHeldByChildren: g.flag(),
-		PassedHeadOnMain: g.flag(), ReadCompared: codecList(g, (*codecGen).input), ReadComparedKnown: g.flag()}
+		PullMergeForward: g.mergeForward(), PullMergedIntoIssueBase: g.flag(),
+		PassedHeadOnMain: g.flag(), StopCause: g.text(), ReadCompared: codecList(g, (*codecGen).input),
+		ReadComparedKnown: g.flag()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -179,8 +163,7 @@ func (g *codecGen) lineStep() workflow.LineStep {
 
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
-		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
-		BeforeWait: g.flag()}
+		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag()}
 }
 
 func (g *codecGen) row() workflow.Row {
@@ -205,13 +188,13 @@ func (g *codecGen) owed() workflow.Owed {
 }
 
 func (g *codecGen) agentOccupant() workflow.AgentOccupant {
-	return workflow.AgentOccupant{Task: g.text(), Agent: g.text(), ClaimAgent: g.text(), ChildrenHeld: g.flag()}
+	return workflow.AgentOccupant{Task: g.text(), Agent: g.text(), ClaimAgent: g.text()}
 }
 
 func (g *codecGen) agentWaiter() workflow.AgentWaiter {
 	return workflow.AgentWaiter{Generation: g.num(), Task: g.text(), Place: g.num(), Role: g.text(),
 		Claim: g.text(), Agent: g.text(), ClaimAgent: g.text(), Since: core.Time(g.num()),
-		Episode: core.EffectID(g.num()), ChildrenHeld: g.flag(), Start: g.owe()}
+		Episode: core.EffectID(g.num()), Start: g.owe()}
 }
 
 func (g *codecGen) agentWaitIdentity() workflow.AgentWaitIdentity {
@@ -384,12 +367,6 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.PutDeferredStuck, leancopy.GetDeferredStuck, leancopy.MarkDeferredStuck)},
 		{"StuckTold", codecRoundTrip(leancopy.KindStuckTold, (*codecGen).stuckTold, leancopy.PutStuckTold,
 			leancopy.GetStuckTold, leancopy.MarkStuckTold)},
-		{"ChildrenWait", codecRoundTrip(leancopy.KindChildrenWait, (*codecGen).childrenWait,
-			leancopy.PutChildrenWait, leancopy.GetChildrenWait, leancopy.MarkChildrenWait)},
-		{"OpenChild", codecRoundTrip(leancopy.KindOpenChild, (*codecGen).openChild, leancopy.PutOpenChild,
-			leancopy.GetOpenChild, leancopy.MarkOpenChild)},
-		{"RestingRoot", codecRoundTrip(leancopy.KindRestingRoot, (*codecGen).restingRoot, leancopy.PutRestingRoot,
-			leancopy.GetRestingRoot, leancopy.MarkRestingRoot)},
 		{"Input", codecRoundTrip(leancopy.KindInput, (*codecGen).input, leancopy.PutInput, leancopy.GetInput,
 			leancopy.MarkInput)},
 		{"ReviewRead", codecRoundTrip(leancopy.KindReviewRead, (*codecGen).reviewRead, leancopy.PutReviewRead,

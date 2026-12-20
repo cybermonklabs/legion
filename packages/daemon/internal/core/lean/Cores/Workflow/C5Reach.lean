@@ -146,7 +146,7 @@ set_option hygiene false in
 /-- Closes a `Waits` goal on a list built from a `Waits` list by the step helpers. -/
 macro "waits_close" : tactic => `(tactic| (
   (try simp only [emit_tasks, tellEnded_tasks, mootOwed_tasks, owe_tasks, forget_tasks, remember_tasks,
-    rememberHeld_tasks, mootAgentTask_tasks', putTask])
+    mootAgentTask_tasks', putTask])
   repeat (first
     | assumption
     | (apply Waits.set (by assumption); waitok)
@@ -167,14 +167,14 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
   rw [hsite] at l2
   simp only [Case.late, fc, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, l7, l8, fwk]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l3, l4, l5, l6, l7, l8, fwk]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -190,7 +190,7 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
@@ -198,7 +198,7 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc,
     l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
@@ -238,10 +238,10 @@ theorem places_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).
   conv => rhs; rw [← C5Frames.set_getD_self l i, List.map_set]
   rw [h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2]
 
-/-- What a `Pre` stepping keeps of the input: each task's id, place, line, state and wait, and the plan's
-settings. -/
+/-- What a `Pre` stepping keeps of the input: each task's id, place, line, state and wait, and whether the plan
+attests. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R41): there is no lingering tree to keep. -/
 def Kept (s : State) (st : Stepping) : Prop :=
-  Places st.s.tasks = Places s.tasks ∧ st.s.attests = s.attests ∧ st.s.lingers = s.lingers
+  Places st.s.tasks = Places s.tasks ∧ st.s.attests = s.attests
 
 theorem keepAttestations_kept {s : State} {st : Stepping} (h : Kept s st) (ti : Nat) (r : Report)
     (kept : List Attestation) : Kept s (keepAttestations st ti r kept) := by
@@ -443,22 +443,12 @@ theorem remember_tasks (st : Stepping) (t : Task) (step : LineStep) (claim : Str
     (rememberRunningAgent st t step claim).s.tasks = st.s.tasks :=
   (SettleFrame.same_rememberRunningAgent st t step claim).1
 
-theorem rememberHeld_tasks (st : Stepping) (task : String) : (rememberHeldRetroAgent st task).s.tasks = st.s.tasks :=
-  (SettleFrame.same_rememberHeldRetroAgent st task).1
-
 theorem mootAgentTask_tasks' (st : Stepping) (task : String) (by_ : Core.Withdrawal) :
     (mootAgentTask st task by_).s.tasks = st.s.tasks := (SettleFrame.same_mootAgentTask st task by_).1
 
 theorem doneState_ne (s' : State) (t : Task) : doneState s' t ≠ TaskRunning := by
   unfold doneState
   split <;> decide
-
-theorem waits_holdsStart {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (holdsStart x t mb c n).2.s.tasks := by
-  unfold holdsStart holdRetro awaitChildren
-  dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals waits_close
 
 theorem waits_waitAgent {x : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : Waits s r x.s.tasks) : Waits s r (waitAgent x t step start since).s.tasks := by
@@ -485,25 +475,21 @@ theorem waits_enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
     | exact h
     | exact waits_takeMerge (by (try simp only [mootOwed_tasks, mootAgentTask_tasks']); exact h)
 
+/-- Restated to LEGION's decision of 2026-12-17 22:45Z: no hold writes the entered task (`holdRetro`,
+`awaitChildren`), so the premise that it waits as the rule allows left with them. -/
 theorem waits_enter {x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
-    (h : Waits s r x.s.tasks) (ht : WaitOK s r t) : Waits s r (enter x t mb c reason n).s.tasks := by
-  have h1 : Waits s r (holdsStart (forgetRunningAgent x t.id) t mb c n).2.s.tasks :=
-    waits_holdsStart (by rw [forget_tasks]; exact h) ht
+    (h : Waits s r x.s.tasks) : Waits s r (enter x t mb c reason n).s.tasks := by
+  have h1 : Waits s r (forgetRunningAgent x t.id).s.tasks := by rw [forget_tasks]; exact h
   unfold enter
   simp only []
-  generalize holdsStart (forgetRunningAgent x t.id) t mb c n = q at h1 ⊢
-  obtain ⟨b, st'⟩ := q
-  cases b <;> dsimp only [Id.run, pure, bind] at h1 ⊢
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    all_goals (try simp only [tellEnded_tasks])
-    all_goals first
-      | with_reducible exact h1
-      | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
-      | with_reducible exact waits_enterReady h1
-  · simp only [↓reduceIte]
-    rw [rememberHeld_tasks]
-    exact h1
+  generalize forgetRunningAgent x t.id = st' at h1 ⊢
+  dsimp only [Id.run, pure, bind] at h1 ⊢
+  repeat' split
+  all_goals (try simp only [tellEnded_tasks])
+  all_goals first
+    | with_reducible exact h1
+    | with_reducible exact waits_waitAgent (by (try simp only [mootOwed_tasks]); exact h1)
+    | with_reducible exact waits_enterReady h1
 
 theorem Waits.set' {l : List Task} {i : Nat} {u : Task} (h : Waits s r l) (hu : i < l.length → WaitOK s r u) :
     Waits s r (l.set i u) := by
@@ -618,7 +604,7 @@ theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : 
     repeat' split
     all_goals (try simp only [emit_tasks, tellEnded_tasks, forget_tasks, mootOwed_tasks])
     all_goals first
-      | (refine waits_enter ?_ (WaitOK.of_wait (by dsimp only; rw [hw]; decide))
+      | (refine waits_enter ?_
          dsimp only [putTask]
          exact hp.set (WaitOK.of_wait (by dsimp only; rw [hw]; decide)))
       | (dsimp only [putTask]; exact hp.set (WaitOK.of_state (by dsimp only; exact doneState_ne _ _)))
@@ -656,7 +642,7 @@ theorem waits_returnInputStep {p : Stepping} {t : Task} {row : Row} {c : Handoff
       (lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default)) = q at hqt ⊢
     have h1 : Waits s r (enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c ""
         default).s.tasks :=
-      waits_enter (by rw [hqt]; exact h.set (WaitOK.of_wait (by rw [hw]; decide))) (WaitOK.of_wait (by rw [hw]; decide))
+      waits_enter (by rw [hqt]; exact h.set (WaitOK.of_wait (by rw [hw]; decide)))
     generalize enter { q with s.tasks := putTask q.s.tasks (taskIndex p.s.tasks id).1 mv } mv true c "" default
       = P at h1 ⊢
     obtain ⟨ws, hws⟩ := markAgentWait_eq
@@ -715,7 +701,7 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
       | with_reducible refine forIn_keep (fun q : Stepping => Waits s r q.s.tasks) ?_ (fun _ _ q hq => hq)
       | with_reducible refine forIn_keep' (fun q : Stepping => Waits s r q.s.tasks) ?_ ?_
       | (intro _ _ q hq; exact hq)
-      | with_reducible refine waits_enter ?_ (by waitok)
+      | with_reducible refine waits_enter ?_
       | with_reducible refine Waits.set' ?_ (fun _ => by waitok)
       | simp only [emit_tasks, putTask, leftFrom_tasks])
   · simp only [↓reduceIte]

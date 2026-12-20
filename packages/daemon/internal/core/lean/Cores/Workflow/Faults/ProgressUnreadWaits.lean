@@ -11,7 +11,7 @@ that run's entry), so it was neither done nor returned: it waited forever.
 
 The plant puts that rule back as a whole step: `stepPass pass` is the copy's `step` with the settle's last pass a
 parameter; over the copy's pass `returnLacking` it is the copy's step (`stepPass_copy`, by `rfl`; `returnLacking` is
-called only in `settle`, `Step.lean:1015`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
+called only in `settle`, `Step.lean:1027`), and the plant `stepWith` is `stepPass lackingPass` (`lackingPass` copied here
 with its case `lackingCase`, `UnreadRules.lean:166-187`, since `UnreadRules` imports `Proofs`).
 
 The fact, on #9982's fixture (`Witnesses/OwnHeadRead.lean`, copied here with the running steps known): `a` done at
@@ -35,13 +35,13 @@ open Workflow Workflow.Progress
 /-- The case of the pass before the decisions of 2026-12-17 (`UnreadRules.lean:166-168`): the task's own head's read
 stands and lacks an input. -/
 def lackingCase (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && readLacksInput s t && !onMain t &&
+  s.attests && readLacksInput s t && !onMain t &&
     (t.state == TaskPassed || t.state == TaskRunning && t.wait == WaitAttestation && merges t)
 
 /-- The settle's last pass before LEGION's decision of 2026-12-17 06:33Z (`UnreadRules.lean:178-187`): the returns of
 `lackingCase`, and no rejoin. -/
 def lackingPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
@@ -51,13 +51,13 @@ def lackingPass (st : Stepping) : Stepping := Id.run do
       st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
   return st
 
-/-- `settle` (`Step.lean:1013-1016`) with its last pass `pass`. -/
+/-- `settle` (`Step.lean:1025-1028`) with its last pass `pass`. -/
 def settlePass (pass : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := pass (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st) none)))
+  let st := pass (joinCarried (endOverRuns (settleAttestations st) none))
   (st.s, st.effects)
 
-/-- `step` (`Step.lean:1024-1035`) over `settlePass pass`. -/
+/-- `step` (`Step.lean:1062-1074`) over `settlePass pass`. -/
 def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
@@ -69,6 +69,7 @@ def stepPass (pass : Stepping → Stepping) (s : State) (e : Event) : State × L
   else if e.kind == EventSettle then settlePass pass s e.«at»
   else if e.kind == EventSettleStart then settleStart s e.«at» e.starting
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
+  else if e.kind == EventConvertLegacyMerge then convertLegacyMerge s e.«at» e.starting
   else (s, [])
 
 /-- Over the copy's last pass, `stepPass` is the copy's step: it differs from it in that pass alone. -/
@@ -81,13 +82,6 @@ def stepWith : State → Event → State × List Effect := stepPass lackingPass
 
 /-! ## Reading `Inv` -/
 
-instance (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
-  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
-    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
-
-set_option synthInstance.maxSize 1024 in
-instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried IdleCarried; infer_instance
-
 /-- Decides a part of `Inv` of a concrete state: unfolds the parts that carry no `Decidable` instance. -/
 local macro "inv_decide" : tactic => `(tactic| (
   try unfold Rows.Contract
@@ -97,6 +91,8 @@ local macro "inv_decide" : tactic => `(tactic| (
   try unfold EntriesBelow
   try unfold RunsApart
   try unfold NoHolds
+  try unfold NoOwnerStop
+  try unfold MovableStop
   try unfold Ledger
   try unfold Occupants
   try unfold Readmitted
@@ -184,7 +180,7 @@ theorem stuck (reaches : Notice → Prop) :
       ¬ NextMove reaches planted (planted.tasks.getD 1 default) := by
   refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, ?_⟩
   exact not_nextMove (by decide +kernel) (by decide +kernel) (by decide +kernel) (by decide +kernel)
-    (by decide +kernel)
+    (by decide +kernel) (by decide +kernel)
 
 /-- Row 5's first rule refutes guarantee 1 (`FactKeepsProgress`, `ProgressStated.lean`): one fact from a state that
 keeps the invariant and `Kept` leaves `c` with no next move. -/

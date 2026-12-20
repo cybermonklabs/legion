@@ -8,29 +8,18 @@ import Cores.Workflow.SettleAttest
 /-!
 # What the close's `AgentAvailable` and the settle's last pass write (INFRA-6532)
 
-`closeFact` (`Progress.lean`) ends with `agentAvailable` at the issue's generation (`Step.lean:769-808`), no work point.
-Over a state with no tree holds (`beneath`, `resting`, `openChildren` empty), `agentAvailable_frame` says what it writes
-of the tasks: their number, and at each index the task as it was or released from its wait for its agent (`Released`):
-it ran waiting for its agent, and now runs waiting for nothing, or, at a merge the step takes (`takeMerge`), is verifying;
-the record of its retro holds may be cleared (`holdsStart`). Every task and place that held a run still holds one.
-`agentAvailable_fields` says which fields of the state it leaves as they were.
+`closeFact` (`Progress.lean`) ends with `agentAvailable` at the issue's generation (`Step.lean:823-856`), with no work
+point. `agentAvailable_frame` describes each task as unchanged or released from its wait for its agent (`Released`):
+it runs waiting for nothing, or verifies when its merge is taken. Every task and place that held a run still holds one.
+`agentAvailable_fields` says which state fields are unchanged.
 
-The first loop withdraws only stale held starts (`mootAgentWait`): no task changes. The second releases each held start
-that may start (`invalidAgentWait`, `agentWaitReady`): its task, found by its id, waits for its agent and runs; its wait
-ends, `holdsStart` holds nothing where no tree hold stands (`holdsStart_free`) and at most clears its retro record, and
-`enterReady` with `fromAgent` writes the task only at a merge the step takes (`enterReady_agent_tasks`). A task already
-released waits for nothing, so a later held start of it is stale, and the loop skips it: the task at the found index is
-always the input's. That needs no distinct ids: the release writes only the index `taskIndex` finds, so
-`agentAvailable_frame` does not read its `Nodup` hypothesis (`_hN`).
+The first loop withdraws stale held starts (`mootAgentWait`). The second releases each held start that may start
+(`invalidAgentWait`, `agentWaitReady`); `enterReady` writes the task only when it takes a merge. A released task waits
+for nothing, so a later held start of it is stale. The proof needs no distinct ids.
 
-Controls, on `C5Witness.freed`: the release is reached (`frame_released_witness`), the merge taken at a merged pull
-request leaves the task verifying (`frame_merge_witness`), and with an open child, which the frame's hypotheses exclude,
-the start is held for the children and the task at the index is neither kept nor released (`frame_held_control`).
-
-`returnLacking_keeps` says what the settle's last pass (`returnLacking`, `Step.lean:999-1010`) leaves of the state's
-fields and runs. Both rest on `Fields`, proved through every function the parts call, one lemma per function chosen by
-the head of the term (`fields_step`, after `SettleKeeps.kept_step`): no part writes the fields, and the runs change only
-by `putRun` and by `awaitChildren`'s `beforeWait` mark, both of which keep a run of every task and place.
+The witnesses show a release and a release that takes a merge. `returnLacking_keeps` describes the settle's last pass.
+Both use `Fields`: runs change only by `putRun`, which keeps a run at every task and place. The tree holds were removed
+by LEGION's decision of 2026-12-17 22:45Z.
 -/
 
 namespace Workflow
@@ -70,27 +59,21 @@ theorem runsHeld_putRun (runs : List Run) (run : Run) : RunsHeld runs (putRun ru
       (Std.LawfulEqOrd.eq_of_compare he.2.1).symm⟩
   · exact ⟨x, mem_put_of_mem hx he, rfl, rfl⟩
 
-/-- `awaitChildren`'s mark of every run keeps each run's task and place. -/
-theorem runsHeld_beforeWait (runs : List Run) :
-    RunsHeld runs (runs.map fun run => { run with beforeWait := true }) :=
-  runsHeld_of_mem fun _ hx => ⟨_, List.mem_map_of_mem hx, rfl, rfl⟩
 
-/-- `b` keeps `a`'s Attests, Lingers, Evidence, Beneath, Resting, OpenChildren, Generation, PullRequest,
-OutOfWorkflow and CloseHeld, and holds a run at every task and place `a` holds one. -/
+/-- `b` keeps `a`'s attests, evidence, generation, pull request, out-of-workflow and close-held fields, and holds a run
+at every task and place `a` holds one. -/
 def Fields (a b : Stepping) : Prop :=
-  b.s.attests = a.s.attests ∧ b.s.lingers = a.s.lingers ∧ b.s.evidence = a.s.evidence ∧
-    b.s.beneath = a.s.beneath ∧ b.s.resting = a.s.resting ∧ b.s.openChildren = a.s.openChildren ∧
+  b.s.attests = a.s.attests ∧ b.s.evidence = a.s.evidence ∧
     b.s.generation = a.s.generation ∧ b.s.pullRequest = a.s.pullRequest ∧
     b.s.outOfWorkflow = a.s.outOfWorkflow ∧ b.s.closeHeld = a.s.closeHeld ∧ RunsHeld a.s.runs b.s.runs
 
 theorem Fields.refl (a : Stepping) : Fields a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, RunsHeld.refl _⟩
 
 theorem Fields.trans {a b c : Stepping} (h1 : Fields a b) (h2 : Fields b c) : Fields a c := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := h2
-  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
-    b9.trans a9, b10.trans a10, a11.trans b11⟩
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7⟩ := h2
+  exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, a7.trans b7⟩
 
 def FieldsP (a : Stepping) (p : Bool × Stepping) : Prop := Fields a p.2
 
@@ -115,32 +98,30 @@ theorem fields_ite {x y : Stepping} {c : Prop} [Decidable c] (hx : Fields a x) (
 theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : Bool} {receipts : List MergerReceipt}
     {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {rows : List Row}
     {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
-    {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
+    {ownArchitect : String} {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
-    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
+    {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
+    Fields a ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, planRoles,
-      x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
-      x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
+      x.s.outOfWorkflow, ownArchitect, linked, x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents,
+      openRuns⟩,
       effects, at_⟩ :=
   h
 
 theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {told : List Told} {implementer : String} {movedAt : Core.Time} {tasks : List Task}
     {runs : List Run} {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID}
-    {planRoles : List String} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
+    {planRoles : List String} {ownArchitect : String}
     {linked : List PullRequest} {entries : List RoleEntry} {agentWaiters : List AgentWaiter}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
-    {treeWaits mergeCannotLand : Bool} {effects : List Effect} {at_ : Core.Time} (hr : RunsHeld x.s.runs runs)
+    {effects : List Effect} {at_ : Core.Time} (hr : RunsHeld x.s.runs runs)
     (h : Fields a x) :
-    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
+    Fields a ⟨⟨issue, tree, x.s.generation, owner, mergerOwed, receipts, x.s.attests, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
-      x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
-      x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩,
-      effects, at_⟩ := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h
-  exact ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11.trans hr⟩
+      x.s.outOfWorkflow, ownArchitect, linked, x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents,
+      openRuns⟩, effects, at_⟩ := by
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h
+  exact ⟨a1, a2, a3, a4, a5, a6, a7.trans hr⟩
 
 theorem fields_mk {x : Stepping} {effects : List Effect} {at_ : Core.Time} (h : Fields a x) :
     Fields a ⟨x.s, effects, at_⟩ := h
@@ -234,7 +215,7 @@ macro "fields_unfold" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(ta
 open Lean Elab Tactic Meta in
 /-- One step of `Fields`, `FieldsP`, `FieldsStep` or `FieldsStepM` by the head of the term the goal names
 (`SettleKeeps.kept_step`'s dispatch). A record whose state is a literal is closed by `fields_update`, or, where it
-writes the runs, by `fields_update_runs` with the `putRun` or `beforeWait` fact. -/
+writes the runs, by `fields_update_runs` with the `putRun` fact. -/
 elab "fields_step" : tactic => do
   let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
   if tgt.isForall then
@@ -305,8 +286,7 @@ elab "fields_step" : tactic => do
         if (x.getArg! 0).isAppOf ``Workflow.State.mk then
           `(tactic| first
             | apply fields_update
-            | apply fields_update_runs (runsHeld_putRun _ _)
-            | apply fields_update_runs (runsHeld_beforeWait _))
+            | apply fields_update_runs (runsHeld_putRun _ _))
         else `(tactic| apply fields_mk)
       else do
         let lemma := mkIdent (Name.str `Workflow.Progress.Close.Fields c.componentsRev.head!.toString)
@@ -347,10 +327,6 @@ theorem Fields.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep}
   obtain ⟨ra, hr⟩ := rememberRunningAgent_eq st t step claim
   rw [hr]; exact h
 
-theorem Fields.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Fields a st) :
-    Fields a (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
-  rw [hr]; exact h
 
 theorem Fields.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal} (h : Fields a st) :
     Fields a (mootAgentTask st task by_) := by
@@ -373,21 +349,6 @@ theorem Fields.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : O
   fields_unfold [Workflow.waitAgent]
   repeat' fields_step
 
-theorem Fields.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Fields a st) :
-    Fields a (holdRetro st ti t hold n) := by
-  fields_unfold [Workflow.holdRetro]
-  repeat' fields_step
-
-theorem Fields.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Fields a st) : Fields a (awaitChildren st ti t mb c n) := by
-  fields_unfold [Workflow.awaitChildren]
-  repeat' fields_step
-
-theorem Fields.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Fields a st) :
-    Fields a (holdsStart st t mb c n).2 := by
-  show FieldsP a _
-  fields_unfold [Workflow.holdsStart]
-  repeat' fields_step
 
 /-- The clear of the round a rejoin enters (`clearRejoinedRound`, LEGION 2026-12-19 11:30:16Z) writes the rows and the
 linked pull requests alone, which `Fields` does not read. -/
@@ -432,40 +393,17 @@ theorem Fields.returnLacking {st : Stepping} (h : Fields a st) : Fields a (retur
 
 /-! ## `returnLacking`, the settle's last pass -/
 
-/-- **What the settle's last pass keeps.** `returnLacking` writes neither Evidence, Attests, Lingers, Beneath, Resting,
-OpenChildren nor Generation, and every task and place that held a run still holds one: it steps by `returnInput`
-(an `enter`, whose runs change only by `putRun` and `awaitChildren`'s `beforeWait` mark) and by `rejoinAttester`. -/
+/-- **What the settle's last pass keeps.** `returnLacking` keeps evidence, attests and generation, and every task and
+place that held a run still holds one: it steps by `returnInput` and `rejoinAttester`. -/
 theorem returnLacking_keeps (st : Stepping) :
     let out := returnLacking st
-    out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧ out.s.lingers = st.s.lingers ∧
-      out.s.beneath = st.s.beneath ∧ out.s.resting = st.s.resting ∧ out.s.openChildren = st.s.openChildren ∧
-      out.s.generation = st.s.generation ∧
+    out.s.evidence = st.s.evidence ∧ out.s.attests = st.s.attests ∧ out.s.generation = st.s.generation ∧
       (∀ id p, (latestRunAt st.s.runs id p).2 = true → (latestRunAt out.s.runs id p).2 = true) := by
   intro out
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7, -, -, -, h11⟩ := Fields.returnLacking (Fields.refl st)
-  exact ⟨h3, h1, h2, h4, h5, h6, h7, h11⟩
+  obtain ⟨h1, h2, h3, -, -, -, h7⟩ := Fields.returnLacking (Fields.refl st)
+  exact ⟨h2, h1, h3, h7⟩
 
-/-! ## What `holdsStart` and `enterReady` write of the tasks at a release -/
-
-/-- Where no hold stands, `holdsStart` holds nothing, and at most resets the record of the holds told
-(`ProgressSettle.holdsStart_free`). -/
-theorem holdsStart_free (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) (hb : st.s.beneath = [])
-    (hr : st.s.resting = []) (hc : st.s.openChildren = []) :
-    (holdsStart st t mb c n).1 = false ∧
-      ((holdsStart st t mb c n).2 = st ∨
-        (holdsStart st t mb c n).2 =
-          { st with s.tasks := putTask st.s.tasks (taskIndex st.s.tasks t.id).1 { t with retroHeldTold := [] } }) := by
-  have hrh : retroHoldOf st.s t = (default, false) := by
-    unfold retroHoldOf
-    simp [hb, hr, hc]
-  have hch : childrenHold st t n.phase = false := by
-    unfold childrenHold
-    simp [hc]
-  unfold holdsStart
-  simp only [Id.run, hrh, hch, Bool.false_eq_true, ↓reduceIte]
-  split
-  · exact ⟨rfl, Or.inr rfl⟩
-  · exact ⟨rfl, Or.inl rfl⟩
+/-! ## What `enterReady` writes of the tasks at a release -/
 
 theorem takeMerge_tasks (Y : Stepping) (t : Task) (step : LineStep) (claim : String) (n : Notice) :
     (takeMerge Y t step claim n).s.tasks =
@@ -520,23 +458,20 @@ theorem ready_running {s : State} {i : Nat} (h : agentWaitReady s i = true) :
   unfold agentWaitReady at h
   simp only [Id.run] at h
   by_cases hc : (!(taskIndex s.tasks (s.agentWaiters.getD i default).task).2 ||
-      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).state != TaskRunning ||
-      (s.agentWaiters.getD i default).childrenHeld ||
-      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).agentHeldByChildren) = true
+      (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD i default).task).1 default).state != TaskRunning) = true
   · simp only [hc, ↓reduceIte] at h
     exact absurd h (by decide)
   · simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Decidable.not_not,
       Bool.not_eq_true] at hc
-    exact ⟨by simpa using hc.1.1.1, hc.1.1.2⟩
+    exact ⟨by simpa using hc.1, hc.2⟩
 
-/-! ## The release of a held start (`Step.lean:792-807`) -/
+/-! ## The release of a held start (`Step.lean:837-855`) -/
 
 /-- The task `y` is `x` released from its wait for its agent: `x` ran waiting for its agent, and `y` runs waiting for
-nothing, or (its merge taken, `takeMerge`) is verifying; its retro notices may be cleared (`holdsStart`). -/
+nothing, or is verifying because its merge was taken. -/
 def Released (x y : Task) : Prop :=
   x.state = TaskRunning ∧ x.wait = WaitAgent ∧
-    ((∃ r, y = { x with wait := "", retroHeldTold := r }) ∨
-     (∃ r, y = { x with wait := "", retroHeldTold := r, state := TaskVerifying } ∧ phaseAt x = Merging))
+    (y = { x with wait := "" } ∨ (y = { x with wait := "", state := TaskVerifying } ∧ phaseAt x = Merging))
 
 /-- The held start at index `i`. -/
 abbrev heldW (st : Stepping) (i : Nat) : AgentWaiter := st.s.agentWaiters.getD i default
@@ -547,7 +482,7 @@ abbrev heldIdx (st : Stepping) (i : Nat) : Nat := (taskIndex st.s.tasks (heldW s
 /-- The task it holds. -/
 abbrev heldT (st : Stepping) (i : Nat) : Task := st.s.tasks.getD (heldIdx st i) default
 
-/-- The release's first writes (`Step.lean:795-800`): the start's close, its wait withdrawn, its task's wait ended. -/
+/-- The release's first writes (`Step.lean:845-853`): the start's close, its wait withdrawn, its task's wait ended. -/
 def released (st : Stepping) (i : Nat) : Stepping :=
   let st1 := removeAgentWait (emit st { (default : Effect) with
     kind := EffectClose
@@ -555,18 +490,9 @@ def released (st : Stepping) (i : Nat) : Stepping :=
                outcome := Core.Started } }).2 i
   { st1 with s.tasks := putTask st1.s.tasks (heldIdx st i) { heldT st i with wait := "" } }
 
-/-- The hold's read of the released start (`Step.lean:801`). -/
-abbrev heldHold (st : Stepping) (i : Nat) : Bool × Stepping :=
-  holdsStart (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack (heldW st i).start.report
-    default
-
-/-- The release where a hold holds the start (`Step.lean:803-805`). -/
-abbrev releaseHeld (st : Stepping) (i : Nat) : Stepping :=
-  rememberHeldRetroAgent (heldHold st i).2 { heldT st i with wait := "" }.id
-
-/-- The release where nothing holds it: its entry from the wait (`Step.lean:806-807`). -/
+/-- The release enters the task read back after its wait ends (`Step.lean:845-855`). -/
 abbrev releaseFree (st : Stepping) (i : Nat) : Stepping :=
-  enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
+  enterReady (released st i) ((released st i).s.tasks.getD (heldIdx st i) default)
     (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.movedBack
     (heldW st i).start.report (heldW st i).start.reason default true (heldW st i).start.failed
 
@@ -575,10 +501,7 @@ theorem Fields.released {st : Stepping} {i : Nat} (h : Fields a st) : Fields a (
   exact fields_update (Fields.removeAgentWait (fields_emit h))
 
 theorem Fields.releaseFree {st : Stepping} {i : Nat} (h : Fields a st) : Fields a (releaseFree st i) :=
-  Fields.enterReady (Fields.holdsStart (Fields.released h))
-
-theorem Fields.releaseHeld {st : Stepping} {i : Nat} (h : Fields a st) : Fields a (releaseHeld st i) :=
-  Fields.rememberHeldRetroAgent (Fields.holdsStart (Fields.released h))
+  Fields.enterReady (Fields.released h)
 
 /-! ## The rows a release writes: the released task's alone -/
 
@@ -632,54 +555,35 @@ theorem rowOf_enterReady_agent (st : Stepping) (t : Task) (step : LineStep) (cla
     apply key
     rw [rows_takeMerge]
 
-/-- Where no tree hold stands, a release writes only the task its held start names, at the index of its id: released
-from its wait, and verifying where the entry takes a merge; and only the rows of that task. -/
-theorem releaseFree_tasks {st : Stepping} {i : Nat} (hb : st.s.beneath = []) (hr : st.s.resting = [])
-    (hc : st.s.openChildren = []) (hf : (taskIndex st.s.tasks (heldW st i).task).2 = true) :
+/-- A release writes only the task its held start names, at the index of its id: released from its wait, and verifying
+where the entry takes a merge; and only the rows of that task. -/
+theorem releaseFree_tasks {st : Stepping} {i : Nat} (hf : (taskIndex st.s.tasks (heldW st i).task).2 = true) :
     ∃ Z, (releaseFree st i).s.tasks = st.s.tasks.set (heldIdx st i) Z ∧
-      ((∃ r, Z = { heldT st i with wait := "", retroHeldTold := r }) ∨
-       (∃ r, Z = { heldT st i with wait := "", retroHeldTold := r, state := TaskVerifying } ∧
-         phaseAt (heldT st i) = Merging)) ∧
+      (Z = { heldT st i with wait := "" } ∨
+       (Z = { heldT st i with wait := "", state := TaskVerifying } ∧ phaseAt (heldT st i) = Merging)) ∧
       ∀ x, (heldT st i).id ≠ x → ∀ p r, rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r := by
   have hid : (heldT st i).id = (heldW st i).task := SettleFrame.taskIndex_found hf
   have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
   have hRt : (released st i).s.tasks = st.s.tasks.set (heldIdx st i) { heldT st i with wait := "" } := rfl
   have hRids : (released st i).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
     rw [hRt]; exact SettleFrame.map_id_set rfl
-  obtain ⟨-, hH⟩ := holdsStart_free (released st i) { heldT st i with wait := "" } (heldW st i).start.movedBack
-    (heldW st i).start.report default hb hr hc
-  have hHr : (heldHold st i).2.s.rows = st.s.rows := by
-    rcases hH with h | h <;> rw [h] <;> rfl
-  obtain ⟨r, hHt⟩ : ∃ r, (heldHold st i).2.s.tasks =
-      st.s.tasks.set (heldIdx st i) { heldT st i with wait := "", retroHeldTold := r } := by
-    rcases hH with h | h
-    · exact ⟨(heldT st i).retroHeldTold, by rw [h]; rfl⟩
-    · refine ⟨[], ?_⟩
-      rw [h]
-      show putTask (released st i).s.tasks (taskIndex (released st i).s.tasks (heldT st i).id).1
-        { { heldT st i with wait := "" } with retroHeldTold := [] } = _
-      rw [taskIndex_of_ids _ hRids, hid, hRt]
-      exact List.set_set ..
-  have hHg : (heldHold st i).2.s.tasks.getD (heldIdx st i) default =
-      { heldT st i with wait := "", retroHeldTold := r } := by
-    rw [hHt]; exact SettleFrame.getD_set_self hj
-  have hHids : (heldHold st i).2.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
-    rw [hHt]; exact SettleFrame.map_id_set rfl
+  have hRg : (released st i).s.tasks.getD (heldIdx st i) default = { heldT st i with wait := "" } := by
+    rw [hRt]; exact SettleFrame.getD_set_self hj
   have hrows : ∀ x, (heldT st i).id ≠ x → ∀ p r, rowOf (releaseFree st i).s.rows x p r = rowOf st.s.rows x p r := by
     intro x hx p r'
-    show rowOf (enterReady (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default) _ _ _ _ _ _
+    show rowOf (enterReady (released st i) ((released st i).s.tasks.getD (heldIdx st i) default) _ _ _ _ _ _
       true _).s.rows x p r' = _
-    rw [rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ (by rw [hHg]; exact hx), hHr]
-  rcases enterReady_agent_tasks (heldHold st i).2 ((heldHold st i).2.s.tasks.getD (heldIdx st i) default)
+    rw [rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ (by rw [hRg]; exact hx)]
+    rfl
+  rcases enterReady_agent_tasks (released st i) ((released st i).s.tasks.getD (heldIdx st i) default)
       (stepAt (heldT st i) (heldT st i).«at»).1 (heldW st i).claim (heldW st i).start.reason
       (heldW st i).start.movedBack (heldW st i).start.report default (heldW st i).start.failed with h | ⟨hph, h⟩
-  · exact ⟨_, h.trans hHt, Or.inl ⟨r, rfl⟩, hrows⟩
-  · refine ⟨{ heldT st i with wait := "", retroHeldTold := r, state := TaskVerifying }, h.trans ?_,
-      Or.inr ⟨r, rfl, hph⟩, hrows⟩
-    rw [hHg]
-    show putTask (heldHold st i).2.s.tasks (taskIndex (heldHold st i).2.s.tasks (heldT st i).id).1 _ = _
-    rw [taskIndex_of_ids _ hHids, show taskIndex st.s.tasks (heldT st i).id = taskIndex st.s.tasks (heldW st i).task
-      by rw [hid], hHt]
+  · exact ⟨_, h.trans hRt, Or.inl rfl, hrows⟩
+  · refine ⟨{ heldT st i with wait := "", state := TaskVerifying }, h.trans ?_, Or.inr ⟨rfl, hph⟩, hrows⟩
+    rw [hRg]
+    show putTask (released st i).s.tasks (taskIndex (released st i).s.tasks (heldT st i).id).1 _ = _
+    rw [taskIndex_of_ids _ hRids, show taskIndex st.s.tasks (heldT st i).id = taskIndex st.s.tasks (heldW st i).task
+      by rw [hid], hRt]
     show List.set _ _ _ = _
     rw [List.set_set]
 
@@ -715,26 +619,23 @@ theorem Inv2.refl (st0 : Stepping) : Inv2 st0 st0 :=
 
 theorem wait_ne : WaitAgent ≠ "" := by decide
 
-theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (hb : st0.s.beneath = []) (hr : st0.s.resting = [])
-    (hc : st0.s.openChildren = []) (h : Inv2 st0 st) (hv : invalidAgentWait st.s (heldW st i) = "")
+theorem inv2_releaseFree {st0 st : Stepping} {i : Nat} (h : Inv2 st0 st)
+    (hv : invalidAgentWait st.s (heldW st i) = "")
     (hre : agentWaitReady st.s i = true) : Inv2 st0 (releaseFree st i) := by
   obtain ⟨hF, hI, hT, hR⟩ := h
   obtain ⟨-, hf, hwait, -⟩ := invalidAgentWait_keeps hv
   obtain ⟨-, hrun⟩ := ready_running hre
   have hj : heldIdx st i < st.s.tasks.length := SettleFrame.taskIndex_bound hf
   have hx : heldT st i = st0.s.tasks.getD (heldIdx st i) default := by
-    rcases hT (heldIdx st i) with hx | ⟨-, -, ⟨r, hy⟩ | ⟨r, hy, -⟩⟩
+    rcases hT (heldIdx st i) with hx | ⟨-, -, hy | ⟨hy, -⟩⟩
     · exact hx
     · have h1 : (st.s.tasks.getD (heldIdx st i) default).wait = "" := by rw [hy]
       exact absurd (hwait.symm.trans h1) wait_ne
     · have h1 : (st.s.tasks.getD (heldIdx st i) default).wait = "" := by rw [hy]
       exact absurd (hwait.symm.trans h1) wait_ne
-  have hb' : st.s.beneath = [] := hF.2.2.2.1.trans hb
-  have hr' : st.s.resting = [] := hF.2.2.2.2.1.trans hr
-  have hc' : st.s.openChildren = [] := hF.2.2.2.2.2.1.trans hc
-  obtain ⟨Z, hZ, hZc, hrows⟩ := releaseFree_tasks (i := i) hb' hr' hc' hf
+  obtain ⟨Z, hZ, hZc, hrows⟩ := releaseFree_tasks (i := i) hf
   have hZid : (st.s.tasks.getD (heldIdx st i) default).id = Z.id := by
-    rcases hZc with ⟨r, rfl⟩ | ⟨r, rfl, -⟩ <;> rfl
+    rcases hZc with rfl | ⟨rfl, -⟩ <;> rfl
   refine ⟨hF.trans (Fields.releaseFree (Fields.refl st)), ?_, fun k => ?_, fun x hxu p r => ?_⟩
   · rw [hZ, SettleFrame.map_id_set hZid, hI]
   · rw [hZ]
@@ -774,9 +675,8 @@ theorem moot_loop {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping × Nat)
     · exact hb
   · exact hb
 
-/-- The second loop releases each held start that may start (`inv2_releaseFree`); no hold holds one where no tree
-hold stands (`holdsStart_free`). -/
-theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.resting = []) (hc : st0.s.openChildren = [])
+/-- The second loop releases each held start that may start (`inv2_releaseFree`). -/
+theorem start_loop {st0 : Stepping}
     (g : Int64) (point : Option WorkPoint) (l : List AgentWaiter) (b0 : Stepping × Nat) (h0 : Inv2 st0 b0.1) :
     Inv2 st0 (Id.run (forIn l b0 fun _ b =>
       if ((b.1.s.agentWaiters.getD b.2 default).episode == 0 || (b.1.s.agentWaiters.getD b.2 default).generation != g ||
@@ -785,7 +685,6 @@ theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.restin
             p.subject != agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) ||
           !agentWaitReady b.1.s b.2) = true then
         ForInStep.yield (b.1, b.2 + 1)
-      else if (heldHold b.1 b.2).1 = true then ForInStep.yield (releaseHeld b.1 b.2, b.2)
       else ForInStep.yield (releaseFree b.1 b.2, b.2))).1 := by
   refine forIn_fst_keeps (Inv2 st0) h0 fun _ _ b h0 => ?_
   split
@@ -793,14 +692,7 @@ theorem start_loop {st0 : Stepping} (hb : st0.s.beneath = []) (hr : st0.s.restin
   · rename_i hg
     simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, Bool.not_eq_true', not_or, Decidable.not_not,
       Bool.not_eq_false] at hg
-    have hb' : (released b.1 b.2).s.beneath = [] := h0.1.2.2.2.1.trans hb
-    have hr' : (released b.1 b.2).s.resting = [] := h0.1.2.2.2.2.1.trans hr
-    have hc' : (released b.1 b.2).s.openChildren = [] := h0.1.2.2.2.2.2.1.trans hc
-    split
-    · rename_i hh
-      rw [(holdsStart_free _ _ _ _ _ hb' hr' hc').1] at hh
-      exact absurd hh (by decide)
-    · exact inv2_releaseFree hb hr hc h0 hg.1.1.2 hg.2
+    exact inv2_releaseFree h0 hg.1.1.2 hg.2
 
 /-- The first loop keeps the fields. -/
 theorem moot_loop_fields {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping × Nat) (h0 : Fields st0 b0.1) :
@@ -818,7 +710,7 @@ theorem moot_loop_fields {st0 : Stepping} (l : List AgentWaiter) (b0 : Stepping 
     · exact hb
   · exact hb
 
-/-- The second loop keeps the fields, whether a hold holds a start or not. -/
+/-- The second loop keeps the fields. -/
 theorem start_loop_fields {st0 : Stepping} (g : Int64) (point : Option WorkPoint) (l : List AgentWaiter)
     (b0 : Stepping × Nat) (h0 : Fields st0 b0.1) :
     Fields st0 (Id.run (forIn l b0 fun _ b =>
@@ -828,31 +720,21 @@ theorem start_loop_fields {st0 : Stepping} (g : Int64) (point : Option WorkPoint
             p.subject != agentWaitSubject b.1.s.issue (b.1.s.agentWaiters.getD b.2 default)) ||
           !agentWaitReady b.1.s b.2) = true then
         ForInStep.yield (b.1, b.2 + 1)
-      else if (heldHold b.1 b.2).1 = true then ForInStep.yield (releaseHeld b.1 b.2, b.2)
       else ForInStep.yield (releaseFree b.1 b.2, b.2))).1 := by
   refine forIn_fst_keeps (Fields st0) h0 fun _ _ b hb => ?_
   split
   · exact hb
-  · split
-    · exact hb.trans (Fields.releaseHeld (Fields.refl _))
-    · exact hb.trans (Fields.releaseFree (Fields.refl _))
+  · exact hb.trans (Fields.releaseFree (Fields.refl _))
 
-theorem agentAvailable_inv (s : State) (at_ : Core.Time) (g : Int64) (hb : s.beneath = []) (hr : s.resting = [])
-    (hc : s.openChildren = []) :
+theorem agentAvailable_inv (s : State) (at_ : Core.Time) (g : Int64) :
     ∃ st : Stepping, agentAvailable s at_ g none = (st.s, st.effects) ∧ Inv2 { s, effects := [], «at» := at_ } st := by
   have h0 := Inv2.refl { s, effects := [], «at» := at_ }
-  have hstart := start_loop (st0 := { s, effects := [], «at» := at_ }) hb hr hc g none
+  have hstart := start_loop (st0 := { s, effects := [], «at» := at_ }) g none
   unfold agentAvailable
   dsimp only [Id.run, pure, bind]
   split
   · exact ⟨_, rfl, h0⟩
-  · split
-    · split
-      · exact ⟨_, rfl, moot_loop _ _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (moot_loop _ _ h0)⟩
-    · split
-      · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+  · exact ⟨_, rfl, hstart _ _ (moot_loop _ _ h0)⟩
 
 theorem agentAvailable_inv_fields (s : State) (at_ : Core.Time) (g : Int64) :
     ∃ st : Stepping, agentAvailable s at_ g none = (st.s, st.effects) ∧ Fields { s, effects := [], «at» := at_ } st := by
@@ -862,22 +744,16 @@ theorem agentAvailable_inv_fields (s : State) (at_ : Core.Time) (g : Int64) :
   dsimp only [Id.run, pure, bind]
   split
   · exact ⟨_, rfl, h0⟩
-  · split
-    · split
-      · exact ⟨_, rfl, moot_loop_fields _ _ h0⟩
-      · exact ⟨_, rfl, hstart _ _ (moot_loop_fields _ _ h0)⟩
-    · split
-      · exact ⟨_, rfl, h0⟩
-      · exact ⟨_, rfl, hstart _ _ h0⟩
+  · exact ⟨_, rfl, hstart _ _ (moot_loop_fields _ _ h0)⟩
 
 /-! ## The statements -/
 
-/-- **What the close's `AgentAvailable` writes of the tasks.** Over a state with no tree holds, `agentAvailable` with
-no work point keeps the number of tasks; each task is as it was or released from its wait for its agent
+/-- **What the close's `AgentAvailable` writes of the tasks.** `agentAvailable` with no work point keeps the number of
+tasks; each task is as it was or released from its wait for its agent
 (`Released`); every task and place that held a run still holds one; and the rows of an id no task that runs and waits
 for its agent bears stand. -/
 theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64)
-    (_hN : (s.tasks.map (·.id)).Nodup) (hb : s.beneath = []) (hr : s.resting = []) (hc : s.openChildren = []) :
+    (_hN : (s.tasks.map (·.id)).Nodup) :
     let out := (agentAvailable s at_ g none).1
     out.tasks.length = s.tasks.length ∧
     (∀ k, out.tasks.getD k default = s.tasks.getD k default ∨
@@ -886,28 +762,27 @@ theorem agentAvailable_frame (s : State) (at_ : Core.Time) (g : Int64)
     (∀ x, (∀ u ∈ s.tasks, u.id = x → ¬ (u.state = TaskRunning ∧ u.wait = WaitAgent)) →
       ∀ p r, rowOf out.rows x p r = rowOf s.rows x p r) := by
   intro out
-  obtain ⟨st, hst, hF, hI, hT, hR⟩ := agentAvailable_inv s at_ g hb hr hc
+  obtain ⟨st, hst, hF, hI, hT, hR⟩ := agentAvailable_inv s at_ g
   have hout : out = st.s := by
     show (agentAvailable s at_ g none).1 = st.s
     rw [hst]
   rw [hout]
-  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2.2.2.2.2, hR⟩
+  exact ⟨SettleFrame.length_of_ids hI, hT, hF.2.2.2.2.2.2, hR⟩
 
 /-- **What the close's `AgentAvailable` keeps of the state.** -/
 theorem agentAvailable_fields (s : State) (at_ : Core.Time) (g : Int64) :
     let out := (agentAvailable s at_ g none).1
-    out.attests = s.attests ∧ out.lingers = s.lingers ∧ out.evidence = s.evidence ∧ out.beneath = s.beneath ∧
-      out.resting = s.resting ∧ out.openChildren = s.openChildren ∧ out.generation = s.generation ∧
+    out.attests = s.attests ∧ out.evidence = s.evidence ∧ out.generation = s.generation ∧
       out.pullRequest = s.pullRequest ∧ out.outOfWorkflow = s.outOfWorkflow ∧ out.closeHeld = s.closeHeld := by
   intro out
-  obtain ⟨st, hst, h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, -⟩ := agentAvailable_inv_fields s at_ g
+  obtain ⟨st, hst, h1, h2, h3, h4, h5, h6, -⟩ := agentAvailable_inv_fields s at_ g
   have hout : out = st.s := by
     show (agentAvailable s at_ g none).1 = st.s
     rw [hst]
   rw [hout]
-  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
+  exact ⟨h1, h2, h3, h4, h5, h6⟩
 
-/-! ## Controls: the release is reached in both its forms, and a tree hold breaks the frame -/
+/-! ## Controls: the release is reached in both its forms -/
 
 /-- `C5Witness.freed` (task `a` holds its implementer's start, episode 1, and its agent is free) with `a`'s implementing
 place made its merge, the held start's phase with it, and `a`'s own pull request merged to main, as the move into a
@@ -922,51 +797,31 @@ def freedMerge : State :=
     agentWaiters := C5Witness.freed.agentWaiters.map fun w => { w with start := { w.start with phase := Merging } }
     closeHeld := false }
 
-/-- `freedMerge` with an open child: a merge on a line with no retro holds its start for its children. -/
-def freedHeld : State := { freedMerge with openChildren := [{ (default : OpenChild) with key := "C-1" }] }
 
 /-- The release reached: at `C5Witness.freed` the close's `AgentAvailable` releases task `a` (index 0) from its wait,
 so the frame's second case is the one that holds there. -/
 theorem frame_released_witness :
-    C5Witness.freed.beneath = [] ∧ C5Witness.freed.resting = [] ∧ C5Witness.freed.openChildren = [] ∧
-      (agentAvailable C5Witness.freed 300 3 none).1.tasks.getD 0 default ≠ C5Witness.freed.tasks.getD 0 default ∧
+    (agentAvailable C5Witness.freed 300 3 none).1.tasks.getD 0 default ≠ C5Witness.freed.tasks.getD 0 default ∧
       Released (C5Witness.freed.tasks.getD 0 default) ((agentAvailable C5Witness.freed 300 3 none).1.tasks.getD 0 default) := by
   have h : (C5Witness.freed.tasks.getD 0 default).state = TaskRunning ∧
       (C5Witness.freed.tasks.getD 0 default).wait = WaitAgent ∧
       (agentAvailable C5Witness.freed 300 3 none).1.tasks.getD 0 default =
-        { C5Witness.freed.tasks.getD 0 default with wait := "", retroHeldTold := [] } ∧
+        { C5Witness.freed.tasks.getD 0 default with wait := "" } ∧
       (agentAvailable C5Witness.freed 300 3 none).1.tasks.getD 0 default ≠ C5Witness.freed.tasks.getD 0 default := by
     decide +kernel
-  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, h.2.2.2, h.1, h.2.1, Or.inl ⟨[], h.2.2.1⟩⟩
+  exact ⟨h.2.2.2, h.1, h.2.1, Or.inl h.2.2.1⟩
 
 /-- The merge taken: at `freedMerge` the release enters the merge the step takes, so the task is verifying. -/
 theorem frame_merge_witness :
-    freedMerge.beneath = [] ∧ freedMerge.resting = [] ∧ freedMerge.openChildren = [] ∧
-      ((agentAvailable freedMerge 300 3 none).1.tasks.getD 0 default).state = TaskVerifying ∧
+    ((agentAvailable freedMerge 300 3 none).1.tasks.getD 0 default).state = TaskVerifying ∧
       Released (freedMerge.tasks.getD 0 default) ((agentAvailable freedMerge 300 3 none).1.tasks.getD 0 default) := by
   have h : (freedMerge.tasks.getD 0 default).state = TaskRunning ∧ (freedMerge.tasks.getD 0 default).wait = WaitAgent ∧
       phaseAt (freedMerge.tasks.getD 0 default) = Merging ∧
       (agentAvailable freedMerge 300 3 none).1.tasks.getD 0 default =
-        { freedMerge.tasks.getD 0 default with wait := "", retroHeldTold := [], state := TaskVerifying } := by
+        { freedMerge.tasks.getD 0 default with wait := "", state := TaskVerifying } := by
     decide +kernel
-  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel, by rw [h.2.2.2], h.1, h.2.1,
-    Or.inr ⟨[], h.2.2.2, h.2.2.1⟩⟩
+  exact ⟨by rw [h.2.2.2], h.1, h.2.1, Or.inr ⟨h.2.2.2, h.2.2.1⟩⟩
 
-/-- The control: with an open child (`freedHeld`, which `agentAvailable_frame`'s `openChildren = []` excludes), the
-release holds the start for the children, and the task at index 0 is neither as it was nor released. -/
-theorem frame_held_control :
-    freedHeld.openChildren ≠ [] ∧
-      ¬ ((agentAvailable freedHeld 300 3 none).1.tasks.getD 0 default = freedHeld.tasks.getD 0 default ∨
-        Released (freedHeld.tasks.getD 0 default) ((agentAvailable freedHeld 300 3 none).1.tasks.getD 0 default)) := by
-  have hs : ((agentAvailable freedHeld 300 3 none).1.tasks.getD 0 default).state = TaskHeldForChildren := by
-    decide +kernel
-  have hx : (freedHeld.tasks.getD 0 default).state = TaskRunning := by decide +kernel
-  refine ⟨by decide, ?_⟩
-  rintro (h | ⟨-, -, ⟨r, h⟩ | ⟨r, h, -⟩⟩) <;> rw [h] at hs
-  · exact absurd (hx.symm.trans hs) (by decide)
-  · exact absurd (hx.symm.trans hs) (by decide)
-  · have : TaskVerifying = TaskHeldForChildren := hs
-    exact absurd this (by decide)
 
 /--
 info: 'Workflow.Progress.Close.agentAvailable_frame' depends on axioms: [propext, Classical.choice, Quot.sound]

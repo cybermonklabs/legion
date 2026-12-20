@@ -51,9 +51,9 @@ theorem rejoinsUnread_of_unreadGateAttesterCase {s : State} {t : Task} (h : Unre
     rejoinsUnread s t = true := by
   obtain ⟨hU, hr, hw, hmg, hi, -⟩ := h
   have hu := unreadable_of_unread hU
-  obtain ⟨ha, hl, -, -, -, -, hm⟩ := hU
+  obtain ⟨ha, -, -, -, -, hm⟩ := hU
   unfold rejoinsUnread
-  simp [ha, hl, hr, hw, hmg, hi, hu, hm]
+  simp [ha, hr, hw, hmg, hi, hu, hm]
 
 /-- **The rule.** The copy's settle rejoins each task that merges, implements nothing, waits for attestation at its
 merge's gate, and that it cannot read (2026-12-18 08:34Z). -/
@@ -73,12 +73,12 @@ theorem gate_attester_unread_joins (st : Stepping) (hc : Contract st.s) (j : Nat
 /-- The rejoin case of LEGION's decision of 2026-12-17 08:05Z, the copy's `rejoinsUnread` at e35f4e35: a passed task
 that implements nothing and that the settle cannot read, its own pull request not merged to main. -/
 def passedRejoins (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
+  s.attests && !onMain t && t.state == TaskPassed && !implements t && unreadable s t
 
 /-- The rejoin case the decision of 2026-12-18 08:34Z adds, as the copy reads it: such a task that merges and waits for
 attestation at its merge's gate. -/
 def gateRejoins (s : State) (t : Task) : Bool :=
-  s.attests && !s.lingers && !onMain t && (t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
+  s.attests && !onMain t && (t.state == TaskRunning && t.wait == WaitAttestation && merges t) &&
     !implements t && unreadable s t
 
 /-- The pass's rejoin case is the case of 08:05Z or the decided case. -/
@@ -86,12 +86,11 @@ theorem rejoinsUnread_iff (s : State) (t : Task) : rejoinsUnread s t = (passedRe
   unfold rejoinsUnread passedRejoins gateRejoins
   generalize (t.state == TaskRunning && t.wait == WaitAttestation && merges t) = g
   generalize s.attests = a
-  generalize s.lingers = l
   generalize onMain t = m
   generalize (t.state == TaskPassed) = p
   generalize implements t = i
   generalize unreadable s t = u
-  revert a l m p g i u
+  revert a m p g i u
   decide
 
 /-- No task is in both rejoin cases: the first is passed, the second runs. -/
@@ -113,7 +112,7 @@ def passedRejoinStep (s0 : State) (t : Task) (p : Stepping) : Stepping :=
 /-- The settle's last pass before the decision: the copy's `returnLacking` at e35f4e35, which rejoins only a passed
 task (`passedRejoins`). -/
 def passedRejoinPass (st : Stepping) : Stepping := Id.run do
-  if !st.s.attests || st.s.lingers then
+  if !st.s.attests then
     return st
   let s0 := st.s
   let mut st := st
@@ -126,7 +125,7 @@ def passedRejoinPass (st : Stepping) : Stepping := Id.run do
   return st
 
 theorem passedRejoinPass_eq (st : Stepping) :
-    passedRejoinPass st = if (!st.s.attests || st.s.lingers) = true then st
+    passedRejoinPass st = if (!st.s.attests) = true then st
       else Id.run (forIn st.s.tasks st fun t p => pure (ForInStep.yield (passedRejoinStep st.s t p))) := by
   unfold passedRejoinPass
   simp only [Id.run_bind, Id.run_pure]
@@ -143,7 +142,7 @@ decision: the same state and the same effects. -/
 theorem returnLacking_gate_frame (st : Stepping) (h : ∀ t ∈ st.s.tasks, gateRejoins st.s t = false) :
     returnLacking st = passedRejoinPass st := by
   rw [returnLacking_eq, passedRejoinPass_eq]
-  by_cases hg : (!st.s.attests || st.s.lingers) = true
+  by_cases hg : (!st.s.attests) = true
   · simp only [hg, ↓reduceIte]
   · simp only [hg, ↓reduceIte]
     refine congrArg Id.run (forIn_congr_mem _ _ fun t ht p => ?_)

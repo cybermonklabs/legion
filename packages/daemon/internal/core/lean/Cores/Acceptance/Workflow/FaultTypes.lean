@@ -15,12 +15,10 @@ import Cores.Workflow.Faults.OpenOnResend
 import Cores.Workflow.Faults.OpenTwice
 import Cores.Workflow.Faults.OweAgain
 import Cores.Workflow.Faults.RefusalReceipt
-import Cores.Workflow.Faults.ReleaseKeepsOwed
 import Cores.Workflow.Faults.ResetAllocator
 import Cores.Workflow.Faults.ReturnOweFailure
 import Cores.Workflow.Faults.RunEndLeavesOwed
 import Cores.Workflow.Faults.RunEndOwnEnds
-import Cores.Workflow.Faults.SettleReleaseFirst
 import Cores.Workflow.Faults.SettleStartOpens
 import Cores.Workflow.Faults.SettleStartRetro
 import Cores.Workflow.Faults.StartMootUnwithdrawn
@@ -63,9 +61,6 @@ set_option pp.funBinderTypes true
 #check @Workflow.Faults.AwaitAgentAgain.unchanged
 #check @Workflow.Faults.SettleStartRetro.refutes
 #check @Workflow.Faults.RunEndOwnEnds.refutes
-#check @Workflow.Faults.SettleReleaseFirst.refutes
-#check @Workflow.Faults.ReleaseKeepsOwed.refutes
-#check @Workflow.Faults.ReleaseKeepsOwed.unchanged
 #check @Workflow.Faults.AwaitAgentRetakes.refutes
 #check @Workflow.Faults.MootUnentered.refutes_take
 #check @Workflow.Faults.StartMootUnwithdrawn.refutes

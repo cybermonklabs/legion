@@ -582,7 +582,7 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     · exact Or.inl rfl
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
   have fin : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs →
       (next.rows = B.s.rows ∨ ∃ row : Row, row.task = T'.id ∧ next.rows = putRow B.s.rows row) →
@@ -590,19 +590,15 @@ theorem entry_rows {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff
     intro next last ra pre suf ho hn
     rw [hout ho]
     exact hn
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact fin (h3 hh hc ha) (Or.inl rfl)
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => fin ho (hput _ _)) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => fin ho (hput _ _)) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
-    · exact fin (h2 hh hc) (Or.inl rfl)
-  · exact fin (h1 hh) (Or.inl rfl)
+  by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+  · exact fin (h1 ha) (Or.inl rfl)
+  · refine by_prop (h2 ha)
+      (fun hb => And.intro (h3 ha hb) (And.intro (h4 ha hb) (h5 ha hb)))
+      (fun ho => fin ho (hput _ _)) (fun hr => ?_)
+    obtain ⟨i5, i6, i7⟩ := hr
+    refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => fin ho (hput _ _)) (fun hr => ?_)
+    obtain ⟨j6, j7⟩ := hr
+    exact by_bool j6 j7 (fun ho => fin ho (hput _ _)) (fun ho => fin ho (hput _ _))
 
 theorem rows_forget (st : Stepping) (task : String) : (forgetRunningAgent st task).s.rows = st.s.rows := by
   rw [forgetRunningAgent_spec]
@@ -1343,7 +1339,7 @@ theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
 /-! ## The stepping at a task's move -/
 
 theorem settleAttestations_eq (st : Stepping) :
-    settleAttestations st = if (!st.s.attests || st.s.lingers) = true then st
+    settleAttestations st = if (!st.s.attests) = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st) (settleBody (finishAttested st).s)) := by
   unfold settleAttestations
   rfl
@@ -1849,20 +1845,16 @@ theorem entry_tasks {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact ⟨_, hout (h3 hh hc ha)⟩
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => ⟨_, hout ho⟩) (fun ho => ⟨_, hout ho⟩)
-    · exact ⟨_, hout (h2 hh hc)⟩
-  · exact ⟨_, hout (h1 hh)⟩
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+  · exact ⟨_, hout (h1 ha)⟩
+  · refine by_prop (h2 ha)
+      (fun hb => And.intro (h3 ha hb) (And.intro (h4 ha hb) (h5 ha hb)))
+      (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
+    obtain ⟨i5, i6, i7⟩ := hr
+    refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => ⟨_, hout ho⟩) (fun hr => ?_)
+    obtain ⟨j6, j7⟩ := hr
+    exact by_bool j6 j7 (fun ho => ⟨_, hout ho⟩) (fun ho => ⟨_, hout ho⟩)
 
 /-- A move from `B` of the task at index `k` leaves every other task of `B`. -/
 theorem movesFrom_other {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -1988,8 +1980,10 @@ theorem twin {T y : Task} (h : DoneOrSame T y) (l : List Effect) :
   · exact ⟨rfl, rfl, rfl, Iff.rfl, rfl⟩
   · exact ⟨rfl, rfl, rfl, Iff.rfl, rfl⟩
 
-theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) : LoopQ st (finishAttested st).s.tasks.length (settleAttestations st) := by
+/-- The copy's settle of the attestations on an attesting plan is the loop `LoopQ` states. No tree lingers, so no
+lingering tree stops the pass (LEGION's decision of 2026-12-17 22:45Z, INFRA-3570 R41). -/
+theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true) :
+    LoopQ st (finishAttested st).s.tasks.length (settleAttestations st) := by
   have hW := whole_finishAttested st
   obtain ⟨hRows, hView⟩ := finishAttested_rows_view st
   have hids : (finishAttested st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := hW.1.2.2.1
@@ -2003,7 +1997,7 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
   rw [settleAttestations_eq]
-  simp only [ha, hlin, Bool.not_true, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+  simp only [ha, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
   refine forIn_pos (P := LoopQ st) _ _ _ h0 ?_
   intro n hn x hQ
   suffices H : ∀ y, settleBody (finishAttested st).s ((finishAttested st).s.tasks.getD n default) x =
@@ -2401,14 +2395,14 @@ theorem grows_finish (st : Stepping) : Grows (finishPass st) (finishAttested st)
   · exact Grows.refl _
   · exact grows_of_frame (finishRounds_frame _ _)
 
-/-- The settle asks the ancestry read of each passed task whose read is due in its input. -/
-theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) :
+/-- The settle asks the ancestry read of each passed task whose read is due in its input. No tree lingers, so the
+attesting plan alone is premise (LEGION's decision of 2026-12-17 22:45Z, INFRA-3570 R41). -/
+theorem settle_reads (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true) :
     ∀ j, j < st.s.tasks.length → (st.s.tasks.getD j default).state = TaskPassed →
       ReadDue st.s (st.s.tasks.getD j default) →
       AsksRead st.s (st.s.tasks.getD j default) (settleAttestations st).effects := by
   intro j hj hp hd
-  have hL := settle_loop st hN ha hlin
+  have hL := settle_loop st hN ha
   rw [hL.2.2.2.2.1]
   exact (finishPass_reads st j hj hp hd).grow ((grows_finish st).trans (grows_settleAt st _))
 
@@ -2455,10 +2449,11 @@ def SettleChain (st A : Stepping) : Prop :=
     X (finishedTasks st.s).length = A ∧
     (∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))) ∧ RoundsWrite st (X 0)
 
-/-- The copy's settle of the attestations is such a chain. -/
-theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) : SettleChain st (settleAttestations st) := by
-  have hL := settle_loop st hN ha hlin
+/-- The copy's settle of the attestations is such a chain. No tree lingers, so the attesting plan alone is premise
+(LEGION's decision of 2026-12-17 22:45Z, INFRA-3570 R41). -/
+theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true) :
+    SettleChain st (settleAttestations st) := by
+  have hL := settle_loop st hN ha
   rw [finishAttested_tasks] at hL
   refine ⟨settleAt st, ?_, finishAttested_frame st, ?_, hL.2.2.2.2.1.symm, hL.2.2.2.2.2.1,
     roundsWrite_finishAttested st⟩
@@ -2545,23 +2540,19 @@ theorem entry_unique {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
     s1 = s2 ∧ e1 = e2 := by
   unfold Entry at h1 h2
   dsimp only at h1 h2
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7⟩ := h2
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · exact entryOutput_unique (a3 hh hc ha) (b3 hh hc ha)
-      · refine two_ways (a4 hh hc ha)
-          (fun hb => And.intro (a5 hh hc ha hb) (And.intro (a6 hh hc ha hb) (a7 hh hc ha hb)))
-          (b4 hh hc ha) (fun hb => And.intro (b5 hh hc ha hb) (And.intro (b6 hh hc ha hb) (b7 hh hc ha hb)))
-          entryOutput_unique ?_
-        rintro ⟨x5, x6, x7⟩ ⟨y5, y6, y7⟩
-        refine two_bools x5 (fun ht => And.intro (x6 ht) (x7 ht)) y5 (fun ht => And.intro (y6 ht) (y7 ht))
-          entryOutput_unique ?_
-        rintro ⟨x6, x7⟩ ⟨y6, y7⟩
-        exact two_bools x6 x7 y6 y7 entryOutput_unique entryOutput_unique
-    · exact entryOutput_unique (a2 hh hc) (b2 hh hc)
-  · exact entryOutput_unique (a1 hh) (b1 hh)
+  obtain ⟨a1, a2, a3, a4, a5⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5⟩ := h2
+  by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+  · exact entryOutput_unique (a1 ha) (b1 ha)
+  · refine two_ways (a2 ha)
+      (fun hb => And.intro (a3 ha hb) (And.intro (a4 ha hb) (a5 ha hb)))
+      (b2 ha) (fun hb => And.intro (b3 ha hb) (And.intro (b4 ha hb) (b5 ha hb)))
+      entryOutput_unique ?_
+    rintro ⟨x5, x6, x7⟩ ⟨y5, y6, y7⟩
+    refine two_bools x5 (fun ht => And.intro (x6 ht) (x7 ht)) y5 (fun ht => And.intro (y6 ht) (y7 ht))
+      entryOutput_unique ?_
+    rintro ⟨x6, x7⟩ ⟨y6, y7⟩
+    exact two_bools x6 x7 y6 y7 entryOutput_unique entryOutput_unique
 
 /-- A move fixes its output. -/
 theorem movesFrom_unique {s : State} {B : Stepping} {i : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
@@ -2628,11 +2619,11 @@ theorem chain_determines {st A A' : Stepping} (h : SettleChain st A) (h' : Settl
       exact settleStep_unique h1 (hs' k (by omega))
   rw [← hend, ← hend', key _ (Nat.le_refl _)]
 
-/-- Where the tasks' ids are distinct, a chain from an attesting input whose tree does not linger is the copy's
-settle. -/
+/-- Where the tasks' ids are distinct, a chain from an attesting input is the copy's settle. No tree lingers, so the
+attesting input alone is premise (LEGION's decision of 2026-12-17 22:45Z, INFRA-3570 R41). -/
 theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) (h : SettleChain st A) : A = settleAttestations st :=
-  chain_determines h (settle_chain st hN ha hlin)
+    (h : SettleChain st A) : A = settleAttestations st :=
+  chain_determines h (settle_chain st hN ha)
 
 /-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms chain_left
@@ -2647,11 +2638,12 @@ theorem chain_is_the_copy {st A : Stepping} (hN : (st.s.tasks.map (·.id)).Nodup
 /-- info: 'Workflow.SettleAttest.DoneInv.move' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms DoneInv.move
 
-theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) :
+/-- Where the tasks' ids are distinct, on an attesting plan, each task does what its rule says (`AttestRule`). No tree
+lingers, so the attesting plan alone is premise (LEGION's decision of 2026-12-17 22:45Z, INFRA-3570 R41). -/
+theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true) :
     ∃ m, (settleAttestations st).effects = st.effects ++ m ∧ ∀ j, j < st.s.tasks.length →
       AttestRule st j ((settleAttestations st).s.tasks.getD j default) m := by
-  have hL := settle_loop st hN ha hlin
+  have hL := settle_loop st hN ha
   have hlen : (finishAttested st).s.tasks.length = st.s.tasks.length :=
     length_of_ids (whole_finishAttested st).1.2.2.1
   obtain ⟨m, hm, -⟩ := hL.1.1.2.2.2
@@ -2674,7 +2666,7 @@ theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   · rw [← finishAttested_tasks] at hd ⊢
     exact hL.2.1 j hd
   · rw [← hm]
-    exact settle_reads st hN ha hlin j hj hp hd
+    exact settle_reads st hN ha j hj hp hd
 
 /-- An attesting plan with one task `x` that implements, passed at head `h` with its own head covered, the read having
 compared the inputs `x` needs now (none): its attestation is complete. -/
@@ -2753,27 +2745,22 @@ theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hand
     (s'.tasks.getD i default).«at» = T'.«at» := by
   have hw : ∀ X : Task, X.«at» = T'.«at» → ((B.s.tasks.set i X).getD i default).«at» = T'.«at» := fun X hX => by
     rw [getD_set_self hi]; exact hX
-  have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').«at» = T'.«at» := by split <;> rfl
   have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
       EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
     fun ho => by rw [ho.1]
   unfold Entry at h
   dsimp only at h
-  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
-  cases hh : (retroHoldOf B.s T').2
-  · cases hc : childrenHold B T' ended.phase
-    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
-      · rw [hout (h3 hh hc ha)]; exact hw _ rfl
-      · refine by_prop (h4 hh hc ha)
-          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
-          (fun ho => by rw [hout ho]; exact hw _ hwait) (fun hr => ?_)
-        obtain ⟨i5, i6, i7⟩ := hr
-        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hwait)
-          (fun hr => ?_)
-        obtain ⟨j6, j7⟩ := hr
-        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
-    · rw [hout (h2 hh hc)]; exact hw _ rfl
-  · rw [hout (h1 hh)]; exact hw _ rfl
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+  · rw [hout (h1 ha)]; exact hw _ rfl
+  · refine by_prop (h2 ha)
+      (fun hb => And.intro (h3 ha hb) (And.intro (h4 ha hb) (h5 ha hb)))
+      (fun ho => by rw [hout ho]; exact hw _ rfl) (fun hr => ?_)
+    obtain ⟨i5, i6, i7⟩ := hr
+    refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ rfl)
+      (fun hr => ?_)
+    obtain ⟨j6, j7⟩ := hr
+    exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ rfl) (fun ho => by rw [hout ho]; exact hw _ rfl)
 
 /-- A move from `B` of the task at index `k`, its pass `T` with its wait left: past the last place it waits for
 nothing; else it stands at the next place. -/
@@ -2813,8 +2800,8 @@ end SettleAttest
 open SettleFrame SettleAttest
 
 /--
-doc.go lines 651-660, the settle of the attestations. On a plan that does not attest, or a tree that lingers, it is
-nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task as it was,
+doc.go lines 651-660, the settle of the attestations. On a plan that does not attest it is nothing. Else it keeps the
+keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task as it was,
 made done, or, only where it waited for its attestation or implements nothing, waiting for its attestation, or ended
 or asked to rejoin by an effect of `m` (`settle_moves_frame`); and each task does what its rule says (`AttestRule`):
 a passed task whose attestation is complete is made done; a task that implements nothing goes back to its first
@@ -2826,11 +2813,13 @@ where that gate is read and shut, it still waits for attestation. The chain of t
 each step whole, so this relation fixes its output (`SettleDetermined.settle_moves_determines`): it holds of the copy's
 settle and of nothing else (`SettleDetermined.settle_moves_is_the_copy`).
 
-`hN` is the input's distinct-task-ids contract, as `settle_moves_frame` takes it.
+`hN` is the input's distinct-task-ids contract, as `settle_moves_frame` takes it. Restated to LEGION's decision of
+2026-12-17 22:45Z (INFRA-3570 R41): a tree that lingers is no longer a case where it is nothing, and the rule and the
+chain take the attesting plan alone, since no tree lingers.
 -/
 theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settleAttestations st
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -2839,13 +2828,13 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-      (st.s.attests = true → st.s.lingers = false →
+      (st.s.attests = true →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out) := by
   intro out
   obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := settle_moves_frame st hN
-  refine ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩
-  obtain ⟨m', hm', hr⟩ := settle_rule st hN ha hl
+  refine ⟨h1, h2, h3, h4, m, hm, hall, fun ha => ⟨fun j hj => ?_, settle_chain st hN ha⟩⟩
+  obtain ⟨m', hm', hr⟩ := settle_rule st hN ha
   rw [hm] at hm'
   have := List.append_cancel_left hm'
   subst this
@@ -2878,9 +2867,10 @@ theorem settle_moves_rule_coverage :
 namespace Acceptance.Settle
 
 /-- The body of `Workflow.settle_moves` for the input `st` and the output `out` (`settleMovesFor_copy` checks it is the
-statement word for word). -/
+statement word for word). Restated with `settle_moves` to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R41): no
+tree lingers, so neither the idle case nor the rule reads whether it lingers. -/
 def MovesBody (st out : Stepping) : Prop :=
-    ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
+    (st.s.attests = false → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
     ∃ m, out.effects = st.effects ++ m ∧
       (∀ j, out.s.tasks.getD j default = st.s.tasks.getD j default ∨
@@ -2889,7 +2879,7 @@ def MovesBody (st out : Stepping) : Prop :=
             ((out.s.tasks.getD j default).wait = WaitAttestation ∨
              ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (st.s.tasks.getD j default).id) ∨
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
-      (st.s.attests = true → st.s.lingers = false →
+      (st.s.attests = true →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
         SettleChain st out)
 

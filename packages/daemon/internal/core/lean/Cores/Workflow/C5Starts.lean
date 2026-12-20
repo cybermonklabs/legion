@@ -209,12 +209,6 @@ theorem KeepsStarts.rememberRunningAgent {a x : Stepping} {t : Task} {step : Lin
   rw [hra]
   exact KeepsStarts.mk h rfl rfl rfl
 
-theorem KeepsStarts.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsStarts a x) :
-    KeepsStarts a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsStarts.mk h rfl rfl rfl
-
 /-- The return's rewrite of an emitted owe's failed input keeps every effect up to `strip`. -/
 theorem KeepsStarts.oweFailedFrom {a x : Stepping} {«from» : Nat} {id : String} {why : FailedInput}
     (h : KeepsStarts a x) : KeepsStarts a { x with effects := oweFailedFrom x.effects «from» id why } := by
@@ -692,22 +686,6 @@ elab "keeps_step" : tactic => withMainContext do
 
 /-! ### The functions of the copy, through their bodies -/
 
-theorem KeepsStarts.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsStarts a x) : KeepsStarts a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' keeps_step
-
-theorem KeepsStarts.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsStarts a (awaitChildren x ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' keeps_step
-
-theorem KeepsStarts.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsStarts a x) : KeepsP a (holdsStart x t mb c n) := by
-  show KeepsP a _
-  ok_unfold [Workflow.holdsStart]
-  repeat' keeps_step
-
 theorem KeepsStarts.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsStarts a x) : KeepsStarts a (takeMerge x t step claim n) := by
   ok_unfold [Workflow.takeMerge]
@@ -793,10 +771,6 @@ theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice
 theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestations x) := by
   ok_unfold [Workflow.settleAttestations]
-  repeat' keeps_step
-
-theorem KeepsStarts.releaseHeldRetro {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
   repeat' keeps_step
 
 theorem KeepsStarts.joinCarried {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (joinCarried x) := by
@@ -1089,6 +1063,15 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
     | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
+/-- The boot's conversion of a task held for its children at its merge changes nothing, or is the live entry of that
+task (`enter`). -/
+theorem keptBy_convertLegacyMerge (s : State) (t : Core.Time) (p : StartPlace) :
+    KeptBy s (convertLegacyMerge s t p) := by
+  unfold convertLegacyMerge
+  split
+  · exact keptBy_of (a := { s, effects := [], «at» := t }) (KeepsStarts.enter (KeepsStarts.refl _)) rfl
+  · exact keptBy_same rfl
+
 /-- Every step of the copy keeps its input's held starts, or ends them. -/
 theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   unfold step
@@ -1110,8 +1093,8 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h8 : (e.kind == EventSettle) = true
   · simp only [h1, h2, h3, h4, h7, h8, Bool.false_eq_true, ↓reduceIte]
     unfold settle
-    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried (KeepsStarts.releaseHeldRetro
-      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _)))))) rfl
+    exact keptBy_of (KeepsStarts.returnLacking (KeepsStarts.joinCarried
+      (KeepsStarts.endOverRuns (KeepsStarts.settleAttestations (KeepsStarts.refl _))))) rfl
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart
@@ -1119,8 +1102,11 @@ theorem step_keptBy (s : State) (e : Event) : KeptBy s (step s e) := by
   by_cases h6 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
     exact keptBy_agentAvailable _ _ _ _
-  · simp only [h1, h2, h3, h4, h7, h8, h9, h6, Bool.false_eq_true, ↓reduceIte]
-    exact keptBy_same rfl
+  · by_cases h10 : (e.kind == EventConvertLegacyMerge) = true
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact keptBy_convertLegacyMerge _ _ _
+    · simp only [h1, h2, h3, h4, h7, h8, h9, h6, h10, Bool.false_eq_true, ↓reduceIte]
+      exact keptBy_same rfl
 
 /-- C5 for a held start: the copy leaves no core-owned held start without its `Close` or its `Moot`. -/
 theorem held_starts_kept : HeldStartsKept step := fun s e => (step_keptBy s e).1

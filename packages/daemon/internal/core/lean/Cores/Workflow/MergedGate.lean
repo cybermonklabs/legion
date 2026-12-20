@@ -138,8 +138,8 @@ theorem merged_never_waits (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
 /-! ## The Settle's loader contract: the merge already made is taken at once -/
 
 /-- The loader's contract on the state a `Settle` steps (LEGION's decision of 2026-12-17 05:01Z, INFRA-3570): where a
-task waits for attestation at its merge's gate, the state's pull request is that task's own, whether or not another task
-is held for its children, so a merge already made is taken at once and no merger start is owed. It is a contract on the
+task waits for attestation at its merge's gate, the state's pull request is that task's own, so a merge already made
+is taken at once and no merger start is owed. It is a contract on the
 step's input, which the runner's load keeps (`corerun/workflowcore/load.go`), not a rule of the step: the step reads
 the merge it takes from the state's pull request (`takesMergeAtMove`). One state holds one pull request, so the
 contract holds where at most one task waits at its merge's gate. -/
@@ -152,15 +152,15 @@ instance (s : State) : Decidable (GatePullLoaded s) := by unfold GatePullLoaded;
 
 /-- The case of the task at `j` of `x` that waits for attestation at its merge's gate, whose own pull request merged to
 main, each other task done or standing as on main: distinct task ids on a plan that attests; the place after its last
-step is its merge; no link holds the issue's close (`closeHeld`); and no hold of the owner's retro applies at the merge
-(`retroHoldOf`, which an entry reads before it takes a merge). -/
+step is its merge; and no link holds the issue's close (`closeHeld`). Restated to LEGION's decision of 2026-12-17
+22:45Z (INFRA-3570 R29): an entry reads no hold of the owner's retro before it takes a merge, so the condition that no
+such hold applies at the merge (`retroHoldOf`) is gone. -/
 def MergedAtGate (x : Stepping) (j : Nat) : Prop :=
   let T := x.s.tasks.getD j default
   j < x.s.tasks.length ∧ (x.s.tasks.map (·.id)).Nodup ∧ x.s.attests = true ∧ GateRead T ∧
     T.wait = WaitAttestation ∧ T.state ≠ TaskPassed ∧ onMainByOwnPullRequest T = true ∧
     (∀ u ∈ x.s.tasks, u.id ≠ T.id → inputDone u = true) ∧ x.s.closeHeld = false ∧
-    (stepAt T (T.«at» + 1)).1.phase = Merging ∧
-    (retroHoldOf x.s { { T with wait := "" } with «at» := T.«at» + 1 }).2 = false
+    (stepAt T (T.«at» + 1)).1.phase = Merging
 
 instance (x : Stepping) (j : Nat) : Decidable (MergedAtGate x j) := by unfold MergedAtGate; infer_instance
 
@@ -180,8 +180,8 @@ already made (LEGION's decision of 2026-12-17 05:01Z). Since the take reads the 
 2026-12-18 01:51Z) the contract is no longer needed: `Witnesses/MergedGateUnloaded.lean`. -/
 theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (h : MergedAtGate x j) (hL : GatePullLoaded x.s) : TakesMerge x j c n w := by
-  obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge, hhold⟩ := h
-  generalize hT : x.s.tasks.getD j default = T at hr hw hs hm ho hmerge hhold
+  obtain ⟨hj, hN, ha, hr, hw, hs, hm, ho, hc, hmerge⟩ := h
+  generalize hT : x.s.tasks.getD j default = T at hr hw hs hm ho hmerge
   have hTmem : T ∈ x.s.tasks := hT ▸ getD_mem hj
   obtain ⟨-, hpst, hpib⟩ := hL T hTmem hr hw
   have hm' : T.pullState = PullRequestMerged ∧ T.pullMergedIntoIssueBase = false := by
@@ -203,12 +203,6 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
     rw [hBdef]; show (gateRead x j).s.closeHeld = _; rw [hP]
   have how : (passAttested x j).2.s.owed = x.s.owed := by
     rw [hBdef]; show (gateRead x j).s.owed = _; rw [hP]
-  have hrh : ∀ t, retroHoldOf (passAttested x j).2.s t = retroHoldOf x.s t := by
-    intro t
-    rw [hBdef]
-    show retroHoldOf (gateRead x j).s t = _
-    rw [hP]
-    rfl
   have hlen : j < (passAttested x j).2.s.tasks.length := by
     have := (SettleFrame.passAttested_frame x j).1.1.2.2.1
     rw [← List.length_map (f := (·.id)), this, List.length_map]
@@ -225,18 +219,15 @@ theorem merged_gate_takes_merge (x : Stepping) (j : Nat) (c : Handoff) (n : Noti
   have hE' := hE hnot
   unfold Entry at hE'
   dsimp only at hE'
-  obtain ⟨-, -, -, -, h5, -, -⟩ := hE'
+  obtain ⟨-, -, h5, -, -⟩ := hE'
   have hph : (stepAt { { T with wait := "" } with «at» := T.«at» + 1 } (T.«at» + 1)).1.phase = Merging := hmerge
-  have hout := h5 (by show (retroHoldOf (passAttested x j).2.s _).2 = false; rw [hrh]; exact hhold)
-    (by
-      unfold childrenHold
-      simp [Leaves, hpr, hpst, hpib, hm'.1, hm'.2])
+  have hout := h5
     (by rw [hph]; decide)
     (fun hb => hb.2.2.1 hph)
     (by
       rw [hph]
       unfold takesMergeAtMove onMainByOwnPullRequest
-      split <;> simp [Leaves, hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
+      simp [Leaves, hpr, hcl, hpst, hpib, hm'.1, hm'.2, hc])
   obtain ⟨hs', he'⟩ := hout
   refine ⟨?_, ?_, ?_⟩
   · rw [hs']
@@ -278,7 +269,7 @@ theorem returnStep_keeps (base : FailedInput) (carried : Handoff) (b : Stepping)
     obtain ⟨ha', hrr, hm⟩ := hc.2.1 _ hXmem _ (mem_of_stepAt hstep.2) hstep.2
     obtain ⟨hlen, hothers, hkey, -, -, -⟩ := returnInput_spec b a (lastImplementation X)
       { base with input := a, head := X.passedHead } carried (taskIndex b.s.tasks a).1 rfl hk (hX ▸ hid)
-      (hX ▸ ha') (hX ▸ hrr) (hX ▸ hm)
+      (hX ▸ ha') (hX ▸ hm)
     have hjk : j ≠ (taskIndex b.s.tasks a).1 := by
       intro hjk
       rw [hjk, hX] at hs

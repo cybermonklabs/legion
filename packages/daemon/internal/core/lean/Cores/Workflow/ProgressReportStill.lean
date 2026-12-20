@@ -78,8 +78,7 @@ theorem standing_still {T : Task} (hp : T.state ≠ TaskPassed)
     (hm : ¬ (T.state = TaskRunning ∧ (stepAt T T.«at»).2 = true)) :
     (standing T == Planning) = false ∧ (standing T == Retro) = false ∧ (standing T == Implementing) = false ∧
       (standing T == Testing) = false ∧ (standing T == StepPhase) = false ∧ (standing T == Reviewing) = false := by
-  have h : standing T = Admitted ∨ standing T = Held ∨ standing T = AwaitingChildren ∨ standing T = Verifying ∨
-      standing T = Done := by
+  have h : standing T = Admitted ∨ standing T = Held ∨ standing T = Verifying ∨ standing T = Done := by
     unfold standing
     by_cases hr : T.state = TaskRunning
     · have hok : (stepAt T T.«at»).2 = false := by simpa [hr] using hm
@@ -94,7 +93,7 @@ theorem standing_still {T : Task} (hp : T.state ≠ TaskPassed)
       simp only [hc, Bool.false_eq_true, ↓reduceIte]
       repeat' split
       all_goals simp
-  rcases h with h | h | h | h | h <;> rw [h] <;> decide
+  rcases h with h | h | h | h <;> rw [h] <;> decide
 
 set_option maxHeartbeats 1000000 in
 /-- A taken report that is not of its task's current run moves no task. -/
@@ -106,7 +105,7 @@ theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
   have hsite : site s r = stepOfRole (Case.task s r) r.role := by simp only [site, fc, Bool.false_eq_true, ↓reduceIte]
@@ -114,7 +113,7 @@ theorem report_still_left {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4 l7 l8
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
+    Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc,
     l3, l4, l5, l6, l8, fwk, hlf]
   repeat' (with_reducible apply finishesStill_ite)
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'
@@ -131,7 +130,7 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
+  obtain ⟨l2, l3, l4, l5, l6, l7, l8⟩ := RefusedLater.bools hR
   obtain ⟨m1, m2, m3, m4, m5, m6⟩ := standing_still hJ.1.1.2.2.2 hM
   have fc : Case.current s r = true := hC
   have hsite : site s r = (Case.task s r).«at» := by simp only [site, fc, ↓reduceIte]
@@ -142,7 +141,7 @@ theorem report_still_current {s : State} {t : Core.Time} {r : Report} (h : Taken
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.not_false, Bool.true_and, Bool.false_and, Bool.and_false, Bool.false_or, Bool.or_false, f0,
-    g1, g2, g3, fc, l1,
+    g1, g2, g3, fc,
     l3, l4, l5, l6, l7, l8', fwk, m1, m2, m3, m4, m5, m6]
   repeat' (with_reducible apply finishesStill_ite)
   all_goals first | with_reducible apply finishesStill_settle | with_reducible apply finishesStill_settle'

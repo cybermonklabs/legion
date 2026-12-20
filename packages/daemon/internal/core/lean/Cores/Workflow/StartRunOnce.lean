@@ -83,7 +83,7 @@ theorem opensRun_moot : ∀ e : Effect, e.kind = EffectMoot → opensRun e = fal
 /-- Reads `stray` and `opensRun` of a literal effect field by field. -/
 macro "stray_kinds" : tactic =>
   `(tactic| simp (config := { decide := true }) only [stray, opensRun, EffectNotice, EffectMoot, EffectOpen,
-    EffectOweTask, EffectAwaitAgent, EffectAwaitChildren, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep,
+    EffectOweTask, EffectAwaitAgent, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep,
     EffectClose, String.reduceBEq, String.reduceBNe, count_mk, beq_self_eq_true, Bool.or_true, Bool.true_or,
     Bool.and_true, Bool.or_false, Bool.false_or, Bool.and_false, Bool.false_and, Bool.true_and, Bool.false_eq_true,
     Bool.not_true, Bool.not_false, ↓reduceIte, Nat.add_zero, and_false, false_and, and_true, true_and, ite_self])
@@ -115,7 +115,7 @@ theorem stray_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit', count_ite_emit_id', count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, hmo, hma,
       stray_owe, count_mk, htm, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     stray_kinds
     repeat' split
@@ -361,7 +361,7 @@ def promoted : State :=
     runs := []
     entries := [{ role := Implementer, entry := 4 }]
     runningAgentsKnown := true
-    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i", childrenHeld := false }]
+    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i" }]
     lastEffect := 20 }
 
 /-- The old generation's run of place 2, still open: generation 2, entry 4. -/

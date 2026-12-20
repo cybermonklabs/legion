@@ -8,8 +8,9 @@ import Cores.Workflow.Rows.InputsOf
 - the work goes where R7 says (`ReturnsTo`): to the step the report names; else to the first step of the type
   implementation before the failed one; else to the failed step itself, which runs again; its count of returns rises
   by one;
-- the destination's start is owed or held (one more start of the task among the effects);
-- the phase-finished notice is told, or the owner is told that the task awaits its children;
+- the destination's start is owed or held for its agent (one more start of the task among the effects);
+- the phase-finished notice is told (LEGION's decision of 2026-12-17 22:45Z took out the owner's word that the task
+  awaits its children, with the wait on open children);
 - no other task changes, and the failed run ends failed, naming the destination.
 
 `return_rule` proves it of the copy's `returnWork`.
@@ -41,7 +42,9 @@ abbrev ReturnFn := Stepping → Nat → Int64 → Handoff → String → Notice 
 def Working (T : Task) (p : Int64) : Prop :=
   (stepAt T p).1.phase ≠ Accepting ∧ (stepAt T p).1.phase ≠ Retro ∧ (stepAt T p).1.phase ≠ Merging
 
-/-- R7, whole, for a failed step of a task that implements. -/
+/-- R7, whole, for a failed step of a task that implements. Restated to LEGION's decision of 2026-12-17 22:45Z: no
+entry waits on open children, so the phase-finished notice is told itself, never replaced by the owner's word that
+the task awaits its children (`awaiting_children`, which left the copy). -/
 def ReturnRule (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
     ti < st.s.tasks.length → (taskIndex st.s.tasks (st.s.tasks.getD ti default).id).1 = ti →
@@ -56,8 +59,7 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     ReturnsTo T rt T'.«at» ∧ T'.pass = T.pass + 1 ∧ starts T.id st < starts T.id out ∧
     (∀ j, j ≠ ti → out.s.tasks.getD j default = st.s.tasks.getD j default) ∧
     EndsFailed out.effects T'.«at» ∧
-    (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧
-      (e.notice = ended ∨ (e.notice.kind = NoticeAwaitingChildren ∧ e.notice.task = T.id)))
+    (ended.kind ≠ "" → ∃ e ∈ out.effects, e.kind = EffectNotice ∧ e.notice = ended)
 
 /-! ## Effects kept and added -/
 
@@ -69,30 +71,31 @@ theorem mem_emit_of_mem {st : Stepping} {x : Effect} (e : Effect) (h : x ∈ st.
 
 /-! ## The phase-finished notice -/
 
-/-- The phase-finished notice `n`, or the owner's word that task `id` awaits its children. -/
-def isTold (n : Notice) (id : String) (e : Effect) : Bool :=
-  e.kind == EffectNotice && (e.notice == n || (e.notice.kind == NoticeAwaitingChildren && e.notice.task == id))
+/-- The phase-finished notice `n`. Restated to LEGION's decision of 2026-12-17 22:45Z: the owner's word that a task
+awaits its children left the copy, so only the notice itself counts. -/
+def isTold (n : Notice) (e : Effect) : Bool :=
+  e.kind == EffectNotice && e.notice == n
 
-theorem moot_not_told (n : Notice) (id : String) : ∀ e : Effect, e.kind = EffectMoot → isTold n id e = false := by
+theorem moot_not_told (n : Notice) : ∀ e : Effect, e.kind = EffectMoot → isTold n e = false := by
   intro e h; simp [isTold, h, EffectMoot, EffectNotice]
 
 macro "told_kinds" : tactic =>
   `(tactic| simp (config := { decide := true }) only [isTold, EffectNotice, EffectMoot, EffectOpen, EffectOweTask,
-    EffectAwaitAgent, EffectAwaitChildren, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep,
+    EffectAwaitAgent, EffectTakeMerge, EffectTellCloseHolds, EffectEndStep,
     EffectPost, EffectTell, String.reduceBEq, count_mk, beq_self_eq_true, Bool.or_true, Bool.true_or, Bool.and_true,
     Bool.or_false, Bool.false_or, Bool.and_false, Bool.false_and, Bool.true_and, Bool.false_eq_true, ↓reduceIte,
     Nat.add_zero, and_false, false_and, and_true, true_and, ite_self])
 
-theorem told_waitAgent (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
-    (since : Core.Time) : count (isTold n id) st ≤ count (isTold n id) (waitAgent st t step start since) := by
-  have := count_mootAgentTask (isTold n id) (moot_not_told n id) st t.id Core.EntrySuperseded
+theorem told_waitAgent (n : Notice) (st : Stepping) (t : Task) (step : LineStep) (start : Owe)
+    (since : Core.Time) : count (isTold n) st ≤ count (isTold n) (waitAgent st t step start since) := by
+  have := count_mootAgentTask (isTold n) (moot_not_told n) st t.id Core.EntrySuperseded
   unfold waitAgent
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, count, emit, List.countP_append, List.countP_singleton]
   simp only [count] at this
   omega
 
-theorem told_takeMerge (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
-    (hn : (n.kind != "") = true) : count (isTold n id) st < count (isTold n id) (takeMerge st t step claim n) := by
+theorem told_takeMerge (n : Notice) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+    (hn : (n.kind != "") = true) : count (isTold n) st < count (isTold n) (takeMerge st t step claim n) := by
   unfold takeMerge
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_emit, count_mk, count_tellEnded, hn]
   told_kinds
@@ -119,17 +122,17 @@ theorem count_ite_ge_id (p : Effect → Bool) {c : Prop} [Decidable c] (X Y : St
     count p X ≤ count p (@ite (Id Stepping) c _ Y X) := count_ite_ge p X Y h
 
 set_option maxHeartbeats 2000000 in
-theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
+theorem told_enterReady (n : Notice) (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (mb : Bool) (c : Handoff) (reason : String) (fromAgent : Bool) (failed : FailedInput) (hn : (n.kind != "") = true) :
-    count (isTold n id) st < count (isTold n id) (enterReady st t step claim mb c reason n fromAgent failed) := by
-  have htm := fun x => told_takeMerge n id x t step claim hn
-  have hmo := fun x m b => count_mootOwed (isTold n id) (moot_not_told n id) x m b
-  have hma := fun x i b => count_mootAgentTask (isTold n id) (moot_not_told n id) x i b
+    count (isTold n) st < count (isTold n) (enterReady st t step claim mb c reason n fromAgent failed) := by
+  have htm := fun x => told_takeMerge n x t step claim hn
+  have hmo := fun x m b => count_mootOwed (isTold n) (moot_not_told n) x m b
+  have hma := fun x i b => count_mootAgentTask (isTold n) (moot_not_told n) x i b
   cases fromAgent
   all_goals
     unfold enterReady
     simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind, count_ite_emit, count_ite_emit_id, count_ite,
-      count_ite', count_emit, count_tellEnded, count_forget, count_remember, count_rememberHeld, hmo, hma, count_mk, hn,
+      count_ite', count_emit, count_tellEnded, count_forget, count_remember, hmo, hma, count_mk, hn,
       owe, Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     told_kinds
     repeat' split
@@ -144,49 +147,29 @@ theorem told_enterReady (n : Notice) (id : String) (st : Stepping) (t : Task) (s
            told_kinds
            omega)
 
-theorem holdsStart_told (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff)
-    (hn : (n.kind != "") = true) :
-    ((holdsStart st t mb c n).1 = true ∧ count (isTold n t.id) st < count (isTold n t.id) (holdsStart st t mb c n).2) ∨
-      ((holdsStart st t mb c n).1 = false ∧ count (isTold n t.id) (holdsStart st t mb c n).2 = count (isTold n t.id) st) := by
-  unfold holdsStart holdRetro awaitChildren
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+set_option maxHeartbeats 2000000 in
+/-- Entering `t` tells the phase-finished notice `n`. Restated to LEGION's decision of 2026-12-17 22:45Z: no entry
+waits on open children, so none tells, in the notice's place, that `t` awaits its children. -/
+theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
+    (hn : (n.kind != "") = true) : count (isTold n) st < count (isTold n) (enter st t mb c reason n) := by
+  have hc : count (isTold n) (forgetRunningAgent st t.id) = count (isTold n) st := count_forget _ _ _
+  have hw := fun x a b d e => told_waitAgent n x a b d e
+  have hr := fun a b c' d e f g h i => told_enterReady n a b c' d e f g h i hn
+  have hmo := fun x m b => count_mootOwed (isTold n) (moot_not_told n) x m b
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  generalize forgetRunningAgent st t.id = st2 at hc ⊢
   repeat' split
   all_goals
     first
-      | (right; exact ⟨rfl, rfl⟩)
-      | (left; refine ⟨rfl, ?_⟩
-         simp only [count_ite, count_ite', count_emit, count_mk, count_tellEnded, hn]
-         told_kinds
+      | (simp only [count_tellEnded, count_mk, hn]; told_kinds; omega)
+      | (simp only [count_tellEnded, hn]; told_kinds
+         apply Nat.lt_succ_of_le
+         refine Nat.le_trans ?_ (hw _ _ _ _ _)
+         simp only [hmo]
+         try simp only [count_ite', count_mk]
          first | omega | (split <;> omega))
-
-set_option maxHeartbeats 2000000 in
-/-- Entering `t` tells the phase-finished notice `n`, or that `t` awaits its children. -/
-theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String)
-    (hn : (n.kind != "") = true) : count (isTold n t.id) st < count (isTold n t.id) (enter st t mb c reason n) := by
-  have hs := holdsStart_told n (forgetRunningAgent st t.id) t mb c hn
-  rw [show count (isTold n t.id) (forgetRunningAgent st t.id) = count (isTold n t.id) st from count_forget _ _ _] at hs
-  have hw := fun x a b d e => told_waitAgent n t.id x a b d e
-  have hr := fun a b c' d e f g h i => told_enterReady n t.id a b c' d e f g h i hn
-  have hmo := fun x m b => count_mootOwed (isTold n t.id) (moot_not_told n t.id) x m b
-  unfold enter
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hs ⊢
-  obtain ⟨holds, st2⟩ := p
-  dsimp only at hs ⊢
-  rcases hs with ⟨rfl, hc⟩ | ⟨rfl, hc⟩
-  · simp only [↓reduceIte, count_rememberHeld]; exact hc
-  · simp only [Bool.false_eq_true, ↓reduceIte]
-    repeat' split
-    all_goals
-      first
-        | (simp only [count_tellEnded, count_mk, hn]; told_kinds; omega)
-        | (simp only [count_tellEnded, hn]; told_kinds
-           apply Nat.lt_succ_of_le
-           refine Nat.le_trans ?_ (hw _ _ _ _ _)
-           simp only [hmo]
-           try simp only [count_ite', count_mk]
-           first | omega | (split <;> omega))
-        | exact Nat.lt_of_le_of_lt (Nat.le_of_eq hc.symm) (hr _ _ _ _ _ _ _ _ _)
+      | exact Nat.lt_of_le_of_lt (Nat.le_of_eq hc.symm) (hr _ _ _ _ _ _ _ _ _)
 
 /-! ## The theorem -/
 
@@ -230,12 +213,13 @@ theorem putTask_getD_ne {l : List Task} {k j : Nat} {u : Task} (h : j ≠ k) :
     (putTask l k u).getD j default = l.getD j default := by
   simp [putTask, List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm h)]
 
-/-- Entering `u`, written at `k`: only `k` written, `u`'s key kept there, and `u`'s start owed or held. -/
+/-- Entering `u`, written at `k`: only `k` written, `u`'s key kept there, and `u`'s start owed or held. Restated to
+LEGION's decision of 2026-12-17 22:45Z: no retro is held for children, so the premise that `u`'s step is not its retro
+left with the hold. -/
 theorem enterAt_spec (st : Stepping) (k : Nat) (u : Task) (c : Handoff) (reason : String) (n : Notice)
     (hkk : (taskIndex st.s.tasks u.id).1 = k) (hk : k < st.s.tasks.length)
     (hid : (st.s.tasks.getD k default).id = u.id)
-    (ha : (stepAt u u.«at»).1.phase ≠ Accepting) (hr : (stepAt u u.«at»).1.phase ≠ Retro)
-    (hm : (stepAt u u.«at»).1.phase ≠ Merging) :
+    (ha : (stepAt u u.«at»).1.phase ≠ Accepting) (hm : (stepAt u u.«at»).1.phase ≠ Merging) :
     let out := enter { st with s.tasks := putTask st.s.tasks k u } u true c reason n
     Frame k (putTask st.s.tasks k u) out.s.tasks ∧ key (out.s.tasks.getD k default) = key u ∧
       starts u.id st < starts u.id out := by
@@ -247,9 +231,9 @@ theorem enterAt_spec (st : Stepping) (k : Nat) (u : Task) (c : Handoff) (reason 
     show (putTask st.s.tasks k u).getD k default = u
     simp [putTask, List.getD_eq_getElem?_getD, hk]
   have hkey : key u = key (st1.s.tasks.getD (taskIndex st1.s.tasks u.id).1 default) := by rw [hidx, hget]
-  have hframe := enter_frame st1 u true c reason n hkey
+  have hframe := enter_frame st1 u true c reason n
   rw [hidx] at hframe
-  exact ⟨hframe, by rw [hframe.key_eq k, hget], enter_starts st1 u true c reason n hkey ha hr hm⟩
+  exact ⟨hframe, by rw [hframe.key_eq k, hget], enter_starts st1 u true c reason n hkey ha hm⟩
 
 theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (hN : T.line.length < 2 ^ 62)
     (hw : Working T T.«at») (hwrt : 0 < rt → Working T rt) (hd : ReturnsTo T rt d) : Working T d := by
@@ -290,12 +274,12 @@ theorem return_rule : ReturnRule returnWork := by
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
   have hkk : (taskIndex L.s.tasks T2.id).1 = ti := by rw [hLt]; exact hfirst
   obtain ⟨hfr, hkey, hst⟩ := enterAt_spec L ti T2 c reason ended hkk (by rw [hLt]; exact hti)
-    (by rw [hLt, hTdef]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.1) (by rw [hs]; exact hwd.2.2)
+    (by rw [hLt, hTdef]) (by rw [hs]; exact hwd.1) (by rw [hs]; exact hwd.2.2)
   have hk : key ((emit E endE).2.s.tasks.getD ti default) = key T2 := by rw [emit_tasks]; exact hkey
   simp only [key, Prod.mk.injEq] at hk
   have hat : ((emit E endE).2.s.tasks.getD ti default).«at» = P := hk.2.1
   have hendStart : isStart T.id { endE with id := E.s.lastEffect + 1 } = false := by
-    simp [isStart, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent, EffectAwaitChildren]
+    simp [isStart, endE, EffectEndStep, EffectOweTask, EffectAwaitAgent]
   refine ⟨hat ▸ hspec, hk.2.2.1, ?_, fun j hj => ?_, ?_, ?_⟩
   · show count (isStart T.id) st < count (isStart T.id) (emit E endE).2
     rw [count_emit, hendStart, ← hLs]

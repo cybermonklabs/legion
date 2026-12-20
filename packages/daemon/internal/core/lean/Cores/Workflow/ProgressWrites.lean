@@ -178,7 +178,8 @@ theorem mergeHeld_keeps {s s' : State} {t' t : Task} (hp : SamePull t' t) (hc : 
 
 /-- The clauses of `Carried` that read only the task's line, place, state and wait, and whether the plan attests. -/
 def Local (attests : Bool) (t : Task) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
+  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone ∨
+      t.state = TaskHeld) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → attests = true) ∧
@@ -622,6 +623,16 @@ theorem carried_done {s : State} {t : Task} (hd : isDone t = true) (hw : t.wait 
   rcases hst with h | h <;>
     simp [h, hw, TaskRunning, TaskPassed, TaskVerifying, TaskDone, WaitAgent, WaitJoin, WaitAttestation]
 
+/-- A held task that waits for nothing carries what it must: it stands at no step, so it is at no merge and waits for
+no agent, and the stop ended its step's wait (`record.Postgres.StopTask` writes `step_wait` empty). Which stop it is
+`NoOwnerStop` says, not `Carried`. -/
+theorem carried_stopped {s : State} {t : Task} (hs : t.state = TaskHeld) (hw : t.wait = "") : Carried s t := by
+  have hr : t.state ≠ TaskRunning := by rw [hs]; decide
+  have hi : ¬ Idle t := fun h => hr h.1
+  refine (carried_iff s t).2 ⟨?_, fun h => absurd h hi, fun h => absurd h hi, fun h => absurd h hr⟩
+  unfold Local
+  simp [hs, hw, TaskRunning, TaskPassed, TaskVerifying, TaskDone, TaskHeld, WaitAgent, WaitJoin, WaitAttestation]
+
 theorem running_not_finished {t : Task} (h : t.state = TaskRunning) : Finished t = false := by
   unfold Finished inputDone isDone standsOnMain stepsPassed
   simp [h, TaskRunning, TaskVerifying, TaskDone, TaskPassed]
@@ -658,7 +669,7 @@ theorem ledger_engineMove {P : List (String × Int64)} {s : State} {i : Nat} {t 
 keeps only a wait whose step its task's line still has (`staleWait_eq`, `WantsWait`). -/
 theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
     (h : HeldStart s t i) : (stepAt t t.«at»).2 = true := by
-  obtain ⟨-, hid, hpl, hg, -, hv, -⟩ := h
+  obtain ⟨-, hid, hpl, hg, -, hv⟩ := h
   obtain ⟨k, hk, rfl⟩ := mem_getD ht
   have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
     rw [hid]; exact C5Frames.taskIndex_nodup hN hk
@@ -679,7 +690,7 @@ theorem heldStart_step {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.i
 (`invalidAgentWait`, `WantsWait`). -/
 theorem heldStart_phase {s : State} {t : Task} {i : Nat} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks)
     (hM : NoMergeWaits s) (h : HeldStart s t i) : phaseAt t ≠ Merging := by
-  obtain ⟨hi, hid, hpl, hg, hep, hv, -⟩ := h
+  obtain ⟨hi, hid, hpl, hg, hep, hv⟩ := h
   obtain ⟨k, hk, rfl⟩ := mem_getD ht
   have hidx : taskIndex s.tasks (s.agentWaiters.getD i default).task = (k, true) := by
     rw [hid]; exact C5Frames.taskIndex_nodup hN hk
@@ -839,7 +850,7 @@ theorem ledger_readmitFresh {E : List (String × Int64)} {s s' : State} (h : Rea
 
 /-- The first step's write of the plan leaves every task unstarted. -/
 theorem ledger_firstPlan {E : List (String × Int64)} {s s' : State} (h : FirstPlan s s') : Ledger E s' :=
-  ledger_unstarted fun u hu => (h.2.1 u hu).1
+  ledger_unstarted fun u hu => h.2.1 u hu
 
 /-- The run's row a first start writes leaves every task unstarted, its line the plan's or walking the retro beside the
 merge. -/
@@ -899,15 +910,9 @@ theorem mem_withTask {s : State} {i : Nat} {t : Task} (hi : i < s.tasks.length) 
   unfold withTask
   exact List.mem_iff_getElem.2 ⟨i, by simpa using hi, by simp⟩
 
-/-- A state with a held task, or one held for its children or awaiting them, does not meet `NoHolds`. -/
-theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks)
-    (h : t.state = TaskHeld ∨ t.state = TaskHeldForChildren ∨ t.state = TaskAwaitingChildren) : ¬ NoHolds s := by
-  intro hn
-  obtain ⟨h1, h2, h3, -⟩ := hn.2.2.2.2.1 t ht
-  rcases h with h | h | h
-  · exact h1 h
-  · exact h2 h
-  · exact h3 h
+/-- A state with a held task does not meet `NoHolds`. -/
+theorem not_noHolds_of_mem {s : State} {t : Task} (ht : t ∈ s.tasks) (h : t.state = TaskHeld) : ¬ NoHolds s :=
+  fun hn => hn t ht h
 
 end Writes
 
@@ -920,7 +925,7 @@ PR-9's configuration (`Writes.ReadmitStalls`), a write of #10082's engine review
 state), and a write no constructor models (`unlisted`, admitting any state). -/
 theorem writeKeeps : WriteKeeps := by
   intro s s' P Q R hI hW hC' hN' hO'
-  obtain ⟨hC, -, hL, -⟩ := hI
+  obtain ⟨hC, hNo, hL, -⟩ := hI
   refine ⟨hC', hN', ?_, hO'⟩
   have hN : (s.tasks.map (·.id)).Nodup := hC.1.1
   have hnil : ∀ {Q : List (String × Int64)} (x : String × Int64),
@@ -949,10 +954,26 @@ theorem writeKeeps : WriteKeeps := by
   | moved m _ => exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
   | clearHandoff id rows linked _ =>
     exact Writes.ledger_keeps (Writes.Keeps.same rfl rfl rfl rfl rfl rfl rfl rfl) hnil hL
-  | stopTask i hi _ => exact absurd hN' (Writes.not_noHolds_of_mem (Writes.mem_withTask hi) (Or.inl rfl))
-  | childrenHold i cw since mf hi _ =>
-    exact absurd hN' (Writes.not_noHolds_of_mem (s := childrenHeld s i cw since mf) (Writes.mem_withTask hi)
-      (Or.inr (Or.inr rfl)))
+  | stopTask i hi _ =>
+    -- The lost role's stop of a ready task: its task is held, waiting for nothing, and carries that
+    -- (`carried_stopped`); every other task stands as it stood.
+    exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
+      (Writes.passedEnd_of_ne (fun hp => absurd (show (TaskHeld : TaskState) = TaskPassed from hp) (by decide)))
+      (Writes.heldOwn_of_ne (fun ha => absurd (show ("" : String) = WaitAgent from ha) (by decide)))
+      (fun _ => Writes.carried_stopped rfl rfl) hL
+  | keepLostStop i hi hs hw =>
+    -- The kept stop of a lost role: the task stays held, waiting for nothing, and carries that (`carried_stopped`).
+    exact Writes.ledger_withTask hN rfl hi (fun y hy _ => hnil y hy)
+      (Writes.passedEnd_of_ne (fun hp => absurd (hs.symm.trans hp) (by decide)))
+      (Writes.heldOwn_of_ne (fun ha => absurd (hw.symm.trans ha) (by decide)))
+      (fun _ => Writes.carried_stopped hs hw) hL
+  | releaseLegacyMerge i hi _ _ _ _ =>
+    -- The boot's release of a legacy merge held for an unknown cause: the task runs again at its place, waiting for
+    -- nothing, and its start is owed to the fact (`Q`), so it is exempt; every other task stands as it stood.
+    exact Writes.ledger_withTask hN rfl hi (fun y hy _ => (Writes.not_mem_append_filter hy).1)
+      (Writes.passedEnd_of_ne (fun hp => absurd (show (TaskRunning : TaskState) = TaskPassed from hp) (by decide)))
+      (Writes.heldOwn_of_ne (fun ha => absurd (show ("" : String) = WaitAgent from ha) (by decide)))
+      (fun hn => (hn (by simp)).elim) hL
   | wanted out => exact Writes.ledger_keeps (Writes.keeps_wanted _ out) hnil hL
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)

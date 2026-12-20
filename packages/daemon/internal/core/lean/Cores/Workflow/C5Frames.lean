@@ -159,8 +159,11 @@ def PullRequestPlaceCandidate (s : State) (p : PullRequestEvent) (task : String)
     (place = source.«at» + 1 ∨
       (p.pullRequest.state = PullRequestMerged ∨ p.pullRequest.state = PullRequestClosed) ∧ place = source.«at»)
 
+/-- A `Settle`, or a taken report's settle, can move on a running task that waits for attestation, where the plan
+attests: to the place after its own. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R41): the
+condition that the tree does not linger is gone, since no tree lingers. -/
 def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64) : Prop :=
-  s.attests = true ∧ s.lingers = false ∧
+  s.attests = true ∧
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       target.wait = WaitAttestation ∧ place = target.«at» + 1
 
@@ -196,20 +199,20 @@ def AwaitEntry (s : State) (o : Owe) (task : String) (place : Int64) : Prop :=
     (stepAt t place).2 = true ∧ (stepAt t place).1.role = o.role ∧ (stepAt t place).1.phase = o.phase ∧
     claimOf s t place = o.claim
 
-/-- A `Settle` can release a task held for its children where it stands: at its retro or, on a line whose retro is
-beside the merge, at its merge (`doc.go`, "A Settle at time t"). The place is one where an input task of that id
-has its retro, or its merge on a line with no retro step. It reads no hold, so it is exact only together with the
-settle statement `SettlePassesAt` (`SettlePasses.lean`), which fixes which tasks a `Settle` releases. -/
-def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
-  ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
-    (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
+/-- The boot's conversion of a task held for its children at its merge (`EventConvertLegacyMerge`) enters the task it
+names at the place it names, where that task runs there at its merge (`convertsLegacyMerge`, `Step.lean`). -/
+def ConvertEntry (s : State) (p : StartPlace) (task : String) (place : Int64) : Prop :=
+  task = p.task ∧ place = p.place ∧ ∃ t ∈ s.tasks, t.id = task ∧ t.«at» = place ∧ t.state = TaskRunning ∧
+    (stepAt t place).2 = true ∧ (stepAt t place).1.phase = Merging
 
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
-`AwaitAgent` hands over; and a
-`Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, and its returns of passed tasks
-whose own head's read lacks an input. -/
+`AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for attestation and its returns of passed tasks
+whose own head's read lacks an input; and the boot's conversion of a task held for its children at its merge, at that
+merge. Restated to LEGION's decision of 2026-12-17 22:45Z (INFRA-3570 R29, R42): a
+`Settle` releases no task held for its children, since no task is held for them, so the release's entry at a retro or
+merge place is gone. -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -217,18 +220,19 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventPullRequest ∧ PullRequestPlaceCandidate s e.pullRequest task place ∨
     (e.kind = EventAgentAvailable ∨ e.kind = EventWorkPoint ∧ e.point.kind = "start") ∧ StartEntry s task place ∨
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
-    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
-      InputReturnEntry s task place)
+    e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ InputReturnEntry s task place) ∨
+    e.kind = EventConvertLegacyMerge ∧ ConvertEntry s e.starting task place
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
-that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
-join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
-report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
-answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests, of a task that implements
+nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current join, rejected
+work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of
+a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the report statement
+`ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's answer whole, as
+`AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). Restated to LEGION's decision of 2026-12-17 22:45Z
+(INFRA-3570 R41): the condition that the tree does not linger is gone, since no tree lingers. -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/

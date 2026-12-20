@@ -16,8 +16,8 @@ from the current passed head (WF-OM1), and `passAttested`, the one function that
 (ProgressProof's control_flag_outlives_head, INFRA-6532). Every function of the copy keeps `KeepsMerged` (`KeepsMerged.f`,
 through its body by `km_step`, the walk `kd_step` takes in `DoneOnlyWalk.lean`), with what each needs of its arguments:
 
-- a start (`enter` and what it calls) of a task the reference does not hold on main and passed (`Low`): a hold of the
-  start (`holdRetro`, `awaitChildren`) or the merge's take (`takeMerge`) writes the task's state;
+- a start (`enter` and what it calls) of a task the reference does not hold on main and passed (`Low`): the merge's
+  take (`takeMerge`) writes the task's state (no hold of the start writes it, LEGION's decision of 2026-12-17 22:45Z);
 - a move on (`moveOn`) of a task at a step of its line, which the reference does not hold on main and passed: it
   records its pass (`passAttested`, which may write its passed head and drop its flag), raises the place by one and may
   write the state;
@@ -418,12 +418,6 @@ theorem KeepsMerged.rememberRunningAgent {a x : Stepping} {t : Task} {step : Lin
   rw [hra]
   exact KeepsMerged.mk h rfl
 
-theorem KeepsMerged.rememberHeldRetroAgent {a x : Stepping} {task : String} (h : KeepsMerged a x) :
-    KeepsMerged a (rememberHeldRetroAgent x task) := by
-  obtain ⟨ra, hra⟩ := rememberHeldRetroAgent_eq x task
-  rw [hra]
-  exact KeepsMerged.mk h rfl
-
 theorem KeepsMerged.removeAgentWait {a x : Stepping} {i : Nat} (h : KeepsMerged a x) :
     KeepsMerged a (removeAgentWait x i) :=
   KeepsMerged.mk h rfl
@@ -793,36 +787,11 @@ theorem KeepsMerged.mergerCompleted {a x : Stepping} {r : Report} {entry : Run} 
   ok_unfold [Workflow.mergerCompleted]
   repeat' km_step
 
-/-! ### A start: its holds and its merge write the started task's state, which `Low` allows -/
+/-! ### A start: its merge writes the started task's state, which `Low` allows -/
 
 theorem StartOK.at_index {a x : Stepping} {t : Task} (h : KeepsMerged a x) (ht : StartOK a t) :
     TaskOK a.s (taskIndex x.s.tasks t.id).1 t ∧ Low a.s (taskIndex x.s.tasks t.id).1 := by
   rw [h.index]; exact ht
-
-theorem KeepsMerged.holdRetro {a x : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice}
-    (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) : KeepsMerged a (holdRetro x ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' km_step
-  all_goals first
-    | exact TaskOK.low ht hl rfl rfl rfl rfl rfl
-    | (split <;> exact TaskOK.low ht hl rfl rfl rfl rfl rfl)
-
-theorem KeepsMerged.awaitChildren {a x : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : TaskOK a.s ti t) (hl : Low a.s ti) : KeepsMerged a (awaitChildren x ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' km_step
-  all_goals exact TaskOK.low ht hl rfl rfl rfl rfl rfl
-
-theorem KeepsMerged.holdsStart {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMergedP a (holdsStart x t mb c n) := by
-  obtain ⟨hti, hlo⟩ := StartOK.at_index h ht
-  show KeepsMergedP a _
-  ok_unfold [Workflow.holdsStart]
-  repeat' km_step
-  all_goals first
-    | exact hti
-    | exact hlo
-    | exact TaskOK.congr hti rfl rfl rfl rfl rfl rfl
 
 theorem KeepsMerged.takeMerge {a x : Stepping} {t : Task} {step : LineStep} {claim : String} {n : Notice}
     (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (takeMerge x t step claim n) := by
@@ -845,12 +814,15 @@ theorem KeepsMerged.enterReady {a x : Stepping} {t : Task} {step : LineStep} {cl
   repeat' km_step
   all_goals exact ht
 
+/-- Restated to LEGION's decision of 2026-12-17 22:45Z: no hold writes the entered task, so the entry reads the task
+back from the list `forgetRunningAgent` leaves, whose start is the entered task's (`StartOK.fresh`). -/
 theorem KeepsMerged.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsMerged a x) (ht : StartOK a t) : KeepsMerged a (enter x t movedBack carried reason ended) := by
+  have hF := KeepsMerged.forgetRunningAgent (task := t.id) h
   ok_unfold [Workflow.enter]
   repeat' km_step
   all_goals first
-    | (guard_target =ₛ StartOK a t; exact ht)
+    | exact StartOK.fresh hF hF t.id ht.2
     | exact ht.2
 
 theorem km_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
@@ -985,37 +957,6 @@ theorem KeepsMerged.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice
     | exact hl
     | (show Low a.s _; rw [hidx]; exact hl)
     | (refine ⟨?_, ?_⟩ <;> (first | (show TaskOK a.s _ _; rw [hidx]; exact hfw) | (show Low a.s _; rw [hidx]; exact hl)))
-
-/-- What a release reads of a task held for its children at a step of its line: it stands in the list, the reference
-does not hold it merged and passed, and running it keeps what `TaskOK` reads. -/
-theorem MergedNeverBack.release_facts {a y : Stepping} (hy : KeepsMerged a y) {ti : Nat}
-    (hc : ¬(!(stepAt (y.s.tasks.getD ti default) (y.s.tasks.getD ti default).«at»).snd ||
-        (y.s.tasks.getD ti default).state != TaskHeldForChildren) = true) :
-    Low a.s ti ∧ TaskOK a.s ti { y.s.tasks.getD ti default with state := TaskRunning } ∧
-      StartOK a { y.s.tasks.getD ti default with state := TaskRunning } := by
-  simp only [Bool.or_eq_true, Bool.not_eq_true', bne_iff_ne, ne_eq, not_or, Bool.not_eq_false, Decidable.not_not]
-    at hc
-  obtain ⟨hok, hst⟩ := hc
-  have hti : ti < y.s.tasks.length := by
-    by_cases hn : ti < y.s.tasks.length
-    · exact hn
-    · rw [getD_default_of_le (by omega)] at hok
-      exact absurd hok (by decide)
-  have hlow : Low a.s ti := TaskOK.low_of (hy.task ti) (by unfold stepsPassed; rw [hst]; decide)
-  have hT : TaskOK a.s ti { y.s.tasks.getD ti default with state := TaskRunning } :=
-    TaskOK.low (hy.task ti) hlow rfl rfl rfl rfl rfl
-  have hidx : (taskIndex a.s.tasks (y.s.tasks.getD ti default).id).1 = ti := by
-    rw [← hy.index, Rows.taskIndex_nodup hy.nodup hti]
-  exact ⟨hlow, hT, by show TaskOK a.s _ _ ∧ Low a.s _; rw [hidx]; exact ⟨hT, hlow⟩⟩
-
-/-- The release of each task held for its children at its retro: held again, or running and started. -/
-theorem KeepsMerged.releaseHeldRetro {a x : Stepping} (h : KeepsMerged a x) : KeepsMerged a (releaseHeldRetro x) := by
-  ok_unfold [Workflow.releaseHeldRetro]
-  repeat' km_step
-  all_goals first
-    | exact (MergedNeverBack.release_facts (by assumption) (by assumption)).1
-    | exact (MergedNeverBack.release_facts (by assumption) (by assumption)).2.1
-    | exact (MergedNeverBack.release_facts (by assumption) (by assumption)).2.2
 
 /-! ### The returns: each writes a task not on main -/
 
@@ -1377,7 +1318,7 @@ def MergedNeverBack.settleBody (settled : State) (t : Task) (st : Stepping) : Id
                                 body := row.report } ended worked)
 
 theorem MergedNeverBack.settleAttestations_eq (st : Stepping) :
-    settleAttestations st = if (!st.s.attests || st.s.lingers) = true then st
+    settleAttestations st = if (!st.s.attests) = true then st
       else Id.run (forIn (finishAttested st).s.tasks (finishAttested st)
         (MergedNeverBack.settleBody (finishAttested st).s)) := by
   unfold settleAttestations

@@ -8,8 +8,8 @@ live starts apart (`OccupantsApart`). This module carries the same two propertie
 adds an occupant, and through the events that add none:
 
 - `entered_keeps`: the shape every entry leaves, whatever event makes it. The entering task is put at its index, its
-  first occupant is forgotten, and it is either no live start (it holds, waits, accepts or merges) or a live start
-  whose new occupant is apart from every other occupant (the busy read found its agent free).
+  first occupant is forgotten, and it is either no live start (it waits, accepts or merges) or a live start whose new
+  occupant is apart from every other occupant (the busy read found its agent free).
 - `move_entry_keeps`: a move's entry (`enter`, from the `Entry` spec `enters` proves of it).
 - the release of a held start at a freed agent (`agentAvailable`), and the events that add no occupant.
 
@@ -30,33 +30,36 @@ set_option linter.unusedSimpArgs false
 def OwedAt (s : State) (t : Task) : Prop :=
   ∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at» ∧ o.role = (stepAt t t.«at»).1.role
 
+/-- A live start, read as its parts. No agent is held by its task's children (LEGION's decision of
+2026-12-17 22:45Z), so a running task that waits for nothing or is owed its start is live. -/
 theorem liveTask_iff (s : State) (t : Task) :
-    LiveTask s t ↔ t.state = TaskRunning ∧ t.agentHeldByChildren = false ∧ (t.wait = "" ∨ OwedAt s t) := Iff.rfl
+    LiveTask s t ↔ t.state = TaskRunning ∧ (t.wait = "" ∨ OwedAt s t) := Iff.rfl
 
 /-- The loader's contract, but for the tasks of `xs`: a step entering a task has ended its old start and not yet
-recorded its new one. -/
+recorded its new one. No occupant is held by children (LEGION's decision of 2026-12-17 22:45Z). -/
 def SnapshotBut (s : State) (xs : List String) : Prop :=
   s.runningAgentsKnown = true ∧ s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
     ∀ t ∈ s.tasks, t.id ∉ xs → LiveTask s t → Reserves s t →
-      ∃ a ∈ s.runningAgents, a.task = t.id ∧ a.childrenHeld = false ∧ Occupies a (agentOf s t)
+      ∃ a ∈ s.runningAgents, a.task = t.id ∧ Occupies a (agentOf s t)
 
-/-- The occupants of live starts apart, but for pairs with a task of `xs`. -/
+/-- The occupants of live starts apart, but for pairs with a task of `xs`. No occupant is held by children (LEGION's
+decision of 2026-12-17 22:45Z), so every other pair counts. -/
 def ApartBut (s : State) (xs : List String) : Prop :=
   ∀ a ∈ s.runningAgents, ∀ b ∈ s.runningAgents, a.task ≠ b.task → a.task ∉ xs → b.task ∉ xs →
-    a.childrenHeld = false → b.childrenHeld = false → LiveId s a.task → LiveId s b.task →
+    LiveId s a.task → LiveId s b.task →
       agentsMatch ⟨a.agent, a.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false
 
 theorem snapshotBut_of {s : State} (h : RunningSnapshot s) (xs : List String) : SnapshotBut s xs :=
   ⟨h.1, h.2.1, fun t ht _ hl hr => h.2.2 t ht hl hr⟩
 
 theorem apartBut_of' {s : State} (h : OccupantsApart s) (xs : List String) : ApartBut s xs :=
-  fun a ha b hb hab _ _ hac hbc hla hlb => h a ha b hb hab hac hbc hla hlb
+  fun a ha b hb hab _ _ hla hlb => h a ha b hb hab hla hlb
 
 theorem snapshot_of_nil {s : State} (h : SnapshotBut s []) : RunningSnapshot s :=
   ⟨h.1, h.2.1, fun t ht hl hr => h.2.2 t ht (by simp) hl hr⟩
 
 theorem apart_of_nil {s : State} (h : ApartBut s []) : OccupantsApart s :=
-  fun a ha b hb hab hac hbc hla hlb => h a ha b hb hab (by simp) (by simp) hac hbc hla hlb
+  fun a ha b hb hab hla hlb => h a ha b hb hab (by simp) (by simp) hla hlb
 
 namespace StartAgentStep
 
@@ -152,21 +155,22 @@ theorem entered_quiet {B S : State} {i : Nat} {x : String} {X : Task} (F : Entry
   refine ⟨⟨by rw [F.known]; exact hk, hR.sorted hsorted, ?_⟩, ?_⟩
   · intro u hu hlu hru
     have hux : u.id ≠ x := fun h => hnotx _ ⟨u, hu, rfl, hlu, hru⟩ h
-    obtain ⟨a, ha, hat, hac, hao⟩ :=
+    obtain ⟨a, ha, hat, hao⟩ :=
       hcov u (F.other hu hux) (by simpa using hux) ((F.live hux).1 hlu) ((F.reserves u).1 hru)
-    exact ⟨a, hR.keep ha (by rw [hat]; exact hux), hat, hac, by rw [F.agent hR hux]; exact hao⟩
-  · intro a ha b hb hab hac hbc hla hlb
+    exact ⟨a, hR.keep ha (by rw [hat]; exact hux), hat, by rw [F.agent hR hux]; exact hao⟩
+  · intro a ha b hb hab hla hlb
     have hax := hnotx _ hla
     have hbx := hnotx _ hlb
-    exact hap a (hR.mem ha hax) b (hR.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
+    exact hap a (hR.mem ha hax) b (hR.mem hb hbx) hab (by simpa using hax) (by simpa using hbx)
       (F.liveId hax hla) (F.liveId hbx hlb)
 
 /-- An entry that starts its task keeps the contract and the occupants apart, where the occupant it puts in holds the
-agent the start runs as and shares it with no other occupant not held by its children. -/
+agent the start runs as and shares it with no other occupant. No occupant is held by children (LEGION's decision of
+2026-12-17 22:45Z), so the new occupant is apart from every other one. -/
 theorem entered_started {B S : State} {i : Nat} {x : String} {X : Task} (F : EntryFrame B S i x X) {v : AgentOccupant}
-    (hv : v.task = x) (hR : S.runningAgents = put (forgotten B.runningAgents x) v byTask) (hvc : v.childrenHeld = false)
+    (hv : v.task = x) (hR : S.runningAgents = put (forgotten B.runningAgents x) v byTask)
     (hvo : Occupies v (agentOf S X))
-    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x → b.childrenHeld = false →
+    (hfree : ∀ b ∈ B.runningAgents, b.task ≠ x →
       agentsMatch ⟨v.agent, v.claimAgent⟩ ⟨b.agent, b.claimAgent⟩ = false)
     (hsnap : SnapshotBut B [x]) (hap : ApartBut B [x]) : RunningSnapshot S ∧ OccupantsApart S := by
   obtain ⟨hk, hsorted, hcov⟩ := hsnap
@@ -179,19 +183,19 @@ theorem entered_started {B S : State} {i : Nat} {x : String} {X : Task} (F : Ent
   · intro u hu hlu hru
     by_cases hux : u.id = x
     · rw [F.same hu hux]
-      exact ⟨v, hvmem, hv.trans F.putId.symm, hvc, hvo⟩
-    · obtain ⟨a, ha, hat, hac, hao⟩ :=
+      exact ⟨v, hvmem, hv.trans F.putId.symm, hvo⟩
+    · obtain ⟨a, ha, hat, hao⟩ :=
         hcov u (F.other hu hux) (by simpa using hux) ((F.live hux).1 hlu) ((F.reserves u).1 hru)
-      exact ⟨a, hE.keep ha (by rw [hat]; exact hux), hat, hac, by rw [F.agent hE hux]; exact hao⟩
-  · intro a ha b hb hab hac hbc hla hlb
+      exact ⟨a, hE.keep ha (by rw [hat]; exact hux), hat, by rw [F.agent hE hux]; exact hao⟩
+  · intro a ha b hb hab hla hlb
     by_cases hax : a.task = x
     · rw [honly a ha hax]
       have hbx : b.task ≠ x := fun h => hab (hax.trans h.symm)
-      exact hfree b (hE.mem hb hbx) hbx hbc
+      exact hfree b (hE.mem hb hbx) hbx
     · by_cases hbx : b.task = x
       · rw [honly b hb hbx, agentsMatch_comm]
-        exact hfree a (hE.mem ha hax) hax hac
-      · exact hap a (hE.mem ha hax) b (hE.mem hb hbx) hab (by simpa using hax) (by simpa using hbx) hac hbc
+        exact hfree a (hE.mem ha hax) hax
+      · exact hap a (hE.mem ha hax) b (hE.mem hb hbx) hab (by simpa using hax) (by simpa using hbx)
           (F.liveId hax hla) (F.liveId hbx hlb)
 
 /-! ## The invariant, and the changes that keep it without starting anything -/
@@ -258,15 +262,15 @@ theorem calm_keeps_but {X Y : State} {xs : List String} (hc : Calm X Y) (hsnap :
   refine ⟨⟨by rw [hc.known]; exact hk, by rw [hc.agents]; exact hsorted, ?_⟩, ?_, ?_⟩
   · intro u hu hux hl hr
     obtain ⟨u0, hu0, i0, l0, a0, o0, hl0⟩ := hc.live u hu hl hr
-    obtain ⟨a, ha, hat, hac, hao⟩ := hcov u0 hu0 (by rw [i0]; exact hux) hl0 ((hc.reserves i0 l0 a0 o0).1 hr)
-    exact ⟨a, by rw [hc.agents]; exact ha, hat.trans i0, hac, by rw [hc.agent i0 l0 a0 o0]; exact hao⟩
-  · intro a ha b hb hab hax hbx hac hbc hla hlb
+    obtain ⟨a, ha, hat, hao⟩ := hcov u0 hu0 (by rw [i0]; exact hux) hl0 ((hc.reserves i0 l0 a0 o0).1 hr)
+    exact ⟨a, by rw [hc.agents]; exact ha, hat.trans i0, by rw [hc.agent i0 l0 a0 o0]; exact hao⟩
+  · intro a ha b hb hab hax hbx hla hlb
     have back : ∀ z, LiveId Y z → LiveId X z := by
       rintro z ⟨u, hu, huz, hl, hr⟩
       obtain ⟨u0, hu0, i0, l0, a0, o0, hl0⟩ := hc.live u hu hl hr
       exact ⟨u0, hu0, i0.trans huz, hl0, (hc.reserves i0 l0 a0 o0).1 hr⟩
     rw [hc.agents] at ha hb
-    exact hap a ha b hb hab hax hbx hac hbc (back _ hla) (back _ hlb)
+    exact hap a ha b hb hab hax hbx (back _ hla) (back _ hlb)
   · unfold C5Frames.DistinctTasks
     rw [hc.ids]
     exact hd
@@ -284,8 +288,8 @@ theorem calm_of_tasks {X Y : State} (ht : Y.tasks = X.tasks) (hk : Y.runningAgen
     (ha : Y.ownArchitect = X.ownArchitect) (hr : Y.runningAgents = X.runningAgents)
     (ho : ∀ o ∈ Y.owed, o ∈ X.owed) : Calm X Y := by
   refine ⟨hk, ha, hr, by rw [ht], fun u hu hl _ => ⟨u, by rw [← ht]; exact hu, rfl, rfl, rfl, rfl, ?_⟩⟩
-  obtain ⟨h1, h2, h3⟩ := hl
-  refine ⟨h1, h2, ?_⟩
+  obtain ⟨h1, h3⟩ := hl
+  refine ⟨h1, ?_⟩
   rcases h3 with h3 | ⟨o, hoY, h4⟩
   · exact Or.inl h3
   · exact Or.inr ⟨o, ho o hoY, h4⟩
@@ -354,12 +358,6 @@ theorem startIdentity_none {s : State} {t : Task} (hn : ∀ y ∈ s.runningAgent
       simp only [h0, Bool.false_and, Bool.false_eq_true, not_false_eq_true]
     rw [this]
 
-theorem heldForChildren_ne_running : TaskHeldForChildren ≠ TaskRunning := by
-  unfold TaskHeldForChildren TaskRunning; decide
-
-theorem awaitingChildren_ne_running : TaskAwaitingChildren ≠ TaskRunning := by
-  unfold TaskAwaitingChildren TaskRunning; decide
-
 theorem verifying_ne_running : TaskVerifying ≠ TaskRunning := by
   unfold TaskVerifying TaskRunning; decide
 
@@ -370,14 +368,6 @@ theorem startedAgents_cases (s : State) (t : Task) (step : LineStep) (claim : St
   unfold startedAgents
   split
   · exact Or.inr ⟨_, rfl, rfl⟩
-  · exact Or.inl rfl
-
-theorem heldRetroAgents_cases (s : State) (t : Task) :
-    heldRetroAgents s t = s.runningAgents ∨
-      ∃ v : AgentOccupant, v.task = t.id ∧ heldRetroAgents s t = put s.runningAgents v byTask := by
-  unfold heldRetroAgents
-  split
-  · exact startedAgents_cases _ _ _ _
   · exact Or.inl rfl
 
 /-- A move's entry keeps the loader's contract and the occupants of live starts apart, from a stepping where they hold
@@ -394,7 +384,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
   have hleft := left_eq hk T'.id
   have hnone := forgotten_none hsnap.2.1 T'.id
   dsimp only [Entry, EntryOutput] at hE
-  obtain ⟨hHold, hChildren, hAcc, hBusy, hTake, hBase, hReady⟩ := hE
+  obtain ⟨hAcc, hBusy, hTake, hBase, hReady⟩ := hE
   -- the facts every case shares
   have frame : ∀ (X : Task) (hX : X.id = T'.id) (hS : S.tasks = B.s.tasks.set i X)
       (hk' : S.runningAgentsKnown = B.s.runningAgentsKnown) (ha' : S.ownArchitect = B.s.ownArchitect)
@@ -423,94 +413,68 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     intro hS u _
     unfold OwedAt
     rw [hS]
-  -- the hold of a retro
-  by_cases hh : (retroHoldOf B.s T').snd = true
-  · obtain ⟨hs, -⟩ := hHold hh
-    subst hs
-    refine entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) ?_ hsnap hap
-      (notRunning _ heldForChildren_ne_running)
-    show EntryAgents B.s.runningAgents (heldRetroAgents _ _) T'.id
-    rcases heldRetroAgents_cases _ _ with h | ⟨v, hv, h⟩
-    · rw [h]; exact Or.inl hleft
-    · rw [h]; exact Or.inr ⟨v, hv, by rw [hleft]⟩
-  have hh' : (retroHoldOf B.s T').snd = false := by simpa using hh
-  -- a wait for the children
-  by_cases hc : childrenHold B T' ended.phase = true
-  · obtain ⟨hs, -⟩ := hChildren hh' hc
-    subst hs
-    exact entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) (Or.inl (by simp only; rw [hleft])) hsnap
-      hap (notRunning _ awaitingChildren_ne_running)
-  have hc' : childrenHold B T' ended.phase = false := by simpa using hc
   -- an acceptance
   by_cases ha : (stepAt T' T'.«at»).fst.phase = Accepting
-  · obtain ⟨hs, -⟩ := hAcc hh' hc' ha
+  · obtain ⟨hs, -⟩ := hAcc ha
     subst hs
     exact entered_quiet (frame _ (by rfl) rfl rfl rfl (unchangedOwed rfl)) (Or.inl (by simp only; rw [hleft])) hsnap
       hap (fun h => h.2.2.2.2.2.2 ha)
   -- the agent is busy: the task waits for it
-  let waiting : Task := if HoldPoint T' then { T' with retroHeldTold := [] } else T'
-  have hwid : waiting.id = T'.id := by simp only [waiting]; split <;> rfl
-  have hwat : waiting.«at» = T'.«at» := by simp only [waiting]; split <;> rfl
-  have hwline : waiting.line = T'.line := by simp only [waiting]; split <;> rfl
-  have hwstep : stepAt waiting waiting.«at» = stepAt T' T'.«at» := by simp only [waiting]; split <;> rfl
-  have hwor : waiting.ownersRetro = T'.ownersRetro := by simp only [waiting]; split <;> rfl
-  have hwstate : waiting.state = T'.state := by simp only [waiting]; split <;> rfl
-  have hwheld : waiting.agentHeldByChildren = T'.agentHeldByChildren := by simp only [waiting]; split <;> rfl
-  let working : State := { B.s with tasks := B.s.tasks.set i waiting }
+  let working : State := { B.s with tasks := B.s.tasks.set i T' }
   by_cases hb : AgentBusy working T' (stepAt T' T'.«at»).fst (claimOf working T' T'.«at»)
-  · obtain ⟨hs, -⟩ := hBusy hh' hc' ha hb
+  · obtain ⟨hs, -⟩ := hBusy ha hb
     subst hs
-    refine entered_quiet (frame _ (by exact hwid) rfl rfl rfl
+    refine entered_quiet (frame _ (by rfl) rfl rfl rfl
       (owedFilter (fun o : Owed => o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).fst.role)
         (fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1) [] (by simp)
         (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap ?_
-    rintro ⟨⟨-, -, hw | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
+    rintro ⟨⟨-, hw | ⟨o, ho, hot, hop, hor⟩⟩, -⟩
     · simp only at hw
       exact absurd hw (by decide)
     · simp only [List.mem_filter, Bool.not_eq_true'] at ho
-      have hor' : o.role = (stepAt T' T'.«at»).fst.role := by rw [hor]; show (stepAt waiting waiting.«at»).1.role = _; rw [hwstep]
-      have hot' : o.task = T'.id := by rw [hot]; exact hwid
-      have hop' : o.place = T'.«at» := by rw [hop]; exact hwat
+      have hor' : o.role = (stepAt T' T'.«at»).fst.role := hor
+      have hot' : o.task = T'.id := hot
+      have hop' : o.place = T'.«at» := hop
       rw [hot', hop', hor'] at ho
       simp at ho
   have mOwed : ∀ o : Owed, (o.task == T'.id && o.place == T'.«at» && o.role == (stepAt T' T'.«at»).fst.role) = true →
       o.task = T'.id := fun o h => by simp only [Bool.and_eq_true, beq_iff_eq] at h; exact h.1.1
   -- a merge the move takes
-  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = true
-  · obtain ⟨hs, -⟩ := hTake hh' hc' ha hb htk
+  by_cases htk : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working T') = true
+  · obtain ⟨hs, -⟩ := hTake ha hb htk
     subst hs
-    exact entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
+    exact entered_quiet (frame _ (by rfl) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap
       (notRunning _ verifying_ne_running)
-  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working waiting) = false := by
+  have htk' : ((stepAt T' T'.«at»).fst.phase == Merging && takesMergeAtMove working T') = false := by
     simpa using htk
   -- a merge already made into the issue's base
-  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
-      waiting.pullMergedIntoIssueBase) = true
-  · obtain ⟨hs, -⟩ := hBase hh' hc' ha hb htk' hmb
+  by_cases hmb : ((stepAt T' T'.«at»).fst.phase == Merging && T'.pullState == PullRequestMerged &&
+      T'.pullMergedIntoIssueBase) = true
+  · obtain ⟨hs, -⟩ := hBase ha hb htk' hmb
     subst hs
-    refine entered_quiet (frame _ (by exact hwid) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
+    refine entered_quiet (frame _ (by rfl) rfl rfl rfl (owedFilter _ mOwed [] (by simp)
       (by rw [List.append_nil]))) (Or.inl (by simp only; rw [hleft])) hsnap hap ?_
     rintro ⟨-, -, -, -, -, hm, -⟩
     simp only [Bool.and_eq_true, beq_iff_eq] at hmb
-    exact hm (by rw [hwstep]; exact hmb.1.1)
-  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && waiting.pullState == PullRequestMerged &&
-      waiting.pullMergedIntoIssueBase) = false := by simpa using hmb
+    exact hm hmb.1.1
+  have hmb' : ((stepAt T' T'.«at»).fst.phase == Merging && T'.pullState == PullRequestMerged &&
+      T'.pullMergedIntoIssueBase) = false := by simpa using hmb
   -- the start owed at once
-  obtain ⟨hs, -⟩ := hReady hh' hc' ha hb htk' hmb'
+  obtain ⟨hs, -⟩ := hReady ha hb htk' hmb'
   have hSarch : S.ownArchitect = B.s.ownArchitect := by rw [hs]
   have hSk : S.runningAgentsKnown = B.s.runningAgentsKnown := by rw [hs]
-  have hSt : S.tasks = B.s.tasks.set i waiting := by rw [hs]
+  have hSt : S.tasks = B.s.tasks.set i T' := by rw [hs]
   have hRS : S.runningAgents = startedAgents { B.s with runningAgents := leftAgents B.s T'.id } T'
       (stepAt T' T'.«at»).fst (claimOf working T' T'.«at») := by rw [hs]
-  have hclaimS : claimOf S waiting waiting.«at» = claimOf working T' T'.«at» := by
+  have hclaimS : claimOf S T' T'.«at» = claimOf working T' T'.«at» := by
     unfold claimOf
-    rw [hwstep, hwor, hSarch]
+    rw [hSarch]
   obtain ⟨extra, hSo, hx⟩ : ∃ extra : List Owed,
       S.owed = B.s.owed.filter (fun o => !(o.task == T'.id && o.place == T'.«at» &&
         o.role == (stepAt T' T'.«at»).fst.role)) ++ extra ∧ ∀ o ∈ extra, o.task = T'.id :=
     ⟨_, by rw [hs], by simp⟩
-  have hF := frame waiting (by exact hwid) hSt hSk hSarch (owedFilter _ mOwed extra hx hSo)
+  have hF := frame T' rfl hSt hSk hSarch (owedFilter _ mOwed extra hx hSo)
   by_cases hcond : B.s.runningAgentsKnown = true ∧ T'.id ≠ "" ∧ claimOf working T' T'.«at» ≠ "" ∧
       (stepAt T' T'.«at»).fst.owner = false ∧ (stepAt T' T'.«at»).fst.phase ≠ Merging
   · obtain ⟨-, hidne, hcne, howner, hmerge⟩ := hcond
@@ -521,7 +485,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
     have hI := startIdentity_none hnoneL (stepAt T' T'.«at»).fst (claimOf working T' T'.«at»)
     let I := agentOfStep (stepAt T' T'.«at»).fst (claimOf working T' T'.«at»)
     let vOcc : AgentOccupant :=
-      { task := T'.id, place := T'.«at», agent := I.planned, claimAgent := I.claim, childrenHeld := false }
+      { task := T'.id, place := T'.«at», agent := I.planned, claimAgent := I.claim }
     have hra : S.runningAgents = put (forgotten B.s.runningAgents T'.id) vOcc byTask := by
       rw [hRS]
       unfold startedAgents
@@ -532,20 +496,20 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
       have := startIdentity_claim_ne ({ B.s with runningAgents := leftAgents B.s T'.id } : State) T'
         (stepAt T' T'.«at»).fst hcne
       rwa [hI] at this
-    refine entered_started hF (v := vOcc) rfl hra rfl ?_ ?_ hsnap hap
+    refine entered_started hF (v := vOcc) rfl hra ?_ ?_ hsnap hap
     · -- the occupant holds the agent the start runs as
       unfold agentOf
-      rw [hwstep, hclaimS]
+      rw [hclaimS]
       unfold startIdentity
       rw [hSk, hk, hra]
       simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
       rw [find?_unique hsorted' (mem_put_self _ _ _)
-        (p := fun o => o.task == waiting.id && o.place == waiting.«at» && o.claimAgent != "")
-        (by simp only [vOcc, hwid, hwat, beq_self_eq_true, Bool.true_and, bne_iff_ne, ne_eq]; exact hcl)
-        (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1.1.trans hwid)]
+        (p := fun o => o.task == T'.id && o.place == T'.«at» && o.claimAgent != "")
+        (by simp only [vOcc, beq_self_eq_true, Bool.true_and, bne_iff_ne, ne_eq]; exact hcl)
+        (fun y hy => by simp only [Bool.and_eq_true, beq_iff_eq] at hy; exact hy.1.1)]
       exact ⟨rfl, rfl⟩
     · -- the busy read found the agent free
-      intro b hb' hbt hbc
+      intro b hb' hbt
       cases hm' : agentsMatch I ⟨b.agent, b.claimAgent⟩
       · rfl
       · exfalso
@@ -553,7 +517,7 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
         refine ⟨hidne, hcne, hmerge, howner, Or.inl ?_⟩
         unfold RunsUnder
         rw [if_pos hk]
-        exact ⟨b, hb', hbt, hbc, (sameAgent_iff _ _).2 hm'⟩
+        exact ⟨b, hb', hbt, (sameAgent_iff _ _).2 hm'⟩
   · -- the step reserves no agent: no occupant is put in
     refine entered_quiet hF (Or.inl ?_) hsnap hap ?_
     · rw [hRS]
@@ -561,10 +525,8 @@ theorem move_entry_keeps {B : Stepping} {i : Nat} {T' : Task}
       rw [if_neg (fun h => hcond h), hleft]
     · rintro ⟨-, hid, -, hcl, how, hm, -⟩
       apply hcond
-      refine ⟨hk, hwid ▸ hid, ?_, ?_, ?_⟩
-      · rw [← hclaimS]; exact hcl
-      · rw [← hwstep]; exact how
-      · rw [← hwstep]; exact hm
+      refine ⟨hk, hid, ?_, how, hm⟩
+      rw [← hclaimS]; exact hcl
 
 end StartAgentStep
 
@@ -614,7 +576,7 @@ def waiting : State :=
     runs := runs.take 2 ++ [run 2 Implementer "i" 2],
     agentWaiters := [waiter],
     runningAgentsKnown := true,
-    runningAgents := [{ task := "b", place := 2, agent := "", claimAgent := "i", childrenHeld := false }],
+    runningAgents := [{ task := "b", place := 2, agent := "", claimAgent := "i" }],
     lastEffect := 9 }
 
 /-- The late report of `a`'s implementer entry 1, at a head the pull request does not name. -/
@@ -647,28 +609,13 @@ theorem stale_entry_attestation_refused :
     (step attesting (NewReport 200 late)).1.owed = [] := by
   decide +kernel
 
-/-- `a` waits for its children at place 2 (`awaiting_children`). -/
-def awaitingChildren : State :=
-  { at_ 2 with
-    tasks := [{ task with «at» := 2, state := TaskAwaitingChildren }],
-    runs := runs.take 2 ++ [run 2 Implementer "i" 2],
-    runningAgentsKnown := true,
-    lastEffect := 9 }
-
-/-- A task waiting for its children: refused, nothing owed. Its standing is `awaiting_children`, at which no
-implementer runs, so the refusal is the phase's (`HANDOFF_NOT_CURRENT_PHASE`) before the entry is read. -/
-theorem stale_entry_children_refused :
-    (step awaitingChildren (NewReport 200 late)).2.map (·.kind) = [EffectRefuse] ∧
-    (step awaitingChildren (NewReport 200 late)).1.owed = [] := by
-  decide +kernel
-
 /-- `a` runs at place 2 with no wait, under its own occupant, and no other task holds its agent. -/
 def running : State :=
   { at_ 2 with
     tasks := [{ task with «at» := 2 }],
     runs := runs.take 2 ++ [run 2 Implementer "i" 2],
     runningAgentsKnown := true,
-    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i", childrenHeld := false }],
+    runningAgents := [{ task := "a", place := 2, agent := "", claimAgent := "i" }],
     lastEffect := 9 }
 
 /-- A task that runs with no wait: the entry is owed again, as before the decision, and one live start stands. -/
@@ -692,8 +639,6 @@ end StaleEntry
 #guard_msgs in #print axioms StaleEntry.stale_entry_waiting_refused
 /-- info: 'Workflow.StaleEntry.stale_entry_attestation_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StaleEntry.stale_entry_attestation_refused
-/-- info: 'Workflow.StaleEntry.stale_entry_children_refused' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms StaleEntry.stale_entry_children_refused
 /-- info: 'Workflow.StaleEntry.stale_entry_running_reowes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms StaleEntry.stale_entry_running_reowes
 

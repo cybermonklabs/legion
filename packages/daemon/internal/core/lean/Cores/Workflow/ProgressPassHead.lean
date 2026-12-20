@@ -98,19 +98,17 @@ theorem ph_ite {a b : Stepping} {c : Prop} [Decidable c] (ha : Ph a) (hb : Ph b)
   · exact hb
 
 /-- A write of a stepping that keeps its evidence, whatever else it writes. -/
-theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
-    {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {outOfWorkflow : Bool} {ownArchitect : String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {effects : List Effect} {at' : Core.Time} (h : Ph x) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, x.s.evidence, told,
+    Ph ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      ownArchitect, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns⟩, effects, at'⟩ :=
   h
 
 /-- `putAttestation` keeps the old rows and puts the new one. -/
@@ -133,35 +131,31 @@ theorem good_put {ev : List Attestation} {a : Attestation} (hev : ∀ x ∈ ev, 
 
 /-- A write of a stepping that puts one attestation that keeps the rule into its evidence. -/
 theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {generation : Int64}
-    {lingers mergerOwed : Bool}
+    {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
-    {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {outOfWorkflow : Bool} {ownArchitect : String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {effects : List Effect} {at' : Core.Time} (h : Ph x) (ha : Good a) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
+    Ph ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      ownArchitect, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns⟩, effects, at'⟩ :=
   good_put h ha
 
 /-- A write of the input state `s0` of an event that keeps its evidence. -/
-theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64} {lingers mergerOwed : Bool}
+theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64} {mergerOwed : Bool}
     {receipts : List MergerReceipt} {attests : Bool} {told : List Told}
     {pullRequest : PullRequest} {implementer : String} {movedAt : Core.Time} {tasks : List Task} {runs : List Run}
     {rows : List Row} {applied : List Applied} {owed : List Owed} {lastEffect : Core.EffectID} {planRoles : List String}
-    {outOfWorkflow : Bool} {ownArchitect : String} {childrenWait : ChildrenWait} {childrenWaitedAt : Core.Time}
-    {openChildren : List OpenChild} {beneath : List String} {resting : List RestingRoot} {linked : List PullRequest}
+    {outOfWorkflow : Bool} {ownArchitect : String} {linked : List PullRequest}
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
-    {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand : Bool}
+    {runningAgents : List AgentOccupant} {openRuns : List OpenRun}
     {effects : List Effect} {at' : Core.Time} (h : PassReadHead s0) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, s0.evidence, told,
+    Ph ⟨⟨issue, tree, generation, owner, mergerOwed, receipts, attests, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles, outOfWorkflow,
-      ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
-      agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand⟩, effects, at'⟩ :=
+      ownArchitect, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns⟩, effects, at'⟩ :=
   h
 
 theorem ph_bind {m : Id Stepping} {k : Stepping → Id Stepping} (hm : Ph m) (hk : ∀ y, Ph y → Ph (k y)) :
@@ -439,9 +433,9 @@ elab "ph_step" : tactic => do
       else if c == ``Workflow.Stepping.mk then
         let st := x.getArg! 0
         if st.isAppOf ``Workflow.State.mk then
-          let ev := st.getArg! 8
+          let ev := st.getArg! 7
           let base : Option Expr := match ev with
-            | .proj ``Workflow.State 8 b => some b
+            | .proj ``Workflow.State 7 b => some b
             | _ => if ev.isAppOfArity ``Workflow.State.evidence 1 then some ev.appArg! else none
           let fromStep := match base with
             | some (.proj ``Workflow.Stepping 0 _) => true
@@ -694,12 +688,6 @@ theorem Ph.rememberRunningAgent {st : Stepping} {t : Task} {step : LineStep} {cl
   rw [rememberRunningAgent_spec]
   exact h
 
-theorem Ph.rememberHeldRetroAgent {st : Stepping} {task : String} (h : Ph st) :
-    Ph (rememberHeldRetroAgent st task) := by
-  obtain ⟨ra, hr⟩ := rememberHeldRetroAgent_eq st task
-  rw [hr]
-  exact h
-
 theorem Ph.setAgentWaitFailure {st : Stepping} {episode : Core.EffectID} {failed : FailedInput} (h : Ph st) :
     Ph (setAgentWaitFailure st episode failed) := by
   obtain ⟨ws, hr⟩ := setAgentWaitFailure_eq st episode failed
@@ -759,22 +747,6 @@ theorem Ph.waitAttestation {st : Stepping} {ti : Nat} (h : Ph st) : Ph (waitAtte
 theorem Ph.mergerCompleted {st : Stepping} {r : Report} {entry : Run} (h : Ph st) :
     Ph (mergerCompleted st r entry) := by
   ok_unfold [Workflow.mergerCompleted]
-  repeat' ph_step
-
-theorem Ph.holdRetro {st : Stepping} {ti : Nat} {t : Task} {hold : RetroHold} {n : Notice} (h : Ph st) :
-    Ph (holdRetro st ti t hold n) := by
-  ok_unfold [Workflow.holdRetro]
-  repeat' ph_step
-
-theorem Ph.awaitChildren {st : Stepping} {ti : Nat} {t : Task} {mb : Bool} {c : Handoff} {n : Notice}
-    (h : Ph st) : Ph (awaitChildren st ti t mb c n) := by
-  ok_unfold [Workflow.awaitChildren]
-  repeat' ph_step
-
-theorem Ph.holdsStart {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {n : Notice} (h : Ph st) :
-    Ph (holdsStart st t mb c n).2 := by
-  show PhP _
-  ok_unfold [Workflow.holdsStart]
   repeat' ph_step
 
 theorem Ph.tellStuckMergeState {st : Stepping} {t : Task} {row : Row} {r : Round} (h : Ph st) :
@@ -970,10 +942,6 @@ theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph 
   rw [hB]
   exact h
 
-theorem Ph.releaseHeldRetro {st : Stepping} (h : Ph st) : Ph (releaseHeldRetro st) := by
-  ok_unfold [Workflow.releaseHeldRetro, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' ph_step
-
 theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
@@ -1039,11 +1007,18 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
+  Ph.returnLacking (Ph.joinCarried (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=
   Ph.endOverRuns (ph_init s at_ h)
+
+theorem phR_convertLegacyMerge (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
+    PhR (convertLegacyMerge s at_ p) := by
+  unfold convertLegacyMerge
+  split
+  · exact Ph.enter (ph_init s at_ h)
+  · exact h
 
 /-- **Every core event keeps `PassReadHead`**, whatever the state and the event. -/
 theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassReadHead (step s e).1 := by
@@ -1072,6 +1047,9 @@ theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassRea
   by_cases h8 : (e.kind == EventWorkPoint && e.point.kind == "start") = true
   · rw [ite_eq_left_of_eq_true _ _ (eq_true h8)]; exact phR_agentAvailable s e.«at» s.generation (some e.point) h
   rw [ite_eq_right_of_eq_false _ _ (eq_false h8)]
+  by_cases h9 : (e.kind == EventConvertLegacyMerge) = true
+  · rw [ite_eq_left_of_eq_true _ _ (eq_true h9)]; exact phR_convertLegacyMerge s e.«at» e.starting h
+  rw [ite_eq_right_of_eq_false _ _ (eq_false h9)]
   exact h
 
 end PassHead
@@ -1119,7 +1097,8 @@ theorem write_passReadHead {s s' : State} {Q R : List (String × Int64)} (hw : E
   | moved => exact h
   | clearHandoff => exact h
   | stopTask => exact h
-  | childrenHold => exact h
+  | releaseLegacyMerge => exact h
+  | keepLostStop => exact h
   | reviewWrite s' =>
     -- SHARED stall: Review handler: HANDOFF_HEAD_REQUIRED, the unstood rejoin, completion time max(t, 1). After-cutover PR: the review handler as an engine write (infra-6532/review-handler). Reached by: `Workflow.Progress.Stalls.reviewWrite_stalls` (ProgressStallsReview.lean)
     sorry

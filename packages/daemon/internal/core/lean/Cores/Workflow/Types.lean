@@ -6,8 +6,16 @@ import Cores.Core
 Each Go struct is a structure with its fields in the same order, each `int64` an `Int64`, each
 string type a `String` abbreviation, and each slice a `List` in the order the Go keeps it. A field
 whose Go name is a Lean keyword takes guillemets (`«at»`, `«open»`, `«from»`). The structs
-`types.go`'s fields name from `attest.go`, `merger.go`, `review.go` and `tree.go` are here too, each
-before the first structure that holds it; the constants of those files are not.
+`types.go`'s fields name from `attest.go`, `merger.go` and `review.go` are here too, each before the first structure
+that holds it; the constants of those files are not.
+
+LEGION's decision of 2026-12-17 22:45Z (INFRA-6532, model first; INFRA-3570 R29, R37, R41, R42) removes the seven
+obsolete holds, so the copy has no lingering tree (`lingers`, `mergeCannotLand`), no retro or merge held for children
+(`retroHeldTold`, `beneath`, the state `held_for_children`), no resting roots (`resting`), no start held while Dispatch
+shows an open child (`childrenWait`, `childrenWaitedAt`, `openChildren`, `Run.beforeWait`, the state
+`awaiting_children`), no agent held by children (`agentHeldByChildren`, `childrenHeld`) and no wait for the tree's
+promotion (`treeWaits`). A held task records an owner stop, a lost role or an unknown stop cause.
+`NoObsoleteHold.lean` states the guarantee.
 -/
 
 namespace Workflow
@@ -42,7 +50,26 @@ def TaskRunning : TaskState := "running"
 def TaskPassed : TaskState := "passed"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
+/-- The loader reads a stopped task as held. Its stop cause distinguishes an owner stop, a lost role and a stop whose
+cause the record does not establish. -/
 def TaskHeld : TaskState := "held"
+
+/-- Why a stopped task is held, the loader's reading of the stop (`workflow.Task.StopCause`). -/
+abbrev StopCause := String
+
+/-- The owner stopped the task (`workflow/plan_stop.go:291`, `taskStopped`); it stays stopped until p-agents (B). -/
+def StopOwner : StopCause := "owner"
+/-- The task's role or model is gone, so no agent may start its step (`workflow/engine_phase_start.go:454-522`,
+`stopLostRole`, `keepLostStop` and `stopLostRoles`); it stays until p-agents (A) adds R42's "failed to start" claim
+state. -/
+def StopLostRole : StopCause := "lost_role"
+/-- The record does not establish why the task was stopped. Its cause is never inferred from the reason text. -/
+def StopUnknown : StopCause := "unknown"
+/-- A step failed with no implementation step before it to take its work back (`workflow/plan_stop.go:225`,
+`stopUnreturned`). R7 (spec line 72) refuses it: that step runs again itself, as one return, which the copy does
+(`returnPlace`, `Witnesses/NoFailedInputs`). No state the loader's contract allows carries this cause;
+`Faults/StopUnreturned.lean` plants it. -/
+def StopUnreturned : StopCause := "unreturned"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -161,29 +188,6 @@ structure PullRequest where
   decision : ReviewDecision
   deriving DecidableEq, Repr, Inhabited
 
-/-- `workflow.ChildrenWait` (`tree.go`). -/
-structure ChildrenWait where
-  owner : String
-  start : Phase
-  reason : String
-  since : Core.Time
-  children : List String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.OpenChild` (`tree.go`). -/
-structure OpenChild where
-  key : String
-  status : String
-  cycle : String
-  deriving DecidableEq, Repr, Inhabited
-
-/-- `workflow.RestingRoot` (`tree.go`). -/
-structure RestingRoot where
-  key : String
-  steps : List String
-  phase : Phase
-  deriving DecidableEq, Repr, Inhabited
-
 /-- `workflow.Input` (`attest.go`). -/
 structure Input where
   key : String
@@ -209,7 +213,6 @@ structure Task where
   state : TaskState
   pass : Int64
   ownersRetro : Bool
-  retroHeldTold : List String
   needs : List String
   passedHead : String
   joinedHead : String
@@ -222,12 +225,13 @@ structure Task where
   pullHead : String
   pullMergeForward : MergeForward
   pullMergedIntoIssueBase : Bool := false
-  agentHeldByChildren : Bool := false
   /-- The task's work is on main without its own pull request: its last passed head is an ancestor of the head of the
   issue's base branch, from the ancestry read the engine makes (LEGION, 2026-12-17 23:45Z and 2026-12-18 00:51Z, R7:
   "a task whose work is already on main does not return: it merged by itself, or a person merged it outside Legion's
   merge"). The one fact `onMain` reads beside the task's own pull request. -/
   passedHeadOnMain : Bool := false
+  /-- Why a held task stopped: the owner, a lost role, or an unknown cause. Empty for every other state. -/
+  stopCause : StopCause := ""
   /-- The inputs the read of the task's own head compared, in key order, where the loader can name them
   (`readComparedKnown`). Main's engine (cybermonklabs/legion#9982, 22fa0ba1) writes beside a read's answer the key
   `read:<task>`, the digest of the inputs that read compared (`record.StoredPlan.ReadInputs`: the join's inputs and the
@@ -257,7 +261,6 @@ structure Run where
   reviewed : String
   phase : Phase
   reviewType : Bool
-  beforeWait : Bool
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -354,7 +357,6 @@ structure AgentOccupant where
   place : Int64
   agent : String
   claimAgent : String
-  childrenHeld : Bool
   deriving DecidableEq, Repr, Inhabited
 
 structure AgentWaiter where
@@ -367,7 +369,6 @@ structure AgentWaiter where
   claimAgent : String
   since : Core.Time
   episode : Core.EffectID
-  childrenHeld : Bool
   start : Owe
   deriving DecidableEq, Repr, Inhabited
 
@@ -399,7 +400,6 @@ structure State where
   tree : String
   generation : Int64
   owner : String
-  lingers : Bool
   mergerOwed : Bool
   receipts : List MergerReceipt
   attests : Bool
@@ -417,11 +417,6 @@ structure State where
   planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
-  childrenWait : ChildrenWait
-  childrenWaitedAt : Core.Time
-  openChildren : List OpenChild
-  beneath : List String
-  resting : List RestingRoot
   linked : List PullRequest
   closeHeld : Bool
   entries : List RoleEntry
@@ -429,8 +424,6 @@ structure State where
   runningAgentsKnown : Bool := false
   runningAgents : List AgentOccupant := []
   openRuns : List OpenRun := []
-  treeWaits : Bool := false
-  mergeCannotLand : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. The restart (`EventRestart`, `NewRestart`) is gone: the core had no case for it, and #10082
@@ -445,6 +438,15 @@ def EventAgentAvailable : EventKind := "agent_available"
 def EventSettle : EventKind := "settle"
 def EventAwaitAgent : EventKind := "await_agent"
 def EventSettleStart : EventKind := "settle_start"
+/-- `workflow.EventConvertLegacyMerge`: the boot's conversion of one task a release before INFRA-3570's hold removal
+left held for its children at its merge (`plan_tasks` `state = 'held'`, `hold_reason = 'children'`,
+`running_kind = 'merge'`, the row migration `20261219223719_children_holds` leaves for it). The engine writes the row
+running at its merge in the boot's transaction first (`Progress.EngineWrite.releaseLegacyMerge`), then applies this
+event, which enters the merge as a live move into it does (`convertLegacyMerge`, `Step.lean`). Its task and place are
+the event's `starting`, the core's place of the merge on the task's line. Marked `simp`, so that every `simp` that
+decides an event's kind by unfolding the other kinds' words decides this one too (the branches it adds to `step` and
+`Progress.pendAfter` come after every other kind's). -/
+@[simp] def EventConvertLegacyMerge : EventKind := "convert_legacy_merge"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
@@ -570,6 +572,12 @@ def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
 def NewSettleStartAgain (at_ : Core.Time) (task : String) (place entry : Int64) (role : String) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place, entry, role } }
+
+/-- `workflow.NewConvertLegacyMerge`: the boot's conversion of `task`, left held for its children at its merge, whose
+core place on the task's line is `place`. -/
+def NewConvertLegacyMerge (at_ : Core.Time) (task : String) (place : Int64) : Event :=
+  { kind := EventConvertLegacyMerge, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, starting := { task, place } }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String

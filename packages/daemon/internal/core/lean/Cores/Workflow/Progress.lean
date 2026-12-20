@@ -57,7 +57,7 @@ def OpenTask (s : State) (t : Task) : Prop := t ∈ s.tasks ∧ Finished t = fal
 
 /-- A step whose report the core may take and leave its task at the step, waiting for an act it tells: a review's round
 (M7), an implementation whose pull request is at another head (M7), a merge (M8, or the engine's take). A planning,
-retro, testing or plan step's report the core takes always moves its task (`report`, `Step.lean:656-671`; the verdict
+retro, testing or plan step's report the core takes always moves its task (`report`, `Step.lean:793-806`; the verdict
 is pass or fail by `EventOK`), and an acceptance takes no report (`ACCEPTANCE_IS_SIGN_OFF`). -/
 def WaitsAfterReport (t : Task) : Prop :=
   phaseAt t = Reviewing ∨ phaseAt t = Implementing ∨ phaseAt t = Merging
@@ -65,7 +65,7 @@ def WaitsAfterReport (t : Task) : Prop :=
 instance (t : Task) : Decidable (WaitsAfterReport t) := by unfold WaitsAfterReport; infer_instance
 
 /-- M3, R17 and R34: the run of the task's step at its place, of the issue's generation, is open, and its report is
-owed: the row of its place and role is not completed (`report` writes `completed`, `Step.lean:617`), or the step is one
+owed: the row of its place and role is not completed (`report` writes `completed`, `Step.lean:754`), or the step is one
 whose taken report always moves the task, so a completed row there is an earlier run's (the core writes a fresh row
 only where `enter` enters the place, `enteredRow`; a rejoin's start after its join, `rejoinAttester`, enters none). -/
 def ReportOwed (s : State) (t : Task) : Prop :=
@@ -85,7 +85,7 @@ instance (s : State) (t : Task) : Decidable (ReportTaken s t) := by unfold Repor
 
 /-! ## M2: a held start and what holds its agent -/
 
-/-- The agent the held start at index `i` waits for, as `agentWaitReady` reads it (`Step.lean:161-168`): the agent its
+/-- The agent the held start at index `i` waits for, as `agentWaitReady` reads it (`Step.lean:147-150`): the agent its
 start runs under now, the stored claim of the task's own open run at that place where the record holds one. -/
 def heldIdentity (s : State) (i : Nat) : AgentIdentity :=
   let w := s.agentWaiters.getD i default
@@ -94,39 +94,37 @@ def heldIdentity (s : State) (i : Nat) : AgentIdentity :=
   else { planned := w.agent, claim := w.claimAgent }
 
 /-- The task waits for its agent on the core's held start at index `i` (R6; INFRA-6532 R7's held start row): the start
-is the core's own (`episode ≠ 0`, `README.md`, "The input's contracts"), of the issue's generation, valid
-(`invalidAgentWait`, `Step.lean:88-103`), and not held by children. -/
+is the core's own (`episode ≠ 0`, `README.md`, "The input's contracts"), of the issue's generation, and valid
+(`invalidAgentWait`, `Step.lean:72-86`). -/
 def HeldStart (s : State) (t : Task) (i : Nat) : Prop :=
   i < s.agentWaiters.length ∧ (s.agentWaiters.getD i default).task = t.id ∧
     (s.agentWaiters.getD i default).place = t.«at» ∧ (s.agentWaiters.getD i default).generation = s.generation ∧
-    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = "" ∧
-    (s.agentWaiters.getD i default).childrenHeld = false
+    (s.agentWaiters.getD i default).episode ≠ 0 ∧ invalidAgentWait s (s.agentWaiters.getD i default) = ""
 
 instance (s : State) (t : Task) (i : Nat) : Decidable (HeldStart s t i) := by unfold HeldStart; infer_instance
 
 /-- An occupant of the running steps holds the agent the held start at index `i` waits for (`agentRunning`'s branch
-over the record's running steps, `Step.lean:40-45`). -/
+over the record's running steps, `Step.lean:44-48`). -/
 def OccupantHolds (s : State) (i : Nat) (a : AgentOccupant) : Prop :=
-  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧ a.childrenHeld = false ∧
+  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧
     agentsMatch (heldIdentity s i) { planned := a.agent, claim := a.claimAgent } = true
 
 instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s i a) := by
   unfold OccupantHolds; infer_instance
 
-/-- A held start before the one at index `i` holds the same agent (`agentWaitReady`, `Step.lean:170-174`). -/
+/-- A held start before the one at index `i` holds the same agent (`agentWaitReady`, `Step.lean:152-156`). -/
 def EarlierHolds (s : State) (i j : Nat) : Prop :=
   j < i ∧ (s.agentWaiters.getD j default).generation = s.generation ∧
-    (s.agentWaiters.getD j default).childrenHeld = false ∧ invalidAgentWait s (s.agentWaiters.getD j default) = "" ∧
+    invalidAgentWait s (s.agentWaiters.getD j default) = "" ∧
     (taskIndex s.tasks (s.agentWaiters.getD j default).task).2 = true ∧
     (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).state = TaskRunning ∧
-    (s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default).agentHeldByChildren = false ∧
     agentsMatch (heldIdentity s i)
       { planned := (s.agentWaiters.getD j default).agent, claim := (s.agentWaiters.getD j default).claimAgent } = true
 
 instance (s : State) (i j : Nat) : Decidable (EarlierHolds s i j) := by unfold EarlierHolds; infer_instance
 
 /-- Something holds the agent the held start at index `i` waits for: an occupant of the running steps, or an earlier
-held start of the generation (Go's `agentWaitReady` is false, `Step.lean:169-174`). -/
+held start of the generation (Go's `agentWaitReady` is false, `Step.lean:151-156`). -/
 def Blocked (s : State) (i : Nat) : Prop := (∃ a, OccupantHolds s i a) ∨ ∃ j, EarlierHolds s i j
 
 /-- Every held start of a task that waits for its agent has a blocker (`Blocked`): no held start's agent is free. The
@@ -182,16 +180,61 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
 (`workflow/pullrequest.go:1937-1938` at daemon-cutover 3e5132c7). -/
 def NoticePullRequestClosed : String := "pr-closed-unmerged"
 
+/-- The project's controller, the recipient of the daemon's controller notices (`record.ControllerNotice`, an outbox
+row of kind `controller_notice`; `claim.RoleController`). -/
+def Controller : String := "controller"
+
+/-- The kind of the notice the engine writes to the controller when a task is stopped and no agent may start it: the
+lost role's stop (`stopLostRole`, `keepLostStop`, `workflow/engine_phase_start.go`; test
+`workflow/lost_role_controller_test.go`) and the stop whose cause the record does not establish
+(`workflow/unknown_stop_cause.go`). Go's notice also carries a reason text, which the copy's state has no counterpart
+for. -/
+def NoticeTaskStopped : String := "task-stopped"
+
+/-- A stop the controller can move: the task's role or model is gone (`StopLostRole`), or the record does not
+establish why it was stopped (`StopUnknown`, LEGION 2026-12-19). The owner's stop (`StopOwner`) is not one: it stands
+until INFRA-3570 p-agents (B). -/
+def MovableStop (t : Task) : Prop := t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
+
+/-- The three causes the loader gives a held task: the owner's stop, the lost role's, and the stop whose cause the
+record does not establish. The loader normalizes every other stored cause to `StopUnknown`
+(`corerun/workflowcore`'s `TestAStoredInvalidStopCauseLoadsUnknown`), and the column's check limits it, so no held
+task the loader gives carries another. With it, `¬ NoOwnerStop` names the owner's stop alone. -/
+def HeldCauseKnown (s : State) : Prop :=
+  ∀ t ∈ s.tasks, t.state = TaskHeld →
+    t.stopCause = StopOwner ∨ t.stopCause = StopLostRole ∨ t.stopCause = StopUnknown
+
+instance (s : State) : Decidable (HeldCauseKnown s) := by unfold HeldCauseKnown; infer_instance
+
+/-- The role Go's notice of a stop names: the lost step's role for a lost role's stop (`record.ControllerNotice.Role`,
+`stopLostRole`), none for a stop of unknown cause (`workflow/unknown_stop_cause.go` writes only `Kind` and
+`Reason`). -/
+def stoppedRole (t : Task) : String := if t.stopCause = StopLostRole then (stepAt t t.«at»).1.role else ""
+
+/-- The phase Go's notice of a stop names: the phase the task stands at for a lost role's stop
+(`record.ControllerNotice.Phase`, `s.standsAt()`), none for a stop of unknown cause. -/
+def stoppedPhase (t : Task) : Phase := if t.stopCause = StopLostRole then phaseAt t else ""
+
+/-- The notice the engine writes the controller at a stop it can move, as the copy reads it: the recipient, the kind,
+the task, its place, and the role and phase Go names (`stoppedRole`, `stoppedPhase`). Go also writes a reason text,
+which the copy's state has no counterpart for (`NoticeOwed.stopped` owes every notice whose other fields are these). -/
+def stoppedNotice (t : Task) : Notice :=
+  { (default : Notice) with
+    to := Controller, kind := NoticeTaskStopped, task := t.id, place := t.«at»,
+    role := stoppedRole t, phase := stoppedPhase t }
+
+instance (t : Task) : Decidable (MovableStop t) := by unfold MovableStop; infer_instance
+
 /-- M7: a notice the core, or the engine for it, owes the recipient who can act, by the configuration the task stands
 in. Each configuration names its notice by recipient, kind, task and place. -/
 inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
-  /-- R13 and R42: an accepting step waits for its owner's sign-off (`enter`'s accepting branch, `Step.lean:267-269`;
-  `report` refuses the architect's completion as `ACCEPTANCE_IS_SIGN_OFF`, `Step.lean:540-541`). -/
+  /-- R13 and R42: an accepting step waits for its owner's sign-off (`enter`'s accepting branch, `Step.lean:255-257`;
+  `report` refuses the architect's completion as `ACCEPTANCE_IS_SIGN_OFF`, `Step.lean:673-674`). -/
   | acceptance : Idle t → phaseAt t = Accepting →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePhaseFinished, task := t.id, place := t.«at» }
   /-- R13: the implementer completed at a commit its own pull request is not at, and the owner is told
-  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:659-660`, and `pullRequestEvent`,
-  `Step.lean:506-507`). -/
+  (`tellPullRequestAtAnotherHead`, `Held.lean:20-25`, from `report`, `Step.lean:796-797`, and `pullRequestEvent`,
+  `Step.lean:619-620`). -/
   | pullRequestElsewhere : Idle t → phaseAt t = Implementing → ReportTaken s t →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at» }
   /-- R24: the task stands at its merge and its own pull request merged into another issue's branch, which is no merge
@@ -213,6 +256,18 @@ inductive NoticeOwed (s : State) (t : Task) : Notice → Prop
   decision it is to reopen, reassign or cancel (`:1616-1618`). -/
   | pullRequestClosed : Idle t → phaseAt t = Merging → t.pullState = PullRequestClosed →
       NoticeOwed s t { (default : Notice) with to := s.owner, kind := NoticePullRequestClosed, task := t.id, place := t.«at» }
+  /-- R42 and INFRA-3570's design row 3, "Each step whose role or model is gone fails to start with that reason, and
+  the controller is told": the task is held for a lost role or model, or for a cause the record does not establish,
+  and the engine tells the controller once for the stop (`stopLostRole` and `keepLostStop`,
+  `workflow/engine_phase_start.go`; `workflow/unknown_stop_cause.go`, one notice per `(issue, task, stop_episode)`).
+  Go's notice (`record.ControllerNotice` of kind `task-stopped`) names, for a lost role, the step's role and the phase
+  the task stands at, and for an unknown cause neither (`stoppedRole`, `stoppedPhase`); it carries a reason text the
+  copy's state has no counterpart for: the configuration owes every notice whose recipient, kind, task, place, role
+  and phase are these, whatever its words (`why`, `summary`). The controller defines the role or the model again,
+  gives the step another role, or inspects the stop; no agent starts the step meanwhile. -/
+  | stopped {n : Notice} : t ∈ s.tasks → t.state = TaskHeld → MovableStop t →
+      n.to = Controller → n.kind = NoticeTaskStopped → n.task = t.id → n.place = t.«at» →
+      n.role = stoppedRole t → n.phase = stoppedPhase t → NoticeOwed s t n
 
 /-- M8 (LEGION, 2026-12-17 23:07Z): the task stands at its merge and its own pull request is open, so its merge waits
 for GitHub's merge queue (R13); a queue entry still for 180 minutes is on the controller's list (R40, R42). The task's
@@ -258,16 +313,11 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
   | notice {t : Task} (n : Notice) : NoticeOwed s t n → reaches n → NextMove reaches s t
   /-- M8 -/
   | mergeQueued {t : Task} : MergeQueued s t → NextMove reaches s t
-  /-- M9 (R7): a task that has not started, whose every need is done, in a tree that does not linger: the engine starts
-  it (`startReady`, `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
-  `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. While the tree lingers the
-  engine starts nothing (the line skips a lingering member, `record/project.go:2101`; a new plan version returns at
-  `workflow/plan_given.go:647-649`; the core's work points do nothing, `C5Points.lean`): its move is the linger's end,
-  which the p-core-holds split takes (a linger is `NoHolds`' first hold). `gateOpened`'s own early return on a lingering
-  tree (`workflow/engine_phase_start.go:438-440`) never fires: its one caller, admission's first-phase promotion, admits
-  only an admitted, live, unlingering member with its gate open (`firstPhaseStartsNow`, `record/project.go:1981-1983,
-  2096-2106`; the same on main 6ad3bb3e, `engine_phase_start.go:425-427`, `project.go:2074, 2078`). -/
-  | startReady {t : Task} : s.lingers = false → Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
+  /-- M9 (R7): a task that has not started, whose every need is done: the engine starts it (`startReady`,
+  `workflow/tasks.go:96`), after each move of a task past its last step (`runReady`,
+  `corerun/workflowcore/carry.go:703-724`), at the gate's opening and at a new plan version. No linger holds the
+  start: the lingering tree is gone from the copy and from the engine (R41; LEGION's decision of 2026-12-17 22:45Z). -/
+  | startReady {t : Task} : Unstarted t → (∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n ∧ NeedDone s u) →
       NextMove reaches s t
 
 /-- The guarantee: an issue that wants agents (R36: "An issue in backlog wants no agents") has a next move for each of
@@ -292,7 +342,7 @@ def OneMerge (s : State) : Prop :=
 
 /-- An owed start and an open run of the same task, role and positive entry are of the same place and of the issue's
 generation: the run end withdraws the owes of a run it ends by task, role and entry (`endOverRuns`,
-`Step.lean:808-809`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
+`Step.lean:938-939`), so an owe beside an over run of its entry would be withdrawn with it. The record's owes are kept
 by the obligation table, whose subject holds no generation (`corerun/workflowcore/owed.go:24-60`), and a re-admission
 keeps the old generation's owes and open runs (`admit/admit.go:2234-2420`). The proof's invariant keeps it (`Contract`:
 every core event keeps it); the statement does not assume it (`ContractL`, `ProgressStated.lean`):
@@ -305,13 +355,13 @@ def OwesApart (s : State) : Prop :=
 /-- Every positive entry of an open run, and every owed entry, is at most its role's highest entry the state reads: the
 highest of the current generation's runs (`highestEntry`) or of the role's entries over every generation (`roleEntry`;
 `State.entries` is loaded as the highest entry of each role over all runs, `corerun/workflowcore/load.go:536-567`). So
-the entry a move raises (`enterReady`, `Step.lean:242`) is above every entry of an open run or an owe. -/
+the entry a move raises (`enterReady`, `Step.lean:230`) is above every entry of an open run or an owe. -/
 def EntriesBelow (s : State) : Prop :=
   (∀ r ∈ s.openRuns, 0 < r.entry → r.entry ≤ max (highestEntry s.runs r.role) (roleEntry s.entries r.role)) ∧
     ∀ o ∈ s.owed, o.entry ≤ max (highestEntry s.runs o.role) (roleEntry s.entries o.role)
 
 /-- An open run and a run of the generation's runs of the same task, role and positive entry are one run: of the same
-place, in the issue's generation (entries are raised fresh for each role's start, `enterReady`, `Step.lean:242`, and the
+place, in the issue's generation (entries are raised fresh for each role's start, `enterReady`, `Step.lean:230`, and the
 loader reads both from the same run rows, `corerun/workflowcore/load.go:489-533`, `settle_inputs.go:32-93`). -/
 def RunsApart (s : State) : Prop :=
   ∀ r ∈ s.openRuns, ∀ u ∈ s.runs, r.task = u.task → r.role = u.role → r.entry = u.entry → 0 < r.entry →
@@ -319,8 +369,8 @@ def RunsApart (s : State) : Prop :=
 
 /-- No held start is a merge's: every wait for an agent stands at a step that is no merge. The core waits for an agent
 only where `agentBusy` holds (`enter`, `awaitAgent`), and that read is false at a merge (`agentBusyUnder`,
-`Step.lean:186-187`; Go's `agentBusyUnder`, `core/workflow/step.go:464-466` at #10082's head 0d2156a2); the start it keeps names
-the phase of that step (`waitAgent`, `Step.lean:129-139`). The loader reads a held start's phase from the step at the
+`Step.lean:168-169`; Go's `agentBusyUnder`, `core/workflow/step.go:464-466` at #10082's head 0d2156a2); the start it keeps names
+the phase of that step (`waitAgent`, `Step.lean:112-122`). The loader reads a held start's phase from the step at the
 place of a plan row that waits for its agent (`corerun/workflowcore/settle_inputs.go:105-129`), a row only the core's
 wait writes, or, for an open start obligation, from the step at the obligation's place where the obligation's role
 works it (`openedAs`, `settle_inputs.go:173-201`), a place the core's wait opened. With `HeldStart` it gives that no
@@ -344,28 +394,30 @@ def Contract (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-! ## No hold: the holds R29, R41 and R42 forbid (#10082) -/
+/-! ## No hold: the stopped task (R42) -/
 
-/-- No hold the spec forbids stands, and none can start: the tree does not linger (R41), no issue beneath, resting root
-or open Dispatch child holds a retro or a start (R5, R29, R37), and no task or held start is held: `held` (R42),
-`held_for_children` and `awaiting_children` (R29), an agent held by children (R29). The copy still has each of these
-holds. `ProgressHolds.lean` gives, for the linger, each retro hold (beneath, resting root, open child),
-`awaiting_children` and an agent held by children, a state and a fact that leave an open task with no next move, each
-with its control. The task states `held`, `held_for_children` and `awaiting_children` are already outside `Ledger []`
-(`ledger_unheld`), and no write makes them but the engine's holds of a ready task's start, which the split below takes.
-An agent held by children leaves its held start unreleased with nothing holding its agent, which M2 does not read as a
-move (`Blocked`; `agent_held_cx`). A held start held by children
-gives no counterexample on #10082 either: the re-admission, which on b66fed97's model made one its task's only current
-start, ends every wait for an agent and leaves no held start of its generation (`ProgressHolds.lean`,
-`readmit_ends_waits`, `stale_children_excluded`). The proof's
-invariant keeps `NoHolds` (every core event keeps it); the statement does not assume it: `fact_keeps_progress_step`
-(`ProgressFinal.lean`) splits on a hold at the fact's first state or after a write, a `sorry` naming p-core-holds,
-which removes these holds from the copy after the cutover (`ProgressHolds.holds_stalls` reaches it). -/
-def NoHolds (s : State) : Prop :=
-  s.lingers = false ∧ s.beneath = [] ∧ s.resting = [] ∧ s.openChildren = [] ∧
-    (∀ t ∈ s.tasks, t.state ≠ TaskHeld ∧ t.state ≠ TaskHeldForChildren ∧ t.state ≠ TaskAwaitingChildren ∧
-      t.agentHeldByChildren = false) ∧
-    (∀ w ∈ s.agentWaiters, w.childrenHeld = false)
+/-- No task is held. The copy keeps the state `held` (`TaskHeld`) for the owner's stop and the lost role's (LEGION's
+decision of 2026-12-18 15:01Z, `Task.stopCause`): the owner's stop (`StopOwner`, `workflow/plan_stop.go:291`), kept
+until INFRA-3570 p-agents (B) turns a stopped issue into backlog, and the stop of a lost role or model
+(`StopLostRole`, `EngineWrite.stopTask`), kept until p-agents (A); and, by LEGION's ruling of 2026-12-19, for a stop
+whose cause the record does not name (`StopUnknown`), which the loader never guesses from the stop's reason text. The
+seven obsolete holds are gone from the copy (LEGION's decision of 2026-12-17 22:45Z); each is planted as a fault
+against guarantee 5 (`Faults/Hold*.lean`, `NoObsoleteHold.lean`). -/
+def NoHolds (s : State) : Prop := ∀ t ∈ s.tasks, t.state ≠ TaskHeld
+
+/-- No stop the controller cannot move stands: every held task was stopped for a lost role or model, or for a cause
+the record does not establish, and the controller is told of it (M7, `NoticeOwed.stopped`), which is its next move.
+The owner's stop is the one hold this refuses: it has no next move until INFRA-3570 p-agents (B) turns a stopped
+issue into backlog (`ProgressHolds.stopped_no_move`; `held_cx`, controls `lostRole_control` and `unknown_control`).
+The proof's invariant keeps `NoOwnerStop` (every core event and every write the copy models keeps it); the statement
+does not assume it: `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on an owner's stop at the fact's first
+state or after a write, a `sorry` naming plan task t-g1-stop (`ProgressHolds.holds_stalls` reaches it). -/
+def NoOwnerStop (s : State) : Prop := ∀ t ∈ s.tasks, t.state = TaskHeld → MovableStop t
+
+theorem NoOwnerStop.of_noHolds {s : State} (h : NoHolds s) : NoOwnerStop s :=
+  fun t ht hh => absurd hh (h t ht)
+
+instance (s : State) : Decidable (NoOwnerStop s) := by unfold NoOwnerStop; infer_instance
 
 /-! ## What a task carries from one fact to the next -/
 
@@ -385,9 +437,11 @@ def IdleCarried (s : State) (t : Task) : Prop :=
 /-- What each task carries: a state the core writes, a wait it writes, a running task at a step, a passed task or a wait
 for attestation only on a plan that attests (`doneState`, `waitAttestation` is reached through `passAttested` and
 `returnAttested` only where `attests` holds), and the history of an idle task (`IdleCarried`) and of a task waiting
-for its agent (a held start, M2). -/
+for its agent (a held start, M2). A held task carries that it is held and waits for nothing: the stop ends its step's
+wait (`record.Postgres.StopTask`); which stop it is `NoOwnerStop` says, not this. -/
 def Carried (s : State) (t : Task) : Prop :=
-  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone) ∧
+  (t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone ∨
+      t.state = TaskHeld) ∧
     (t.wait = "" ∨ t.state = TaskRunning ∧ (t.wait = WaitAgent ∨ t.wait = WaitJoin ∨ t.wait = WaitAttestation)) ∧
     (t.state = TaskRunning → (stepAt t t.«at»).2 = true ∨ t.«at» = 0 ∧ t.wait = "") ∧
     (t.state = TaskPassed ∨ t.wait = WaitAttestation → s.attests = true) ∧
@@ -397,6 +451,13 @@ def Carried (s : State) (t : Task) : Prop :=
       t.pullMergedIntoIssueBase = true ∨ s.closeHeld = true) ∧
     (Idle t → IdleCarried s t) ∧
     (t.state = TaskRunning → t.wait = WaitAgent → ∃ i, HeldStart s t i)
+
+instance heldStartExists (s : State) (t : Task) : Decidable (∃ i, HeldStart s t i) :=
+  decidable_of_iff (∃ i, i < s.agentWaiters.length ∧ HeldStart s t i)
+    ⟨fun ⟨i, _, h⟩ => ⟨i, h⟩, fun ⟨i, h⟩ => ⟨i, h.1, h⟩⟩
+
+instance (s : State) (t : Task) : Decidable (IdleCarried s t) := by unfold IdleCarried; infer_instance
+instance (s : State) (t : Task) : Decidable (Carried s t) := by unfold Carried; infer_instance
 
 /-- Every task carries what it must, but a running task at a step whose start the fact still owes the core (`P`, task
 and place): the engine hands it later in the same fact. A passed task stands at its line's end whether or not its
@@ -416,11 +477,7 @@ steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/
 task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
 attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
 ascending task order, one per task (the column orders by task; `put` and `forgetRunningAgent` find a task's occupant
-only in such a list). Every occupant, one held for its children too (LEGION 2026-12-18 08:34Z, decision 11): the
-loader drops every running step of the task the children wait holds before it marks a step held for children
-(`record/record_holds.go:341-347`, `besidesChildrenWait`, through `record/store.go:632-638` and
-`corerun/workflowcore/load.go:101-109` at daemon-cutover 3e5132c7), so Go never loads an occupant held for its
-children. -/
+only in such a list). -/
 def Occupants (s : State) : Prop :=
   s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
   ∀ a ∈ s.runningAgents,
@@ -429,7 +486,7 @@ def Occupants (s : State) : Prop :=
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/
-def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occupants s
+def Inv (s : State) : Prop := Contract s ∧ NoOwnerStop s ∧ Ledger [] s ∧ Occupants s
 
 /-! ## The contract on a fact's events
 
@@ -440,13 +497,15 @@ shared module `Fact.lean`. -/
 there (`Events.AwaitAgent`, `corerun/workflowcore/events.go:180-203`: `agentStart` of the line at that place), and the
 engine hands only the start of a step that stands, waiting for nothing (`giveBusyStarts`), or that waits for its agent
 (`adoptWaits`, `events.go:120-160`). It hands no merge's start: a merge never waits for an agent (`agentBusyUnder`,
-`Step.lean:186-187`), so no busy start and no wait of a merge reaches the core. -/
+`Step.lean:168-169`), so no busy start and no wait of a merge reaches the core. -/
 def StartMatches (s : State) (start : Owe) : Prop :=
   start.phase ≠ Merging ∧
   ∀ t ∈ s.tasks, t.id = start.task → t.«at» = start.place →
     t.state = TaskRunning ∧ (t.wait = "" ∨ t.wait = WaitAgent) ∧
     (stepAt t start.place).2 = true ∧ (stepAt t start.place).1.role = start.role ∧
       (stepAt t start.place).1.phase = start.phase ∧ claimOf s t start.place = start.claim
+
+instance (s : State) (o : Owe) : Decidable (StartMatches s o) := by unfold StartMatches; infer_instance
 
 /-- Row 3's wait (INFRA-3570's design row 3; LEGION 2026-12-19 04:37Z keeps it on #10082): the engine refuses the start
 of a step whose role or model the deployment no longer defines (`workflow/core_doors.go:36-37, 252-253`
@@ -461,6 +520,14 @@ def RefusedStart (s : State) (o : Owed) : Prop :=
 
 instance (s : State) (o : Owed) : Decidable (RefusedStart s o) := by unfold RefusedStart; infer_instance
 
+/-- Where the boot's conversion (`convertLegacyMerge`) does not apply to its task and place, each task standing there
+carries what it must. -/
+def ConvertCarried (s : State) (e : Event) : Prop :=
+  convertsLegacyMerge s e.starting = false →
+    ∀ t ∈ s.tasks, t.id = e.starting.task → t.«at» = e.starting.place → Carried s t
+
+instance (s : State) (e : Event) : Decidable (ConvertCarried s e) := by unfold ConvertCarried; infer_instance
+
 /-- The contract on each event a fact applies, read in the state it is applied to. A hand-off is its step's start
 (`corerun/workflowcore/events.go:180-199`); since LEGION's rule of 2026-12-18 08:34Z its free branch ends the task's wait
 (`HandOffEndsWait`), so no exclusion of a stale hand-off remains here. The run of an owed task is open from the
@@ -470,7 +537,11 @@ each task owed to it open, and a report of a role finds the run of each task owe
 (`RefusedStart`): a report of the lost role from another task of the issue, or from an agent that outlived the
 deployment's change, reaches the core while that owe has no run (traced at 0d2156a2: `api/handoff_position.go:290-338`
 needs no open run). The completion route takes a tester's report, and a plan role's, only with the verdict pass or
-fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). -/
+fail (`api/handoff.go:350-363`: `TESTER_VERDICT_REQUIRED`, `STEP_VERDICT_REQUIRED`). The boot's conversion of a task
+left held for its children at its merge (`EventConvertLegacyMerge`) names a task and place where the conversion
+applies (`convertsLegacyMerge`, right after the engine's `releaseLegacyMerge` of that row in the boot's transaction),
+or where every task standing there carries what it must (a later boot's repeat of it, on the tasks the load read): the
+fact owes no start to a task the conversion leaves as it was (`ConvertCarried`). -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect →
@@ -481,7 +552,11 @@ def EventOK (s : State) (e : Event) : Prop :=
     e.report.verdict = VerdictPass ∨ e.report.verdict = VerdictFail) ∧
   (e.kind = EventPullRequest → e.pullRequest.own = true →
     e.pullRequest.pullRequest.state = s.pullRequest.state ∧
-      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase)
+      e.pullRequest.pullRequest.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
+  (e.kind = EventConvertLegacyMerge → ConvertCarried s e)
+
+set_option synthInstance.maxSize 256 in
+instance (s : State) (e : Event) : Decidable (EventOK s e) := by unfold EventOK; infer_instance
 
 /-- The contract on a list of acts, from the state `s` with the starts `P` still owed, the proof's form: each act meets
 `guard` in the state it is applied to; each event meets `EventOK` and mints ids above 0; each write is one of
@@ -494,7 +569,7 @@ def ActsOK (stepFn : State → Event → State × List Effect) (guard : State �
   | s, P, .event e :: acts => guard s (.event e) ∧ EventOK s e ∧ IdsPositive (stepFn s e).2 ∧
       ActsOK stepFn guard final (stepFn s e).1 (pendAfter P e) acts
   | s, P, .write s' :: acts => guard s (.write s') ∧
-    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoHolds s' ∧ Occupants s' ∧
+    (∃ Q R, EngineWrite s s' Q R ∧ Contract s' ∧ NoOwnerStop s' ∧ Occupants s' ∧
       ActsOK stepFn guard final s' ((P ++ Q).filter fun p => p ∉ R) acts)
 
 /-- The contract on the close of a fact, from the state `s` its acts left (`closeFact`, `Fact.lean`), in the order of
@@ -509,8 +584,8 @@ start the fact owes (`P`) carries nothing yet. These states are the close's own,
 task to its first step (`CloseAct.readyMove`) it stands idle at its step with no run and nothing owed until its
 hand-off (a `SettleStart`, then `AwaitAgent`), and after a snapshot that lists it, it holds its agent until then; after
 a `SettleStart`, the start it precedes is owed to the fact until its run's start (`CloseAct.startRun`); and after the
-stop of a lost role or the hold of a start on the issue's children (`CloseAct.stop`, `CloseAct.childrenHold`) a hold
-stands (no `NoHolds`), which the contract on acts refuses and the statement splits on (`ProgressFinal.lean`). At the
+stop of a lost role (`CloseAct.stop`) a held task stands (no `NoHolds`), which the contract on acts refuses and the
+statement splits on (`ProgressFinal.lean`). At the
 `AgentAvailable` and at the close's end no start is owed, and `Inv` holds (`ProgressWhole.close_inv`). -/
 def CloseOK (stepFn : State → Event → State × List Effect) («at» : Core.Time) (mid post : List Act) (s : State) :
     Prop :=
@@ -543,7 +618,7 @@ of a fact leaves a next move for each open task (`Close.CloseProgressKept`, `Pro
 
 /-- The invariant within a fact, the starts `P` still owed: every part of `Inv` but the history of a task whose start
 the fact still owes. -/
-def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger P s ∧ Occupants s
+def InvAt (P : List (String × Int64)) (s : State) : Prop := Contract s ∧ NoOwnerStop s ∧ Ledger P s ∧ Occupants s
 
 /-- An event of the kind `kind` keeps the invariant within a fact, wherever its contract holds. -/
 def EventKeeps (stepFn : State → Event → State × List Effect) (kind : EventKind) : Prop :=
@@ -553,7 +628,7 @@ def EventKeeps (stepFn : State → Event → State × List Effect) (kind : Event
 /-- Each write of the engine keeps the invariant within a fact: the starts it leaves owed are added, the starts it gives
 leave the list. -/
 def WriteKeeps : Prop :=
-  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoHolds s' →
+  ∀ (s s' : State) (P Q R : List (String × Int64)), InvAt P s → EngineWrite s s' Q R → Contract s' → NoOwnerStop s' →
     Occupants s' → InvAt ((P ++ Q).filter fun p => p ∉ R) s'
 
 /-! ## Reading the cases -/
@@ -585,11 +660,12 @@ theorem waitsFor_cases {s : State} {t u : Task} (h : WaitsFor s t u) : u ∈ s.t
   | throughFinished hv h1 h2 _ _ h5 h6 _ h8 h9 h10 h11 =>
     exact Or.inr (Or.inr (Or.inr (Or.inr ⟨_, hv, h1, h2, h5, h6, h8, h9, h10, h11⟩)))
 
-/-- No case holds of a task that neither waits for nothing nor for its agent or a join, whose read is not due and that
-waits for no other task (the decidable test `WaitsForCases` false of every task): the form each refutation of
-progress reads. -/
+/-- No case holds of a task that neither waits for nothing nor for its agent or a join, that is not held for a stop
+the controller can move, whose read is not due and that waits for no other task (the decidable test `WaitsForCases`
+false of every task): the form each refutation of progress reads. -/
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
+    (hS : ¬ (t.state = TaskHeld ∧ MovableStop t))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u) : ¬ NextMove reaches s t := by
   intro h
   cases h with
@@ -599,10 +675,13 @@ theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2
-  | notice _ hn _ => cases hn <;> exact hI ‹Idle t›
+  | notice _ hn _ =>
+    cases hn with
+    | stopped _ hh hm _ _ _ _ _ _ => exact hS ⟨hh, hm⟩
+    | _ => exact hI ‹Idle t›
   | mergeQueued hm => exact hI hm.1
   | needsWait hu _ _ _ _ => exact hI hu.idle
-  | startReady _ hu _ => exact hI hu.idle
+  | startReady hu _ => exact hI hu.idle
 
 end Progress
 end Workflow

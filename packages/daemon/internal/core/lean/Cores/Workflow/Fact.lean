@@ -190,11 +190,10 @@ instance (s s' : State) : Decidable (WaitersReadAgain s s') := by unfold Waiters
 - the merger's completion owed goes with the old generation (`admit/admit.go:2318`);
 - the status becomes `todo` (`:2319`), so whether the issue is in the workflow is read from the phase its carried plan
   puts it in (`record.InWorkflow`, `record/project.go:146-148`; `load.go:86`); the issue roots its own tree (`:2273`),
-  so its owner and what its tree holds of it (the linger, open children, issues beneath, resting roots and the tree's
-  wait) are read anew, and so are the time of its move (`:2355`), the marks told at its generation
-  (`load.go:416-430`), its wait on its open children (cleared at `:2283-2284`, held again on its carried task at
-  `:2467-2483`) and its running steps: the copy leaves these free. It keeps each task's state and children hold as
-  carried;
+  so its owner is read anew, and so are the time of its move (`:2355`), the marks told at its generation
+  (`load.go:416-430`) and its running steps: the copy leaves these free. It keeps each task's state as carried (the
+  tree's linger, children holds, resting roots and wait for the promotion are gone from the copy, LEGION's decision of
+  2026-12-17 22:45Z);
 - every other field is the old state's; whether the plan attests among them, since the run's row goes with the carried
   run to the new generation (`admit/admit.go:2422-2426`, `record.CarryRunRetro`, `record/run_retro.go:344-364`), and
   the loader reads it from that row (`record/plan.go:1049-1050`). -/
@@ -210,11 +209,8 @@ def Readmitted (s s' : State) : Prop :=
         t.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase)) ∧
     WaitersReadAgain s s' ∧
     s' = { s with generation := s'.generation, runs := [], tasks := s'.tasks, mergerOwed := false,
-                  outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, lingers := s'.lingers,
-                  openChildren := s'.openChildren, beneath := s'.beneath, resting := s'.resting,
-                  treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
-                  childrenWait := s'.childrenWait, agentWaiters := s'.agentWaiters,
-                  runningAgents := s'.runningAgents }
+                  outOfWorkflow := s'.outOfWorkflow, owner := s'.owner, movedAt := s'.movedAt, told := s'.told,
+                  agentWaiters := s'.agentWaiters, runningAgents := s'.runningAgents }
 
 /-- The one task the loader reads of a run whose generation holds no plan rows (`corerun/workflowcore/line.go:30-32`,
 `load.go:229-239`): its id "", today's line, place 0 (the issue stands at admitted, no phase of today's line,
@@ -235,21 +231,21 @@ before the run's first step writes its plan (`FirstPlan`; citations at #10082's 
   (`load.go:84-85`), with no run of the generation (`UnreadRules.lean:13-16`) and no attestation of it
   (`load.go:122-126`);
 - the issue stands at admitted (`:2293`), in the workflow (`record.InWorkflow`, `record/project.go:130-148`;
-  `load.go:86`), its wait on its open children cleared (`:2284`) and no merger completion owed (`:2318`); admitted is
+  `load.go:86`), and no merger completion owed (`:2318`); admitted is
   at no step, so no running step is read (`record/record_running.go:113-116`);
 - the held starts are the issue's open start obligations, each of an earlier generation (`WaitersReadAgain`);
 - the owes, the open runs of every generation and the roles' entries are kept (`corerun/workflowcore/owed.go`,
-  `settle_inputs.go:32-46`, `load.go:116`), and so are the last effect id and when the issue last waited on its
-  children; everything else (its tree and what the tree holds of it, its rows, which the generation clear folds,
+  `settle_inputs.go:32-46`, `load.go:116`), and so is the last effect id; everything else (its tree and what the tree
+  holds of it, its rows, which the generation clear folds,
   `:2500`, its pull requests, the marks told, the move's time) the copy leaves free.
 The engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then `engineMove`). -/
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
     s'.evidence = [] ∧ s'.attests = false ∧ s'.planRoles = [] ∧ s'.outOfWorkflow = false ∧
-    s'.childrenWait = default ∧ s'.mergerOwed = false ∧ s'.runningAgents = [] ∧
+    s'.mergerOwed = false ∧ s'.runningAgents = [] ∧
     WaitersReadAgain s s' ∧
     s'.issue = s.issue ∧ s'.owed = s.owed ∧ s'.openRuns = s.openRuns ∧ s'.entries = s.entries ∧
-    s'.lastEffect = s.lastEffect ∧ s'.childrenWaitedAt = s.childrenWaitedAt ∧ s'.applied = s.applied ∧
+    s'.lastEffect = s.lastEffect ∧ s'.applied = s.applied ∧
     s'.runningAgentsKnown = s.runningAgentsKnown
 
 /-- The first step's write of a run's plan where its generation holds none (`workflow/plan.go:158-190`
@@ -257,14 +253,14 @@ def ReadmittedFresh (s s' : State) : Prop :=
 #10082's head 0d2156a2): the owner's newest plan of another generation, carried without `carried` (`plan.go:184-187`;
 `record/plan.go:1554-1556`: each task waiting, its runtime state cleared), or the project's default steps
 (`plan.go:166-183`, `defaultRows`). The loader reads each task running at place 0 waiting for nothing
-(`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its agent held by no children (`load.go:96-98`), its id,
+(`corerun/workflowcore/line.go:203-224`, `place` `:78-90`), its id,
 line and needs the plan's: it has not started. The plan's roles, and the rows and runs read along its lines, are the
 plan's; nothing else of the state changes (whether the run attests is its run row's, `record/plan.go:1049-1050`, which
 the run's first start writes, `runStarted`). The write owes no start: the gate's opening then starts
 each task whose needs are done (`engine_phase_start.go:441`, `startReady`, `workflow/tasks.go:96-105`), each the
-engine's move (`engineMove`), and none where the tree lingers or the issue left admitted (`:438-440`). -/
+engine's move (`engineMove`), and none where the issue left admitted (`:438-440`). -/
 def FirstPlan (s s' : State) : Prop :=
-  (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t ∧ t.agentHeldByChildren = false) ∧
+  (∀ t ∈ s.tasks, t.id = "") ∧ (∀ t ∈ s'.tasks, Unstarted t) ∧
     s' = { s with tasks := s'.tasks, planRoles := s'.planRoles, rows := s'.rows, runs := s'.runs }
 
 /-- The line of a task that merges, as its run walks the retro beside the merge (`corerun/workflowcore/line.go:38-42`,
@@ -389,16 +385,10 @@ def mergeForwarded (s : State) (i : Nat) (pm tm : MergeForward) : State :=
   { s with pullRequest := { s.pullRequest with mergeForward := pm },
            tasks := s.tasks.set i { (s.tasks.getD i default) with pullMergeForward := tm } }
 
-/-- `s` with its task at `i` moved to its first step, its start held by the issue's wait on its children `cw`, begun at
-`since`, and the merge forward of its pull request written as `mf` (`EngineWrite.childrenHold`). -/
-def childrenHeld (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) : State :=
-  { (withTask s i { (s.tasks.getD i default) with «at» := 1, state := TaskAwaitingChildren, pullMergeForward := mf })
-    with childrenWait := cw, childrenWaitedAt := since }
-
 /-- A task state the loader gives outside a hold: running, passed, verifying or done. The loader maps each record
 state of a task to one of the core's states (`corerun/workflowcore/line.go:191-224`: waiting and running to running,
-passed, verifying, done and left to done, and the holds), and `NoHolds` excludes the holds; no record state loads as
-another (`""` is no state the loader writes). -/
+passed, verifying, done and left to done, and a stop to held), and `NoHolds` excludes the stop; no record state loads
+as another (`""` is no state the loader writes). -/
 def LoadedState (t : Task) : Prop :=
   t.state = TaskRunning ∨ t.state = TaskPassed ∨ t.state = TaskVerifying ∨ t.state = TaskDone
 
@@ -418,10 +408,11 @@ gives.
 models (its rows G1-G31: the close hold, the engine's attestations, told marks, the waits it sets, sign-off rows,
 re-plans, new runs, tree clears, ...) and constructors to widen (W1-W5); and #10082's engine review handler is modelled
 only by its after-cutover pull request. The writes the close makes are modelled (the move time, a ready task's start
-waiting for its join and its join attempt, the clear of a role's handoff, the stop of a lost role, the hold of a start on
-the issue's children: `moved`, `readyJoin`, `clearHandoff`, `stopTask`, `childrenHold`; G1On10082's close trace,
-2026-12-19). The other writes are the constructors `unlisted` and `reviewWrite`, which admit any state: the guarantee
-covers them, and each step of its proof that reads one is a `sorry` naming the gap (`ProgressWrites.lean`). -/
+waiting for its join and its join attempt, the clear of a role's handoff, the stop of a lost role: `moved`, `readyJoin`,
+`clearHandoff`, `stopTask`; G1On10082's close trace, 2026-12-19; the hold of a start on the issue's children went with
+the obsolete holds, LEGION's decision of 2026-12-17 22:45Z). The other writes are the constructors `unlisted` and
+`reviewWrite`, which admit any state: the guarantee covers them, and each step of its proof that reads one is a `sorry`
+naming the gap (`ProgressWrites.lean`). -/
 inductive EngineWrite : State → State → List (String × Int64) → List (String × Int64) → Prop
   /-- The answer of a read the core asked (`read_attestations`), as the engine's guard takes it (`ReadAnswerOK`,
   `workflow/attestation.go:634-690` `attestationJoined` at 0d2156a2): the outbox reads GitHub
@@ -526,8 +517,7 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       EngineWrite s (withTask s i (joinWaiting (s.tasks.getD i default))) [] []
   /-- The move time a move writes, which only moves forward (`record.MarkIssueMoved`,
   `record/store_issue_writes.go:184-185` at #10082's head 0d2156a2) and which the loader reads (`MovedAt`,
-  `corerun/workflowcore/load.go:85`): `arrive`'s (`workflow/engine_transition.go:459`) and the children wait's
-  (`workflow/awaiting_children.go:247`). -/
+  `corerun/workflowcore/load.go:85`): `arrive`'s (`workflow/engine_transition.go:459`). -/
   | moved (s : State) (m : Core.Time) : s.movedAt ≤ m → EngineWrite s { s with movedAt := m } [] []
   /-- The clear of the handoff the role of the task `id` reported for the step its start begins again (`clearHandoff`,
   `workflow/effects_handoffs.go:14-85` at #10082's head 0d2156a2; `HandoffCleared`), whose rows and linked pull requests
@@ -537,18 +527,35 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- The stop of a ready task whose first step's role the deployment no longer defines (`stopLostRole`,
   `workflow/engine_phase_start.go:454`, from `startReady`, `workflow/tasks.go:145-153`, at #10082's head 0d2156a2):
   `record.StopTask` writes the task stopped at its place, its step waiting for nothing (`record/plan.go:1715-1734`),
-  which the loader reads as held (`corerun/workflowcore/line.go:209-210`). A hold: no state it leaves meets `NoHolds`. -/
+  which the loader reads as held with the lost role's cause (`corerun/workflowcore/line.go:209-210`, `StopLostRole`).
+  A hold: no state it leaves meets `NoHolds`. -/
   | stopTask (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }) [] []
-  /-- The hold of a ready task's first start on the issue's open Dispatch children (`holdFirstStep`,
-  `workflow/tasks.go:170-183, 224-255` at #10082's head 0d2156a2): the task moves to its first step, running (`moveTask`,
-  `:237`), the issue's wait on its children holds that start (`awaitChildren`, `workflow/awaiting_children.go:182-249`:
-  the wait and the moment it began, which the loader reads, `corerun/workflowcore/load.go:86-89`), so the loader reads
-  the task as awaiting its children (`line.go:221-222`), and the merge forward of its pull request is dropped
-  (`awaiting_children.go:255-263`). A hold: no state it leaves meets `NoHolds`. -/
-  | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
-      i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      EngineWrite s (childrenHeld s i cw since mf) [] []
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "",
+                                                                   stopCause := StopLostRole }) [] []
+  /-- The boot's release of a task that a release before INFRA-3570's hold removal left held for its children at its
+  merge. The record row is `plan_tasks` `state = 'held'`, `hold_reason = 'children'`, `running_kind = 'merge'`, the
+  one row shape migration `20261219223719_children_holds` leaves. The loader reads such a row while it is unconverted
+  as held, of an unknown stop cause (`StopUnknown`; LEGION and Main, 2026-12-20). The engine writes the row running at
+  the same place, its step waiting for nothing, in the boot's transaction. That transaction then applies
+  `EventConvertLegacyMerge` of that task and place, which gives the start the write leaves to the fact (`pendAfter`).
+  Shaped as `CloseAct.readyMove`: one task's state written, nothing else. Its premises are the record's, as the engine
+  selects the row: the loader reads the row held with the unknown cause at its merge step, and the selection takes
+  only such rows of the issue's current generation. The core's state cannot tell this row from another stop of
+  unknown cause, so the engine's selection backs that (G1HOChildren's loader guard and its idempotent per-row boot
+  test). -/
+  | releaseLegacyMerge (s : State) (i : Nat) : i < s.tasks.length →
+      (s.tasks.getD i default).state = TaskHeld → (s.tasks.getD i default).stopCause = StopUnknown →
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).2 = true →
+      (stepAt (s.tasks.getD i default) (s.tasks.getD i default).«at»).1.phase = Merging →
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with state := TaskRunning, wait := "", stopCause := "" })
+        [((s.tasks.getD i default).id, (s.tasks.getD i default).«at»)] []
+  /-- The todo that finds a stopped task's role gone keeps the stop and writes the lost role's cause
+  (`keepLostStop`, `workflow/engine_phase_start.go:478-501`): the held task stays held, waiting for nothing, and its
+  cause becomes `StopLostRole`; the controller is told once, where the recorded cause was not already the lost
+  role's (G1HOHeld's `workflow/lost_role_controller_test.go`). Nothing else of the task changes. -/
+  | keepLostStop (s : State) (i : Nat) : i < s.tasks.length → (s.tasks.getD i default).state = TaskHeld →
+      (s.tasks.getD i default).wait = "" →
+      EngineWrite s (withTask s i { (s.tasks.getD i default) with stopCause := StopLostRole }) [] []
   /-- A write of #10082's engine review handler (`Engine.review`, `workflow/review.go`, and its round settles): its
   model is the after-cutover pull request's (SHARED, the classification's row "Review handler: HANDOFF_HEAD_REQUIRED,
   the unstood rejoin, completion time max(t, 1)"; p-after-cutover's "the review handler as an engine write"), so this
@@ -576,10 +583,13 @@ def runActs (stepFn : State → Event → State × List Effect) (s : State) (act
 
 /-- The starts a fact still owes the core after the event `e`: a hand-off (`AwaitAgent`) gives the start of its task and
 place; a `SettleStart` ends the run of its place before the start it precedes in the same fact, which the engine's
-`StartRun` gives (`workflow/steps.go:344-369`, `corerun/workflowcore/events.go:89-116`). -/
+`StartRun` gives (`workflow/steps.go:344-369`, `corerun/workflowcore/events.go:89-116`); the boot's conversion of a task
+left held for its children at its merge (`EventConvertLegacyMerge`) gives the start its release left
+(`EngineWrite.releaseLegacyMerge`). -/
 def pendAfter (P : List (String × Int64)) (e : Event) : List (String × Int64) :=
   if e.kind = EventAwaitAgent then P.filter fun p => !(p.1 == e.agentStart.task && p.2 == e.agentStart.place)
   else if e.kind = EventSettleStart then P ++ [(e.starting.task, e.starting.place)]
+  else if e.kind = EventConvertLegacyMerge then P.filter fun p => !(p.1 == e.starting.task && p.2 == e.starting.place)
   else P
 
 /-- An act the engine makes inside the close of a fact (`closeFact`), at #10082's head 0d2156a2, before the close's
@@ -646,11 +656,8 @@ inductive CloseAct : State → Act → Prop
       CloseAct s (.write (mergeForwarded s i pm tm))
   /-- The stop of a ready task whose first step's role is lost (`EngineWrite.stopTask`): a hold. -/
   | stop (s : State) (i : Nat) : i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "" }))
-  /-- The hold of a ready task's first start on the issue's open children (`EngineWrite.childrenHold`): a hold. -/
-  | childrenHold (s : State) (i : Nat) (cw : ChildrenWait) (since : Core.Time) (mf : MergeForward) :
-      i < s.tasks.length → Unstarted (s.tasks.getD i default) →
-      CloseAct s (.write (childrenHeld s i cw since mf))
+      CloseAct s (.write (withTask s i { (s.tasks.getD i default) with state := TaskHeld, wait := "",
+                                                                        stopCause := StopLostRole }))
   /-- The hand-off of a start the fact queued (`Events.Start`, `corerun/workflowcore/events.go:156-192`, from
   `giveStarts`, `workflow/run_end.go:352`): the core's `AwaitAgent`, which holds the start where its agent is busy and
   owes it where it is free. -/

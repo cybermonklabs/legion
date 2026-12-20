@@ -406,7 +406,7 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
       rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩
       · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep)
       · exact NextMove.join hs' hw'
-    · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
+    · obtain ⟨hji, hg, hinv, hf, hrun, -⟩ := hj
       obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
       obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf
       have : u = s.tasks.getD (taskIndex s.tasks (s.agentWaiters.getD j default).task).1 default :=
@@ -417,24 +417,32 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
         refine hI.1.2.2.2.2.2.1 _ ?_
         simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hjl, Option.getD_some]
         exact List.getElem_mem hjl
-      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv, hch⟩
+      exact ih j hji _ hm hrun hwait ⟨hjl, hid.symm, hat.symm, hg, hep, hinv⟩
 
 /-! ## A task that neither attests nor has yet to start -/
 
 /-- An open task that neither attests nor has yet to start has a next move without reading any other task's move but
-through M2: it waits for nothing at a step, for its agent, or for a join. -/
+through M2: it is held for a stop the controller can move (M7, the controller's notice), or it waits for nothing at a
+step, for its agent, or for a join. -/
 theorem free_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Excluded s)
     (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) {t : Task} (ht : t ∈ s.tasks)
     (hF : Finished t = false) (hA : ¬ Attesting t) (hU : ¬ Unstarted t) : NextMove reaches s t := by
   obtain ⟨hst, hwt, -, -, -, -, -, -, hheld⟩ := carried_of_inv hI ht
+  by_cases hH : t.state = TaskHeld
+  · -- M7: the task is held for a lost role or model, or for a cause the record does not establish, and the
+    -- controller is told (`NoticeOwed.stopped`), whose move it is.
+    have hn : NoticeOwed s t (stoppedNotice t) :=
+      NoticeOwed.stopped ht hH (hI.2.1 t ht hH) rfl rfl rfl rfl rfl rfl
+    exact NextMove.notice _ hn (hR _ _ hn)
   have hrun : t.state = TaskRunning := by
-    rcases hst with h | h | h | h
+    rcases hst with h | h | h | h | h
     · exact h
     · exact absurd (Or.inl h) hA
     · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
       rw [hF] at this; exact absurd this (by decide)
     · have : Finished t = true := by simp [Finished, inputDone, isDone, h]
       rw [hF] at this; exact absurd this (by decide)
+    · exact absurd h hH
   rcases hwt with h | ⟨-, h | h | h⟩
   · exact idle_direct hI hC hR ht ⟨hrun, h⟩ hU
   · obtain ⟨i, hi⟩ := hheld hrun h
@@ -624,7 +632,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         · exact free_next hI hC hR hB hu huF hau huu
     rcases hb with hun | ⟨hrun, hwt, hmt⟩
     · by_cases hall : ∀ m ∈ t.needs, ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u
-      · exact NextMove.startReady hI.2.1.1 hun hall
+      · exact NextMove.startReady hun hall
       · obtain ⟨m, hm, hno⟩ : ∃ m ∈ t.needs, ¬ ∃ u ∈ s.tasks, u.id = m ∧ NeedDone s u :=
           Classical.byContradiction fun h => hall fun m hm =>
             Classical.byContradiction fun hno => h ⟨m, hm, hno⟩
