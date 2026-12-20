@@ -3100,6 +3100,28 @@ func TestLean_Witnesses_UnstoodReentry_onMain_rejoins(t *testing.T) {
 	witnessesUnstoodReentry.Check(t, "Workflow.Witnesses.UnstoodReentry.onMain_rejoins")
 }
 
+var witnessesUnstoodSamePhase = leanlink.NewTheorems("../../lean", "Cores.Workflow.Witnesses.UnstoodSamePhase",
+	"Workflow.Witnesses.UnstoodSamePhase.report_reaches",
+	"Workflow.Witnesses.UnstoodSamePhase.qa_reports_control",
+	"Workflow.Witnesses.UnstoodSamePhase.noRunRole_reaches",
+	"Workflow.Witnesses.UnstoodSamePhase.samePhase_stalls")
+
+func TestLean_Witnesses_UnstoodSamePhase_report_reaches(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.report_reaches")
+}
+
+func TestLean_Witnesses_UnstoodSamePhase_qa_reports_control(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.qa_reports_control")
+}
+
+func TestLean_Witnesses_UnstoodSamePhase_noRunRole_reaches(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.noRunRole_reaches")
+}
+
+func TestLean_Witnesses_UnstoodSamePhase_samePhase_stalls(t *testing.T) {
+	witnessesUnstoodSamePhase.Check(t, "Workflow.Witnesses.UnstoodSamePhase.samePhase_stalls")
+}
+
 var faultsUnstoodWaits = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.UnstoodWaits",
 	"Workflow.Faults.UnstoodWaits.rule",
 	"Workflow.Faults.UnstoodWaits.controls",

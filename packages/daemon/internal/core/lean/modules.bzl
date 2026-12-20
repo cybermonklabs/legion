@@ -665,6 +665,7 @@ MODULES = {
         "Cores.Workflow.Witnesses.StationaryMove",
         "Cores.Workflow.Witnesses.UnreadReturn",
         "Cores.Workflow.Witnesses.UnstoodReentry",
+        "Cores.Workflow.Witnesses.UnstoodSamePhase",
         "Cores.Workflow.Words",
     ],
     "Cores.Workflow.AgentWaitRules": [
@@ -1719,6 +1720,9 @@ MODULES = {
     "Cores.Workflow.Witnesses.UnstoodReentry": [
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.UnstoodRules",
+    ],
+    "Cores.Workflow.Witnesses.UnstoodSamePhase": [
+        "Cores.Workflow.ProgressStalls",
     ],
     "Cores.Workflow.Witnesses.WorkStandsGap": [
         "Cores.Workflow.SettleAttest",

@@ -8391,6 +8391,26 @@
       "test": "TestLean_Witnesses_UnstoodReentry_onMain_rejoins"
     },
     {
+      "name": "Workflow.Witnesses.UnstoodSamePhase.report_reaches",
+      "module": "Cores.Workflow.Witnesses.UnstoodSamePhase",
+      "test": "TestLean_Witnesses_UnstoodSamePhase_report_reaches"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodSamePhase.qa_reports_control",
+      "module": "Cores.Workflow.Witnesses.UnstoodSamePhase",
+      "test": "TestLean_Witnesses_UnstoodSamePhase_qa_reports_control"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodSamePhase.noRunRole_reaches",
+      "module": "Cores.Workflow.Witnesses.UnstoodSamePhase",
+      "test": "TestLean_Witnesses_UnstoodSamePhase_noRunRole_reaches"
+    },
+    {
+      "name": "Workflow.Witnesses.UnstoodSamePhase.samePhase_stalls",
+      "module": "Cores.Workflow.Witnesses.UnstoodSamePhase",
+      "test": "TestLean_Witnesses_UnstoodSamePhase_samePhase_stalls"
+    },
+    {
       "name": "Workflow.Faults.UnstoodWaits.rule",
       "module": "Cores.Workflow.Faults.UnstoodWaits",
       "test": "TestLean_Faults_UnstoodWaits_rule"
