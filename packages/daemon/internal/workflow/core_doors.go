@@ -253,8 +253,10 @@ func (e *Engine) TellCloseHolds(ctx context.Context, tx pgx.Tx, issue record.Iss
 // take of a merge already made. It enters place and no other: the move's own place is the core's.
 // The end of the run the task left is the core's too (its end_step): arrive's naming of that end
 // is put back as the core left it. handoff is the report of the step that ended, movedBack whether
-// the move went back and reason its reason; agentWaitSince is StartStep's. The core tells the move's
-// notices itself, so the move tells none. It answers whether it started the step: where the
+// the move went back and reason its reason; agentWaitSince is StartStep's. A move on the reviewer's
+// approval binds the issue's slot to that approval where the slot rule binds past the review, as the
+// engine's move on an approved round did (bindApproval). The core tells the move's notices itself,
+// so the move tells none. It answers whether it started the step: where the
 // deployment no longer defines the role or model of the step at place, the move stands and nothing
 // of the step's start runs (refuseLostStart), so its obligation stays open.
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,
@@ -269,6 +271,11 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		return false, err
 	}
 	pull := startPullFrom(s, pr)
+	if coreTrigger(handoff, movedBack) == TriggerReviewApproved {
+		if err := e.bindApproval(ctx, tx, &s, pr, handoff); err != nil {
+			return false, err
+		}
+	}
 	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return false, err
