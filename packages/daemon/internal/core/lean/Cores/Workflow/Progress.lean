@@ -459,21 +459,35 @@ def ApprovalsHeaded (s : State) : Prop :=
 
 instance (s : State) : Decidable (ApprovalsHeaded s) := by unfold ApprovalsHeaded; infer_instance
 
+/-- The recorded own pull request, when merged, names a head (LEGION 2026-12-20 14:12:38Z). There is no intake check;
+the engine keeps the recorded head when a merge event names none (`workflow/pullrequest.go:1001-1006` at main c2d56297),
+pinned by `TestAMergeThatNamesNoHeadMergesAtTheHeadTheRecordHolds` on branch infra-6532/headless-approval-main. -/
+def MergedPullHeaded (s : State) : Prop :=
+  s.pullRequest.state = PullRequestMerged → s.pullRequest.head ≠ ""
+
+instance (s : State) : Decidable (MergedPullHeaded s) := by unfold MergedPullHeaded; infer_instance
+
+/-- `MergedPullHeaded` carries forward where a state keeps the recorded pull request's state and head. -/
+theorem mergedPullHeaded_of_eq {a b : State} (h : MergedPullHeaded a)
+    (hs : b.pullRequest.state = a.pullRequest.state) (hh : b.pullRequest.head = a.pullRequest.head) :
+    MergedPullHeaded b := fun hm => hh ▸ h (hs ▸ hm)
+
 /-- The loader's contract on every state an event reads (README, "The input's contracts"): distinct task ids
 (`plan.FromBlocks`, `plan_tasks`' key), implementation only at a step place and lines bounded (`Rows.Contract`), the
 running steps known (`corerun/workflowcore/load.go:99-107`), effect ids not below 0 (the store's `check (id > 0)`), the
 plan's needs acyclic and one merge, and every wait for an agent the core's own (its `Episode` the `await_agent` that
 opened it, never 0: the loader skips a row whose mark names no open obligation,
 `corerun/workflowcore/settle_inputs.go:99-157`, and `adoptWaits` hands the core every other wait,
-`corerun/workflowcore/events.go:126-160`), and every need naming a task of the plan (`plan.Validate` refuses a `needs`
-word that names no task, `plan/validate.go:179, 240`), and the runs the core reads (`RunsCurrent.lean`, LEGION
+`corerun/workflowcore/events.go:126-160`), the recorded own pull request, when merged, naming a head
+(`MergedPullHeaded`), and every need naming a task of the plan (`plan.Validate` refuses a `needs` word that names no
+task, `plan/validate.go:179, 240`), and the runs the core reads (`RunsCurrent.lean`, LEGION
 2026-12-20 12:05:09Z): each open run of the generation of its step's role (`RunRolesAtSteps`), a role's positive entry
 of one run (`EntriesApart`), the generation above 0 (`GenerationAbove`), one open run of a task, place and role in the
 generation (`OpenRunsApart`), and every task of a plan named (`NamedTasks`, pending LEGION). -/
 def Contract (s : State) : Prop :=
   Rows.Contract s ∧ s.runningAgentsKnown = true ∧ 0 ≤ s.lastEffect ∧ NeedsAcyclic s ∧ OneMerge s ∧
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧ EntriesBelow s ∧ RunsApart s ∧
-    (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧
+    MergedPullHeaded s ∧ (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n) ∧
     RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s
 
 /-! ## The exclusion: the holds R29, R41 and R42 forbid (#10082) -/
@@ -558,7 +572,11 @@ def Inv (s : State) : Prop := Contract s ∧ NoHolds s ∧ Ledger [] s ∧ Occup
 `OpenRunCurrent`, which no core event keeps (`RunsCurrentFindings.lean`). -/
 theorem inv_runs {s : State} (h : Inv s) :
     RunRolesAtSteps s ∧ EntriesApart s ∧ GenerationAbove s ∧ OpenRunsApart s ∧ NamedTasks s :=
-  h.1.2.2.2.2.2.2.2.2.2.2
+  h.1.2.2.2.2.2.2.2.2.2.2.2
+
+/-- `Inv` gives that the recorded own pull request, when merged, names a head (`MergedPullHeaded`). -/
+theorem mergedPullHeaded_of_inv {s : State} (h : Inv s) : MergedPullHeaded s :=
+  h.1.2.2.2.2.2.2.2.2.2.1
 
 /-! ## The contract on a fact's events
 
@@ -594,7 +612,11 @@ same fact, `workflow/pullrequest.go:437` then `:522`), or, at a task that stands
 before it does not carry (`KeepsBranchMerge`). A merge elsewhere at the merge comes only through that write, after
 which the event carries the record's pull request. An event that newly merged it elsewhere would leave the task idle at
 its merge outside `Carried` (a task at its merge step with its merge run open, and that event: `atMergePull` moves
-nothing; checked by decide +kernel when the clause was set, 2026-12-19). -/
+nothing; checked by decide +kernel when the clause was set, 2026-12-19). An own pull request's event that carries a
+merged pull request names a head (LEGION 2026-12-20 14:12:38Z): no intake check refuses a merge that names none, but the
+engine keeps the recorded head when a merge event names none (`workflow/pullrequest.go:1001-1006` at main c2d56297),
+pinned by `TestAMergeThatNamesNoHeadMergesAtTheHeadTheRecordHolds` on branch infra-6532/headless-approval-main; so the
+recorded pull request keeps `MergedPullHeaded`. -/
 def EventOK (s : State) (e : Event) : Prop :=
   (e.kind = EventAwaitAgent → StartMatches s e.agentStart) ∧
   (e.kind = EventDelivered → ∀ o ∈ s.owed, o.effect = e.effect → OweRunOpen s o) ∧
@@ -607,7 +629,9 @@ def EventOK (s : State) (e : Event) : Prop :=
       ((taskIndex s.tasks e.pullRequest.task).2 &&
           standing (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) == Merging) = true ∧
         (e.pullRequest.pullRequest.state = PullRequestOpen ∨
-          e.pullRequest.pullRequest.state = PullRequestMerged ∧ e.pullRequest.pullRequest.mergedIntoIssueBase = true))
+          e.pullRequest.pullRequest.state = PullRequestMerged ∧ e.pullRequest.pullRequest.mergedIntoIssueBase = true)) ∧
+  (e.kind = EventPullRequest → e.pullRequest.own = true → e.pullRequest.pullRequest.state = PullRequestMerged →
+    e.pullRequest.pullRequest.head ≠ "")
 
 set_option synthInstance.maxHeartbeats 400000 in
 set_option synthInstance.maxSize 1024 in

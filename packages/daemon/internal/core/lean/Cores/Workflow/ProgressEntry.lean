@@ -209,7 +209,8 @@ theorem mem_of_view {a b : List Task} (h : b.map view = a.map view) {t : Task} (
   have : view t ∈ a.map view := by rw [← h]; exact List.mem_map_of_mem ht
   simpa using this
 
-/-- `b` agrees with `a` on every field the invariant reads, but the counter. -/
+/-- `b` agrees with `a` on every field the invariant reads, but the counter and the recorded pull request's head, of
+which it keeps `MergedPullHeaded`. -/
 structure Same (a b : State) : Prop where
   tasks : b.tasks.map view = a.tasks.map view
   owed : b.owed = a.owed
@@ -229,15 +230,16 @@ structure Same (a b : State) : Prop where
   children : b.openChildren = a.openChildren
   runs : b.runs = a.runs
   entries : b.entries = a.entries
+  mergedHead : MergedPullHeaded a → MergedPullHeaded b
 
 theorem Same.refl (a : State) : Same a a :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun h => h⟩
 
 theorem Same.trans {a b c : State} (h1 : Same a b) (h2 : Same b c) : Same a c :=
   ⟨h2.1.trans h1.1, h2.2.trans h1.2, h2.3.trans h1.3, h2.4.trans h1.4, h2.5.trans h1.5, h2.6.trans h1.6,
     h2.7.trans h1.7, h2.8.trans h1.8, h2.9.trans h1.9, h2.10.trans h1.10, h2.11.trans h1.11, h2.12.trans h1.12,
     h2.13.trans h1.13, h2.14.trans h1.14, h2.15.trans h1.15, h2.16.trans h1.16, h2.17.trans h1.17,
-    h2.18.trans h1.18⟩
+    h2.18.trans h1.18, fun x => h2.19 (h1.19 x)⟩
 
 /-- A held start's validity reads, of the state, its generation, the owner's architect and the view of the task of the
 wait's id. -/
@@ -471,21 +473,25 @@ theorem Contract0.parts {s : State} (h : Contract0 s) :
     TasksContract s ∧ s.runningAgentsKnown = true ∧ (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ OwesApart s ∧
       EntriesBelow s ∧ RunsApart s := by
   unfold Contract0 Contract at h
-  obtain ⟨h1, h2, -, h4, h5, h6, h7, h8, h9, h10, -⟩ := h
+  obtain ⟨h1, h2, -, h4, h5, h6, h7, h8, h9, -, h10, -⟩ := h
   exact ⟨⟨h1, h4, h5, h10⟩, h2, h6, h7, h8, h9⟩
 
 /-- The run clauses of `Contract0`. -/
 theorem Contract0.runs {s : State} (h : Contract0 s) : RunsContract s := by
   unfold Contract0 Contract at h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, h11⟩ := h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, h11⟩ := h
   exact h11
+
+theorem Contract0.mergedHead {s : State} (h : Contract0 s) : MergedPullHeaded s := by
+  unfold Contract0 Contract at h
+  exact h.2.2.2.2.2.2.2.2.2.1
 
 theorem contract0_mk {s : State} (h1 : TasksContract s) (h2 : s.runningAgentsKnown = true)
     (h6 : ∀ w ∈ s.agentWaiters, w.episode ≠ 0) (h7 : OwesApart s) (h8 : EntriesBelow s) (h9 : RunsApart s)
-    (hR : RunsContract s) : Contract0 s := by
+    (hmh : MergedPullHeaded s) (hR : RunsContract s) : Contract0 s := by
   unfold Contract0 Contract
   obtain ⟨h1, h4, h5, h10⟩ := h1
-  exact ⟨h1, h2, Int64.le_refl 0, h4, h5, h6, h7, h8, h9, h10, hR⟩
+  exact ⟨h1, h2, Int64.le_refl 0, h4, h5, h6, h7, h8, h9, hmh, h10, hR⟩
 
 theorem Contract0.nodup {s : State} (h : Contract0 s) : (s.tasks.map (·.id)).Nodup := h.parts.1.1.1
 theorem Contract0.episodes {s : State} (h : Contract0 s) : ∀ w ∈ s.agentWaiters, w.episode ≠ 0 := h.parts.2.2.1
@@ -544,23 +550,25 @@ theorem runsContract_eq {a b : State} (h : RunsContract a) (ht : b.tasks.map key
 contract's other parts are given. -/
 theorem contract0_key {a b : State} (h : Contract0 a) (ht : b.tasks.map key3 = a.tasks.map key3)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
-    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (hR : RunsContract b) : Contract0 b := by
+    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (hmh : MergedPullHeaded b) (hR : RunsContract b) :
+    Contract0 b := by
   obtain ⟨h1, h2, -⟩ := h.parts
-  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 hR
+  exact contract0_mk (tasksContract_key ht h1) (hk ▸ h2) h6 h7 h8 h9 hmh hR
 
 theorem contract0_tasks {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (h6 : ∀ w ∈ b.agentWaiters, w.episode ≠ 0)
-    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (hR : RunsContract b) : Contract0 b :=
-  contract0_key h (key_of_view ht) hk h6 h7 h8 h9 hR
+    (h7 : OwesApart b) (h8 : EntriesBelow b) (h9 : RunsApart b) (hmh : MergedPullHeaded b) (hR : RunsContract b) :
+    Contract0 b :=
+  contract0_key h (key_of_view ht) hk h6 h7 h8 h9 hmh hR
 
 /-- `Contract0` reads the tasks' views, the running steps' flag, the waits, the owed starts, the open runs, the
 generation, the runs and the entries. -/
 theorem contract0_of {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.tasks.map view)
     (hk : b.runningAgentsKnown = a.runningAgentsKnown) (hw : b.agentWaiters = a.agentWaiters) (ho : b.owed = a.owed)
     (hr : b.openRuns = a.openRuns) (hg : b.generation = a.generation) (hu : b.runs = a.runs)
-    (he : b.entries = a.entries) : Contract0 b := by
+    (he : b.entries = a.entries) (hmh : MergedPullHeaded b) : Contract0 b := by
   obtain ⟨-, -, h6, h7, h8, h9⟩ := h.parts
-  refine contract0_tasks h ht hk (hw ▸ h6) ?_ ?_ ?_
+  refine contract0_tasks h ht hk (hw ▸ h6) ?_ ?_ ?_ hmh
     (runsContract_eq h.runs (key_of_view ht) (fun o ho => by rw [← hr]; exact ho) hg hu)
   · unfold OwesApart at h7 ⊢; rw [ho, hr, hg]; exact h7
   · unfold EntriesBelow at h8 ⊢; rw [ho, hr, hu, he]; exact h8
@@ -568,7 +576,7 @@ theorem contract0_of {a b : State} (h : Contract0 a) (ht : b.tasks.map view = a.
 
 theorem core_same {P : List (String × Int64)} {a b : State} (hS : Same a b) (h : Core P a) : Core P b where
   contract := contract0_of h.contract hS.tasks hS.known hS.waiters hS.owed hS.openRuns hS.generation hS.runs
-    hS.entries
+    hS.entries (hS.mergedHead h.contract.mergedHead)
   noHolds := noHolds_tasks hS.tasks hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds
   ledger := ledger_same hS.l h.ledger
   occupants := occupants_tasks hS.tasks hS.running h.occupants
@@ -592,7 +600,7 @@ theorem Keeps.fr {P : List (String × Int64)} {a b : Stepping} (h : Keeps P a) (
 
 /-- Every field of `Same` holds by `rfl`. -/
 macro "same_rfl" : tactic =>
-  `(tactic| exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩)
+  `(tactic| exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun h => h⟩)
 
 theorem fr_emit (a : Stepping) (e : Effect) : Fr a (emit a e).2 := ⟨by same_rfl, grows_emit a e⟩
 
@@ -648,7 +656,7 @@ theorem map_view_set {l : List Task} {i : Nat} {x : Task} (h : view x = view (l.
 
 theorem fr_task (a : Stepping) (i : Nat) (x : Task) (h : view x = view (a.s.tasks.getD i default)) :
     Fr a { a with s.tasks := putTask a.s.tasks i x } :=
-  ⟨⟨map_view_set h, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩,
+  ⟨⟨map_view_set h, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, fun h => h⟩,
     grows_of_eq rfl rfl⟩
 
 /-! ## The owed starts -/
@@ -672,7 +680,7 @@ theorem core_owed {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
   have e2 : b.runs = a.runs := hS.runs
   have e3 : b.generation = a.generation := hS.generation
   have e4 : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_
+  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ?_ (hS.mergedHead h.contract.mergedHead)
     (runsContract_eq h.contract.runs (key_of_view ht) (fun o ho => by rw [← e1]; exact ho) e3 e2), ?_, ?_, ?_⟩
   · intro o ho r hr h1 h2 h3 h4
     rw [e1] at hr
@@ -853,7 +861,7 @@ theorem entriesApart_putRun {runs : List Run}
 theorem core_running {P : List (String × Int64)} {a b : State} (h : Core P a)
     (hS : Same a { b with runningAgents := a.runningAgents }) (ho : Occupants b) : Core P b where
   contract := contract0_of h.contract hS.tasks hS.known hS.waiters hS.owed hS.openRuns hS.generation hS.runs
-    hS.entries
+    hS.entries (hS.mergedHead h.contract.mergedHead)
   noHolds := noHolds_tasks hS.tasks hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds
   ledger := ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase,
     hS.closeHeld, hS.attests, hS.waiters, hS.architect⟩ h.ledger
@@ -984,7 +992,7 @@ theorem core_waiters {P : List (String × Int64)} {a b : State} (h : Core P a)
   have ht : b.tasks.map view = a.tasks.map view := hS.tasks
   have eg : b.generation = a.generation := hS.generation
   have ea : b.ownArchitect = a.ownArchitect := hS.architect
-  refine ⟨contract0_tasks h.contract ht hS.known (fun w hm => (hw w hm).1) ?_ ?_ ?_
+  refine ⟨contract0_tasks h.contract ht hS.known (fun w hm => (hw w hm).1) ?_ ?_ ?_ (hS.mergedHead h.contract.mergedHead)
     (runsContract_eq h.contract.runs (key_of_view ht)
       (fun o ho => by rw [← show b.openRuns = a.openRuns from hS.openRuns]; exact ho) eg hS.runs), ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢
@@ -1190,7 +1198,7 @@ theorem core_runs {P : List (String × Int64)} {a b : State} (h : Core P a) (hS 
   have eo : b.owed = a.owed := hS.owed
   have er : b.openRuns = a.openRuns := hS.openRuns
   have ee : b.entries = a.entries := hS.entries
-  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha
+  refine ⟨contract0_tasks h.contract ht hS.known (hS.waiters ▸ h6) ?_ ?_ ha (hS.mergedHead h.contract.mergedHead)
       (runsContract_of h.contract.runs (key_of_view ht) (fun o ho => by rw [← er]; exact ho) hS.generation hE),
     noHolds_tasks ht hS.waiters hS.lingers hS.beneath hS.resting hS.children h.noHolds,
     ledger_same (b := b) ⟨hS.tasks, hS.owed, hS.openRuns, hS.generation, hS.prState, hS.prBase, hS.closeHeld,
@@ -1309,7 +1317,7 @@ theorem core_task {P Q : List (String × Int64)} {a b : State} (h : Core P a) {i
       exact hne (by rw [← hjv, ← getD_of_lt hj, hid])
     rw [ht]
     simp only [List.getD_eq_getElem?_getD, List.getElem?_set_ne hij]
-  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_
+  refine ⟨contract0_key h.contract hkey hS.known (ew ▸ h6) ?_ ?_ ?_ (hS.mergedHead h.contract.mergedHead)
     (runsContract_eq h.contract.runs hkey (fun o ho => by rw [← show b.openRuns = a.openRuns from hS.openRuns]; exact ho)
       eg hS.runs), ?_, ?_, ?_⟩
   · have := h7; unfold OwesApart at this ⊢

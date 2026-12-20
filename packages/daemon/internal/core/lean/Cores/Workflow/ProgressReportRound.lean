@@ -23,7 +23,7 @@ theorem fr_evidenceOnly {a b : Stepping} (h : EvidenceOnly a b) : Fr a b := by
   obtain ⟨he, hs⟩ := h
   refine ⟨?_, ProgressEntry.grows_of_eq he (by rw [hs])⟩
   rw [hs]
-  constructor <;> rfl
+  same_rfl
 
 /-- One step of a frame by the last write of the stepping the goal names. -/
 macro "fr_step" : tactic => `(tactic| first
