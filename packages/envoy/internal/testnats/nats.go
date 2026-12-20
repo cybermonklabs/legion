@@ -1082,8 +1082,7 @@ func receive[T any](t testing.TB, end waitEnd, what string, ch <-chan T) T {
 
 // selfRecorder is a testing.TB that records a Fatalf of its own instead of printing it
 // (fatalRecorder), so gaveUp need not copy the message to stderr: a control that fails such a
-// handle on each poll (TestAwaitReadyWaitsOnTheClustersStateUntilTheTestsDeadline does, through
-// AwaitReady) would otherwise write one stderr line per poll.
+// handle on each poll would otherwise write one stderr line per poll.
 type selfRecorder interface{ recordsOwnFailure() }
 
 // gaveUp fails t for a wait whose end, b, has come: "testnats: <test>: gave up waiting for <what>

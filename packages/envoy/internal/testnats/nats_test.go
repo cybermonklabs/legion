@@ -123,6 +123,9 @@ type deadlineRecorder struct {
 
 func (d deadlineRecorder) Deadline() (time.Time, bool) { return d.deadline, true }
 
+// errorRecorder is t with each Errorf recorded rather than failing t. Its deadline is t's:
+// testing.TB declares no Deadline, so without the forward the waits it is given, such as
+// HoldReplicatingWrite's (testDeadline), would have no end.
 type errorRecorder struct {
 	testing.TB
 
