@@ -578,11 +578,11 @@ interface HeaderReading {
  * The header's band and the lines drawn in it. A line is a run of drawn text: every text node of
  * the page inside the band and inside the header's own column, one box per line the text wraps
  * to, and a form control's value as a box of its own font size at the control's middle, since a
- * select draws its value without a text node. Boxes that overlap vertically are one line. Text a
- * box of at most a pixel clips away, or that is invisible or transparent, is not drawn. Null when
- * the page draws no header or no view row.
+ * select draws its value without a text node. Boxes that overlap vertically are one line. Text
+ * outside an overflow clip, in a clipping box of at most a pixel, or invisible or transparent is
+ * not drawn. Null when the page draws no header or no view row.
  */
-function headerReading(page: Page): Promise<HeaderReading | null> {
+export function headerReading(page: Page): Promise<HeaderReading | null> {
   return page.evaluate(() => {
     const root = document.querySelector("[data-issue-page]");
     const header = root?.querySelector("header[data-issue-header]") ?? null;
@@ -598,21 +598,37 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
     };
     const top = column.top;
     const bottom = row.getBoundingClientRect().top;
-    const inBand = (box: DOMRect): boolean =>
-      box.width > 0 &&
-      box.height > 0 &&
+    interface Box {
+      bottom: number;
+      left: number;
+      right: number;
+      top: number;
+    }
+    const inBand = (box: Box | null): box is Box =>
+      box !== null &&
+      box.right > box.left &&
+      box.bottom > box.top &&
       box.bottom > top &&
       box.top < bottom &&
       box.right > column.left &&
       box.left < column.right;
-    const drawn = (element: Element): boolean => {
+    const drawn = (rect: Box, element: Element): Box | null => {
+      const kept = { bottom: rect.bottom, left: rect.left, right: rect.right, top: rect.top };
       for (let at: Element | null = element; at !== null; at = at.parentElement) {
         const style = getComputedStyle(at);
-        if (style.visibility !== "visible" || style.opacity === "0") return false;
+        if (style.visibility !== "visible" || style.opacity === "0") return null;
         const box = at.getBoundingClientRect();
-        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return false;
+        if (style.overflow !== "visible" && (box.width <= 1 || box.height <= 1)) return null;
+        if (style.overflowX !== "visible") {
+          kept.left = Math.max(kept.left, box.left);
+          kept.right = Math.min(kept.right, box.right);
+        }
+        if (style.overflowY !== "visible") {
+          kept.top = Math.max(kept.top, box.top);
+          kept.bottom = Math.min(kept.bottom, box.bottom);
+        }
       }
-      return true;
+      return kept;
     };
     const pieces: { bottom: number; left: number; text: string; top: number }[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -622,16 +638,20 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
       if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      const boxes = [...range.getClientRects()].filter(inBand);
-      if (boxes.length === 0 || !drawn(element)) continue;
+      const rects = [...range.getClientRects()];
+      const boxes = rects
+        .map((rect) => (inBand(rect) ? drawn(rect, element) : null))
+        .filter(inBand);
+      if (boxes.length === 0) continue;
       // A text that wraps is one box per line; each line is given the characters drawn in it,
       // so a failure names the words of each line rather than the whole text on each.
-      const words = boxes.length === 1 ? [content] : boxes.map(() => "");
-      for (let at = 0; boxes.length > 1 && at < content.length; at += 1) {
+      const words = rects.length === 1 ? [content] : boxes.map(() => "");
+      for (let at = 0; rects.length > 1 && at < content.length; at += 1) {
         range.setStart(node, at);
         range.setEnd(node, at + 1);
-        const glyph = range.getClientRects()[0];
-        if (glyph === undefined) continue;
+        const rect = range.getClientRects()[0];
+        const glyph = rect === undefined ? null : drawn(rect, element);
+        if (!inBand(glyph)) continue;
         const line = boxes.findIndex(
           (box) => glyph.top >= box.top - 1 && glyph.bottom <= box.bottom + 1
         );
@@ -644,14 +664,18 @@ function headerReading(page: Page): Promise<HeaderReading | null> {
     }
     for (const control of root.querySelectorAll("select, input:not([type='hidden']), textarea")) {
       const box = control.getBoundingClientRect();
-      if (!inBand(box) || !drawn(control)) continue;
       const size = Number.parseFloat(getComputedStyle(control).fontSize);
       const middle = (box.top + box.bottom) / 2;
+      const kept = drawn(
+        { bottom: middle + size / 2, left: box.left, right: box.right, top: middle - size / 2 },
+        control
+      );
+      if (!inBand(kept)) continue;
       const text =
         control instanceof HTMLSelectElement
           ? (control.selectedOptions[0]?.textContent ?? "").trim()
           : (control as HTMLInputElement).value;
-      pieces.push({ bottom: middle + size / 2, left: box.left, text, top: middle - size / 2 });
+      pieces.push({ bottom: kept.bottom, left: kept.left, text, top: kept.top });
     }
     pieces.sort((a, b) => a.top - b.top);
     const lines: (typeof pieces)[] = [];
