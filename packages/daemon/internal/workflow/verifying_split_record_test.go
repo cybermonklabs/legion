@@ -27,7 +27,8 @@ func TestTheSplitRecordMainLeavesStillClosesFromVerifying(t *testing.T) {
 	rig, retroClaim, gen := walkedMergeBesideTasks(t, []planTask{
 		{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
 		{id: "r", steps: []string{"tester"}, agents: []claim.Agent{"test-r"}, needs: []string{"a"}, state: record.TaskPassed, place: stepPlace(1)},
-	}, []string{"r"})
+	}, []string{"r"}, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: 44,
+		Branch: claim.IssueBranch(waitRoot) + ".a", Base: "main", HeadSHA: "head-a", Failing: []string{}})
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		return record.NewStore().SetJoinedHeads(t.Context(), tx, waitRoot, gen, "r", "head-r", map[string]string{"a": "head-a"})
 	})
@@ -67,6 +68,10 @@ func TestTheSplitRecordMainLeavesStillClosesFromVerifying(t *testing.T) {
 	again.Generation, again.Commit, again.HandoffRecord = gen, "head-a", "a-again"
 	again.Entry = taskRoleRun(t, rig.pool, rig.engine, waitRoot, "a", claim.RoleImplementer).Entry.Entry
 	mustTake(t, "a's implementation again at head-a", applyFactsRaw(t, rig.pool, rig.engine)("a-again", again))
+	if a := tasksOf(t, rig.pool, rig.engine, waitRoot)["a"]; a.State != record.TaskPassed || a.PassedHead != "head-a" {
+		t.Fatalf("a after its implementation again at head-a = %s at %+v waiting for %q, passed head %q; want it passed at head-a",
+			a.State, a.Place, a.StepWait, a.PassedHead)
+	}
 	if issue := rig.issue(waitRoot); issue.Phase != phase.Verifying || issue.OwnState != record.IssueVerifying {
 		t.Fatalf("after a passed again the issue stands in %s with own state %q, and r is %+v; want it in verifying, where its close reaches it",
 			issue.Phase, issue.OwnState, tasksOf(t, rig.pool, rig.engine, waitRoot)["r"])
