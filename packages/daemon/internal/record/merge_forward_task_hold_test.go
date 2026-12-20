@@ -177,18 +177,22 @@ func TestTheIdleHoldOfAMergeForwardReadsEachClaimsOwnTask(t *testing.T) {
 	}
 }
 
-// A merged pull request that ranks first on the merging task's branch does not finish its merge
-// while the applicable run still names an open pull request. The merger's run names #41, onto a
-// non-default base, then ends; #42 merges onto the default base and wins the branch ranking.
-// FillIdleClaimsAt must leave the merger owed its turn, as workflow.PhaseFinished does, and read
-// the merge as finished only once #41 itself merges. Before the task has any run, the same branch
-// rows keep the pre-run lookup and #42 finishes merging.
-func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T) {
+// The idle view reads whether the issue merged in merging off the own pull request of the merging
+// task (Store.MergePullRequestRow), as the workflow's merge handler takes that pull request's merge
+// as the task's, whatever an ended run of its merger names. The task's branch holds #41, onto a base
+// other than the default; in "the merger's run ended on #41" the merger's run names #41 and ends,
+// and in "before the first run" no run of the merge has started. #42 of the same branch then opens
+// onto the default base and ranks first: while neither pull request has merged, the merger is still
+// owed its merge (the control). Once #42 merges it is the task's merge in both rows, though the ended
+// run names #41, still open; #41's later merge changes nothing of that. The fault it catches is the
+// idle view reading the pull request the ended run names (Store.MergeRunPullRequestRow), which leaves
+// the merger owed a merge the workflow already took.
+func TestTheIdleMergeGateReadsTheMergingTasksOwnPullRequestAfterItsMergerRunEnded(t *testing.T) {
 	t.Parallel()
 	for _, ran := range []bool{false, true} {
 		name := "before the first run"
 		if ran {
-			name = "the ended run names the open pull request"
+			name = "the merger's run ended on #41"
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -215,37 +219,40 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 				must(t, err)
 				end(t, tx, run.Ref)
 			}
-			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch,
-				Number: 42, Base: issue.DefaultBranch, HeadSHA: "head-42", MergeSHA: "merge-42",
-				State: PullRequestMerged, MergedAt: planGivenAt, Failing: []string{}}))
+			merged := func() bool {
+				t.Helper()
+				claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
+				must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
+				if ran && claims[0].RowEntry != 1 {
+					t.Fatalf("the merger's idle view reads entry %d, want entry 1 of the ended run", claims[0].RowEntry)
+				}
+				return claims[0].MergedInMerging
+			}
+			second := PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch, Number: 42, Base: issue.DefaultBranch,
+				HeadSHA: "head-42", State: PullRequestOpen, Failing: []string{}}
+			must(t, records.PutPullRequest(ctx, tx, second))
+			if merged() {
+				t.Fatal("the merger's idle view reads the issue merged in merging while neither #41 nor #42 has merged")
+			}
+			second.State, second.MergeSHA, second.MergedAt = PullRequestMerged, "merge-42", planGivenAt
+			must(t, records.PutPullRequest(ctx, tx, second))
 			ranked, err := records.MergePullRequestRow(ctx, tx, issue.Key)
 			must(t, err)
 			if ranked == nil || ranked.Number != 42 || !MergedInMerging(ranked, phase.Merging) {
-				t.Fatalf("the ranked merge row = %+v, want merged #42 onto the default base, the premise", ranked)
+				t.Fatalf("the merging task's own pull request = %+v, want merged #42 onto the default base, the premise", ranked)
 			}
-			own, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			named, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key)
 			must(t, err)
-			want := 42
-			if ran {
-				want = 41
+			if want := map[bool]int{false: 42, true: 41}[ran]; named == nil || named.Number != want {
+				t.Fatalf("the pull request the merge's latest run names = %+v, want #%d (has an ended run: %t), the premise", named, want, ran)
 			}
-			if own == nil || own.Number != want {
-				t.Fatalf("the run-owned merge row = %+v, want #%d (has an ended run: %t)", own, want, ran)
-			}
-			claims := []pods.IdleClaim{{Token: token, Role: claim.RoleMerger}}
-			must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
-			if claims[0].MergedInMerging != !ran {
-				t.Fatalf("the merger's idle view has MergedInMerging %t, want %t (has an ended run: %t)",
-					claims[0].MergedInMerging, !ran, ran)
-			}
-			if ran && claims[0].RowEntry != 1 {
-				t.Fatalf("the merger's idle view reads entry %d, want entry 1 of the ended run", claims[0].RowEntry)
+			if !merged() {
+				t.Fatalf("the merger's idle view reads the issue still owed its merge after #42, the merging task's own, merged (has an ended run on #41: %t)", ran)
 			}
 			first.State, first.MergeSHA, first.MergedAt = PullRequestMerged, "merge-41", planGivenAt
 			must(t, records.PutPullRequest(ctx, tx, first))
-			must(t, FillIdleClaimsAt(ctx, records, tx, issue, phase.Merging, claims))
-			if !claims[0].MergedInMerging {
-				t.Fatal("the merger is still owed merging after its own pull request merged")
+			if !merged() {
+				t.Fatal("the merger's idle view reads the issue still owed its merge after #41 merged too")
 			}
 		})
 	}
