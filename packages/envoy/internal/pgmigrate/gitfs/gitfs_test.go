@@ -74,6 +74,40 @@ func TestReadRefusesADirectoryInsideDir(t *testing.T) {
 	}
 }
 
+// Names lists the names of a directory a commit holds from its tree alone: in a partial clone that
+// lacks every blob, it lists the base's fileCount names and fetches nothing. A directory the commit
+// does not hold is no error, and says so; a commit the repository cannot read is an error, so it
+// never reads as a commit that holds an empty directory.
+func TestNamesListsADirectoryWithoutFetchingABlob(t *testing.T) {
+	src, base := history(t)
+	clone := partialClone(t, src)
+	before := fetches(t, clone)
+
+	names, held, err := Names(clone, base, "migrations")
+	if err != nil || !held {
+		t.Fatalf("Names of migrations at the base: held %t, err %v; want it held", held, err)
+	}
+	if len(names) != fileCount {
+		t.Fatalf("Names answered %q, want %d names", names, fileCount)
+	}
+	for i, name := range names {
+		if want := fmt.Sprintf("%02d.up.sql", i); name != want {
+			t.Errorf("name %d = %q, want %q", i, name, want)
+		}
+	}
+	if got := fetches(t, clone) - before; got != 0 {
+		t.Errorf("Names made %d fetches, want none", got)
+	}
+
+	if names, held, err := Names(clone, base, "elsewhere"); err != nil || held || names != nil {
+		t.Errorf("Names of a directory the base lacks: %q, held %t, err %v; want none, not held, no error", names, held, err)
+	}
+	missing := strings.Repeat("0", 40)
+	if _, held, err := Names(clone, missing, "migrations"); err == nil || held {
+		t.Errorf("Names at a commit the repository lacks: held %t, err %v; want an error", held, err)
+	}
+}
+
 // history makes a repository that serves partial clones and whose base commit holds fileCount
 // files under migrations/, each rewritten by the commit after it, so a clone checked out at
 // neither holds none of the base's blobs. It answers the repository and the base.

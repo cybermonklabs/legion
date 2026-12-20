@@ -2,9 +2,8 @@
 // file system pgmigrate.Load reads: a check that compares a commit's migrations with a tree's
 // reads the commit's set here, with git, from a checkout that holds the commit, and needs no
 // worktree of it. The edited-migrations command (internal/pgmigrate/cmd/edited-migrations) reads
-// the base commit's migrations of each store through it, and the Dispatch store's apply-order test
-// reads a commit its caller names (DISPATCH_MIGRATION_BASE, DISPATCH_MIGRATION_HEAD) through it, so
-// the git read is written once.
+// the base commit's migrations of each store through Read, and the file names each commit it
+// judges the migration order at holds through Names.
 package gitfs
 
 import (
@@ -69,6 +68,33 @@ func Read(repository, commit, dir string) (fstest.MapFS, error) {
 		files[path.Join(dir, name)] = &fstest.MapFile{Data: texts[i]}
 	}
 	return files, nil
+}
+
+// Names answers the names of the files directly in dir, a directory of repository, as commit
+// holds them, in git's order, and whether commit holds dir at all: a commit from before the
+// directory existed, or from before a set moved there, holds none, which is no error. A commit
+// the repository cannot read is an error, never a commit that holds no dir, so a mistyped commit
+// cannot read as an empty set. It reads trees alone, never a file, so it fetches no blob in a
+// partial clone: a check that reads versions from file names, as the migration order's does,
+// costs a few git calls for each commit it reads. A directory inside dir is listed by its name.
+func Names(repository, commit, dir string) ([]string, bool, error) {
+	if _, err := git(repository, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", commit+"^{tree}"); err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", commit, err)
+	}
+	if _, err := git(repository, nil, "rev-parse", "--verify", "--quiet", "--end-of-options", commit+":"+dir); err != nil {
+		return nil, false, nil
+	}
+	listing, err := git(repository, nil, "ls-tree", "-z", "--name-only", commit+":"+dir)
+	if err != nil {
+		return nil, false, fmt.Errorf("list %s at %s: %w", dir, commit, err)
+	}
+	var names []string
+	for _, name := range strings.Split(strings.TrimRight(string(listing), "\x00"), "\x00") {
+		if name != "" {
+			names = append(names, name)
+		}
+	}
+	return names, true, nil
 }
 
 // readBlobs reads each object of ids with one git cat-file --batch, in the order of ids.

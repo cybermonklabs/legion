@@ -1607,9 +1607,14 @@ step_test(
 )
 
 # Job test-x86_64: the check that no migration a database may have run is edited without its
-# replaces line, run from the root: the edited-migrations command with `--base`, the commit
-# the change lands onto (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree
-# through git. `env` runs the command by its runfiles path, which checkout.sh expands.
+# replaces line, and that no change adds a migration that sorts at or below one landed before it,
+# run from the root: the edited-migrations command with `--base`, the commit the change lands onto
+# (LEGION_BASE_SHA), which reads the migrations at that commit and in the tree through git. On a
+# run that checks a merged range (REGISTRY_MODE=merged-range, which ci-leg.sh exports on a merge
+# group, a dispatch of main and the merge bot's staging push), it holds each first-parent entry of
+# base..HEAD to the order rule on its own, against the entries below it, in the order they land;
+# on every other run the tree is one change. `env` runs the command by its runfiles path, which
+# checkout.sh expands.
 # keep
 step_test(
     name = "edited_migrations",
@@ -1623,7 +1628,10 @@ step_test(
         ":tree",
         "//packages/envoy/internal/pgmigrate/cmd/edited-migrations",
     ],
-    env_inherit = ["LEGION_BASE_SHA"],
+    env_inherit = [
+        "LEGION_BASE_SHA",
+        "REGISTRY_MODE",
+    ],
     tags = [
         "no-sandbox",
         "x86_64",

@@ -153,6 +153,25 @@
 // that changed a statement and took replaces lines, such as
 // 20261204090404_message_send_request_key, landed before Dispatch's store took the statement rule.
 //
+// The same command holds each store to the order rule ([CheckOrder]): a forward migration a change
+// adds, one whose version the set before the change lacks, must sort above every migration landed
+// before it. The runner applies the versions a database lacks in version order, so a migration
+// added below a landed one runs after it on each database that ran it and before it on a fresh
+// one, and the two apply the set in two orders, which may leave two schemas. The rule reads
+// versions alone, never a file's text, as a non-linear migration lint does: a change whose
+// migrations would commute is refused too, since nothing then has to judge whether they commute.
+// The refusal names the added file and its version, the newest landed file and its version, and a
+// git mv, run from the repository's root, that renames every migration the change adds to fresh
+// versions in their order, each rollback script beside its migration: in a timestamped set the
+// check's clock or the second after the newest landed one, in a numbered set the next numbers.
+// Where the test leg marks the run REGISTRY_MODE=merged-range (a merge group, a dispatch of main,
+// the merge bot's staging push), the command judges each first-parent entry of base..HEAD against
+// the base and the entries below it, the order they land in, so two pull requests that each sort
+// above the base's newest but land out of order against each other are refused at the later one.
+// Every other run is one change, the working tree against the base: a branch's own commits need
+// not land one by one. It reads each commit's migration names from its tree ([Named], and
+// gitfs.Names), so it fetches no blob.
+//
 // .github/scripts/edited-migrations-base.sh selects the base. On a pull request it is the first
 // parent of the commit the run tests. In the merge queue it is the merge base of the group's head
 // with main, not the head of the entry ahead, so the comparison covers every entry included
