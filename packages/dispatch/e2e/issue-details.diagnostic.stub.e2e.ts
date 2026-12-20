@@ -440,10 +440,15 @@ test("Details reports a renderer that stopped answering before its state is read
 });
 
 // A held control, as `components/held-press.ts` holds one while its write is out: actionable at
-// its trial click, then disabled while the page answers, so the real click never finishes.
+// its trial click, then disabled while the page answers, so the real click never finishes. These
+// two rows and the one of slow probes below run on the full lane alone (the merge queue and
+// nightly): each reads the post-trial deadline of the harness's own click helpers on a page the
+// row writes, which the two rows of a retry that wedges the renderer read on the pull-request
+// lane too, and none reads the product (INFRA-6758 t-header-sidebar's lane budget,
+// `e2e/__tests__/pull-request-lane.test.ts`).
 for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as const) {
   // SLOW(>=2s): The real click runs to `fast`'s click bound twice before the helper names why it did not finish.
-  test(`${helper} names a click that never finishes after its trial, before the action timeout @pr`, async ({
+  test(`${helper} names a click that never finishes after its trial, before the action timeout`, async ({
     page,
   }, testInfo) => {
     await drawDetails(page);
@@ -516,7 +521,7 @@ for (const helper of ["clickWithRendererDiagnosis", "clickExpandedControl"] as c
 }
 
 // SLOW(>=2s): A held control's click times out twice around a busy renderer probe, and the helper fails inside `fast`'s post-trial deadline.
-test("a held control with slow answering probes keeps the generic helper's post-trial deadline @pr", async ({
+test("a held control with slow answering probes keeps the generic helper's post-trial deadline", async ({
   page,
 }, testInfo) => {
   await drawDetails(page);
