@@ -610,9 +610,9 @@ func WithRequestWait(d time.Duration) ConnectOption {
 // the start at once (endsStart); without it, the constructor returns the error. A start in the
 // background (WithConnectInBackground) returns before it has connected, so it runs no check.
 //
-// cmd/listener's edge listener passes it, with its read of the stream (edgeStreamPresent): its grant
-// may only read the stream, so that read is its start's step on the stream, as the ensure is an
-// owning client's.
+// cmd/listener's edge listener and a host's listener pass it, with their read of the stream
+// (streamReader.present): their grants may only read the stream, so that read is the start's step
+// on the stream, as the ensure is an owning client's.
 func WithStartCheck(check func(*Client) error) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.startCheck = check })
 }
@@ -1246,7 +1246,7 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			// it is, since only a refusal of the credential reaches here (credentialRefusal): a
 			// dial's prints as its class (connectTrying, natsconn.ConnectionError), and a start
 			// check's (WithStartCheck) is the server's refusal under the check's own words
-			// (cmd/listener's edgeStreamPresent). It goes through the connect's logger
+			// (cmd/listener's streamReader.present). It goes through the connect's logger
 			// (WithLogger), which without one writes where slog.Default() points (followsDefault).
 			opts.logger.Warn("envoy nats credential refused at start; trying again",
 				slog.String("name", opts.name),

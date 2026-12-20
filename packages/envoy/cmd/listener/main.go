@@ -2037,9 +2037,10 @@ func main() {
 	// A bucket `envoy-infra buckets` creates keeps a record for 2 hours (session.BucketMaxAge, a
 	// constant: the default gone horizon plus one hour), which a configured horizon of 2 hours or more
 	// reaches. A bucket an older build created keeps 5 minutes until the deployment sets
-	// ENVOY_SESSION_MAX_AGE. So say it once at each start, naming both values.
+	// ENVOY_SESSION_MAX_AGE. So say it once at each start, naming both values and who may raise the
+	// age (bucketAgeAdvice).
 	if maxAge := sessions.TTL(); maxAge <= sessionGoneHorizon {
-		logger.Warn("session store keeps a record no longer than the gone horizon; a stalled session's record ends before it reads gone; raise ENVOY_SESSION_MAX_AGE",
+		logger.Warn("session store keeps a record no longer than the gone horizon; a stalled session's record ends before it reads gone; "+bucketAgeAdvice(cfg.HostListener),
 			slog.String("session_max_age", maxAge.String()),
 			slog.String("session_gone_horizon", sessionGoneHorizon.String()))
 	}
@@ -2934,4 +2935,15 @@ func stopListener(logger *logging.Logger, parts listenerParts, loops listenerLoo
 	}
 
 	logger.Info("envoy-listener shutdown complete")
+}
+
+// bucketAgeAdvice says who raises the session bucket's age when it keeps a record no longer than
+// the gone horizon: this listener's ENVOY_SESSION_MAX_AGE, except on a host's listener, which may
+// not update the bucket's stream (config.Service.HostListener) and refuses that variable, so a
+// listener with a NATS user of its own raises it.
+func bucketAgeAdvice(hostListener bool) string {
+	if hostListener {
+		return "a host's listener may not change the bucket: set ENVOY_SESSION_MAX_AGE on a listener with a NATS user of its own"
+	}
+	return "raise ENVOY_SESSION_MAX_AGE"
 }
