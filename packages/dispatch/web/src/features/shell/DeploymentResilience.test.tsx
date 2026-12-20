@@ -19,7 +19,6 @@ import { setAnswerDraft } from "../inbox/answer-drafts";
 import { STORE_NAMES, type StoreName } from "../inbox/draft-store";
 import { setReplyDraft } from "../inbox/reply-drafts";
 import { CreateIssueDialog } from "../issue/CreateIssueDialog";
-import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { entryNames } from "../writes/tab-storage";
 import { type KeptState, type KeptWrite, writeStorage } from "../writes/write-storage";
@@ -80,26 +79,6 @@ function storedChunkReloads(): unknown {
 }
 
 const minute = 60_000;
-
-// A tab whose build a deploy retired reloads on the first chunk it can no longer fetch
-// (`installChunkFailureRecovery`), so this component loads nothing ahead of a deploy: the shell
-// starts the Markdown engine's load only on a route whose first screen draws Markdown (`main.tsx`,
-// `app.tsx`), and a page that draws none downloads none of it.
-test("starts no Markdown engine load at startup", async () => {
-  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
-  const view = render(<DeploymentResilience />);
-
-  try {
-    await act(async () => {
-      await nextFrame();
-      await nextFrame();
-    });
-    expect(warm).not.toHaveBeenCalled();
-  } finally {
-    warm.mockRestore();
-    view.unmount();
-  }
-});
 
 test("Vite preload errors reload the page three times in five minutes, then not, and always reach their importer", () => {
   window.sessionStorage.clear();

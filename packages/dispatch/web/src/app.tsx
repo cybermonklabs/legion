@@ -128,7 +128,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { rumTracking } from "./lib/rum";
 import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS, routeDrawsMarkdownAt } from "./route-table";
+import { ROUTE_COMPONENTS, routeAt } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -728,13 +728,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
       replaced
     );
   }, [pathname, replaced]);
-  // A route whose first screen draws Markdown runs the Markdown engine after its first paint, in
-  // parallel with its reads: the first route's chunk `main.tsx` has already fetched without
-  // running it, and a move inside the app fetches it here. A route that draws none downloads none
-  // of the engine. The load keeps its one promise (`loadEngine`), so a timer left by a move away
-  // starts nothing new and needs no clearing.
+  // A move inside the app to a route whose first screen draws Markdown starts the Markdown
+  // engine's load after its first paint, in parallel with its reads, as `main.tsx` starts it for
+  // the first route; a route that draws none downloads none of the engine. The load keeps its one
+  // promise (`loadEngine`), so a timer left by a move away starts nothing new and needs no
+  // clearing.
   useEffect(() => {
-    if (!routeDrawsMarkdownAt(pathname)) return;
+    if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
   // The pins were this browser's until INFRA-812 made them the person's. At the first load

@@ -56,15 +56,13 @@ export function MarginColumn(props: MarginProps): ReactNode {
   );
 }
 
-/** Whether the shell mounts the margin: false until the first render where the margin draws - a
- *  route with a margin, the new issue page's Details, or any route below the compact width - and
- *  true from then on, for the life of the component, so the margin stays mounted when the reader
- *  leaves an issue and what its composer holds is there when they come back. */
+/** Whether the shell mounts the margin: false until the first render where the margin draws
+ *  (`draws` of `useMarginLayout`), and true from then on, for the life of the component, so the
+ *  margin stays mounted when the reader leaves an issue and what its composer holds is there when
+ *  they come back. */
 export function useMarginNeeded(layout: MarginLayout): boolean {
   const [needed, setNeeded] = useState(false);
-  if (!needed && (layout.drawer || layout.isCompactViewport || layout.hasMargin)) {
-    setNeeded(true);
-  }
+  if (!needed && layout.draws) setNeeded(true);
   return needed;
 }
 

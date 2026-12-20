@@ -11,7 +11,7 @@ import { oneTaskNotifications } from "./api/notify-scheduler";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
-import { markdownEngineUrl } from "./features/refs/markdown-engine-url";
+import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
@@ -19,7 +19,7 @@ import {
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { loadRum, readRumConfig } from "./lib/rum";
-import { preloadRouteAt, routeDrawsMarkdownAt } from "./route-table";
+import { preloadRoute, routeAt } from "./route-table";
 import "./styles.css";
 
 // TanStack Query tells each query's observers in a timer of its own, so each can force a React
@@ -41,17 +41,13 @@ installChunkFailureRecovery();
 // The page at this address loads beside the sign-in read, after the chunk failure handler is in
 // place, rather than once the shell first draws it: a page whose code the browser holds then draws
 // in the shell's first render, with no loading view and no wait for React's retry throttle after
-// one (`preloadRouteAt`, `route-table.tsx`).
-void preloadRouteAt(window.location.pathname);
-// A page whose first screen draws Markdown fetches the Markdown engine's chunk here too, without
-// running it, so the chunk downloads beside the page's own and before its reads, and running it
-// costs the first render nothing; the shell runs it after the first paint (`app.tsx`). A page that
-// draws none downloads none of it.
-if (markdownEngineUrl && routeDrawsMarkdownAt(location.pathname)) {
-  document.head.append(
-    Object.assign(document.createElement("link"), { href: markdownEngineUrl, rel: "modulepreload" })
-  );
-}
+// one (`preloadRoute`, `route-table.tsx`). A page whose first screen draws Markdown starts the
+// Markdown engine's load here too, so the engine downloads beside the page's own chunk and before
+// its reads; a page that draws none downloads none of it. The shell starts it after a move inside
+// the app (`app.tsx`).
+const firstRoute = routeAt(window.location.pathname);
+void preloadRoute(firstRoute);
+if (firstRoute?.markdown) void warmMarkdownRenderer().catch(() => undefined);
 
 const rumConfig = readRumConfig(document.getElementById("dispatch-rum-config"));
 if (rumConfig !== undefined) {

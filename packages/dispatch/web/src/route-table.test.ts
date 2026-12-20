@@ -28,7 +28,7 @@ import {
 import { buildInboxPath } from "./features/inbox/inbox-route";
 import { ROUTES, type RouteEntry, type RouteId } from "./route-data";
 import { RouteRedirect } from "./route-redirect";
-import { ROUTE_COMPONENTS, ROUTE_LOADERS, routeDrawsMarkdownAt } from "./route-table";
+import { ROUTE_COMPONENTS, ROUTE_LOADERS, routeAt } from "./route-table";
 
 // The route table of the web app as data (route-data.ts) and the component the router draws for
 // each of its entries (route-table.tsx). A program that reads the routes imports ROUTES rather
@@ -363,10 +363,10 @@ test("T14: the entries whose first screen draws Markdown are exactly the eight t
 // `main.tsx` starts the Markdown engine's load before the first render when the first route draws
 // Markdown, so the engine downloads beside the page's own chunk and before its reads (the stub row
 // of `e2e/shell-chunks.stub.e2e.ts` that orders the two); the shell's effect covers later moves.
-test("T15: routeDrawsMarkdownAt answers by the entry the router draws at a path", () => {
-  expect(routeDrawsMarkdownAt("/issues/CORE-1/spec")).toBe(true);
-  expect(routeDrawsMarkdownAt(INBOX_PATH)).toBe(true);
-  expect(routeDrawsMarkdownAt("/settings")).toBe(false);
-  expect(routeDrawsMarkdownAt("/priorities/zlib")).toBe(false);
-  expect(routeDrawsMarkdownAt("/no-such-page")).toBe(false);
+test("T15: routeAt answers the entry the router draws at a path, with its Markdown mark", () => {
+  expect(routeAt("/issues/CORE-1/spec")).toMatchObject({ id: "issue", markdown: true });
+  expect(routeAt(INBOX_PATH)?.markdown).toBe(true);
+  expect(routeAt("/settings")).toMatchObject({ id: "settings", markdown: false });
+  expect(routeAt("/priorities/zlib")?.markdown).toBe(false);
+  expect(routeAt("/no-such-page")?.markdown).not.toBe(true);
 });

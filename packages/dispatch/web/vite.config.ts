@@ -229,47 +229,9 @@ export const importRumSDK = () => import(/* @vite-ignore */ url);`,
   },
 };
 
-// The URL of the headless Markdown engine's chunk, which `main.tsx` preloads without running for a
-// first page that draws Markdown (src/features/refs/markdown-engine-url.ts). The emitted chunk is
-// the one `markdown-engine.ts`'s dynamic import loads: Rollup keeps one chunk for a module that is
-// both emitted and imported. It is run only after the entry has run (`app.tsx` imports it after the
-// first paint), which `implicitlyLoadedAfterOneOf` tells Rollup, so the modules the two share stay
-// in the entry rather than moving to a chunk of their own that every page would then fetch.
-const markdownEngineUrlModule = fileURLToPath(
-  new URL("./src/features/refs/markdown-engine-url.ts", import.meta.url)
-);
-const mainModule = fileURLToPath(new URL("./src/main.tsx", import.meta.url));
-const markdownEngineUrl: Plugin = {
-  name: "dispatch-markdown-engine-url",
-  apply: "build",
-  enforce: "pre",
-  async transform(_source, id) {
-    if (id !== markdownEngineUrlModule) return;
-    const engine = await this.resolve("@legion/proof-editor/headless", id);
-    if (engine === null) throw new Error("dispatch-markdown-engine-url: cannot resolve the engine");
-    const chunk = this.emitFile({
-      id: engine.id,
-      implicitlyLoadedAfterOneOf: [mainModule],
-      type: "chunk",
-    });
-    return {
-      code: `export const markdownEngineUrl = import.meta.ROLLUP_FILE_URL_${chunk};`,
-      map: { mappings: "" },
-    };
-  },
-};
-
 export default defineConfig({
   root: "web",
-  plugins: [
-    react(),
-    tailwindcss(),
-    notices.page,
-    hiddenSourceMaps,
-    precompressedAssets,
-    rumSDK,
-    markdownEngineUrl,
-  ],
+  plugins: [react(), tailwindcss(), notices.page, hiddenSourceMaps, precompressedAssets, rumSDK],
   // The Mermaid worker (features/refs/mermaid-render.worker.ts) is created with
   // `{ type: "module" }`, so it is bundled as an ES module.
   worker: {

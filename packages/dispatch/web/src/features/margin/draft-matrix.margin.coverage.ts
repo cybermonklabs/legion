@@ -150,10 +150,7 @@ export const coverage: readonly CoverageEntry[] = [
     'MarginSheet | MarginComposerSlot | address prop | hidden={tab.value !== "comments"}',
     { reason: REASONS[4] }
   ),
-  ...answers(
-    "Margin | MarginSheet | early return | if (!isCompactViewport && !hasMargin) return …",
-    { reason: REASONS[5] }
-  ),
+  ...answers("Margin | MarginSheet | early return | if (!draws) return …", { reason: REASONS[5] }),
   ...answers("Margin | MarginSheet | address prop | collapsed={railShown}", { reason: REASONS[4] }),
   ...answers(
     "Margin | MarginSheet | address prop | model={model}",
@@ -168,10 +165,7 @@ export const coverage: readonly CoverageEntry[] = [
     "MarginColumn | Margin | form | if (!useMarginNeeded(useMarginLayout(props))) return …",
     { reason: REASONS[21] }
   ),
-  ...answers(
-    "useMarginNeeded | - | form | if (!needed && (layout.drawer || layout.isCompactViewport || layout.hasMargin))",
-    { reason: REASONS[21] }
-  ),
+  ...answers("useMarginNeeded | - | form | if (!needed && layout.draws)", { reason: REASONS[21] }),
   ...answers("MarginColumn | Margin | address prop | addressActs={addressActs}", {
     reason: REASONS[20],
   }),
@@ -313,7 +307,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[4] },
     { reason: REASONS[5] }
   ),
-  ...answers("Margin | MarginSheet | form | if (!isCompactViewport && !hasMargin) return …", {
+  ...answers("Margin | MarginSheet | form | if (!draws) return …", {
     reason: REASONS[5],
   }),
   ...answers("Margin | MarginSheet | form | collapsed={railShown}", { reason: REASONS[4] }),
