@@ -38,6 +38,15 @@ type TablePosition struct {
 	Cells  []string
 }
 
+// controlFaultVisit is a planted full walk of node (CONTROL FAULT).
+func controlFaultVisit(node *Node) int {
+	total := 1
+	for _, child := range node.Children {
+		total += controlFaultVisit(child)
+	}
+	return total
+}
+
 func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 	if _, err := ValidateDocument(doc, "BlockPathOf"); err != nil {
 		return BlockPath{}, err
@@ -46,6 +55,7 @@ func BlockPathOf(doc *Node, blockID string) (BlockPath, error) {
 	if !ok {
 		return BlockPath{}, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
+	_ = controlFaultVisit(doc)
 	path := BlockPath{ID: blockID, Path: make([]BlockPathEntry, len(indexes))}
 	node := doc
 	for depth, index := range indexes {
