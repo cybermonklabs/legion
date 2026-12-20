@@ -12,6 +12,11 @@ The three share one module, which pins their dependency versions, and one image;
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
 
+- The webhook intake receiver (`cmd/intake-receiver`, `internal/intake/`) verifies raw GitHub and Slack webhook requests and stores each delivery in NATS JetStream before it answers, in the receipt form `internal/intake/delivery` writes and reads back; it delivers nothing to a session.
+  `cmd/intake-receiver/README.md` holds its closed settings table, metrics, logs and lifecycle.
+  It reads bodies against the body budget the listener also uses (`internal/bodybudget`) and boots through Envoy's service settings table (`internal/serviceboot`), and it links no listener, broker, CI store, Dispatch or GitHub client code.
+  Its image holds only `envoy-intake-receiver` and its runtime and license files.
+
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
 ### The Dispatch server
@@ -26,6 +31,10 @@ The three share one module, which pins their dependency versions, and one image;
   Each document's read floor is stored before the first write that puts such content in it commits, and never falls; every process refuses a page admitted below it.
   Until its room holds that write, a page admitted before the write committed can delete the block the content lands in.
 
+- An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
+  Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
+  The store's retired-index list is the one a recurring rebuild of the database's indexes reads, and it rebuilds no index on it.
+
 - A setting is a row in its `cmd/dispatch/settings_<feature>.go`, never an `os.Getenv`: the configuration reference is generated from that table.
 
 - A route is a file of its own, named by `internal/dispatch/routefile`: changes that add different routes share no file, and two that add one route conflict in git.
@@ -39,11 +48,18 @@ The three share one module, which pins their dependency versions, and one image;
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Dispatch reads the result of a check carrying `ci_check` from CI, and refuses an agent's (`CHECK_PROVED_BY_CI`); it refuses a `ci_check` naming `merge-bot` or `merge-window`, which prove no check (`INVALID_CI_CHECK`).
+  A ci-ok run that started at or after 2026-12-19T02:00:00Z proves no check, since a pull request's run tests nothing from then, and the newest ci-ok run from before then still decides a check whatever later ci-ok runs its head holds (`CIOKEvidenceEnd`, `internal/contracts/ci_ok.go`; the CI record keeps that run for the check states settler, `cistore.Check.BeforeCIOKEnd`).
+  A document write that introduces a `ci_check` naming ci-ok is refused, and settlement deletes one a browser introduces; a check the document held with it in its newest version from before 2026-12-19T02:00:00Z keeps it.
   Dispatch records GitHub's commit statuses, which the listener drops since they name no pull request; a commit status and a check run of the same name stay separate entries, so one cannot retire the other.
 
 - Dispatch delivers and retries a comment's mentions, role mentions included, so a sender adds no liveness check or relay.
 
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
+
+- Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
+  Dispatch writes two kinds of row there: the version row of each migration it applies, and at each boot each project's visibility, which the views every tailnet member reads keep private projects' rows out by.
+  Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
+  The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
 
 ### The infrastructure module
 
@@ -69,6 +85,10 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
+- A role's holder generation lives in one Cloud Storage object outside NATS (`rolegeneration`), which a recovery raises before the role service serves again.
+  Every update is a compare-and-set on the object's Cloud Storage generation, so a write lands only on the copy it was decided from.
+  The package imports neither NATS nor Pulumi, so a recovery runs it, through `envoy-infra roles generation`, with neither the store nor the role service up.
+
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
@@ -90,7 +110,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 ## Build and deploy
 
-- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app) and `docker/merge-window.Dockerfile` the conflict worker; `.github/workflows/release-envoy-listener.yaml` publishes both from main.
+- `docker/Dockerfile` builds the Envoy image (the servers, `agent-secrets`, the web app), `docker/merge-window.Dockerfile` the conflict worker and `docker/intake-receiver.Dockerfile` the webhook intake receiver; `.github/workflows/release-envoy-listener.yaml` publishes all three from main.
 
 - `deploy/README.md` runs the image under Docker Compose and holds the listener's settings and operations; `infra/README.md` deploys it with Pulumi.
 
@@ -106,6 +126,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
-- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the MCP bridge and the contracts.
+- `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.

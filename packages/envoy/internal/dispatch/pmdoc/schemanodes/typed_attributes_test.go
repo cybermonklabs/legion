@@ -19,7 +19,7 @@ const futureAttributeKey = "future_attribute_key"
 // contentShapeSince is the version from which a build reads a requirement, plan task, check or
 // reading whose children keep block+ and break the type's own paragraph+: the since of each of
 // their content_versions entries, which no build creates (creatable_since null).
-const contentShapeSince = 19
+const contentShapeSince = 20
 
 func TestEverySupertagHasATypedStruct(t *testing.T) {
 	ctx := context.Background()

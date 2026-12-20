@@ -150,7 +150,7 @@ var Callers = map[Caller]Decision{
 	{"docs/rebuild.go", "Service.RebuildDocument", "RebuildTx"}: {FloorWriter,
 		"a rebuild from supplied or stored Markdown, which creates every element it holds: raises the floor in the rebuild's transaction (RaiseReadFloorTx) when the rebuilt tree holds a content shape"},
 	{"docs/upload_rebuild.go", "Service.rebuildUpload", "RebuildTx"}: {FloorWriterStep,
-		"stores an upload's, or the decisions step's, write past the decode cap as a fresh history in place of recordLiveOperation's append, in its transaction: recordLiveOperation then raises the floor from the tree the write left, which is the tree this seed holds, not the history the rebuild replaces"},
+		"stores an upload's, an edit's or the decisions step's write past the decode cap as a fresh history in place of recordLiveOperation's append, in its transaction: recordLiveOperation then raises the floor from the tree the write left, which is the tree this seed holds, not the history the rebuild replaces"},
 	{"docs/flush.go", "Service.flushThrough", "AppendRoomUpdatesTx"}: {StoredContent,
 		"stores, in a durable writer's transaction and ahead of its own update, the room's updates no writer stored yet: commits the room took, each judged by the page apply check, which stored the floor before one that introduced a content shape committed, or carrying content whose introducing write stored it already"},
 	{"docs/websocket.go", "servicePersistenceAdapter.StoreUpdateStored", "AppendRoomFlush"}: {StoredContent,

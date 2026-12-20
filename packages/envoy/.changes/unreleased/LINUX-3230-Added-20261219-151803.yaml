@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  Migration `20261219150100_document_read_floors` creates `document_read_floors`, each document's
+  Migration `20261220155600_document_read_floors` creates `document_read_floors`, each document's
   read floor: the lowest block schema version a page must read at to be served the document. The
   document store reads it (`ReadFloor`, 0 for a document with none) and raises it on the rooms pool
   (`RaiseReadFloor`) or in a write's own transaction (`RaiseReadFloorTx`), by an upsert that keeps

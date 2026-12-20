@@ -24,9 +24,9 @@ export function corpusMarkdown(type: string, shape: string): string {
 }
 
 /** The version from which that release reads the shape. */
-const SINCE = 19;
+const SINCE = 20;
 
-/** The shipped manifest with the list-bearing shape of the four types read from 19 and created
+/** The shipped manifest with the list-bearing shape of the four types read from 20 and created
  *  from `creatableSince`, never where that is null. */
 export function withContentCapability(creatableSince: number | null): BlockSchema {
   return {

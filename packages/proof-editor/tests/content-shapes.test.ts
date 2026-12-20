@@ -758,19 +758,31 @@ for (const where of ["an empty item", "an empty paragraph after the list"] as co
 }
 
 test("an editable setMarkdown of a requirement holding a list throws an UncreatableShapeError, and of a block it may not create yet a plain Error", async () => {
-  await withReader("Before words.\n", ({ handle, view }) => {
-    expect(() => handle.setMarkdown(REQUIREMENT.markdown)).toThrow(UncreatableShapeError);
-    expect(view.state.doc.textContent).toBe("Before words.");
-    let refusal: unknown;
-    try {
-      handle.setMarkdown(':::plan_role{#p-role type="implementer"}\nA role.\n:::\n');
-    } catch (error) {
-      refusal = error;
-    }
-    expect(refusal).toBeInstanceOf(Error);
-    expect(refusal).not.toBeInstanceOf(UncreatableShapeError);
-    expect((refusal as Error).name).toBe("Error");
-  });
+  // The shipped manifest creates every type it declares, so the row stages plan_role a version
+  // above it: a block of a type the editor may not create yet.
+  const stagedRole: BlockSchema = {
+    ...readerBlockSchema,
+    types: readerBlockSchema.types.map((type) =>
+      type.name === "plan_role" ? { ...type, creatable_since: readerBlockSchema.version + 1 } : type
+    ),
+  };
+  await withReader(
+    "Before words.\n",
+    ({ handle, view }) => {
+      expect(() => handle.setMarkdown(REQUIREMENT.markdown)).toThrow(UncreatableShapeError);
+      expect(view.state.doc.textContent).toBe("Before words.");
+      let refusal: unknown;
+      try {
+        handle.setMarkdown(':::plan_role{#p-role type="implementer"}\nA role.\n:::\n');
+      } catch (error) {
+        refusal = error;
+      }
+      expect(refusal).toBeInstanceOf(Error);
+      expect(refusal).not.toBeInstanceOf(UncreatableShapeError);
+      expect((refusal as Error).name).toBe("Error");
+    },
+    { blockSchema: stagedRole }
+  );
 });
 
 test("a read-only setMarkdown of a requirement holding a list draws it typed", async () => {
@@ -791,10 +803,10 @@ test("a content shape is no element's numbers", () => {
   const shape: ContentShape = {
     node: "requirement",
     rule: "block+",
-    readFrom: 19,
+    readFrom: 20,
     createFrom: null,
   };
   // @ts-expect-error A content shape shares no member with an element's numbers, whose absent
   // creatable_since `creatable` reads as 1.
-  expect(creatable(19, shape)).toBe(true);
+  expect(creatable(20, shape)).toBe(true);
 });

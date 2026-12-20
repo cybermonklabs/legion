@@ -1944,7 +1944,7 @@ func liveCommitRows() []liveCommitRow {
 						if required := room.service.renderingOf(live).requiredVersion(); required != pmdoc.SchemaVersion() {
 							t.Errorf("the room's required version is %d, want this build's %d", required, pmdoc.SchemaVersion())
 						}
-						if answered := stale.barrier("the page at 18's barrier after the relay"); answered ||
+						if answered := stale.barrier("the page at 19's barrier after the relay"); answered ||
 							!closedWith(stale, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
 							t.Errorf("the page at %d's frame was answered %t and its socket ended with %v, want it refused and closed with %d",
 								belowList, answered, stale.ended, contracts.DocumentAdmissionRevokedCloseCode)

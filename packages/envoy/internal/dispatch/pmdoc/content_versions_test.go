@@ -333,7 +333,7 @@ func TestAContentVersionIgnoresAMemberALaterReleaseAdds(t *testing.T) {
 
 // widenedContentSince is E, the schema version from which a build reads a requirement, check, plan
 // task or reading whose children break its own rule, paragraph+, and keep block+.
-const widenedContentSince = 19
+const widenedContentSince = 20
 
 // widenedTypes is each node type the reader release widens to block+ (widenedEntries).
 var widenedTypes = []string{"requirement", "check", "plan_task", "reading"}
@@ -661,12 +661,12 @@ func TestACompiledContentVersionRefusesAnInvalidEntry(t *testing.T) {
 	}{
 		{"since 0 and creatable_since null", "requirement", `{"block+":{"since":0,"creatable_since":null}}`, []string{`content_versions "block+"`, "since 0"}},
 		{"since 0 and creatable_since 0", "requirement", `{"block+":{"since":0,"creatable_since":0}}`, []string{`content_versions "block+"`, "since 0"}},
-		{"creatable_since 0", "requirement", `{"block+":{"since":19,"creatable_since":0}}`, []string{`content_versions "block+"`, "creatable_since 0"}},
-		{"creatable_since before since", "requirement", `{"block+":{"since":19,"creatable_since":18}}`, []string{`content_versions "block+"`, "creatable_since 18", "since 19"}},
-		{"since after the manifest's version", "requirement", `{"block+":{"since":20,"creatable_since":null}}`, []string{`content_versions "block+"`, "since 20", "version 19"}},
-		{"a key that is no content rule", "requirement", `{"list+":{"since":19,"creatable_since":null}}`, []string{`content_versions`, `"list+"`, "no content rule"}},
-		{"a key that is the type's own rule", "requirement", `{"paragraph+":{"since":19,"creatable_since":null}}`, []string{`content_versions`, `"paragraph+"`, "own content rule"}},
-		{"an entry on the core node paragraph", "paragraph", `{"block+":{"since":19,"creatable_since":null}}`, []string{`node "paragraph"`, "content_versions"}},
+		{"creatable_since 0", "requirement", `{"block+":{"since":20,"creatable_since":0}}`, []string{`content_versions "block+"`, "creatable_since 0"}},
+		{"creatable_since before since", "requirement", `{"block+":{"since":20,"creatable_since":19}}`, []string{`content_versions "block+"`, "creatable_since 19", "since 20"}},
+		{"since after the manifest's version", "requirement", `{"block+":{"since":21,"creatable_since":null}}`, []string{`content_versions "block+"`, "since 21", "version 20"}},
+		{"a key that is no content rule", "requirement", `{"list+":{"since":20,"creatable_since":null}}`, []string{`content_versions`, `"list+"`, "no content rule"}},
+		{"a key that is the type's own rule", "requirement", `{"paragraph+":{"since":20,"creatable_since":null}}`, []string{`content_versions`, `"paragraph+"`, "own content rule"}},
+		{"an entry on the core node paragraph", "paragraph", `{"block+":{"since":20,"creatable_since":null}}`, []string{`node "paragraph"`, "content_versions"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			_, err := compileManifest(contentManifest(t, widenedContentSince, map[string]string{row.node: row.entries}))
@@ -782,8 +782,8 @@ func TestBlockFactsIsTheSinceAndShapesOfOneBlock(t *testing.T) {
 	}
 }
 
-// A store the creation release migrated (version 21, the entry created from 21) installed on a build
-// of version 19 keeps the entry with its creatable_since as stored, so this build reads the shape
+// A store the creation release migrated (version 22, the entry created from 22) installed on a build
+// of version 20 keeps the entry with its creatable_since as stored, so this build reads the shape
 // and creates none; an entry read only from a later version goes. ManifestAsOfForTest, the same
 // projection for a test, keeps the entry alike. The store here gives requirement and check an entry
 // and no other type one.

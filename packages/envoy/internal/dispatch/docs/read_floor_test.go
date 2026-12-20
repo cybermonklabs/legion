@@ -34,7 +34,7 @@ import (
 
 // listVersion and belowList are, in the rows of the read floor, the read version of a content
 // shape a document holds and the version of a page below it.
-const listVersion, belowList = 19, 18
+const listVersion, belowList = 20, 19
 
 // historyWriters is every method of VersionedStore that stores to a document's history, with what
 // it stores. A document whose history takes a content shape needs its read floor stored first, so
@@ -541,9 +541,9 @@ func TestEveryIntroductionOfAContentShapeStoresTheFloorFirst(t *testing.T) {
 // room has not yet received the content shape that raised the floor. The first of two services on
 // one database takes a list from a page of this release, which this process creates, with its
 // store of that update held, so the second's room, resident in one subtest and loaded from the
-// store at the connect in the other, holds no list. A page at 18 connecting to the second service,
+// store at the connect in the other, holds no list. A page at 19 connecting to the second service,
 // whose sync carries a deletion of the requirement, is closed with DOC_NEWER_CONTENT before any
-// message, and nothing it sends reaches a room or a stored row; a page at 19 is admitted. Once the
+// message, and nothing it sends reaches a room or a stored row; a page at 20 is admitted. Once the
 // hold is released, the store and each service hold the requirement, its text and its list.
 func TestTheStoredReadFloorRefusesAStalePageOnALaggingRoom(t *testing.T) {
 	// Not parallel: the first service's page creates the list (stageCreation), which is the whole
@@ -619,7 +619,7 @@ func TestTheStoredReadFloorRefusesAStalePageOnALaggingRoom(t *testing.T) {
 			// does once its socket opens; a write that fails because the socket has ended is that end.
 			_ = stale.connection.WriteMessage(gws.BinaryMessage, hocuspocusTokenMessage(room, strconv.Itoa(belowList)))
 			_ = stale.connection.WriteMessage(gws.BinaryMessage, hocuspocusSyncMessage(room, ygsync.EncodeUpdate(deletion)))
-			requireNeverServed(t, stale, contracts.DocumentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, "a page at 18 on the lagging service")
+			requireNeverServed(t, stale, contracts.DocumentNewerContentCloseCode, contracts.DocumentNewerContentCloseReason, "a page at 19 on the lagging service")
 			requireAdmitted(t, dialPageAt(t, secondServer.URL, room, listVersion, true), true)
 			if err := first.ReleaseRoomPersistence(room); err != nil {
 				t.Fatal(err)

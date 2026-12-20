@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -915,9 +916,10 @@ func expectNothingWidenedStored(t *testing.T, database *store.Store, documents [
 // row's processes started (answeredRollWriters), and a page, the edits route's inserts, replace
 // and move, and an upload of the document try to put a list into it through each build, and every
 // one is refused, while the same writes of paragraphs are taken (answeredReadingWrites). No
-// document stores a widened block or a read floor; and both builds register the same
-// schema_creatable, this build's. A previous build without the page apply check stores a page's
-// list, so its page's writes are skipped, naming it.
+// document stores a widened block or a read floor; and each build registers the schema_creatable of
+// its own manifest, below the content shape's since: neither build creates the content shape. A
+// previous build without the page apply check stores a page's list, so its page's writes are
+// skipped, naming it.
 func TestNoBuildOfTheRollStoresTheWidenedShape(t *testing.T) {
 	t.Parallel()
 	requireRollShapesRead(t)
@@ -927,9 +929,19 @@ func TestNoBuildOfTheRollStoresTheWidenedShape(t *testing.T) {
 	b.startPrevious(t, checkedPageSettleEnv)
 	b.startCurrent(t, checkedPageSettleEnv)
 	numbers := pageNumbers(t, b)
+	// creatable is R of each process's own build: a previous build reads it from the manifest it
+	// was built with, which may create fewer elements than this build's.
+	creatable := map[*dispatchProcess]int{
+		b.previous(): readManifest(t, b.build.path("pmdoc", "schema", "blocks.json")).creatable(),
+		b.current():  pmdoc.SchemaCreatable(),
+	}
+	content, declared := pmdoc.Element{Kind: pmdoc.ContentElement, Block: "requirement", Name: string(pmdoc.BlockContentBlocks)}.ContentVersions()
+	if !declared {
+		t.Fatal("this build's manifest declares no content_versions entry block+ on requirement")
+	}
 	for p, registered := range numbers {
-		if registered.creatable != pmdoc.SchemaCreatable() {
-			t.Errorf("the %s registered schema_creatable %d, want %d, this build's: neither build creates the content shape", b.buildName(p), registered.creatable, pmdoc.SchemaCreatable())
+		if registered.creatable != creatable[p] || registered.creatable >= content.Since {
+			t.Errorf("the %s registered schema_creatable %d, want %d, its own build's, below %d: neither build creates the content shape", b.buildName(p), registered.creatable, creatable[p], content.Since)
 		}
 	}
 	checked := holdsApplyCheck(t, b.build.commit)
@@ -1059,15 +1071,32 @@ type servedBlockType struct {
 	ContentVersions map[string]map[string]json.RawMessage `json:"content_versions"`
 }
 
+// elementNumbers is the since and creatable_since schema gives the typed block typ, or its
+// attribute where attribute is not empty, and whether schema declares it.
+func elementNumbers(schema pmdoc.BlockSchema, typ, attribute string) (pmdoc.BlockElementVersions, bool) {
+	index := slices.IndexFunc(schema.Types, func(declared pmdoc.BlockTypeSchema) bool { return declared.Name == typ })
+	if index < 0 {
+		return pmdoc.BlockElementVersions{}, false
+	}
+	if attribute == "" {
+		return pmdoc.BlockElementVersions{Since: schema.Types[index].Since, CreatableSince: schema.Types[index].CreatableSince}, true
+	}
+	declared, ok := schema.Types[index].Attributes.Lookup(attribute)
+	return pmdoc.BlockElementVersions{Since: declared.Since, CreatableSince: declared.CreatableSince}, ok
+}
+
 // The store migration of the four types' content_versions entries runs through this build's
 // runner: a database a build of the release before migrates first (DISPATCH_RELEASE_BEFORE_BUILD,
 // else the previous build) stands at that release's migrations, this build boots on it and its
 // runner applies the pending ones, schema_migrations before and after and the runner's lines
-// recorded; the block schema it serves holds each of the four types with content paragraph+ and
-// content_versions {"block+":{"since":E,"creatable_since":null}}. Then a process of the previous
-// build boots on the same database, serves a document of each type and refuses a list in a
-// requirement. The row skips, naming it, where the build that migrated the database first applied
-// this release's migration already, as in a pairing whose previous build is this build.
+// recorded; the block schema it serves is at this build's version, E is one above the version the
+// first build's store held, the four types hold content paragraph+ and content_versions
+// {"block+":{"since":E,"creatable_since":null}}, and plan_role, check's ci_repo and branches and
+// plan_task's size and issue keep the numbers the first build's store gave them, created at its
+// version. Then a process of the previous build boots on the same database, serves a document of
+// each type and refuses a list in a requirement. The row skips, naming it, where the build that
+// migrated the database first applied this release's migration already, as in a pairing whose
+// previous build is this build.
 func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *testing.T) {
 	t.Parallel()
 	previous := openPreviousBuild(t)
@@ -1085,6 +1114,11 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 		t.Skipf("the build that migrated the database first (%s) applied this release's migration %d %s already: the runner has nothing of this release to apply",
 			shortCommit(first.commit), contentVersionsMigration, name)
 	}
+	earlier, err := schemanodes.Read(context.Background(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the block schema the first build's migrations left in the store: %v", err)
+	}
+	t.Logf("the first build's store holds block schema version %d", earlier.Version)
 
 	current := currentTwoBuildExecutable(t)
 	if previous.commit == defectsCheckoutCommit(t) {
@@ -1118,11 +1152,21 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 		if err := json.Unmarshal(raw, &served); err != nil {
 			t.Fatalf("decode the served block schema: %v: %.300s", err, raw)
 		}
+		var schema pmdoc.BlockSchema
+		if err := json.Unmarshal(raw, &schema); err != nil {
+			t.Fatalf("decode the served block schema's elements: %v: %.300s", err, raw)
+		}
 		t.Logf("this build serves block schema version %d", served.Version)
+		if served.Version != pmdoc.BuiltSchemaVersion() {
+			t.Errorf("this build serves block schema version %d, want its own, %d", served.Version, pmdoc.BuiltSchemaVersion())
+		}
 		for _, typ := range widenedTypes {
 			entry, declared := pmdoc.Element{Kind: pmdoc.ContentElement, Block: typ, Name: string(pmdoc.BlockContentBlocks)}.ContentVersions()
 			if !declared {
 				t.Fatalf("this build's manifest declares no content_versions entry block+ on %s", typ)
+			}
+			if entry.Since != earlier.Version+1 {
+				t.Errorf("this build reads %s's block+ from %d, want %d, one above the version %d the first build's store held", typ, entry.Since, earlier.Version+1, earlier.Version)
 			}
 			index := slices.IndexFunc(served.Types, func(served servedBlockType) bool { return served.Name == typ })
 			if index < 0 {
@@ -1140,6 +1184,22 @@ func TestTheContentVersionsMigrationThroughTheRunnerServesTheCapabilityOff(t *te
 			}
 			if string(gotEntry) != want {
 				t.Errorf("the served %s has content_versions %s, want %s", typ, gotEntry, want)
+			}
+		}
+		for _, element := range []struct{ typ, attribute string }{
+			{"plan_role", ""}, {"check", "ci_repo"}, {"check", "branches"}, {"plan_task", "size"}, {"plan_task", "issue"},
+		} {
+			name := element.typ
+			if element.attribute != "" {
+				name += "." + element.attribute
+			}
+			was, held := elementNumbers(earlier, element.typ, element.attribute)
+			if !held || was.CreatableSince > earlier.Version {
+				t.Errorf("the first build's store holds %s at %+v (declared %t), want it created at its version %d", name, was, held, earlier.Version)
+				continue
+			}
+			if now, declared := elementNumbers(schema, element.typ, element.attribute); !declared || now != was {
+				t.Errorf("this build serves %s at %+v (declared %t), want the numbers the first build's store gave it, %+v", name, now, declared, was)
 			}
 		}
 	})

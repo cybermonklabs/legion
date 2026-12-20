@@ -414,21 +414,21 @@ func TestThePlanTaskSizeCreatableMoveInstallsFromTheStore(t *testing.T) {
 }
 
 const (
-	contentVersionsMigration = 20261219150000
-	// The newest migration main held when contentVersionsMigration was written: the store of the
-	// release before, which builds block schema 18 and gives no type a content_versions entry.
-	releaseBeforeContentVersions = 20261219115016
+	contentVersionsMigration = 20261220155500
+	// The newest migration main held when contentVersionsMigration was stamped: the store of the
+	// release before, which builds block schema 19 and gives no type a content_versions entry.
+	releaseBeforeContentVersions = 20261220122548
 )
 
 // widenedTypes are the block types whose supertag nodes carry a content_versions entry, block+
-// read from version 19 and created by no version, which contentVersionsMigration writes.
+// read from version 20 and created by no version, which contentVersionsMigration writes.
 var widenedTypes = []string{"check", "plan_task", "reading", "requirement"}
 
 // TestTheContentVersionsMigrationOverTheReleaseBeforeLeavesTheFilesSchema migrates the release
-// before, whose store builds block schema 18 with no content_versions entry, then applies the
-// migration that writes the entries of the four widened types and moves every block type to 19, and
+// before, whose store builds block schema 19 with no content_versions entry, then applies the
+// migration that writes the entries of the four widened types and moves every block type to 20, and
 // compares the block schema with blocks.json. The store of the release before is the control: it
-// builds a schema at 18 without the entries, and schemaDrift names the four types.
+// builds a schema at 19 without the entries, and schemaDrift names the four types.
 func TestTheContentVersionsMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -445,8 +445,8 @@ func TestTheContentVersionsMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *
 	if err != nil {
 		t.Fatalf("build the schema of the release before from its nodes: %v", err)
 	}
-	if before.Version != 18 {
-		t.Fatalf("the store of the release before builds block schema version %d, want 18", before.Version)
+	if before.Version != 19 {
+		t.Fatalf("the store of the release before builds block schema version %d, want 19", before.Version)
 	}
 	for _, typ := range before.Types {
 		if len(typ.ContentVersions) > 0 {

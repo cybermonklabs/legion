@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -705,6 +707,53 @@ func TestACatchUpOfARoomKnownToHoldAGuardedRangeReadsInOneStatement(t *testing.T
 	read("a read of a room that holds no guarded range", "catchUpStatement")
 }
 
+// guardedRooms names a room by its document's id, and the process keeps the record, so a room
+// loaded again after its eviction would read its first catch-up as a room known to hold a guarded
+// range, and the entry of a document deleted while it held one would stay for as long as the
+// process does. The entry goes with the room's document, in the cleanup that takes the room's load
+// record (keepInstance): the room loaded again reads its first catch-up through catchUpStatement,
+// as the first catch-up of any room does.
+func TestARoomLoadedAgainAfterItsEvictionReadsItsFirstCatchUpAsAnyRoomDoes(t *testing.T) {
+	// Not parallel: it forces collections of the whole process (runtime.GC, in its wait for the
+	// evicted room's document to be collected).
+	db, _, room, _ := storeGuardedHistory(t, true, false)
+	s := newTestServiceOn(t, db)
+	s.settle = time.Hour
+	ctx := context.Background()
+	catchUp := func(step string, want ...string) {
+		t.Helper()
+		recorder := &statementRecorder{Queryer: s.store.Pool}
+		if _, err := s.catchUpRoom(ctx, recorder, room, s.srv.GetDoc(room)); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(recorder.sent, want) {
+			t.Errorf("%s: the catch-up sent %v, want %v", step, recorder.sent, want)
+		}
+	}
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	catchUp("the first catch-up of the room", "catchUpStatement", "guardedCatchUpStatement")
+	catchUp("a later catch-up of the room", "guardedCatchUpStatement")
+	key := weak.Make(s.srv.GetDoc(room))
+
+	if err := s.Evict(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, 30*time.Second, "the evicted room's document to be collected", func() bool {
+		runtime.GC()
+		return key.Value() == nil
+	})
+	waitFor(t, 30*time.Second, "the cleanup of the evicted room's document to take its load record", func() bool {
+		_, recorded := s.roomLoads.Load(room)
+		return !recorded
+	})
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	catchUp("the first catch-up of the room loaded again", "catchUpStatement", "guardedCatchUpStatement")
+}
+
 func TestALandedPartLosesItsMarkerInTheTransactionThatStoresIt(t *testing.T) {
 	t.Parallel()
 	for _, joined := range []bool{false, true} {
@@ -1300,9 +1349,9 @@ func trustedIn(t *testing.T, update []byte, want crdt.ContentIDs) bool {
 	return crdt.ExcludeIDSet(want.Inserts, got.Inserts).IsEmpty()
 }
 
-// A page admitted writable at 18 sends an insert into a paragraph another page added, which parks
+// A page admitted writable at 19 sends an insert into a paragraph another page added, which parks
 // for that missing predecessor; a commit then puts a list into the requirement, which revokes the
-// page at 18; and a page at 19 supplies the predecessor, whose guarded landing commits the parked
+// page at 19; and a page at 20 supplies the predecessor, whose guarded landing commits the parked
 // insert. A guarded landing has no page to hold to the room's required version, so the stale page's
 // edit of what it saw lands: the requirement, its text and its list stay, and the parked insert is
 // in the room.
@@ -1328,16 +1377,16 @@ func TestAStalePagesParkedStructLandsAfterTheWideningWithoutLoss(t *testing.T) {
 		t.Fatal("the other page's paragraph is not the document's last block")
 	}
 	text := firstPageText(t, last)
-	parked := docspeer.Transact(parkedWriter, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Parked by the page at 18. ", nil) })
+	parked := docspeer.Transact(parkedWriter, func(tx *crdt.Transaction) { text.Insert(tx, 0, "Parked by the page at 19. ", nil) })
 	stale.sendSync(ygsync.EncodeUpdate(parked))
 	stale.readUntil("the room's answer to the parked insert", func() bool { return len(stale.statuses) == 3 })
 	if stale.statuses[2] != 1 || s.srv.GetDoc(room).PendingStats().Guarded == 0 {
 		t.Fatalf("the insert into a paragraph the room lacks was answered %v and parks nothing", stale.statuses)
 	}
-	if err := commitListInRoom(s, room, "requirement", "Listed after the page at 18 parked its insert."); err != nil {
+	if err := commitListInRoom(s, room, "requirement", "Listed after the page at 19 parked its insert."); err != nil {
 		t.Fatalf("commit the list: %v", err)
 	}
-	if answered := stale.barrier("the page at 18's barrier after the list"); answered ||
+	if answered := stale.barrier("the page at 19's barrier after the list"); answered ||
 		!closedWith(stale, contracts.DocumentAdmissionRevokedCloseCode, contracts.DocumentAdmissionRevokedCloseReason) {
 		t.Errorf("the page at %d was answered %t and ended with %v after the list, want it closed with %d", belowList, answered, stale.ended, contracts.DocumentAdmissionRevokedCloseCode)
 	}
@@ -1346,6 +1395,6 @@ func TestAStalePagesParkedStructLandsAfterTheWideningWithoutLoss(t *testing.T) {
 	live := s.srv.GetDoc(room)
 	requireRequirementWithItsList(t, "the room", copyPageDocument(t, crdt.EncodeStateAsUpdateV1(live, nil), 859))
 	if !pageHolds(t, live, parked) {
-		t.Fatal("the room does not hold the parked insert of the page at 18 once its predecessor landed")
+		t.Fatal("the room does not hold the parked insert of the page at 19 once its predecessor landed")
 	}
 }

@@ -133,7 +133,7 @@ func TestExtractReadsEveryWordOfAListInATypedBlock(t *testing.T) {
 // block+ admits a typed block that names no parents. The check is a text of its own, at any depth
 // of the requirement's lists, and none of its words is the requirement's statement.
 func TestExtractReadsATypedBlockInARequirementAsATextOfItsOwn(t *testing.T) {
-	manifest, err := pmdoc.ManifestAsOfForTest(19)
+	manifest, err := pmdoc.ManifestAsOfForTest(20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestExtractReadsATypedBlockInARequirementAsATextOfItsOwn(t *testing.T) {
 	for _, block := range schema["types"].([]any) {
 		entries, _ := block.(map[string]any)["content_versions"].(map[string]any)
 		for _, entry := range entries {
-			entry.(map[string]any)["creatable_since"] = 19
+			entry.(map[string]any)["creatable_since"] = 20
 		}
 	}
 	creatable, err := json.Marshal(schema)

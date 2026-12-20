@@ -23,7 +23,7 @@ export const CONTENT_SHAPES_CORPUS = new URL(
 export const WIDENED_TYPES = ["requirement", "check", "plan_task", "reading"] as const;
 
 /** E, the schema version from which a build reads the widened shape. */
-export const CONTENT_SHAPE_SINCE = 19;
+export const CONTENT_SHAPE_SINCE = 20;
 
 /**
  * The shipped manifest with the content capability on the four types:
