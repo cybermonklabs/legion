@@ -404,13 +404,13 @@ theorem returnLacking_keeps_of
 theorem step_settle {s : State} {e : Event} (hk : e.kind = EventSettle) : step s e = settle s e.«at» := by
   simp [step, hk, EventReport, EventDelivered, EventPullRequest, EventAgentAvailable, EventAwaitAgent, EventSettle]
 
-/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, its sign-off pass, an
-entry's effects, a return and a rejoin keep. -/
+/-- **`Settle` keeps the invariant within a fact**, given what the settle of the attestations, its sign-off pass run to
+rest, an entry's effects, a return and a rejoin keep. -/
 theorem eventKeeps_settle_of
     (hSA : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
       ProgressEntry.Keeps Q (settleAttestations st))
     (hSO : ∀ (Q : List (String × Int64)) (st : Stepping), ProgressEntry.Keeps Q st →
-      ProgressEntry.Keeps Q (settleSignOffs st))
+      ProgressEntry.Keeps Q (settleSignOffsToRest st))
     (hE : ∀ (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice),
       ProgressEntry.Grows st (enter st t mb c reason n))
     (hRM : ∀ (Q : List (String × Int64)) (st : Stepping) (id : String) (why : FailedInput), ProgressEntry.Keeps Q st →

@@ -1,6 +1,7 @@
 import Cores.Workflow.StartOneDecider
 import Cores.Workflow.SettleRules
 import Cores.Workflow.C5Settle
+import Cores.Workflow.SignOffRest
 
 /-!
 # The workflow core opens no run: at most one open run per task, place and role over every step
@@ -557,9 +558,13 @@ theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAt
   repeat' rf_step
 
 /-- The owner's sign-offs move tasks on through `moveOn` and write no open run (INFRA-6532 S4). -/
-theorem Rf.settleSignOffs {st : Stepping} (h : Rf X G st) : Rf X G (settleSignOffs st) := by
-  ok_unfold [Workflow.settleSignOffs, Std.Legacy.Range.forIn_eq_forIn_range']
-  repeat' rf_step
+theorem Rf.signOffLoop {st : Stepping} (h : Rf X G st) : Rf X G (signOffLoop st) :=
+  SignOffRest.signOffLoop_of (Rf X G) (fun _ _ _ _ _ _ _ _ hK => Rf.acceptedMove (Rf.moveOn hK)) st h
+
+/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
+theorem Rf.settleSignOffsToRest {st : Stepping} (h : Rf X G st) : Rf X G (settleSignOffsToRest st) :=
+  SignOffRest.settleSignOffsToRest_induct (Rf X G) (fun _ hy => Rf.signOffLoop hy)
+    (fun _ _ hy _ _ => Rf.settleAttestations hy) st h
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
 theorem Rf.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Rf X G st) : Rf X G (endOverRuns st p) := by
@@ -722,7 +727,7 @@ theorem awaitAgent_runsKept (s : State) (t : Core.Time) (start : Owe) : RunsKept
 
 theorem settle_runsKept (s : State) (t : Core.Time) : RunsKept s (settle s t) :=
   runsKept_of (Rf.returnLacking (Rf.joinCarried (Rf.releaseHeldRetro (Rf.endOverRuns
-    (Rf.settleSignOffs (Rf.settleAttestations (rf_init s t)))))))
+    (Rf.settleSignOffsToRest (Rf.settleAttestations (rf_init s t)))))))
 
 theorem settleStart_runsKept (s : State) (t : Core.Time) (p : StartPlace) : RunsKept s (settleStart s t p) :=
   runsKept_of (Rf.endOverRuns (rf_init s t))
@@ -733,7 +738,7 @@ theorem signOff_runsKept (s : State) (t : Core.Time) (task : String) : RunsKept 
   dsimp only
   split
   · exact runsKept_refuse (rf_init s t)
-  · exact runsKept_of (Rf.settleSignOffs ⟨List.Sublist.refl _, rfl⟩)
+  · exact runsKept_of (Rf.settleSignOffsToRest ⟨List.Sublist.refl _, rfl⟩)
 
 /-- The core's step opens no run: every event leaves a sublist of the input's open runs, at the input's generation.
 The one write of `OpenRuns` is the run end's, which drops the runs it finds over. -/

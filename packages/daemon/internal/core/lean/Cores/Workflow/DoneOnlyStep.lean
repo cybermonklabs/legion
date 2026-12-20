@@ -362,7 +362,7 @@ theorem doneOut_signOff (s : State) (t : Core.Time) (task : String) (hN : (s.tas
   split
   · exact doneOut_refuse (NoNew.refl hN [] t) (NoNew.refl hN [] t).toKeeps
   · exact doneOut_keeps (NoNew.same (NoNew.refl hN [] t) rfl rfl)
-      (KeepsDone.settleSignOffs (NoNew.same (NoNew.refl hN [] t) rfl rfl).toKeeps)
+      (KeepsDone.settleSignOffsToRest (NoNew.same (NoNew.refl hN [] t) rfl rfl).toKeeps)
 
 /-- Every step of the copy, from a state with distinct task ids, writes what `DoneSince` reads. -/
 theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (step s e) := by
@@ -387,7 +387,7 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
     unfold settle
     exact doneOut_keeps (NoNew.refl hN [] _) (KeepsDone.returnLacking (KeepsDone.joinCarried
       (KeepsDone.releaseHeldRetro (KeepsDone.endOverRuns
-        (KeepsDone.settleSignOffs (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))))
+        (KeepsDone.settleSignOffsToRest (KeepsDone.settleAttestations (KeepsDone.refl _ hN)))))))
   by_cases h9 : (e.kind == EventSettleStart) = true
   · simp only [h1, h2, h3, h4, h7, h8, h9, Bool.false_eq_true, ↓reduceIte]
     unfold settleStart

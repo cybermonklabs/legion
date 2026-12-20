@@ -1,4 +1,5 @@
 import Cores.Workflow.DoneKept
+import Cores.Workflow.SignOffRest
 
 /-!
 # The walk for 7a(3): a task is made done only past its last step, or by the settle of a plan that attests
@@ -851,9 +852,14 @@ theorem KeepsPast.settleAttestations {a x : Stepping} (h : KeepsPast a x) :
 
 /-- The owner's sign-offs (`settleSignOffs`, INFRA-6532 S4) move tasks on through `moveOn` and write nothing else a
 task's done reads. -/
-theorem KeepsPast.settleSignOffs {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffs x) := by
-  ok_unfold [Workflow.settleSignOffs]
-  repeat' kp_step
+theorem KeepsPast.signOffLoop {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (signOffLoop x) :=
+  SignOffRest.signOffLoop_of (KeepsPast a)
+    (fun _ _ _ _ _ _ _ _ hK => KeepsPast.acceptedMove (KeepsPast.moveOn hK)) x h
+
+/-- The sign-off pass run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds. -/
+theorem KeepsPast.settleSignOffsToRest {a x : Stepping} (h : KeepsPast a x) : KeepsPast a (settleSignOffsToRest x) :=
+  SignOffRest.settleSignOffsToRest_induct (KeepsPast a) (fun _ hy => KeepsPast.signOffLoop hy)
+    (fun _ _ hy _ _ => KeepsPast.settleAttestations hy) x h
 
 theorem KeepsPast.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {c : Handoff} {row : Row}
     (h : KeepsPast a x) : KeepsPast a (tellLateReview x ti entry c row) := by

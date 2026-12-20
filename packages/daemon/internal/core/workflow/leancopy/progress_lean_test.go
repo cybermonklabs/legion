@@ -1717,6 +1717,7 @@ var progressModWitnessesSignOffSettleUnfixed = leanlink.NewTheorems("../../lean"
 	"Workflow.Witnesses.SignOffSettleUnfixed.signed_after_attestations",
 	"Workflow.Witnesses.SignOffSettleUnfixed.readings_differ",
 	"Workflow.Witnesses.SignOffSettleUnfixed.signOff_records",
+	"Workflow.Witnesses.SignOffSettleUnfixed.control",
 	"Workflow.Witnesses.SignOffSettleUnfixed.close_premises")
 
 func TestLean_Witnesses_SignOffSettleUnfixed_signed_after_attestations(t *testing.T) {
@@ -1729,6 +1730,10 @@ func TestLean_Witnesses_SignOffSettleUnfixed_readings_differ(t *testing.T) {
 
 func TestLean_Witnesses_SignOffSettleUnfixed_signOff_records(t *testing.T) {
 	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.signOff_records")
+}
+
+func TestLean_Witnesses_SignOffSettleUnfixed_control(t *testing.T) {
+	progressModWitnessesSignOffSettleUnfixed.Check(t, "Workflow.Witnesses.SignOffSettleUnfixed.control")
 }
 
 func TestLean_Witnesses_SignOffSettleUnfixed_close_premises(t *testing.T) {

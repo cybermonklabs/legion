@@ -18,14 +18,14 @@ open SignOffRules
 def ignored (st : Stepping) : Stepping := st
 
 theorem differs :
-    ((settleSignOffs signedAt).s.tasks.getD 0 default).«at» = 4 ∧
-    ((ignored signedAt).s.tasks.getD 0 default).«at» = 3 ∧ (ignored signedAt).s ≠ (settleSignOffs signedAt).s := by
+    ((signOffLoop signedAt).s.tasks.getD 0 default).«at» = 4 ∧
+    ((ignored signedAt).s.tasks.getD 0 default).«at» = 3 ∧ (ignored signedAt).s ≠ (signOffLoop signedAt).s := by
   decide +kernel
 
 theorem refutes : ¬ SignOffsFor ignored :=
   refutes_of_differs signedAt (by decide) fun h => differs.2.2 (congrArg Stepping.s h)
 
-theorem copy_meets : SignOffsFor settleSignOffs := signOffsFor_copy
+theorem copy_meets : SignOffsFor signOffLoop := signOffsFor_copy
 
 /-- info: 'Workflow.Faults.SignOffIgnored.differs' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms differs

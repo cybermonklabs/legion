@@ -140,7 +140,8 @@
       "Cores.Workflow.ProgressWrites",
       "Cores.Workflow.Witnesses.ReachFinishedOnMain",
       "Cores.Workflow.Witnesses.ReachMergeMissing",
-      "Cores.Workflow.Witnesses.SignOffSettleUnfixed"
+      "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "Cores.Workflow.Faults.SignOffNoResettle"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -5778,6 +5779,21 @@
       "test": "TestLean_AddsOwes_settleSignOffs"
     },
     {
+      "name": "Workflow.Faults.SignOffNoResettle.differs",
+      "module": "Cores.Workflow.Faults.SignOffNoResettle",
+      "test": "TestLean_Faults_SignOffNoResettle_differs"
+    },
+    {
+      "name": "Workflow.Faults.SignOffNoResettle.refutes",
+      "module": "Cores.Workflow.Faults.SignOffNoResettle",
+      "test": "TestLean_Faults_SignOffNoResettle_refutes"
+    },
+    {
+      "name": "Workflow.Faults.SignOffNoResettle.copy_meets",
+      "module": "Cores.Workflow.Faults.SignOffNoResettle",
+      "test": "TestLean_Faults_SignOffNoResettle_copy_meets"
+    },
+    {
       "name": "Workflow.Faults.SignOffIgnored.differs",
       "module": "Cores.Workflow.Faults.SignOffIgnored",
       "test": "TestLean_Faults_SignOffIgnored_differs"
@@ -8528,6 +8544,11 @@
       "test": "TestLean_Witnesses_SignOffSettleUnfixed_signOff_records"
     },
     {
+      "name": "Workflow.Witnesses.SignOffSettleUnfixed.control",
+      "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
+      "test": "TestLean_Witnesses_SignOffSettleUnfixed_control"
+    },
+    {
       "name": "Workflow.Witnesses.SignOffSettleUnfixed.close_premises",
       "module": "Cores.Workflow.Witnesses.SignOffSettleUnfixed",
       "test": "TestLean_Witnesses_SignOffSettleUnfixed_close_premises"
@@ -8639,6 +8660,16 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean_UnrelatedMootFault",
       "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "sign-off-no-resettle",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.SignOffNoResettle",
+      "refutes": "Workflow.SignOffRules.signOffsFor_copy",
+      "witness": "Workflow.Faults.SignOffNoResettle.refutes",
+      "test": "TestLean_Faults_SignOffNoResettle_refutes",
+      "valid": "Workflow.Faults.SignOffNoResettle.copy_meets",
+      "valid_test": "TestLean_Faults_SignOffNoResettle_copy_meets"
     },
     {
       "id": "open-on-resend-open-once",

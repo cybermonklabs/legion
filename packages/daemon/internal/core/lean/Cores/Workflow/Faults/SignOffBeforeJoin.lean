@@ -20,7 +20,8 @@ sign-off mark is written.
   `copy_refuses`: the copy refuses SIGNOFF_JOIN_WAITING and changes neither X nor the rows.
 - `refutes`: the refusal statement (`SignOffEvent.SignOffRefusal`) refuses the plant.
 - `control`: once X's join landed (on a plan that attests, its joined head `jx`), the plant and the copy are the same
-  sign-off, taken; X's pass records `jx` as its passed head and the merge's gate holds X for its attestation.
+  sign-off, taken; X's pass records `jx` as its passed head, and the pass's re-settle asks X's join again, since that
+  record leaves its join no longer current (INFRA-6532 S4).
 -/
 
 namespace Workflow.Faults.SignOffBeforeJoin
@@ -47,7 +48,8 @@ def signOffBefore (s : State) (at_ : Core.Time) (task : String) : State × List 
   if j.1 != "" then refuse { s, effects := [], «at» := at_ } 409 j.1 j.2.1
   else
     let t := s.tasks.getD j.2.2 default
-    let st := settleSignOffs { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
+    let st := settleSignOffsToRest
+      { s := { s with rows := putRow s.rows (signedOffRow s t at_) }, effects := [], «at» := at_ }
     (st.s, st.effects)
 
 /-- The copy's step with that sign-off. -/
@@ -91,13 +93,16 @@ def joined : State :=
   { (default : State) with issue := "L-208", generation := 1, owner := "L-1/architect", attests := true,
                            tasks := [taskA, taskX "" "jx"] }
 
-/-- **Control**: after the join the plant and the copy are the same sign-off, taken; X's pass records `jx` as its passed
-head, and the merge's gate holds X for its attestation. -/
+/-- **Control**: after the join the plant and the copy are the same sign-off, taken; X's pass records `jx` as its
+passed head, and the pass's re-settle joins X again at its first attesting place (INFRA-6532 S4): the sign-off records
+the accepted step's head as X's joined head, which leaves its join no longer current, and the same pass asks it again
+(`resettleMoved`, Go's `settleSignOffs`). -/
 theorem control :
     stepBefore joined (NewSignOff 300 "x") = step joined (NewSignOff 300 "x") ∧
       (step joined (NewSignOff 300 "x")).2.all (·.kind != EffectRefuse) = true ∧
       ((step joined (NewSignOff 300 "x")).1.tasks.getD 1 default).passedHead = "jx" ∧
-      ((step joined (NewSignOff 300 "x")).1.tasks.getD 1 default).wait = WaitAttestation := by
+      ((step joined (NewSignOff 300 "x")).1.tasks.getD 1 default).wait = WaitJoin ∧
+      ((step joined (NewSignOff 300 "x")).1.tasks.getD 1 default).pass = 1 := by
   decide +kernel
 
 /-- info: 'Workflow.Faults.SignOffBeforeJoin.plant_takes' depends on axioms: [propext, Classical.choice, Quot.sound] -/

@@ -69,27 +69,27 @@ def beneathAt : Stepping := { s := beneathState, effects := [], «at» := 300 }
 
 theorem pastHold_differs :
     ((pastHold beneathAt).s.tasks.getD 0 default).state = TaskHeldForChildren ∧
-    (settleSignOffs beneathAt).s = beneathState ∧ (settleSignOffs beneathAt).effects = [] ∧
-    (pastHold beneathAt).s ≠ (settleSignOffs beneathAt).s := by
+    (signOffLoop beneathAt).s = beneathState ∧ (signOffLoop beneathAt).effects = [] ∧
+    (pastHold beneathAt).s ≠ (signOffLoop beneathAt).s := by
   decide +kernel
 
 theorem acceptanceReport_differs :
     ((acceptanceReport signedAt).effects.getD 0 default).owe.report.role = Architect ∧
-    ((settleSignOffs signedAt).effects.getD 0 default).owe.report.role = Reviewer ∧
-    (acceptanceReport signedAt).effects ≠ (settleSignOffs signedAt).effects := by
+    ((signOffLoop signedAt).effects.getD 0 default).owe.report.role = Reviewer ∧
+    (acceptanceReport signedAt).effects ≠ (signOffLoop signedAt).effects := by
   decide +kernel
 
 theorem tellsEnd_differs :
     (tellsEnd signedAt).effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectNotice, EffectEndStep] ∧
-    (settleSignOffs signedAt).effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
-    (tellsEnd signedAt).effects ≠ (settleSignOffs signedAt).effects := by
+    (signOffLoop signedAt).effects.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
+    (tellsEnd signedAt).effects ≠ (signOffLoop signedAt).effects := by
   decide +kernel
 
 theorem attestingLeft_differs :
-    ((settleSignOffs attestingAt).s.tasks.getD 0 default).«at» = 3 ∧
-    ((settleSignOffs attestingAt).s.tasks.getD 0 default).wait = WaitAttestation ∧
+    ((signOffLoop attestingAt).s.tasks.getD 0 default).«at» = 3 ∧
+    ((signOffLoop attestingAt).s.tasks.getD 0 default).wait = WaitAttestation ∧
     (attestingLeft attestingAt).s = attestingState ∧
-    (attestingLeft attestingAt).s ≠ (settleSignOffs attestingAt).s := by
+    (attestingLeft attestingAt).s ≠ (signOffLoop attestingAt).s := by
   decide +kernel
 
 theorem refutes_pastHold : ¬ SignOffsFor pastHold :=

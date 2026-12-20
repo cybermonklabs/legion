@@ -343,6 +343,47 @@ theorem passAttested_at (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
     · simp only [putTask, SettleFrame.getD_set_self hj, hr]
     · rfl
 
+theorem passRecorded_line (st : Stepping) (j : Nat) :
+    (SettleFrame.passRecorded st j).1.line = (st.s.tasks.getD j default).line := by
+  unfold SettleFrame.passRecorded
+  dsimp only
+  split
+  · split <;> rfl
+  · rfl
+
+/-- `passAttested` keeps the line of the task it passes. -/
+theorem passAttested_line (st : Stepping) (j : Nat) (hj : j < st.s.tasks.length) :
+    ((passAttested st j).2.s.tasks.getD j default).line = (st.s.tasks.getD j default).line := by
+  have hr := passRecorded_line st j
+  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
+  generalize SettleFrame.passRecorded st j = p at hr ⊢
+  obtain ⟨t, ch⟩ := p
+  dsimp only at hr ⊢
+  rw [SettleFrame.passGate_eq]
+  have hA : ({ st with s.tasks := putTask st.s.tasks j t } : Stepping).s.tasks.getD j default = t :=
+    SettleFrame.getD_set_self hj
+  have hW := SettleFrame.whole_mergeAttested { st with s.tasks := putTask st.s.tasks j t } j
+  have hl : j < (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.length := by
+    rw [hW.1.length]; simpa [putTask] using hj
+  generalize (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j) = M at hW hl ⊢
+  have hMj : SettleFrame.DoneOrSame t (M.2.s.tasks.getD j default) := by rw [← hA]; exact hW.2 j
+  have hMat : (M.2.s.tasks.getD j default).line = t.line := by
+    rcases hMj with h | ⟨_, h⟩ <;> rw [h]
+  split
+  · split
+    · unfold waitAttestation
+      dsimp only
+      split
+      · simp only [putTask, (SettleFrame.same_forgetRunningAgent _ _).1, SettleFrame.mootOwed_tasks,
+          SettleFrame.getD_set_self hl, hMat, hr]
+      · rw [hMat, hr]
+    · split
+      · simp only [putTask, SettleFrame.getD_set_self hl, hMat, hr]
+      · rw [hMat, hr]
+  · split
+    · simp only [putTask, SettleFrame.getD_set_self hj, hr]
+    · rfl
+
 /-! ## Who waits for attestation after a taken report's rule 17 -/
 
 /-- `T` runs and waits for its attestation only where a task of the input did, or as the report's own

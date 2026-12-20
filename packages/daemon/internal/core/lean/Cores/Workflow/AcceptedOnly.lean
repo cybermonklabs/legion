@@ -733,40 +733,35 @@ theorem linked_of_shapes {x : Stepping} (hsh : x.s.tasks.map shape = s.tasks.map
   · have h := getD_shape hsh i
     exact ⟨(shape_eq h).1.symm, (shape_eq h).2.2.symm⟩
 
-/-- The owner's sign-offs, from a stepping whose tasks have the input's shapes (INFRA-6532 S4). -/
-theorem AccIn.settleSignOffs {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map (·.id)).Nodup)
-    (hsh : x.s.tasks.map shape = s.tasks.map shape) : AccIn s (settleSignOffs x) := by
-  unfold Workflow.settleSignOffs
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  refine (forIn_range_inv (fun b : Stepping => AccIn s b ∧ KeepsDone x b) ⟨h, KeepsDone.refl x hN⟩
-    fun ti b hb => ?_).1
-  obtain ⟨hb, hk⟩ := hb
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact ⟨hb, hk⟩
-  rename_i hsigned
-  have hs : signedOff b.s (b.s.tasks.getD ti default) = true := by simpa using hsigned
-  have hlt : ti < b.s.tasks.length := StartAgentSettle.index_lt_of_signedOff hs
-  have hr : (b.s.tasks.getD ti default).state = TaskRunning := by
-    unfold signedOff at hs
-    generalize stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at» = p at hs
-    obtain ⟨step, ok⟩ := p
-    simp only [Bool.and_eq_true, beq_iff_eq] at hs
-    exact hs.1.1.1.2
-  have hbsh : b.s.tasks.map shape = s.tasks.map shape := hk.shapes.trans hsh
-  have hT := linked_of_shapes hbsh hlt
-  generalize entryRun b.s.runs (b.s.tasks.getD ti default).id (b.s.tasks.getD ti default).«at»
-    (stepAt (b.s.tasks.getD ti default) (b.s.tasks.getD ti default).«at»).1.role = q
-  obtain ⟨entry, _⟩ := q
-  dsimp only
-  generalize endingOf b.s (b.s.tasks.getD ti default) Accepting _ entry = q
-  obtain ⟨_, worked⟩ := q
-  dsimp only
-  try dsimp only [ForInStep.value]
-  exact ⟨AccIn.acceptedMove (AccIn.moveOn hb) hT (fun e => e),
-    KeepsDone.acceptedMove (KeepsDone.moveOn hk fun hd => absurd (hr.symm.trans hd) (by decide))⟩
+/-- The sign-off pass's loop, from a stepping whose tasks have the input's shapes (INFRA-6532 S4); it keeps the tasks'
+done too (`KeepsDone`). -/
+theorem AccIn.signOffLoop {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hsh : x.s.tasks.map shape = s.tasks.map shape) : AccIn s (signOffLoop x) ∧ KeepsDone x (signOffLoop x) :=
+  SignOffRest.signOffLoop_signed (fun b => AccIn s b ∧ KeepsDone x b)
+    (fun b ti t hb hlt _ hcur hs => by
+      have hr : t.state = TaskRunning := by
+        unfold signedOff at hs
+        generalize stepAt t t.«at» = p at hs
+        obtain ⟨step, ok⟩ := p
+        simp only [Bool.and_eq_true, beq_iff_eq] at hs
+        exact hs.1.1.1.2
+      exact ⟨AccIn.acceptedMove (AccIn.moveOn hb.1)
+          (by rw [← hcur]; exact linked_of_shapes (hb.2.shapes.trans hsh) hlt) (fun e => e),
+        KeepsDone.acceptedMove (KeepsDone.moveOn hb.2 fun hd =>
+          absurd (hr.symm.trans ((congrArg (·.state) hcur).symm.trans hd)) (by decide))⟩)
+    x hN ⟨h, KeepsDone.refl x hN⟩
+
+/-- The owner's sign-offs run to rest (`settleSignOffsToRest`): the pass, and the attestation settle between its rounds,
+from a stepping whose tasks have the input's shapes, which both keep (`KeepsDone`). -/
+theorem AccIn.settleSignOffsToRest {x : Stepping} (h : AccIn s x) (hN : (x.s.tasks.map (·.id)).Nodup)
+    (hsh : x.s.tasks.map shape = s.tasks.map shape) : AccIn s (settleSignOffsToRest x) :=
+  (SignOffRest.settleSignOffsToRest_induct
+    (fun b => AccIn s b ∧ (b.s.tasks.map (·.id)).Nodup ∧ b.s.tasks.map shape = s.tasks.map shape)
+    (fun _ hy => have hL := AccIn.signOffLoop hy.1 hy.2.1 hy.2.2
+      ⟨hL.1, by rw [hL.2.ids]; exact hy.2.1, hL.2.shapes.trans hy.2.2⟩)
+    (fun _ _ hy _ _ => have hk := KeepsDone.settleAttestations (KeepsDone.refl _ hy.2.1)
+      ⟨AccIn.settleAttestations hy.1 hy.2.1 hy.2.2, by rw [hk.ids]; exact hy.2.1, hk.shapes.trans hy.2.2⟩)
+    x ⟨h, hN, hsh⟩).1
 
 /-- The settle of the attestations, from a stepping whose tasks have the input's shapes: each task it moves out of an
 owner's acceptance is one of the tasks the rounds leave, of the input's line. -/
@@ -912,14 +907,14 @@ theorem accOut_signOff (t : Core.Time) (task : String) (hN : (s.tasks.map (·.id
   dsimp only
   split
   · exact accOut_refuse acc_nil
-  · exact accOut_of (AccIn.settleSignOffs acc_nil hN rfl)
+  · exact accOut_of (AccIn.settleSignOffsToRest acc_nil hN rfl)
 
 theorem accOut_settle (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) : AccOut s (settle s t) := by
   unfold settle
   have hA : AccIn s (Workflow.settleAttestations { s, effects := [], «at» := t }) :=
     AccIn.settleAttestations acc_nil hN rfl
   have hk := KeepsDone.settleAttestations (KeepsDone.refl { s, effects := [], «at» := t } hN)
-  have hS := AccIn.settleSignOffs hA (by rw [hk.ids]; exact hN) hk.shapes
+  have hS := AccIn.settleSignOffsToRest hA (by rw [hk.ids]; exact hN) hk.shapes
   exact accOut_of (AccIn.returnLacking (AccIn.joinCarried (AccIn.releaseHeldRetro (AccIn.endOverRuns hS))))
 
 /-- Every step of the copy, from a state with distinct task ids, emits only `Fine` effects. -/

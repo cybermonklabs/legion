@@ -36,6 +36,14 @@ theorem mout_keepsR {s : State} {t : Core.Time} {X : Stepping} {r : List Task} (
     (h : KeepsMerged (withTasks { s, effects := [], «at» := t } r) X) : MOut s (X.s, X.effects) :=
   ⟨X, r, rfl, hr, h.ref rfl⟩
 
+/-- An output the walk reached from some reference with tasks on main rejoined: `mout_keepsR` where the reference
+comes with the walk (`KeepsMerged.settleSignOffsToRest`). -/
+theorem mout_keepsSome {s : State} {t : Core.Time} {X : Stepping}
+    (h : ∃ r, RejoinRef s.tasks r ∧ KeepsMerged (withTasks { s, effects := [], «at» := t } r) X) :
+    MOut s (X.s, X.effects) := by
+  obtain ⟨r, hr, hk⟩ := h
+  exact mout_keepsR hr hk
+
 /-- An output whose state keeps the input's tasks. -/
 theorem mout_state {s : State} (hN : (s.tasks.map (·.id)).Nodup) (S : State) (E : List Effect)
     (hS : S.tasks = s.tasks) : MOut s (S, E) :=
@@ -424,7 +432,8 @@ theorem mout_report (s : State) (t : Core.Time) (r : Report) (hc : Rows.Contract
     · rw [hw]; exact mout_refuse hk
   · obtain ⟨st, hR, hout⟩ := report_mfinishes (t := t) h
     rw [hout]
-    obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
+    obtain ⟨r, hr, hk, -, -, -⟩ :=
+      KeepsMerged.settleAttestations (mreach_keeps hc (OfTask.bools h.1.1.1).2.1 hR) hc.2.2
     exact mout_keepsR hr hk
 
 /-- A `Settle`, from a state whose tasks meet the rows' contract: the attestations settle, the owner's sign-offs move
@@ -432,9 +441,11 @@ their tasks on (INFRA-6532 S4), the runs over end, each retro held for children 
 carried joins are asked, and the last pass returns. -/
 theorem mout_settle (s : State) (at_ : Core.Time) (hc : Rows.Contract s) : MOut s (settle s at_) := by
   unfold settle
-  obtain ⟨r, hr, hk⟩ := KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
-  exact mout_keepsR hr (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
-    (KeepsMerged.endOverRuns (KeepsMerged.settleSignOffs hk (hr.lines hc.2.2))))))
+  obtain ⟨r, hr, hk, hwj, -, -⟩ :=
+    KeepsMerged.settleAttestations (KeepsMerged.refl { s, effects := [], «at» := at_ } hc.1) hc.2.2
+  obtain ⟨r2, hr2, hk2⟩ := KeepsMerged.settleSignOffsToRest hr hk hwj hc.2.2
+  exact mout_keepsR hr2 (KeepsMerged.returnLacking (KeepsMerged.joinCarried (KeepsMerged.releaseHeldRetro
+    (KeepsMerged.endOverRuns hk2))))
 
 /-- The owner's sign-off (INFRA-6532 S4): a refusal writes no task, and otherwise the
 acceptance's row is written and the settle's sign-off pass runs. -/
@@ -445,7 +456,14 @@ theorem mout_signOff (s : State) (at_ : Core.Time) (task : String) (hc : Rows.Co
   dsimp only
   split
   · exact mout_refuse hk
-  · exact mout_keeps (KeepsMerged.settleSignOffs (KeepsMerged.mk hk rfl) hc.2.2)
+  · have hgo : ∀ S : State, S.tasks = s.tasks →
+        MOut s ((settleSignOffsToRest { s := S, effects := [], «at» := at_ }).s,
+          (settleSignOffsToRest { s := S, effects := [], «at» := at_ }).effects) := by
+      intro S hS
+      exact mout_keepsSome (KeepsMerged.settleSignOffsToRest (a := { s, effects := [], «at» := at_ }) (r := s.tasks)
+        (MergedNeverBack.RejoinRef.refl _) ((KeepsMerged.mk hk hS).ref rfl)
+        (fun _ hi => absurd rfl hi) hc.2.2)
+    exact hgo _ rfl
 
 theorem low_of_merged_guard {T : Task} (h : ¬ (onMain T && stepsPassed T) = true) :
     onMain T = true → stepsPassed T = false := by

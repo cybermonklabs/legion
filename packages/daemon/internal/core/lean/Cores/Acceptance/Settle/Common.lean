@@ -40,7 +40,7 @@ theorem settlePassesFor_copy : SettlePassesFor settle := fun s t hN => settle_pa
 /-- The copy's `settle` (Step.lean) with its first pass `p`. -/
 def settleWith (p : Stepping → Stepping) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st := returnLacking (joinCarried (releaseHeldRetro
-    (endOverRuns (settleSignOffs (p { s, effects := [], «at» := at_ })) none)))
+    (endOverRuns (settleSignOffsToRest (p { s, effects := [], «at» := at_ })) none)))
   (st.s, st.effects)
 
 /-- Control: with the copy's first pass, `settleWith` is the copy's `settle`. -/
@@ -56,10 +56,10 @@ theorem settleWith_passes (p : Stepping → Stepping)
     rw [hA.2.2.2.2.1]
     exact hN
   have hS := signOffs_settled (p { s, effects := [], «at» := t }) hNA
-  have hR := runsEnded_endOverRuns (settleSignOffs (p { s, effects := [], «at» := t })) none
-  have hNB : ((endOverRuns (settleSignOffs (p { s, effects := [], «at» := t })) none).s.tasks.map (·.id)).Nodup := by
+  have hR := runsEnded_endOverRuns (settleSignOffsToRest (p { s, effects := [], «at» := t })) none
+  have hNB : ((endOverRuns (settleSignOffsToRest (p { s, effects := [], «at» := t })) none).s.tasks.map (·.id)).Nodup := by
     rw [hR]
-    show ((settleSignOffs (p { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
+    show ((settleSignOffsToRest (p { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
     rw [(signOffs_frame _ hNA).1]
     exact hNA
   exact ⟨_, _, _, _, _, hA, hS, hR, heldReleased_releaseHeldRetro _ hNB, joinedAgain_joinCarried _, rfl⟩
@@ -95,8 +95,8 @@ theorem patched_passes {bad out : Stepping} (hb : AttestationsSettled bad out) :
 /-- At `bad` (an input with no effects yet), the planted `settle` runs the copy's later passes on `out`. -/
 theorem settleWith_patched_at (bad out : Stepping) (hb : bad = { s := bad.s, effects := [], «at» := bad.«at» }) :
     settleWith (patched bad out) bad.s bad.«at» =
-      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffs out) none)))).s,
-       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffs out) none)))).effects) := by
+      ((returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffsToRest out) none)))).s,
+       (returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleSignOffsToRest out) none)))).effects) := by
   unfold settleWith
   rw [← hb, patched_bad]
 

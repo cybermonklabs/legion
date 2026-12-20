@@ -9,7 +9,7 @@ import Cores.Workflow.ProgressSignOff
 INFRA-6532. The parts of `ProgressEvents.lean`, `ProgressSettle.lean` and `ProgressAvailable.lean`, each reduced to
 what a move keeps, instantiated with `ProgressEntry`'s move lemmas (and `ProgressReport`'s settle of the attestations):
 a pull request (`moveOn_keeps`), a `Settle` (`settleAttestations_keeps`, the sign-off pass
-`ProgressSignOff.settleSignOffs_keeps`, `returnInput_keeps`, `rejoinAttester_keeps`), an agent's hand-on and a work
+`ProgressSignOff.settleSignOffsToRest_keeps`, `returnInput_keeps`, `rejoinAttester_keeps`), an agent's hand-on and a work
 point (the released task's wait ends before its held start is withdrawn, then the release enters the start as the
 release of a wait enters it, `enterReady_agent_keeps`), and a hand-off (the free branch enters the start of a task
 waiting for nothing, `enterReady_agent_keeps`; or `waitAgent_keeps` after the withdrawal of the owes and of the
@@ -138,7 +138,7 @@ theorem eventKeeps_pullRequest : EventKeeps step EventPullRequest := by
 
 theorem eventKeeps_settle : EventKeeps step EventSettle := by
   refine eventKeeps_settle_of (fun _ st h => ProgressReport.settleAttestations_keeps st h)
-    (fun _ st h => ProgressSignOff.settleSignOffs_keeps st h) ProgressEntry.grows_enter
+    (fun _ st h => ProgressSignOff.settleSignOffsToRest_keeps st h) ProgressEntry.grows_enter
     (fun Q st id why hK hlt h0 => ?_) (fun _ _ ti hK _ => rejoinAttester_keeps hK ti)
   rw [← returnInput_moved]
   rcases hK with hb | hi

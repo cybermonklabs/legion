@@ -205,7 +205,7 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
 /-- A sign-off moves a task on from its owner's acceptance (`settleSignOffs`, which a `Settle` and the sign-off event
-both run): on a plan whose tree does not linger, the place after an acceptance on the line of a task of the input.
+both run to rest): on a plan whose tree does not linger, the place after an acceptance on the line of a task of the input.
 Which tasks it moves, the sign-off rule fixes (`SignOffRules.SignOffsSettled`, read by the settle statement
 `SettlePassesAt` and the sign-off event's statement `SignOffEvent.SignOffApplied`). -/
 def SignOffEntry (s : State) (task : String) (place : Int64) : Prop :=
@@ -215,7 +215,9 @@ def SignOffEntry (s : State) (task : String) (place : Int64) : Prop :=
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
 `AwaitAgent` hands over; a `Settle`'s moves of the tasks waiting for attestation, its releases of held tasks, its
-returns of passed tasks whose own head's read lacks an input, and its sign-offs; and the sign-off event's sign-offs. -/
+returns of passed tasks whose own head's read lacks an input, and its sign-offs; and the sign-off event's sign-offs and
+the moves of the tasks waiting for attestation of the attestation settle it runs between the sign-off pass's rounds
+(`settleSignOffsToRest`, INFRA-6532 S4). -/
 def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Prop :=
   e.kind = EventReport ∧ Taken s e.report ∧
       (ReportEntry s e.report task place ∨ InputReturnEntry s task place ∨
@@ -225,17 +227,20 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventAwaitAgent ∧ AwaitEntry s e.agentStart task place ∨
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place ∨ SignOffEntry s task place) ∨
-    e.kind = EventSignOff ∧ SignOffEntry s task place
+    e.kind = EventSignOff ∧ (WaitingAttestationPlaceCandidate s task place ∨ SignOffEntry s task place)
 
-/-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
-only `settleAttestations` calls): a taken report or a `Settle`, where the plan attests and does not linger, of a task
-that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current
-join, rejected work), so it is exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`)
-at a `Settle` of a state whose task ids are distinct, where it fixes the whole answer, and at a taken report the
-report statement `ValidReportAdvancesRule`, which states a taken report's cases (no theorem fixes a taken report's
-answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does for a `Settle`). -/
+/-- The event runs a settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which only
+`settleAttestations` calls): a taken report, a `Settle`, or a sign-off (INFRA-6532 S4: the sign-off event runs the
+sign-off pass to rest, the whole attestation settle between its rounds, Go's `settleSignOffsToRest` at 812d36f2), where
+the plan attests and does not linger, of a task that implements nothing, at its first attesting step. It reads none of the pass's guards (ready inputs, a current join, rejected work), so it is
+exact only together with the settle statement `SettlePassesAt` (`SettlePasses.lean`) at a `Settle` of a state whose
+task ids are distinct, where it fixes the whole answer, the sign-off event's statement
+`SignOffEvent.SignOffApplied`, and at a taken report the report statement `ValidReportAdvancesRule`, which states a
+taken report's cases (no theorem fixes a taken report's answer whole, as `AccWf.SettleForgedCauses.settle_fixed` does
+for a `Settle`). -/
 def JoinedByEvent (s : State) (e : Event) (task : String) : Prop :=
-  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) ∧ s.attests = true ∧ s.lingers = false ∧
+  (e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle ∨ e.kind = EventSignOff) ∧
+    s.attests = true ∧ s.lingers = false ∧
     ∃ t ∈ s.tasks, t.id = task ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
 /-! ## The task of an id -/
