@@ -22,6 +22,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/legionacp"
+
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/gateway"
@@ -457,9 +459,9 @@ type gatewayLog struct {
 	committed map[string]int64
 }
 
-func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event) (int64, bool, error) {
+func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Event, opts sessionlog.AppendOpts) (int64, bool, error) {
 	if in.Kind != event.KindInput {
-		return l.Log.AppendInput(ctx, sid, in)
+		return l.Log.AppendInput(ctx, sid, in, opts)
 	}
 	body, err := event.Decode[event.Input](in.Body)
 	if err != nil {
@@ -471,7 +473,7 @@ func (l *gatewayLog) AppendInput(ctx context.Context, sid uuid.UUID, in event.Ev
 			return 0, false, err
 		}
 	}
-	seq, dup, err := l.Log.AppendInput(ctx, sid, in)
+	seq, dup, err := l.Log.AppendInput(ctx, sid, in, opts)
 	if err != nil {
 		return 0, false, err
 	}
@@ -531,7 +533,7 @@ func (f *front) dial() {
 	f.client.conn = acp.NewClientSideConnection(f.client, clientEnd, clientEnd)
 	f.client.conn.SetLogger(testLogger(f.t))
 	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
-	if err := req.ClientCapabilities.Meta.Set(gateway.Namespace, map[string]int{"version": gateway.ExtensionsVersion}); err != nil {
+	if err := req.ClientCapabilities.Meta.Set(legionacp.KeyExtensions, map[string]int{"version": legionacp.Version}); err != nil {
 		f.t.Fatal(err)
 	}
 	if _, err := f.client.conn.Initialize(ctx, req); err != nil {
@@ -555,10 +557,10 @@ func (f *front) submit(sid uuid.UUID, deliveryID, text string) <-chan submitted 
 	conn := f.client.conn
 	wake := true
 	go func() {
-		raw, err := conn.CallExtension(f.ctx, gateway.MethodSubmit, gateway.SubmitParams{
+		raw, err := conn.CallExtension(f.ctx, legionacp.MethodSubmit, legionacp.SubmitParams{
 			SessionID: sid.String(), Prompt: []acp.ContentBlock{acp.TextBlock(text)}, DeliveryID: deliveryID, Wake: &wake,
 		})
-		var res gateway.SubmitResult
+		var res legionacp.SubmitResult
 		if err == nil {
 			err = json.Unmarshal(raw, &res)
 		}
@@ -568,7 +570,7 @@ func (f *front) submit(sid uuid.UUID, deliveryID, text string) <-chan submitted 
 }
 
 type submitted struct {
-	res gateway.SubmitResult
+	res legionacp.SubmitResult
 	err error
 }
 

@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -56,6 +57,11 @@ type replayRun struct {
 	starts          []start
 	// newest is the newest epoch the executor has taken a command of, as its epoch file keeps it.
 	newest int64
+	// orphans are the Runs whose executor died after their fenced write with toolwrap spawned:
+	// each still holds its toolwrap at the gate, which the model counts as a start. phantom is each
+	// such start no tool has made yet (toolwrapStart makes it) or ever will (toolwrapDie).
+	orphans map[string]*heldRun
+	phantom []start
 }
 
 type heldRun struct {
@@ -244,7 +250,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return fmt.Errorf("the model writes %v under epoch %d, the log refused: %w", added, dr.Epoch, err)
 		}
 		return nil
-	case "sendRun", "sendKill":
+	case "sendRun", "sendKill", "resendReconcile":
 		for _, c := range next.Inbox {
 			if !slices.ContainsFunc(prev.Inbox, func(p command) bool { return fmt.Sprint(p) == fmt.Sprint(c) }) {
 				r.inbox = append(r.inbox, c)
@@ -372,7 +378,21 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		r.exg.let("result/"+c, nil)
 		return r.waitLog(len(next.Log))
 	case "exCrash", "machineLost":
-		if r.run != nil {
+		spawned := false
+		if v, ok := pick(st.NondetPicks, "spawned"); ok {
+			spawned = boolean(v)
+		}
+		switch {
+		case r.run != nil && spawned:
+			// The executor dies after it spawned toolwrap, which holds the tool at its gate: the
+			// Run stays where it is, and toolwrap outlives it.
+			if r.orphans == nil {
+				r.orphans = map[string]*heldRun{}
+			}
+			r.orphans[r.run.call] = r.run
+			r.phantom = append(r.phantom, start{Call: r.run.call, Epoch: r.run.epoch})
+			r.run = nil
+		case r.run != nil:
 			r.exg.let("started/"+r.run.call, errCrash)
 			if err := <-r.run.done; err == nil {
 				return fmt.Errorf("Run of %s ended well though its executor died", r.run.call)
@@ -384,9 +404,44 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			r.m.restart()
 		} else {
 			r.m.lose()
+			r.orphans = nil
 			r.newest = 0
 		}
 		return nil
+	case "toolwrapStart":
+		c := str(mustPick(st, "c"))
+		o := r.orphans[c]
+		if o == nil {
+			return fmt.Errorf("the model's toolwrap of %s fills its record, but no orphan toolwrap of it is held", c)
+		}
+		delete(r.orphans, c)
+		r.exg.let("started/"+c, nil)
+		if err := <-o.done; err != nil {
+			return fmt.Errorf("the orphan toolwrap of %s: %w", c, err)
+		}
+		i := slices.Index(r.phantom, start{Call: c, Epoch: o.epoch})
+		if i < 0 {
+			return fmt.Errorf("no counted start of %s under epoch %d", c, o.epoch)
+		}
+		r.phantom = slices.Delete(r.phantom, i, i+1)
+		r.starts = append(r.starts, start{Call: c, Epoch: o.epoch})
+		want := len(r.starts)
+		return within("the orphan tool of "+c+" writes its journal line", func() bool {
+			got, err := r.tools.starts()
+			return err == nil && len(got) >= want
+		})
+	case "toolwrapDie":
+		c := str(mustPick(st, "c"))
+		delete(r.orphans, c)
+		rec := r.m.record(r.sid, c)
+		if rec == nil || rec.Supervisor <= 0 {
+			return fmt.Errorf("the model's orphan toolwrap of %s dies, but its record names none: %+v", c, rec)
+		}
+		_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
+		if rec.PGID > 0 {
+			_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
+		}
+		return within("the orphan toolwrap of "+c+" to die", func() bool { return !procAlive(rec.Supervisor) })
 	}
 	return fmt.Errorf("no harness step for the model's action %s", st.Action)
 }
@@ -598,6 +653,15 @@ func (r *replayRun) compare(want modelState) error {
 		}
 		got = append(got, e)
 	}
+	// The model's Kill of a call still starting records it cancelled; the executor kills its held
+	// tool before the gate opens and reports the call as one that did not run, status error.
+	for i, e := range got {
+		if e.Kind == "tool_result" && e.Author == "executor" && e.Status == "error" {
+			if rec := r.m.record(r.sid, e.Call); rec != nil && rec.Ended == executor.EndedNotStarted {
+				got[i].Status = "cancelled"
+			}
+		}
+	}
 	if !slices.Equal(got, want.Log) {
 		return fmt.Errorf("log\n  harness %v\n  model   %v", got, want.Log)
 	}
@@ -641,10 +705,25 @@ func (r *replayRun) compare(want modelState) error {
 	for _, s := range r.starts {
 		calls = append(calls, s.Call)
 	}
-	if !slices.Equal(tokens, calls) || !slices.Equal(r.starts, want.Starts) {
-		return fmt.Errorf("tool starts: journal %v, Runs %v, model %v", tokens, r.starts, want.Starts)
+	counted := slices.Concat(r.starts, r.phantom)
+	slices.SortFunc(counted, func(a, b start) int { return compareStrings(fmt.Sprint(a), fmt.Sprint(b)) })
+	model := slices.Clone(want.Starts)
+	slices.SortFunc(model, func(a, b start) int { return compareStrings(fmt.Sprint(a), fmt.Sprint(b)) })
+	if !slices.Equal(tokens, calls) || !slices.Equal(counted, model) {
+		return fmt.Errorf("tool starts: journal %v, Runs %v, held by orphan toolwraps %v, model %v", tokens, r.starts, r.phantom, want.Starts)
 	}
 	return nil
+}
+
+// procAlive says whether pid names a process that has not exited: a zombie, whose exit only awaits
+// its parent's wait, counts as gone.
+func procAlive(pid int) bool {
+	data, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	if err != nil {
+		return false
+	}
+	i := strings.LastIndexByte(string(data), ')')
+	return i >= 0 && i+2 < len(data) && data[i+2] != 'Z'
 }
 
 // recordState is the executor's record of call as the model names it. A starting record is the
@@ -656,6 +735,12 @@ func (r *replayRun) recordState(call, busy string) string {
 		return "none"
 	case rec.State == executor.StateStarting && call == busy:
 		return "none"
+	case rec.State == executor.StateStarting && procAlive(rec.Supervisor):
+		return "starting"
+	case rec.State == executor.StateStarting:
+		return "none"
+	case rec.State == executor.StateExited && rec.Ended == executor.EndedNotStarted:
+		return "cancelled"
 	case rec.State == executor.StateRunning:
 		return "running"
 	case rec.State == executor.StateExited && rec.Ended == executor.EndedCancelled:
@@ -689,7 +774,7 @@ func (r *replayRun) probe(s modelState) error {
 			continue
 		}
 		in := mustEvent(r.t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: e.Delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{}})
-		seq, dup, err := r.db.log.AppendInput(r.ctx, r.sid, in)
+		seq, dup, err := r.db.log.AppendInput(r.ctx, r.sid, in, sessionlog.AppendOpts{})
 		if err != nil || !dup || seq != int64(i+1) {
 			return fmt.Errorf("delivery %s again answered seq %d dup %t err %v, want seq %d dup", e.Delivery, seq, dup, err, i+1)
 		}
@@ -778,4 +863,5 @@ var modelActions = []string{
 	"acquire", "markMayHaveRun", "startTurn", "reply", "applyCancel", "compact", "sendRun", "sendKill",
 	"pause", "driverFenced", "driverCrash", "expireOrphan",
 	"exRun", "exStart", "exReconcile", "exKill", "procExit", "exCollect", "exCrash", "machineLost",
+	"resendReconcile", "toolwrapStart", "toolwrapDie",
 }
