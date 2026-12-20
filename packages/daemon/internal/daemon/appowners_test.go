@@ -59,14 +59,13 @@ type roleOwners struct{ implementer, reviewer, controller []string }
 // An owner whose lease GitHub refuses is still in the installations the bundle read, and the
 // bundle holds no directory for it. The alias directory a resolving rename puts in the bundle is
 // the other way round, a directory for an account the App is not installed on. Neither is
-// named. The runtimes differ in what is read: a tmux pane holds its own role's bundle, while
-// under Kubernetes a role's owners are read for both Apps of its pod (sandbox.PodAppRoles), as
-// the drift check reads the pod, so an owner the other App is not installed on, or one the other
-// App's mint left out, is not named, whichever App the role runs as. The project controller's pod holds the
-// review App alone and answers alike under both runtimes. The owners an App was read installed on
-// come from the boot's proof of its key first (proveAppKeys, appauth.Installed.RecordProof) and
-// then from its last bundle; until either has read every App the container's directories come
-// from, there is no read to report and the answer is none.
+// named. The runtimes answer alike: a tmux pane holds its own role's bundle, and each role of a
+// Kubernetes issue pod projects its own App's bundle into its own gh volume, so the role's own
+// App is the whole answer under both, whatever the pod's other App is installed on or its mint
+// left out. The project controller's pod holds the review App alone. The owners an App was read
+// installed on come from the boot's proof of its key first (proveAppKeys,
+// appauth.Installed.RecordProof) and then from its last bundle; until either has read the role's
+// App, there is no read to report and the answer is none.
 func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *testing.T) {
 	t.Parallel()
 	moved := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -80,17 +79,15 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 		// answers for it, before any bundle is built.
 		proved bool
 		// built are the roles whose bundles are built for repo before the launches are asked.
-		built []claim.Role
-		repo  string
-		tmux  roleOwners
-		pod   roleOwners
+		built  []claim.Role
+		repo   string
+		owners roleOwners
 	}{
 		{
 			name:   "every installed owner's lease is minted",
 			served: []string{"acme/widgets"}, source: bothApps("acme", "globex"),
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
-			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
-			pod:  roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
+			owners: roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
 		},
 		{
 			name:   "an installed owner whose lease the role's own App is refused is left out",
@@ -100,10 +97,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				refused:   map[appauth.AppRole][]string{appauth.Implement: {"globex"}},
 			},
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
-			tmux: roleOwners{[]string{"acme"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
-			// The issue pod holds no globex directory at all, so the reviewer, whose own App
-			// mints globex, is not told it either; the controller's pod is the review App's own.
-			pod: roleOwners{[]string{"acme"}, []string{"acme"}, []string{"acme", "globex"}},
+			owners: roleOwners{[]string{"acme"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
 		},
 		{
 			name:   "the pod's other App is not installed on an owner",
@@ -112,8 +106,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				appauth.Implement: {"acme", "globex"}, appauth.Review: {"acme"},
 			}},
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
-			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme"}, []string{"acme"}},
-			pod:  roleOwners{[]string{"acme"}, []string{"acme"}, []string{"acme"}},
+			owners: roleOwners{[]string{"acme", "globex"}, []string{"acme"}, []string{"acme"}},
 		},
 		{
 			name:   "the pod's other App's mint leaves an owner out",
@@ -123,24 +116,22 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				refused:   map[appauth.AppRole][]string{appauth.Review: {"globex"}},
 			},
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
-			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme"}, []string{"acme"}},
-			pod:  roleOwners{[]string{"acme"}, []string{"acme"}, []string{"acme"}},
+			owners: roleOwners{[]string{"acme", "globex"}, []string{"acme"}, []string{"acme"}},
 		},
 		{
 			name:    "the alias directory of a resolving rename is no installed owner",
 			renames: moved, served: []string{"cybermonklabs/legion"}, source: bothApps("cybermonklabs"),
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "sjawhar/legion",
-			tmux: roleOwners{[]string{"cybermonklabs"}, []string{"cybermonklabs"}, []string{"cybermonklabs"}},
-			pod:  roleOwners{[]string{"cybermonklabs"}, []string{"cybermonklabs"}, []string{"cybermonklabs"}},
+			owners: roleOwners{[]string{"cybermonklabs"}, []string{"cybermonklabs"}, []string{"cybermonklabs"}},
 		},
 		{
 			// The review App's installations are read by no bundle and no proof yet, so no role
-			// that runs as it, and no role of an issue pod, whose owners are read for both Apps,
-			// has a read to report: the answer is none for each, never the owners of a repository.
+			// that runs as it has a read to report: the answer is none for it, never the owners
+			// of a repository. The implementer's own App has been read, in a pod as in a pane.
 			name:   "the pod's other App has not been read yet",
 			served: []string{"acme/widgets"}, source: bothApps("acme", "globex"),
 			built: []claim.Role{claim.RoleImplementer}, repo: "acme/widgets",
-			tmux: roleOwners{implementer: []string{"acme", "globex"}},
+			owners: roleOwners{implementer: []string{"acme", "globex"}},
 		},
 		{
 			name:   "no installations of either App read yet",
@@ -149,8 +140,7 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 		{
 			name:   "the boot's proof of each App's key read its installations",
 			served: []string{"acme/widgets"}, source: bothApps("acme", "globex"), proved: true,
-			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
-			pod:  roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
+			owners: roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -172,8 +162,8 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 					t.Fatalf("build the %s's bundle for %s: %v", role, tc.repo, err)
 				}
 			}
-			for runtimeName, want := range map[string]roleOwners{"tmux": tc.tmux, "kubernetes": tc.pod} {
-				owners := p.appOwners(runtimeName)
+			for _, runtimeName := range []string{"tmux", "kubernetes"} {
+				owners, want := p.appOwners(runtimeName), tc.owners
 				for role, want := range map[claim.Role][]string{
 					claim.RoleImplementer: want.implementer, claim.RoleReviewer: want.reviewer, claim.RoleController: want.controller,
 				} {
