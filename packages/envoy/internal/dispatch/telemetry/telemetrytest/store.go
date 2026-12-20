@@ -198,6 +198,32 @@ func Start(t testing.TB, options Options) *Store {
 	return store
 }
 
+// Attach connects a subprocess to a test store with both streams and a running reader, without
+// resetting them. The owner keeps the servers and their cleanup; the subprocess closes its NATS
+// connection.
+func Attach(t testing.TB, clickHouseURL, natsURL string, carried []string) *Store {
+	t.Helper()
+	conn, err := nats.Connect(natsURL)
+	if err != nil {
+		t.Fatalf("connect to the store's NATS at %s: %v", natsURL, err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	return &Store{
+		URL:     clickHouseURL,
+		NATSURL: natsURL,
+		JS:      js,
+		Carried: carried,
+		durables: map[string]string{
+			testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable,
+			testnatsstream.CIStream:            testnatsstream.CIDurable,
+		},
+	}
+}
+
 // ProvisionCI makes the CI stream and the clickhouse-ci durable (testnatsstream.ProvisionCI) on a
 // store Start made WithoutCI, while ClickHouse runs.
 func (s *Store) ProvisionCI(t testing.TB) {
