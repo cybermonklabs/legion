@@ -6,6 +6,7 @@ go_library(
         "browser_sessions.go",
         "chainverifier.go",
         "github_event_subscriptions.go",
+        "github_write_keys.go",
         "grantlog.go",
         "person_signin.go",
         "person_signin_approve.go",
