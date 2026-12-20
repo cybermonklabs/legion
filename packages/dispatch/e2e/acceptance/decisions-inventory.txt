@@ -472,6 +472,7 @@ docs/rollbacks/sections/rolling-back-the-release-that-holds-every-worker-while-a
 docs/rollbacks/sections/rolling-back-the-release-that-keeps-a-slot-to-the-merge.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-names-the-checks-a-merge-forward-waits-on.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-names-the-variant-on-each-step-record.md	no
+docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-names-what-nothing-starts.md	no
 docs/rollbacks/sections/rolling-back-the-release-that-reads-a-claim-again-after-the-store-refuses-its-write.md	no

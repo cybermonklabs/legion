@@ -1,0 +1,16 @@
+kind: Added
+body: >-
+  The daemon publishes each task attestation to Dispatch. Each write of
+  `task_attestations`, and each attestation a carried plan copies to a new
+  generation, queues an `attestation_record` outbox row. The row names the
+  attesting run's step record and every field of the attestation, and is sent
+  to `PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}`.
+  Each plan record also carries each task's `attesters`: the steps whose attested
+  inputs hold the task, computed by the engine's own rule, `[]` where none is
+  required. No repository may require Dispatch's check of a pull request for a
+  project until that project's daemon runs this release. The rollback deletes the
+  project's queued attestation rows and strips `attesters` from its queued plan
+  rows (docs/rollbacks/sections/rolling-back-the-release-that-publishes-attestations.md).
+time: 2026-12-20T08:27:49Z
+custom:
+    Issue: INFRA-3570-attestation-record

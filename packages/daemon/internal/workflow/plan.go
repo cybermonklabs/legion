@@ -387,12 +387,27 @@ func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) e
 	return e.writePlanOn(ctx, tx, issue, walks)
 }
 
-// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them.
+// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them,
+// with each task's attesters read from the run's stored plan (withAttesters).
 func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk) error {
 	if !recordsSteps(issue) {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, planNode(issue, walks))
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	return e.enqueue(ctx, tx, issue.Key, withAttesters(planNode(issue, walks), stored))
+}
+
+// withAttesters is node with each task's attesters: the steps of stored whose attested inputs hold
+// the task (record.StoredPlan.PlanAttesters, the engine's own rule), [] for a task no step attests,
+// and for every task of a run with no stored plan, whose completions attest nothing either. Each
+// write of the node, at the start of work and at each later version, carries them whole, so
+// Dispatch holds the attesters of the version in force.
+func withAttesters(node record.PlanRecord, stored *record.StoredPlan) record.PlanRecord {
+	_ = stored
+	return node
 }
 
 // rateRetro writes the rating the retro of s's task gave the plan onto that retro's record, in

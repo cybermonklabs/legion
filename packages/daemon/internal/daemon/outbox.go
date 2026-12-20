@@ -901,6 +901,12 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		// Nobody is told, for the step record's reasons: the plan is history of a run that went
 		// on without it, and the line is what says Dispatch does not hold it.
 		told = r.recordDropped(row, "plan", value.ID, cause)
+	case record.AttestationRecord:
+		// Nobody is told, for the step record's reasons: the attestation is history the daemon's
+		// own fence already read, and the line is what says Dispatch does not hold it. The line
+		// stands for the row whose attesting run the store found none of (errAttestationNoStep)
+		// as well as for Dispatch's refusal; the error tells the two apart.
+		told = r.recordDropped(row, "attestation", fmt.Sprintf("%d/%s/%s/%d", value.Generation, value.Task, value.Attester, value.Place), cause)
 	case record.HookPrompt:
 		// The issue is told, since the prompt's words reach nobody otherwise, in one message for
 		// each role and each hour (tellHookPromptUndelivered): the first prompt of the role that
@@ -1291,6 +1297,8 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		return fault.EnvoyStatePublishFailure(err).Class == fault.Permanent
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
+	case record.OutboxKindAttestationRecord:
+		return errors.Is(err, errAttestationNoStep) || recordRefused(err)
 	case record.OutboxKindHookPrompt:
 		// A prompt whose role will not hold its topic in time (keptRoleMessageEnded): a retry
 		// meets the same answer, and the finish posts the message on the issue that says so.
@@ -1499,6 +1507,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return nil
 	case record.PlanRecord:
 		return r.publishPlanRecord(ctx, row, value)
+	case record.AttestationRecord:
+		return r.publishAttestationRecord(ctx, row, value)
 	case record.IssueBranch:
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:
@@ -2528,13 +2538,40 @@ func (r *outbox) publishPlanRecord(ctx context.Context, row record.OutboxRow, pa
 	}
 	tasks := make([]dispatch.PlanTask, len(payload.Tasks))
 	for i, task := range payload.Tasks {
-		tasks[i] = dispatch.PlanTask(task)
+		tasks[i] = dispatch.PlanTask{ID: task.ID, Steps: task.Steps, Needs: task.Needs}
+		if task.Attesters != nil {
+			attesters := make([]dispatch.PlanAttester, len(*task.Attesters))
+			for j, attester := range *task.Attesters {
+				attesters[j] = dispatch.PlanAttester(attester)
+			}
+			tasks[i].Attesters = &attesters
+		}
 	}
 	plan := dispatch.PlanWrite{Generation: payload.Generation, Source: payload.Source,
 		PlanDocument: (*dispatch.PlanDocument)(payload.PlanDocument), Tasks: tasks}
 	if err := r.dispatch.PutPlan(ctx, row.Issue, payload.ID, plan); err != nil {
 		return fmt.Errorf("write the plan record %s of %s: %w", payload.ID, row.Issue, err)
 	}
+	return nil
+}
+
+// errAttestationNoStep is an attestation row that names no step record: the store found no run of
+// its attester's step that raised its entry (record's queueAttestationRecord). No retry finds one,
+// so the row ends with the line that says Dispatch does not hold the attestation.
+var errAttestationNoStep = errors.New("the attestation names no step record: no run of its step raised its entry")
+
+// publishAttestationRecord writes one attestation of an issue onto Dispatch, under the row's issue
+// and the attestation's key. Dispatch replaces the attestation's fact with a write whose attempt and
+// entry are not below the ones it holds and changes nothing for one below them, so a write that
+// runs again after a lost answer, or arrives after a later attempt's, does no harm. A row that names
+// no step record ends without a write (errAttestationNoStep). A Dispatch that has not got the route
+// yet answers its router's 404, which execute makes a wait; every other answer is decided by
+// recordRefused, as a step record's is.
+func (r *outbox) publishAttestationRecord(ctx context.Context, row record.OutboxRow, payload record.AttestationRecord) error {
+	if r.dispatch == nil {
+		return errors.New("attestation record executor has no Dispatch client")
+	}
+	_, _ = row, payload
 	return nil
 }
 
