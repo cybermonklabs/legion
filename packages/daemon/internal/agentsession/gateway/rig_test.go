@@ -1,0 +1,396 @@
+package gateway
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	acp "github.com/coder/acp-go-sdk"
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// rig is a gateway on a migrated log in a database of the test's own, with the test as each
+// session's driver and executor.
+type rig struct {
+	t   *testing.T
+	ctx context.Context
+	log *sessionlog.PG
+	g   *Gateway
+
+	mu     sync.Mutex
+	epochs map[uuid.UUID]int64
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	t.Cleanup(cancel)
+	log, err := sessionlog.Open(ctx, testdb.Database(t, "legion_gateway"), sessionlog.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(log.Close)
+	if _, err := log.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	g, err := New(ctx, log, Options{Agent: "default", Executor: "local", Version: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &rig{t: t, ctx: ctx, log: log, g: g, epochs: map[uuid.UUID]int64{}}
+}
+
+// dialStdio connects a client to the gateway over a pipe, as a client that starts the harness
+// as its child does.
+func (r *rig) dialStdio() *client {
+	r.t.Helper()
+	agentEnd, clientEnd := net.Pipe()
+	go func() { _ = r.g.ServeStdio(r.ctx, agentEnd, agentEnd) }()
+	r.t.Cleanup(func() { _ = clientEnd.Close(); _ = agentEnd.Close() })
+	return newClient(r.t, r.ctx, clientEnd)
+}
+
+// dialTCP connects a client to a network listener of the gateway on a loopback port.
+func (r *rig) dialTCP() *client {
+	r.t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	go func() { _ = r.g.Serve(r.ctx, ln) }()
+	nc, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { _ = nc.Close() })
+	return newClient(r.t, r.ctx, nc)
+}
+
+// write commits evs as the session's driver, under a lease it takes on its first write, or, for
+// an executor's result, unfenced as the executor appends one.
+func (r *rig) write(sid uuid.UUID, evs ...event.Event) []int64 {
+	r.t.Helper()
+	if len(evs) == 1 && evs[0].Kind == event.KindToolResult && evs[0].Author == event.AuthorExecutor {
+		seqs, err := r.log.AppendResult(r.ctx, sid, evs...)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return seqs
+	}
+	r.mu.Lock()
+	epoch, ok := r.epochs[sid]
+	if !ok {
+		var err error
+		if epoch, err = r.log.Acquire(r.ctx, sid, "test-driver"); err != nil {
+			r.mu.Unlock()
+			r.t.Fatal(err)
+		}
+		r.epochs[sid] = epoch
+	}
+	r.mu.Unlock()
+	seqs, err := r.log.Write(r.ctx, sid, epoch, evs...)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return seqs
+}
+
+func (r *rig) startTurn(sid uuid.UUID, turn int, inputs ...int64) {
+	r.t.Helper()
+	r.write(sid, mustEvent(r.t, event.KindTurnStarted, event.AuthorDriver, event.TurnStarted{Turn: turn, InputSeqs: inputs}))
+}
+
+func (r *rig) reply(sid uuid.UUID, turn, step int, text string) {
+	r.t.Helper()
+	r.write(sid, mustEvent(r.t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: turn, Step: step, Provider: "test", API: "test", Model: "test-model",
+		Items: []event.Item{{Type: event.ItemMessage, Role: event.RoleAssistant, Content: event.Parts{{Type: "output_text", Text: text}}}},
+	}))
+}
+
+func (r *rig) endTurn(sid uuid.UUID, turn int, code event.TurnCode, inputs ...int64) int64 {
+	r.t.Helper()
+	return r.write(sid, mustEvent(r.t, event.KindTurnEnded, event.AuthorDriver, event.TurnEnded{Turn: turn, Code: code, Model: "test-model", Usage: event.Usage{Input: 10, Output: 3}, InputSeqs: inputs}))[0]
+}
+
+// waitEvent waits until sid's log holds an event of kind that match accepts, and answers it.
+func (r *rig) waitEvent(sid uuid.UUID, kind event.Kind, match func(event.Event) bool) event.Event {
+	r.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		evs, err := r.log.Range(r.ctx, sid, 1, 1<<40)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for _, ev := range evs {
+			if ev.Kind == kind && (match == nil || match(ev)) {
+				return ev
+			}
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	r.t.Fatalf("no %s event reached session %s's log", kind, sid)
+	return event.Event{}
+}
+
+// waitInput waits for the input of deliveryID in sid's log and answers its seq.
+func (r *rig) waitInput(sid uuid.UUID, deliveryID string) int64 {
+	r.t.Helper()
+	return r.waitEvent(sid, event.KindInput, func(ev event.Event) bool {
+		in, err := event.Decode[event.Input](ev.Body)
+		return err == nil && in.DeliveryID == deliveryID
+	}).Seq
+}
+
+// inputs counts the inputs of deliveryID in sid's log.
+func (r *rig) inputs(sid uuid.UUID, deliveryID string) int {
+	r.t.Helper()
+	evs, err := r.log.Range(r.ctx, sid, 1, 1<<40)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	n := 0
+	for _, ev := range evs {
+		if in, err := event.Decode[event.Input](ev.Body); ev.Kind == event.KindInput && err == nil && in.DeliveryID == deliveryID {
+			n++
+		}
+	}
+	return n
+}
+
+func mustEvent(t *testing.T, kind event.Kind, author event.Author, body any) event.Event {
+	t.Helper()
+	ev, err := event.New(kind, author, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ev
+}
+
+// client is an ACP client on the SDK's client side, which records what the gateway sends it.
+type client struct {
+	t    *testing.T
+	ctx  context.Context
+	conn *acp.ClientSideConnection
+
+	mu      sync.Mutex
+	updates []acp.SessionNotification
+	ends    []TurnEnded
+	changed chan struct{}
+}
+
+func newClient(t *testing.T, ctx context.Context, nc net.Conn) *client {
+	c := &client{t: t, ctx: ctx, changed: make(chan struct{}, 1)}
+	c.conn = acp.NewClientSideConnection(c, nc, nc)
+	return c
+}
+
+// initialize opts in to the Legion notification, as the daemon and Dispatch do.
+func (c *client) initialize() acp.InitializeResponse {
+	c.t.Helper()
+	req := acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber}
+	if err := req.ClientCapabilities.Meta.Set(Namespace, map[string]int{"version": ExtensionsVersion}); err != nil {
+		c.t.Fatal(err)
+	}
+	resp, err := c.conn.Initialize(c.ctx, req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return resp
+}
+
+// initializePlain names no Legion extension, as a stock ACP client does.
+func (c *client) initializePlain() acp.InitializeResponse {
+	c.t.Helper()
+	resp, err := c.conn.Initialize(c.ctx, acp.InitializeRequest{ProtocolVersion: acp.ProtocolVersionNumber})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return resp
+}
+
+func (c *client) newSession() uuid.UUID {
+	c.t.Helper()
+	resp, err := c.conn.NewSession(c.ctx, acp.NewSessionRequest{Cwd: "/work", McpServers: []acp.McpServer{}})
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return uuid.MustParse(string(resp.SessionId))
+}
+
+// prompt is a session/prompt that runs in the background; wait answers it.
+type prompt struct {
+	done chan struct{}
+	resp acp.PromptResponse
+	err  error
+}
+
+func (c *client) prompt(sid uuid.UUID, text, deliveryID string) *prompt {
+	p := &prompt{done: make(chan struct{})}
+	req := acp.PromptRequest{SessionId: acp.SessionId(sid.String()), Prompt: []acp.ContentBlock{acp.TextBlock(text)}}
+	if deliveryID != "" {
+		if err := setMeta(&req.Meta, PromptMeta{DeliveryID: deliveryID}); err != nil {
+			c.t.Fatal(err)
+		}
+	}
+	go func() {
+		defer close(p.done)
+		p.resp, p.err = c.conn.Prompt(c.ctx, req)
+	}()
+	return p
+}
+
+func (p *prompt) wait(t *testing.T) (acp.PromptResponse, TurnEnded) {
+	t.Helper()
+	select {
+	case <-p.done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the prompt got no answer")
+	}
+	if p.err != nil {
+		t.Fatalf("prompt: %v", p.err)
+	}
+	var end TurnEnded
+	if err := getMeta(p.resp.Meta, &end); err != nil || end.Turn == 0 {
+		t.Fatalf("the prompt's answer has no Legion _meta of its turn's end (%v): %v", p.resp.Meta, err)
+	}
+	return p.resp, end
+}
+
+func (p *prompt) answered() bool {
+	select {
+	case <-p.done:
+		return true
+	default:
+		return false
+	}
+}
+
+// texts is the text of each update of kind the client got about sid, in order.
+func (c *client) texts(sid uuid.UUID, kind string) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, n := range c.updates {
+		if string(n.SessionId) != sid.String() {
+			continue
+		}
+		var block *acp.ContentBlock
+		switch {
+		case kind == "agent" && n.Update.AgentMessageChunk != nil:
+			block = &n.Update.AgentMessageChunk.Content
+		case kind == "user" && n.Update.UserMessageChunk != nil:
+			block = &n.Update.UserMessageChunk.Content
+		case kind == "thought" && n.Update.AgentThoughtChunk != nil:
+			block = &n.Update.AgentThoughtChunk.Content
+		}
+		if block != nil && block.Text != nil {
+			out = append(out, block.Text.Text)
+		}
+	}
+	return out
+}
+
+// waitUntil waits until ok holds of what the client got.
+func (c *client) waitUntil(what string, ok func() bool) {
+	c.t.Helper()
+	deadline := time.After(10 * time.Second)
+	for !ok() {
+		select {
+		case <-c.changed:
+		case <-deadline:
+			c.t.Fatalf("the client never got %s", what)
+		}
+	}
+}
+
+func (c *client) turnEnds() []TurnEnded {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.ends)
+}
+
+func (c *client) notifications() []acp.SessionNotification {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.updates)
+}
+
+func (c *client) signal() {
+	select {
+	case c.changed <- struct{}{}:
+	default:
+	}
+}
+
+func (c *client) SessionUpdate(_ context.Context, n acp.SessionNotification) error {
+	c.mu.Lock()
+	c.updates = append(c.updates, n)
+	c.mu.Unlock()
+	c.signal()
+	return nil
+}
+
+func (c *client) HandleExtensionMethod(_ context.Context, method string, params json.RawMessage) (any, error) {
+	if method != MethodTurnEnded {
+		return nil, acp.NewMethodNotFound(method)
+	}
+	var end TurnEnded
+	if err := json.Unmarshal(params, &end); err != nil {
+		return nil, err
+	}
+	c.mu.Lock()
+	c.ends = append(c.ends, end)
+	c.mu.Unlock()
+	c.signal()
+	return nil, nil
+}
+
+func (c *client) RequestPermission(context.Context, acp.RequestPermissionRequest) (acp.RequestPermissionResponse, error) {
+	return acp.RequestPermissionResponse{}, acp.NewMethodNotFound(acp.ClientMethodSessionRequestPermission)
+}
+
+func (c *client) ReadTextFile(context.Context, acp.ReadTextFileRequest) (acp.ReadTextFileResponse, error) {
+	return acp.ReadTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsReadTextFile)
+}
+
+func (c *client) WriteTextFile(context.Context, acp.WriteTextFileRequest) (acp.WriteTextFileResponse, error) {
+	return acp.WriteTextFileResponse{}, acp.NewMethodNotFound(acp.ClientMethodFsWriteTextFile)
+}
+
+func (c *client) CreateTerminal(context.Context, acp.CreateTerminalRequest) (acp.CreateTerminalResponse, error) {
+	return acp.CreateTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalCreate)
+}
+
+func (c *client) TerminalOutput(context.Context, acp.TerminalOutputRequest) (acp.TerminalOutputResponse, error) {
+	return acp.TerminalOutputResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalOutput)
+}
+
+func (c *client) ReleaseTerminal(context.Context, acp.ReleaseTerminalRequest) (acp.ReleaseTerminalResponse, error) {
+	return acp.ReleaseTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalRelease)
+}
+
+func (c *client) WaitForTerminalExit(context.Context, acp.WaitForTerminalExitRequest) (acp.WaitForTerminalExitResponse, error) {
+	return acp.WaitForTerminalExitResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalWaitForExit)
+}
+
+func (c *client) KillTerminal(context.Context, acp.KillTerminalRequest) (acp.KillTerminalResponse, error) {
+	return acp.KillTerminalResponse{}, acp.NewMethodNotFound(acp.ClientMethodTerminalKill)
+}
+
+func (c *client) CreateElicitation(context.Context, acp.CreateElicitationRequest) (acp.CreateElicitationResponse, error) {
+	return acp.CreateElicitationResponse{}, acp.NewMethodNotFound(acp.ClientMethodElicitationCreate)
+}
+
+func (c *client) CompleteElicitation(context.Context, acp.CompleteElicitationNotification) error {
+	return nil
+}
