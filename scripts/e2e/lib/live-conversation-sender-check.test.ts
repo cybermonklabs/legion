@@ -2247,7 +2247,9 @@ test("The older Codex host's step reads Dispatch's log only once the page's docu
 function pagedView(
   session: string,
   cursor: string,
-  fetched: { body: () => Promise<Buffer>; headers: Record<string, string> }
+  fetched:
+    | { body: () => Promise<Buffer>; headers: Record<string, string> }
+    | readonly { body: () => Promise<Buffer>; headers: Record<string, string> }[]
 ) {
   const origin = "http://127.0.0.1:41867";
   const address = `${origin}/api/v1/agents/${session}/stream/history?before=${encodeURIComponent(cursor)}`;
@@ -2255,9 +2257,15 @@ function pagedView(
   const routes: [(url: URL) => boolean, (route: unknown) => Promise<void>][] = [];
   const fulfilled: { body: Buffer; headers: Record<string, string>; status: number }[] = [];
   let rows = 3;
+  const answers = "body" in fetched ? [fetched] : fetched;
+  let current = answers[0];
   const route = {
     request: () => ({ url: () => address }),
-    fetch: async () => ({ status: () => 200, headers: () => fetched.headers, body: fetched.body }),
+    fetch: async () => {
+      const answer = current;
+      if (answer === undefined) throw new Error("no fetched answer");
+      return { status: () => 200, headers: () => answer.headers, body: answer.body };
+    },
     fulfill: async (answer: { body: Buffer; headers: Record<string, string>; status: number }) => {
       fulfilled.push(answer);
       rows += blocks(readObject(answer.body.toString("utf8")).frames).length;
@@ -2268,13 +2276,16 @@ function pagedView(
     isVisible: async () => true,
     isEnabled: async () => true,
     click: async () => {
-      for (const [matches, answer] of routes) if (matches(new URL(address))) await answer(route);
-      events.emit("response", {
-        url: () => address,
-        status: () => 200,
-        request: () => route.request(),
-        json: () => Promise.reject(new Error("No data found for resource with given identifier")),
-      });
+      for (const fetched of answers) {
+        current = fetched;
+        for (const [matches, answer] of routes) if (matches(new URL(address))) await answer(route);
+        events.emit("response", {
+          url: () => address,
+          status: () => 200,
+          request: () => route.request(),
+          json: () => Promise.reject(new Error("No data found for resource with given identifier")),
+        });
+      }
     },
   };
   const thread = { getByRole: () => button, locator: () => ({ count: async () => rows }) };
@@ -2309,8 +2320,13 @@ test("A history page whose body the driver cannot read fails the press of Load e
     "Load earlier turns: the page's body could not be read"
   );
   expect(garbled.view.pages).toEqual([{ bodyRead: false, earlier: false, frames: 0, status: 200 }]);
-  // A 200 body of JSON that is no page names no start either.
-  for (const text of ["null", "[]", '{"frames":[]}']) {
+  // A 200 body of JSON that is no page of this session's turns names no start either.
+  for (const text of [
+    "null",
+    "[]",
+    '{"frames":[]}',
+    JSON.stringify({ frames: [], kind: "history", session_id: "another-session", v: 1 }),
+  ]) {
     const empty = pagedView(session, "1797712199929:tie.sig", {
       body: async () => Buffer.from(text),
       headers: { "content-type": "application/json" },
@@ -2365,6 +2381,45 @@ test("The driver captures each history page from the bytes Dispatch sent before 
       `${history}?before=1%3Atie.sig`,
     ].map((address) => matches?.(new URL(address)))
   ).toEqual([false, false, false, false, true]);
+});
+
+test("An image piece fetched beside a history page is not the page that Load earlier turns read", async () => {
+  const session = "1754ef89-94c2-43ff-a478-bb923d50baa1";
+  const image = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      kind: "history",
+      session_id: session,
+      frames: [],
+      image: { data: "QUJD" },
+    })
+  );
+  const frame = {
+    kind: "message",
+    message: { at: 1, id: "u:first", parts: [], role: "user" },
+  };
+  const page = Buffer.from(
+    JSON.stringify({
+      v: 1,
+      kind: "history",
+      session_id: session,
+      frames: [frame],
+      earlier: "1797712170162:tie.sig",
+    })
+  );
+  const { view, fulfilled } = pagedView(
+    session,
+    "1797712199929:tie.sig",
+    [image, page].map((body) => ({
+      body: async () => body,
+      headers: { "content-type": "application/json" },
+    }))
+  );
+  await view.routeHistoryPages();
+  expect(await view.loadEarlier()).toBe(true);
+  expect(view.pages).toEqual([{ bodyRead: true, earlier: true, frames: 1, status: 200 }]);
+  expect(view.frames).toEqual([{ frame, mode: "page" }]);
+  expect(fulfilled.map(({ body }) => body)).toEqual([image, page]);
 });
 
 /** happy-dom, the DOM Dispatch's web tests draw on, from that package's own install. */

@@ -1,11 +1,14 @@
 import { createRequire } from "node:module";
 import {
   AGENT_STREAM_HISTORY_PROBE,
+  type AgentStreamHistoryPageRead,
   type AgentStreamTurnFrame,
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   isAgentStreamTurnFrame,
   pictureCaption,
   pictureSyntax,
+  readAgentStreamHistoryPage,
+  readAgentStreamImagePiece,
 } from "@legion/contracts";
 import type { BrowserType, Locator, Page, Request, Route } from "@playwright/test";
 import { noteWatchedRows, type RowWatch } from "./live-conversation-check";
@@ -57,11 +60,6 @@ export type Wire = { frame: Fields; mode: "frame" | "replay" | "page" };
  */
 export type HistoryRead = { status: number; frames: number; earlier: boolean; bodyRead: boolean };
 
-/** Whether `value` has a history page's shape: `kind` `history` and a list of frames. */
-function isHistoryPage(value: unknown): value is Fields {
-  const page = fields(value);
-  return page.kind === "history" && Array.isArray(page.frames);
-}
 /**
  * An answer to the page's history support probe: its address, its HTTP status, and whether the
  * probe's request sent `DISPATCH_AGENT_HISTORY_PROBE_HEADER` as exactly `true`, the header that
@@ -417,14 +415,20 @@ export class ConversationPage {
       return;
     }
     const body = await response.body().catch(() => undefined);
-    let page: Fields | undefined;
+    let page: AgentStreamHistoryPageRead | undefined;
+    let image = false;
     try {
       const read: unknown = body === undefined ? undefined : JSON.parse(body.toString("utf8"));
-      page = isHistoryPage(read) ? read : undefined;
+      if (session !== undefined) {
+        const sessionID = decodeURIComponent(session);
+        page = readAgentStreamHistoryPage(read, sessionID);
+        image = readAgentStreamImagePiece(read, sessionID) !== undefined;
+      }
     } catch {
       page = undefined;
     }
-    if (session !== undefined) this.capturePage(document, session, response.status(), page);
+    if (session !== undefined && !image)
+      this.capturePage(document, session, response.status(), page);
     if (body === undefined) {
       await route.abort().catch(() => {});
       return;
@@ -437,20 +441,21 @@ export class ConversationPage {
     await route.fulfill({ body, headers, status: response.status() }).catch(() => {});
   }
 
-  /** Records a history page of `session` that `document` read, its body `body`, or undefined
-   *  where the driver could not read that as a history page. */
+  /** Records a history page of `session` that `document` read, as a viewer reads its body
+   *  (`readAgentStreamHistoryPage`), or undefined where the body is no history page of that
+   *  session. */
   private capturePage(
     document: number,
     session: string,
     status: number,
-    body: Fields | undefined
+    body: AgentStreamHistoryPageRead | undefined
   ): void {
     if (document !== this.document || decodeURIComponent(session) !== this.session) return;
     const frames = blocks(body?.frames);
     for (const frame of frames) this.frames.push({ frame, mode: "page" });
     this.pages.push({
       bodyRead: body !== undefined,
-      earlier: typeof body?.earlier === "string",
+      earlier: body?.earlier !== undefined,
       frames: frames.length,
       status,
     });

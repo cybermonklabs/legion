@@ -449,8 +449,10 @@ Each target must be absent from the opening replay, with no row and no frame of 
 The driver then presses the thread's own "Load earlier turns" back to the conversation's start, at most eight times, and an observation whose presses stop short of the start fails.
 It answers each history page the thread reads (`/stream/history?before=<cursor>`, not the probe) from its own fetch, captures the page from those bytes and only then hands them to the thread, so each target is checked against the page frame that drew it.
 Chromium can report a read the thread finished as aborted and keep no body for the page's own response, so a capture taken from that response can lose a page the thread drew.
-A page whose body the driver cannot read as JSON fails the press, and never reads as the conversation's start.
-`A history page whose body the driver cannot read fails the press of Load earlier turns rather than reading as the session's start` and `The driver captures each history page from the bytes Dispatch sent before the thread gets them, though the page's own response keeps no body, and routes no other request` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check both.
+A response is a page only when `readAgentStreamHistoryPage` reads it for that session.
+Image pieces fetched beside the page do not count as pages.
+A page whose body the driver cannot read, or whose body is not that session's history page, fails the press and never reads as the conversation's start.
+`A history page whose body the driver cannot read fails the press of Load earlier turns rather than reading as the session's start`, `An image piece fetched beside a history page is not the page that Load earlier turns read` and `The driver captures each history page from the bytes Dispatch sent before the thread gets them, though the page's own response keeps no body, and routes no other request` in [`lib/live-conversation-sender-check.test.ts`](../lib/live-conversation-sender-check.test.ts) check those paths.
 Each target must be drawn once, under its sender with its exact words, above every row the opening replay drew, and in journal order with the other targets.
 A row the opening replay drew is one a frame of that replay drew, under the frame's id or the stored Dispatch message it takes over (`dispatch:<id>`): Dispatch's own copy of a stored Send whose turn the replay does not hold is no such row, and the pages place it.
 The driver then reloads, presses again, and checks the same.
