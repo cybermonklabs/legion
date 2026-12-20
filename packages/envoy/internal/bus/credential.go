@@ -338,7 +338,7 @@ func base32Value(c byte) byte {
 // percentDecoded decodes each %XX in text, keeping every other byte, a % that encodes nothing
 // included, and reports whether it decoded any. It copies text only when it does. It adds to
 // *work one for each step of its loops: each position its search for the first %XX looks at, and
-// each byte or %XX its copy writes.
+// each pass of its copy loop, which reads one byte or one %XX.
 func percentDecoded(text string, work *uint64) (string, bool) {
 	var read uint64
 	first := -1
