@@ -369,6 +369,10 @@ Outside every role it protects:
 - the test database's server, the launcher's direct child whose executable is `postgres` and whose working directory is the test database's data directory, with every backend under it:
   ending one backend makes the server end and restart every backend, which stops every role's test database at once ([A test database in the pod](a-test-database-in-the-pod.md#a-test-database-in-the-pod)).
 
+- the init of the pod's watchman, which the launcher holds as a server, and each direct child of it that runs watchman or jj, watchman and the jj and watchman clients of its first steps, but nothing under those:
+  a command a trigger has watchman start is the work of the client that registered the trigger, and stays endable as that client's own command would be ([Watchman in the pod](watchman-in-the-pod.md#watchman-in-the-pod)).
+  So does a process such a command leaves running when it ends: in a gVisor pod it passes to the init, the first process of its PID namespace, as a direct child, and only its executable tells it from the init's own.
+
 In each role it protects:
 
 - the role's `role-init`, the init of the role's namespaces, and not the processes under it;
