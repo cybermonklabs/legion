@@ -399,9 +399,11 @@ func InstallationScope(id int64) string { return "installation:" + strconv.Forma
 // It holds a limit met with a token this client did not mint and that names no GitHub user, which
 // names no installation (TokenScope): that limit holds every installation's queries, more than
 // GitHub asks for, and it is all this client knows to hold. A limit met with a token this client
-// minted is held for that installation alone: a primary limit under GraphQLInstallationScope, a
-// secondary limit under InstallationScope (recordGraphQLLimit). A person's user access token
-// (UserCredential) never reads or records it: GitHub budgets that token's queries as its user's.
+// minted is held for that installation: a primary limit under GraphQLInstallationScope, a
+// secondary limit under InstallationScope and, met with an installation token, also under this
+// scope for GitHub's own wait, since GitHub counts the App's GraphQL processing time together
+// (recordGraphQLLimit). A person's user access token (UserCredential) never reads or records it:
+// GitHub budgets that token's queries as its user's.
 const GraphQLScope = "graphql"
 
 // GraphQLInstallationScope is the scope of the GraphQL queries made with installation id's
@@ -1221,7 +1223,7 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 		}
 		id, wait, err := c.takeGraphQLTime(ctx, budget)
 		if err != nil {
-			slog.Warn("dispatch githubapp: the shared GitHub GraphQL time was not read; the query is sent", "scope", c.graphQLTimeScope(), "error", err)
+			slog.Warn("dispatch githubapp: the shared GitHub GraphQL time was not read; the query is sent", "scope", GraphQLScope, "error", err)
 			break
 		}
 		if wait <= 0 {
@@ -1280,23 +1282,14 @@ func (c *Client) heldGraphQL(ctx context.Context, scopes []string) *RateLimitErr
 	return nil
 }
 
-// graphQLTimeScope is the scope the client's queries take GraphQL time under: GraphQLScope for
-// the primary App, and the App's own scope beside it for a client of another App
-// (NewCancelClient), whose GraphQL time GitHub counts apart.
-func (c *Client) graphQLTimeScope() string {
-	if c.appScope == AppScope {
-		return GraphQLScope
-	}
-	return GraphQLScope + ":" + c.appScope
-}
-
-// takeGraphQLTime takes room for one query in the shared GraphQL budget at limitClock's moment
-// (GraphQLTime.TakeGraphQLTime). Its statements are bounded by LimitRecordTimeout on the real
-// clock, as limitWait's read is, so a test's fake limit clock never cuts them short.
+// takeGraphQLTime takes room for one query in the App's shared GraphQL budget, under GraphQLScope,
+// at limitClock's moment (GraphQLTime.TakeGraphQLTime). Its statements are bounded by
+// LimitRecordTimeout on the real clock, as limitWait's read is, so a test's fake limit clock never
+// cuts them short.
 func (c *Client) takeGraphQLTime(ctx context.Context, budget GraphQLTime) (int64, time.Duration, error) {
 	read, cancel := clock.Real().WithTimeout(ctx, LimitRecordTimeout)
 	defer cancel()
-	return budget.TakeGraphQLTime(read, c.graphQLTimeScope(), c.limitClock.Now())
+	return budget.TakeGraphQLTime(read, GraphQLScope, c.limitClock.Now())
 }
 
 // settleGraphQLTime records took, the time GitHub took to answer query id, in the shared budget,
