@@ -1946,19 +1946,19 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 // the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn): a copy that stands,
 // stored now or before, is on that lane, which this walk or the next hands the holder, so this
 // copy is the holder's with no second forward. A frame frameStoredLate does not read as late is
-// the copy's delivery, as every duplicate is, unless the role lane withdrew it for a holder whose
-// session had no record (noRecordWithdrawal), at any age: its mark stops every takeover and relay
-// copy of it, and the holder's relay may have taken the frame off its subject meeting that mark, so
-// counting the duplicate delivered would lose the message; and unless a validated prompt
-// withdrawal fact stands for it, which the shared canonical recovery settles
-// (settleRoleStoredCopy); a kept copy already stamped KeptAt skips both. A mark for the same role
-// sends the frame again with its own event id, its keep headers and the id withdrawnForwardMsgID
-// derives from the actual stored message id, so every hop extends the complete chain. A mark for
+// the copy's delivery, as every duplicate is, unless its exact prompt withdrawal fact stands
+// (noRecordWithdrawal), which the role lane stores for a holder whose session had no record
+// (publishPromptWithdrawal), at any age: that fact stops every takeover and relay copy of it, so
+// counting the duplicate delivered would lose the message; a kept copy already stamped KeptAt
+// skips the lookup. A withdrawn frame is sent again with its own event id, its keep headers and
+// the id withdrawnForwardMsgID derives from the actual stored message id, so every hop extends the
+// complete chain, and a prompt frame's replacement starts no later than the hold bound after the
+// message was issued, as the shared recovery's does (recoverRoleStoredFrame). A withdrawal for
 // another role returns errLateFrameKeyConflict so the walk can end this copy. Other errors - a
-// read that failed, or one that ran out its bound before it found the frame's mark or the lane's
-// end, or a winner that does not validate - leave it for a later walk, which goes on from where
-// that read stopped. attempt carries the held message's resolution and pin; a kept walk leaves
-// them zero. Past the held message's hold bound the resolution fence is not judged: the forward
+// read or a lookup that failed, a winner that does not validate, or a prompt replacement past its
+// hold bound - leave it unsettled for a later walk or attempt. attempt carries the held message's
+// resolution and pin; a kept walk leaves them zero. Past the held message's hold bound the
+// resolution fence is not judged: the forward
 // goes on to the bound's check at its native start (startRoleForward), whose refusal leaves the
 // message pinned and held at its bound, never resolved again or kept beside a forward that may be
 // stored. A new forward past a mark must still meet the resolution fence. A pinned retry settles
@@ -1990,17 +1990,16 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, original.frame, original.stored, role)
 		if err == nil && !withdrawn && !frameStoredLate(original.frame, original.stored.Time) {
-			withdrawn, err = noRecordWithdrawal(ctx, cfg, original.frame, seq, original.stored.Keep, role)
-			if err == nil && !withdrawn {
-				_, _, err = settleRoleStoredCopy(ctx, cfg, original, role, attempt.sessionID)
-				return storedDelivered, err
-			}
+			withdrawn, err = noRecordWithdrawal(ctx, cfg, original.frame, seq, original.stored.Time, role)
 		}
 		if err != nil || !withdrawn {
 			return storedDelivered, err
 		}
 		if attempt.held.pinned == "" && !bound.passed() && roles.ResolutionTooOld(attempt.resolvedAt, cfg.now()) {
 			return storedWithdrawn, nil
+		}
+		if !frameStoredLate(original.frame, original.stored.Time) && pastHoldBound(time.UnixMilli(original.frame.IssuedAt), cfg.now()) {
+			return storedDelivered, fmt.Errorf("%w: the withdrawn message is past its recovery bound", errLateFrameUnsettled)
 		}
 		forward, msgID = original.frame, withdrawnForwardMsgID(cmp.Or(original.stored.MsgID, msgID), seq)
 		ack, err := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), original.stored.Keep, bound)
@@ -2019,28 +2018,17 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 	}
 }
 
-// noRecordWithdrawal reports whether a withdrawal mark stands for frame, stored at seq on a
-// holder's agent subject with keep, its keep headers, that frameStoredLate does not read as late.
-// The one such mark is the role lane's, for a message pinned to a holder whose session had no
-// record and whose copy no takeover copied (judgeStoredForward, publishWithdrawalMark), published
-// while the role's claim named another session or none, on the kept lane of the frame's role and
-// keep time, so it is read there (withdrawalMarkAfter). A frame a kept copy's forward made
-// (KeptAt) is never one the lane withdrew, and an edge listener, which writes no mark, reads for
-// none. A mark for another role returns errLateFrameKeyConflict, and a read that settled nothing
-// errLateFrameUnsettled, as lateFrameWithdrawn does. Every duplicate reader checks for this mark,
-// including the publish route (roleSend.standing), which can meet a role-lane frame under the
-// lane's id when the message's key names its upstream event (roleForward.msgID).
-func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, keep bus.Keep, role string) (bool, error) {
-	if frame.KeptAt != nil || cfg.edge != nil {
-		return false, nil
-	}
-	marked := frameRole(frame, role)
-	key := frameForwardKey(frame.DedupeKey)
-	withdrawn, err := withdrawalMarkAfter(ctx, cfg, key, marked, seq, keep, frame.EventID)
-	if err == nil && withdrawn && marked != role {
-		return false, errLateFrameKeyConflict
-	}
-	return withdrawn, err
+// noRecordWithdrawal reports whether frame, stored at seq on a holder's agent subject at storedAt
+// and not read as late (frameStoredLate), is withdrawn: the role lane's withdrawal of a message
+// pinned to a holder whose session had no record (withdrawPinnedCopy) stores the frame's exact
+// index fact, which this reads through the shared prompt lookup (promptFrameWithdrawn) - one
+// lookup of at most two index requests, with no read of the kept lane. A frame a kept copy's
+// forward made (KeptAt) is never one the lane withdrew. An edge listener reads the fact too, since
+// a withdrawn frame it met as a duplicate must still be forwarded past. A fact for another role
+// returns errLateFrameKeyConflict, and a lookup that settled nothing errLateFrameUnsettled, as
+// lateFrameWithdrawn does.
+func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, storedAt time.Time, role string) (bool, error) {
+	return promptFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
 }
 
 // withdrawalMarkAfter reports whether the withdrawal mark of a frame stands on the kept lane of

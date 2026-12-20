@@ -383,15 +383,10 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		_, err := recoverRoleStoredFrame(ctx, cfg, original, role, "")
 		return err
 	}
-	key := strings.TrimPrefix(original.frame.DedupeKey, contracts.RoleForwardDedupePrefix)
-	raw, err := readRoleFrame(stored.Data)
+	key := frameForwardKey(original.frame.DedupeKey)
+	copy, err := takenCopyRecord(stored, original, role)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
-	}
-	copy := raw.envelope()
-	expectedID := takenFrameMsgID(key, role, seq)
-	if stored.Subject != (keptLane{role: role, keepFor: original.stored.Keep.For}).subject() || stored.MsgID != expectedID || storedFrameRole(copy, "") != role || copy.EventID != original.frame.EventID || copy.Source != original.frame.Source || copy.SourceSession != original.frame.SourceSession {
-		return fmt.Errorf("%w: arbitration receipt has another role, event or message id", errLateFrameUnsettled)
+		return err
 	}
 	if isWithdrawnFrame(copy.DedupeKey, stored.MsgID, role) {
 		// Preserve the old late-frame mark's disposition only after validating its complete
@@ -405,4 +400,22 @@ func takenRoleFrameOutcome(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		return fmt.Errorf("%w: arbitration receipt is not this original's copied envelope", errLateFrameUnsettled)
 	}
 	return nil
+}
+
+// takenCopyRecord decodes stored, the kept-lane record that answered original's arbitration id
+// (takenFrameMsgID), and validates its identity: the role's lane for original's keep time, that
+// exact id, the role, and original's event and sender. Its caller judges the record's meaning -
+// original's copied envelope or a legacy mark - since a mark carries the same identity. Every
+// mismatch, and a record that cannot be read, is unsettled (errLateFrameUnsettled).
+func takenCopyRecord(stored bus.StoredMessage, original roleStoredFrame, role string) (contracts.Envelope, error) {
+	raw, err := readRoleFrame(stored.Data)
+	if err != nil {
+		return contracts.Envelope{}, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+	}
+	copy := raw.envelope()
+	expectedID := takenFrameMsgID(frameForwardKey(original.frame.DedupeKey), role, original.stored.Sequence)
+	if stored.Subject != (keptLane{role: role, keepFor: original.stored.Keep.For}).subject() || stored.MsgID != expectedID || storedFrameRole(copy, "") != role || copy.EventID != original.frame.EventID || copy.Source != original.frame.Source || copy.SourceSession != original.frame.SourceSession {
+		return contracts.Envelope{}, fmt.Errorf("%w: arbitration receipt has another role, event or message id", errLateFrameUnsettled)
+	}
+	return copy, nil
 }

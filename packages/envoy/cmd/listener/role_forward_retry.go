@@ -113,13 +113,13 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 }
 
 // standing reads the actual acknowledged agent frame, retaining its message id, keep headers and
-// store time. It checks a late frame's withdrawal through lateFrameWithdrawn, and a prompt frame's
-// no-record withdrawal mark through noRecordWithdrawal; both read the kept lane of the frame's own
-// role and keep time: a send under a key the sender used for another role meets that role's
-// frame. Prompt facts are observational until validated recovery stores the canonical
-// replacement. A failed read or recovery answers 503; a confirmed withdrawal for another requested
-// role retains the 409 key conflict (frameUnsettled): the sender must use a new key for a new
-// message.
+// store time. It checks a late frame's withdrawal through lateFrameWithdrawn, on the kept lane of
+// the frame's own role: a send under a key the sender used for another role meets that role's
+// frame. A prompt frame's withdrawal is its exact index fact, which the shared recovery reads and
+// settles (settleRoleStoredCopy); the fact is observational until validated recovery stores the
+// canonical replacement. A failed read or recovery answers 503; a confirmed withdrawal for another
+// requested role retains the 409 key conflict (frameUnsettled): the sender must use a new key for
+// a new message.
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held roleStoredFrame, withdrawn, answered bool) {
 	held, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
@@ -129,10 +129,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held roleStoredFra
 	if frameStoredLate(held.frame, held.stored.Time) {
 		withdrawn, err = lateFrameWithdrawn(context.WithoutCancel(ctx), *s.d.delivery, held.frame, held.stored, s.role)
 	} else {
-		withdrawn, err = noRecordWithdrawal(context.WithoutCancel(ctx), *s.d.delivery, held.frame, seq, held.stored.Keep, s.role)
-		if err == nil && !withdrawn {
-			held, _, err = settleRoleStoredCopy(ctx, *s.d.delivery, held, s.role, s.holder)
-		}
+		held, _, err = settleRoleStoredCopy(ctx, *s.d.delivery, held, s.role, s.holder)
 	}
 	if err != nil {
 		s.frameUnsettled(err)
@@ -178,24 +175,19 @@ const lateFrameAge = roles.ForwardFenceAge + sendRequestBudget
 const streamClockAllowance = time.Minute
 
 // frameStoredLate reports whether the stream stored frame, at storedAt (readStoredFrame), at least
-// lateFrameAge less streamClockAllowance after the frame's own issued_at: the one test both a
-// withdrawal (answeredLateForward) and a duplicate (lateFrameWithdrawn) make of a frame. The
-// publish route withdraws a frame only when it passes, and so does the role lane for a copy stored
-// past its fence (judgeStoredForward). The one frame the lane withdraws at any age is the copy of
-// a message pinned to a holder whose session has no record, while the role's claim names another
-// session or none, where no takeover copies it and the message is kept or forwarded to another
-// holder. A takeover pass and a session relay meet its mark all the same (takenFrameMsgID), so
-// every duplicate reader checks for that no-record withdrawal on the kept lane past a prompt
-// frame (standing, forwardPastLateFrame, noRecordWithdrawal). The relay of a holder whose claim
-// names it again checks too (sessionRelays.takeOverFrame). Prompt originals also consult the exact
-// withdrawal index (promptIndexEligible).
-// The publish route builds its envelope, issued_at with it, before it resolves the holder its forward
+// lateFrameAge less streamClockAllowance after the frame's own issued_at. It selects the existing
+// late-frame arbitration on the role's kept lane: the publish route (answeredLateForward) and the
+// role lane, for a copy stored past its fence (judgeStoredForward), withdraw a frame there only
+// when it passes, and a duplicate (lateFrameWithdrawn) reads that lane only for such a frame. Every
+// other unstamped frame is a prompt original, whose one withdrawal is the role lane's of a copy on
+// the subject of a pinned holder whose session has no record: that withdrawal is the exact index
+// fact (publishPromptWithdrawal), which every prompt reader consults (promptFrameWithdrawn). The
+// publish route builds its envelope, issued_at with it, before it resolves the holder its forward
 // goes to, so a forward the stream stored late for a resolution of its own send passes, the
 // allowance taking up the two clocks' difference. A frame the kept lane's drain forwarded, or
 // Dispatch's outbox from a kept copy, carries the time the copy was kept (KeptAt) and the issued_at
 // of a message that may have waited its keep window on the lane, so its issued_at says nothing of
-// the forward: it never passes. The publish route and the role lane withdraw only a frame of their
-// own forward, which carries no KeptAt, so such a frame is never withdrawn.
+// the forward: it never passes, and no writer marks it in either place.
 func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	if frame.KeptAt != nil {
 		return false

@@ -1,9 +1,9 @@
 package main
 
-// These rows check the role lane's paths for a stored copy of a role message: a read for a frame's
-// withdrawal mark that ran out its bound, a withdrawal while the role's claim still names the
-// holder, and the session relay's send of a withdrawn frame to a
-// holder that claimed its role back; a keep after a forward once more whose outcome is unknown; a
+// These rows check the role lane's paths for a stored copy of a role message: a prompt withdrawal
+// whose returning holder meets kept copies of other messages, a withdrawal while the role's claim
+// still names the holder, and the session relay's recovery of a withdrawn frame for a holder that
+// claimed its role back; a keep after a forward once more whose outcome is unknown; a
 // delivery_failed for a message an earlier forward of which may be stored; a duplicate whose
 // withdrawal read failed and that was then resolved to another holder; and a withdrawal after an
 // acknowledgement that ran past the stop. The row of a keep a rule refuses at the stop holds the
@@ -35,20 +35,18 @@ import (
 )
 
 // A message withdrawn from a holder with no record reaches that holder once when it comes back,
-// however far along its role's kept lane the withdrawal mark lies: the walk's forward of the kept
-// copy meets the withdrawn frame as a duplicate and reads the lane for the frame's mark within one
-// bound (keptScanBound). A read that reads its whole bound without finding the frame's message
-// settles nothing, so the walk confirms no delivery and leaves the copy on the lane, and the next
-// read goes on from where that one stopped, which reaches the mark. The row's listener reads two
-// copies a bound, and three kept copies of other messages lie between the frame and its mark.
-// Before, the read that ran out its bound counted the frame as standing, the walk confirmed the
-// kept copy delivered, and A, whose relay had taken the withdrawn frame off its subject meeting the
-// mark, received nothing.
-func TestAWithdrawalMarkPastTheScanBoundStillReachesTheReturningHolderOnce(t *testing.T) {
+// whatever its role's kept lane holds: the lane withdraws the frame by its exact index fact
+// (publishPromptWithdrawal), so the walk's forward of the kept copy, which meets the withdrawn
+// frame as a duplicate, finds that fact with one lookup (promptFrameWithdrawn), however many kept
+// copies of other messages lie on the lane past the frame and however few copies one walk reads
+// (keptScanBound). The row's listener reads two copies a walk, and three kept copies of other
+// messages lie on the lane. A reads the message once, past its withdrawn frame, and the kept lane
+// holds no withdrawal mark of it.
+func TestAPromptWithdrawalReachesTheReturningHolderOnceWhateverItsKeptLaneHolds(t *testing.T) {
 	t.Parallel()
 	const bound = 2
 	rig := newCrashRig(t, crashKeptScanMax(bound))
-	const a, role, message = "ses_scanbound_a", "scanbound", "a message whose mark lies past one scan bound"
+	const a, role, message = "ses_scanbound_a", "scanbound", "a message whose kept lane holds other copies"
 	rig.gone(a)
 	if recorder := rig.claimThrough(rig.away, a, role, lateForwardProcess); recorder.Code != http.StatusOK {
 		t.Fatalf("%s claims %s: status %d %s; want 200", a, role, recorder.Code, recorder.Body.String())
@@ -72,17 +70,15 @@ func TestAWithdrawalMarkPastTheScanBoundStillReachesTheReturningHolderOnce(t *te
 	deleteSessionRecord(t, rig, a)
 	letProceed()
 	rig.cfg().roleForwards.settled(t)
-	if marks := withdrawalMarks(t, rig, role, item.EventID); marks != 1 {
-		t.Fatalf("the kept lane holds %d withdrawal marks of %s, want 1:\n%s", marks, item.EventID, rig.harness.logs.String())
+	if facts, marks := promptWithdrawalFacts(t, rig, role, item.EventID), legacyWithdrawalMarks(t, rig, role, item.EventID); facts != 1 || marks != 0 {
+		t.Fatalf("the no-record withdrawal left %d index facts and %d kept-lane marks of %s, want one fact and no mark:\n%s", facts, marks, item.EventID, rig.harness.logs.String())
 	}
 
-	back := comeBack(t, rig, a, role, message, frame.seq, true)
+	back := comeBackToAPromptWithdrawal(t, rig, a, role, message, item.EventID)
 	heardOnceThroughHandover(t, rig, back, a, role, a+", back with the role", message, item.EventID)
+	awaitAcked(t, rig.consumers, a, frame.seq)
 	if past := pastForwards(t, rig, contracts.LegacyAgentSubject(a)); past != 1 {
 		t.Fatalf("%s's subject holds %d forwards past the withdrawn frame, want 1:\n%s", a, past, rig.harness.logs.String())
-	}
-	if lines := linesIn(rig.harness.logs.String(), roleWithdrawalScanBoundLine, map[string]any{"event_id": item.EventID}); len(lines) == 0 {
-		t.Fatalf("no read for the mark of %s ran out its bound, want at least one: the mark lies past it:\n%s", item.EventID, rig.harness.logs.String())
 	}
 }
 
@@ -142,13 +138,14 @@ func TestAHolderWhoseRecordIsLostWhileItKeepsItsClaimReceivesTheMessageOnce(t *t
 
 // A holder that claims its role back before its relay meets a frame the lane withdrew from it
 // receives the message once: the frame's forward to A was stored with its acknowledgement lost, A
-// handed the role back and its record was deleted, and the lane withdrew the frame and kept the
-// message. A comes back, registers and claims the role before its relay reads the role's claim for
-// that frame (the row holds the relay's claim read until A's claim has landed), so the relay reads
-// a claim naming A. It reads the frame's withdrawal mark first, finds it, and acknowledges the
-// frame with no send; the claim's walk forwards the kept copy past the mark, and A receives that
-// once. Before, the relay sent a frame its claim named A for with no read of its mark, so A
-// received the withdrawn frame and the walk's forward past it.
+// handed the role back and its record was deleted, and the lane withdrew the frame by its index
+// fact and kept the message. A comes back, registers and claims the role while the row holds the
+// relay's claim read. The relay judges the frame's withdrawal before that claim read, finds the
+// fact, and acknowledges the frame only once a replacement for the role's live holder, A, is
+// stored and validated (recoverRoleStoredFrame) - its own, or the claim's walk's forward of the
+// kept copy past the withdrawn frame, which takes the same id. A receives that once, and its
+// subject holds one forward past the frame. Before, the relay sent a frame its claim named A for
+// with no read of its withdrawal, so A received the withdrawn frame and the walk's forward past it.
 func TestAHolderThatClaimsBackBeforeItsRelayMeetsItsWithdrawnFrameReceivesTheMessageOnce(t *testing.T) {
 	t.Parallel()
 	rig := newCrashRig(t)

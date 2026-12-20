@@ -38,6 +38,14 @@ body: |-
   holder's session still stands is read from the session bucket's leader. A held message logs one
   ERROR, not one line per attempt, and a lane whose 4,096 forward slots are all held logs one
   ERROR when it fills and one when it has room.
+  A pinned message whose holder's session has no record, once the role's claim names another
+  session or none and no takeover copies its copy, has that copy withdrawn as the stream stored
+  it, never as the pending forward: a kept copy's forward (`kept_at`) is never withdrawn and stands
+  as the delivery, a late frame keeps its withdrawal mark on the role's kept lane, and a prompt
+  frame gets its exact withdrawal fact on `notifications.envoy.kept.withdrawn.<role>.<sequence>`
+  under the message id a takeover copy of it takes. Every reader then finds that withdrawal with at
+  most two read-only requests, with no scan of the kept lane, and a duplicate the fact's publish
+  meets is judged by the record it names; one that cannot be read keeps the message held, pinned.
 
   A send, a publish or a store write the stream refuses for the message itself (a message or
   headers past the stream's maxima, a message too large for the store, or a sealed stream) is

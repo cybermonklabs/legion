@@ -411,8 +411,11 @@ func lateForwardPastAMarkReachesTheCurrentHolder(t *testing.T) {
 	requireOneCopyOn(t, rig, b, item.EventID, false, "the current holder's forward past the late store")
 }
 
-// A prompt frame can also have a withdrawal mark: its pinned holder had no record.
-// Leave the claim's background walk for later so only the HTTP publish can deliver this retry.
+// A prompt frame can also be withdrawn: its pinned holder had no record, and the lane stored its
+// exact index fact. The holder returns through the listener that is gone, so no relay reads its
+// subject, and the claim's background walk is left for later, so only the HTTP retry can store a
+// replacement before its 200: the answer must name a replacement the stream already holds on the
+// holder's subject. The holder's relay then starts, recovers nothing more, and delivers it once.
 func promptWithdrawalRetryReachesTheReturningHolder(t *testing.T) {
 	t.Parallel()
 	rig, _ := newLateForwardRig(t)
@@ -446,24 +449,24 @@ func promptWithdrawalRetryReachesTheReturningHolder(t *testing.T) {
 	if frameStoredLate(frame.item, rig.storedAt("", frame.seq, frame.at)) {
 		t.Fatal("the setup stored a late frame, want a prompt no-record withdrawal")
 	}
-	if marks := withdrawalMarks(t, rig, role, item.EventID); marks != 1 {
-		t.Fatalf("the no-record withdrawal left %d marks, want one", marks)
+	if facts, marks := promptWithdrawalFacts(t, rig, role, item.EventID), legacyWithdrawalMarks(t, rig, role, item.EventID); facts != 1 || marks != 0 {
+		t.Fatalf("the no-record withdrawal left %d index facts and %d kept-lane marks, want one fact and no mark", facts, marks)
 	}
-	back := startSessionStandIn(t, rig.url, holder, answerDone)
-	rig.register(rig.mux, holder, "epoch-2")
-	awaitAcked(t, rig.consumers, holder, frame.seq)
-	if got := framesOf(rig.throughHandover(back, holder, role), message); len(got) != 0 {
-		t.Fatalf("the returning session relayed %d withdrawn frames before the retry, want none", len(got))
-	}
+	rig.register(rig.away, holder, "epoch-2")
 	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{skipClaimHandover: func(r string) bool { return r == role }})
 	rig.claim(rig.mux, holder, role)
 	rig.idle(rig.cfg(), role)
 	answer := requireAnswered(t, "the HTTP retry of the prompt withdrawn frame", rig.send(rig.mux, http.MethodPost, "/v1/messages/publish", body), holder)
+	if past := pastForwards(t, rig, contracts.LegacyAgentSubject(holder)); past != 1 {
+		t.Fatalf("prompt_withdrawal_retry: the publish answered 200 for %s while %s's subject holds %d forwards past the withdrawn frame, want 1", answer.EventID, holder, past)
+	}
+	back := startSessionStandIn(t, rig.url, holder, answerDone)
+	rig.register(rig.mux, holder, "epoch-3")
 	frames := framesOf(rig.throughHandover(back, holder, role), message)
 	if len(frames) != 1 || frames[0].item.EventID != answer.EventID {
-		t.Fatalf("the publish answered 200 for %s but its holder received %d relay deliveries before the marker, want one; frames %v", answer.EventID, len(frames), frameEvents(frames))
+		t.Fatalf("prompt_withdrawal_retry: the publish answered 200 for %s but its holder received %d relay deliveries before the marker, want one; frames %v", answer.EventID, len(frames), frameEvents(frames))
 	}
-	awaitAcked(t, rig.consumers, holder, frames[0].seq)
+	awaitAcked(t, rig.consumers, holder, max(frame.seq, frames[0].seq))
 }
 
 // The callback's message remains in Subscription.Pending until the callback returns.

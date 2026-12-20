@@ -622,12 +622,17 @@ const roleStoredCopyLine = "listener judged a role forward's stored copy by its 
 // to copy and the message's delivery. Main's takeover delivers
 // none otherwise - with the claim naming none no record exists, and with no unfinished record no
 // pass copies anything - and a successor's later claim writes a record whose passes would copy the
-// copy beside the message's keep. So the copy is withdrawn first (publishWithdrawalMark), and the
-// keep, or the forward to the role's holder, is then the only copy; a takeover copy that landed
-// first leaves it standing. A later forward of the message to that holder, once it is back, meets
-// the withdrawn frame as a duplicate and finds the mark (noRecordWithdrawal), so it forwards past
-// it rather than count the duplicate delivered, and the holder's relay does not send the withdrawn
-// frame (sessionRelays.takeOverFrame).
+// copy beside the message's keep. So the copy is withdrawn first, and the keep, or the forward to
+// the role's holder, is then the only copy; a takeover copy that landed first leaves it standing.
+// The withdrawal judges the actual record the acknowledgement names, read back with the stream's
+// own store time (readStoredFrame), never the pending envelope, which can lack the KeptAt a
+// duplicate's stored frame carries (withdrawPinnedCopy): a kept copy's forward is never withdrawn
+// and stands as the delivery, a late frame takes main's mark on the kept lane
+// (publishWithdrawalMark), and a prompt frame takes its exact index fact (publishPromptWithdrawal).
+// A later forward of the message to that holder, once it is back, meets the withdrawn frame as a
+// duplicate and finds its withdrawal (forwardPastLateFrame), so it forwards past it rather than
+// count the duplicate delivered, and the holder's relay recovers a prompt frame for the role's
+// holder rather than send it (sessionRelays.takeOverFrame).
 //
 // An error is a read or a withdrawal that settled nothing, or a claim that still names a holder
 // with no record, which leaves the message's end unknown: every caller holds the message pinned,
@@ -697,7 +702,7 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 		keep = stored.stored.Keep
 	}
 	var why error
-	var withdrawn bool
+	var withdrawn, keptForward bool
 	var err error
 	switch {
 	case holderGone:
@@ -718,17 +723,15 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 				return storedDelivered, read, nil
 			}
 		}
-		if ack.Duplicate && read == nil {
-			readCtx, cancelRead := context.WithTimeout(ctx, roleForwardTimeout)
-			stored, readErr := readStoredFrame(readCtx, cfg.client, cfg.takeoverFaults, subject, forward.item, ack.Sequence)
-			cancelRead()
+		if read == nil {
+			stored, readErr := readLaneDuplicate(ctx, cfg, forward.sessionID, forward.item, ack.Sequence)
 			if readErr != nil {
-				return storedDelivered, nil, fmt.Errorf("%w; the copy its forward met at sequence %d on %s was not read back: %w", why, ack.Sequence, subject, readErr)
+				return storedDelivered, nil, fmt.Errorf("%w; the copy at sequence %d on %s was not read back: %w", why, ack.Sequence, subject, readErr)
 			}
 			read = &stored
-			keep = stored.stored.Keep
 		}
-		withdrawn, err = publishWithdrawalMark(ctx, cfg, role, forward.item, ack.Sequence, keep)
+		keptForward = read.frame.KeptAt != nil
+		withdrawn, err = withdrawPinnedCopy(ctx, cfg, role, *read)
 	case late:
 		why = fmt.Errorf("%w: resolved %s ago, the fence is %s and the wait %s",
 			roles.ErrForwardStoredTooLate, cfg.now().Sub(forward.resolvedAt), roles.ForwardFenceAge, listenerLaneForwardTimeout)
@@ -737,7 +740,8 @@ func judgeStoredCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, for
 		return storedDelivered, read, nil
 	}
 	attrs := []slog.Attr{slog.Uint64("forward_sequence", ack.Sequence), slog.Bool("stored_past_fence", late),
-		slog.Bool("pinned_holder_gone", holderGone), slog.Bool("withdrawn", withdrawn), slog.String("error", why.Error())}
+		slog.Bool("pinned_holder_gone", holderGone), slog.Bool("withdrawn", withdrawn), slog.Bool("kept_copy_forward", keptForward),
+		slog.String("error", why.Error())}
 	if err != nil {
 		err = fmt.Errorf("%w: %w, and it could not be withdrawn: %w", errStoredWithdrawalUnsettled, why, err)
 		attrs = append(attrs, slog.String("withdrawal_error", err.Error()))
