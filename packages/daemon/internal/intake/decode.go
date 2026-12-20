@@ -1012,9 +1012,11 @@ var checkStateReasons = []string{"", dispatch.PassStandsReasonFail, dispatch.Pas
 // decodeCheckState decodes a check.state_changed of the issue it is appended on (Dispatch's
 // model.CheckStateChangedEventPayload) into the fact that carries each field of its payload, which
 // the workflow keeps as the newest state of a check at a head, and moves nothing by. A null check
-// artifact and check version are "" and 0, and an absent serial is 0. A payload of another issue,
-// with no repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`,
-// a reason outside the closed list (checkStateReasons), a CI case outside the closed list
+// artifact and check version are "" and 0, and an absent serial is 0. A head is a full commit id
+// (commitid.Valid): 40 lowercase hex digits of a SHA-1 repository, or 64 of a SHA-256 one, as
+// Dispatch stores a pull request's head from GitHub's. A payload of another issue, with no
+// repository, a head that is no full commit id, a state outside `yes`, `no` and `unknown`, a
+// reason outside the closed list (checkStateReasons), a CI case outside the closed list
 // (cicase.Known), a field of another JSON type, a check with no state or a state of no check
 // cannot be kept as a state, so each is an error and the consumer terminates the event as poison:
 // a fact the workflow cannot read must not pass in silence, as a nil fact would.
