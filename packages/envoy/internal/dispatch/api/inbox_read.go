@@ -158,7 +158,7 @@ var inboxReadAgentThreads = inboxAgentRootsQuery(
 // The owners are taken by their advisory lock rather than `for share` on their rows: a row lock
 // assigns the transaction a transaction id, which it would then hold across everything this
 // request does, and every writer of an owner now serialises on that advisory lock instead
-// (store.LockOwner, api/lock_level_test.go's TestNoForUpdateOnOwnerTables).
+// (store.LockOwner, and the code-rule analyzer ownerlocks, internal/lint/ownerlocks).
 const inboxReadLockThreads = `
 	select 1 from user_threads
 	where login = $1 and thread_id = any($2::uuid[])
@@ -462,8 +462,8 @@ func (s *server) markInboxReadUnder(
 // updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
 // and invariant 3 is about which rows exist, not about which are held. A writer owning no
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
-// lock at all, and invariant 1 says nothing about it. graphstore's
-// TestEveryStoreWriteTakesOneLockOrder reads this list and fails if these five are not in it.
+// lock at all, and invariant 1 says nothing about it. The code rule lockorderdoc
+// (internal/lint/lockorderdoc) reads this list and fails if these five are not in it.
 //
 // The pointer type rules (graphstore's pointerRules) add one row lock to a write's node step. A
 // write that asserts or retracts a lens's has_kind tuple without writing that lens's node itself

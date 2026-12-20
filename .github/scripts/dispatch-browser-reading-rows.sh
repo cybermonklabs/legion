@@ -19,19 +19,13 @@
 # the read of this run's jobs. It is never an argument: an argument is on the process's command
 # line, which every process of the runner can read in /proc while the step runs.
 #
-# The conclusions and the job are arguments rather than keys of the step's `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives. The token is a key of the step's `env:`, never an argument, as said above.
-#
 # It reads $RUNNER_TEMP/selected-blobs. Each alone leg has a blob report and a row count named for
 # the leg. Each shard leg has a manifest, rows/shard-<k>.targets, naming the group targets it ran,
 # one identity (<lane>-shard-<n>) a line, and each group has a blob report, a row count and its
 # two row lists, named for its identity. It also reads $RUNNER_TEMP/report.json, the merged
 # report. It writes $RUNNER_TEMP/jobs.json for reading three, and adds its table and figures to
 # $GITHUB_STEP_SUMMARY.
-# The step keeps its own `timeout-minutes`, which
-# .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget sizes against
-# the ladder the read goes through.
+# The step keeps its own `timeout-minutes`, sized against the ladder the read goes through.
 #
 # The step runs it from the repository root and carries no working directory of its own: the
 # call to .github/scripts/dispatch-browser-run-reads.sh below is relative to that root.
@@ -61,10 +55,7 @@ counts="$RUNNER_TEMP/selected-blobs/rows"
 report="$RUNNER_TEMP/report.json"
 jobs="$RUNNER_TEMP/jobs.json"
 # What the steps "Download every leg's blob report" and "Take the newest attempt of each leg's
-# blob report" concluded. They are read here, in the body, rather than in a step `env:` block,
-# for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget gives
-# and which the step's `GH_TOKEN` need not follow, that key being in ENV_ALLOWED.
+# blob report" concluded.
 #
 # This reading reads only what the selection wrote. The selection runs only after a download
 # that succeeded, and the step "Merge the legs' blob reports into one report" only after the
@@ -104,7 +95,7 @@ how_ended() {
 # that both readings take. The jobs API also lists the jobs of the run's other callers and of
 # the outer workflow's own. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` under one outer caller, and to this lane's jobs. Only shard
-# and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
+# and alone matrix rows and the layout job have a leg; a failed producer remains identifiable by its job name.
 #
 # The route is `.../runs/<id>/attempts/<n>/jobs?per_page=30` and not `filter=all`.
 # `filter=all` lists every attempt's jobs, so each re-run made the read heavier:
@@ -143,14 +134,14 @@ how_ended() {
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this run owed, read from those jobs rather than written out a second time
 # here. No job of this workflow but the merge job, which runs this script, carries an
-# `if:`, so every shard and alone leg runs and owes its blob; a skipped one owes nothing. A
+# `if:`, so every shard, alone and layout leg runs and owes its blob; a skipped one owes nothing. A
 # leg that failed before it could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.
 legs=$(jq -r '.[] | select(.leg != null and .conclusion != "skipped") | .leg' "$jobs" |
   sort) || true
 if [ -z "$legs" ]; then
-  echo "::error::this run's jobs hold no shard or alone leg, so there is nothing to" \
+  echo "::error::this run's jobs hold no shard, alone or layout leg, so there is nothing to" \
     "hold the merged report against"
   exit 1
 fi

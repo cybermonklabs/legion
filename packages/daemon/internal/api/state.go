@@ -1164,6 +1164,13 @@ type Issue struct {
 	CompletionRetroReport *bool `json:"completionRetroReport,omitempty"`
 	// Waits are the standing declarations, each naming its exact stored run and claim.
 	Waits []*WaitView `json:"waits,omitempty"`
+	// SubmittedReviews are the reviews the daemon submitted as the review App for a claim of the
+	// issue that GitHub took (SubmittedReviewView, record.SubmittedReview), newest first: whose each
+	// is, at which head and entry. It is what says an approval of the review App is the reviewer's
+	// own, a side pull request's included; nothing a review's body says does. Absent where the
+	// issue has none, and from every issue of the body served a caller below the review-submission
+	// entry (withoutSubmittedReviews).
+	SubmittedReviews []SubmittedReviewView `json:"submittedReviews,omitempty"`
 	// StartWaitsForPod are the starts that wait for the issue's live pod: the pod was built without
 	// the slot of the start's claim or before the deployment defined the role of its step, or, for a
 	// start on a task's own branch, by a daemon whose shim cannot adopt that branch; the start gives
@@ -1243,10 +1250,26 @@ type AgentStepView struct {
 	Position int    `json:"position,omitempty"`
 }
 
-// TaskCountsView holds a task's passes through its steps and its review rounds.
+// TaskCountsView holds a task's passes through its steps.
 type TaskCountsView struct {
-	Pass   int `json:"pass"`
-	Rounds int `json:"rounds"`
+	Pass int `json:"pass"`
+	// roundsShown is set on the copy the state route serves a caller below the contract that
+	// removed `rounds` from this view (api's withRounds, below noRoundCountContract), whose reader
+	// knows the key; the stand-in is what it reads there (roundsStandIn).
+	roundsShown bool
+}
+
+// MarshalJSON writes the `rounds` stand-in on the one body that carries it and leaves the key off
+// every other, as PhaseView.MarshalJSON does.
+func (c TaskCountsView) MarshalJSON() ([]byte, error) {
+	type wire TaskCountsView
+	if !c.roundsShown {
+		return json.Marshal(wire(c))
+	}
+	return json.Marshal(struct {
+		wire
+		Rounds int `json:"rounds"`
+	}{wire: wire(c), Rounds: roundsStandIn})
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):
@@ -1831,26 +1854,22 @@ func (v *StartWaitView) UnmarshalJSON(data []byte) error {
 }
 
 // PhaseView is one phase worker's claim, the handoff of its current phase — the commit its
-// completion reported, the Dispatch handoff record it named — and the three counts the phase
+// completion reported, the Dispatch handoff record it named — and the two counts the phase
 // carries: the passes it has made through its stretch of the workflow, which every backward move
-// counts one of, the review rounds, which a review that requested changes counts, and so does
-// the fail of a step of the type review whose agent is not the owner, and the counts of the moves
-// back, by kind, that made those passes.
+// counts one of, and the counts of the moves back, by kind, that made those passes.
 type PhaseView struct {
 	Claim         ClaimView          `json:"claim"`
 	HandoffCommit string             `json:"handoffCommit,omitempty"`
 	HandoffRecord *HandoffRecordView `json:"handoffRecord,omitempty"`
 	Pass          int                `json:"pass"`
-	Rounds        int                `json:"rounds"`
 	// BackwardMoves is how many times the issue's work has gone back by each kind of move, keyed
 	// "<from>-<to>" as phase.MovePairs() writes the pairs: "testing-implementing",
 	// "reviewing-implementing", "merging-implementing" and the rest. It is absent, and never
 	// `{}`, for an issue that has had no move back, so a reader tells an issue that carries no
-	// counts at all from one whose counts the daemon holds. Rounds beside it counts review rounds
-	// alone, a conflict round included, and Pass counts every move back, where no pair counts a
-	// move made at a conflicting head, since nobody sent the work back. The counts start empty at
-	// the migration that added them and are never filled in from the past, so an issue already in
-	// flight reads counts that add up to less than its `pass`.
+	// counts at all from one whose counts the daemon holds. Pass counts every move back, where no
+	// pair counts a move made at a conflicting head, since nobody sent the work back. The counts
+	// start empty at the migration that added them and are never filled in from the past, so an
+	// issue already in flight reads counts that add up to less than its `pass`.
 	BackwardMoves map[string]int `json:"backwardMoves,omitempty"`
 	// passHidden is set on the copy the state route serves a caller below the contract that added
 	// Pass (api's withoutStateMachineFields, below shaping.go's stateMachineContract): that reader
@@ -1858,23 +1877,37 @@ type PhaseView struct {
 	// one body rather than writing it as 0, which the key being no `omitempty` field would
 	// otherwise write.
 	passHidden bool
+	// roundsShown is set on the copy the state route serves a caller below the contract that
+	// removed `rounds` from this view (api's withRounds, below noRoundCountContract), whose reader
+	// knows the key; the stand-in is what it reads there (roundsStandIn).
+	roundsShown bool
 }
 
 // MarshalJSON leaves `pass` off the one body whose reader knows no such key, and writes it on
 // every other, exactly as CheckView.MarshalJSON leaves off `role`: that body is marshalled
 // through a value whose own zero `pass` field, being `omitempty`, shadows the embedded one and so
 // is written by nothing. The shadowing field is the whole mechanism, and the embedded `pass` is
-// left as the phase counted it.
+// left as the phase counted it. It writes the `rounds` stand-in on the body of a caller below
+// noRoundCountContract alone (roundsShown).
 func (p PhaseView) MarshalJSON() ([]byte, error) {
 	type wire PhaseView
 	out := wire(p)
+	var rounds *int
+	if p.roundsShown {
+		standIn := roundsStandIn
+		rounds = &standIn
+	}
 	if p.passHidden {
 		return json.Marshal(struct {
 			wire
-			Pass int `json:"pass,omitempty"`
-		}{wire: out})
+			Pass   int  `json:"pass,omitempty"`
+			Rounds *int `json:"rounds,omitempty"`
+		}{wire: out, Rounds: rounds})
 	}
-	return json.Marshal(out)
+	return json.Marshal(struct {
+		wire
+		Rounds *int `json:"rounds,omitempty"`
+	}{wire: out, Rounds: rounds})
 }
 
 // HandoffRecordView is the Dispatch handoff record a worker's completion of its current
@@ -2186,6 +2219,11 @@ type WaitingLineView struct {
 	// for the slot it waits for. A member the last decision does not rank is told it waits for
 	// the next decision, and where no decision ranks the line, why nothing starts from it.
 	Reason string `json:"reason,omitempty"`
+	// WaitingOn is what the member's worker declared it waits on, for a member of kind
+	// `waiting_on_issue` whose slot that declared wait gave back (record.LineEntry.WaitingOn),
+	// and absent for every other member, so a program tells a worker's wait from a wait on an
+	// issue, which the kind's word names alone (declaredWaitLineContract).
+	WaitingOn string `json:"waitingOn,omitempty"`
 
 	// LegacyRootRank is the tree root's board place for pre-delivery-rank callers only.
 	LegacyRootRank string `json:"-"`

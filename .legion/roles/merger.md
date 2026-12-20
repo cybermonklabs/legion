@@ -1,9 +1,5 @@
 ## In cybermonklabs/legion
 
-| Kind of issue | Invoke |
-| --- | --- |
-| Any pull request | `skill://legion-pr-state` |
-
 - **For a pull request of cybermonklabs/legion whose trunk is `main`, read the rules that GitHub applies to `main` before each queue step, and take the case below that they match:** `gh api --paginate repos/cybermonklabs/legion/rules/branches/main`.
   Its trunk is `main` when it is based on `main`, or when it is a layer of a GitHub stack whose trunk is `main`.
   When the read fails, or the rules match both cases or neither, take no queue step and merge nothing into `main`: tell the architect, with the read.
