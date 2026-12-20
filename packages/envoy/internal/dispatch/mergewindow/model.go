@@ -44,8 +44,9 @@ const (
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
 // (githubrate.WithCaller): the reconcile's complete passes and refreshes
 // (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
-// among them, and its check-run reads and writes. Dispatch's GitHub rate reading counts the
-// window's calls of each installation under it, apart from every other caller.
+// among them, its check-run reads and writes, and its writes of HeldLabel (Evaluator.Labels).
+// Dispatch's GitHub rate reading counts the window's calls of each installation under it, apart
+// from every other caller.
 const GitHubCaller = "merge_window"
 
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
@@ -233,6 +234,10 @@ type PullRequest struct {
 	CodeOwners                        []CodeOwnerSet
 	ChangesRequested                  []string
 	ReviewDecision                    string
+	// Labels is the pull request's label names as the reconcile last read them, or as GitHub
+	// answered the window's own write of HeldLabel; nil where no read has read them. No verdict
+	// reads them: the CI gate compares them with each verdict (Evaluator.CIGate).
+	Labels []string
 }
 
 // Readiness is Ready's answer: whether the pull request is ready, on what Basis ("queued"; in

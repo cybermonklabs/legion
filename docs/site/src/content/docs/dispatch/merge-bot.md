@@ -86,6 +86,17 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   repository's mode needs failed for that repository, or when no broker is configured: stage
   needs the two `GITHUB_MERGE_BOT_STAGE` profiles, drain and land those, the two
   `GITHUB_MERGE_BOT_LAND` profiles and `GITHUB_DISPATCH_CHECKS`. Off and print need no broker.
+- `DISPATCH_MERGE_WINDOW_CI_GATE` names repositories of `DISPATCH_MERGE_WINDOW_REPOS`, comma
+  separated, trimmed, lowercased and each named once, whose pull requests the merge window labels
+  `merge-window:held` while their verdict is held. After each decision there the window adds the
+  label to a held pull request and removes it from a free or unread one, also where another
+  writer changed it, through the secrets broker's `GITHUB_MERGE_WINDOW_LABEL` profile, on the
+  session the bot's writes use; a write GitHub refused is sent again by the next pass. A pass
+  spends at most 20 seconds on label writes; a write left over then is sent by the next pass. A gated
+  start with no broker, or whose broker does not serve that profile with a token that reads each
+  gated repository, refuses startup. When a repository leaves the setting, the window removes the
+  label of each open pull request whose last counted write (one GitHub took, or an add of unknown
+  outcome) was its own add, and no other.
 
 A repository leaves `land` through `drain`: move it to `drain`, wait until it is drained, then move
 it on to `off` or `print`. Off and print run no landing step, so a landing left in flight there
@@ -667,6 +678,16 @@ and the time it decided, and every Dispatch process deletes the rows older than 
 oldest first. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
 UTC day's changes of the issues the caller may see, oldest first. Both routes write nothing.
+
+In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
+`merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
+`remove`, its time and its outcome (`written`; `absent` for a removal of a label the pull request
+did not hold; `failed` for a write GitHub refused or one never sent; or `unknown` for one with no
+answer that tells whether it landed). The next pass sends again each label a failed write, or one
+of unknown outcome, left unmatched. The last counted write of each pull request is kept; every
+other write past 30 days is deleted.
+`GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
+oldest first, and writes nothing.
 
 ## Operator checks
 

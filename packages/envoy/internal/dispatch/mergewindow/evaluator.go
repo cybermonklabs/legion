@@ -137,8 +137,17 @@ type Evaluator struct {
 	// Bot is the merge bot's view (BotView), read for a repository whose bot mode is not off: its
 	// facts with each snapshot, and whether it would take each pull request that could hold others
 	// by rank. Nil reads no bot, as for a repository whose bot is off.
-	Bot     BotView
-	leaseMu sync.Mutex
+	Bot BotView
+	// CIGate is the repositories of the CI gate (DISPATCH_MERGE_WINDOW_CI_GATE): each pass sets the
+	// HeldLabel of their pull requests to match their decisions through Labels (setLabels), and
+	// removes the window's own labels from every other repository (removeOwnLabels). Labels nil
+	// writes no label.
+	CIGate []string
+	Labels LabelWrites
+	// LabelBudget is how long one pass may spend on label writes, summed over them: a write not
+	// answered within it waits for the next pass, which sends it again. Zero is defaultLabelBudget.
+	LabelBudget time.Duration
+	leaseMu     sync.Mutex
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -150,6 +159,9 @@ type Evaluator struct {
 	// botInputs is the last usable input this process delivered to each bot.
 	// Another replica completing an input does not refresh this process's bot.
 	botInputs map[string]string
+	// noLabelWriter says once that the window's own labels stand outside the CI gate with no
+	// Labels to remove them.
+	noLabelWriter sync.Once
 }
 
 func (e *Evaluator) needsInputJudgement(repo, input string) bool {
@@ -265,6 +277,8 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	if _, err := lease.Exec(ctx, `select merge_window_journal_dispatch_changes()`); err != nil {
 		e.log().Error("dispatch: merge window: journal Dispatch's recorded changes", "error", err)
 	}
+	labels := e.newLabelBudget()
+	e.removeOwnLabels(ctx, lease, &labels)
 	reads := publicationReadBudget{remaining: publicationReadsPerPass}
 	members := make([]*member, 0, len(e.Repos))
 	for k, repo := range e.Repos {
@@ -297,7 +311,7 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		siblingUnavailable := false
 		for _, m := range group.members {
 			if judging && (m.class == classDue || m.class == classHeld && m.token != "") {
-				p, due := e.judge(lease, m, &reads)
+				p, due := e.judge(lease, m, &reads, &labels)
 				if p == nil {
 					next, siblingUnavailable = sooner(next, due), true
 					continue
@@ -315,6 +329,14 @@ func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 		}
 		e.publish(planned)
 		publications = append(publications, planned...)
+	}
+	// A repository the pass did not set the labels of, current or in a retry wait, has them matched
+	// to the decisions it recorded, after the judged repositories' writes: a label write left
+	// unmatched waits for the next pass, not for a judgement or the end of a retry wait.
+	for _, m := range members {
+		if !m.labelsSet && (m.class == classCurrent || m.class == classHeld) {
+			e.setRecordedLabels(m.ctx, lease, m, &labels)
+		}
 	}
 	e.patch(publications)
 	for _, p := range publications {
@@ -440,6 +462,8 @@ type member struct {
 	// (fillDecided), rather than judging.
 	undecided []int64
 	fill      bool
+	// labelsSet is whether judge set the repository's labels to match the decisions it made.
+	labelsSet bool
 }
 
 // logPass writes m's pass line: what the pass did of the repository, and every GitHub request it
@@ -746,7 +770,7 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 //
 // askTimeout and carryTimeout bound the worker's work, token minting included. Both budgets
 // start when judge makes the worker's context, not when the approval carry begins.
-func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
+func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget, labels *labelBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	// Committed before the repository's first check-run write, not after it. A failed pass
 	// can never leave the old completed input authorizing a later skip. Whichever pass write
@@ -793,9 +817,12 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	answers, asked := e.ask(workerCtx, m.repo, fetch, w, &m.cost)
 	cancel()
 	evaluation := w.evaluate(answers)
-	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisionsOf(s, evaluation), m.undecided, e.clock().Now()); err != nil {
+	decisions := decisionsOf(s, evaluation)
+	if err := e.decide(ctx, lease, m.repo, m.fingerprint, decisions, m.undecided, e.clock().Now()); err != nil {
 		log.Error("dispatch: merge window: record the pass's decisions", "error", err)
 	}
+	e.setLabels(ctx, lease, m.repo, s, decisions, labels)
+	m.labelsSet = true
 	if e.OnEvaluation != nil && e.WantsJudgement != nil && e.WantsJudgement(m.repo) {
 		evaluation.InputFingerprint = m.fingerprint
 		// Bot metadata is optional to the window. The single statement uses the already-held
@@ -879,7 +906,8 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 // their count, and whether it was read; with no cap, nothing. An entry's state, position, merge
 // group and held mark move no verdict, so a change of them alone runs no pass. Of each pull
 // request's rank it hashes no Priority, which no rule reads (DeliveryRank), so a change of an
-// issue's priority alone runs no pass either.
+// issue's priority alone runs no pass either. It hashes no pull request's labels, which no verdict
+// reads: every pass compares them with the decisions anyway (setLabels, setRecordedLabels).
 func fingerprintOf(build string, s Snapshot) string {
 	// read_at moves at every complete read, and hashing it would judge every repository again at
 	// each.
@@ -896,6 +924,7 @@ func fingerprintOf(build string, s Snapshot) string {
 	s.PullRequests = slices.Clone(s.PullRequests)
 	for k := range s.PullRequests {
 		s.PullRequests[k].Rank.Priority = nil
+		s.PullRequests[k].Labels = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string

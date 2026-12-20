@@ -1,0 +1,273 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+// labelStand is GitHub's issue labels as the airlock proxy carries a call to them: GET
+// /repos/{repo} answers 200, POST .../issues/{n}/labels adds, DELETE .../labels/{name} removes or
+// answers 404, each answering the issue's labels after it, to a token of GITHUB_MERGE_WINDOW_LABEL
+// alone, and 401 to any other token. It records the profile of each write's token.
+type labelStand struct {
+	rig    *accountsessiontest.Rig
+	mu     sync.Mutex
+	labels map[string][]string
+	writes []string
+}
+
+func (s *labelStand) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	profile := s.rig.TokenProfile(strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer "))
+	if profile != brokertokens.GITHUB_MERGE_WINDOW_LABEL {
+		http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+		return
+	}
+	path := strings.TrimPrefix(req.URL.EscapedPath(), "/repos/")
+	issue, rest, labelled := strings.Cut(path, "/labels")
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case req.Method == http.MethodGet && !labelled:
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": path})
+		return
+	case req.Method == http.MethodPost && labelled && rest == "":
+		var body struct {
+			Labels []string `json:"labels"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		for _, label := range body.Labels {
+			if !slices.Contains(s.labels[issue], label) {
+				s.labels[issue] = append(s.labels[issue], label)
+			}
+		}
+	case req.Method == http.MethodDelete && labelled && rest == "/merge-window:held":
+		at := slices.Index(s.labels[issue], mergewindow.HeldLabel)
+		if at < 0 {
+			http.Error(w, `{"message":"Label does not exist"}`, http.StatusNotFound)
+			return
+		}
+		s.labels[issue] = slices.Delete(s.labels[issue], at, at+1)
+	default:
+		http.Error(w, "unexpected "+req.Method+" "+req.URL.Path, http.StatusBadRequest)
+		return
+	}
+	s.writes = append(s.writes, req.Method+" "+issue)
+	answer := make([]map[string]string, len(s.labels[issue]))
+	for i, label := range s.labels[issue] {
+		answer[i] = map[string]string{"name": label}
+	}
+	_ = json.NewEncoder(w).Encode(answer)
+}
+
+func labelRig(t *testing.T) (*accountsessiontest.Rig, *labelStand, *brokertokens.Client) {
+	t.Helper()
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	stand := &labelStand{rig: rig, labels: map[string][]string{"acme/widgets/issues/7": {"priority"}}}
+	rig.Upstream("api.github.test", stand)
+	return rig, stand, rigBroker(t, rig)
+}
+
+// rigBroker is a new session at rig's broker, which holds no grant yet.
+func rigBroker(t *testing.T, rig *accountsessiontest.Rig) *brokertokens.Client {
+	t.Helper()
+	return brokerOf(t, bootConfig{MergeBotBroker: brokertokens.Config{
+		BrokerURL: rig.BrokerURL, ProxyURL: rig.ProxyURL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+	}})
+}
+
+// The window's label writer adds and removes merge-window:held through the airlock proxy with the
+// token of GITHUB_MERGE_WINDOW_LABEL, answers the labels GitHub holds after each write, and answers
+// a removal of a label the pull request does not hold as mergewindow.ErrHeldLabelAbsent.
+func TestMergeWindowLabelsWriteThroughTheLabelProfile(t *testing.T) {
+	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
+	_, stand, broker := labelRig(t)
+	labels, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", []string{"acme/widgets"})
+	if err != nil {
+		t.Fatalf("the label writer of a gated window: %v", err)
+	}
+	added, err := labels.AddHeld(t.Context(), "acme/widgets", 7)
+	if err != nil || !slices.Equal(added, []string{"priority", mergewindow.HeldLabel}) {
+		t.Fatalf("AddHeld = %v, %v; want [priority %s]", added, err, mergewindow.HeldLabel)
+	}
+	removed, err := labels.RemoveHeld(t.Context(), "acme/widgets", 7)
+	if err != nil || !slices.Equal(removed, []string{"priority"}) {
+		t.Fatalf("RemoveHeld = %v, %v; want [priority]", removed, err)
+	}
+	if _, err := labels.RemoveHeld(t.Context(), "acme/widgets", 7); !errors.Is(err, mergewindow.ErrHeldLabelAbsent) {
+		t.Fatalf("RemoveHeld of a label the pull request does not hold = %v; want ErrHeldLabelAbsent", err)
+	}
+	stand.mu.Lock()
+	defer stand.mu.Unlock()
+	if want := []string{"POST acme/widgets/issues/7", "DELETE acme/widgets/issues/7"}; !slices.Equal(stand.writes, want) {
+		t.Fatalf("GitHub took the writes %v; want %v", stand.writes, want)
+	}
+}
+
+// A gated window needs the profile served: a deployment with no broker, and a broker that refuses
+// GITHUB_MERGE_WINDOW_LABEL, stop the start naming what is missing; a broker that serves it does
+// not. With no gated repository the start asks the broker nothing, and with no broker either there
+// is no writer.
+func TestMergeWindowLabelsNeedTheLabelProfileAtStart(t *testing.T) {
+	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
+	if _, err := newMergeWindowLabels(t.Context(), nil, brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err == nil ||
+		!strings.Contains(err.Error(), "DISPATCH_BROKER_URL") {
+		t.Fatalf("a gate with no broker = %v; want a refusal naming DISPATCH_BROKER_URL", err)
+	}
+	if labels, err := newMergeWindowLabels(t.Context(), nil, brokerApp(t), "https://api.github.test", nil); labels != nil || err != nil {
+		t.Fatalf("no gate and no broker = %v, %v; want no writer", labels, err)
+	}
+	rig, _, broker := labelRig(t)
+	if labels, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", nil); labels == nil || err != nil || rig.Trades() != 0 {
+		t.Fatalf("no gate beside a broker = %v, %v after %d trades; want a writer and no trade", labels, err, rig.Trades())
+	}
+	if _, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err != nil {
+		t.Fatalf("a gate whose profile the broker serves = %v; want a writer", err)
+	}
+	rig.Refuse(brokertokens.GITHUB_MERGE_WINDOW_LABEL, "requester-not-listed")
+	if _, err := newMergeWindowLabels(t.Context(), rigBroker(t, rig), brokerApp(t), "https://api.github.test", []string{"acme/widgets"}); err == nil ||
+		!strings.Contains(err.Error(), brokertokens.GITHUB_MERGE_WINDOW_LABEL) || !strings.Contains(err.Error(), "requester-not-listed") {
+		t.Fatalf("a gate whose profile the broker refuses = %v; want a refusal naming %s and the broker's reason", err, brokertokens.GITHUB_MERGE_WINDOW_LABEL)
+	}
+}
+
+// The window's label writes are the window's calls to GitHub: each one counts on the process's
+// Counter (envoy_dispatch_github_requests_total and the rate reading) under the caller kind of
+// its context, the window's, and under the installation of App 5341240, whose token the profile
+// holds, as the merge bot's writes through the broker do.
+func TestMergeWindowLabelsCountAsTheWindowsGitHubCalls(t *testing.T) {
+	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
+	_, _, broker := labelRig(t)
+	var mu sync.Mutex
+	var calls []githubrate.Call
+	counter := githubrate.NewCounter()
+	counter.SetRecorder(func(call githubrate.Call) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls = append(calls, call)
+	})
+	labels, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "https://api.github.test", nil, githubapp.WithRateCounter(counter))
+	if err != nil {
+		t.Fatalf("the label writer: %v", err)
+	}
+	ctx := githubrate.WithCaller(t.Context(), mergewindow.GitHubCaller)
+	if _, err := labels.AddHeld(ctx, "acme/widgets", 7); err != nil {
+		t.Fatalf("AddHeld: %v", err)
+	}
+	if _, err := labels.RemoveHeld(ctx, "acme/widgets", 7); err != nil {
+		t.Fatalf("RemoveHeld: %v", err)
+	}
+	installation := strconv.FormatInt(brokertokens.WriterInstallationID, 10)
+	testwait.Until(t, "the counter to record both label writes", func() (string, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		counted := 0
+		for _, call := range calls {
+			if call.Caller == mergewindow.GitHubCaller && call.Installation == installation {
+				counted++
+			}
+		}
+		return fmt.Sprintf("the counter recorded %+v", calls), counted == 2
+	})
+}
+
+// No error of a label write carries a credential of its grant, where the airlock proxy repeats the
+// placeholder, the proxy password and the Basic credential in a refusal, in a server error or in a
+// status line the client cannot read (echoingProxy): the add and the remove alike. Only the 4xx
+// refusal is a write the window journals as not made (mergewindow.ErrHeldLabelNotWritten); after a
+// server error or an unreadable answer GitHub may have made it. The control: each error says a
+// credential was taken out of it, so the proxy's echo reached it.
+func TestMergeWindowLabelWriteErrorsCarryNoGrantCredential(t *testing.T) {
+	// Not parallel: accountsessiontest.NewRig points the metadata host at its stand with t.Setenv.
+	rig := accountsessiontest.NewRig(t, brokertokens.Account)
+	proxy := &echoingProxy{seen: map[string]bool{}}
+	server := httptest.NewServer(proxy)
+	t.Cleanup(server.Close)
+	broker := brokerOf(t, bootConfig{MergeBotBroker: brokertokens.Config{
+		BrokerURL: rig.BrokerURL, ProxyURL: server.URL, CAFile: rig.CAFile, IAMCredentialsURL: rig.IAMURL,
+	}})
+	labels, err := newMergeWindowLabels(t.Context(), broker, brokerApp(t), "http://"+brokerGitHubHost, nil)
+	if err != nil {
+		t.Fatalf("the label writer: %v", err)
+	}
+	for _, mode := range []string{"refusal", "failure", "unreadable"} {
+		proxy.mu.Lock()
+		proxy.mode = mode
+		proxy.mu.Unlock()
+		for _, write := range []struct {
+			name string
+			do   func() ([]string, error)
+		}{
+			{"add the held label", func() ([]string, error) { return labels.AddHeld(t.Context(), brokerBotRepo, 7) }},
+			{"remove the held label", func() ([]string, error) { return labels.RemoveHeld(t.Context(), brokerBotRepo, 7) }},
+		} {
+			proxy.mu.Lock()
+			proxy.seen = map[string]bool{}
+			proxy.mu.Unlock()
+			_, err := write.do()
+			if err == nil {
+				t.Fatalf("%s with the proxy's %s answered no error", write.name, mode)
+			}
+			proxy.mu.Lock()
+			seen := maps.Clone(proxy.seen)
+			proxy.mu.Unlock()
+			// The rig releases a grant whose proxy password is its placeholder, so two differ.
+			if len(seen) != 2 || seen[""] {
+				t.Fatalf("the proxy repeated %d credentials, an empty one %t; want the placeholder, which is the rig's proxy password, and the Basic credential", len(seen), seen[""])
+			}
+			for credential := range seen {
+				if strings.Contains(err.Error(), credential) {
+					t.Fatalf("%s with the proxy's %s answered an error carrying a credential of its grant: %v", write.name, mode, err)
+				}
+			}
+			if !strings.Contains(err.Error(), "[redacted]") {
+				t.Fatalf("control: %s with the proxy's %s answered %v, which says nothing was taken out: the echo did not reach it", write.name, mode, err)
+			}
+			if notWritten := errors.Is(err, mergewindow.ErrHeldLabelNotWritten); notWritten != (mode == "refusal") {
+				t.Fatalf("%s with the proxy's %s answered %v, not written %t; want not written for a 4xx refusal alone", write.name, mode, err, notWritten)
+			}
+		}
+	}
+}
+
+// A label write is certainly not made where GitHub refused it with a 4xx other than 408, and where
+// the shared rate limit held it, so it was never sent; after a 408, which GitHub can answer once it
+// made the write, a server error or any other error, GitHub may have made it.
+func TestMergeWindowLabelWriteNotMadeIsARefusalOrAHeldLimit(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"a 422 refusal", &githubapp.StatusError{Status: http.StatusUnprocessableEntity}, true},
+		{"a limit the shared rate limit held, never sent", fmt.Errorf("add: %w", &githubapp.RateLimitError{Held: true, Scope: "core", Recorded: time.Now()}), true},
+		{"a limit GitHub answered with a 403", &githubapp.RateLimitError{Status: http.StatusForbidden, Scope: "core"}, true},
+		{"a 408, which can follow the write", &githubapp.StatusError{Status: http.StatusRequestTimeout}, false},
+		{"a 502", &githubapp.StatusError{Status: http.StatusBadGateway}, false},
+		{"no answer", errors.New("context deadline exceeded"), false},
+	} {
+		if got := labelWriteNotMade(row.err); got != row.want {
+			t.Errorf("labelWriteNotMade(%s) = %t; want %t", row.name, got, row.want)
+		}
+	}
+}
