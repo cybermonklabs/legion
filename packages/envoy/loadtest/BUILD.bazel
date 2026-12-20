@@ -318,6 +318,7 @@ go_test(
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
