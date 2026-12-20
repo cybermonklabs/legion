@@ -27,6 +27,10 @@ const IntrospectPath = "/v1/oauth/introspect"
 // which waits as its arm says.
 const introspectTimeout = 5 * time.Second
 
+// IntrospectTimeout is introspectTimeout, for a caller that bounds a request around this check:
+// the Envoy listener's bound on a stop whose caller has gone (cmd/listener's stopRequestBound).
+const IntrospectTimeout = introspectTimeout
+
 // WaitArm bounds one introspection, given its context and the production bound
 // (introspectTimeout), through the broker's answer and the read of its body. The returned cancel
 // function releases the introspection's context. An arm must keep an earlier cancellation or
@@ -65,6 +69,7 @@ const (
 	// ProjectScopeConsented is a Dispatch sign-in token, whose scope words were approved for the
 	// token's person and which older verifiers refuse as an unknown project scope.
 	ProjectScopeConsented = oauthwire.ProjectScopeConsented
+	ProjectScopeDelegated = oauthwire.ProjectScopeDelegated
 )
 
 // ScopeRead is the one OAuth scope every read-only token holds, in the answer's space-separated
@@ -182,6 +187,7 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	caller := Caller{
 		Session:      answer.Session,
 		Person:       answer.Person,
+		PersonPod:    answer.PersonPod,
 		Service:      answer.Service,
 		Projects:     slices.Clone(answer.Projects),
 		ProjectScope: oauthwire.BaseProjectScope(answer.ProjectScope),
@@ -191,6 +197,9 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		CI:           run,
 		Cut:          cut,
 		Held:         answer.Held,
+	}
+	if shape == shapeDelegated {
+		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
 	if answer.NotHeldUntil > 0 {
 		caller.NotHeldUntil = time.Unix(answer.NotHeldUntil, 0).UTC()

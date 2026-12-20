@@ -7,12 +7,6 @@ import { readFileSync } from "node:fs";
 import type { BlockSchema } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import { createIssue } from "./api";
-import {
-  builtSchemaVersion,
-  makeStagedTypeCreatable,
-  restoreStagedType,
-  shippedStagedCreatableSince,
-} from "./block-schema";
 
 /** The manifest this build ships (`pmdoc/schema/blocks.json`). */
 export const manifest = JSON.parse(
@@ -37,51 +31,24 @@ export function editorCreates(kind: string): boolean {
   return (declared?.creatable_since ?? 1) <= manifest.version;
 }
 
-/** One fresh document per kind, each a file of pmdoc's corpus, `editor-frames-<kind>.md`: the
- *  kind in a parent that admits it, holding the paragraph `Edit the <kind> body.`, and the
- *  paragraphs `Before insertion.`, `Insertion slot.` and `After insertion.`, the second in a parent
- *  that admits the kind, for the retype that inserts one. A kind the editor creates is read from
- *  the generated fixture table; one this build reads and does not create, which no writer stores,
- *  from `testdata/corpus-display`. A reading stands at the end of a decision: in an ask, the server
- *  takes a reading only once a person answered the ask. */
+/** One fresh document per kind, the generated fixture of pmdoc's corpus file
+ *  `editor-frames-<kind>.md`: the kind in a parent that admits it, holding the paragraph
+ *  `Edit the <kind> body.`, and the paragraphs `Before insertion.`, `Insertion slot.` and
+ *  `After insertion.`, the second in a parent that admits the kind, for the retype that inserts
+ *  one. A reading stands at the end of a decision: in an ask, the server takes a reading only once
+ *  a person answered the ask. */
 export const SEEDS: Readonly<Record<string, string>> = Object.fromEntries(
-  kinds.map((kind) => {
-    const name = `editor-frames-${kind}`;
-    if (!editorCreates(kind)) {
-      const display = new URL(
-        `../../envoy/internal/dispatch/pmdoc/testdata/corpus-display/${name}.md`,
-        import.meta.url
-      );
-      return [kind, readFileSync(display, "utf8")];
-    }
-    return [kind, fixture(name).markdown];
-  })
+  kinds.map((kind) => [kind, fixture(`editor-frames-${kind}`).markdown])
 );
 
-/** Creates the issue of `kind`'s corpus document in `project`, titled `title`. A kind this build
- *  reads and does not create (plan_role) is in a document a later build wrote: the store creates
- *  it for the seed's write alone, and `served` waits for the server to serve the staged type's
- *  creatable_since it is handed, this build's version before the write and the shipped one after
- *  it, so the shipped schema is back before any page opens and nothing a page sends is judged
- *  under the staged one. */
+/** Creates the issue of `kind`'s corpus document in `project`, titled `title`. */
 export async function kindIssue(
   kind: string,
-  { project, title }: { readonly project: string; readonly title: string },
-  served: (since: number) => Promise<unknown>
+  { project, title }: { readonly project: string; readonly title: string }
 ) {
   const seed = SEEDS[kind];
   if (seed === undefined) throw new Error(`no seed for ${kind}`);
-  const creatable = editorCreates(kind);
-  if (!creatable) await makeStagedTypeCreatable();
-  try {
-    if (!creatable) await served(builtSchemaVersion);
-    return await createIssue({ project, spec: seed, title });
-  } finally {
-    if (!creatable) {
-      await restoreStagedType();
-      await served(shippedStagedCreatableSince());
-    }
-  }
+  return createIssue({ project, spec: seed, title });
 }
 
 /** The clipboard the paste sequence pastes: two paragraphs, one with two marks. */
