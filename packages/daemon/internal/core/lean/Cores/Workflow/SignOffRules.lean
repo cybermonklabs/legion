@@ -163,7 +163,8 @@ theorem entry_guards {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
     · exact hout (h2 hh hc) ⟨rfl, rfl, rfl, rfl, rfl⟩
   · exact hout (h1 hh) ⟨rfl, rfl, rfl, rfl, rfl⟩
 
-/-- A move keeps the fields the rule's guards read. -/
+/-- A move keeps the fields the rule's guards read: the task's leave of its place (`Leaves`) writes the owed starts
+alone. -/
 theorem movesFrom_guards {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord}
     {s' : State} {effs : List Effect} (h : MovesFrom s B k c e w s' effs) : Guards s' B.s := by
   unfold MovesFrom at h
@@ -171,7 +172,8 @@ theorem movesFrom_guards {s : State} {B : Stepping} {k : Nat} {c : Handoff} {e :
   by_cases hl : (B.s.tasks.getD k default).«at» + 1 > Int64.ofNat (B.s.tasks.getD k default).line.length
   · rw [(h.1 hl).1]
     exact ⟨rfl, rfl, rfl, rfl, rfl⟩
-  · exact entry_guards (h.2 hl)
+  · refine Guards.trans ?_ (entry_guards (h.2 hl))
+    exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## The copy meets the rule -/
 
@@ -400,7 +402,7 @@ theorem signOffOne_leaves {k : Nat} {X Y : Stepping} (hk : k < X.s.tasks.length)
     simp only [doneState, ha, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     decide
   · left
-    rw [entry_at hk (hM.2 hl)]
+    rw [entry_at (by exact hk) (hM.2 hl)]
     exact succ_ne_self _
 
 /-- One task's sign-off leaves every other task, the count of tasks and the fields the rule's guards read. -/

@@ -373,6 +373,13 @@ theorem AccIn.mootOwed {x : Stepping} {m : Owed → Bool} {by_ : Core.Withdrawal
   acc_unfold [Workflow.mootOwed]
   repeat' acc_step
 
+/-- A task's leave of its place (`leftFrom`) moots the starts owed to it there. -/
+theorem AccIn.leftFrom {x : Stepping} {t : Task} {d : Int64} (h : AccIn s x) : AccIn s (leftFrom x t d) := by
+  unfold Workflow.leftFrom
+  split
+  · exact AccIn.mootOwed h
+  · exact h
+
 theorem AccIn.closeOwed {x : Stepping} {m : Owed → Bool} {outcome : Core.Outcome} (h : AccIn s x) :
     AccIn s (closeOwed x m outcome) := by
   acc_unfold [Workflow.closeOwed]
@@ -434,6 +441,12 @@ theorem AccIn.queueAttestationRead {x : Stepping} {s' : State} {t : Task} (h : A
 theorem AccIn.waitAttestation {x : Stepping} {ti : Nat} (h : AccIn s x) : AccIn s (waitAttestation x ti) := by
   acc_unfold [Workflow.waitAttestation]
   repeat' acc_step
+
+/-- The clear of the round a rejoin enters (`clearRejoinedRound`) writes the rows and the linked pull requests alone. -/
+theorem AccIn.clearRejoinedRound {x : Stepping} {t : Task} {place : Int64} {step : LineStep} (h : AccIn s x) :
+    AccIn s (clearRejoinedRound x t place step) := by
+  rw [Workflow.clearRejoinedRound_eq]
+  exact h
 
 theorem AccIn.rejoinAttester {x : Stepping} {ti : Nat} (h : AccIn s x) : AccIn s (rejoinAttester x ti) := by
   acc_unfold [Workflow.rejoinAttester]
@@ -570,13 +583,13 @@ theorem AccIn.returnInputStep {p : Stepping} {t : Task} {row : Row} {carried : H
   dsimp only
   split
   · exact h
-  · exact AccIn.markAgentWait (acc_oweFailedFrom (AccIn.enter (x := { p with s.tasks := _ }) h))
+  · exact AccIn.markAgentWait (acc_oweFailedFrom (AccIn.enter (acc_mk (AccIn.leftFrom h))))
 
 theorem AccIn.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : AccIn s p) :
     AccIn s (returnMoved p id why) := by
   unfold Workflow.returnMoved
   dsimp only
-  exact AccIn.markAgentWait (acc_oweFailedFrom (AccIn.enter (x := { p with s.tasks := _ }) h))
+  exact AccIn.markAgentWait (acc_oweFailedFrom (AccIn.enter (acc_mk (AccIn.leftFrom h))))
 
 theorem AccIn.returnLacking {x : Stepping} (h : AccIn s x) : AccIn s (returnLacking x) := by
   rw [returnLacking_eq]
@@ -822,7 +835,7 @@ theorem accOut_refuseSpent {X : Stepping} {r : Report} {code w : String} (h : Ac
 
 theorem accOut_report (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).Nodup) : AccOut s (report s t r) := by
   have ha : AccIn s { s, effects := [], «at» := t } := acc_nil
-  rcases report_cases s r with h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
+  rcases report_cases s r with h | h | h | h | h | h | h | h | ⟨hJ, hRL⟩ | h
   · rw [report_invalidReturnTo h]
     exact accOut_refuse ha
   · rw [report_noRun h]
@@ -837,6 +850,9 @@ theorem accOut_report (t : Core.Time) (r : Report) (hN : (s.tasks.map (·.id)).N
     rw [hw]
     exact accOut_refuseSpent ha
   · obtain ⟨w, hw⟩ := report_author (t := t) h
+    rw [hw]
+    exact accOut_refuse ha
+  · obtain ⟨w, hw⟩ := report_superseded (t := t) h
     rw [hw]
     exact accOut_refuse ha
   · obtain ⟨code, w, hw⟩ := report_ahead (t := t) h
