@@ -50,7 +50,7 @@ func TestIdleOfAClaimThatOwesNothingGetsNoBackstopForATaskOfAnotherRunOrPhase(t 
 			r.putPhaseRow(claim.RoleImplementer, 3, false)
 
 			runner := &outbox{pool: r.pool, records: r.pauses.records, trees: r.st, project: "legion", backstop: time.Hour,
-				now: time.Now, log: quietLogger()}
+				now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			// The issue as the release's teardown reads it, in implementing at run 1 with its
 			// running step.
 			issue, err := runner.issue(r.ctx, pauseIssue)

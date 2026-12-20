@@ -5,6 +5,7 @@ import recordedAnswers from "../fixtures/my-answers-v1-head.json";
 import apiDocument from "../schemas/dispatch-openapi.json";
 import type { BlockTypeSchema } from "./block-schema.generated";
 import {
+  AccessGroupChangedEventPayloadSchema,
   type Actor,
   ActorActSchema,
   ActorSchema,
@@ -156,11 +157,16 @@ test("a review's carries_version is a version or null, and a payload of an earli
   }
 });
 
-test("a project.access_changed payload names the project and the change, and no access list", () => {
+test("a project.access_changed payload names the project, the change and its visibility, and no access list", () => {
   // The event is read by every reader of the project's events, so it carries no email, group name
   // or channel id, nor the time the channels changed.
   const change = { project: "CORE", change: "slack_channels" } as const;
   expect(ProjectAccessChangedEventPayloadSchema.parse(change)).toEqual(change);
+  const visible = { ...change, visibility: "private" } as const;
+  expect(ProjectAccessChangedEventPayloadSchema.parse(visible)).toEqual(visible);
+  expect(
+    ProjectAccessChangedEventPayloadSchema.safeParse({ ...change, visibility: "hidden" }).success
+  ).toBe(false);
   for (const extra of [
     { owner: "alice@example.com" },
     { slack_channels: ["C012345678"] },
@@ -169,6 +175,23 @@ test("a project.access_changed payload names the project and the change, and no 
     expect(ProjectAccessChangedEventPayloadSchema.safeParse({ ...change, ...extra }).success).toBe(
       false
     );
+  }
+});
+
+test("an access_group.changed payload names the group and the change, and no owner or member", () => {
+  // The Go writer (model.AccessGroupEventPayload) writes exactly these two fields.
+  for (const change of ["created", "updated", "deleted"] as const) {
+    const payload = { name: "crew", change };
+    expect(AccessGroupChangedEventPayloadSchema.parse(payload)).toEqual(payload);
+  }
+  expect(
+    AccessGroupChangedEventPayloadSchema.safeParse({ name: "crew", change: "renamed" }).success
+  ).toBe(false);
+  for (const extra of [{ owner: "olga@example.com" }, { members: ["bob@example.com"] }]) {
+    expect(
+      AccessGroupChangedEventPayloadSchema.safeParse({ name: "crew", change: "updated", ...extra })
+        .success
+    ).toBe(false);
   }
 });
 
