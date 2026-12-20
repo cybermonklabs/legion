@@ -384,7 +384,7 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 	started := true
 	switch {
 	case s.rerun:
-		started, err = c.flow.StartRerunStep(ctx, tx, issue, o.Task, s.on.place, claim.Role(o.Role), s.reason, identity.ref, identity.generation)
+		started, err = c.flow.StartRerunStep(ctx, tx, issue, o.Task, s.on.place, claim.Role(o.Role), s.reason, identity.ref, identity.generation, since)
 	case s.enters:
 		started, err = c.flow.EnterStep(ctx, tx, issue, o.Task, s.on.place, s.on.line.phases[o.Place-1], s.handoff, o.MovedBack, s.reason, identity.ref, identity.generation, since)
 	case s.release:

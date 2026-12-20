@@ -42,9 +42,10 @@ type Engine interface {
 		from phase.Phase, movedBack bool, reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	// StartRerunStep starts role's step of task at place again in place while the task stands at its
 	// merge (the core's rerun of a stale step: INFRA-3570 S3, R13, R24), the task kept where it
-	// stands, told reason, naming owed. It answers false where it started nothing, as StartStep.
+	// stands, told reason, naming owed with agentWaitSince as StartStep does. It answers false where
+	// it started nothing, as StartStep.
 	StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role, reason string,
-		owed record.ObligationRef, obligationGeneration uint64) (bool, error)
+		owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time) (bool, error)
 	// EnterStep moves task into place, the core's choice, whose phase is to, through the engine's own
 	// move, and starts its step there with all a move into a phase starts beside it, naming owed with
 	// agentWaitSince as StartStep does; the end of the run the task left stays the one the core

@@ -53,10 +53,12 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // stale step, with no report, since no step reported it; the start carries owed and its opening
 // generation, as StartStep's does. A wait for an agent the task's row holds is the rerun's own,
 // which the task at its merge holds for it (the adapter's rerunWait): the start ends it, and the
-// task waits for nothing. It answers whether it started the step: a step whose role or model the
-// deployment no longer defines starts nothing (refuseLostStart), and its obligation stays open.
+// task waits for nothing. agentWaitSince is the moment the core's await_agent holds the start from
+// where owed is that await's start obligation, as StartStep's is. It answers whether it started the
+// step: a step whose role or model the deployment no longer defines starts nothing
+// (refuseLostStart), and its obligation stays open.
 func (e *Engine) StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, place record.TaskPlace, role claim.Role,
-	reason string, owed record.ObligationRef, obligationGeneration uint64,
+	reason string, owed record.ObligationRef, obligationGeneration uint64, agentWaitSince time.Time,
 ) (bool, error) {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
@@ -74,7 +76,8 @@ func (e *Engine) StartRerunStep(ctx context.Context, tx pgx.Tx, issue record.Iss
 	// (owed names a start obligation) keeps the start on the task's row for the start after the wait
 	// (keepStart), which is the rerun's wait the task's row holds.
 	s.walk.Place, s.walk.Wait, s.walk.WaitSince = place, record.StepWaitNone, nil
-	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Merging, AgentWaitEffect: agentWaitEffectOf(owed)},
+	return true, e.startWith(ctx, tx, s, role, record.WaitedStart{StartReason: reason, StepWaitFrom: phase.Merging, AgentWaitEffect: agentWaitEffectOf(owed),
+		AgentWaitSince: agentWaitSince},
 		owedStartMarks(owed, obligationGeneration), taskPull{})
 }
 
