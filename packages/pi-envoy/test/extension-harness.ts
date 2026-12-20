@@ -24,6 +24,7 @@ import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/h
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -946,6 +947,17 @@ export interface PassClock {
     withinMs: number,
     stepMs?: number
   ) => Promise<T>;
+  /** Steps the clock as `steps` does until `done()` holds, for at most `withinMs` of the test's
+   *  clock, then holds it there until `done()` holds: for a fact that comes once such a timer has
+   *  run, where the code arms the timer only after work of its own on real turns. The wait has no
+   *  bound of turns: it ends at the row's deadline, read in real time (`turnsUntil`), and one
+   *  whose `done()` does not hold by then fails there, naming `what`. */
+  readonly steppingUntil: (
+    what: string,
+    done: () => boolean,
+    withinMs: number,
+    stepMs?: number
+  ) => Promise<void>;
   /** The test's clock. */
   readonly now: () => number;
 }
@@ -958,9 +970,10 @@ export interface PassClock {
  * shell a row starts) runs on real turns, which move no clock. `AbortSignal.timeout`,
  * which bun 1.4.4's fake clock holds as it holds `setTimeout`, is watched for the bounds the code
  * arms, because a pass that reaches its `ready` makes no request a row could wait for. `Bun.sleep`
- * is held too, so a row on this clock waits with `hold`, `run`, `wait` or `waitOn`, never with
- * `until`. Real timers and `AbortSignal.timeout` come back however `body` ends inside its row, so
- * a hold that runs out fails there, naming what it waited for. Each hold, and each run unless it
+ * is held too, so a row on this clock waits with `hold`, `run`, `wait`, `waitOn`, `steppingUntil`
+ * or `turnsUntil` (`@legion/test-fixtures/fake-clock`), never with `until`. Real timers and
+ * `AbortSignal.timeout` come back however `body` ends inside its row, so a hold that runs out
+ * fails there, naming what it waited for. Each hold, and each run unless it
  * names more, is bounded by 10_000 turns of `settle`, a hang guard: what can hang is work that
  * never finishes; the most the switch-follow row's pass took was 105 of them idle and 58 at the
  * 96 rung. A span (`turns`) runs the turns it names and fails on nothing. A wait for work that
@@ -1062,6 +1075,20 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
         throw new Error(`${what} did not settle within ${withinMs} ms of the test's clock`);
       }
       return await watch.promise;
+    },
+    steppingUntil: async (what, done, withinMs, stepMs = 10) => {
+      const at = `stepping the test's clock for ${what}`;
+      stillOn(ownRow, at);
+      await settleFor(at);
+      let moved = 0;
+      while (!done() && moved < withinMs) {
+        await advanceFor(at, stepMs);
+        moved += stepMs;
+      }
+      await turnsUntil(what, done, {
+        state: () => `the test's clock stepped ${moved} ms, then stood still`,
+        each: () => stillOn(ownRow, at),
+      });
     },
     now: () => Date.now(),
   };

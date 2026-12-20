@@ -12888,6 +12888,11 @@ describe("envoy OMP extension", () => {
     // runs on the test's clock (`onPassClock`), which moves only as the case moves it: past the
     // first pass's deadline, and through the second's retry, a span short of its deadline.
     const passDeadlineMs = 600;
+    // Twice the longest retry delay: the span the clock steps through a failed hand-back's retry.
+    // A pass still running at its end fails there only while the span is shorter than the pass's
+    // deadline, which would otherwise abandon the pass first.
+    const retrySpanMs = LISTENER_CALL_RETRY_DELAY_MS * 2;
+    expect(retrySpanMs).toBeLessThan(passDeadlineMs);
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs }, () =>
       onPassClock(async (clock) => {
         const role = "legion-controller";
@@ -12906,7 +12911,6 @@ describe("envoy OMP extension", () => {
           "the fixture's start",
           gatedRoleFixture("abandoned-holds-two-sessions", "ses_tw")
         );
-        const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
 
         // A /new gives up ses_tw's hold; its pass hands it back, and is abandoned at its deadline
         // while the listener still holds that call.
@@ -12916,10 +12920,10 @@ describe("envoy OMP extension", () => {
           { reason: "new" },
           live("ses_tw_n", { fresh: true })
         );
-        await clock.run("the /new's hand-back of ses_tw at the listener", handingBack.reached);
+        await clock.waitOn("the /new's hand-back of ses_tw at the listener", handingBack.reached);
         await clock.stepping(
           "the /new's pass, abandoned at its deadline",
-          Promise.resolve(switched),
+          switched,
           passDeadlineMs * 2
         );
 
@@ -12937,43 +12941,44 @@ describe("envoy OMP extension", () => {
           { reason: "new" },
           live("ses_tw_m", { fresh: true })
         );
-        await clock.hold(
+        await turnsUntil(
           "the listener's failure of the hand-back of ses_tw_n",
-          () => handBacksStillFailing() === 1
+          () => handBacksStillFailing() === 1,
+          { state: () => `the listener still fails ${handBacksStillFailing()} hand-backs` }
         );
-        await clock.stepping(
-          "the second /new's pass",
-          Promise.resolve(switching),
-          LISTENER_CALL_RETRY_DELAY_MS * 2
-        );
+        await clock.stepping("the second /new's pass", switching, retrySpanMs);
         expect(holders.get(role)).toBe("ses_tw_n");
 
         // The first hand-back fails at last: ses_tw's hold is abandoned too, after ses_tw_n's.
         failHandBacks(2);
-        handingBack.release();
-        await switched;
-        // The client arms its retry only once it has read the failure's body, which can be a step
-        // or more after the listener answered, so the clock steps until the retry has failed too,
-        // for at most twice the longest retry delay.
-        for (
-          let moved = 0;
-          handBacksStillFailing() > 0 && moved < LISTENER_CALL_RETRY_DELAY_MS * 2;
-          moved += 10
-        ) {
-          await clock.steps(10);
+        const warn = spyOn(logger, "warn");
+        try {
+          handingBack.release();
+          await switched;
+          // The client arms its retry only once it has read the failure's body, which can be a
+          // step or more after the listener answered, so the clock steps until the retry has
+          // failed too, through at most the span.
+          await clock.steppingUntil(
+            "the listener to fail the client's retry of that hand-back too",
+            () => handBacksStillFailing() === 0,
+            retrySpanMs
+          );
+          // The resume must read ses_tw_n's hold after ses_tw's is abandoned, the order this case
+          // is about, and only the ledger's warning shows that moment.
+          const gaveUp = "envoy: a role this process gave up was not handed back";
+          await turnsUntil("ses_tw's hold to be abandoned", () =>
+            warn.mock.calls.some((call) => call[0] === gaveUp && call[1]?.sessionID === "ses_tw")
+          );
+        } finally {
+          warn.mockRestore();
         }
-        await clock.hold(
-          "the listener to fail the client's retry of that hand-back too",
-          () => handBacksStillFailing() === 0
-        );
-        for (let step = 0; step < 10; step += 1) await drain();
 
         // A resume opens a session whose records name the role. Its soft claim is refused with
         // ses_tw_n as the holder: this process's own abandoned hold, so the claim waits on it.
         await fixture.handlers.get("session_before_switch")?.({ reason: "resume" }, context);
         const resumed = live("ses_tw_c", { fresh: true });
         fixture.pi.appendEntry("envoy-role-claim", { role });
-        await clock.run(
+        await clock.waitOn(
           "the resume's pass",
           fixture.handlers.get("session_switch")?.({ reason: "resume" }, resumed)
         );
@@ -12982,7 +12987,11 @@ describe("envoy OMP extension", () => {
         // The listener reaps that hold; the next tick claims the role.
         holders.delete(role);
         tick();
-        for (let step = 0; step < 10; step += 1) await drain();
+        await turnsUntil(
+          "the tick's claim of the role for ses_tw_c",
+          () => holders.get(role) === "ses_tw_c",
+          { state: () => `the listener names ${holders.get(role) ?? "no holder"}` }
+        );
         expect(holders.get(role)).toBe("ses_tw_c");
       })
     );
