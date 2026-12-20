@@ -666,6 +666,9 @@ func (s *Service) qualifyPlacementRetries(ctx context.Context, tx pgx.Tx, artifa
 			if forkErr != nil {
 				return forkErr
 			}
+			if live == nil {
+				return nil
+			}
 			return refuseUnwritableRetry(live, retry.valid, retry.batch.beforeTree)
 		}
 		if checkErr := qualify(); checkErr != nil {
@@ -2393,7 +2396,7 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, tx pgx.Tx, arti
 	if err != nil {
 		return nil, s.qualifyPlacementRetries(ctx, tx, artifactID, tree, &batchWrite{ops: ops, precondition: precondition}, actor, func() (string, error) {
 			return documentMarkdown(tree)
-		}, func() (*crdt.Doc, error) { return s.joinRead(ctx, artifactID) }, err)
+		}, func() (*crdt.Doc, error) { return nil, nil }, err)
 	}
 	return snapshots, nil
 }
