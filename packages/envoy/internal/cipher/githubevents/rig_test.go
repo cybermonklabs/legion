@@ -71,7 +71,9 @@ func startRigOn(t *testing.T, limit time.Duration, held bool) *rig {
 	now := time.Now()
 	require.NoError(t, os.WriteFile(tokenFile, []byte(testnatscallout.UnsignedToken(cipherAccount, now, now.Add(time.Hour))+"\n"), 0o600))
 	credential, keeper := natscred.Service(natscred.ServiceFile(tokenFile, "BROKER_CIPHER_NATS_TOKEN_FILE"))
-	r := &rig{hub: hub, admin: hub.Admin(t), clock: clocktest.New(base), registry: metrics.New(), log: &logtest.Buffer{},
+	// The clock starts one settle before base, so the first connect's settle (awaitConnected)
+	// leaves it at base.
+	r := &rig{hub: hub, admin: hub.Admin(t), clock: clocktest.New(base.Add(-interestSettle)), registry: metrics.New(), log: &logtest.Buffer{},
 		changes: make(chan Object, 1<<15)}
 	dial := hub.URL()
 	if held {
@@ -83,7 +85,8 @@ func startRigOn(t *testing.T, limit time.Duration, held bool) *rig {
 	var err error
 	r.reader, err = Start(ctx, Settings{
 		URLs: []string{dial}, Credential: credential, Keeper: keeper, Name: "cipher/test",
-		Limit: limit, Clock: r.clock, Metrics: r.registry, Log: slog.New(slog.NewTextHandler(r.log, nil)),
+		Limit: limit, Clock: r.clock, Metrics: r.registry,
+		Log: slog.New(slog.NewTextHandler(r.log, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	require.NoError(t, err)
 	if held {
@@ -97,17 +100,18 @@ func startRigOn(t *testing.T, limit time.Duration, held bool) *rig {
 	return r
 }
 
-// awaitConnected waits until the reader's own handlers say it is connected (Reader.connected), so
-// the epoch of that connect has moved, and the hub has taken every subscription it sent before a
-// flush: the server answers a PING after the SUBs before it.
+// awaitConnected waits until the connection's settle is armed on the rig's clock (Reader.settle:
+// the server answered its flush behind the subscriptions), moves the clock past interestSettle to
+// end it, and waits until the settle has committed: the reader is connected and the epoch of its
+// connect has moved. The clock is then interestSettle later than when awaitConnected was called.
 func (r *rig) awaitConnected(t *testing.T) {
 	t.Helper()
-	testwait.Until(t, "the reader connected, its subscriptions taken", func() (string, bool) {
+	settled := r.clock.Now().Add(interestSettle)
+	r.clock.AwaitArmedAt(t, "the connection's settle", settled)
+	r.clock.Set(settled)
+	testwait.Until(t, "the reader's settle to commit", func() (string, bool) {
 		if !r.reader.connected.Load() {
-			return "the reader's handlers have not said it is connected; nats.go reads " + r.reader.nc.Status().String(), false
-		}
-		if err := r.reader.nc.Flush(); err != nil {
-			return err.Error(), false
+			return "the reader is not connected; nats.go reads " + r.reader.nc.Status().String(), false
 		}
 		return "", true
 	})

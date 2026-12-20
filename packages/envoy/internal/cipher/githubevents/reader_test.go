@@ -231,9 +231,11 @@ func TestObserveModeIsNeverFresh(t *testing.T) {
 	}
 }
 
-// The reader's first connect moves the epoch from 0 to 1, so an answer stamped before it, in epoch
-// 0, is not fresh after it: events published before the reader connected never reached it. The
-// control is the same stamp in the epoch of the connect, which is fresh.
+// The reader's first connect moves the epoch from 0 to 1 once it has settled, so an answer stamped
+// before then, in epoch 0, is not fresh after it: events published before every member of the hub
+// heard the reader's subscriptions never reached it. The settle's commit is logged at INFO, event
+// connected, with its epoch. The control is the same stamp in the epoch of the connect, which is
+// fresh.
 func TestFirstConnectMovesTheEpoch(t *testing.T) {
 	t.Parallel()
 	r := startRig(t, 5*time.Minute)
@@ -244,6 +246,10 @@ func TestFirstConnectMovesTheEpoch(t *testing.T) {
 	early := s
 	early.Epoch = 0
 	require.False(t, r.reader.Fresh(run7, early, early.At.Add(time.Minute)), "a stamp taken before the first connect")
+	connected := r.lines("connected")
+	require.Len(t, connected, 1, "the settle's one commit")
+	require.Contains(t, connected[0], "level=INFO")
+	require.Contains(t, connected[0], " epoch=1")
 }
 
 // The epoch moves on a disconnect and on the reconnect after it, two steps for a server restart,
@@ -519,14 +525,14 @@ func TestAFailedReconnectIsLoggedOnceAnInterval(t *testing.T) {
 	r.hold.AwaitAttempt(t, r.reader.nc, before+1)
 	r.hold.Release()
 	r.awaitConnected(t)
-	require.Len(t, failed(), 2, "the next outage's first failed attempt, though the reader's clock has not moved")
+	require.Len(t, failed(), 2, "the next outage's first failed attempt, though the reader's clock moved less than an interval")
 
 	r.hold.Hold()
 	testwait.Until(t, "the third outage's first failed attempt logged", func() (int, bool) {
 		n := len(failed())
 		return n, n == 3
 	})
-	r.clock.Set(base.Add(natsconn.ReconnectErrorInterval))
+	r.clock.Advance(natsconn.ReconnectErrorInterval)
 	after := r.hold.Attempts()
 	r.hold.AwaitAttempt(t, r.reader.nc, after+1)
 	r.hold.Release()

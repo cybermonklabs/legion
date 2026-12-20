@@ -120,8 +120,10 @@ func (r *Reader) Begin(o Object) Stamp {
 
 // Fresh reports whether an answer about o stamped s is still fresh at now, which holds only when
 // all of these do:
-//  1. the reader is connected, as its own handlers last said (Reader.connected), and its epoch is
-//     s's: no connect, disconnect, reconnect or slow consumer since the stamp;
+//  1. the reader is connected and settled, as its own handlers last said (Reader.connected,
+//     Reader.settle), and its epoch is s's: no settled connect, disconnect, settled reconnect or
+//     slow consumer since the stamp, so a stamp taken before every member of the hub could hear
+//     the reader's subscriptions (interestSettle) is never fresh;
 //  2. no message was dropped since the stamp, which a drop after nats.go's one slow-consumer
 //     callback moves, though it moves no epoch;
 //  3. o's generation is still s's: no event named o since the stamp, a completion that raced the

@@ -29,12 +29,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Clock is the part of clock.Clock the reader reads: the time each event reaches it and each
-// stamp is taken at.
-type Clock interface {
-	Now() time.Time
-}
-
 // Settings is how the reader connects and what it reports to.
 type Settings struct {
 	// URLs are the hub's servers, BROKER_NATS_URLS.
@@ -52,8 +46,9 @@ type Settings struct {
 	// Limit is how long after its stamp an answer may be fresh, 0 to 10 minutes
 	// (BROKER_GITHUB_FRESH_LIMIT): 0 observes only, and answers nothing fresh.
 	Limit time.Duration
-	// Clock is the time events reach the reader and stamps are taken at; nil is the wall clock.
-	Clock Clock
+	// Clock is the time events reach the reader and stamps are taken at, and the timer each
+	// settle waits on (interestSettle); nil is the wall clock.
+	Clock clock.Clock
 	// Metrics registers the reader's metrics; nil registers them nowhere a scrape reads.
 	Metrics *metrics.Registry
 	// Log is where the reader writes its connection's events; nil is slog.Default().
@@ -71,28 +66,57 @@ const (
 	pendingLimitBytes    = 16 << 20
 )
 
-// connectionMessage is the message of each line the reader writes of its connection: its connect,
-// each disconnect, reconnect and slow consumer, a failed reconnect attempt at most once a
-// natsconn.ReconnectErrorInterval, and every other error nats.go reports of it. An error is
-// written by its class (natsconn.ConnectionClass), never its text, which can name the server by
-// the host its URL spells.
+// connectionMessage is the message of each line the reader writes of its connection: its connect
+// and each reconnect once settled, each disconnect and slow consumer, a failed reconnect attempt at
+// most once a natsconn.ReconnectErrorInterval, and every other error nats.go reports of it. An
+// error is written by its class (natsconn.ConnectionClass), never its text, which can name the
+// server by the host its URL spells.
 const connectionMessage = "broker: the GitHub event reader's connection"
+
+// interestSettle is how long after the server the reader connected to answers a flush sent behind
+// its subscriptions the reader waits before it lets a stamp be fresh. The other members of a
+// clustered hub hear of the subscriptions over their routes only after that server took them, and
+// a message one of them takes before it hears is dropped, not delayed: nats-server keeps interest
+// per member, and no client can ask the other members whether they have heard. Acceptance on a
+// three-member cluster with production's cluster block measured that window at 0.93 ms median and
+// 4.4 ms at most: without a settle, 1,903 of 112,144 runs after a token renewal and 1,483 of 39,845
+// after a first connect lost an event while a stamp was fresh; with this settle, none of 88,702 and
+// 106,959 renewal runs and none of 37,755 first-connect runs did. A second is that window and room
+// for a busy route. It does not cover a member that restarted, which opens its client port before
+// its routes form (nats-server server.go:3334 and 3351, route.go:2914), nor any route outage: either
+// can lose events for longer, and such a loss is bounded by the fresh limit, as any event the bus
+// loses is.
+const interestSettle = time.Second
+
+// settleFlushTimeout bounds a settle's flush: a server that does not answer it within this leaves
+// the reader unsettled until the next reconnect.
+const settleFlushTimeout = 5 * time.Second
 
 // Reader is a running reader, the View a store reads.
 type Reader struct {
 	nc    *nats.Conn
 	subs  []*nats.Subscription
-	clock Clock
+	clock clock.Clock
 	log   *slog.Logger
 	limit time.Duration
 	epoch atomic.Uint64
-	// connected is whether the connection is up, as its connect, disconnect and reconnect handlers
-	// last said, each moving the epoch before it sets the flag up. Fresh reads it rather than
-	// nats.Conn.IsConnected, which takes the connection's lock: a reconnect holds that lock through
-	// its dial and its wait for the server's INFO, up to the connect timeout (2 s), so a request on
-	// the store's path would wait that long. The handlers run on nats.go's callback goroutine, in
-	// the order of the events, a moment after each.
+	// connected is whether the reader may answer fresh: each connect and reconnect sets it once it
+	// has settled (settle), moving the epoch first, and each disconnect clears it, moving the epoch
+	// after. Fresh reads it rather than nats.Conn.IsConnected, which takes the connection's lock: a
+	// reconnect holds that lock through its dial and its wait for the server's INFO, up to the
+	// connect timeout (2 s), so a request on the store's path would wait that long.
 	connected atomic.Bool
+	// state orders the two transitions that move the epoch and the connected flag together, a
+	// disconnect and a settle's commit, so no disconnect lands between a settle's check and its
+	// commit. links counts the connects, reconnects and disconnects, so a settle that a later one
+	// overtook commits nothing.
+	state sync.Mutex
+	links uint64
+	// subscribed is closed once Start has sent every subscription: nats.go may report the first
+	// connect before Start subscribes, and a settle's flush must follow the subscriptions. done
+	// ends with Start's context, and with it every settle still waiting.
+	subscribed chan struct{}
+	done       <-chan struct{}
 	// reconnectFailureLogged is when the last failed reconnect attempt was logged, zero since the
 	// connection last came up. Only nats.go's callback goroutine reads and writes it.
 	reconnectFailureLogged time.Time
@@ -115,9 +139,9 @@ var _ View = (*Reader)(nil)
 // Start connects to the hub as s.Credential names, subscribes natsgrant.CipherEvents, and keeps
 // what they say until ctx ends, which closes the connection. The hub need not answer yet: the
 // connection is retried in the background, forever, a second apart, and the subscriptions are
-// sent once it connects. Its inbox prefix is natsgrant.CipherInbox, under the reply root, so a
-// request made on the connection is answered there. It refuses no URLs, no credential, and a
-// negative limit.
+// sent once it connects. No stamp is fresh until the connection has settled (settle). Its inbox
+// prefix is natsgrant.CipherInbox, under the reply root, so a request made on the connection is
+// answered there. It refuses no URLs, no credential, and a negative limit.
 func Start(ctx context.Context, s Settings) (*Reader, error) {
 	if len(s.URLs) == 0 {
 		return nil, errors.New("githubevents: no hub URL")
@@ -129,7 +153,7 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		return nil, fmt.Errorf("githubevents: a negative limit, %s", s.Limit)
 	}
 	r := &Reader{
-		clock: s.Clock, log: s.Log, limit: s.Limit,
+		clock: s.Clock, log: s.Log, limit: s.Limit, subscribed: make(chan struct{}), done: ctx.Done(),
 		generations: map[Object]generation{}, coverage: map[coverageKey]time.Time{},
 		completions: map[completionKey]time.Time{},
 	}
@@ -158,32 +182,30 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		// found within about three seconds, and its disconnect moves the epoch, rather than reading
 		// as connected while it receives nothing.
 		nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2),
-		// The first connect moves the epoch too, so no answer stamped before it is fresh: events
-		// published before the reader connected never reached it.
-		nats.ConnectHandler(func(*nats.Conn) {
-			epoch := r.epoch.Add(1)
-			r.connected.Store(true)
+		// The first connect settles too, so no answer stamped before it is fresh: events published
+		// before every member of the hub heard the reader's subscriptions never reached it.
+		nats.ConnectHandler(func(nc *nats.Conn) {
 			r.reconnectFailureLogged = time.Time{}
-			r.log.Info(connectionMessage, "event", "connected", "epoch", epoch)
+			r.settle(nc, "connected")
 		}),
 		// A disconnect with no error is one the reader asked for, a token renewal's reconnect
 		// (natscred.Keeper), so it is logged at INFO; any other at WARN.
 		nats.DisconnectErrHandler(func(_ *nats.Conn, err error) {
+			r.state.Lock()
+			r.links++
 			r.connected.Store(false)
 			epoch := r.epoch.Add(1)
+			r.state.Unlock()
 			if err == nil {
 				r.log.Info(connectionMessage, "event", "disconnected", "epoch", epoch)
 				return
 			}
 			r.log.Warn(connectionMessage, "event", "disconnected", "epoch", epoch, "error", natsconn.ConnectionClass(err))
 		}),
-		// The epoch moves before the flag goes up, so an answer stamped while the reader was away
-		// is never fresh between the two. Each outage logs its own first failed attempt at once.
-		nats.ReconnectHandler(func(*nats.Conn) {
-			epoch := r.epoch.Add(1)
-			r.connected.Store(true)
+		// Each outage logs its own first failed attempt at once.
+		nats.ReconnectHandler(func(nc *nats.Conn) {
 			r.reconnectFailureLogged = time.Time{}
-			r.log.Info(connectionMessage, "event", "reconnected", "epoch", epoch)
+			r.settle(nc, "reconnected")
 		}),
 		// A failed reconnect attempt is otherwise silent: nats.go retries a second apart, forever.
 		// The first of an outage is logged, and then one a natsconn.ReconnectErrorInterval on the
@@ -223,10 +245,12 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		}
 		if err != nil {
 			nc.Close()
+			close(r.subscribed)
 			return nil, fmt.Errorf("githubevents: subscribe %s: %w", subject, err)
 		}
 		r.subs = append(r.subs, sub)
 	}
+	close(r.subscribed)
 	r.nc = nc
 	registry.NewGaugeFunc(epochMetric, epochHelp, func() int64 { return int64(r.epoch.Load()) })
 	registry.NewCounterFunc(droppedMetric, droppedHelp, func() int64 { return int64(r.dropped()) })
@@ -239,6 +263,55 @@ func Start(ctx context.Context, s Settings) (*Reader, error) {
 		nc.Close()
 	}()
 	return r, nil
+}
+
+// settle is the connect and reconnect handlers' work, event naming which. It takes the next link,
+// so a later connect, reconnect or disconnect overtakes it, and waits on a goroutine of its own,
+// never on nats.go's callback goroutine, which runs every callback in turn and would hold the
+// disconnect and slow-consumer callbacks behind it: until Start has sent the subscriptions, then
+// for the server's answer to a flush sent behind them, which confirms that server holds them, then
+// interestSettle on the reader's clock, for the other members to hear of them. It then commits
+// (settled), unless it was overtaken. A flush that fails commits nothing: the disconnect that
+// failed it moved the epoch, and the reconnect after it settles again.
+func (r *Reader) settle(nc *nats.Conn, event string) {
+	r.state.Lock()
+	r.links++
+	link := r.links
+	r.state.Unlock()
+	go func() {
+		select {
+		case <-r.subscribed:
+		case <-r.done:
+			return
+		}
+		if err := nc.FlushTimeout(settleFlushTimeout); err != nil {
+			r.log.Warn(connectionMessage, "event", event, "settled", false, "error", natsconn.ConnectionClass(err))
+			return
+		}
+		timer := r.clock.NewTimer(interestSettle)
+		defer timer.Stop()
+		select {
+		case <-timer.C():
+		case <-r.done:
+			return
+		}
+		r.settled(event, link)
+	}()
+}
+
+// settled moves the epoch and then sets the reader connected for the connect or reconnect link
+// counts, under the lock a disconnect takes, unless a later connect, reconnect or disconnect came
+// first. A committed settle is logged at INFO with its epoch, an overtaken one at DEBUG.
+func (r *Reader) settled(event string, link uint64) {
+	r.state.Lock()
+	defer r.state.Unlock()
+	if r.links != link {
+		r.log.Debug(connectionMessage, "event", "overtaken", "settling", event)
+		return
+	}
+	epoch := r.epoch.Add(1)
+	r.connected.Store(true)
+	r.log.Info(connectionMessage, "event", event, "epoch", epoch)
 }
 
 // handle is each subscription's callback, which nats.go runs on that subscription's one delivery
