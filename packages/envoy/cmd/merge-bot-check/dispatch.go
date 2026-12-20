@@ -50,8 +50,18 @@ func (c *apiClient) dispatchAnswer(ctx context.Context, route, name string, quer
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		//nolint:staticcheck // ST1005: Dispatch is the service's proper name.
-		return fmt.Errorf("Dispatch %s: HTTP %d", name, resp.StatusCode)
+		return &dispatchStatusError{name: name, status: resp.StatusCode}
 	}
 	return read(resp.Body)
+}
+
+// dispatchStatusError is a Dispatch answer other than 200, so a caller can tell a route the server
+// lacks (404) from another failure.
+type dispatchStatusError struct {
+	name   string
+	status int
+}
+
+func (e *dispatchStatusError) Error() string {
+	return fmt.Sprintf("Dispatch %s: HTTP %d", e.name, e.status)
 }

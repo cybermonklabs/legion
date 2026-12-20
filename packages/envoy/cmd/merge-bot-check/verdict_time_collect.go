@@ -20,12 +20,6 @@ import (
 func collectVerdictTime(ctx context.Context, c *apiClient, o options, r *verdictTimeRecord) error {
 	r.Repo, r.Day = o.repo, o.day
 	day, _ := time.Parse(time.DateOnly, o.day)
-	var pull struct {
-		MergedAt *time.Time `json:"merged_at"`
-	}
-	if err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", r.Repo, labelWriterPull), &pull); r.readOK(err) {
-		r.LabelWriter = &labelWriter{PullRequest: labelWriterPull, MergedAt: pull.MergedAt}
-	}
 	c.collectVerdictDispatch(ctx, r, day)
 	c.collectVerdictGitHub(ctx, r, day)
 	return nil
@@ -55,10 +49,22 @@ func (c *apiClient) collectVerdictDispatch(ctx context.Context, r *verdictTimeRe
 		decisions = append(decisions, rows...)
 	}
 	r.Decisions = decisions
-	if r.LabelWriter != nil && r.LabelWriter.mergedBefore(day.AddDate(0, 0, 1)) {
-		if writes, err := dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day), "writes"); r.readOK(err) {
-			r.LabelWrites = writes
+	writes, err := dispatchList[labelWrite](ctx, c, "merge-window/labels", verdictDayQuery(r.Repo, day), "writes")
+	var status *dispatchStatusError
+	switch {
+	case err == nil:
+		r.LabelWrites = writes
+	case errors.As(err, &status) && status.status == http.StatusNotFound:
+		r.LabelsAbsent = true
+		var pull struct {
+			State    string     `json:"state"`
+			MergedAt *time.Time `json:"merged_at"`
 		}
+		if err := c.get(ctx, fmt.Sprintf("/repos/%s/pulls/%d", labelWriterRepo, labelWriterPull), &pull); r.readOK(err) {
+			r.LabelWriter = &labelWriter{PullRequest: labelWriterPull, State: pull.State, MergedAt: pull.MergedAt}
+		}
+	default:
+		r.readOK(err)
 	}
 	if changes, err := dispatchList[designGateChange](ctx, c, "design-gate-changes", url.Values{"day": {r.Day}}, "changes"); r.readOK(err) {
 		r.DesignGateChanges = changes

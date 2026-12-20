@@ -70,7 +70,9 @@ func (c *apiClient) dayRulesets(ctx context.Context, repo string, day, end time.
 		if err != nil {
 			return nil, err
 		}
-		if !rs.UpdatedAt.After(day) {
+		// GitHub's list makes updated_at optional; a ruleset listed without it is read from its
+		// history, since nothing says it stood unchanged through the day.
+		if !rs.UpdatedAt.IsZero() && !rs.UpdatedAt.After(day) {
 			var state rulesetState
 			if err := c.get(ctx, strings.TrimSuffix(history, "/history"), &state); err != nil {
 				return nil, err

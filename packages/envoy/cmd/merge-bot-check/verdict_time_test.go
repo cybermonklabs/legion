@@ -91,6 +91,8 @@ type standInShape struct {
 	// refuse answers each path it names with that HTTP status, as a route a server lacks or a token
 	// may not read.
 	refuse map[string]int
+	// noUpdatedAt lists each ruleset without updated_at, which GitHub's schema makes optional.
+	noUpdatedAt bool
 }
 
 // verdictTimeStandIn serves a fixture's facts as GitHub and Dispatch answer them. The repository
@@ -132,8 +134,12 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			return
 		}
 		switch {
-		case path == fmt.Sprintf("/repos/acme/widgets/pulls/%d", labelWriterPull):
-			write(map[string]any{"number": labelWriterPull, "merged_at": fixture["label_writer"].(map[string]any)["merged_at"]})
+		case path == fmt.Sprintf("/repos/%s/pulls/%d", labelWriterRepo, labelWriterPull):
+			writer, _ := fixture["label_writer"].(map[string]any)
+			if writer == nil {
+				writer = map[string]any{"state": "open", "merged_at": nil}
+			}
+			write(map[string]any{"number": labelWriterPull, "state": writer["state"], "merged_at": writer["merged_at"]})
 		case path == "/api/v2/merge-window/decisions":
 			rows := []any{}
 			for _, row := range fixture["decisions"].([]any) {
@@ -187,9 +193,13 @@ func verdictTimeStandIn(t *testing.T, fixture map[string]any, shape standInShape
 			for _, rs := range rulesets {
 				rs := rs.(map[string]any)
 				versions := rs["versions"].([]any)
-				list = append(list, map[string]any{"id": rs["id"], "name": "main", "target": "branch", "enforcement": "active",
+				listed := map[string]any{"id": rs["id"], "name": "main", "target": "branch", "enforcement": "active",
 					"source_type": rs["source_type"], "source": rs["source"], "created_at": rs["created_at"],
-					"updated_at": versions[len(versions)-1].(map[string]any)["updated_at"]})
+					"updated_at": versions[len(versions)-1].(map[string]any)["updated_at"]}
+				if shape.noUpdatedAt {
+					listed["updated_at"] = nil
+				}
+				list = append(list, listed)
 			}
 			write(list)
 		case strings.HasPrefix(path, "/repos/acme/widgets/rulesets/"):
@@ -371,16 +381,14 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 		{"main's rules required lint from before the day's lint run", "pass", standInShape{}, withLintRequiredFrom("2026-12-07T10:30:00Z"), 1, "no journal row for github check_run of #12"},
 		{"main's rules required lint only after the day's lint run", "pass", standInShape{}, withLintRequiredFrom("2026-12-07T10:45:00Z"), 0, "PASS"},
 		{"a ruleset written before the day is read without its history", "pass", standInShape{refuse: map[string]int{"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden}}, nil, 0, "PASS"},
-		{"the label writer had not merged when the day ended", "pass", standInShape{refuse: map[string]int{"/api/v2/merge-window/labels": http.StatusNotFound}},
-			func(fixture map[string]any) { fixture["label_writer"].(map[string]any)["merged_at"] = nil }, 0, "#11123, had not merged when the day ended"},
-		{"the labels route answers 404 after the label writer merged", "pass", standInShape{refuse: map[string]int{"/api/v2/merge-window/labels": http.StatusNotFound}},
-			nil, 3, "Dispatch merge-window/labels: HTTP 404"},
+		{"a ruleset listed without updated_at is read from its history", "pass", standInShape{noUpdatedAt: true,
+			refuse: map[string]int{"/repos/acme/widgets/rulesets/12331919/history": http.StatusForbidden}}, nil, 3, "rulesets/12331919/history|HTTP 403"},
 		{"every source that cannot be read is named", "pass", standInShape{refuse: map[string]int{
-			"/api/v2/merge-window/labels":           http.StatusNotFound,
+			"/api/v2/merge-window/labels":           http.StatusBadGateway,
 			"/api/v2/workflow-changes":              http.StatusNotFound,
 			"/repos/acme/widgets/rulesets/12331919": http.StatusForbidden,
 			"/repos/acme/widgets/issues/13/events":  http.StatusGone,
-		}}, nil, 3, "Dispatch merge-window/labels: HTTP 404|Dispatch workflow-changes: HTTP 404|rulesets/12331919: HTTP 403|issues/13/events|HTTP 410|rulesets unread"},
+		}}, nil, 3, "Dispatch merge-window/labels: HTTP 502|Dispatch workflow-changes: HTTP 404|rulesets/12331919: HTTP 403|issues/13/events|HTTP 410|rulesets unread"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
@@ -433,6 +441,81 @@ func TestVerdictTimeLiveRecordingReplaysTheSameEvidence(t *testing.T) {
 			forks, _ := recorded["head_activity"].(map[string]any)
 			if fork, _ := forks["fork/widgets"].([]any); len(fork) != 2 {
 				t.Errorf("the fork's activity was not recorded: %v", recorded["head_activity"])
+			}
+		})
+	}
+}
+
+// TestVerdictTimeLabelDecisionTable holds the labels part of the check to its decision table, one
+// live run per cell. The labels route answers, answers 404, or answers 502. The label writer's pull
+// request merged before the day ended, merged after it, is open, or is closed unmerged. The day's
+// label writes are complete (the pass fixture) or one is missing (label-missing).
+func TestVerdictTimeLabelDecisionTable(t *testing.T) {
+	writers := map[string]map[string]any{
+		"merged before": {"state": "closed", "merged_at": "2026-12-01T00:00:00Z"},
+		"merged after":  {"state": "closed", "merged_at": "2026-12-09T00:00:00Z"},
+		"open":          {"state": "open", "merged_at": nil},
+		"closed":        {"state": "closed", "merged_at": nil},
+	}
+	const (
+		judgedPass    = "the CI gate wrote|labels that day|PASS"
+		judgedFail    = "#12 changed to free"
+		notJudged     = "had not merged when the day ended, so no label write is judged|PASS"
+		mergedUnknown = "the labels route answered 404, though the label writer, #11123, merged at 2026-12-01T00:00:00Z, before the day ended"
+		closedUnknown = "the labels route answered 404, and the label writer's pull request, #11123, is closed unmerged"
+		errorUnknown  = "Dispatch merge-window/labels: HTTP 502"
+	)
+	for _, tc := range []struct {
+		route   int
+		writer  string
+		fixture string
+		code    int
+		message string
+	}{
+		{http.StatusOK, "merged before", "pass", 0, judgedPass},
+		{http.StatusOK, "merged before", "label-missing", 1, judgedFail},
+		{http.StatusOK, "merged after", "pass", 0, judgedPass},
+		{http.StatusOK, "merged after", "label-missing", 1, judgedFail},
+		{http.StatusOK, "open", "pass", 0, judgedPass},
+		{http.StatusOK, "open", "label-missing", 1, judgedFail},
+		{http.StatusOK, "closed", "pass", 0, judgedPass},
+		{http.StatusOK, "closed", "label-missing", 1, judgedFail},
+		{http.StatusNotFound, "merged before", "pass", 3, mergedUnknown},
+		{http.StatusNotFound, "merged before", "label-missing", 3, mergedUnknown},
+		{http.StatusNotFound, "merged after", "pass", 0, notJudged},
+		{http.StatusNotFound, "merged after", "label-missing", 0, notJudged},
+		{http.StatusNotFound, "open", "pass", 0, notJudged},
+		{http.StatusNotFound, "open", "label-missing", 0, notJudged},
+		{http.StatusNotFound, "closed", "pass", 3, closedUnknown},
+		{http.StatusNotFound, "closed", "label-missing", 3, closedUnknown},
+		{http.StatusBadGateway, "merged before", "pass", 3, errorUnknown},
+		{http.StatusBadGateway, "merged before", "label-missing", 3, errorUnknown},
+		{http.StatusBadGateway, "merged after", "pass", 3, errorUnknown},
+		{http.StatusBadGateway, "merged after", "label-missing", 3, errorUnknown},
+		{http.StatusBadGateway, "open", "pass", 3, errorUnknown},
+		{http.StatusBadGateway, "open", "label-missing", 3, errorUnknown},
+		{http.StatusBadGateway, "closed", "pass", 3, errorUnknown},
+		{http.StatusBadGateway, "closed", "label-missing", 3, errorUnknown},
+	} {
+		t.Run(fmt.Sprintf("route %d, writer %s, %s", tc.route, tc.writer, tc.fixture), func(t *testing.T) {
+			fixture := readFixture[map[string]any](t, "verdict-time", tc.fixture)
+			fixture["label_writer"] = writers[tc.writer]
+			shape := standInShape{}
+			if tc.route != http.StatusOK {
+				shape.refuse = map[string]int{"/api/v2/merge-window/labels": tc.route}
+			}
+			var byEnded atomic.Int64
+			server := verdictTimeStandIn(t, fixture, shape, &byEnded)
+			t.Setenv("DISPATCH_URL", server.URL)
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			var stdout, stderr bytes.Buffer
+			code := run(ctx, []string{"verdict-time", "--repo", "acme/widgets", "--day", "2026-12-07", "--github-api", server.URL}, &stdout, &stderr)
+			output := stdout.String() + stderr.String()
+			for _, message := range strings.Split(tc.message, "|") {
+				if code != tc.code || !strings.Contains(output, message) {
+					t.Fatalf("exit=%d, want %d naming %q: %s", code, tc.code, message, output)
+				}
 			}
 		})
 	}

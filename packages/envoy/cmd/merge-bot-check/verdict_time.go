@@ -65,10 +65,12 @@ type verdictTimeRecord struct {
 	// Decisions is the journal of the day before, the day and the day after, so an event near
 	// midnight finds its row on whichever side its row's time fell.
 	Decisions []journalRow `json:"decisions"`
-	// LabelWriter is the merge of the pull request that adds the CI gate's label writer, and
-	// LabelWrites its writes of the day, read only where it merged before the day ended.
-	LabelWriter *labelWriter `json:"label_writer"`
-	LabelWrites []labelWrite `json:"label_writes"`
+	// LabelWrites are the label writes of the day; null where the labels route did not answer.
+	// LabelsAbsent says the route answered 404, and LabelWriter is then the state of the pull
+	// request that adds the label writer, which says whether a build of Dispatch could write labels.
+	LabelWrites  []labelWrite `json:"label_writes"`
+	LabelsAbsent bool         `json:"labels_absent,omitempty"`
+	LabelWriter  *labelWriter `json:"label_writer,omitempty"`
 	// ReadErrors are the reasons each source the collection could not read was not read.
 	ReadErrors        []string           `json:"read_errors,omitempty"`
 	DesignGateChanges []designGateChange `json:"design_gate_changes"`
@@ -115,19 +117,41 @@ type labelWrite struct {
 	Outcome   string    `json:"outcome"`
 }
 
-// labelWriterPull is the pull request of cybermonklabs/legion that adds the CI gate's label writer.
-// No build of Dispatch wrote a label before it merged, so a day that ended before its merge has no
-// label write to judge.
-const labelWriterPull = 11123
+// labelWriterRepo and labelWriterPull name the pull request that adds the CI gate's label writer
+// and its route, GET /api/v2/merge-window/labels. Its state classifies only a 404 from that route.
+const (
+	labelWriterRepo = "cybermonklabs/legion"
+	labelWriterPull = 11123
+)
 
 type labelWriter struct {
 	PullRequest int        `json:"pull_request"`
+	State       string     `json:"state"`
 	MergedAt    *time.Time `json:"merged_at"`
 }
 
-// mergedBefore is whether the label writer's pull request merged before end.
-func (w labelWriter) mergedBefore(end time.Time) bool {
-	return w.MergedAt != nil && w.MergedAt.Before(end)
+// labelReading says how the check takes the day's label writes. Where the labels route answered,
+// its writes are judged. Where it answered 404, the label writer's pull request says why: before
+// it merged no build of Dispatch wrote a label, so no label write is judged (note); after it
+// merged, or where it closed unmerged so that the writer's pull request is not known, the day
+// is UNKNOWN (unknown). Any other failure of the route is UNKNOWN.
+func (r *verdictTimeRecord) labelReading(end time.Time) (judge bool, unknown, note string) {
+	w := r.LabelWriter
+	switch {
+	case r.LabelWrites != nil:
+		return true, "", ""
+	case !r.LabelsAbsent:
+		return false, "label writes unread", ""
+	case w == nil:
+		return false, "the labels route answered 404, and the label writer's pull request is unread", ""
+	case w.MergedAt != nil && w.MergedAt.Before(end):
+		return false, fmt.Sprintf("the labels route answered 404, though the label writer, #%d, merged at %s, before the day ended",
+			w.PullRequest, w.MergedAt.Format(time.RFC3339)), ""
+	case w.MergedAt == nil && w.State != "open":
+		return false, fmt.Sprintf("the labels route answered 404, and the label writer's pull request, #%d, is %s unmerged, so which pull request writes labels is not known",
+			w.PullRequest, w.State), ""
+	}
+	return false, "", fmt.Sprintf("the labels route answered 404, and the label writer, #%d, had not merged when the day ended, so no label write is judged", w.PullRequest)
 }
 
 type designGateChange struct {
@@ -392,8 +416,12 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	for _, reason := range r.ReadErrors {
 		out.unread("%s", reason)
 	}
-	for _, source := range r.unread(end) {
+	for _, source := range r.unread() {
 		out.unread("%s unread", source)
+	}
+	judgeLabels, labelsUnknown, labelsNote := r.labelReading(end)
+	if labelsUnknown != "" {
+		out.unread("%s", labelsUnknown)
 	}
 	for _, fault := range r.rulesetFaults(day) {
 		out.unread("%s", fault)
@@ -452,8 +480,8 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 			out.fail("95th percentile decision time %s exceeds %s", p95, verdictTimeLimit)
 		}
 	}
-	if !r.LabelWriter.mergedBefore(end) {
-		out.summary = append(out.summary, fmt.Sprintf("the CI gate's label writer, #%d, had not merged when the day ended, so no label write is judged", r.LabelWriter.PullRequest))
+	if !judgeLabels {
+		out.summary = append(out.summary, labelsNote)
 		return out
 	}
 	if len(r.LabelWrites) == 0 {
@@ -464,16 +492,14 @@ func checkVerdictTime(r *verdictTimeRecord, _ options) result {
 	return out
 }
 
-// unread names each source the record holds no reading of. The label writes are a source only
-// where the label writer merged before end.
-func (r *verdictTimeRecord) unread(end time.Time) []string {
+// unread names each source the record holds no reading of. labelReading judges the labels.
+func (r *verdictTimeRecord) unread() []string {
 	var unread []string
 	for _, source := range []struct {
 		name string
 		read bool
 	}{
-		{"decision journal", r.Decisions != nil}, {"label writer", r.LabelWriter != nil},
-		{"label writes", r.LabelWrites != nil || r.LabelWriter == nil || !r.LabelWriter.mergedBefore(end)},
+		{"decision journal", r.Decisions != nil},
 		{"design-gate changes", r.DesignGateChanges != nil}, {"workflow changes", r.WorkflowChanges != nil}, {"event log", r.Events != nil},
 		{"issue pull requests", r.IssuePulls != nil}, {"stagings by start day", r.StagingsStarted != nil},
 		{"stagings by end day", r.StagingsEnded != nil}, {"repository activity", r.Activity != nil},
