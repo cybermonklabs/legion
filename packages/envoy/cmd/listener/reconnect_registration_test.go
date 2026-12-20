@@ -44,3 +44,26 @@ func TestARegistrationThroughANATSReconnectFailsByName(t *testing.T) {
 		t.Errorf("the listener logged %q during the outage, want the reconnect named instead", reconnectBufferRefusal)
 	}
 }
+
+func TestRegistrationCompletionObservationFromTheListenerProcess(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "envoy-listener")
+	_, uri := testnats.Start(t)
+	listener := startListenerProcess(t, binary, uri, "registration-completion")
+	listener.waitHealthy(t)
+	start := listener.Output.Len()
+	for i := range 2 {
+		from := listener.Output.Len()
+		postReconnectRoute(t, listener, "/v1/interests/subscribe", consumerRegistration("ses_process_completion", "epoch-1"))
+		line := waitChildRecord(t, listener, from, "listener registration accepted", "outcome", "accepted")
+		t.Log(line)
+		requireRegistrationCompletions(t, listener.Output.String()[start:], i+1)
+	}
+	answer := callReconnectRoute(t, listener, "/v1/interests/subscribe", `{"session_id":"ses_process_refused","port":1234}`)
+	if answer.err != nil || answer.status != http.StatusBadRequest {
+		t.Fatalf("registration naming a port answered %s; want 400", answer)
+	}
+	listener.Terminate(t)
+	listener.WaitExit(t, "stopping the listener after registration observations")
+	requireRegistrationCompletions(t, listener.Output.String()[start:], 2)
+}
