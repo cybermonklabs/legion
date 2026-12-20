@@ -200,13 +200,13 @@ func (c *Contender) Term() uint64 { return c.record.Term }
 // TakeOwnerKey is step 1: it writes the owner key at one term above the highest of the term the
 // key holds and the terms the current versions of both fences name, each read at its stream's
 // leader, phase acquiring and no fence installed, by compare-and-set on the revision it read, or
-// creates the key where the partition never had an owner. A restore of envoy_fanout can take the
-// owner key back below a later takeover's term, which the fences, in the other streams, keep: a term
-// above the key's alone would be refused at both installs, and the partition would stay unowned. A
-// bucket read may be answered by a copy behind the key's last write, whose revision the write then
-// names wrongly, and another contender may write the key between the read and the write: either
-// refuses the write, and TakeOwnerKey reads and writes again, maxAttempts times in all, each time
-// at a term it reads again.
+// creates the key where the partition never had an owner (createKey). A restore of envoy_fanout
+// can take the owner key back below a later takeover's term, which the fences, in the other
+// streams, keep: a term above the key's alone would be refused at both installs, and the partition
+// would stay unowned. A bucket read may be answered by a copy behind the key's last write, whose
+// revision the write then names wrongly, and another contender may write the key between the read
+// and the write: either refuses the write, and TakeOwnerKey reads and writes again, maxAttempts
+// times in all, each time at a term it reads again.
 func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 	if c.revision != 0 {
 		return fmt.Errorf("store: partition %d's contender took the owner key already, at term %d", c.cfg.Partition, c.record.Term)
@@ -249,11 +249,12 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 		}
 		var written uint64
 		if revision == 0 {
-			written, err = c.h.state.Create(ctx, key, value)
+			written, err = c.createKey(ctx, key, value)
 		} else {
 			written, err = c.h.state.Update(ctx, key, value, revision)
 		}
-		if errors.Is(err, jetstream.ErrKeyExists) {
+		var refused *jetstream.APIError
+		if errors.Is(err, jetstream.ErrKeyExists) || revision == 0 && errors.As(err, &refused) {
 			moved = err
 			continue
 		}
@@ -264,6 +265,41 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 		return nil
 	}
 	return fmt.Errorf("store: partition %d's owner key moved before each of %d writes: %w: %w", c.cfg.Partition, maxAttempts, ErrSuperseded, moved)
+}
+
+// createKey creates the partition's owner key with value, in one atomic batch with the partition's
+// checkpoint (createOwnerKey), so every owner key a later term reads has a checkpoint beside it and
+// a checkpoint read that answers none decides nothing (witnessCheckpoint). Where a read at
+// envoy_fanout's leader finds no checkpoint, the batch writes the initial one, the floor: before
+// the first source ENVOY_NOTIFICATIONS holds, under its identity and ENVOY_MAILBOXES', each read at
+// its stream's leader; where it finds one, a key's owner lost to a restore of envoy_fanout, the
+// batch writes it again unchanged. A stale read is refused by the batch's conditions, and the
+// caller reads and writes again.
+func (c *Contender) createKey(ctx context.Context, key string, value []byte) (uint64, error) {
+	read, err := readCheckpoint(ctx, c.h.client, c.cfg.Partition)
+	if err != nil {
+		return 0, err
+	}
+	if read.value == nil {
+		notifications, err := c.h.client.StreamStatus(ctx, bus.Stream, "")
+		if err != nil {
+			return 0, fmt.Errorf("store: read %s's identity for partition %d's first checkpoint: %w", bus.Stream, c.cfg.Partition, err)
+		}
+		mailboxes, err := c.h.client.StreamStatus(ctx, native.MailboxStream, "")
+		if err != nil {
+			return 0, fmt.Errorf("store: read %s's identity for partition %d's first checkpoint: %w", native.MailboxStream, c.cfg.Partition, err)
+		}
+		floor := notifications.FirstSequence
+		if floor > 0 {
+			floor--
+		}
+		if read.data, err = listenerwire.EncodeFanout(listenerwire.FanoutCheckpoint{
+			SourceStreamID: notifications.ID, SourceSeq: floor, MailboxStreamID: mailboxes.ID,
+		}); err != nil {
+			return 0, err
+		}
+	}
+	return createOwnerKey(ctx, c.h.js, key, value, CheckpointKey(c.cfg.Partition), read.data, read.seq)
 }
 
 // InstallCopyFence is the first half of step 2: it installs this term's copy fence,

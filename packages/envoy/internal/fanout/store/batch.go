@@ -91,7 +91,7 @@ func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject strin
 				continue
 			}
 		}
-		if err := batchAnswer(reply.Data, batch, len(entries)); err != nil {
+		if _, err := batchAnswer(reply.Data, batch, len(entries)); err != nil {
 			return fmt.Errorf("state batch %s of %d messages on %s's revision %d: %w", batch, len(entries), ownerSubject, ownerRevision, err)
 		}
 		if !commit {
@@ -101,9 +101,61 @@ func commitBatch(ctx context.Context, js jetstream.JetStream, ownerSubject strin
 	return nil
 }
 
-// batchAnswer is nil when data, a stream's answer to a batch message, is the acknowledgement of
-// batch committed whole with count messages, and the stream's refusal or what is wrong otherwise.
-func batchAnswer(data []byte, batch string, count int) error {
+// createOwnerKey writes owner, a new owner key's value, to key's subject in envoy_fanout's stream,
+// conditional on the subject holding no message, in one NATS atomic batch after checkpoint, the
+// partition's checkpoint as the key's first owner takes it, written to its key's subject
+// conditional on that subject's last sequence being checkpointLast: 0 where the partition has no
+// checkpoint, or the sequence a read found one at, which the batch writes again unchanged. Each
+// message carries its own condition, on its own subject, so the stream stores both or neither: an
+// owner key is never found with no checkpoint beside it, which a later term would read as a
+// checkpoint read that decides nothing for ever. It answers the owner key's revision, the
+// sequence the stream stored it at, which the batch's commit acknowledgement names.
+func createOwnerKey(ctx context.Context, js jetstream.JetStream, key string, owner []byte, checkpointKey string, checkpoint []byte, checkpointLast uint64) (uint64, error) {
+	ctx, cancel := bounded(ctx, js)
+	defer cancel()
+	batch := id.New()
+	conn := js.Conn()
+	entries := []struct {
+		key   string
+		value []byte
+		last  uint64
+	}{{checkpointKey, checkpoint, checkpointLast}, {key, owner, 0}}
+	for i, entry := range entries {
+		header := nats.Header{}
+		header.Set(batchIDHeader, batch)
+		header.Set(batchSequenceHeader, strconv.Itoa(i+1))
+		header.Set(jetstream.ExpectedStreamHeader, stateStream)
+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(entry.last, 10))
+		commit := i == len(entries)-1
+		if commit {
+			header.Set(batchCommitHeader, "1")
+		}
+		reply, err := conn.RequestMsgWithContext(ctx, &nats.Msg{Subject: stateSubject(entry.key), Header: header, Data: entry.value})
+		if err != nil {
+			return 0, fmt.Errorf("send message %d of the batch %s that creates %s: %w", i+1, batch, key, bus.Reconnecting(err))
+		}
+		if !commit {
+			if len(reply.Data) == 0 {
+				continue
+			}
+			if _, err := batchAnswer(reply.Data, batch, len(entries)); err != nil {
+				return 0, fmt.Errorf("the batch %s that creates %s: %w", batch, key, err)
+			}
+			return 0, fmt.Errorf("the batch %s that creates %s: the stream answered its first message with a publish acknowledgement", batch, key)
+		}
+		revision, err := batchAnswer(reply.Data, batch, len(entries))
+		if err != nil {
+			return 0, fmt.Errorf("the batch %s that creates %s: %w", batch, key, err)
+		}
+		return revision, nil
+	}
+	return 0, nil
+}
+
+// batchAnswer is the sequence of the batch's last message when data, a stream's answer to a batch
+// message, is the acknowledgement of batch committed whole with count messages, and the stream's
+// refusal or what is wrong otherwise.
+func batchAnswer(data []byte, batch string, count int) (uint64, error) {
 	var answer struct {
 		jetstream.PubAck
 		Batch string              `json:"batch"`
@@ -111,13 +163,13 @@ func batchAnswer(data []byte, batch string, count int) error {
 		Error *jetstream.APIError `json:"error"`
 	}
 	if err := json.Unmarshal(data, &answer); err != nil {
-		return fmt.Errorf("decode the stream's answer: %w", err)
+		return 0, fmt.Errorf("decode the stream's answer: %w", err)
 	}
 	if answer.Error != nil {
-		return answer.Error
+		return 0, answer.Error
 	}
 	if answer.Stream != stateStream || answer.Batch != batch || answer.Count != count {
-		return errors.New("the stream acknowledged another batch than the one sent: " + string(data))
+		return 0, errors.New("the stream acknowledged another batch than the one sent: " + string(data))
 	}
-	return nil
+	return answer.Sequence, nil
 }

@@ -388,8 +388,12 @@ var errForeignDuplicate = errors.New("store: answered as a duplicate of a messag
 // where a writer hold may have come since the last read and admitting it through the owner's
 // admission of ENVOY_MAILBOXES as mw's class says, and answers the sequence that holds it. A
 // duplicate answer counts as stored only once a read at the stream's leader of the answered
-// sequence finds mw's own mailbox subject and mw's digest or marker identity there; otherwise it is
-// errForeignDuplicate, counted.
+// sequence finds mw's own mailbox subject and mw's digest or marker identity there; another
+// message found at that sequence is errForeignDuplicate, counted. A stream answers a duplicate from
+// the dedupe map of messages it stored, naming the sequence it stored the first at (nats-server
+// v2.15.4, jetstream_batching.go), so that sequence is committed and a read that answers no message
+// there decides nothing (ErrUndecided): mw stays unstored under its copy id, and its next store
+// reads again.
 func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce string) (uint64, error) {
 	if err := w.readAfterHold(ctx); err != nil {
 		return 0, err
@@ -420,12 +424,13 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		admitted.Stored()
 		return ack.Sequence, nil
 	}
-	msg, err := w.client.NextBySubject(ctx, native.MailboxStream, mw.mailbox, ack.Sequence)
+	msg, err := w.client.MessageAt(ctx, native.MailboxStream, ack.Sequence)
 	switch {
 	case errors.Is(err, bus.ErrNoMessage):
+		return 0, fmt.Errorf("store: %w: the read of the message %s on %s was answered as a duplicate of, at %d, answered no message: %w", ErrUndecided, mw.id, mw.mailbox, ack.Sequence, err)
 	case err != nil:
 		return 0, fmt.Errorf("store: read the message %s on %s was answered as a duplicate of, at %d: %w", mw.id, mw.mailbox, ack.Sequence, err)
-	case msg.Sequence == ack.Sequence && mw.ours(msg):
+	case msg.Subject == mw.mailbox && mw.ours(msg):
 		admitted.Stored()
 		return ack.Sequence, nil
 	}

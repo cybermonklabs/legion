@@ -150,12 +150,15 @@ func versionOf(f Fence, msg bus.SubjectMessage) (*fenceVersion, error) {
 // deleteOlder deletes each version of f stored below sequence below, the fence's current version,
 // oldest first: a version a former owner stored and did not delete, or one whose delete after a
 // store failed. Each is read at the stream's leader by the fence's own subject first, so only a
-// version of this fence is deleted, and each is spent from budget before it is sent.
+// version of this fence is deleted, and each is spent from budget before it is sent. The reads end
+// only at an answer at or past below, the version the read before them returned: a "no message"
+// answer before it decides nothing (ErrUndecided), and the install that called it stores nothing,
+// as after a delete no answer comes back for, so a fence never holds a third version.
 func deleteOlder(ctx context.Context, h handles, f Fence, below uint64, budget *deleteBudget) error {
 	for next := uint64(0); next < below; {
 		msg, err := h.client.NextBySubject(ctx, f.Stream, f.Subject, next)
 		if errors.Is(err, bus.ErrNoMessage) {
-			return nil
+			return fmt.Errorf("%w: the read of %s's versions from %d answered no message below its current version at %d: %w", ErrUndecided, f.Subject, next, below, err)
 		}
 		if err != nil {
 			return err

@@ -117,6 +117,11 @@ type Recovery struct {
 	Chain listenerwire.RecoveryChain
 	// Checkpoint is the partition's checkpoint as envoy_fanout's leader holds it, nil before any.
 	Checkpoint *listenerwire.FanoutCheckpoint
+	// Witness is the sequence of envoy_fanout's stream at which Recover's rewrite of the checkpoint
+	// was stored (witnessCheckpoint), 0 from RecoverInPlace: every state key a batch of the
+	// partition wrote lies below it, since a batch's checkpoint is its last message and no batch of
+	// a former owner lands after the takeover's write of the owner key (ReadState).
+	Witness uint64
 	// After is the source position the rebuild starts after, under Chain.Identity: at or before the
 	// oldest source whose copies the restored mailbox stream may lack, the lowest of the restored
 	// checkpoint, the source position recorded at ENVOY_MAILBOXES' restored_through and
@@ -144,7 +149,9 @@ type Recovery struct {
 // Recover is the partition's recovery at its owner's activation, read before the writer stores
 // anything: the chains of recovery records the writer read before ENVOY_MAILBOXES' identity, read
 // again first where a writer hold may have come since; the partition's checkpoint at envoy_fanout's
-// leader; and ENVOY_NOTIFICATIONS' first and last sequences at its leader.
+// leader, witnessed (witnessCheckpoint), whose rewrite's sequence it answers as Witness; and
+// ENVOY_NOTIFICATIONS' first and last sequences at its leader. A checkpoint read the rewrite
+// cannot witness is ErrUndecided, and the caller reads again.
 //
 // A restore is owed where the checkpoint names another identity of ENVOY_NOTIFICATIONS or of
 // ENVOY_MAILBOXES than the stream's now, or where envoy_fanout's restore took the checkpoint back:
@@ -168,7 +175,16 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	return w.recoverFrom(ctx, streams, nil)
+	read, witness, err := witnessCheckpoint(ctx, w.client, w.owner.cfg.Partition)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := w.recoverFrom(ctx, streams, read, nil)
+	if err != nil {
+		return nil, err
+	}
+	rec.Witness = witness
+	return rec, nil
 }
 
 // Restored reports whether the writer read, after a writer hold, a recovery record it did not
@@ -212,17 +228,19 @@ func (w *CopyWriter) RecoverInPlace(ctx context.Context, reached protocol.Positi
 	if err != nil {
 		return nil, err
 	}
-	return w.recoverFrom(ctx, streams, &reached)
-}
-
-// recoverFrom is the recovery from streams, the chains the writer read: Recover's for a restarted
-// owner, whose rebuild ends at its checkpoint, and RecoverInPlace's for a live one, whose rebuild
-// ends at reached. Past that boundary the owner copies as it does any source.
-func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, reached *protocol.Position) (*Recovery, error) {
-	checkpoint, checkpointSeq, err := readCheckpoint(ctx, w.client, w.owner.cfg.Partition)
+	read, err := readCheckpoint(ctx, w.client, w.owner.cfg.Partition)
 	if err != nil {
 		return nil, err
 	}
+	return w.recoverFrom(ctx, streams, read, &reached)
+}
+
+// recoverFrom is the recovery from streams, the chains the writer read, and read, the partition's
+// checkpoint: Recover's for a restarted owner, whose rebuild ends at its checkpoint, and
+// RecoverInPlace's for a live one, whose rebuild ends at reached. Past that boundary the owner
+// copies as it does any source.
+func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, read storedCheckpoint, reached *protocol.Position) (*Recovery, error) {
+	checkpoint := read.value
 	tail, err := w.client.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
 		return nil, err
@@ -239,7 +257,7 @@ func (w *CopyWriter) recoverFrom(ctx context.Context, streams recoveryStreams, r
 			return nil, err
 		}
 	}
-	if link, ok := streams.state.Restore(); ok && checkpointSeq <= link.RestoredThrough {
+	if link, ok := streams.state.Restore(); ok && read.stored <= link.RestoredThrough {
 		restored = true
 		rec.Restores = append(rec.Restores, link)
 	}
@@ -390,15 +408,22 @@ func (w *CopyWriter) StartRebuild(ctx context.Context, rec *Recovery, arm Rebuil
 // rec.Through, read at the stream's leader, as a source of rec.Chain's identity, and reports false;
 // once the rebuild has passed rec.Through, it stores a rebuild_complete marker of each recovery id
 // of rec.Restores in each registered mailbox, after the rebuilt copies, and reports true from then
-// on. An error leaves the step to be taken again.
+// on. An error leaves the step to be taken again. The rebuild passes rec.Through only at a read
+// that returns a message above it: Through is a sequence the stream committed, and at an
+// activation this term's copy fence version lies above it, so a "no message" answer at or below
+// Through decides nothing (ErrUndecided).
 func (r *Rebuilding) Step(ctx context.Context) (bool, error) {
 	if r.done {
 		return true, nil
+	}
+	if err := r.w.owner.Err(); err != nil {
+		return false, err
 	}
 	if r.next <= r.rec.Through {
 		msg, err := r.w.client.NextBySubject(ctx, bus.Stream, ">", r.next)
 		switch {
 		case errors.Is(err, bus.ErrNoMessage):
+			return false, fmt.Errorf("store: %w: the read of the source at %d to rebuild answered no message at or below the restore boundary %d: %w", ErrUndecided, r.next, r.rec.Through, err)
 		case err != nil:
 			return false, fmt.Errorf("store: read the source at %d to rebuild: %w", r.next, err)
 		case msg.Sequence <= r.rec.Through:
@@ -465,26 +490,6 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 		}
 	}
 	return nil
-}
-
-// readCheckpoint is partition's checkpoint and the sequence of envoy_fanout's stream that holds it,
-// read at the stream's leader; nil and 0 where the partition has none.
-func readCheckpoint(ctx context.Context, client *bus.Client, partition uint32) (*listenerwire.FanoutCheckpoint, uint64, error) {
-	msg, err := client.LastBySubject(ctx, stateStream, stateSubject(CheckpointKey(partition)))
-	if errors.Is(err, bus.ErrNoMessage) {
-		return nil, 0, nil
-	}
-	if err != nil {
-		return nil, 0, fmt.Errorf("store: read partition %d's checkpoint: %w", partition, err)
-	}
-	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
-		return nil, 0, nil
-	}
-	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
-	if err != nil {
-		return nil, 0, fmt.Errorf("store: partition %d's checkpoint at %d: %w", partition, msg.Sequence, err)
-	}
-	return &checkpoint, msg.Sequence, nil
 }
 
 // newestCopyWindow is how many sequences of ENVOY_MAILBOXES newestCopy reads first below the

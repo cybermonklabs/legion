@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -30,9 +31,6 @@ const stateStream = "KV_" + topology.FanoutStateBucket
 
 // stateSubject is key's subject in envoy_fanout.
 func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
-
-// kvOperationHeader is the header of a message that deletes or purges its key.
-const kvOperationHeader = "KV-Operation"
 
 // Router is the read-once arm's router at one term: the store's owner of the router slot, its
 // durable, its index of follows and the sources it routed since its last checkpoint. Its steps
@@ -106,9 +104,9 @@ type routedSource struct {
 // and returns the router ready for its first source. It makes its writer of ENVOY_NOTIFICATIONS,
 // through which its copy fence is admitted, and takes its first reading; acquires the slot in
 // every step (store.Acquire) and keeps the slot's intervals from then on, its liveness among them;
-// reads both streams' identities, its checkpoint and the follows of every context the owners
-// committed; opens its durable; and commits its first checkpoint, the one it recovered, so its
-// later batches accept it.
+// reads both streams' identities, its checkpoint, witnessed by an unchanged rewrite, and the
+// follows of every context the owners committed, up to that witness (recoverRouter); opens its
+// durable; and commits its first checkpoint, the one it recovered, so its later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
@@ -171,12 +169,14 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 	if err := r.readAfterHold(ctx); err != nil {
 		return nil, err
 	}
-	if r.committed, err = r.readCheckpoint(ctx); err != nil {
-		return nil, err
-	}
-	r.seen, r.copied = r.committed, r.committed
-	if err := r.readFollows(ctx); err != nil {
-		return nil, err
+	for {
+		err := r.recoverRouter(ctx)
+		if err == nil {
+			break
+		}
+		if err := r.undecided(ctx, "the takeover's read of its checkpoint and follows", err); err != nil {
+			return nil, err
+		}
 	}
 	if r.durable, err = js.Consumer(ctx, bus.Stream, Durable()); err != nil {
 		return nil, fmt.Errorf("router: open its durable %s: %w", Durable(), err)
@@ -257,9 +257,15 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 // below the last it committed, under the stream identity it routes: each owner's checkpoint went
 // back with it, so the router routes again every source after it, one CopyStep each and in stream
 // order, read from the stream, since its durable acknowledged them and delivers none of them again.
+// It reads the checkpoint witnessed by an unchanged rewrite (store.Owner.WitnessCheckpoint), as at
+// its takeover: a deposed leader's older checkpoint, or none, would take it back too far or not at
+// all. Before its first commit there is nothing to take back.
 func (r *Router) rewind(ctx context.Context) error {
-	checkpoint, err := r.storedCheckpoint(ctx)
-	if err != nil || checkpoint == nil || checkpoint.SourceStreamID != r.identity || checkpoint.SourceSeq >= r.committed {
+	if r.committed == 0 {
+		return nil
+	}
+	checkpoint, _, err := r.owner.WitnessCheckpoint(ctx)
+	if err != nil || checkpoint.SourceStreamID != r.identity || checkpoint.SourceSeq >= r.committed {
 		return err
 	}
 	if err := r.owner.Rewind(*checkpoint); err != nil {
@@ -281,67 +287,50 @@ func (r *Router) rewind(ctx context.Context) error {
 	return nil
 }
 
-// storedCheckpoint is the router's checkpoint as envoy_fanout's leader holds it, nil with none.
-func (r *Router) storedCheckpoint(ctx context.Context) (*listenerwire.FanoutCheckpoint, error) {
-	msg, err := r.client.LastBySubject(ctx, stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
-	if errors.Is(err, bus.ErrNoMessage) {
-		return nil, nil
-	}
+// recoverRouter reads, at its takeover, the router's checkpoint at envoy_fanout's leader, witnessed
+// by an unchanged rewrite (store.Owner.WitnessCheckpoint), and the follows of every context the
+// owners committed, up to that witness (readFollows). It takes the checkpoint's source sequence as
+// its own, or 0 where the checkpoint names another identity of ENVOY_NOTIFICATIONS than the
+// stream's now, whose sequences a restore made another stream's. A read the rewrite cannot witness,
+// or a follows read that answers no message below the witness, decides nothing
+// (store.ErrUndecided), and the caller reads again.
+func (r *Router) recoverRouter(ctx context.Context) error {
+	checkpoint, witness, err := r.owner.WitnessCheckpoint(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("router: read its checkpoint: %w", err)
+		return err
 	}
-	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
-	if err != nil {
-		return nil, fmt.Errorf("router: its checkpoint: %w", err)
-	}
-	return &checkpoint, nil
-}
-
-// readCheckpoint is the router's checkpoint, read at envoy_fanout's leader: its source sequence, or
-// 0 with none, or where it names another identity of ENVOY_NOTIFICATIONS than the stream's now,
-// whose sequences a restore made another stream's.
-func (r *Router) readCheckpoint(ctx context.Context) (uint64, error) {
-	checkpoint, err := r.storedCheckpoint(ctx)
-	if err != nil || checkpoint == nil {
-		return 0, err
-	}
+	r.committed = checkpoint.SourceSeq
 	if checkpoint.SourceStreamID != r.identity {
 		r.log.Warn("the router's checkpoint names another identity of its stream; it routes from the stream's first source",
 			"checkpoint_identity", checkpoint.SourceStreamID, "identity", r.identity)
-		return 0, nil
+		r.committed = 0
 	}
-	return checkpoint.SourceSeq, nil
+	r.seen, r.copied = r.committed, r.committed
+	return r.readFollows(ctx, witness)
 }
 
 // readFollows fills the index of contexts from the context states of envoy_fanout, read at the
-// stream's leader, each message on context.<sid>.<ctx> in the stream's order, as the owners
-// committed them, each with its scope and its topics' texts read from envoy_context_records
+// stream's leader up to witness, the router checkpoint's witness rewrite (store.ReadState), as the
+// owners committed them, each with its scope and its topics' texts read from envoy_context_records
 // (store.HeadRecords.Resume). An owner commits a context's state with a checkpoint at or past its
-// head, and the router's checkpoint passes no head before that owner's does, so the index holds
-// each head at or below the router's checkpoint, and a head above it that an owner applied
-// already, which only names a partition the router routes again to an owner past the source
-// anyway.
-func (r *Router) readFollows(ctx context.Context) error {
-	prefix := stateSubject("context.")
-	for next := uint64(1); ; {
-		msg, err := r.client.NextBySubject(ctx, stateStream, prefix+">", next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("router: read the context states: %w", err)
-		}
-		next = msg.Sequence + 1
-		sid, ctxID, ok := strings.Cut(strings.TrimPrefix(msg.Subject, prefix), ".")
+// head, and the router's checkpoint passes no head before that owner's does, so every state an
+// owner committed for a head at or below the router's checkpoint lies below the router's last
+// checkpoint message, and so below its witness; the index also holds a head above it that an owner
+// applied already, which only names a partition the router routes again to an owner past the
+// source anyway.
+func (r *Router) readFollows(ctx context.Context, witness uint64) error {
+	const prefix = "context."
+	states, err := store.ReadState(ctx, r.client, witness, prefix)
+	if err != nil {
+		return fmt.Errorf("router: read the context states: %w", err)
+	}
+	clear(r.contexts)
+	for _, name := range slices.Sorted(maps.Keys(states)) {
+		sid, ctxID, ok := strings.Cut(strings.TrimPrefix(name, prefix), ".")
 		if !ok {
 			continue
 		}
-		key := protocol.ContextKey{Session: sid, Context: ctxID}
-		if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
-			delete(r.contexts, key)
-			continue
-		}
-		value, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](msg.Data)
+		value, err := listenerwire.DecodeFanout[listenerwire.FanoutContextState](states[name])
 		if err != nil {
 			return fmt.Errorf("router: the context state of %s/%s: %w", sid, ctxID, err)
 		}
@@ -349,8 +338,23 @@ func (r *Router) readFollows(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("router: the context %s/%s: %w", sid, ctxID, err)
 		}
-		r.contexts[key] = st
+		r.contexts[protocol.ContextKey{Session: sid, Context: ctxID}] = st
 	}
+	return nil
+}
+
+// undecided answers err, the error of what, unless it is a read that decides nothing
+// (store.ErrUndecided): then it reports it and waits a retry interval, for the caller to read
+// again, and answers nil, or the slot owner's stop, or ctx's error once ctx ends.
+func (r *Router) undecided(ctx context.Context, what string, err error) error {
+	if !errors.Is(err, store.ErrUndecided) {
+		return err
+	}
+	if stop := r.owner.Err(); stop != nil {
+		return stop
+	}
+	r.log.Warn("a read decides nothing yet; the router reads again", "what", what, "error", err)
+	return r.clock.Sleep(ctx, r.cfg.retryEvery())
 }
 
 // Term is the router's term.
@@ -372,7 +376,10 @@ func (r *Router) CopyStep(ctx context.Context) error {
 			return err
 		}
 		if err := r.readAfterHold(ctx); err != nil {
-			return err
+			if err := r.undecided(ctx, "the read after a writer hold", err); err != nil {
+				return err
+			}
+			continue
 		}
 		if len(r.incoming) > 0 {
 			src := r.incoming[0]
@@ -490,7 +497,10 @@ func (r *Router) Run(ctx context.Context) error {
 			return err
 		}
 		if err := r.readAfterHold(ctx); err != nil {
-			return err
+			if err := r.undecided(ctx, "the read after a writer hold", err); err != nil {
+				return err
+			}
+			continue
 		}
 		if len(r.incoming) == 0 {
 			if err := r.receive(ctx, r.cfg.batch(), max(commitAt.Sub(r.clock.Now()), 10*time.Millisecond)); err != nil {

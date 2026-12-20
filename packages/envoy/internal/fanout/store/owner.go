@@ -3,6 +3,7 @@ package store
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -50,6 +52,11 @@ type Owner struct {
 	// nonces are the partition's nonce keys, by the copy or marker id each re-stores (nonce.go):
 	// those its activation read, and those it recorded since.
 	nonces map[string]recordedNonce
+	// missed is the skipped sequence of ENVOY_NOTIFICATIONS that a gap read last found neither
+	// readable nor gone, and missedFirst when that read first missed it, by the owner's clock
+	// (ReadSkipped).
+	missed      uint64
+	missedFirst time.Time
 
 	// retirementMu serializes retirement requests and resolution of their uncertain publications.
 	// A caller whose context ended can resolve its pending request on its next call.
@@ -478,30 +485,146 @@ func (o *Owner) RenewLiveness(ctx context.Context) error {
 
 // ReadSkipped reads, from ENVOY_NOTIFICATIONS' leader, each source stored on filter after sequence
 // after and before sequence before, in stream order: the sources a delivery at before skipped past
-// the last one the owner processed, at after. A former owner's outstanding pull holds them on the
-// partition's durable until the durable's acknowledgement wait lapses; the owner's arm reads them
-// so, and processes them in order, rather than wait for their delivery. A stopped owner reads
-// nothing and answers its stop.
+// the last one the owner processed, at after. A partition's durable has no subject filter, so a
+// jump in its delivered sequence is an interior delete, a delivery another pull took, as a former
+// owner's outstanding pull holds its sources until the durable's acknowledgement wait lapses, a
+// record that left the stream's front by age, a transient fault, or damage; the owner's arm reads
+// the skipped sources so, and processes them in order, rather than wait for their delivery. A
+// stopped owner reads nothing and answers its stop.
+//
+// It reads each skipped sequence by its own message get, which never answers another sequence: a
+// record that reads whole is a source to take, whatever kept it from the durable's deliveries. A
+// "no message" answer decides nothing by itself, since a deposed leader or a failed load answers so
+// for a record the stream holds; the owner then weighs the sequence by the stream's first sequence
+// and deleted list (readGap): below the first, it left by age, and the owner stops
+// (ErrLeftByAge), so its partition's next activation recovers from below the stream's first
+// sequence, as R6's restart path does; on the deleted list, it is passed. Any other is undecided:
+// the partition takes nothing past it (ErrUndecided), and only where a message get and a deleted
+// list whose answer reaches before still miss it DamageRecheck after the first miss, longer than a
+// deposed leader keeps answering, is it damage: the owner stops (ErrDamaged, DamagedError) with an
+// Error log naming the stream and the sequence.
 func (o *Owner) ReadSkipped(ctx context.Context, filter string, after, before uint64) ([]bus.SubjectMessage, error) {
 	if err := o.Err(); err != nil {
 		return nil, err
 	}
 	var skipped []bus.SubjectMessage
-	for next := after + 1; next < before; {
-		msg, err := o.h.client.NextBySubject(ctx, bus.Stream, filter, next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			break
+	var gap *gapState
+	for seq := after + 1; seq < before; seq++ {
+		if gap != nil && gap.deleted[seq] {
+			continue
 		}
-		if err != nil {
-			return nil, fmt.Errorf("store: read the sources on %s after %d and before %d: %w", filter, after, before, err)
+		msg, err := o.h.client.MessageAt(ctx, bus.Stream, seq)
+		if err == nil {
+			if subjectMatches(filter, msg.Subject) {
+				skipped = append(skipped, msg)
+			}
+			continue
 		}
-		if msg.Sequence >= before {
-			break
+		if !errors.Is(err, bus.ErrNoMessage) {
+			return nil, fmt.Errorf("store: read the source at %d before %d: %w", seq, before, err)
 		}
-		skipped = append(skipped, msg)
-		next = msg.Sequence + 1
+		if gap == nil {
+			if gap, err = readGap(ctx, o.h.js, bus.Stream); err != nil {
+				return nil, fmt.Errorf("store: weigh the skipped sequence %d before %d: %w", seq, before, err)
+			}
+		}
+		switch {
+		case seq < gap.first:
+			return nil, o.stop(ErrLeftByAge, fmt.Errorf("the skipped sequence %d of %s is below the stream's first, %d", seq, bus.Stream, gap.first))
+		case gap.deleted[seq]:
+			continue
+		}
+		return nil, o.missedAt(seq, before, gap)
 	}
 	return skipped, nil
+}
+
+// DamageRecheck is how long after a skipped sequence first reads neither whole nor gone the owner
+// reads it and the deleted list again before it takes it for damage: longer than the 10 to 20
+// seconds for which a deposed stream leader keeps answering (lostQuorumIntervalDefault and
+// lostQuorumCheckIntervalDefault, server/raft.go in nats-server v2.15.4).
+const DamageRecheck = 30 * time.Second
+
+// missedAt weighs seq, a skipped sequence below before that a message get and the deleted list of
+// gap both missed: the first such miss of seq is undecided, and so is one less than DamageRecheck
+// after it, or one whose deleted list does not reach before; one at or past DamageRecheck after it
+// is damage, which stops the owner with an alert.
+func (o *Owner) missedAt(seq, before uint64, gap *gapState) error {
+	now := o.clock.Now()
+	o.mu.Lock()
+	if o.missed != seq {
+		o.missed, o.missedFirst = seq, now
+	}
+	since := now.Sub(o.missedFirst)
+	o.mu.Unlock()
+	if since < DamageRecheck || gap.last < before {
+		return fmt.Errorf("store: %w: the skipped sequence %d of %s reads no message and its deleted list does not name it; it is read again %v after its first miss",
+			ErrUndecided, seq, bus.Stream, DamageRecheck)
+	}
+	damaged := &DamagedError{Stream: bus.Stream, Seq: seq}
+	o.log.Error("a stored record of the partition's stream cannot be loaded; the owner stops at it",
+		"partition", o.cfg.Partition, "stream", damaged.Stream, "seq", damaged.Seq, "delivered", before, "first_miss", since)
+	return o.stop(ErrDamaged, damaged)
+}
+
+// gapState is what one STREAM.INFO of a stream answered about the sequences it no longer holds: its
+// first and last sequences and the sequences of its deleted list.
+type gapState struct {
+	first, last uint64
+	deleted     map[uint64]bool
+}
+
+// readGap reads stream's first and last sequences and its deleted list at the stream's leader, in
+// one STREAM.INFO asking for the list (deleted_details), which only the stream's leader answers
+// (jsStreamInfoRequest, server/jetstream_api.go in nats-server v2.15.4). A deposed leader answers
+// from an older prefix: its first sequence is no later than its successor's, so a sequence below
+// it has left, and its list can lack a later delete, which missedAt weighs.
+func readGap(ctx context.Context, js jetstream.JetStream, stream string) (*gapState, error) {
+	ctx, cancel := bounded(ctx, js)
+	defer cancel()
+	reply, err := js.Conn().RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, []byte(`{"deleted_details":true}`))
+	if err != nil {
+		return nil, fmt.Errorf("read %s's deleted list: %w", stream, bus.Reconnecting(err))
+	}
+	var info struct {
+		Error *jetstream.APIError `json:"error"`
+		State *struct {
+			FirstSeq uint64   `json:"first_seq"`
+			LastSeq  uint64   `json:"last_seq"`
+			Deleted  []uint64 `json:"deleted"`
+		} `json:"state"`
+	}
+	if err := json.Unmarshal(reply.Data, &info); err != nil {
+		return nil, fmt.Errorf("decode %s's information: %w", stream, err)
+	}
+	if info.Error != nil {
+		return nil, fmt.Errorf("read %s's deleted list: %w", stream, info.Error)
+	}
+	if info.State == nil {
+		return nil, fmt.Errorf("%s's information holds no state", stream)
+	}
+	gap := &gapState{first: info.State.FirstSeq, last: info.State.LastSeq, deleted: map[uint64]bool{}}
+	for _, seq := range info.State.Deleted {
+		gap.deleted[seq] = true
+	}
+	return gap, nil
+}
+
+// subjectMatches reports whether subject is one filter names: the same tokens, a * standing for
+// any one token and a closing > for one or more.
+func subjectMatches(filter, subject string) bool {
+	want, got := strings.Split(filter, "."), strings.Split(subject, ".")
+	for i, token := range want {
+		switch {
+		case token == ">":
+			return i == len(want)-1 && len(got) > i
+		case i >= len(got):
+			return false
+		case token != "*" && token != got[i]:
+			return false
+		}
+	}
+	return len(got) == len(want)
 }
 
 // Run keeps the owner's intervals on its clock until ctx ends or the owner stops, and returns why:
