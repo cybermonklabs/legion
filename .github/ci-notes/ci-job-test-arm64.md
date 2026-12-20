@@ -55,7 +55,7 @@ Target data, tools, arguments and execution configuration remain Bazel inputs.
 Uncovered host, browser-payload, Docker/kernel and test-owned service dependencies remain `external`; a declared subset is no proof that those dependencies are covered.
 
 Every collected line must be a `test:ci --<option>=<value>` line and no test environment name may be set twice.
-`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS` come from the test steps' event-derived environment, never this rc.
+`LEGION_RUN_FUZZ_ITERS` and `LEGION_KEPT_PROPERTY_RUNS`, the reduced counts a developer may set by hand, may not appear in this rc: CI runs every test at its full count.
 The service step makes the file read-only and records its SHA-256 in `leg/runtime.bazelrc.sha256`.
 Both ordinary and fresh execution use this same frozen configuration.
 
