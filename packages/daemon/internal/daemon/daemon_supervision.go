@@ -141,6 +141,11 @@ type supervision struct {
 	// their goroutines remove their issue only after all record and round work returns.
 	podUpdateActiveMu sync.Mutex
 	podUpdateActive   map[string]bool
+	// podUpdateFinished is each issue whose standing records a finish left with no record of an
+	// open round (finishStandingActive): the next walk decides it without handing its records on
+	// (standingReplacements), and takes the mark. Guarded by podUpdateActiveMu, so a walk reads an
+	// issue as active or as marked, never as neither, between a finish and its end.
+	podUpdateFinished map[string]bool
 	// podRoundRecordBound is how long the controller's request for a pod's round waits for a claim
 	// to record the round it posted (awaitPodRoundRecorded), and at most how long it waits for the
 	// sweep's walk to give it the turn (postRequestedPodUpdate), both read through roundRecordBound;

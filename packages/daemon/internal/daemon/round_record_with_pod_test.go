@@ -172,10 +172,6 @@ func TestALaunchThatStoppedAfterItsDeleteTellsTheArchitectOnceAfterARestart(t *t
 	next.wantToldOnceByTheLaunch("after the restart")
 }
 
-// unfinishedHoldLine is the sweep's line for an issue it decides nothing of, since the record of a
-// replacement of the issue's pod stands for a round that is not over (reconcilePodUpdates).
-const unfinishedHoldLine = "supervise: the record of a replacement of this issue's pod stands unfinished; no update round of the issue is decided this sweep"
-
 func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T) {
 	t.Parallel()
 	rig := podlessKeptVolumeRound(t)
@@ -208,8 +204,27 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 	if records := rig.replacementRecords(); records != 1 {
 		t.Errorf("the store holds %d records while the Sandbox and its kept volume stand, want the launch's alone, holding the round's read", records)
 	}
-	if held := loggedLines(t, rig.logs.String(), unfinishedHoldLine); len(held) != 0 {
-		t.Errorf("the sweep held the issue's rounds %d times for a standing record, want never: no record of the round stands", len(held))
+	// The launch's record, of no round, holds the issue only while its finish runs: the walk hands
+	// it to a finish, and once that finish leaves it standing, the next walk neither holds the issue
+	// nor hands the record on again.
+	held, finishing, err := rig.s.standingReplacements(rig.ctx, rig.snapshot())
+	if err != nil {
+		t.Fatalf("read the standing records: %v", err)
+	}
+	if !held[podUpdateIssue] || len(finishing) != 1 || finishing[0].issue != podUpdateIssue {
+		t.Fatalf("the walk held %v and handed on %+v, want the launch's record handed to a finish of %s", held, finishing, podUpdateIssue)
+	}
+	if !rig.s.beginPodReplacement(podUpdateIssue) {
+		t.Fatalf("%s is active already", podUpdateIssue)
+	}
+	rig.s.finishStandingActive(rig.ctx, finishing[0])
+	held, finishing, err = rig.s.standingReplacements(rig.ctx, rig.snapshot())
+	if err != nil {
+		t.Fatalf("read the standing records: %v", err)
+	}
+	if held[podUpdateIssue] || len(finishing) != 0 {
+		t.Errorf("after a finish left only the launch's record standing, the next walk held the issue %t and handed on %+v, want neither: no record of the round stands",
+			held[podUpdateIssue], finishing)
 	}
 
 	rig.rt.ScriptSandboxGone(keptSandboxUID)

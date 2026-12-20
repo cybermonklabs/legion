@@ -517,8 +517,9 @@ func (r *podUpdateRig) worker() context.Context {
 // (walkPodUpdates), then the finish of each issue's standing replacement records it handed on and
 // each replacement it decided, one after another on the caller's goroutine, each registered active
 // around its operation (beginPodReplacement, endPodReplacement) as the scheduler registers the
-// goroutine it makes each one on (schedulePodUpdates). A finish that clears its issue has the walk
-// made again over the same claims, as the scheduler's rewalk does.
+// goroutine it makes each one on (schedulePodUpdates). A finish that leaves no record of an open
+// round of its issue standing has the walk made again over the same claims, as the scheduler's
+// rewalk does.
 func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervise.Claim) {
 	for again := true; again; {
 		replacements, finishing := s.walkPodUpdates(ctx, claims)
@@ -543,8 +544,9 @@ func (s *supervision) reconcilePodUpdates(ctx context.Context, claims []supervis
 
 // finishStandingNow is the walk's handling of the standing replacement records made synchronously,
 // for a test: their read (standingReplacements), then the finish of each issue's records it hands
-// on, each registered active around it as the walk and the scheduler register it. It answers the
-// issues that read held.
+// on, each registered active around it as the walk and the scheduler register it. It marks no
+// issue for the next walk, so a test's next tick hands any record that stands on again. It answers
+// the issues that read held.
 func (s *supervision) finishStandingNow(ctx context.Context, claims []supervise.Claim) (map[string]bool, error) {
 	held, finishing, err := s.standingReplacements(ctx, claims)
 	if err != nil {
@@ -552,7 +554,8 @@ func (s *supervision) finishStandingNow(ctx context.Context, claims []supervise.
 	}
 	for _, f := range finishing {
 		if s.beginPodReplacement(f.issue) {
-			s.finishStandingActive(ctx, f)
+			s.finishStanding(ctx, f)
+			s.endPodReplacement(f.issue)
 		}
 	}
 	return held, nil

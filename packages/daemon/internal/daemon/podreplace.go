@@ -512,16 +512,21 @@ type standingRecords struct {
 // their order, to a goroutine of its own (finishStanding), so records of one target are still
 // decided together. The walk registers that goroutine active before it gives up its turn, so the
 // walk decides nothing of the issue and the controller's request opens no round over its pod until
-// it returns. A round's record that a launch made as the round's own (viaLaunch) is the walk's
-// to finish while this daemon remembers that launch (launchReplaced, endRoundALaunchReplaced), and
-// so is a later record of the same target; neither needs a read. It answers the issues the walk
-// decides nothing of at this sweep, each with an operation in flight or records to finish, and
-// those records. claims is the sweep's snapshot.
+// it returns. A finish that leaves no record of an open round of its issue standing marks the
+// issue (finishStandingActive): the next walk hands none of its records on and decides the issue,
+// held only by a record of an open round (holdsItsRound), as the walk decided it right after its
+// own finish, and the walk after hands its records on again, so a record that stands is read
+// again about once a sweep. A round's record that a launch made as the round's own (viaLaunch) is
+// the walk's to finish while this daemon remembers that launch (launchReplaced,
+// endRoundALaunchReplaced), and so is a later record of the same target; neither needs a read. It
+// answers the issues the walk decides nothing of at this sweep, each with an operation in flight,
+// records to finish or a record of an open round, and the records to finish. claims is the
+// sweep's snapshot.
 func (s *supervision) standingReplacements(ctx context.Context, claims []supervise.Claim) (map[string]bool, []standingRecords, error) {
 	// Take this snapshot before reading records. An operation can finish and post its end beside
 	// this pass; an issue active at this read stays excluded for the whole pass, even if its
 	// goroutine has returned by the time the pass reaches its record.
-	active := s.activePodReplacements()
+	active, finished := s.takePodReplacementMarks()
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
 		return nil, nil, err
@@ -555,6 +560,12 @@ func (s *supervision) standingReplacements(ctx context.Context, claims []supervi
 				decide(decided, keys, targetDecided{walk: true})
 				continue
 			}
+		}
+		if finished[r.Issue] {
+			if s.holdsItsRound(r, claimsOf(claims, r.Issue)) {
+				held[r.Issue] = true
+			}
+			continue
 		}
 		held[r.Issue] = true
 		at[r.Issue] = len(finishing)
@@ -593,8 +604,8 @@ func (s *supervision) standingReplacements(ctx context.Context, claims []supervi
 //   - An act not made — its target still in use: the issue's Sandbox runs the pod as its own, or
 //     the Sandbox of the volume runs a live pod of its own on it — is forgotten, the holds a
 //     round's last word put on its members are released (releaseRoundMembers), and the round
-//     decides again, from a new read, at the walk the finish asks for once no record of the
-//     issue stands (below).
+//     decides again, from a new read, at the walk the finish asks for once no record of an open
+//     round of the issue stands (below).
 //   - An act made was made by the recorded replacement: its suspension landed, whether or not the
 //     call answered so. The round ends as that replacement, from the read made before it
 //     (roundReplaced), with the members that had not answered named, and the architect is told
@@ -625,7 +636,7 @@ func (s *supervision) standingReplacements(ctx context.Context, claims []supervi
 //     logged when the finish reaches it.
 //   - Stands: the deciding record stands (its turn is held, its read failed, the runtime cannot say
 //     whether its act was made, or the store refused its finish), so the later record stands with
-//     it, and the next walk hands both on again.
+//     it, and a later walk hands both on again.
 //   - The walk's: the walk ends the target's round as a launch's replacement, so the later record
 //     is the walk's too.
 //
@@ -635,11 +646,14 @@ func (s *supervision) standingReplacements(ctx context.Context, claims []supervi
 // A runtime that reads no act leaves every record standing; such a runtime replaces no pod.
 //
 // Each finish logs how long it took, which is how long the issue stayed out of the walk's
-// decisions and the controller's requests. It answers whether the issue has no record standing
-// once it returns (issueRecordsCleared): the walk then decides the issue again at once, as it did
-// when it finished the records itself before deciding its issues, so a round whose failed call
-// took nothing is tried again, and told to the controller past its bound, at the walk after the
-// finish and not a sweep later.
+// decisions and the controller's requests. It answers whether no record of an open round of the
+// issue stands once it returns (openRoundRecordStands): such a record holds its round, as the
+// walk held it when it finished the records itself before deciding its issues, and a record of
+// no round, or of a round that is over, holds nothing past its finish. Where none holds, the
+// walk then decides the issue at once, so a round whose failed call took nothing is tried again,
+// and told to the controller past its bound, at the walk after the finish and not a sweep later,
+// and a launch's record the runtime cannot read keeps no round of the issue from opening or
+// being decided.
 func (s *supervision) finishStanding(ctx context.Context, f standingRecords) bool {
 	started := time.Now().UTC()
 	defer func() {
@@ -712,15 +726,17 @@ func (s *supervision) finishStanding(ctx context.Context, f standingRecords) boo
 			decideFinish(decided, went, keys, targetDecided{finished: ended}, finish)
 		}
 	}
-	return s.issueRecordsCleared(ctx, f.issue)
+	return !s.openRoundRecordStands(ctx, f.issue)
 }
 
-// issueRecordsCleared is whether no record of a replacement of the issue's pod stands in the store
-// (store.Store.PodReplacements). A store that cannot be read answers false, and the issue waits
-// for the next walk.
-func (s *supervision) issueRecordsCleared(ctx context.Context, issue string) bool {
+// openRoundRecordStands is whether a record of a replacement of the issue's pod of a round that is
+// not over (roundOver) still stands in the store (store.Store.PodReplacements). It reads the
+// claims as the walk reads them (sweepClaims), live claims alone, so a retired claim that still
+// records a round holds the issue here no more than at the walk. A read that fails answers true,
+// and the issue waits for the next walk.
+func (s *supervision) openRoundRecordStands(ctx context.Context, issue string) bool {
 	if ctx.Err() != nil {
-		return false
+		return true
 	}
 	standing, err := s.supervisor.store.PodReplacements(ctx, s.plan.project)
 	if err != nil {
@@ -728,9 +744,31 @@ func (s *supervision) issueRecordsCleared(ctx context.Context, issue string) boo
 			s.log.Error("supervise: read whether a record of a replacement of the issue's pod still stands; the issue waits for the next walk",
 				"issue", issue, "error", err)
 		}
+		return true
+	}
+	claims, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("supervise: read the claims to weigh the records of the issue's pod's replacements; the issue waits for the next walk",
+				"issue", issue, "error", err)
+		}
+		return true
+	}
+	group := claimsOf(claims, issue)
+	return slices.ContainsFunc(standing, func(r store.PodReplacement) bool {
+		return r.Issue == issue && s.holdsItsRound(r, group)
+	})
+}
+
+// holdsItsRound is whether r is the record of a round of its issue that is not over (roundOver,
+// over claims, the issue's): the one record that holds the issue's rounds while it stands. A
+// record of no round, of a round that is over, or that this daemon cannot read holds nothing.
+func (s *supervision) holdsItsRound(r store.PodReplacement, claims []supervise.Claim) bool {
+	var rec replacementRecord
+	if err := json.Unmarshal(r.Record, &rec); err != nil || rec.Round == "" {
 		return false
 	}
-	return !slices.ContainsFunc(standing, func(r store.PodReplacement) bool { return r.Issue == issue })
+	return !s.roundOver(r.Issue, claims, rec.Round)
 }
 
 // sweepOrder is standing, which the store reads oldest first, in the order the sweep decides it

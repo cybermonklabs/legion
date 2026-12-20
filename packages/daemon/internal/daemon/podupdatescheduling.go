@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"time"
 
@@ -21,9 +22,10 @@ import (
 // Both passes share this flow and the controller's walk turn, preserving queued-ask deduplication.
 // Each issue's standing replacement records that the walk hands on (standingReplacements), and
 // each replacement it decides, run on a goroutine of their own, registered active until they
-// return, so no read of the API server holds a pass. A finish that leaves no record of its issue
-// standing asks for a walk at once (rewalk), outside the alternation, so the issue is decided
-// right after its records are, as when the walk finished them itself before its issues.
+// return, so no read of the API server holds a pass. A finish that leaves no record of an open
+// round of its issue standing asks for a walk at once (rewalk), outside the alternation, so the
+// issue is decided right after its records are, as when the walk finished them itself before its
+// issues.
 func (s *supervision) schedulePodUpdates(ctx context.Context) {
 	tick := time.NewTicker(s.plan.orphanSweep / 2)
 	defer tick.Stop()
@@ -43,7 +45,7 @@ func (s *supervision) schedulePodUpdates(ctx context.Context) {
 
 // podUpdatePass is one pass of the scheduler (schedulePodUpdates): the full walk and the dispatch
 // of what it hands on where full is set, else the ask-only pass. A finish it dispatches that
-// clears its issue sends on rewalk.
+// leaves no record of an open round of its issue standing sends on rewalk.
 func (s *supervision) podUpdatePass(ctx context.Context, full bool, rewalk chan<- struct{}) {
 	started := time.Now().UTC()
 	claims, err := s.sweepClaims(ctx)
@@ -106,11 +108,22 @@ func (s *supervision) podUpdatePass(ctx context.Context, full bool, rewalk chan<
 }
 
 // finishStandingActive is the finish of one issue's standing records (finishStanding) under the
-// registration the walk made for it, which it ends before it answers whether the finish cleared
-// the issue.
+// registration the walk made for it. Where no record of an open round of the issue stands after
+// it, it marks the issue for the next walk (standingReplacements) in the same step that ends the
+// registration, so a walk reads the issue as active or as marked, never as neither, and answers
+// true.
 func (s *supervision) finishStandingActive(ctx context.Context, f standingRecords) bool {
-	defer s.endPodReplacement(f.issue)
-	return s.finishStanding(ctx, f)
+	decidable := s.finishStanding(ctx, f)
+	s.podUpdateActiveMu.Lock()
+	defer s.podUpdateActiveMu.Unlock()
+	delete(s.podUpdateActive, f.issue)
+	if decidable {
+		if s.podUpdateFinished == nil {
+			s.podUpdateFinished = make(map[string]bool)
+		}
+		s.podUpdateFinished[f.issue] = true
+	}
+	return decidable
 }
 
 func (s *supervision) settlePodUpdateAsks(ctx context.Context, claims []supervise.Claim) {
@@ -195,6 +208,20 @@ func (s *supervision) activePodReplacements() map[string]bool {
 		active[issue] = true
 	}
 	return active
+}
+
+// takePodReplacementMarks answers, in one read, the issues with an operation in flight and the
+// issues a finish marked since the last walk (finishStandingActive), and clears the marks: each
+// mark is one walk's.
+func (s *supervision) takePodReplacementMarks() (active, finished map[string]bool) {
+	s.podUpdateActiveMu.Lock()
+	defer s.podUpdateActiveMu.Unlock()
+	active, finished = maps.Clone(s.podUpdateActive), s.podUpdateFinished
+	s.podUpdateFinished = nil
+	if active == nil {
+		active = map[string]bool{}
+	}
+	return active, finished
 }
 
 func (s *supervision) activePodReplacementCount() int {

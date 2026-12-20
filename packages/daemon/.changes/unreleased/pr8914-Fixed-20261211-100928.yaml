@@ -8,13 +8,16 @@ body: |-
   records are being finished the walk decides nothing of it and the controller's request opens no
   round over it: `issues/pod-update` answers 409 POD_CHANGING then, where it used to wait for the
   walk and could answer 503 POD_UPDATE_BUSY (daemon API contract entry 20261219102541,
-  pod-changing-while-records-finish). A finish that leaves none of its issue's records standing has
-  the scheduler walk again at once, so a round whose failed call took nothing is retried, and told
-  to the controller past its bound, without waiting a sweep. Active operations keep their durable
-  records protected from recovery through completion and round-end posts. Existing holds, pause
-  clocks, opening limits and runtime last-word checks remain in force. Structured enqueue,
-  decision, completed-pass step, replacement-operation and standing-records finish logs distinguish
-  the two-minute enqueue and effective-bound decision deadlines from later replacement completion.
+  pod-changing-while-records-finish). A finish that leaves no record of an open round of its issue
+  standing has the scheduler walk again at once, and that walk decides the issue, so a round whose
+  failed call took nothing is retried, and told to the controller past its bound, without waiting
+  a sweep; a launch's record, or the record of a round that is over, that the runtime cannot read
+  keeps no round of the issue from opening or being decided at its bound. Active operations keep
+  their durable records protected from recovery through completion and round-end posts. Existing
+  holds, pause clocks, opening limits and runtime last-word checks remain in force. Structured
+  enqueue, decision, completed-pass step, replacement-operation and standing-records finish logs
+  distinguish the two-minute enqueue and effective-bound decision deadlines from later replacement
+  completion.
 time: 2026-12-11T10:09:28Z
 custom:
     Issue: pr8914

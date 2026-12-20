@@ -430,3 +430,97 @@ func TestPodUpdateSchedulerWalksAgainOnceAFinishClearsItsIssue(t *testing.T) {
 		t.Fatalf("the passes ran %v, want the walk that handed the record on followed at once by another walk", modes)
 	}
 }
+
+// uncertainActRuntime reads every act as one it cannot say was made, as the sandbox runtime reads
+// a volume act while that Sandbox stands Suspended, so every record it is asked about stands.
+type uncertainActRuntime struct{ *fake.Runtime }
+
+func (r *uncertainActRuntime) ReadAct(ctx context.Context, _ string, _ runtime.RecordedAct, decide func(context.Context, runtime.ActState) error) error {
+	return decide(ctx, runtime.ActUncertain)
+}
+
+// failedActReadRuntime fails every read of an act, as the sandbox runtime does where the API
+// server refuses its read, so every record it is asked about stands.
+type failedActReadRuntime struct{ *fake.Runtime }
+
+func (r *failedActReadRuntime) ReadAct(context.Context, string, runtime.RecordedAct, func(context.Context, runtime.ActState) error) error {
+	return errors.New("the API server refused the read of an earlier launch's act")
+}
+
+// standLaunchRecord writes an earlier launch's record of its replacement of the issue's Sandbox and
+// volume, a record of no round, and has the runtime read every act through read from then on.
+func standLaunchRecord(rig *podUpdateRig, read func(*fake.Runtime) runtime.Runtime) {
+	rig.t.Helper()
+	if err := rig.s.recordLaunchTakes(rig.ctx, volumeResetTaken(rig, "earlier-launch-record", "")); err != nil {
+		rig.t.Fatalf("record the launch's replacement of the Sandbox and its volume: %v", err)
+	}
+	rig.s.runtime = read(rig.rt)
+}
+
+func readsUncertain(rt *fake.Runtime) runtime.Runtime { return &uncertainActRuntime{rt} }
+func readsFailing(rt *fake.Runtime) runtime.Runtime   { return &failedActReadRuntime{rt} }
+
+// A standing record that is not the record of an open round holds its issue only while its finish
+// runs: while an earlier launch's record, of no round, stands at every walk, a drift opens the
+// issue's round and the round is replaced at its bound.
+func TestPodUpdateAStandingLaunchRecordHoldsNoRound(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	standLaunchRecord(rig, readsUncertain)
+	rig.drifts(podUpdateDrift)
+	for range 3 {
+		rig.tick()
+	}
+	rig.settleAll()
+	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != podUpdateRound {
+		t.Fatalf("after 3 walks the implementer records round %q, want %q: the launch's standing record held the issue's round from opening", c.UpdateRound, podUpdateRound)
+	}
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	for range 3 {
+		rig.tick()
+	}
+	if len(rig.replacements()) == 0 {
+		t.Fatalf("no replacement 3 walks after the bound; records standing: %d", rig.replacementRecords())
+	}
+}
+
+// An earlier launch's record whose every act read fails holds no round that was open before it came
+// past that round's bound.
+func TestPodUpdateAStandingLaunchRecordWhoseReadFailsHoldsNoOpenRoundPastItsBound(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+	standLaunchRecord(rig, readsFailing)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	for range 3 {
+		rig.tick()
+	}
+	if len(rig.replacements()) == 0 {
+		t.Fatalf("the open round was not replaced after its bound and three walks; only an earlier launch record's act reads failed; standing records=%d round=%q",
+			rig.replacementRecords(), rig.claimOf(claim.RoleImplementer).UpdateRound)
+	}
+}
+
+// After a finish that leaves only such a record standing, the controller's request opens the
+// issue's round, and the walk decides that round at its bound.
+func TestPodUpdateTheControllerAsksForBesideAStandingLaunchRecordIsDecidedAtTheBound(t *testing.T) {
+	t.Parallel()
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
+	standLaunchRecord(rig, readsFailing)
+	rig.tick()
+	if records := rig.replacementRecords(); records != 1 {
+		t.Fatalf("the store holds %d records after the finish, want the launch's one standing", records)
+	}
+	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+	route.answered(podUpdateIssue, requestedRound)
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.clock.advance(podUpdateGrace + time.Minute)
+	for range 3 {
+		rig.tick()
+	}
+	if len(rig.replacements()) == 0 {
+		t.Fatalf("no replacement 3 walks after the bound of the round the controller asked for; records standing: %d", rig.replacementRecords())
+	}
+}
