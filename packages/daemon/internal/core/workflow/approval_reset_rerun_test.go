@@ -7,14 +7,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
-// A reset of the approval while a step runs again in place at the merge (Main's rulings of
-// 2026-12-20 06:16Z and 07:2xZ on the stall CHECK's S3OnMain found). The reset withdraws each owed
-// or held start at a rerun place and owes the first of the joined reruns (joinReruns), whether or
-// not that place moved; a run already in flight at that first place is its one start, so nothing new
-// is owed there. A report of a run in flight at a later place is judged by the existing rules: taken
-// as not current (rule 10, step.go), spent, moving no decision. Each case drives task a of the
-// default steps' line (planner, implementer, tester 3, reviewer 4, retro, merge 6) at its merge
-// through Step, event by event, from abAtMerge.
+// A reset of the approval, or a new commit, while a step runs again in place at the merge (Main's
+// rulings of 2026-12-20 06:16Z, 07:2xZ and 07:4xZ). The reset withdraws each owed or held start at
+// a rerun place and owes the first of the joined reruns (joinReruns), whether or not that place
+// moved. A run's report counts only for the commit that run reviewed: on a new commit, whatever
+// brought it (an approval reset, or a new commit while the approval already reads no), a run in
+// flight at the first rerun place reviewed the old commit, so a new start is owed there and its
+// report is refused, unspent; with no new commit that run reviewed the commit that stands and is
+// the place's one start. A report of a run in flight at a later place is taken as not current (rule
+// 10, step.go), spent, moving no decision. Each case drives task a of the default steps' line
+// (planner, implementer, tester 3, reviewer 4, retro, merge 6) at its merge through Step, event by
+// event, from abAtMerge.
 
 // rrStep applies e to s and fails the test where the step refused it.
 func rrStep(t *testing.T, s State, e Event) (State, []Effect) {
