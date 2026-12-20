@@ -384,7 +384,7 @@ func errorsPage(root string, a *api) (string, error) {
 	if err := checkExitCodes(root, exitCodes); err != nil {
 		return "", err
 	}
-	b.WriteString("\n## agent-secrets exit codes\n\n`agent-secrets` exits 0 when it is done and 1 when it failed; these are the other codes it exits with.\n\n| Exit code | Meaning |\n| --- | --- |\n")
+	b.WriteString("\n## agent-secrets exit codes\n\n`agent-secrets` exits 0 when it is done and 1 when it failed; these are the other codes it exits with. Once the real gh has run, `agent-secrets gh` exits with gh's own status, or 128+n where signal n ended gh.\n\n| Exit code | Meaning |\n| --- | --- |\n")
 	for _, c := range exitCodes {
 		fmt.Fprintf(&b, "| %s | %s |\n", c.value, cell(capitalize(c.doc)))
 	}

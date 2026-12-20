@@ -37,7 +37,8 @@
 //	agent-secrets whoami [--json]
 //	agent-secrets sign --method M --url U [--enrollment E]
 //	agent-secrets secret list|show|create|set|retag|delete|restore ...
-//	agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... -- <command> [args...]
+//	agent-secrets gh [--profiles NAME[,NAME]...] [--target ACCOUNT[/REPOSITORY]]... --real-gh PATH --gh-path PATH -- <gh args>
+//	agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... [--replaces GRANT] -- <command> [args...]
 //
 // Environment: AGENT_SECRETS_URL (the broker's base URL). Every session-authenticated subcommand
 // takes this process's broker identity from the first of four sources that has one (chain.go):
@@ -119,18 +120,19 @@ import (
 )
 
 // Exit codes beyond 0 and 1 use BSD sysexits.h values where applicable. Every value returned by
-// this command is listed here so broker-refgen can document it.
+// this command is listed here so broker-refgen can document it, but for the status the real gh
+// ended with, which agent-secrets gh exits with (ghStatus).
 const (
 	exitUsageError   = 2   // usage error: a flag, argument, token file, or required environment value is invalid
 	exitPending      = 75  // request still waiting for a person or for the model judge, or its status could not be read when --wait ran out
 	exitRenewRefused = 76  // renew reached a refusal in terminalRenewal; the worker shim must not restart it
 	exitDenied       = 77  // request denied
-	exitCannotRun    = 126 // register --exec command exists but could not run
-	exitNotFound     = 127 // register --exec command was not found
-	exitHangup       = 129 // secret prompt received SIGHUP
-	exitInterrupted  = 130 // secret prompt received SIGINT
-	exitQuit         = 131 // secret prompt received SIGQUIT
-	exitTerminated   = 143 // secret prompt received SIGTERM
+	exitCannotRun    = 126 // register --exec command, or gh's --real-gh, exists but could not run
+	exitNotFound     = 127 // register --exec command, or gh's --real-gh, was not found
+	exitHangup       = 129 // secret prompt, or gh's pause before it runs a read again, received SIGHUP
+	exitInterrupted  = 130 // secret prompt, or gh's pause before it runs a read again, received SIGINT
+	exitQuit         = 131 // secret prompt, or gh's pause before it runs a read again, received SIGQUIT
+	exitTerminated   = 143 // secret prompt, or gh's pause before it runs a read again, received SIGTERM
 )
 
 // command is one form of agent-secrets, as usage lists it and its own -h describes it.
@@ -187,6 +189,8 @@ var commands = []command{
 		"Print this session's enrollment as the broker's JSON, as self --json does."},
 	{"sign", "agent-secrets sign --method M --url U [--enrollment E]",
 		"Print the proof this session would sign for one broker call, without making the call."},
+	{"gh", "agent-secrets gh [--profiles NAME[,NAME]...] [--target ACCOUNT[/REPOSITORY]]... --real-gh PATH --gh-path PATH -- <gh args>",
+		"Run the real gh through cipher's airlock. The session holds one grant of the routed\nGitHub profiles (default CIPHER_GH_PROFILES; targets CIPHER_GH_TARGETS), released for 12\nhours, kept in the key dir, read live again at most once a minute and renewed (--replaces)\nonce under 4 hours are left, or 5 minutes after an ask got no successor. gh runs with the\ngrant's placeholder as GH_TOKEN, the airlock as HTTPS_PROXY, its trust bundle as\nSSL_CERT_FILE and --gh-path as GH_PATH; git it starts goes to github.com directly. A\ncaller's own GH_TOKEN or GITHUB_TOKEN is kept: its own airlock run's placeholder with only\nthe proxy's user changed, a GitHub token (ghs_, ghp_, gho_, ghu_, github_pat_) as it is;\nany other value exits 2. auth verbs run untouched, but auth git-credential under any\nplaceholder answers quit=1. With stdout or stderr a terminal it execs gh; otherwise it\nhands gh each SIGINT, SIGTERM, SIGHUP and SIGQUIT, exits with gh's status, and runs a\nread once more where the airlock refused gh's connection before gh wrote anything. In a\njj workspace, gh pr gets the bookmark on @. A --real-gh holding knives-gh-shim in its\nfirst 512 bytes is refused. With no broker, gh does not run."},
 	{"", "agent-secrets NAME[=VARIABLE]... [--reason TEXT] [--wait DURATION] [--ttl DURATION] [--target ACCOUNT[/REPOSITORY]]... [--replaces GRANT] -- <command> [args...]",
 		"Request secrets, wait up to --wait (default 30m) for a person to decide, and run <command>\nwith each granted secret in its environment; nothing runs unless all are granted. For a\nsecret behind the airlock, its placeholder goes in each variable its kind declares and in\nthe variable of its own name where that name is a shell name; an AWS key pair fills\nAWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, with a session slot, AWS_SESSION_TOKEN from\nits slots. An AWS key pair takes no =VARIABLE. NAME=VARIABLE moves a value, or the\nplaceholder of a kind that declares at most one variable, into VARIABLE alone. Inherited\nvalues of granted names, their kinds' variables, an AWS pair's three and any VARIABLE\nare dropped. A form this run cannot carry out — a malformed or repeated name, two secrets\nof one kind, two names claiming or filling one variable, a dotted name of no kind without\n=VARIABLE, =VARIABLE on a kind of more than one variable or an AWS pair, two GitHub names,\nor a variable this run sets or keeps — exits 2 before the request (from the arguments and\nGET /v1/settings) or after the release and before <command> starts. Behind the airlock, git\nalso gets GIT_CONFIG_* pairs after any inherited pairs: the run's proxy for each bound\nhost, and for a GitHub grant a credential helper that answers the run's placeholder. One\nline on stderr names those secrets and the broker and store they came from, never a value.\nA name a person must approve needs --reason; with none the whole request is denied. The\ngrant lasts --ttl, or 15 minutes when any secret is human tier and 12 hours otherwise\n(until this session ends when every secret is tagged default-grant=session). The release\nnames <command>'s first 32 arguments, each cut to 256 bytes, and this call's --reason to the\nbroker, which logs them with the reason of the request the grant came of, each value of 8 bytes\nor more the release hands out and each credential of a known shape replaced by [redacted]. Any\nother secret on the command line, a shorter value among them, is logged as typed: pass secrets\nin the environment, never as arguments.\nWhile a request for one of the names already waits for a decision, the run asks nothing and\nwaits on it within --wait: its decision is this run's where this sign-in's note of it names\nthe same names and --target, whatever --ttl it asked, and otherwise the run asks once it is\ndecided.\n<command> holds the grant it runs under: its id in CIPHER_GRANT_ID and its end in\nCIPHER_GRANT_EXPIRES_AT, RFC 3339, empty for a grant that lasts until this session ends;\nno NAME=VARIABLE may name either. --replaces asks for a successor of GRANT, as request\n--replaces does, and runs <command> under it: GRANT is a live grant of this session's own\nof these names, --ttl and --target, and the successor ends later.\n--target narrows the one NAME's GitHub profile to ACCOUNT, or to ACCOUNT/REPOSITORY,\ngiven once for each repository of one account, at most 100 times. It never widens the\nprofile; a run of two NAMEs with a target, or targets of two accounts, exits 2 and sends\nnothing. A GitHub profile's NAME holds the JSON object of installations the release\nmakes, or one token where the profile says \"value\": \"token\". GitHub answers 401 to the\nobject sent as a token, so <command> reads one account's token out of it, keyed by the\nlogin as GitHub writes it. For a login the object does not hold, jq -r alone prints\nnull and exits 0, and GitHub answers 401 to that too, so the command stops on jq -e:\n  sh -c 'token=$(printf %s \"$NAME\" | jq -er \".installations[\\\"ACCOUNT\\\"].token\") ||\n    { echo \"no token for ACCOUNT\" >&2; exit 1; }; GH_TOKEN=$token gh ...'\nNever echo $NAME to see its shape: that writes a live token into the caller's logs or\ntranscript. One line on stderr names for each account of a GitHub profile the permissions\nits token leaves out, since the installation does not hold them."},
 }
@@ -327,6 +331,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return cmdIdentity(clock.Real(), args[1:], stdout, stderr)
 	case "secret":
 		return cmdSecret(args[1:], stdout, stderr)
+	case "gh":
+		return cmdGh(args[1:], stdout, stderr)
 	default:
 		return cmdExec(args, stdout, stderr)
 	}

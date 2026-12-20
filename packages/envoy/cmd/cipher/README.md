@@ -422,6 +422,67 @@ broker's network's, whose cluster ranges the proxy refuses: without the entry, `
 grant gets `Forbidden`. See
 [`ci-results.md`](../../../envoy-client/docs/ci-results.md) for the job and broker settings.
 
+## gh through cipher: `agent-secrets gh`
+
+```sh
+agent-secrets gh [--profiles NAME[,NAME]...] [--target ACCOUNT[/REPOSITORY]]... --real-gh PATH --gh-path PATH -- <gh args>
+```
+
+A machine's own gh layer (the dotfiles `shims/gh` on boxes and hosts, `legion gh` in pods) runs this
+step with the real gh. The step runs that gh through cipher's airlock. Cipher reads the repository of
+each request and uses the one secret whose policy serves it, so the step chooses no owner, no
+installation and no token. It keeps no cache and no record of its own, and it has no direct path to
+GitHub: if the broker cannot be reached, gh does not run.
+
+- **One grant per session.** The step holds one grant of the routed profiles that `--profiles`
+  names, else `CIPHER_GH_PROFILES` (comma-separated), narrowed by `--target`, else
+  `CIPHER_GH_TARGETS`. It asks for 12 hours and keeps the release in `held/<NAMES>.json` under the
+  key dir (`AGENT_SECRETS_KEY_DIR`, else `$XDG_RUNTIME_DIR/agent-secrets`): the sorted names joined
+  by `+`, mode 0600, in a directory of mode 0700. Calls that start together take a flock on
+  `<NAMES>.lock` and release the grant once. A call reads the broker again at most once a minute to
+  check that the grant is still live. When the grant was ended, the next call releases a new one.
+  When less than 4 hours are left, a call asks for a successor with `--replaces`, so a watch that
+  started under the old grant keeps its placeholder until that grant ends. When an ask gets no
+  successor (`SUCCESSOR_NOT_LATER`, an error, or a successor waiting for a person), no call asks
+  again for 5 minutes, and no call runs under a grant whose end has passed. The file records the
+  enrollment, so the sessions of a box or of one sign-in share one release; the sessions of a
+  helper, which name no enrollment here, share one too.
+- **What gh runs with.** `GH_TOKEN` is the grant's placeholder (its proxy password).
+  `HTTPS_PROXY` and `https_proxy` are the airlock, with the user
+  `agent-secrets+<session>+<machine>+<invocation>` (`cipheraddr.AirlockProxyUserFor`), so cipher's
+  line for each call names who made it. `SSL_CERT_FILE` is the trust bundle when the machine's own
+  trust does not reach the proxy. The release records the airlock's CA certificate, and each call
+  writes the bundle under its own runtime or temporary directory, as the exec form does, so a
+  session whose directory differs, or a restart that empties it, never leaves gh a bundle that is
+  gone. `NO_PROXY` and `no_proxy` keep every bound host on the proxy and send
+  `codeload.github.com`, `.githubusercontent.com` and `.blob.core.windows.net` direct. They never
+  hold `github.com`: Go reads that entry as `github.com` and every name under it. `GH_PATH` is
+  `--gh-path`. `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GH_HOST` and `ALL_PROXY` are removed.
+- **git stays direct.** After the caller's `GIT_CONFIG_*` pairs, the step sets
+  `http.https://github.com/.proxy` to empty, so the git that gh starts goes to github.com directly,
+  with the credential that gh's own helper (`"$GH_PATH" auth git-credential`) gets from the machine.
+- **A caller's own token.** When `GH_TOKEN` (else `GITHUB_TOKEN`) is the placeholder of the
+  caller's own airlock run (`HTTPS_PROXY` names the airlock and its password is that token), the
+  step keeps the token and the proxy and changes only the proxy's user. When it is a GitHub token
+  (`ghs_`, `ghp_`, `gho_`, `ghu_`, `github_pat_`), the step runs gh with the environment as it is.
+  Any other value is refused by its variable's name (exit 2), and nothing runs.
+- **auth verbs** run with the caller's environment as it is. The one exception is
+  `auth git-credential` when the token is a placeholder, of the airlock proxy the caller runs under
+  or in the broker's placeholder shape: the step answers `quit=1` and exits 1, because git would
+  send the placeholder to github.com.
+- **Terminal or not.** When stdout or stderr is a terminal, the step execs gh. Otherwise it stays
+  gh's parent. It forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT to gh and exits with gh's status
+  (128+n when signal n ended gh). A read (`api` with GET only and no `-f`, `-F` or `--input`;
+  `view`, `list`, `status`, `diff`, `checks`, `watch`; not `download`) runs once more, after one
+  second, when gh failed, wrote nothing to stdout, and its stderr shows that the proxy refused or
+  reset its connection (`proxyconnect`).
+- **jj.** In a jj workspace, `gh pr create` with no `--head` gets `--head <bookmark on @>`, and a
+  `gh pr` subcommand that takes a pull request and got none gets the bookmark as its first
+  positional. The git that gh starts answers reads of the current branch with the bookmark, through
+  a wrapper in `gh-jj/git` under the key dir. This step is carried from knives gh.
+- A `--real-gh` whose first 512 bytes hold `knives-gh-shim` is refused (exit 2): it is the shim, and
+  running it again would loop.
+
 ## Install
 
 Each `legion-envoy-v*` release of this repository ships the client. The release tag names the Envoy

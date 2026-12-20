@@ -54,6 +54,65 @@ func dispatch() int {
 	}
 }
 
+// TestGhStatusIsThePassThroughExit: agent-secrets gh exits with the status the real gh ended with,
+// so ghStatus may return any int, and a function may return a call of it. The same body under
+// another name is refused (the control), and a caller's own literal beside the call still is.
+func TestGhStatusIsThePassThroughExit(t *testing.T) {
+	const source = `package main
+import "os"
+func ghStatus(state *os.ProcessState) int { return 128 + state.ExitCode() }
+func runGh(state *os.ProcessState) int {
+	if state == nil {
+		return 0
+	}
+	return ghStatus(state)
+}
+`
+	for _, tc := range []struct{ name, before, after, want string }{
+		{"gh's status", "", "", ""},
+		{"another name", "ghStatus", "childStatus", "exit code 128 + state.ExitCode()"},
+		{"a literal beside it", "return 0", "return 17", "exit code 17"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, cliDir)
+			if err := os.MkdirAll(dir, 0755); err != nil {
+				t.Fatal(err)
+			}
+			text := source
+			if tc.before != "" {
+				text = strings.ReplaceAll(text, tc.before, tc.after)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err := checkExitCodes(root, nil)
+			if tc.want == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// TestTheCLIsExitCodesAreTheDocumentedOnes: checkExitCodes passes over the CLI's own source, as the
+// docs build reads it, with the exit constants docConsts reads there.
+func TestTheCLIsExitCodesAreTheDocumentedOnes(t *testing.T) {
+	codes, err := docConsts(repoRoot(), cliDir, "exit")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(codes) == 0 {
+		t.Fatal("docConsts read no exit constant in the CLI's source: the check below would see none")
+	}
+	if err := checkExitCodes(repoRoot(), codes); err != nil {
+		t.Fatalf("the CLI's source is refused:\n%v", err)
+	}
+}
+
 // TestAStorePackageCallsNoExit: checkExitCodes parses every non-test package under
 // internal/cipher/secretstore and refuses an os.Exit there, naming its file, since a store's code
 // runs inside agent-secrets and cipherd alike and an exit code from it is none the error page

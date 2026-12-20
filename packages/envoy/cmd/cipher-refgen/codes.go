@@ -64,10 +64,17 @@ func checkHelperRefusals(root string, codes []docConst) error {
 	return refusedAt(problems)
 }
 
+// passThroughExit names the CLI's function whose returns are another program's status, which
+// agent-secrets exits with whatever it is: ghStatus, the status the real gh ended with under
+// agent-secrets gh. Its body is not checked, and a call of it is allowed like any exit function's;
+// the error page says the form exits with gh's status.
+const passThroughExit = "ghStatus"
+
 // checkExitCodes refuses an agent-secrets exit code the error page cannot list: every function in
 // the CLI's package that returns one int, which is what run and each command it dispatches to
 // return as the process's exit code, may return only 0, 1, one of the documented exit constants in
 // codes, or what another such function returns; so may os.Exit be called only with one of those.
+// passThroughExit's own returns are the one exception.
 func checkExitCodes(root string, codes []docConst) error {
 	src, err := parseDir(root, cliDir)
 	if err != nil {
@@ -144,7 +151,7 @@ func checkExitCodes(root string, codes []docConst) error {
 			if !ok || fn.Body == nil {
 				continue
 			}
-			if fn.Recv == nil && returnsInt(fn.Type) {
+			if fn.Recv == nil && returnsInt(fn.Type) && fn.Name.Name != passThroughExit {
 				checkBody(fn.Body)
 			}
 		}

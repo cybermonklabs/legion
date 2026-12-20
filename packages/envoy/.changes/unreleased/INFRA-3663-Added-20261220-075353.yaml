@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  `agent-secrets gh --real-gh PATH --gh-path PATH -- <gh args>` runs the real gh through cipher's
+  airlock, as the one step every machine's gh layer runs. The session holds one grant of the
+  routed GitHub profiles that `--profiles` or `CIPHER_GH_PROFILES` names (targets: `--target` or
+  `CIPHER_GH_TARGETS`). The grant is asked for 12 hours, kept in `held/` under the key dir (mode
+  0600), read live again at most once a minute, and replaced with `--replaces` once under 4 hours
+  are left; after an ask that gets no successor no call asks again for 5 minutes, and no call runs
+  under a grant whose end has passed. gh runs with the grant's placeholder as `GH_TOKEN`, the
+  airlock as `HTTPS_PROXY`, its user
+  `agent-secrets+<session>+<machine>+<invocation>`, its trust bundle as `SSL_CERT_FILE`, and
+  `GH_PATH`; the git that gh starts goes to github.com directly. A caller's own airlock
+  placeholder is kept with only the proxy's user changed, a caller's own GitHub token (`ghs_`,
+  `ghp_`, `gho_`, `ghu_`, `github_pat_`) is kept as it is, and any other `GH_TOKEN` or
+  `GITHUB_TOKEN` is refused by name, exit 2. The `auth` verbs run untouched, except that
+  `auth git-credential` under any placeholder answers `quit=1` and exits 1. At a terminal the step
+  execs gh; otherwise it forwards SIGINT, SIGTERM, SIGHUP and SIGQUIT, exits with gh's status, and
+  runs a read once more when the airlock refused gh's connection before gh wrote anything. In a jj
+  workspace, `gh pr` gets the bookmark on `@`, as knives gh did. A `--real-gh` whose first 512
+  bytes hold `knives-gh-shim` is refused, exit 2. With no broker, gh does not run.
+  `cipheraddr.AirlockProxyUserFor` and `AirlockProxyCaller` write and read that proxy user, and
+  `NamesAirlockProxy` knows it as the airlock's.
+time: 2026-12-20T07:53:53Z
+custom:
+  Issue: INFRA-3663
