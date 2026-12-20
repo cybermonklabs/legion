@@ -47,9 +47,16 @@ import { htmlOccurrences } from "./trees";
 
 /** A reference target for each form ask's question tree. */
 function questionReferences(asks: readonly SeededAsk[]): ReferenceTarget[] {
-  return asks
-    .filter(({ fixture }) => isForm(fixture))
-    .map(({ id }) => ({ atom: formAtom, field: "question_tree", id, url: /^\/api\/v1\// }));
+  // SCRATCH Medium-2 control (INFRA-6469): the first form ask gets a field the answer lacks, so
+  // the reference takes nothing out of its question. The old total-count guard passed; the new
+  // per-case guard must fail.
+  const forms = asks.filter(({ fixture }) => isForm(fixture));
+  return forms.map(({ id }, index) => ({
+    atom: formAtom,
+    field: index === 0 ? "question_tree_x" : "question_tree",
+    id,
+    url: /^\/api\/v1\//,
+  }));
 }
 
 /** The ask rows: each ask drawn by `read` on the head from its real answers (with its inputs
