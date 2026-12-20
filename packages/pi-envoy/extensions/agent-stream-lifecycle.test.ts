@@ -2451,40 +2451,48 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
 
   // A wake turn's start frame names the call that first spawned the subagent
   // (`task/executor.ts:3612-3626`), which a later serving of the session never saw start, and the
-  // subagent's own file, beside the session's.
-  test("a worker child's wake frame in a later serving of its session starts a later run of it", async () => {
-    const host = await omp("wake-later", "ses_lc_wl1");
-    let seen: unknown;
-    try {
-      await host.main.hook("session_start");
-      await spawn(host, "T", ["W"]);
-      lifecycle(host, "W", "completed", "T");
-      await host.main.jobsEnded([deliveredTask("W", "completed", 1)]);
-      await host.main.hook("session_before_switch", { reason: "new" });
-      host.current = "ses_lc_wl2";
-      host.live = "ses_lc_wl2";
-      await host.main.hook("session_switch", {
-        previousSessionFile: host.fileOf("ses_lc_wl1"),
-        reason: "new",
-      });
-      await host.main.hook("session_before_switch", {
-        reason: "resume",
-        targetSessionFile: host.fileOf("ses_lc_wl1"),
-      });
-      host.current = "ses_lc_wl1";
-      host.live = "ses_lc_wl1";
-      await host.main.hook("session_switch", {
-        previousSessionFile: host.fileOf("ses_lc_wl2"),
-        reason: "resume",
-      });
-      const back = await view(host);
-      lifecycle(host, "W", "started", "T");
-      seen = [stateOf(back, "W"), stateOf(await view(host), "W")];
-    } finally {
-      await stop(host);
+  // subagent's own file, beside the session's. A viewer that watched the session all along keeps
+  // its view, which counted the subagent's earlier runs.
+  test.each([
+    ["a viewer kept the session's view", true],
+    ["the session's view went", false],
+  ] as const)(
+    "a worker child's wake frame in a later serving of its session starts a later run of it, where %s",
+    async (_name, watched) => {
+      const host = await omp(`wake-later-${watched}`, "ses_lc_wl1");
+      let seen: unknown;
+      try {
+        await host.main.hook("session_start");
+        if (watched) await replay(host);
+        await spawn(host, "T", ["W"]);
+        lifecycle(host, "W", "completed", "T");
+        await host.main.jobsEnded([deliveredTask("W", "completed", 1)]);
+        await host.main.hook("session_before_switch", { reason: "new" });
+        host.current = "ses_lc_wl2";
+        host.live = "ses_lc_wl2";
+        await host.main.hook("session_switch", {
+          previousSessionFile: host.fileOf("ses_lc_wl1"),
+          reason: "new",
+        });
+        await host.main.hook("session_before_switch", {
+          reason: "resume",
+          targetSessionFile: host.fileOf("ses_lc_wl1"),
+        });
+        host.current = "ses_lc_wl1";
+        host.live = "ses_lc_wl1";
+        await host.main.hook("session_switch", {
+          previousSessionFile: host.fileOf("ses_lc_wl2"),
+          reason: "resume",
+        });
+        const back = await view(host);
+        lifecycle(host, "W", "started", "T");
+        seen = [stateOf(back, "W"), stateOf(await view(host), "W")];
+      } finally {
+        await stop(host);
+      }
+      expect(seen).toEqual(["completed", "running"]);
     }
-    expect(seen).toEqual(["completed", "running"]);
-  });
+  );
 
   test("a run whose last reply stopped normally, and whose end frame says it failed, reads failed on its card and its call", async () => {
     const host = await omp("failed-frame", "ses_lc_failed");
@@ -4046,7 +4054,8 @@ describe("Oh My Pi's subagents, from each binding's events and the session's own
       const ends = async () => {
         const read = await until("P.L's own session read", async () => {
           const at = await view(host);
-          return card(at, "P.L")?.endedAt === undefined ? undefined : at;
+          const own = card(at, "P.L");
+          return own?.startedAt === t0 + 20 && own.endedAt !== undefined ? at : undefined;
         });
         return [card(read, "P")?.endedAt, card(read, "P.L")?.endedAt];
       };

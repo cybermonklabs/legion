@@ -69,14 +69,15 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
   Every later take-up and reader of the session the adapter starts from that first take-up keeps those ends, since a read after the take-up holds the serving process's records too; no record tells where one process's records end and the next one's begin, so a later process's take-up dates an end no record holds again, at the newest record written before it, never earlier, while an end a record holds never moves.
   An earlier process's job whose id a later job takes ends by the same rule.
   A child's own record read after its end gives the child its start where nothing did, and moves an end no record gave, a process's, to that record, since the child ran until then.
-  An end the end of a process, a take-up or the host's cancel of a job gave a child says nothing of how its run went, so an end of the child's own of any kind replaces it, and none of those ends replaces an end of the child's own.
-  A child's own last record, a reply that ended a turn, ends it so where nothing of its own ended it, but for a child whose own work still ran, since that reply paused on it.
   A run an event or a record of the runtime starts gives the child that start, after an end too, and a run that follows an end is no run its call began, so an adapter can tell the end of each; an end dated after the child's end, read before the record of the run it ends, ends that run once the run's start is read.
   The runtime's own judgment that a run an event ended `completed` failed or was stopped, read later, makes that end `failed` or `incomplete`, at its own time.
   A runtime gives the id of a live job to no other job but can give an ended job's id to a later one, so a job id names one job at a time: a job started after another call's job that held its id takes the id, the old one ended first, so every later record naming the id reads the new job; an earlier process's job read after the new one started is kept apart, and only a record dated before the new job's start reaches it.
   Both counts of the children left out stay exact past the module's bounds, except for a child the module let go of by id: neither a take-up's list nor a record of that child's end can be matched to it, so it counts as running until the end of its process.
   A resumed subagent's next run is the work of the call that resumed it, from the resume, and the call that ran it before keeps the end that run had and lists it no more, so no card under that call draws the later run.
   A result's status and end come from `AgentWork.result` on every surface: those of the work the call started, which can outlive the call's own record, else the call's own.
+
+- An end the end of a process, a take-up or the host's cancel of a job gave a child says nothing of how its run went, so an end of the child's own of any kind replaces it, and none of those ends replaces an end of the child's own.
+  A child's own last record, a reply that ended a turn, ends it so where nothing of its own ended it, but for a child whose own work still ran, since that reply paused on it.
 
 - A call with no result whose turn has ended goes out `incomplete` by one pi-shared rule (`settledCallStatus`) on every surface, so a viewer draws each call as the frames carry it.
   Each adapter feeds the rule the turn ends its runtime itself reports, in its records or in its host's own turn-end event (`turnEnded`), each a place in the conversation order rather than a time, since a frame compares it with its row's place.

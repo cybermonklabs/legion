@@ -406,7 +406,10 @@ retry's note under the same id, and one a later attempt superseded leaves the co
 the live view redraws as it redraws a branch move. A held call the release takes off the branch as
 it retries on another route stays where it was, as it does in the terminal that ran it: after a
 restart it is read from the entry the release's marker names. A replay and a restart show the same
-rows.
+rows. A subagent's own page shows the same rows, on its first page and on earlier ones, from the
+child's own records: read from its file, a retry's stamp from the record the release appends and
+a held reply the release dropped from the file's entries; read from its binding in this process,
+through that binding's own read of an entry.
 
 ## A `task` subagent
 

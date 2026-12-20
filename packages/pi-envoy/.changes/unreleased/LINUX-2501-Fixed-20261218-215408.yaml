@@ -75,7 +75,8 @@ body: |-
   last record; a subagent the move cut ends incomplete at the cut, with what it started, though a
   background task's progress comes during the move, until its own end, the abort's reply, replaces
   that end, and a heal of the session's id, or a reload of the session, keeps every subagent bound
-  before it showing its calls and its end.
+  before it showing its calls and its end. A subagent woken after the host went to another
+  session and came back shows its new run running, also to a viewer who watched all along.
 time: 2026-12-18T21:54:08Z
 custom:
     Issue: LINUX-2501

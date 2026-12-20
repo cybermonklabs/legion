@@ -8,6 +8,7 @@ body: |-
   adds no notice. When a retry settles, an attempt it recovered shows the retry's note in place of
   the error, and one a later attempt superseded leaves the view. A held call Oh My Pi drops from
   the branch as it retries on another route stays in its place, also after a reload or a restart.
+  A subagent's own page shows why a reply of the child failed, as the session's conversation does.
 time: 2026-12-20T17:00:00Z
 custom:
     Issue: LINUX-2501

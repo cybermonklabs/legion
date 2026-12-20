@@ -80,7 +80,8 @@ interface Run {
 
 interface Agent {
   readonly runs: Run[];
-  /** How many of its oldest runs were let go of. */
+  /** How many of its oldest runs were let go of, those of the earlier servings of its session
+   *  included (`Serving.earlierRuns`). */
   dropped: number;
   /** The reason the latest `before_agent_start` gave, for the run the next `agent_start` begins. */
   reason?: string;
@@ -114,6 +115,10 @@ interface Serving {
   /** The newest progress of each of the session's own `task` calls that has not returned yet. */
   readonly progress: Map<string, OmpLiveProgress>;
   readonly agents: Map<string, Agent>;
+  /** How many runs each subagent had in the earlier servings of the session this one replaced
+   *  while their facts were kept, which a view of the session kept since then has counted: this
+   *  serving numbers that subagent's runs on from there (`OmpLiveRun.index`). */
+  readonly earlierRuns: ReadonlyMap<string, number>;
   /** The subagents the session's work forgot past its limit, whose facts are let go of. */
   readonly forgotten: Set<string>;
   /** The first take-up of the session in this serving (`OmpLiveSource.takenUp`). */
@@ -667,13 +672,20 @@ export class OmpLiveRuns {
   }
 
   /** The top-level agent `main` begins serving `session` for the binding `owner`: what an
-   *  earlier serving saw starts no work of this one. */
+   *  earlier serving saw starts no work of this one, but the runs it kept of each subagent number
+   *  this serving's runs on (`Serving.earlierRuns`). */
   #begin(session: string, main: string, owner: object): Serving | undefined {
     if (session === "") return undefined;
     this.#servings += 1;
+    const earlier = this.#sessions.get(session);
+    const earlierRuns = new Map(earlier?.earlierRuns);
+    for (const [id, facts] of earlier?.agents ?? []) {
+      earlierRuns.set(id, facts.dropped + facts.runs.length);
+    }
     const serving: Serving = {
       agents: new Map(),
       calls: new Set(),
+      earlierRuns,
       forgotten: new Set(),
       key: session,
       number: this.#servings,
@@ -891,7 +903,7 @@ export class OmpLiveRuns {
     if (known !== undefined) return known;
     const made: Agent = {
       calls: new Set(),
-      dropped: 0,
+      dropped: serving.earlierRuns.get(id) ?? 0,
       progress: new Map(),
       results: new Map(),
       runs: [],

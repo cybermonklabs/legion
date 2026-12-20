@@ -5,13 +5,9 @@ import {
   agentStreamSubagentEnded,
   agentStreamSubagentToEvict,
 } from "@legion/contracts/agent-stream-tools";
+import { CallsWork, runningIn } from "./agent-work-calls";
 import { type AgentWorkOwned, type ProcessBoundary, ProcessEnds } from "./agent-work-ends";
-import {
-  OmittedByScope,
-  REMEMBERED,
-  RememberedWork,
-  readableScopes,
-} from "./agent-work-remembered";
+import { OmittedByScope, RememberedWork, readableScopes } from "./agent-work-remembered";
 import {
   type AgentWorkEnd,
   type AgentWorkState,
@@ -23,7 +19,6 @@ import {
   stateOf,
   type Work,
 } from "./agent-work-state";
-import { rememberBounded } from "./bounded-set";
 
 export type { AgentWorkOwned } from "./agent-work-ends";
 export type { AgentWorkEnd, AgentWorkState } from "./agent-work-state";
@@ -59,33 +54,6 @@ export interface AgentWorkOptions<T> {
   readonly tookUp?: (at: number, lastAt: number | undefined) => void;
 }
 
-/** The work one call started. */
-interface CallWork {
-  /** The scope of the records that started its work, as its first piece of work gives it. */
-  readonly scope: readonly string[];
-  /** How many of its children the module forgot past its limit, then let go of by id while they
-   *  had no end: counted in `runningOmitted`, and kept here, since a call with work that runs is
-   *  never let go of, so the end of their process can take them out again. */
-  forgottenRunning: number;
-  /** How many of them stand in each state, those whose id the module no longer remembers
-   *  included, since only the end of the process can end such work now. */
-  readonly counts: Record<AgentStreamSubagentState, number>;
-  /** How many of them the module still knows by id. */
-  held: number;
-  /** The latest end of each piece of its work that ended under it, by id, undefined where that
-   *  end has no known time; one that runs again is read only once it ends again. A run a later
-   *  call resumed ends under that call, so this keeps the end before it. */
-  readonly ends: Map<string, number | undefined>;
-  /** Whether work of it that the module no longer knew by id ended with the process, an end with
-   *  no known time that no id holds in `ends`. */
-  forgottenEnded: boolean;
-}
-
-/** The key of the call `toolCallId` that a resume moved the child `id` away from (`#movedAway`). */
-function movedKey(toolCallId: string, id: string): string {
-  return JSON.stringify([toolCallId, id]);
-}
-
 /**
  * The state of one session's work, derived in this one place from the lifecycle events its
  * runtime's adapter reads from the runtime's records. Work is anything that can outlive its call's
@@ -116,16 +84,12 @@ function movedKey(toolCallId: string, id: string): string {
 export class AgentWork<T> {
   readonly #kept = new Map<string, { readonly work: Work; readonly facts: T }>();
   readonly #remembered = new RememberedWork((work) => this.#released(work));
-  /** The work each call started, by the call, in the order the module first heard of each. */
-  readonly #calls = new Map<string, CallWork>();
+  /** The work each call started. */
+  readonly #calls = new CallsWork();
   /** Each call the current event changed the work of, with its status before the event. */
   readonly #touched = new Map<string, AgentStreamToolStatus | undefined>();
   /** Each call the current event moved a child's run away from (`resumed`). */
   readonly #relisted = new Set<string>();
-  /** Each call a resume moved a child's run away from, with that child (`movedKey`), the newest
-   *  `REMEMBERED`: kept apart from the call's own record, which the module lets go of past its
-   *  bound while the call's result can still be drawn. */
-  readonly #movedAway = new Set<string>();
   readonly #limit: number;
   readonly #forget: AgentWorkOptions<T>["forget"];
   readonly #callsMoved: AgentWorkOptions<T>["callsMoved"];
@@ -423,7 +387,7 @@ export class AgentWork<T> {
    * (`linked`) lists every one.
    */
   listedChildren(toolCallId: string, children: readonly string[]): string[] {
-    return children.filter((id) => !this.#movedAway.has(movedKey(toolCallId, id)));
+    return children.filter((id) => !this.#calls.movedAway(toolCallId, id));
   }
 
   /**
@@ -445,10 +409,8 @@ export class AgentWork<T> {
     ) {
       return false;
     }
-    const before = this.#calls.get(work.toolCallId);
-    if (before !== undefined) before.held -= 1;
     this.#relisted.add(work.toolCallId);
-    rememberBounded(this.#movedAway, movedKey(work.toolCallId, id), REMEMBERED);
+    this.#calls.moveAway(work.toolCallId, id);
     work.toolCallId = toolCallId;
     work.startedAt = at;
     this.#add(work);
@@ -623,7 +585,6 @@ export class AgentWork<T> {
     this.#remembered.clear();
     this.#calls.clear();
     this.#touched.clear();
-    this.#movedAway.clear();
     this.#omitted = 0;
     this.#runningOmitted = 0;
     this.#ends.clear();
@@ -638,31 +599,14 @@ export class AgentWork<T> {
    * work (one that only links children included), whose own result decides its status.
    */
   callStatus(toolCallId: string): AgentStreamToolStatus | undefined {
-    const counts = this.#calls.get(toolCallId)?.counts;
-    if (counts === undefined) return undefined;
-    if (counts.pending + counts.running > 0) return "in_progress";
-    if (counts.failed > 0) return "failed";
-    return counts.incomplete > 0 ? "incomplete" : "completed";
+    return this.#calls.status(toolCallId);
   }
 
   /** When the work the call `toolCallId` started ended, once all of it has: the newest end of it
    *  under that call. Undefined while some runs, where one of its ends has no known time, and for
    *  a call that started no work. */
   callEndedAt(toolCallId: string): number | undefined {
-    const call = this.#calls.get(toolCallId);
-    if (
-      call === undefined ||
-      call.forgottenEnded ||
-      call.counts.pending + call.counts.running > 0
-    ) {
-      return undefined;
-    }
-    let newest: number | undefined;
-    for (const ended of call.ends.values()) {
-      if (ended === undefined) return undefined;
-      newest = Math.max(newest ?? ended, ended);
-    }
-    return newest;
+    return this.#calls.endedAt(toolCallId);
   }
 
   /**
@@ -723,7 +667,7 @@ export class AgentWork<T> {
       if (!agentStreamSubagentEnded(work.state)) for (const id of work.scope) open.add(id);
     }
     for (const call of this.#calls.values()) {
-      if (call.counts.pending + call.counts.running > 0) for (const id of call.scope) open.add(id);
+      if (runningIn(call) > 0) for (const id of call.scope) open.add(id);
     }
     this.#openScopes = { revision: this.#revision, scopes: open };
     return open;
@@ -752,20 +696,6 @@ export class AgentWork<T> {
   /** Every child and job the module knows, kept first, those kept apart last. */
   #known(): Work[] {
     return [...Array.from(this.#kept.values(), ({ work }) => work), ...this.#remembered.values()];
-  }
-
-  /** Ends the work of the call `toolCallId` that the module no longer knows by id and has no end;
-   *  whether there was any. */
-  #endCallWork(toolCallId: string, call: CallWork): boolean {
-    const running = call.counts.pending + call.counts.running;
-    if (running === 0) return false;
-    this.#touch(toolCallId);
-    call.counts.incomplete += running;
-    call.counts.pending = 0;
-    call.counts.running = 0;
-    call.forgottenEnded = true;
-    this.#revision += 1;
-    return true;
   }
 
   /** Ends what the process of the child `id` ran, that process having ended at `at`
@@ -803,9 +733,14 @@ export class AgentWork<T> {
       }
       changed = true;
     }
-    for (const [toolCallId, call] of this.#calls) {
+    for (const [toolCallId, call] of this.#calls.entries()) {
       if (!ran(call.scope)) continue;
-      changed = this.#endCallWork(toolCallId, call) || changed;
+      if (runningIn(call) > 0) {
+        this.#touch(toolCallId);
+        this.#calls.endForgotten(call);
+        this.#revision += 1;
+        changed = true;
+      }
       this.#runningOmitted -= call.forgottenRunning;
       call.forgottenRunning = 0;
     }
@@ -835,7 +770,7 @@ export class AgentWork<T> {
       }
       this.#remembered.forget(work);
     }
-    for (const [toolCallId, call] of this.#calls) {
+    for (const [toolCallId, call] of this.#calls.entries()) {
       if (!call.scope.includes(scope)) continue;
       held = true;
       this.#touch(toolCallId);
@@ -868,42 +803,16 @@ export class AgentWork<T> {
     if (moved.length > 0) this.#callsMoved?.(moved);
   }
 
-  /** Counts new work in its call's. Past the bound, lets go of the oldest call the module knows
-   *  no work of by id and whose work has all ended. */
+  /** Counts new work in its call's (`CallsWork.add`). */
   #add(work: Work): void {
     this.#touch(work.toolCallId);
-    let call = this.#calls.get(work.toolCallId);
-    if (call === undefined) {
-      call = {
-        counts: { completed: 0, failed: 0, incomplete: 0, pending: 0, running: 0 },
-        ends: new Map(),
-        forgottenEnded: false,
-        forgottenRunning: 0,
-        scope: work.scope,
-        held: 0,
-      };
-      this.#calls.set(work.toolCallId, call);
-    }
-    call.counts[work.state] += 1;
-    call.held += 1;
+    this.#calls.add(work);
     this.#revision += 1;
-    if (agentStreamSubagentEnded(work.state)) call.ends.set(work.id, work.endedAt);
-    if (this.#calls.size <= REMEMBERED) return;
-    for (const [key, held] of this.#calls) {
-      if (held.held > 0 || held.counts.pending + held.counts.running > 0) continue;
-      this.#calls.delete(key);
-      break;
-    }
   }
 
   #become(work: Work, state: AgentStreamSubagentState): void {
     this.#touch(work.toolCallId);
-    const call = this.#calls.get(work.toolCallId);
-    if (call !== undefined) {
-      call.counts[work.state] -= 1;
-      call.counts[state] += 1;
-      if (agentStreamSubagentEnded(state)) call.ends.set(work.id, work.endedAt);
-    }
+    this.#calls.become(work, state);
     if (work.child && !this.#kept.has(work.id)) {
       this.#runningOmitted += openCount(state) - openCount(work.state);
     }
@@ -1037,9 +946,6 @@ export class AgentWork<T> {
 
   /** Keeps the counts of `work`, which the module lets go of by id, with its call. */
   #released(work: Work): void {
-    const call = this.#calls.get(work.toolCallId);
-    if (call === undefined) return;
-    call.held -= 1;
-    if (work.child) call.forgottenRunning += openCount(work.state);
+    this.#calls.released(work);
   }
 }
