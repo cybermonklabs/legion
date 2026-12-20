@@ -6,6 +6,7 @@ import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.RoundRules
 import Cores.Workflow.GateRules
 import Cores.Workflow.CaseRules
+import Cores.Workflow.ReportTaken
 
 /-!
 # `Workflow.valid_report_advances`: what one report does to its issue
@@ -584,27 +585,27 @@ def stampedLast : Core.EffectID → List Effect → Core.EffectID
   | last, [] => last
   | last, _ :: es => stampedLast (last + 1) es
 
-/-- doc.go:114-118 and 397, "the task leaves RunningAgents": the snapshot without the occupant of task `task`, where the
-snapshot was read (the copy's `forgetRunningAgent`). -/
+/-- doc.go:114-118 and 397, "the task leaves RunningAgents": the snapshot without every occupant of task `task` (one at
+each place it holds, each member of a group of joined steps its own), where the snapshot was read (the copy's
+`forgetRunningAgent`, Go's agent_wait.go `forgetRunningAgent`). -/
 def leftAgents (s : State) (task : String) : List AgentOccupant :=
   if !s.runningAgentsKnown then s.runningAgents
-  else if (taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).2 then
-    s.runningAgents.take (taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).1 ++
-      s.runningAgents.drop
-        ((taskIndex (s.runningAgents.map fun a => { (default : Task) with id := a.task }) task).1 + 1)
+  else if s.runningAgents.any (fun a => a.task == task) then s.runningAgents.filter fun a => a.task != task
   else s.runningAgents
 
 /-- The running agents once the step `step` of `t` starts under `claim` (doc.go "State": RunningAgents is the
-running-step snapshot, by task, with each step's planned agent and actual claim agent, which each move updates inside
-the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go "A step or retro
-place, not the owner's and not the merge, of a task of a plan", read as `AgentBusy` reads it: a task with an id, and a
-claim), `t`'s occupant, not held by children, is put in by task; otherwise they are `s`'s. -/
+running-step snapshot, by task and place, with each step's planned agent and actual claim agent, which each move
+updates inside the step): where `s` knows its running agents and the step is one that waits for its own agent (doc.go
+"A step or retro place, not the owner's and not the merge, of a task of a plan", read as `AgentBusy` reads it: a task
+with an id, and a claim), `t`'s occupant at its place, not held by children, is put in by task and place (a task holds
+one occupant at each place, so each member of a group of joined steps holds its own: Go's `rememberRunningAgent`,
+agent_wait.go:93-102); otherwise they are `s`'s. -/
 def startedAgents (s : State) (t : Task) (step : LineStep) (claim : String) : List AgentOccupant :=
   if s.runningAgentsKnown = true ∧ t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging then
     put s.runningAgents
       { task := t.id, place := t.«at», agent := (startIdentity s t step claim).planned,
         claimAgent := (startIdentity s t step claim).claim, childrenHeld := false }
-      (fun a b => compare a.task b.task)
+      (fun a b => (compare a.task b.task).then (compare a.place b.place))
   else s.runningAgents
 
 /-- The running agents once the retro's hold holds `t` (doc.go "State": the snapshot holds held steps too; "a retro's
@@ -983,17 +984,19 @@ def Names (point : Option WorkPoint) (s : State) (j : Nat) : Prop :=
     p.subject = agentWaitSubject s.issue (s.agentWaiters.getD j default)
 
 /--
-The start of the held start `j` from the stepping `B` (doc.go "A held start", INFRA-6532 R7): the start closed
-`started`, the wait dropped and its task's wait cleared, no phase told. Then either the retro's hold holds the task
-(held for children, the retro-held notice where that hold was not told yet, nothing owed), or the task's place is
-entered from the wait's owe: the reviewer's decision there that no person made cleared, the tasks owed there
-withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the issue's base, or the
-task owed to the wait's claim with the wait's report, reason and failure (`fromAgentWait`), and where the pull request
-merged outside the issue's base, the close's hold told. The ready task is `waiting`: its told record reset where a
-retro hold could apply. The effect counter ends past the start's effects (`StartOutput`); the running agents gain the
-held retro's implementer (`heldRetroAgents`) or the owed step's agent (`startedAgents`), and are kept at a merge.
+The start of the held start `j` from the stepping `B` that is its task's own wait (doc.go "A held start", INFRA-6532
+R7): the start closed `started`, the wait dropped and its task's wait cleared, no phase told. Then either the retro's
+hold holds the task (held for children, the retro-held notice where that hold was not told yet, nothing owed), or the
+task's place is entered from the wait's owe: the reviewer's decision there that no person made cleared, the tasks owed
+there withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the issue's base, or
+the task owed to the wait's claim with the wait's report, reason, failure and the group's reports it carries
+(`fromAgentWait`), its run started on the head of that report where its task stands at a group of joined steps, and
+where the pull request merged outside the issue's base, the close's hold told. The ready task is `waiting`: its told
+record reset where a retro hold could apply. The effect counter ends past the start's effects (`StartOutput`); the
+running agents gain the held retro's implementer (`heldRetroAgents`) or the owed step's agent (`startedAgents`), and
+are kept at a merge.
 -/
-def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
+def StartFromOwn (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
   let w := B.s.agentWaiters.getD j default
   let ti := (taskIndex B.s.tasks w.task).1
   let T := B.s.tasks.getD ti default
@@ -1043,7 +1046,7 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
     let owe : Owe := { (default : Owe) with
       claim := w.claim, role := step.role, task := T.id, place := T.«at», phase := step.phase, entry,
       movedBack := w.start.movedBack, report := w.start.report, reason := w.start.reason, failed := w.start.failed,
-      fromAgentWait := true }
+      fromAgentWait := true, groupReports := w.start.groupReports }
     let tellClose := if closeHolds then
       [{ (default : Effect) with
         id := last + 1 + 1 + 1, kind := EffectTellCloseHolds
@@ -1052,11 +1055,83 @@ def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop 
         tasks := B.s.tasks.set ti waiting, agentWaiters := waiters, rows
         runs := putRun B.s.runs { (default : Run) with
           task := T.id, place := T.«at», role := step.role, claim := w.claim, entry, movedBack := w.start.movedBack,
-          given := true }
+          given := true, startHead := if grouped waiting then w.start.report.head else "" }
         linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
         owed := owed ++ [{ effect := last + 1, claim := w.claim, task := T.id, place := T.«at», role := step.role, entry }]
         runningAgents := startedAgents B.s T step w.claim }
       B.effects ([closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe ++ tellClose) s' effs)
+
+/--
+The start of the held start `j` from the stepping `B` that is a joined step's own wait (R25: "a step whose agent does
+another step starts at that head when its agent is free"; the wait's task stands at a group of joined steps with the
+wait's place an active member and waits for nothing, `memberStanding`): the start closed `started` and the wait
+dropped; the task itself, which waits for nothing, is left as it stands. The member's place is entered from the wait's
+owe, read at that place (`memberView`), as an own wait's is: the reviewer's decision there that no person made cleared,
+the tasks owed there withdrawn as `entry superseded`, then the merge taken, or nothing more where the merge is in the
+issue's base, or the member's step owed to the wait's claim with the wait's report, reason, failure and the group's
+reports (`fromAgentWait`), its run started on the head of that report, and where the pull request merged outside the
+issue's base, the close's hold told. No retro hold is read: the task already stands at its group.
+-/
+def StartFromMember (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
+  let w := B.s.agentWaiters.getD j default
+  let ti := (taskIndex B.s.tasks w.task).1
+  let T := B.s.tasks.getD ti default
+  let M := memberView T w.place
+  let step := (stepAt T w.place).1
+  let waiters := B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1)
+  let closed : Effect := { (default : Effect) with
+    id := B.s.lastEffect + 1, kind := EffectClose
+    close := { kind := "start", subject := agentWaitSubject B.s.issue w, episode := w.episode,
+               outcome := Core.Started } }
+  let rows := agentRows B.s.rows M step
+  let matchesOwed := fun o : Owed => o.task == M.id && o.place == M.«at» && o.role == step.role
+  let moots := emitted (mootOf B.s.issue Core.EntrySuperseded) (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
+  let owed := B.s.owed.filter (fun o => !matchesOwed o)
+  let last := lastAfter (B.s.lastEffect + 1) (B.s.owed.filter matchesOwed)
+  let take := step.phase == Merging && takesMergeAtMove B.s M
+  let mergedBase := step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase
+  let closeHolds := step.phase == Merging && onMainByOwnPullRequest M
+  (take = true →
+    let entry := entryRun B.s.runs M.id M.«at» step.role
+    StartOutput { B.s with
+        tasks := B.s.tasks.set ti { M with state := TaskVerifying }, agentWaiters := waiters, rows, owed,
+        mergerOwed := entry.2 && entry.1.given }
+      B.effects
+      ([closed] ++ moots ++
+        [{ (default : Effect) with
+          id := last + 1, kind := EffectTakeMerge
+          step := { (default : StepRecord) with task := M.id, place := M.«at», role := step.role, claim := w.claim }
+          merge := { repo := M.pullRepo, number := M.pullNumber } }]) s' effs) ∧
+  (take = false → mergedBase = true →
+    StartOutput { B.s with agentWaiters := waiters, rows, owed } B.effects ([closed] ++ moots) s' effs) ∧
+  (take = false → mergedBase = false →
+    let entry := max (highestEntry B.s.runs step.role) (roleEntry B.s.entries step.role) + 1
+    let owe : Owe := { (default : Owe) with
+      claim := w.claim, role := step.role, task := M.id, place := M.«at», phase := step.phase, entry,
+      movedBack := w.start.movedBack, report := w.start.report, reason := w.start.reason, failed := w.start.failed,
+      fromAgentWait := true, groupReports := w.start.groupReports }
+    let tellClose := if closeHolds then
+      [{ (default : Effect) with
+        id := last + 1 + 1 + 1, kind := EffectTellCloseHolds
+        merge := { repo := M.pullRepo, number := M.pullNumber } }] else []
+    StartOutput { B.s with
+        agentWaiters := waiters, rows
+        runs := putRun B.s.runs { (default : Run) with
+          task := M.id, place := M.«at», role := step.role, claim := w.claim, entry, movedBack := w.start.movedBack,
+          given := true, startHead := if grouped M then w.start.report.head else "" }
+        linked := if step.role == Reviewer then withoutLinkedDecisions B.s.linked else B.s.linked
+        owed := owed ++ [{ effect := last + 1, claim := w.claim, task := M.id, place := M.«at», role := step.role, entry }]
+        runningAgents := startedAgents B.s M step w.claim }
+      B.effects ([closed] ++ moots ++ owedEffects B.s EffectOweTask (last + 1) owe ++ tellClose) s' effs)
+
+/-- The start of the held start `j` from the stepping `B`: a joined step's own wait, its task standing at its group
+with the wait's place an active member (`memberStanding`), starts that member (`StartFromMember`); any other held start
+is its task's own wait (`StartFromOwn`). -/
+def StartFrom (B : Stepping) (j : Nat) (s' : State) (effs : List Effect) : Prop :=
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  (memberStanding T w.place = false → StartFromOwn B j s' effs) ∧
+  (memberStanding T w.place = true → StartFromMember B j s' effs)
 
 /-- The starting pass of an event that can start held starts, from the stepping `B` at the waiter `j` with `n`
 passes left, ending at `R`: in turn, each held start the event names whose agent is free is started (`StartFrom`) and
@@ -1298,8 +1373,11 @@ theorem refuse_last (st : Stepping) (status : Int64) (code words : String) :
     ∃ l f, (refuse st status code words).2 = l ++ [f] ∧ f.kind = EffectRefuse :=
   ⟨_, _, rfl, rfl⟩
 
-/-- Clause 1: a report the step takes, from a state whose `applied` lacks its key, spends the key with its body. -/
-theorem clause_spends {s : State} {t : Core.Time} {r : Report} (h : Taken s r)
+/-- Clause 1: a report the step takes as `report` reads it (`C5Frames.TakenRead`: a member's report at its member's
+place, a late member's only where `lateMember` reads it as `reportOn` does), from a state whose `applied` lacks its
+key, spends the key with its body. On a report of no member it is the clause as stated before joined steps
+(`C5Frames.takenRead_iff_of_not_member`). -/
+theorem clause_spends {s : State} {t : Core.Time} {r : Report} (h : C5Frames.TakenRead s r)
     (hA : (appliedOf s.applied r.key).2 = false) :
     (appliedOf (report s t r).1.applied r.key).2 = true ∧
       (appliedOf (report s t r).1.applied r.key).1.report = r.body := by
@@ -1336,7 +1414,7 @@ theorem clause_unspent {s : State} {t : Core.Time} {r : Report} (hG : grouped (C
     · rw [hw]; exact refuse_last _ _ _ _
     · rw [hw]; exact refuse_last _ _ _ _
   · have ha : (report s t r).1.applied = putApplied s.applied { key := r.key, report := r.body } :=
-      taken_applied (e := NewReport t r) h rfl
+      taken_applied (e := NewReport t r) (C5Frames.takenRead_of_serial hG h) rfl
     rw [ha, appliedOf_putApplied hA] at hu
     simp at hu
 
@@ -2261,7 +2339,7 @@ theorem enterReady_agent_take (st : Stepping) (t : Task) (step : LineStep) (clai
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } t step claim n := by
+          «at» := st.«at», group := st.group, carry := st.carry } t step claim n := by
   intro m
   unfold enterReady agentRows
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
@@ -2288,7 +2366,7 @@ theorem enterReady_agent_mergedBase (st : Stepping) (t : Task) (step : LineStep)
             owed := st.s.owed.filter (fun o => !m o),
             lastEffect := lastAfter st.s.lastEffect (st.s.owed.filter m) },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m),
-          «at» := st.«at» } n := by
+          «at» := st.«at», group := st.group, carry := st.carry } n := by
   intro m
   unfold enterReady agentRows
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte, Id.run_pure, Id.run_bind]
@@ -2303,8 +2381,9 @@ theorem enterReady_agent_mergedBase (st : Stepping) (t : Task) (step : LineStep)
     simp only [mootOwed_eq] <;> rfl
 
 /-- A held start's ready entry at any other step: the reviewer's decision no person made cleared, the old entry
-withdrawn and the task owed from the wait, and where the issue's pull request merged outside its base, the close's
-hold told. -/
+withdrawn and the task owed from the wait with the group's reports the stepping carries, its run started on the
+carried report's head where the task stands at a group of joined steps, and where the issue's pull request merged
+outside its base, the close's hold told. -/
 theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
     (reason : String) (n : Notice) (failed : FailedInput)
     (ht : (step.phase == Merging && takesMergeAtMove st.s t) = false)
@@ -2315,19 +2394,20 @@ theorem enterReady_agent_owe (st : Stepping) (t : Task) (step : LineStep) (claim
     let L := lastAfter st.s.lastEffect (st.s.owed.filter m)
     let o : Owe := { (default : Owe) with
       claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, entry, movedBack := mb,
-      report := c, reason, failed, fromAgentWait := true }
+      report := c, reason, failed, fromAgentWait := true, groupReports := st.carry }
     let f := tellEnded (rememberRunningAgent
         { s := { st.s with
             rows := agentRows st.s.rows t step,
             runs := putRun st.s.runs { (default : Run) with
-              task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true },
+              task := t.id, place := t.«at», role := step.role, claim, entry, movedBack := mb, given := true,
+              startHead := if grouped t then c.head else "" },
             linked := if (step.role == Reviewer) = true then withoutLinkedDecisions st.s.linked else st.s.linked,
             owed := st.s.owed.filter (fun o => !m o) ++
               [{ effect := L + 1, claim, task := t.id, place := t.«at», role := step.role, entry }],
             lastEffect := L + 1 + 1 },
           effects := st.effects ++ emitted (mootOf st.s.issue Core.EntrySuperseded) st.s.lastEffect (st.s.owed.filter m) ++
             owedEffects st.s EffectOweTask (L + 1) o,
-          «at» := st.«at» } t step claim) n
+          «at» := st.«at», group := st.group, carry := st.carry } t step claim) n
     enterReady st t step claim mb c reason n true failed =
       if (step.phase == Merging && onMainByOwnPullRequest t) = true then
         (emit f { (default : Effect) with
@@ -6033,9 +6113,19 @@ theorem Al.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' al_step
 
+theorem Al.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal} (h : Al L st) :
+    Al L (mootAgentMember st task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' al_step
+
 theorem Al.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Al L st) :
     Al L (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
+  repeat' al_step
+
+theorem Al.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : Al L st) : Al L (waitMember st t place step start since) := by
+  ok_unfold [Workflow.waitMember]
   repeat' al_step
 
 theorem Al.closeOwed {st : Stepping} {m : Owed → Bool} {outcome : String} (h : Al L st) :
@@ -6179,6 +6269,24 @@ theorem Al.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
   ok_unfold [Workflow.enterReady]
   repeat' al_step
 
+theorem Al.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Al L st) :
+    Al L (enterMember st t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' al_step
+
+theorem Al.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Al L st → Al L (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Al.enterMembers (Al.enterMember h)
+
+theorem Al.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Al L st) : Al L (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Al.enterMembers (Al.mootAgentTask (al_update h))
+
 theorem Al.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Al L st) : Al L (enter st t mb c reason n) := by
   ok_unfold [Workflow.enter]
@@ -6285,7 +6393,8 @@ theorem report_numbered (s : State) (t : Core.Time) (r : Report) (hG : grouped (
   · rcases report_later hG hJ hRL with ⟨code, w, hw⟩ | ⟨status, code, w, hw⟩
     · rw [hw]; exact numbered_refuse h0
     · rw [hw]; exact numbered_refuse h0
-  · obtain ⟨st, hR, hout⟩ := report_taken (t := t) hG h
+  · obtain ⟨st, hR, hout⟩ := (C5Reach.finishesRead_serial (t := t) (C5Frames.reportMember_zero_of_serial hG) _).mp
+      (C5Reach.report_takenRead (C5Frames.takenRead_of_serial hG h))
     rw [hout]
     exact Al.settleAttestations hR.al
 
@@ -9023,11 +9132,11 @@ theorem StartOutput.intro {next s' : State} {before added effs : List Effect}
   subst hl hr
   exact ⟨rfl, he⟩
 
-/-- A start leaves the waits but its own, the issue and the generation. -/
-theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+/-- An own wait's start leaves the waits but its own, the issue and the generation. -/
+theorem StartFromOwn.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFromOwn B j s' effs) :
     s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧ s'.issue = B.s.issue ∧
       s'.generation = B.s.generation := by
-  unfold StartFrom at h
+  unfold StartFromOwn at h
   dsimp only at h
   obtain ⟨h1, h2, h3, h4⟩ := h
   let w := B.s.agentWaiters.getD j default
@@ -9055,9 +9164,48 @@ theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effec
     rw [hs]
     exact ⟨rfl, rfl, rfl⟩
 
+/-- A member's start leaves the waits but its own, the issue and the generation. -/
+theorem StartFromMember.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect}
+    (h : StartFromMember B j s' effs) :
+    s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧ s'.issue = B.s.issue ∧
+      s'.generation = B.s.generation := by
+  unfold StartFromMember at h
+  dsimp only at h
+  obtain ⟨h1, h2, h3⟩ := h
+  let w := B.s.agentWaiters.getD j default
+  let T := B.s.tasks.getD (taskIndex B.s.tasks w.task).1 default
+  let M := memberView T w.place
+  let step := (stepAt T w.place).1
+  by_cases ht : (step.phase == Merging && takesMergeAtMove B.s M) = true
+  · obtain ⟨hs, -⟩ := h1 ht
+    rw [hs]
+    exact ⟨rfl, rfl, rfl⟩
+  · have ht' : (step.phase == Merging && takesMergeAtMove B.s M) = false := by simpa using ht
+    by_cases hm : (step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase) = true
+    · obtain ⟨hs, -⟩ := h2 ht' hm
+      rw [hs]
+      exact ⟨rfl, rfl, rfl⟩
+    · have hm' : (step.phase == Merging && M.pullState == PullRequestMerged && M.pullMergedIntoIssueBase) = false := by
+        simpa using hm
+      obtain ⟨hs, -⟩ := h3 ht' hm'
+      rw [hs]
+      exact ⟨rfl, rfl, rfl⟩
+
+/-- A start leaves the waits but its own, the issue and the generation. -/
+theorem StartFrom.frame {B : Stepping} {j : Nat} {s' : State} {effs : List Effect} (h : StartFrom B j s' effs) :
+    s'.agentWaiters = B.s.agentWaiters.take j ++ B.s.agentWaiters.drop (j + 1) ∧ s'.issue = B.s.issue ∧
+      s'.generation = B.s.generation := by
+  unfold StartFrom at h
+  dsimp only at h
+  cases hm : memberStanding (B.s.tasks.getD (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1 default)
+    (B.s.agentWaiters.getD j default).place
+  · exact StartFromOwn.frame (h.1 hm)
+  · exact StartFromMember.frame (h.2 hm)
+
 set_option maxHeartbeats 4000000 in
-/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`. -/
-theorem starts (B : Stepping) (j : Nat)
+/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`, where the start is its task's own
+wait. -/
+theorem startsOwn (B : Stepping) (j : Nat)
     (hf : (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).2 = true) :
     let w := B.s.agentWaiters.getD j default
     let ti := (taskIndex B.s.tasks w.task).1
@@ -9069,9 +9217,9 @@ theorem starts (B : Stepping) (j : Nat)
     let st2 : Stepping := { st1 with s.tasks := putTask st1.s.tasks ti { T with wait := "" } }
     let H := holdsStart st2 { T with wait := "" } w.start.movedBack w.start.report w.start.reason default
     let S := if H.1 = true then rememberHeldRetroAgent H.2 ({ T with wait := "" } : Task).id
-      else enterReady H.2 (H.2.s.tasks.getD ti default) step w.claim w.start.movedBack w.start.report
-        w.start.reason default true w.start.failed
-    StartFrom B j S.s S.effects := by
+      else enterReady { H.2 with carry := w.start.groupReports } (H.2.s.tasks.getD ti default) step w.claim
+        w.start.movedBack w.start.report w.start.reason default true w.start.failed
+    StartFromOwn B j S.s S.effects := by
   intro w ti T step close st1 st2 H S
   obtain ⟨hlt, hid⟩ := taskIndex_found_proof hf
   have hti2 : (taskIndex st2.s.tasks ({ T with wait := "" } : Task).id).1 = ti := by
@@ -9080,7 +9228,7 @@ theorem starts (B : Stepping) (j : Nat)
     show (taskIndex B.s.tasks T.id).1 = ti
     rw [hid]
   have hrh : retroHoldOf st2.s { T with wait := "" } = retroHoldOf B.s { T with wait := "" } := rfl
-  unfold StartFrom
+  unfold StartFromOwn
   dsimp only
   rcases hr : (retroHoldOf B.s { T with wait := "" }).2 with _ | _
   · -- No hold: the task's place is entered from the wait.
@@ -9108,8 +9256,8 @@ theorem starts (B : Stepping) (j : Nat)
         simp [h1, hp, st2, st1, removeAgentWait, emit_eq, putTask]
     subst hTT
     have hwid : W.id = T.id := by rw [hW]; split <;> rfl
-    have hS : S = enterReady { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim w.start.movedBack
-        w.start.report w.start.reason default true w.start.failed := by
+    have hS : S = enterReady { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step
+        w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed := by
       show (if H.1 = true then _ else _) = _
       rw [hH]
       simp only [Bool.false_eq_true, ↓reduceIte]
@@ -9120,7 +9268,8 @@ theorem starts (B : Stepping) (j : Nat)
     rw [← hW]
     refine ⟨fun h => by simp at h, fun _ ht => ?_, fun _ ht hm => ?_, fun _ ht hm => ?_⟩
     · -- The merge is taken.
-      rw [enterReady_agent_take { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht,
+      rw [enterReady_agent_take { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step w.claim
+        _ _ _ _ _ ht,
         takeMerge_eq, tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
@@ -9128,7 +9277,8 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_out hYti
     · -- The merge is already in the issue's base.
-      rw [enterReady_agent_mergedBase { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht hm,
+      rw [enterReady_agent_mergedBase { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step
+        w.claim _ _ _ _ _ ht hm,
         tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
@@ -9136,7 +9286,8 @@ theorem starts (B : Stepping) (j : Nat)
       all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;>
         simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, st2, st1, removeAgentWait] <;> start_out hYti
     · -- The task is owed from the wait.
-      rw [enterReady_agent_owe { st2 with s.tasks := B.s.tasks.set ti W } W step w.claim _ _ _ _ _ ht hm] at hS
+      rw [enterReady_agent_owe { st2 with s.tasks := B.s.tasks.set ti W, carry := w.start.groupReports } W step
+        w.claim _ _ _ _ _ ht hm] at hS
       rw [rememberRunningAgent_started, tellEnded_spec] at hS
       by_cases hHP : HoldPoint { T with wait := "" }
       all_goals simp only [hHP, ↓reduceIte] at hW
@@ -9217,6 +9368,77 @@ theorem starts (B : Stepping) (j : Nat)
       simp only [hf', Bool.false_eq_true, ↓reduceIte, afterTold, toldAt, default_notice_kind] at hS
       refine StartOutput.intro ?_ ?_ ?_ ?_ <;> rw [hS] <;> simp only [st2, st1, removeAgentWait, putTask] <;>
         start_out hti2
+
+set_option maxHeartbeats 4000000 in
+/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`, where the start is a standing
+member's own wait (`startMemberWait`). -/
+theorem startsMember (B : Stepping) (j : Nat) :
+    let ti := (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).1
+    StartFromMember B j (startMemberWait B ti j).s (startMemberWait B ti j).effects := by
+  intro ti
+  unfold StartFromMember startMemberWait
+  dsimp only
+  generalize hw : B.s.agentWaiters.getD j default = w
+  generalize hT : B.s.tasks.getD ti default = T
+  have hti : (taskIndex B.s.tasks w.task).1 = ti := by rw [← hw]
+  rw [hti, hT]
+  let st1 : Stepping := { removeAgentWait (emit B { (default : Effect) with kind := EffectClose,
+    close := { kind := "start", subject := agentWaitSubject B.s.issue w, episode := w.episode,
+               outcome := Core.Started } }).2 j with carry := w.start.groupReports }
+  have hY : (taskIndex B.s.tasks (memberView T w.place).id).1 = ti := by
+    show (taskIndex B.s.tasks T.id).1 = ti
+    rw [← hT]
+    exact rfl
+  refine ⟨fun ht => ?_, fun ht hm => ?_, fun ht hm => ?_⟩
+  · -- The merge is taken.
+    have hS := enterReady_agent_take st1 (memberView T w.place) (stepAt T w.place).1 w.claim w.start.movedBack
+      w.start.report w.start.reason default w.start.failed ht
+    rw [takeMerge_eq, tellEnded_spec] at hS
+    refine StartOutput.intro ?_ ?_ ?_ ?_ <;> simp only [st1] at hS <;> rw [hS] <;>
+      simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, removeAgentWait] <;> start_out hY
+  · -- The merge is already in the issue's base.
+    have hS := enterReady_agent_mergedBase st1 (memberView T w.place) (stepAt T w.place).1 w.claim w.start.movedBack
+      w.start.report w.start.reason default w.start.failed ht hm
+    rw [tellEnded_spec] at hS
+    refine StartOutput.intro ?_ ?_ ?_ ?_ <;> simp only [st1] at hS <;> rw [hS] <;>
+      simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, removeAgentWait] <;> start_out hY
+  · -- The member's step is owed from the wait.
+    have hS := enterReady_agent_owe st1 (memberView T w.place) (stepAt T w.place).1 w.claim w.start.movedBack
+      w.start.report w.start.reason default w.start.failed ht hm
+    rw [rememberRunningAgent_started, tellEnded_spec] at hS
+    cases hch : ((stepAt T w.place).1.phase == Merging && onMainByOwnPullRequest (memberView T w.place))
+    all_goals simp only [hch, Bool.false_eq_true, ↓reduceIte] at hS ⊢
+    all_goals refine StartOutput.intro ?_ ?_ ?_ ?_ <;> simp only [st1] at hS <;> rw [hS] <;>
+      simp only [afterTold, toldAt, default_notice_kind, ↓reduceIte, removeAgentWait] <;> start_out hY
+
+/-- What `agentAvailable` makes of the held start `j` it starts from the stepping `B`: a standing member's own wait
+starts that member (`startMemberWait`), any other its task (`startsOwn`). -/
+theorem starts (B : Stepping) (j : Nat)
+    (hf : (taskIndex B.s.tasks (B.s.agentWaiters.getD j default).task).2 = true) :
+    let w := B.s.agentWaiters.getD j default
+    let ti := (taskIndex B.s.tasks w.task).1
+    let T := B.s.tasks.getD ti default
+    let step := (stepAt T T.«at»).1
+    let close : Core.Close := { kind := "start", subject := agentWaitSubject B.s.issue w, episode := w.episode,
+                                outcome := Core.Started }
+    let st1 := removeAgentWait (emit B { (default : Effect) with kind := EffectClose, close }).2 j
+    let st2 : Stepping := { st1 with s.tasks := putTask st1.s.tasks ti { T with wait := "" } }
+    let H := holdsStart st2 { T with wait := "" } w.start.movedBack w.start.report w.start.reason default
+    let S := if memberStanding T w.place = true then startMemberWait B ti j
+      else if H.1 = true then rememberHeldRetroAgent H.2 ({ T with wait := "" } : Task).id
+      else enterReady { H.2 with carry := w.start.groupReports } (H.2.s.tasks.getD ti default) step w.claim
+        w.start.movedBack w.start.report w.start.reason default true w.start.failed
+    StartFrom B j S.s S.effects := by
+  intro w ti T step close st1 st2 H S
+  unfold StartFrom
+  dsimp only
+  refine ⟨fun hm => ?_, fun hm => ?_⟩
+  · have h := startsOwn B j hf
+    simp only [S, hm, Bool.false_eq_true, ↓reduceIte]
+    exact h
+  · have h := startsMember B j
+    simp only [S, hm, ↓reduceIte]
+    exact h
 
 /-- The copy's test for passing over the held start `j` fails exactly where the event names a held start that may
 start. -/
@@ -9356,7 +9578,8 @@ theorem reconcile_eq (s : State) (at_ : Core.Time) (f : AgentWaiter → Stepping
 
 set_option hygiene false in
 /-- One pass of a starting pass of the copy, from the stepping `B` at the waiter `j` (`hgB` its generation): it starts
-the held start there or passes over it. -/
+the held start there (a standing member's own wait by `startMemberWait`, any other through its task) or passes over
+it. -/
 macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
   rintro a ⟨B, j⟩ hgB
   dsimp only at hgB ⊢
@@ -9371,16 +9594,27 @@ macro "start_hf" pt:term "," gen:term : tactic => `(tactic| (
     have hst := starts B j (invalidAgentWait_found ((staleWait_eq _ _).symm.trans hready.1.2.2.1))
     dsimp only at hst
     split
-    · next hH =>
+    · next hM =>
       refine ⟨_, rfl, ?_⟩
       split at hst
       · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩
-      · next hH' => exact absurd hH hH'
-    · next hH =>
-      refine ⟨_, rfl, ?_⟩
-      split at hst
-      · next hH' => exact absurd hH' hH
-      · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩))
+      · next hM' => exact absurd hM hM'
+    · next hM =>
+      split
+      · next hH =>
+        refine ⟨_, rfl, ?_⟩
+        split at hst
+        · next hM' => exact absurd hM' hM
+        · split at hst
+          · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩
+          · next hH' => exact absurd hH hH'
+      · next hH =>
+        refine ⟨_, rfl, ?_⟩
+        split at hst
+        · next hM' => exact absurd hM' hM
+        · split at hst
+          · next hH' => exact absurd hH' hH
+          · exact ⟨(StartFrom.frame hst).2.2.trans hgB, Or.inl ⟨hready.1, hready.2, hst, rfl⟩⟩))
 
 theorem step_start_point {s : State} {e : Event} (hk : e.kind = EventWorkPoint) (hp : e.point.kind = "start") :
     step s e = agentAvailable s e.«at» s.generation (some e.point) := by
@@ -9487,7 +9721,8 @@ theorem valid_report_advances : ValidReportAdvances step := by
   intro s e he hG
   unfold ValidReportAdvancesOn
   simp only [step_report_eq he]
-  exact ⟨clause0 hG, clause_spends, clause_unspent hG, clause3_repeats hG, clause3_noRun hG, clause3_stale hG,
+  exact ⟨clause0 hG, fun h => clause_spends (C5Frames.takenRead_of_serial hG h), clause_unspent hG,
+    clause3_repeats hG, clause3_noRun hG, clause3_stale hG,
     clause4 hG, clause5a hG, clause5b hG, clause6, clause_fenced,
     fun h => AttestRules.attestationOf_code _ _ _ _ _ _ _ ▸ clause_attestRefused h, clause7_any, clause8_any,
     clauseHeld_any, clauseStill_any,

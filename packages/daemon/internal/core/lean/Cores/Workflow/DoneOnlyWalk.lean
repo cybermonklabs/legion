@@ -661,6 +661,63 @@ theorem KeepsDone.enterReady {a x : Stepping} {t : Task} {step : LineStep} {clai
   repeat' kd_step
   all_goals exact ht
 
+theorem KeepsDone.mootAgentMember {a x : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : KeepsDone a x) : KeepsDone a (mootAgentMember x task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' kd_step
+
+/-- A member's wait writes no task: it stands where it stood (`waitMember`). -/
+theorem KeepsDone.waitMember {a x : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : KeepsDone a x) : KeepsDone a (waitMember x t place step start since) := by
+  ok_unfold [Workflow.waitMember]
+  repeat' kd_step
+
+/-- An entry at a step that is no merge writes no task: only the merge's take does (`takeMerge`). -/
+theorem KeepsDone.enterReady_step {a x : Stepping} {t : Task} {step : LineStep} {claim reason : String}
+    {movedBack fromAgent : Bool} {carried : Handoff} {ended : Notice} {failed : FailedInput} (h : KeepsDone a x)
+    (hm : step.phase ≠ Merging) :
+    KeepsDone a (enterReady x t step claim movedBack carried reason ended fromAgent failed) := by
+  have hm' : (step.phase == Merging) = false := by simpa using hm
+  ok_unfold [Workflow.enterReady]
+  dsimp only
+  simp only [hm', Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+  repeat' kd_step
+
+/-- A member's entry (`enterMember`), at a step that is no merge. -/
+theorem KeepsDone.enterMember {a x : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : KeepsDone a x) (hm : (stepAt t p).1.phase ≠ Merging) :
+    KeepsDone a (enterMember x t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  dsimp only
+  split
+  · repeat' kd_step
+  · split
+    · repeat' kd_step
+    · exact KeepsDone.enterReady_step h hm
+
+theorem KeepsDone.enterMembers {a : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {x : Stepping} {told : Notice}, KeepsDone a x →
+      (∀ p ∈ ps, (stepAt t p).1.phase ≠ Merging) → KeepsDone a (enterMembers x t mb c reason ps told)
+  | [], _, _, h, _ => h
+  | p :: _, _, _, h, hm => by
+    simp only [Workflow.enterMembers]
+    exact KeepsDone.enterMembers (KeepsDone.enterMember h (hm p List.mem_cons_self))
+      fun q hq => hm q (List.mem_cons_of_mem _ hq)
+
+/-- A group's entry, of a task that stands at a step place: its members are step places, none a merge
+(`mem_groupOf_isStepPlace`). -/
+theorem KeepsDone.enterGroup {a x : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : KeepsDone a x) (ht : EnterOK a t) (hs : isStepPlace t t.«at» = true) :
+    KeepsDone a (enterGroup x t mb c reason n) := by
+  have hti : TaskOK a.s (taskIndex x.s.tasks t.id).1 t := by rw [h.index]; exact ht
+  unfold Workflow.enterGroup
+  dsimp only
+  refine KeepsDone.enterMembers
+    (KeepsDone.mootAgentTask (KeepsDone.put h rfl rfl rfl (TaskOK.congr hti rfl rfl rfl))) fun p hp => ?_
+  rw [groupOf_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl rfl] at hp
+  rw [stepAt_congr (u := { t with groupTaken := [], groupReturnTo := 0 }) (t := t) rfl p]
+  exact (isStepPlace_eq_true (mem_groupOf_isStepPlace hs hp)).2.2
+
 theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried : Handoff} {reason : String}
     {ended : Notice} (h : KeepsDone a x) (ht : EnterOK a t) : KeepsDone a (enter x t movedBack carried reason ended) := by
   ok_unfold [Workflow.enter]
@@ -668,6 +725,8 @@ theorem KeepsDone.enter {a x : Stepping} {t : Task} {movedBack : Bool} {carried 
   all_goals first
     | (guard_target =ₛ EnterOK a t; exact ht)
     | exact KeepsDone.fresh_id (KeepsDone.holdsStart (KeepsDone.forgetRunningAgent h) ht) t.id
+    | exact ((Bool.and_eq_true _ _).mp (by assumption)).2
+    | exact (by assumption : _ ∧ _).2
 
 theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping → α → Stepping}
     (h0 : KeepsDone a init) (hf : ∀ y t, KeepsDone a y → KeepsDone a (f y t)) : KeepsDone a (l.foldl f init) := by

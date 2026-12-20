@@ -722,9 +722,19 @@ theorem Ph.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawal}
   ok_unfold [Workflow.mootAgentTask]
   repeat' ph_step
 
+theorem Ph.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal} (h : Ph st) :
+    Ph (mootAgentMember st task place by_) := by
+  ok_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' ph_step
+
 theorem Ph.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time} (h : Ph st) :
     Ph (waitAgent st t step start since) := by
   ok_unfold [Workflow.waitAgent]
+  repeat' ph_step
+
+theorem Ph.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe} {since : Core.Time}
+    (h : Ph st) : Ph (waitMember st t place step start since) := by
+  ok_unfold [Workflow.waitMember]
   repeat' ph_step
 
 theorem Ph.spend {st : Stepping} {r : Report} (h : Ph st) : Ph (spend st r) := h
@@ -912,6 +922,23 @@ theorem Ph.enterReady {st : Stepping} {t : Task} {step : LineStep} {claim reason
     Ph (enterReady st t step claim mb c reason n fromAgent failed) := by
   ok_unfold [Workflow.enterReady]
   repeat' ph_step
+
+theorem Ph.enterMember {st : Stepping} {t : Task} {p : Int64} {mb : Bool} {c : Handoff} {reason : String}
+    {told : Notice} {fa : Bool} {fd : FailedInput} (h : Ph st) : Ph (enterMember st t p mb c reason told fa fd) := by
+  ok_unfold [Workflow.enterMember]
+  repeat' ph_step
+
+theorem Ph.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String} :
+    ∀ {ps : List Int64} {st : Stepping} {told : Notice}, Ph st → Ph (enterMembers st t mb c reason ps told)
+  | [], _, _, h => h
+  | _ :: _, _, _, h => by
+    simp only [Workflow.enterMembers]
+    exact Ph.enterMembers (Ph.enterMember h)
+
+theorem Ph.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
+    (h : Ph st) : Ph (enterGroup st t mb c reason n) := by
+  unfold Workflow.enterGroup
+  exact Ph.enterMembers (Ph.mootAgentTask (ph_update h))
 
 theorem Ph.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Ph st) : Ph (enter st t mb c reason n) := by

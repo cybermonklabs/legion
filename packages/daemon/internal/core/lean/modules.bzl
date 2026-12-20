@@ -856,7 +856,7 @@ MODULES = {
         "Cores.Workflow.HeldCompletion",
     ],
     "Cores.Workflow.Faults.HeldGroupReport": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.ProofsBase",
     ],
     "Cores.Workflow.Faults.HeldReleaseEarly": [
         "Cores.Workflow.HeldRelease",
@@ -1402,6 +1402,7 @@ MODULES = {
         "Cores.Workflow.ProofsBase",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
+        "Cores.Workflow.ReportTaken",
         "Cores.Workflow.RoundRules",
     ],
     "Cores.Workflow.ProofsAttest": [
@@ -1430,6 +1431,10 @@ MODULES = {
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
         "Cores.Workflow.SettleAttest",
+    ],
+    "Cores.Workflow.ReportTaken": [
+        "Cores.Workflow.C5Reach",
+        "Cores.Workflow.Faults.HeldGroupReport",
     ],
     "Cores.Workflow.Review": [
         "Cores.Workflow.Attest",
@@ -1834,6 +1839,7 @@ ENTRIES = {
             "Cores.Workflow.ProgressWhole",
             "Cores.Workflow.ProgressWrites",
             "Cores.Workflow.RejoinRound",
+            "Cores.Workflow.ReportTaken",
             "Cores.Workflow.SettleRerun",
             "Cores.Workflow.StartAgentExclusive",
             "Cores.Workflow.StartAgentMove",

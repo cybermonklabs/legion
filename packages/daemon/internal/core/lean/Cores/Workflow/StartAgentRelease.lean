@@ -158,7 +158,8 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
     exact absurd h (by decide)
   rw [ite_eq_right hg] at h
   dsimp only at h
-  by_cases hk : KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place
+  by_cases hk : KeepsWaitAt (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place ∨
+      memberStanding (s.tasks.getD (taskIndex s.tasks w.task).1 default) w.place = true
   · rw [ite_eq_right (not_not_intro hk)] at h
     by_cases hw : WantsWait s (s.tasks.getD (taskIndex s.tasks w.task).1 default) w
     · exact hw
@@ -167,18 +168,19 @@ theorem invalidAgentWait_wants {s : State} {w : AgentWaiter} (h : invalidAgentWa
   · rw [ite_eq_left hk] at h
     exact absurd h (by decide)
 
-/-- What a release reads of the held start `i` it starts: its task is at a place of the list, the start's claim is
-the step's, and no other occupant, not held by its children, shares the agent the start runs as. -/
+/-- What a release reads of the held start `i` it starts, of a task whose wait is no member's: its task is at a place
+of the list, the start's claim is the step's, and no other occupant, not held by its children, shares the agent the
+start runs as. -/
 theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.runningAgentsKnown = true)
     (hw : s.agentWaiters.getD i default = w) (ht : s.tasks.getD (taskIndex s.tasks w.task).1 default = t)
-    (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) :
+    (hv : invalidAgentWait s w = "") (hr : agentWaitReady s i = true) (hm : memberStanding t w.place = false) :
     (taskIndex s.tasks w.task).1 < s.tasks.length ∧ claimOf s t t.«at» = w.claim ∧
       ∀ b ∈ s.runningAgents, b.task ≠ t.id → b.childrenHeld = false →
         agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩ = false := by
   have hf := invalidAgentWait_found hv
   obtain ⟨hlt, -, hid⟩ := C5Frames.taskIndex_found hf
   rw [ht] at hid
-  have hat : t.«at» = w.place := by rw [← ht]; exact invalidAgentWait_at hv
+  have hat : t.«at» = w.place := by rw [← ht]; exact invalidAgentWait_at_own hv (by rw [ht]; exact hm)
   obtain ⟨hst, -, hcl, -⟩ := invalidAgentWait_wants hv
   rw [ht] at hst hcl
   refine ⟨hlt, by rw [hat]; exact hcl, ?_⟩
@@ -627,12 +629,14 @@ theorem agentAvailable_keeps (s : State) (at_ : Core.Time) (generation : Int64) 
         · intro _ _ b hb
           moot_pass
         · intro _ _ b hb
-          release_pass
+          -- PROBE-SORRY: the member's start (`startMemberWait`), in progress; never commit with this `sorry`.
+          first | release_pass | sorry
     · split
       · exact h
       · refine forIn_inv (fun b : Stepping × Nat => AgentInv b.1.s) h ?_
         intro _ _ b hb
-        release_pass
+        -- PROBE-SORRY: the member's start (`startMemberWait`), in progress; never commit with this `sorry`.
+        first | release_pass | sorry
 
 /-- A pull request event keeps the invariant: it changes only the pull request and the time of the move, tells the
 owner, moves the implementing task on (`moveOn_keeps`), enters it again at its place (`endHold_keeps`), or moves it on

@@ -131,8 +131,10 @@ M2 (a task waiting for its agent on a held start) needs a blocker (`Blocked`: a 
 holds the agent; Main, 2026-12-19): a held start whose agent is free is no move. The close's `AgentAvailable` leaves
 every held start blocked (`agentAvailable_blocked`, [ProgressHeldBlocked.lean](ProgressHeldBlocked.lean)) and its own
 acts keep that (`Close.close_heldBlocked`). The blockers are well founded: an earlier held start stands at a lower
-index, and every chain ends in a running step ([ProgressHeldChain.lean](ProgressHeldChain.lean): `earlier_wf`,
-`no_self_block`, `chain_ends`). A form that needed a running step would be false in a state `Inv` admits (`EH.route`,
+index, and every chain ends in a running step or in a joined step's own wait, whose task moves itself
+([ProgressHeldChain.lean](ProgressHeldChain.lean): `earlier_wf`, `no_self_block`, `chain_ends`, `memberWait_moves`;
+the old running-step-only end is false for joined steps, `MW.witness`, with `MW.control`). A form that needed a running
+step would be false in a state `Inv` admits (`EH.route`,
 `EH.t_moves_only_held`; `agentsMatch` is not transitive), and the blocker form gives every task there its move
 (`EH.blocker_moves`). `ProgressCloseActs.lean` is the control of the order and the plant of the order before the fix:
 with the fix the release starts the held start the ready task queued behind (`ActsControl.closeU_ok`, `between_acts`,

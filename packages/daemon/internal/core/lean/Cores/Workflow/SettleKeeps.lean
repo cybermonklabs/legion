@@ -323,9 +323,26 @@ theorem Kept.mootAgentTask {st : Stepping} {task : String} {by_ : Core.Withdrawa
   obtain ⟨ws, L, m, hr⟩ := mootAgentTask_eq st task by_
   rw [hr]; exact h
 
+theorem Kept.removeAgentWait {st : Stepping} {i : Nat} (h : Kept a st) : Kept a (removeAgentWait st i) := h
+
+theorem Kept.mootAgentWait {st : Stepping} {i : Nat} {by_ : Core.Withdrawal} (h : Kept a st) :
+    Kept a (mootAgentWait st i by_) := by
+  unfold Workflow.mootAgentWait
+  exact Kept.removeAgentWait (kept_emit h)
+
+theorem Kept.mootAgentMember {st : Stepping} {task : String} {place : Int64} {by_ : Core.Withdrawal}
+    (h : Kept a st) : Kept a (mootAgentMember st task place by_) := by
+  kept_unfold [Workflow.mootAgentMember, Workflow.mootAgentWaits]
+  repeat' kept_step
+
 theorem Kept.waitAgent {st : Stepping} {t : Task} {step : LineStep} {start : Owe} {since : Core.Time}
     (h : Kept a st) : Kept a (waitAgent st t step start since) := by
   kept_unfold [Workflow.waitAgent]
+  repeat' kept_step
+
+theorem Kept.waitMember {st : Stepping} {t : Task} {place : Int64} {step : LineStep} {start : Owe}
+    {since : Core.Time} (h : Kept a st) : Kept a (waitMember st t place step start since) := by
+  kept_unfold [Workflow.waitMember]
   repeat' kept_step
 
 theorem Kept.tellInputHead {st : Stepping} {input source verdict head : String} (h : Kept a st) :
@@ -419,7 +436,7 @@ theorem Kept.enterMembers {t : Task} {mb : Bool} {c : Handoff} {reason : String}
 theorem Kept.enterGroup {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Kept a st) : Kept a (enterGroup st t mb c reason n) := by
   unfold Workflow.enterGroup
-  exact Kept.enterMembers (kept_update h)
+  exact Kept.enterMembers (Kept.mootAgentTask (kept_update h))
 
 theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason : String} {n : Notice}
     (h : Kept a st) : Kept a (enter st t mb c reason n) := by
