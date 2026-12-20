@@ -2176,10 +2176,9 @@ an ask it followed, and no file. With no host the output is never cut, so
 no long output is written to a file, and a result that shows pictures writes none of them: in place
 of their `- picture:` lines, one line says how many are not written to a file, and the result's
 `Pictures:` section names each one's address. As for `dispatch api`, only a refusal made before a
-credential is resolved goes to the ledger of the session the environment names: a usage error the
-flags or the missing credential make. A refusal made after it goes to none, the same in a call and
-in its dry run: the call's own check of its arguments, its dry run's question to Dispatch, and
-Dispatch's refusals.
+credential is resolved goes to the ledger of the session the environment names. A refusal made
+after it goes to none, the same in a call and in its dry run: the call's own check of its
+arguments, its dry run's question to Dispatch, and Dispatch's refusals.
 Every other command refuses to run with no host, with the usage error below.
 
 `runDispatchCli` (`dispatch-cli.ts`) runs one call per process, or for `dispatch proxy` one proxy
