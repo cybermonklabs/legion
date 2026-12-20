@@ -64,9 +64,13 @@ dispatch_witness_ensure_commit() {
 }
 dispatch_witness_resolve_overlay() {
   local path
+  # The proxy holds the request log that the report rows read; the harness starts it by path
+  # (`script()` in harness-listeners.ts), which the closure does not follow, so the proxy is an
+  # entry of its own, and the closure holds its imports to the harness commit's bytes.
   entry_patterns=(
     'packages/dispatch/e2e/concurrent-witness.*\.e2e\.ts'
     'packages/dispatch/e2e/__tests__/witness-.*\.test\.ts'
+    'packages/dispatch/e2e/round-robin-proxy\.ts'
   )
   local patterns=(
     'packages/dispatch/e2e/witness/.*'

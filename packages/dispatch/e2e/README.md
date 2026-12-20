@@ -1026,7 +1026,7 @@ The witness targets run their servers with a one-second registry heartbeat (`DIS
 The witness asks every process for that count, and the wait above takes each process that serves one, whichever build it serves.
 A process that answers 404 or 405 serves none, as the previous release does.
 Where it serves another build, Dispatch B of a two-build run (`DISPATCH_E2E_BINARY_B`) or any process of a run that lays this harness over another commit (`DISPATCH_E2E_WITNESS_HARNESS_COMMIT`), it gets one live window of the registry and 2 s for a pass of its own, which the run's record notes; where it serves this run's own build, the row fails.
-After that window the run settles again before its second verdict, and each writer whose connection from before the window the re-check closed must have its replacement answered first (`recheckEachProcess`, `e2e/witness/settle.ts`).
+After that window the run settles again before its second verdict, and the settle does not end while a writer whose connection from before the window the re-check closed, before the settle or during it, waits for its replacement's answer (`recheckEachProcess`, `e2e/witness/recheck.ts`).
 A settle (`e2e/witness/settle.ts`) waits until, for 1.5 s, no sync frame, close or navigation moved on a writer's wire and no sync frame or close on a room observer, and the store, each process's live text, each room and each writer's admission read the same twice in a row.
 Every Markdown read the witness judges goes through one headless reader process for each Playwright worker (`e2e/witness/markdown-tree.ts`), and a step's producer is qualified once for each worker, seed and process (`prepareSteps`, `e2e/witness/gestures.ts`); a case's controls and orders run on one worker so its later rows take that qualification.
 Its process-local test hooks go to each process's own port with the dashboard's `Host` (`e2e/witness/surfaces.ts`), because the round-robin proxy sends every `/_test/` request to both processes.
@@ -1182,12 +1182,16 @@ The room's SyncStep1 lets B send its unsent text back; the room's SyncStep2 brin
 Its captured frames are `packages/proof-editor/tests/fixtures/structural-carry/K-tab-b-offline-1-process.json`, which the row `carries through a captured SyncStep2` replays.
 That directory's README gives the capture filter; keep its `step` field and never-sent frames.
 In that order the room relays A's Tab to B's held reconnect before it answers B's SyncStep1, so B takes the copy and the delete of the item it replaces in one message.
+Where b serves the previous release, `K-tab b-offline @typist-on-b` takes B's answer from b, which heads it with no answer-start message, so B reads A's copy and the delete of the item it replaces apart where they come in two messages: the no-marker limit, which the row asserts as `main`'s result measured at the merge base, `KEPT` lost (`noMarkerLimited`, `witness/expectations.ts`, class `lost as at main`).
+That row fails itself unless the answer carried no answer-start message and brought A's copy in an earlier message than the delete (`answerTakingFault`), as the `b-away` rows below do.
+Each row of the limit, this one and `K-tab-delete-word-no-marker-limit b-away @typist-on-b` below, gives as its reason the limit and the decision it rests on (`noMarkerLimitDecision`).
+Every other `b-offline` row's B takes this release's answer and keeps `KEPT` carried: the rows of one build, `@replacer-on-b`, whose B is on a, and `@rollback`, which runs every page on a.
 
 `K-tab-delete-word-no-marker-limit` runs `b-away` instead, and only where b serves the previous release.
 `DocWire.keepOffServer()` keeps B's reconnect off the server until B's process's room holds A's Tab, and `reachServer()` then dials it, so the room relays B nothing and B takes the Tab only in the answer to its SyncStep1.
 ygo writes that answer as Updates and a closing SyncStep2, and the delete of the item A's copy replaces names clocks of the seed's client, whose every struct B holds, so it rides in the SyncStep2, after the Update that brings A's copy, whatever the answer's size.
-The order records each message of the answer, with its bytes and what it inserts and deletes, and each Stateless message B's connection was sent (`answerTaking`, `e2e/witness/doc-wire.ts`), and fails the row unless the copy comes in an earlier message than the delete.
-It also fails the row unless those Stateless messages fit the row's class: none in `@typist-on-b`, and the answer-start message in `@replacer-on-b` (none there in a merge-base run), naming the marker (`no marker`, `marker present`) rather than a word (`answerStartFault`, `witness/expectations.ts`).
+The order records each message of the answer, with its bytes and what it inserts and deletes, and each Stateless message B's connection was sent (`answerTaking`, `e2e/witness/doc-wire.ts`), and fails the row unless the copy comes in an earlier message than the delete (`answerTakingFault`, `witness/expectations.ts`).
+It also fails the row unless those Stateless messages fit the row's class: no answer-start message in `@typist-on-b`, and the answer-start message in `@replacer-on-b` (none there in a merge-base run), naming the marker (`no marker`, `marker present`) rather than a word (`answerStartFault`, `witness/expectations.ts`).
 This release's page reads the answer as one arrival from the answer-start Stateless message that heads it, and a process of the previous release writes none.
 So in `@typist-on-b` B reads the two messages apart, as `main` does, and A's copy brings back the KDROP B cut: the spec's compatibility limit, which the row asserts as `main`'s result (`noMarkerLimit` in `witness/cases.ts`, class `lost as at main`), `K-tab-delete-word`'s as measured at the merge base.
 In `@replacer-on-b` B takes the answer of a, which this release's server heads with the answer-start message once it pins the marker release, and the row asserts KDROP cut.
@@ -1237,7 +1241,7 @@ Single-writer controls keep their default placement and run on one process and o
 
 With `DISPATCH_E2E_BINARY_B` set, b serves the previous release's server, and the file registers only `@typist-on-b`, `@replacer-on-b`, `@api-b` and `@rollback` rows.
 Every page is this release's, loaded from a, and no list-type replace or move by the API goes to b: no requirement covers what a page of the previous release shows or does, and the previous server's results for those two API writes are read from that release's code, not asserted by a row.
-Each of the first three asserts the result its case asserts on one build, while b's server applies and relays the frames of the page or the API it serves, the carry's among them, but for `K-tab-delete-word-no-marker-limit b-away @typist-on-b`, which asserts `main`'s result (above).
+Each of the first three asserts the result its case asserts on one build, while b's server applies and relays the frames of the page or the API it serves, the carry's among them, but for the two rows whose B reconnects with its socket on b, `K-tab b-offline @typist-on-b` and `K-tab-delete-word-no-marker-limit b-away @typist-on-b`, which assert `main`'s result as the no-marker limit (above).
 
 `mainResults` in `witness/expectations.ts` keeps the words `main` lost in each case, order and process count that the witness's recorded runs at `main` hold, with each source record.
 A merge-base row with such a record asserts exactly those losses on every judged surface, and the placement measured at the merge base.
@@ -1331,7 +1335,7 @@ bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/one e2e/test-r
 bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/two e2e/test-results/witness-base/two
 ```
 
-The command prints one line per ordinary row (`same` or its first differing path/byte), and exits 1 on any difference, missing row or missing/error record.
+The command prints one line per ordinary row (`same` or its first differing path/byte), exits 1 on any difference, missing row or missing/error record, and exits 3, printing `no control in either records directory`, where neither directory holds an ordinary row, so nothing was compared.
 It compares stored final trees with every `blockId` masked and each process's live/version Markdown bytes exactly.
 The head's kept retype IDs are checked separately and unmasked against that head's seed, never against random IDs from another run.
 Base has no ID check: fresh IDs there are the intended behaviour change.
@@ -1423,7 +1427,7 @@ Listeners are installed before edits; receiver reads wait until all writer conte
 An immediate empty GET is not the tracking-off oracle.
 Each row requires every watched page's flush (`flushFailures`): the run reloaded the page after it took the other writer's step, a page whose SDK tracked it posted a batch from that step to the reload, and the reloaded page's SDK posted a batch Dispatch forwarded.
 So a tracking-off row's empty receiver is not a forward that delivered nothing.
-A page's batches are those Playwright reports of its context and those the proxy logged with an event of the page's SDK session (`rum` of `GET /_proxy/requests`, `e2e/round-robin-proxy.ts`; `pageBatches` in `e2e/witness/report-rows.ts`): Playwright can report no request of the batch the SDK sends as the page exits, though Dispatch forwards it, and that batch can be the page's only one from the step to the reload.
+A page's batches are those Playwright reports of its context and those the proxy logged with an event of the page's SDK session (`rum` of `GET /_proxy/requests`, `e2e/round-robin-proxy.ts`; `pageBatches` in `e2e/witness/report-evidence.ts`): Playwright can report no request of the batch the SDK sends as the page exits, though Dispatch forwards it, and that batch can be the page's only one from the step to the reload.
 
 The two new corpus seeds are `witness-R-azb.md` and `witness-R-fallback.md`; the end-of-text row takes the azb seed's last letter in place of a seed of its own.
 Regenerate the shared fixtures in a build Job before running the tests; never hand-edit `fixtures.json`.

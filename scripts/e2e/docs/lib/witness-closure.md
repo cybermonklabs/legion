@@ -4,7 +4,7 @@ The `overlay-closure` check of [`dispatch-witness-classes.sh`](../dispatch-witne
 The exported `witnessClosure(src, harnessFiles, overlayFiles, readHarness, run, entryPatterns)` takes the reconstructed source root, both resolved file lists, a reader that supplies a harness file's bytes or `undefined`, the directory, relative to the source root, that the harness runs in, and the driver's entry patterns.
 It returns sorted `closure` paths and `failures`, with no Git commands or output of its own.
 
-The driver owns the overlay patterns and passes its spec and unit-test patterns as `entryPatterns`, regular expressions matched against whole paths.
+The driver owns the overlay patterns and passes its spec, unit-test and proxy patterns as `entryPatterns`, regular expressions matched against whole paths.
 The entry points are every overlay path matching one of those patterns and every overlay path containing `/testdata/`.
 Bun's TypeScript or TSX scanner follows relative imports, re-exports, side-effect imports and literal dynamic imports, never package imports.
 A relative specifier resolves to the path itself, then `.ts`, `.tsx`, `.js`, `.mjs` or `/index.ts`, preferring a file in the source tree and then a path in the harness list.

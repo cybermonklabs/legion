@@ -3,6 +3,7 @@ import { Y } from "@legion/proof-editor/sync-wire";
 
 import { ISSUE_PATH } from "../../web/src/app-route-paths";
 import { DELIBERATE_DELETE_MARK } from "../../web/src/lib/timing-contract";
+import type { RumForward } from "../round-robin-proxy";
 import { type ReportRun, reportRuns } from "../witness/cases";
 import {
   type ActionsWanted,
@@ -15,6 +16,7 @@ import {
   flushFailures,
   insertedElements,
   insertedTexts,
+  pageBatches,
   type RumRead,
   structRanges,
 } from "../witness/report-evidence";
@@ -280,6 +282,32 @@ test("a page flushed once the run reloaded it after the other writer's step, its
       "page A's SDK posted no batch Dispatch forwarded after its reload",
     ]);
   }
+});
+
+test("a tracked page whose only batch from the step to its reload is one the proxy forwarded with the page's own session flushed, and not with another page's session or with no such batch", () => {
+  const exit: RumForward = { at: 19, sessions: ["session-b"] };
+  const read = (forwards: readonly RumForward[]): FlushRead => ({
+    batches: pageBatches(
+      [
+        { answer: 204, at: 5 },
+        { answer: 204, at: 21 },
+      ],
+      "session-b",
+      forwards
+    ),
+    delivered: 10,
+    reloads: [1, 20],
+    tracked: true,
+    writer: "B",
+  });
+  expect(flushFailures(read([exit]))).toEqual([]);
+  const unflushed = [
+    "page B's SDK posted no batch from the other writer's step to the page's reload",
+  ];
+  expect({
+    anotherPage: flushFailures(read([{ ...exit, sessions: ["session-a"] }])),
+    noExitBatch: flushFailures(read([])),
+  }).toEqual({ anotherPage: unflushed, noExitBatch: unflushed });
 });
 
 test("wire evidence reads a pasted element's fresh Yjs identity, kept logical id and later deletion", () => {

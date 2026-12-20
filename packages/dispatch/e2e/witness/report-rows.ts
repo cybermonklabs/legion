@@ -62,7 +62,6 @@ import type { WitnessRecord } from "./record";
 import {
   type ActionsWanted,
   actionFailures,
-  type BatchRead,
   caseText,
   clientsOf,
   covers,
@@ -72,6 +71,7 @@ import {
   insertedElements,
   insertedTexts,
   nodesOf,
+  pageBatches,
   type RumRead,
   structRanges,
 } from "./report-evidence";
@@ -567,20 +567,13 @@ async function receivedOnceQuiet(): Promise<Received> {
           list<RumRead>("/_proxy/rum-events"),
           list<ProxiedRequest>("/_proxy/requests"),
         ]);
-        const forwards = requests.filter(
-          ({ method, path }) => method === "POST" && path.startsWith(RUM_FORWARD_PATH)
-        );
+        const forwards = requests.flatMap(({ rum }) => (rum === undefined ? [] : [rum]));
         const now = `${events.length} ${forwards.length}`;
         if (now !== last) {
           last = now;
           changedAt = Date.now();
         }
-        read = {
-          at: Date.now(),
-          events,
-          forwarded: forwards.length,
-          forwards: forwards.flatMap(({ rum }) => (rum === undefined ? [] : [rum])),
-        };
+        read = { at: Date.now(), events, forwarded: forwards.length, forwards };
         return Date.now() - changedAt >= RECEIVER_QUIET_MS;
       },
       {
@@ -607,17 +600,6 @@ function receivedEvidence(received: Received) {
     forwarded: received.forwarded,
     forwards: received.forwards,
   };
-}
-
-/** The batches of a page whose SDK tracks `session`: `watched`, which Playwright reported of the
- *  page's context, and each batch the proxy forwarded with an event of that session. */
-export function pageBatches(
-  watched: readonly BatchRead[],
-  session: string | null,
-  forwards: readonly RumForward[]
-): readonly BatchRead[] {
-  if (session === null) return watched;
-  return [...watched, ...forwards.filter(({ sessions }) => sessions.includes(session))];
 }
 
 /** Why the watched pages of `record`'s run did not each flush its RUM batch (`flushFailures`). */

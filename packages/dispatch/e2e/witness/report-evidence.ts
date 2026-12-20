@@ -2,14 +2,16 @@
  *  they read it from, so the unit rows of `e2e/__tests__/witness-report.test.ts` read them with no
  *  browser: the RUM events a page's SDK sent and the receiver kept, held to the actions a row
  *  wants (`actionFailures`), the text and the Yjs clients of a case no event may hold
- *  (`caseText`, `clientsOf`), each watched page's flush (`flushFailures`), and the Yjs structs and
- *  deletes of a frame's update, read with Yjs's own decoder. */
+ *  (`caseText`, `clientsOf`), each watched page's flush (`flushFailures`) over its batches
+ *  (`pageBatches`), and the Yjs structs and deletes of a frame's update, read with Yjs's own
+ *  decoder. */
 
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { Y } from "@legion/proof-editor/sync-wire";
 
 import { ISSUE_PATH } from "../../web/src/app-route-paths";
 import { DELIBERATE_DELETE_MARK } from "../../web/src/lib/timing-contract";
+import type { RumForward } from "../round-robin-proxy";
 import type { WitnessCase } from "./cases";
 
 /** A RUM event as a row reads it: the fields of the SDK's event schema an action holds. */
@@ -202,6 +204,19 @@ export function flushFailures(read: FlushRead): string[] {
     failures.push(`page ${writer}'s SDK posted no batch Dispatch forwarded after its reload`);
   }
   return failures;
+}
+
+/** The batches of a page whose SDK tracks `session`: `watched`, which Playwright reported of the
+ *  page's context, and each batch the proxy forwarded with an event of that session. Playwright
+ *  can report no request of the batch the SDK sends as the page exits, though Dispatch forwards
+ *  it, and that batch can be the page's only one from the step to the reload. */
+export function pageBatches(
+  watched: readonly BatchRead[],
+  session: string | null,
+  forwards: readonly RumForward[]
+): readonly BatchRead[] {
+  if (session === null) return watched;
+  return [...watched, ...forwards.filter(({ sessions }) => sessions.includes(session))];
 }
 
 /** One Yjs id. */

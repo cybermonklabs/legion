@@ -24,17 +24,18 @@ See `packages/dispatch/e2e/README.md`, "The concurrent-edit witness", for the ob
 `--harness-commit` selects the witness harness and fixture files.
 When both are the checkout's commit, the driver builds that checkout, with dirty execution refused unless explicitly allowed.
 Otherwise it extracts a Git archive of the exact source commit and overlays the harness and fixture set resolved from the harness commit's tree.
-The set matches `packages/dispatch/e2e/witness/*`, `packages/dispatch/e2e/concurrent-witness*.e2e.ts`, `packages/dispatch/e2e/__tests__/witness-*.test.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/witness-*.md`.
+The set matches `packages/dispatch/e2e/witness/*`, `packages/dispatch/e2e/concurrent-witness*.e2e.ts`, `packages/dispatch/e2e/__tests__/witness-*.test.ts`, `packages/dispatch/e2e/round-robin-proxy.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/witness-*.md`.
 It also requires six explicit paths there: `packages/dispatch/e2e/api.ts`, `packages/dispatch/e2e/reset.ts`, `packages/dispatch/e2e/seed.ts`, `packages/dispatch/e2e/unread-caret.ts`, `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`.
-These are witness specs and helpers, their unit tests, the test API, reset and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
+These are witness specs and helpers, their unit tests, the two-process proxy whose request log the report rows read, the test API, reset and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
 The sorted set writes `overlay-files.txt` and selects `overlay.patch`, the exact source-to-harness diff for those paths.
 The driver fetches an explicit source or harness commit when the checkout does not hold it, then resolves the set.
 The fetch takes no depth, so it never makes a whole clone shallow, and it leaves file contents out (`--filter=blob:none`): git fetches each file from origin as a later read names it.
 A missing required path is refused with exit `2`, naming that path in `source.log`.
 A reconstruction failure stops before building anything that could be labelled as the requested source.
 
-Before installing or building, the `overlay-closure` step invokes [`lib/witness-closure.ts`](lib/witness-closure.md) with the reconstructed source, `harness-files.txt`, `overlay-files.txt`, the output directory, `packages/dispatch` as the run directory, and the driver's spec and unit-test patterns.
+Before installing or building, the `overlay-closure` step invokes [`lib/witness-closure.ts`](lib/witness-closure.md) with the reconstructed source, `harness-files.txt`, `overlay-files.txt`, the output directory, `packages/dispatch` as the run directory, and the driver's spec, unit-test and proxy patterns.
 The driver owns the overlay patterns used by both source reconstruction and closure entry selection.
+The harness starts the proxy by a template-literal path (`script()` in `packages/dispatch/e2e/harness-listeners.ts`), which the closure does not follow, so the proxy pattern makes it an entry of its own, and the closure holds the files it imports to the harness commit's bytes.
 It supplies the harness revision through `DISPATCH_E2E_WITNESS_HARNESS_COMMIT`.
 The module writes the sorted reached paths to `harness-closure.txt` and reports its verdict in `overlay-closure.log`.
 The library guide defines entry selection, dependency resolution and byte comparisons.
@@ -47,7 +48,7 @@ Build B always comes from its exact `--build-b` commit through the repository's 
 The harness waits for each server's schema-admission re-check by the count its test hook serves, `GET /api/v1/artifacts/_test/schema-rechecks` (`packages/dispatch/e2e/witness/recheck.ts`), which cybermonklabs/legion#10276 added.
 The harness asks each server for that count and waits on the count of each server that serves one, whichever commit it serves.
 A source or build B from before that merge, every release cut before it among them, answers that hook 404 and so serves none.
-Build B, or the source of a run whose `--harness-commit` differs from its `--source-commit`, that serves none gets one live window of the registry and 2 s for a pass of its own, which the run's record notes, and the run settles again before its second verdict (`recheckEachProcess`, `packages/dispatch/e2e/witness/settle.ts`).
+Build B, or the source of a run whose `--harness-commit` differs from its `--source-commit`, that serves none gets one live window of the registry and 2 s for a pass of its own, which the run's record notes, and the run settles again before its second verdict (`recheckEachProcess`, `packages/dispatch/e2e/witness/recheck.ts`).
 A source the run builds with its own harness, `--harness-commit` equal to `--source-commit`, serves the count, so a 404 from it fails the row.
 
 ## Inputs and machine
