@@ -1351,152 +1351,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 // answer, the access-log line, the Link of a /api/v1 route and the mount. A read of several records
 // (reference_reads.go) runs each record's single read through this part alone, under the mount of
 // that read's route and on the context the read of several made, so each record is answered by
-// the layers and the handler that answer its single read.
+// the layers and the handler that answer its single read. Its layers, their order and the
+// condition of each are routeLayerTable's: it wraps the handler in each row that applies to the
+// route, from the last row out, so a request meets them in the table's order, the order in which
+// judgeStep judges a step by the same rows.
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
-	// The route itself rides the request too, for the code behind the layers
-	// that reads a fact of it.
-	//
-	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
-	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
-	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
-	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
-	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
-	// (docs/site/src/content/docs/dispatch/server/keyed-writes.md).
-	var decoder *v2Decoder
-	if route.decoded() {
-		decoder = mustV2Decoder(route)
-	}
-	handler := s.withinSeenDocument(route, s.routeOwnHandler(route))
-	if route.VariesOnAsks {
-		handler = varyOnAsks(handler)
-	}
-	if reportsWriteRecipients(route) {
-		handler = s.nameWriteRecipients(handler)
-	}
-	if decoder != nil {
-		// Just around the handler, inside the keyed layer that spools an upload's body as it
-		// spools every upload's: the handler reads the upload's declared fields and its file
-		// through the decoder (v2Body, v2Upload), and never r.FormValue.
-		handler = s.readV2Upload(decoder, handler)
-	}
-	keyedWrite := keyedMethod(route)
-	if keyedWrite {
-		handler = s.keyedWrites(route, handler)
-		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
-		// approval request is refused before the layer looks its key up, claims it or replays what
-		// it holds (approve_policy.go). Every check outside this one has run before it.
-		handler = s.gateApproveOnlyAskAnswer(route, handler)
-	}
-	if route.RefusesClosedOwner {
-		handler = s.refuseUploadToAClosedIssue(route, handler)
-	}
-	if decoder != nil {
-		// After the decoder has read the body and outside the keyed layer, so a value the
-		// credential lacks the scope for is refused before the handler runs and claims no
-		// idempotency key (authorities_v2.go).
-		handler = s.gateV2Authorities(route, handler)
-		// Just outside the authority gate, so an approve-only token's state is judged first, on the
-		// body the decoder read within its bound, as the authority gate always judged it
-		// (approve_policy.go).
-		handler = s.gateApproveOnlyStates(route, handler)
-		handler = s.gateCredentialCreationStates(route, handler)
-		// After the project, session and login checks and before the state check, the authority
-		// gate and the keyed layer: a JSON body is read once, bounded by the route's BodyLimit,
-		// decoded, and put back as the bytes the keyed layer fingerprints (decode_v2.go).
-		handler = s.readV2Body(decoder, handler)
-	}
-	if route.Method != http.MethodGet {
-		// A write made for a run of the command bar: the one reader of its header, inside the
-		// checks below, so a caller they refuse is told that first, and outside the keyed
-		// layer and the upload's spool, so a run it refuses claims no key and costs no body
-		// (withinGoingRun). A refused request whose key already holds an answer still reaches
-		// the keyed layer, which answers it from that key alone and never runs its handler
-		// (answerRefusedRun): so a retry after its run ended reads the write it made, and no
-		// handler runs a write for a run this check did not admit. Inside the keyed layer the
-		// replay would come first by itself, but a refused run would then claim its key, and
-		// the same intent sent again without the header would be answered the key reused.
-		handler = s.withinGoingRun(handler, keyedWrite)
-		handler = s.gateDelegatedWrite(route, decoder, handler)
-		// Outside the keyed layer and the upload's spool, so a write to another project's
-		// object, into another session's own rows, or by a machine's credential that names no
-		// person claims no idempotency key and costs no body (withinProjectScope,
-		// withinSessionScope, writeNeedsASignedInPerson).
-		handler = s.withinProjectScope(route, handler)
-		handler = s.withinSessionScope(route, handler)
-		// Outermost of the three, so a machine's credential that names a service and no person,
-		// and that no job entry and no personless account entry minted, is told it may make no
-		// write at all rather than which session the write it tried belongs to. The project check
-		// has nothing to tell it: such a token is held to no one project (broker_token.go). A
-		// job's token names a service and no person too, under the project scope named or public,
-		// and an account entry's token naming no person does under named; each passes this check
-		// to the two inside it, recorded under its service. A caller-introspection route is no
-		// write, so every credential passes this check there, a read-only token among them, which
-		// the limited-token gate further out has answered on every other write
-		// (refuseLimitedToken).
-		handler = s.writeNeedsASignedInPerson(route, handler)
-		handler = s.refuseChangedLogin(handler)
-	}
-	// Outside the two scope checks and outside the GET test, so it runs before them and
-	// before every handler, on a read as on a write: the whole id it resolves a path
-	// prefix into is the value the project check resolves and the value the handler
-	// addresses its row by, one value for both (resolveIDPrefixes, project_scope.go).
-	handler = s.resolveIDPrefixes(route, handler)
-	handler = s.refuseUnstorableParameters(route.Pattern, handler)
-	if decoder != nil {
-		// Just inside the route's scope gate, so a query key the route does not declare is
-		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
-		handler = s.readV2Query(decoder, handler)
-	}
-	if len(route.OAuthScopes) > 0 {
-		// Ahead of the keyed layer and the project and session checks, so the row's own
-		// scopes are the first thing a request is held to once the limited-token gate outside it
-		// has let it through: a credential that holds none is told so rather than told its
-		// write belongs to another project or another session, and its refusal claims no
-		// idempotency key, so the person who ticks the scope back is not answered the stored
-		// refusal under the same key. It is inside the drain, so a client that asked to be
-		// told to continue is handled as it is for every other early answer.
-		handler = s.gateRouteScopes(route.OAuthScopes, handler)
-	}
-	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
-	// that holds no history, or an as_of the row cannot read, is refused before anything the row
-	// does: before the row's own scopes, an id prefix's lookup, the stored-text check, the
-	// project and session checks and the Idempotency-Key, none of which it reaches, so it claims
-	// no key. It is inside the limited-token gate, which resolves the caller first, so the cut a
-	// read-only token carries is known before as_of is read (asOfGate).
-	handler = s.asOfGate(route, handler)
-	// Outside the scope gate and every layer inside it, so that, on routes without
-	// CallerIntrospection, a read-only token on a row outside the read class, or one that carries
-	// a cut on a read of kind asOfNoHistory, a results token on a row the results list does not
-	// name, or an approve-only token on a row the approve list does not name, is refused before
-	// anything the row does: before the row's own scopes, which would name a scope to ask for
-	// where no scope makes the row its to call, or which an approve-only token would pass with its
-	// person's scopes person and approve; before the sign-in check, which would tell it to sign a
-	// person in; and before a Dispatch-Login check, an id prefix's lookup, the project and session
-	// checks and the Idempotency-Key, none of which it reaches, so it claims no key. It is inside
-	// the drain, as the scope gate is, so a client that asked to be told to continue is handled as
-	// for every other early answer.
-	handler = s.refuseLimitedToken(route, handler)
-	// One place for the whole table: every answer says its body depends on Dispatch-Trees
-	// (varyOnDisplayTrees), so no cache between a browser and Dispatch hands a reader with
-	// trees an answer written for a reader without them. It is outside the scope gate and the
-	// limited-token gate, so a refusal by either carries the header too. The answer's other Vary,
-	// on Accept-Encoding, is added outside it, where the encoding is chosen (compressAnswers).
-	handler = varyOnDisplayTrees(handler)
-	if route.Method != http.MethodGet {
-		// Every layer above may answer before the body is read; the answer waits for the body.
-		//
-		// A client that asked to be told to continue before it sends its body (Expect:
-		// 100-continue) and is answered early sends none of it, and its connection closes after
-		// the answer, as long as nothing reads that body: net/http sends 100 Continue at the
-		// body's first read, and otherwise closes the connection once the answer begins rather
-		// than wait on a body that never comes. It decides from the expect-continue reader its
-		// own response keeps (go1.27's response.ecReader and reqBody), not from the request's
-		// Body, so it is not that routeContext hands this layer a copy of the request: the
-		// handling holds with the drain's body put on net/http's own request. What keeps the body
-		// unread is the drain's guard (drainingWriter.askedContinue) and the keyed layer's
-		// (answerDrainedRepeat), which TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody
-		// pins: without either, the client is told to continue and the answer waits on its body.
-		handler = s.drainBeforeAnswer(route, handler)
+	handler := route.Handler
+	for i := len(routeLayerTable) - 1; i >= 0; i-- {
+		layer := routeLayerTable[i]
+		if layer.applies(&route) {
+			handler = layer.wrap(s, route, handler)
+		}
 	}
 	return handler
 }
