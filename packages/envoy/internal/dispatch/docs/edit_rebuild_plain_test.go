@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/reearth/ygo/crdt"
+
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -81,10 +83,7 @@ func TestAnEditPastTheDecodeCapRebuildsTheDocument(t *testing.T) {
 	if err != nil || !edit.Changed || edit.Applied != 1 {
 		t.Fatalf("edit past the decode cap: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
 	}
-	requireRebuiltEditHistory(t, service, artifactID, history)
-	if now := savedVersionsOf(t, service, artifactID); !maps.Equal(now, saved) {
-		t.Fatalf("the rebuild left the saved versions %v, want them as they were, %v", now, saved)
-	}
+	requireRebuiltEditHistory(t, service, artifactID, history, []crdt.ClientID{docstest.CapHistoryClient}, saved)
 
 	loaded := loadDocument(t, NewPgVersioned(service.store), artifactID)
 	after, err := treeOf(loaded.Doc)
@@ -119,6 +118,7 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	holdRoomsResident(t, service)
 	appendEditHistory(t, service, artifactID)
 	history := historyCountOf(t, service, artifactID)
+	saved := savedVersionsOf(t, service, artifactID)
 	refused := func(name, cause, next string) {
 		t.Helper()
 		_, err := applyEditPastDecodeCap(service, artifactID, nil)
@@ -160,7 +160,7 @@ func TestAnEditsRebuildRefusesWhereARoomMayBeOpen(t *testing.T) {
 	if err != nil || !edit.Changed || edit.Applied != 1 {
 		t.Fatalf("edit with no room held: changed %t, applied %d, error %v; want one applied edit", edit.Changed, edit.Applied, err)
 	}
-	requireRebuiltEditHistory(t, service, artifactID, history)
+	requireRebuiltEditHistory(t, service, artifactID, history, []crdt.ClientID{docstest.CapHistoryClient}, saved)
 }
 
 // The other process answers that a room still loading counts as held.
@@ -238,7 +238,10 @@ func applyEditPastDecodeCap(service *Service, artifactID string, precondition *m
 	return outcome, err
 }
 
-func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string, history historyCount) {
+// requireRebuiltEditHistory fails t unless the edit just applied to artifactID rebuilt its history
+// from history: one stored update at the next head, every client of replaced retired, and the saved
+// versions as they were.
+func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string, history historyCount, replaced []crdt.ClientID, saved map[int]string) {
 	t.Helper()
 	if after := historyCountOf(t, service, artifactID); after.rows != 1 || after.head != history.head+1 {
 		t.Fatalf("the edit left the stored history %+v, want one update at head %d", after, history.head+1)
@@ -247,8 +250,13 @@ func requireRebuiltEditHistory(t *testing.T, service *Service, artifactID string
 	if err != nil {
 		t.Fatalf("read the document's retired clients: %v", err)
 	}
-	if _, listed := retired[docstest.CapHistoryClient]; !listed {
-		t.Fatalf("the document's retired clients are %v, want the replaced history's client %d among them", retired, docstest.CapHistoryClient)
+	for _, client := range replaced {
+		if _, listed := retired[client]; !listed {
+			t.Fatalf("the document's retired clients are %v, want every client of the replaced history %v", retired, replaced)
+		}
+	}
+	if now := savedVersionsOf(t, service, artifactID); !maps.Equal(now, saved) {
+		t.Fatalf("the rebuild left the saved versions %v, want them as they were, %v", now, saved)
 	}
 }
 

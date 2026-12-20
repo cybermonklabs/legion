@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 var _ = declareRow(func(s *server) routeRow {
@@ -53,3 +54,11 @@ var _ = declareRow(func(s *server) routeRow {
 		),
 	}
 })
+
+// editDecodeCapDescription is what both versions of the edits route say of an edit past the decode
+// cap, up to the code each version refuses it with.
+var editDecodeCapDescription = routeDescriptionNumbers.Sprintf("A live document keeps the items its earlier versions "+
+	"deleted, so an edit can leave a live state past the %d items ygo decodes in one update even with small text. When "+
+	"no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps "+
+	"saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or "+
+	"another rebuild of the document runs, the edit is refused with the cause and the next step", docs.MaxUpdateItems())

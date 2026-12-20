@@ -559,13 +559,12 @@ func (e *ErrFindCrossesSpan) named(fix, ownWrites string) string {
 // itself, which lands the markdown or the block outside it; for a reading, on the decision or the
 // ask holding it, since an anchor on a reading lands among the readings that block closes with;
 // and, where it lands after those readings and the rule holds it ahead of them, on the first of
-// them (pmdoc.BreakOf). The refusal names such an anchor only where the content of the identical
-// batch sent with it is taken: the batch's own operations and tree checks pass it
-// (tryPlacementRetries), and so do the guard and the store checks of the write it leaves
-// (qualifyPlacementRetries). The anchor reserves no room: a retry whose live state passes the
-// decode cap rebuilds the document's history, and the retry's own write refuses that rebuild where
-// a room of the document may be open when it runs (rebuildUpload). No anchor outside the parent
-// writes markdown holding a reading, which stands only inside a decision or an ask (StandsInside).
+// them (pmdoc.BreakOf). The refusal names such an anchor only where the identical batch sent with
+// it is taken as content: the batch's own operations and tree checks pass it (tryPlacementRetries),
+// and so do the guard and the store checks of the write it leaves and the writer itself, over a
+// private clone of the live document (qualifyPlacementRetries, which says why the anchor reserves
+// no room). No anchor outside the parent writes markdown holding a reading, which stands only
+// inside a decision or an ask (StandsInside).
 type ErrInsertDoesNotFit struct {
 	opIndex
 	// Op is the operation, "insert" or "move", Field the anchor's field, "after" or "before", and

@@ -138,21 +138,7 @@ func TestAnInsertRefusedPastTheDecodeCapNamesItsRetryAnchor(t *testing.T) {
 			if err != nil || !outcome.Changed || outcome.Applied != len(retry) {
 				t.Fatalf("the named retry with no room open: changed %t, applied %d, error %v; want all %d operations applied", outcome.Changed, outcome.Applied, err, len(retry))
 			}
-			if after := historyCountOf(t, service, document); after.rows != 1 || after.head != history.head+1 {
-				t.Fatalf("the retry left the stored history %+v, want one update at head %d", after, history.head+1)
-			}
-			retired, err := readRetiredClients(ctx, service.store.Pool, document)
-			if err != nil {
-				t.Fatalf("read the document's retired clients: %v", err)
-			}
-			for _, client := range replaced {
-				if _, listed := retired[client]; !listed {
-					t.Fatalf("the document's retired clients are %v, want every client of the replaced history %v", retired, replaced)
-				}
-			}
-			if now := savedVersionsOf(t, service, document); !maps.Equal(now, saved) {
-				t.Fatalf("the rebuild left the saved versions %v, want them as they were, %v", now, saved)
-			}
+			requireRebuiltEditHistory(t, service, document, history, replaced, saved)
 
 			loaded = loadDocument(t, versioned, document)
 			if count := loaded.Doc.StructCount(); count*16 > maxUpdateItems {
