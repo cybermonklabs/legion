@@ -54,10 +54,11 @@ func TestOnlyANextChangesTodoGoesOnTheMarkedRoute(t *testing.T) {
 
 // runStatusRowOfKind runs, through execute, one row of kind as its constructor builds it, set up so
 // that its run writes: an ordinary move; a person's handover whose label stands; a re-assert of a
-// session's write that no event followed; a hand-over of a child whose tree's linger stands; a close
-// of no generation; and a next change's todo of an issue recorded on its next change. A kind it does
-// not name runs as a row of that kind and a status pair. It answers the stand-in Dispatch the run
-// wrote to, which answers one marked write as landed and refuses any other, and the run's store.
+// session's write that no event followed; a hand-over of a child whose tree's linger ended at the
+// fence's generation, with no re-admission since; a close of no generation; and a next change's
+// todo of an issue recorded on its next change. A kind it does not name runs as a row of that kind
+// and a status pair. It answers the stand-in Dispatch the run wrote to, which answers one marked
+// write as landed and refuses any other, and the run's store.
 func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatch, *store.Pool) {
 	t.Helper()
 	const root, key = "LEGION-207", "LEGION-208"
@@ -78,7 +79,8 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		payload = record.ReassertStatusWrite("in_progress", "done", shown.LastSeq)
 		shown.Status = "done"
 	case record.HandOverStatusRow:
-		until := time.Now().Add(time.Hour)
+		// The hand-over row stands only once the root's linger has ended (workflow's lingerExpired).
+		until := time.Now().Add(-time.Hour)
 		parent := root
 		member.Tree, member.Parent = root, &parent
 		putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -103,7 +105,7 @@ func runStatusRowOfKind(t *testing.T, kind record.StatusRowKind) (*outboxDispatc
 		}
 	}
 	client := &outboxDispatch{issue: shown, eventLog: []json.RawMessage{}, markedAnswers: []markedAnswer{{landed: true}}}
-	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), now: time.Now}
+	runner := &outbox{pool: pool, records: records, dispatch: client, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, key, payload, time.Now()))
 	if err := runner.execute(context.Background(), row); err != nil {
 		t.Fatalf("run the %q row: %v", kind, err)
@@ -723,7 +725,7 @@ func newNextChangeRig(t *testing.T, answers ...markedAnswer) *nextChangeRig {
 		eventLog: []json.RawMessage{}, markedAnswers: append([]markedAnswer{}, answers...)}
 	logs := &bytes.Buffer{}
 	r := &nextChangeRig{t: t, pool: pool, records: records, client: client, logs: logs,
-		runner: &outbox{pool: pool, records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now},
+		runner: &outbox{pool: pool, records: records, dispatch: client, log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now},
 		row:    leasedOutboxRow(t, pool, records, mustOutboxRow(t, nextChangeKey, record.NextChangeStatusWrite("todo", "testing"), time.Now()))}
 	client.beforeMarked = func(markedWrite) {
 		r.sent = append(r.sent, r.identity())

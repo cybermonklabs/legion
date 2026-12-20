@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -41,10 +42,11 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 	if run.ID == 900 {
 		path = ".github/workflows/ci-main-record.yaml"
 	}
-	// The bot's App pushed every branch a run here ran on, so GitHub names its bot user the run's
-	// actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app answers,
-	// since merge-bot-check staging fails a run started by any other identity.
-	bot := map[string]any{"login": "legion-implementer[bot]", "id": 343353655, "type": "Bot"}
+	// The bot's writer App pushed every branch a run here ran on, so GitHub names its bot user the
+	// run's actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app
+	// answers, since merge-bot-check staging fails a run started by any other identity.
+	_, writer := h.writerApp()
+	bot := map[string]any{"login": writer + "[bot]", "id": 343353655, "type": "Bot"}
 	return map[string]any{"id": run.ID, "run_attempt": attempt, "head_sha": run.SHA, "head_branch": run.Branch, "event": run.Event, "display_title": run.Title, "path": path, "status": run.Status, "conclusion": conclusion, "run_started_at": started, "created_at": started, "updated_at": started.Add(time.Minute), "head_repository": map[string]any{"full_name": h.repo()}, "html_url": fmt.Sprintf("https://github.com/%s/actions/runs/%d", h.repo(), run.ID), "actor": bot, "triggering_actor": bot}
 }
 
@@ -157,14 +159,12 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 // first listing after its push, with the scenario's scripted CI of its push: held, failed on the
 // staging's first push, cancelled or failed fast, re-run, or listed on another branch.
 func (h *mergeBotRuntime) startPushRuns() {
-	command := exec.Command("git", "--git-dir="+h.bare, "for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/")
-	command.Env = h.origin.Environment()
-	out, err := command.Output()
+	out, err := h.bareGit("for-each-ref", "--format=%(refname:strip=2) %(objectname)", "refs/heads/")
 	if err != nil {
 		h.t.Errorf("list the origin's branches: %v", err)
 		return
 	}
-	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		branch, sha, ok := strings.Cut(line, " ")
 		if !ok || !h.pushTriggers(branch) || h.pushed[branch] == sha {
 			continue
@@ -288,7 +288,12 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		_ = json.Unmarshal(body, &check)
 		h.nextCheck++
 		check.ID = h.nextCheck
-		check.App.ID = mergebot.MergeBotApp
+		// A check run posted with a token the broker issued is the broker's App's, and one posted
+		// with the stand-in's own installation token is that App's.
+		check.App.ID = 1
+		if token, bearer := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); bearer && h.broker != nil && h.broker.TokenProfile(token) != "" {
+			check.App.ID = brokertokens.WriterAppID
+		}
 		h.checks = append(h.checks, check)
 		b, _ := json.Marshal(check)
 		return 201, b
@@ -449,7 +454,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			if p.Merged {
 				state, mergeCommit, mergedAt = "closed", p.MergeCommit, p.MergedAt
 			}
-			return encode(map[string]any{"number": number, "title": fmt.Sprintf("ACME-%d: Runtime member", number), "body": "", "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
+			return encode(map[string]any{"number": number, "title": h.pullTitle(number), "body": "", "state": state, "merged": p.Merged, "merge_commit_sha": mergeCommit, "merged_at": mergedAt, "user": map[string]any{"login": "octocat"}, "changed_files": len(p.Files), "head": map[string]any{"sha": head, "ref": fmt.Sprintf("feature-%d", number), "repo": map[string]any{"full_name": h.repo()}}, "base": map[string]any{"ref": p.BaseRef, "repo": map[string]any{"full_name": h.repo(), "archived": false}}})
 		}
 	}
 	return 0, nil
@@ -537,7 +542,9 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 }
 
 // bareGit runs git on the stand-in's origin, committing as the stand-in, and answers its output
-// trimmed.
+// trimmed. It is its own runner, not testbaseline.Git, because each caller turns a git failure
+// into the API's answer (404, 405 "not mergeable" or 500), so it returns the error and never ends
+// the test, and it runs with --git-dir on the bare origin and the fixture's h.origin.Environment().
 func (h *mergeBotRuntime) bareGit(args ...string) (string, error) {
 	if h.bare == "" {
 		return "", errors.New("the stand-in has no origin")
@@ -609,11 +616,13 @@ func (h *mergeBotRuntime) mergeRefusal(p runtimePull, sha string) (int, string) 
 	return 0, ""
 }
 
-// botCheck is the conclusion of the latest merge-bot check run the App completed on head, or "".
+// botCheck is the conclusion of the latest merge-bot check run the writer App completed on head,
+// or "": the ruleset requires merge-bot from that App.
 func (h *mergeBotRuntime) botCheck(head string) string {
+	app, _ := h.writerApp()
 	conclusion := ""
 	for _, c := range h.checks {
-		if c.Name == "merge-bot" && c.Head == head && c.App.ID == mergebot.MergeBotApp {
+		if c.Name == "merge-bot" && c.Head == head && c.App.ID == app {
 			conclusion = c.Conclusion
 			if c.Status != "completed" {
 				conclusion = ""
@@ -753,7 +762,7 @@ func TestMergeBotRuntimeGitHubPullCommitPagesAndUnknownSubpaths(t *testing.T) {
 	head := origin.Commit(t, work, first, "ACME-1: second fixture change", map[string]string{"second.go": "second\n"})
 	h := &mergeBotRuntime{
 		t: t, origin: origin, base: base,
-		bare:  filepath.Join(strings.TrimPrefix(origin.URL(), "file://"), "o", "r.git"),
+		bare:  origin.Repository(),
 		pulls: []runtimePull{{Number: 1, Head: head, BaseRef: "main"}},
 	}
 	type commitRow struct {
@@ -807,7 +816,7 @@ func newRuntimeMergeRig(t *testing.T, files map[string]string, pulls func(origin
 	origin := mergewindowtest.NewOrigin(t)
 	work := origin.Clone(t)
 	base := origin.Commit(t, work, origin.SHA("main"), "runtime base", files)
-	bare := filepath.Join(strings.TrimPrefix(origin.URL(), "file://"), "o", "r.git")
+	bare := origin.Repository()
 	origin.Git(t, bare, "update-ref", "refs/heads/main", base)
 	opened := pulls(origin, work, base)
 	return runtimeMergeRig{t: t, base: base, h: &mergeBotRuntime{t: t, origin: origin, base: base, bare: bare, pulls: opened, visible: len(opened), nextCheck: 5000}}

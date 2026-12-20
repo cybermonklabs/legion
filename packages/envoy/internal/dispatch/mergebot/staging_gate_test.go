@@ -55,7 +55,7 @@ func linkGate(t *testing.T, r *stagingRig, gc gateCase, number int) {
 	index := slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(pr mergewindow.PullRequest) bool { return pr.Number == number })
 	pr := &r.readiness.Snapshot.PullRequests[index]
 	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "GATE-1"
-	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+	r.b.Results = func(context.Context, string, string, string, string, int, mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
 		return mergebot.IssueResults{Read: true}, nil
 	}
 }

@@ -346,7 +346,7 @@ func doneChildsCheckWorkerWithTheCheckOff(t *testing.T) leaveJudged {
 	t.Helper()
 	rig := childCheckRig(t)
 	off := New(record.NewStore(), Config{Project: "LEGION", Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour,
-		ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil)
+		ProductionCheckBound: checkBound, Clock: rig.clock.Now}, nil, testCore)
 	return doneChildsCheckWorker(t, rig, off)
 }
 
@@ -468,7 +468,7 @@ func doneChildsWaitingCheckWorker(t *testing.T) leaveJudged {
 	// The merge into another issue's branch records the same with or without a production check; the
 	// role decides what the close does.
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
-		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil)
+		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil, testCore)
 	mark := lastOutboxID(t, pool)
 	if result, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "stacked", "child-done", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2,
 		Type: "issue.closed", Status: record.DoneStatus, Title: "child", Parent: root, Rank: "B", ActorSession: "session-" + root}, engine, admissionStub{}); err != nil || result.Refusal != nil {
