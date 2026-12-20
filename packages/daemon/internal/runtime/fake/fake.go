@@ -156,6 +156,7 @@ type Runtime struct {
 	// waits out at once (RefuseRunningPrevious).
 	stopped     map[stoppedProcess]bool
 	holdSuspend func(runtime.Locator)
+	holdRelease func(runtime.Known)
 	// suspendedOver is every pod whose Sandbox a replacement's suspension landed on, as the
 	// Sandbox runtime leaves it whether or not the pod is still there to see: a ReplacePod or a
 	// ReplaceIssuePod of such a pod replaces nothing and answers nil, as that runtime answers a
@@ -529,6 +530,15 @@ func (r *Runtime) HoldSuspend(hold func(runtime.Locator)) {
 	r.holdSuspend = hold
 }
 
+// HoldRelease makes every later Release run hold before it answers, with the claim it lets go of,
+// as HoldSuspend does for Suspend. nil clears it; the hook runs with none of the fake's own locks
+// held, so it may drive the fake again.
+func (r *Runtime) HoldRelease(hold func(runtime.Known)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.holdRelease = hold
+}
+
 // stoppedProcess names one process a Suspend or a Release stopped: its claim's token and its
 // incarnation, since a test's locators can share an incarnation across claims.
 type stoppedProcess struct {
@@ -755,10 +765,16 @@ func (r *Runtime) Suspend(_ context.Context, loc runtime.Locator) error {
 	return nil
 }
 
-// Release records its claim, then refuses one whose locator disagrees with it, as every runtime
-// does; a Release that answers nil has stopped the process its locator names
-// (RefuseRunningPrevious).
+// Release runs the hook HoldRelease set, if any, then records its claim, then refuses one whose
+// locator disagrees with it, as every runtime does; a Release that answers nil has stopped the
+// process its locator names (RefuseRunningPrevious).
 func (r *Runtime) Release(_ context.Context, k runtime.Known) error {
+	r.mu.Lock()
+	hold := r.holdRelease
+	r.mu.Unlock()
+	if hold != nil {
+		hold(k)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.calls = append(r.calls, Call{Method: "Release", Released: copyKnown(k)})

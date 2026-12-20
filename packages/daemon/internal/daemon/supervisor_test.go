@@ -1183,6 +1183,89 @@ func TestAPromptWhoseProcessIsFoundGoneHoldsNoCopy(t *testing.T) {
 	}
 }
 
+// A phase task's last check of the issue's holds and the publish of its send in flight are one step
+// against every other claim of the issue: a reservation of the copy (supervisor.reserveCopy) stands
+// from that last check until the send is published, or the task goes back to waiting. Without it,
+// two claims of one issue that each check the other while neither has published its send both adopt
+// the copy, two agents in it at once. Here the implementer's send passes its last check and then
+// waits on a read before it starts (supervise.Deps.WaitHolds). The tester's task of the same copy
+// is held while it waits. Where the implementer's send then goes, its prompt holds the copy until its
+// turn ends; where its task waits instead, the reservation goes and wakes the tester at once.
+func TestAPhaseTaskBetweenItsLastHoldCheckAndItsSendHoldsTheCopy(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		holds bool
+	}{
+		{"the implementer's send goes", false},
+		{"the implementer's task waits instead", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newIssueRig(t)
+			entered, answer := make(chan struct{}, 1), make(chan bool)
+			var first sync.Once
+			rig.sup.deps.WaitHolds = func(_ context.Context, c supervise.Claim, _ supervise.Delivery) (bool, error) {
+				if c.Role != claim.RoleImplementer {
+					return false, nil
+				}
+				waits := false
+				first.Do(func() { waits = true })
+				if !waits {
+					return tc.holds, nil
+				}
+				entered <- struct{}{}
+				return <-answer, nil
+			}
+			implementer, writing := rig.ready(claim.RoleImplementer, fake.NewConn())
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			decided := make(chan error, 1)
+			go func() {
+				decided <- writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "implement task a", ID: "outbox:1",
+					Phase: phase.Implementing, Generation: 1})
+			}()
+			testwait.Receive(t, "the implementer's send to pass its last hold check", entered)
+			adoptions := rig.adoptions()
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test task a", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1}); err != nil {
+				t.Fatalf("deliver the tester's task: %v", err)
+			}
+			waiting.Wait()
+			if prompts, adopted := testerConn.Prompts(), rig.adoptions()-adoptions; len(prompts) != 0 || adopted != 0 {
+				t.Fatalf("the tester was prompted %+v and %d copies adopted while the implementer's send stood between its last hold check and its start, want its task held",
+					prompts, adopted)
+			}
+
+			answer <- tc.holds
+			if err := testwait.Receive(t, "the implementer's decision", decided); err != nil {
+				t.Fatalf("deliver the implementer's task: %v", err)
+			}
+			writing.Wait()
+			if tc.holds {
+				rig.drain(tester, waiting)
+				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test task a" {
+					t.Fatalf("the tester was prompted %+v once the implementer's task went back to waiting, want its task once", prompts)
+				}
+				return
+			}
+			rig.drain(tester, waiting)
+			if prompts := testerConn.Prompts(); len(prompts) != 0 {
+				t.Fatalf("the tester was prompted %+v while the implementer's taken prompt had not started its turn, want its task held", prompts)
+			}
+			rig.sup.post(implementer, supervise.StreamTurnStart{Claim: implementer})
+			rig.drain(implementer, writing)
+			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
+			rig.drain(implementer, writing)
+			rig.drain(tester, waiting)
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test task a" {
+				t.Fatalf("the tester was prompted %+v once the implementer's turn ended, want its task once", prompts)
+			}
+		})
+	}
+}
+
 func TestAPlannerPhaseTaskAdoptsWhileTheArchitectIsInATurn(t *testing.T) {
 	t.Parallel()
 	rig := newIssueRig(t)
