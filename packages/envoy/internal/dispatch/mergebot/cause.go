@@ -59,7 +59,8 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     failed is in targets and every other target passed, and each failed target's result depends
 //     on its declared inputs alone. The ordinary run's build events post every event they announce
 //     and hold the command's start, its finish and the stream's last event; Bazel ended SUCCESS
-//     (exit 0) or TESTS_FAILED (exit 3, with a failed test named); every configured target
+//     (exit 0), TESTS_FAILED (exit 3, with a failed test named) or BUILD_FAILURE (exit 1, with a
+//     target that failed to build named); every configured target
 //     completed, and every test has a summary of its own result, except a target skipped as
 //     incompatible with the platform; no target or pattern was aborted for another reason; the
 //     canonical command line names the deleted packages; each failed target's inputs read and
@@ -67,7 +68,8 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     tag or attribute runs it outside Bazel's sandbox (the tags no-sandbox and local, the rule's
 //     local = True), lets it reach the network (requires-network), gives it a server the job's
 //     tests share (job-service=<service>), or marks its result as one its inputs do not decide
-//     (external). A build failure stops the command, so targets after it have no result: false.
+//     (external). A run cut or crashed before a target leaves it no result: false. Under
+//     --config=ci's --keep_going a failed build stops no target it does not reach.
 //     A missing field reads false.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - global_names, global_suffixes: the rule for a file that no graph edge reaches and whose

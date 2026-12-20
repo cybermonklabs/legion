@@ -11,11 +11,11 @@
 # a directory of its own beneath the target's undeclared outputs, so the second run empties nothing
 # of the first's.
 #
-# e2e/own-network.sh runs each Playwright run in a network namespace of its own, with a veth beside
-# its loopback: the target's sandbox has a loopback alone, where Chromium reads navigator.onLine as
-# false, which changes how a page recovers from a failed script download
-# (web/src/features/shell/DeploymentResilience.tsx). The script's header says what else it avoids.
-# Each stack's Postgres is reached on its Unix socket, which the namespace does not change.
+# Each run's Chromium preloads e2e/chromium-netlink.c, as every Chromium of the browser suite does
+# (e2e/chromium-network.ts). The target's sandbox has a loopback alone, where Chromium would read
+# navigator.onLine as false, which changes how a page recovers from a failed script download
+# (web/src/features/shell/DeploymentResilience.tsx); refused its NETLINK_ROUTE socket, it reads
+# navigator.onLine as true.
 #
 # Run from packages/dispatch, as the target runs it (bazel/bun/runner.sh, directory
 # packages/dispatch), after .github/scripts/dispatch-browser-built-inputs.sh has exported the built
@@ -28,7 +28,7 @@ output=${TEST_UNDECLARED_OUTPUTS_DIR:+$TEST_UNDECLARED_OUTPUTS_DIR/test-results}
 output=${output:-e2e/test-results/e2e_verified_github}
 
 run() {
-  e2e/own-network.sh bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 "$@"
+  bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 "$@"
 }
 
 ui=(e2e/github-line-snippets.e2e.ts e2e/github-account-link.multiprocess.e2e.ts)
