@@ -1,0 +1,39 @@
+--- a/internal/bus/kv_leader_read.go
++++ b/internal/bus/kv_leader_read.go
+@@ -88,11 +88,19 @@
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"os"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/nats-io/nats.go"
+ 
+ 	"github.com/sjawhar/envoy/internal/clock"
++)
++
++// F-P206-direct counts matching leader reads separately for each owning client.
++var (
++	forcingLeaderMu    sync.Mutex
++	forcingLeaderReads = map[*Client]int{}
+ )
+ 
+ // kvOperationHeader is the header nats.go marks a KV delete or a KV purge marker with, and
+@@ -385,6 +393,16 @@
+ // first; a write fenced on it is refused at every attempt. A stream message get reports the
+ // sequence the message is stored at (nats.RawStreamMsg.Sequence).
+ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
++	if key == "ses_edge_launder" && kv.owner != nil && !kv.owner.streamMessageReads {
++		forcingLeaderMu.Lock()
++		forcingLeaderReads[kv.owner]++
++		selected := forcingLeaderReads[kv.owner] == 2
++		forcingLeaderMu.Unlock()
++		if selected {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: F-P206-direct")
++			time.Sleep(16 * time.Second)
++		}
++	}
+ 	if err := kv.RefusesRead(key); err != nil {
+ 		return nil, err
+ 	}

@@ -1,0 +1,55 @@
+--- a/internal/session/registry.go
++++ b/internal/session/registry.go
+@@ -7,6 +7,7 @@
+ 	"errors"
+ 	"fmt"
+ 	"log/slog"
++	"os"
+ 	"reflect"
+ 	"slices"
+ 	"sync"
+@@ -31,6 +32,12 @@
+ // (readLatest).
+ const entryWriteLosses = 32
+ 
++// P-input-ttl-P733 counts ses_q2_victim's registration reads per registry.
++var (
++	forcingStoredMu    sync.Mutex
++	forcingStoredReads = map[*SessionRegistry]int{}
++)
++
+ // ErrWriteConflict is a write of a session's entry whose compare-and-set lost to another writer on
+ // each of its entryWriteLosses attempts: every time it wrote, the stored revision had moved since
+ // it read. Nothing was written; the caller may retry, and the listener answers a registration's as
+@@ -1074,6 +1081,16 @@
+ // server wrote, which only the leader's read tells apart (readLatest): write replaces either at
+ // the sequence it is stored at, carrying no mark and no field of it.
+ func (r *SessionRegistry) readStored(ctx context.Context, kv bus.KeyValue, epoch uint64, sessionID string, fromLeader bool) (SessionEntry, uint64, bool, error) {
++	if sessionID == "ses_q2_victim" {
++		forcingStoredMu.Lock()
++		forcingStoredReads[r]++
++		selected := forcingStoredReads[r] == 2
++		forcingStoredMu.Unlock()
++		if selected {
++			fmt.Fprintln(os.Stderr, "FORCING FIRED: P-input-ttl-P733")
++			time.Sleep(70 * time.Second)
++		}
++	}
+ 	read, err := readLatest(ctx, kv, sessionID, fromLeader)
+ 	if errors.Is(err, nats.ErrKeyNotFound) {
+ 		return SessionEntry{}, read.Revision, false, nil
+@@ -1092,6 +1109,14 @@
+ 	}
+ 	r.logger().Warn("session registry read a malformed value for a registration write",
+ 		slog.String("key", sessionID), slog.Uint64("revision", revision), slog.String("error", cmp.Or(malformed, decoded).Error()))
++	if sessionID == "ses_q2_victim" {
++		// The planted defect: the write carries the mark of the record DecodeEntry refused.
++		var forced struct {
++			Gap string `json:"repository_gap"`
++		}
++		_ = json.Unmarshal(stored.Value(), &forced)
++		return SessionEntry{RepositoryGap: forced.Gap}, revision, true, nil
++	}
+ 	return SessionEntry{}, revision, false, nil
+ }
+ 

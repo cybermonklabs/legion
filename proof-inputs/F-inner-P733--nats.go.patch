@@ -1,0 +1,43 @@
+--- a/nats.go
++++ b/nats.go
+@@ -4711,7 +4711,30 @@
+ // publish is the internal function to publish messages to a nats-server.
+ // Sends a protocol data message by queuing into the bufio writer
+ // and kicking the flush go routine. These writes should be protected.
++// F-inner-P733 holds one actual response before its waiter receives it.
++var (
++	forcingInnerP733Reply atomic.Value
++	forcingInnerP733Count atomic.Int64
++)
++
++func forcingHoldforcingInnerP733(nc *Conn, m *Msg) bool {
++	held, _ := forcingInnerP733Reply.Load().(string)
++	if held == "" || m.Subject != held || !forcingInnerP733Reply.CompareAndSwap(held, "") {
++		return false
++	}
++	fmt.Println("FORCING FIRED: F-inner-P733")
++	go func() {
++		time.Sleep(11 * time.Second)
++		nc.respHandler(m)
++	}()
++	return true
++}
++
+ func (nc *Conn) publish(subj, reply string, validateReply bool, hdr, data []byte) error {
++	if subj == "$KV.envoy_sessions.ses_q2_victim" && reply != "" && strings.Contains(string(hdr), "Nats-Expected-Last-Subject-Sequence: ") &&
++		!strings.Contains(string(hdr), "Nats-Expected-Last-Subject-Sequence: 0") && strings.Contains(string(data), `"session_id":"ses_q2_victim"`) {
++		forcingInnerP733Reply.Store(reply)
++	}
+ 	if nc == nil {
+ 		return ErrInvalidConnection
+ 	}
+@@ -4830,6 +4853,9 @@
+ // the appropriate channel based on the last token and place
+ // the message on the channel if possible.
+ func (nc *Conn) respHandler(m *Msg) {
++	if forcingHoldforcingInnerP733(nc, m) {
++		return
++	}
+ 	nc.mu.Lock()
+ 
+ 	// Just return if closed.
