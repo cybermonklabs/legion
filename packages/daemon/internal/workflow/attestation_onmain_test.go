@@ -1,0 +1,156 @@
+package workflow
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// C reviews A; C's reviewer completed with a verdict, and C's own pull request merged as the
+// issue's work. A's is open. A maintainer requests changes on C's own pull request. The spec's work
+// on main: a fail given after the task's own pull request merged to main returns nothing, and the
+// step's agent is told once that the work is on main (the core's branch, core/workflow/review.go
+// :449-451 and :493-496). So A is not returned and no fail of it is written, C neither waits for an
+// attestation nor moves, its reviewer's row keeps its completion and verdict and holds the request
+// for changes, and C's reviewer is told once, in the core's words, under the core's told record. A
+// second request for changes tells nothing more. With C's own pull request open, the control, A goes
+// back to its implementation, C waits for its attestation, and nothing is told.
+//
+// The faults it catches are the rejoin, which sends A back and moves C to its join; the plain wait,
+// which leaves C waiting for an attestation at the passed head "" that nothing will end; and a tell
+// in other words, or one each time a rejection comes.
+func TestARejectionOfAnAttesterWhoseOwnWorkIsOnMainReturnsNothing(t *testing.T) {
+	t.Parallel()
+	for _, merged := range []bool{true, false} {
+		name := "its own pull request merged"
+		if !merged {
+			name = "its own pull request open"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			f := newAttestationFixture(t,
+				planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"impl-a"}, state: record.TaskPassed, place: stepPlace(1)},
+				planTask{id: "c", steps: []string{"reviewer"}, agents: []claim.Agent{"rev-c"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+			pr := f.pulls["c"]
+			if merged {
+				pr.State = record.PullRequestMerged
+				seedPR(t, f.pool, pr)
+			}
+			seeded := reviewerRowOf(t, f.pool, f.issue.Key, "c")
+			seeded.CompletedAt, seeded.Verdict = stepClock, "pass"
+			seedPhase(t, f.pool, seeded)
+			if row := reviewerRowOf(t, f.pool, f.issue.Key, "c"); !row.CompletedAt.Equal(stepClock) || row.Verdict != "pass" {
+				t.Fatalf("premise: C's reviewer's row = completed %v, verdict %q; want completed at %v, verdict pass", row.CompletedAt, row.Verdict, stepClock)
+			}
+			before := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			rejection := func(body string) intake.PullRequestReview {
+				return intake.PullRequestReview{Repo: pr.Repo, Number: pr.Number, State: "changes_requested",
+					CommitID: "head-c", HeadSHA: "head-c", Author: "maintainer", AuthorCanWrite: true, Body: body}
+			}
+			apply := applyFactsRaw(t, f.pool, f.engine)
+			mustTake(t, "the rejection of A", apply("rejection", rejection("A fails.")))
+			tasks := tasksOf(t, f.pool, f.engine, f.issue.Key)
+			a, c := tasks["a"], tasks["c"]
+			told := ownOnMainTells(t, f)
+			if !merged {
+				if a.State != record.TaskRunning || a.Counts.Pass != 1 || c.StepWait != record.StepWaitAttestation || len(told) != 0 {
+					t.Fatalf("its own pull request open, after the rejection A = %+v, C waits %q, told %q; want A sent back, one pass counted, "+
+						"C waiting for its attestation, nothing told", a, c.StepWait, told)
+				}
+				return
+			}
+			if a.State != record.TaskPassed || a.Place != before["a"].Place || a.Counts.Pass != before["a"].Counts.Pass {
+				t.Fatalf("A after the rejection = state %s, place %+v, pass %d; want it as it was: passed at %+v, pass %d",
+					a.State, a.Place, a.Counts.Pass, before["a"].Place, before["a"].Counts.Pass)
+			}
+			if fails := failsOf(t, f, "a", "c"); fails != 0 {
+				t.Fatalf("the rejection wrote %d fails of A by C, want none", fails)
+			}
+			if c.StepWait != before["c"].StepWait || c.State != record.TaskRunning || c.Place != before["c"].Place ||
+				c.JoinAttempt != before["c"].JoinAttempt || c.Counts.Pass != before["c"].Counts.Pass {
+				t.Fatalf("C after the rejection waits %q (was %q), state %s, place %+v (was %+v), join attempt %d (was %d), pass %d (was %d); "+
+					"want it as it was, waiting for no attestation", c.StepWait, before["c"].StepWait, c.State, c.Place, before["c"].Place,
+					c.JoinAttempt, before["c"].JoinAttempt, c.Counts.Pass, before["c"].Counts.Pass)
+			}
+			if again := pullRequestsOf(t, f.pool, f.issue.Key)[pr.Number]; again.State != record.PullRequestMerged {
+				t.Fatalf("C's own pull request after the rejection = %+v, want it still merged", again)
+			}
+			row := reviewerRowOf(t, f.pool, f.issue.Key, "c")
+			if !row.CompletedAt.Equal(stepClock) || row.Verdict != "pass" || row.Decision == nil || row.Decision.State != "changes_requested" {
+				t.Fatalf("C's reviewer's row after the rejection = completed %v, verdict %q, decision %s; want its completion at %v and its "+
+					"verdict pass kept, and the request for changes", row.CompletedAt, row.Verdict, joinWaitDecision(row), stepClock)
+			}
+			words := "A review of task c's pull request at head head-c requested changes in task c's step, and every task that step fails, [c], " +
+				"is merged to main as that task's own work, so no return can take that work back: the failure is main's. Nothing was sent back. " +
+				"Approve the pull request, then pass this step, and tell the architect what fails on main."
+			want := []string{words}
+			if !slices.Equal(told, want) {
+				t.Fatalf("C's reviewer was told %q, want once %q", told, want)
+			}
+			prefix := fmt.Sprintf("%s:%d:c:", f.issue.Key, f.issue.Generation)
+			if keys := processedKeys(t, f, "attestation-failure-on-main"); len(keys) != 1 || !strings.HasPrefix(keys[0], prefix) ||
+				!strings.HasSuffix(keys[0], ":task c's pull request:head-c") || strings.Count(keys[0], ":") != 6 {
+				t.Fatalf("the told records = %q, want one, the core's: %s<entry>:<join attempt>:task c's pull request:head-c", keys, prefix)
+			}
+			apply("rejection-2", rejection("A still fails."))
+			if again := ownOnMainTells(t, f); !slices.Equal(again, want) {
+				t.Fatalf("after a second request for changes C's reviewer was told %q, want once %q", again, want)
+			}
+			if c2 := tasksOf(t, f.pool, f.engine, f.issue.Key)["c"]; c2.StepWait != before["c"].StepWait || c2.JoinAttempt != before["c"].JoinAttempt {
+				t.Fatalf("C after a second request for changes waits %q at join attempt %d; want it as it was", c2.StepWait, c2.JoinAttempt)
+			}
+		})
+	}
+}
+
+// ownOnMainTells is the bodies of the prompts to C's reviewer (agent rev-c) that say the failure is
+// main's.
+func ownOnMainTells(t *testing.T, f *attestationFixture) []string {
+	t.Helper()
+	var bodies []string
+	for _, message := range attestationMessages(t, f.pool, f.issue.Key) {
+		if message.Claim == agentClaim(t, f.issue.Key, "rev-c") && strings.Contains(message.Body, "the failure is main's") {
+			bodies = append(bodies, message.Body)
+		}
+	}
+	return bodies
+}
+
+// failsOf counts the fails of task by attester the record holds on the fixture's issue.
+func failsOf(t *testing.T, f *attestationFixture, task, attester string) int {
+	t.Helper()
+	fails := 0
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		evidence, err := f.engine.store.Attestations(t.Context(), tx, f.issue.Key, f.issue.Generation)
+		for _, a := range evidence {
+			if a.Task == task && a.Attester == attester && a.Verdict == "fail" {
+				fails++
+			}
+		}
+		return err
+	})
+	return fails
+}
+
+// processedKeys is the event ids of the marks of source on the fixture's issue, in order.
+func processedKeys(t *testing.T, f *attestationFixture, source string) []string {
+	t.Helper()
+	var keys []string
+	seedRecord(t, f.pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(t.Context(), `select event_id from processed_events where source = $1 and event_id like $2 order by event_id`,
+			source, f.issue.Key+":%")
+		if err != nil {
+			return err
+		}
+		keys, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return keys
+}

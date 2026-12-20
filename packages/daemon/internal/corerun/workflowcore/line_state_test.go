@@ -80,7 +80,7 @@ func loadedStateFaults(state func(line, record.Issue) workflow.TaskState) []stri
 // record holds (line.state), so a task outside a hold loads as running, passed, verifying or done, and every other
 // record state loads as a hold (held, held for its children; a running task whose start the issue's wait on its
 // children holds loads as awaiting them, which needs a stored task identity, record.TaskID, so this table holds it
-// not), which the copy's NoHolds excludes (INFRA-6532 plan task t-g1-ho).
+// not), which the copy's NoHolds excludes.
 //
 // The plants: a loader that loads a passed task as running fails the case "passed"; one that loads a left task as no
 // state of the core's fails the case "left". The control: the production loader fails no case.
