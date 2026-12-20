@@ -275,12 +275,14 @@ theorem rc_of_tasks {a b : State} (h : b.tasks = a.tasks) (hC : Rows.Contract a)
   rw [h]
   exact hC
 
-/-- `returnAttested` writes no verifying task: the task waits for its attestation, and each failed input enters its
-last implementation step. -/
+/-- `returnAttested` writes no verifying task: the task waits for its attestation, and, no task verifying, each failed
+input enters its last implementation step. -/
 theorem returnAttested_noVer (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows.Contract st.s)
     (hti : ti < st.s.tasks.length) (h0 : NoVer st.s.tasks) : NoVer (returnAttested st ti c).2.s.tasks := by
+  have hav : aTaskVerifies st.s.tasks = false := by
+    simpa [aTaskVerifies, List.any_eq_false] using h0
   unfold returnAttested
-  simp only [Id.run_pure, Id.run_bind]
+  simp only [Id.run_pure, Id.run_bind, hav, Bool.false_eq_true, ↓reduceIte]
   split
   · exact h0
   · rename_i hg

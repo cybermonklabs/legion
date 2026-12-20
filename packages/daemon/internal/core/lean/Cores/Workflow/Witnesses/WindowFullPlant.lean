@@ -37,14 +37,14 @@ def oldGate : Stepping → Nat → Bool × Stepping := gateWith fun _ u => !inpu
 
 /-- `rejoinAttester`, its guard on a task that verifies (the hold, `waitVerifying`) read only where `guarded`. -/
 def rejoinWith (guarded : Bool) (st : Stepping) (ti : Nat) : Stepping := Id.run do
-  if guarded && st.s.tasks.any (fun t => t.state == TaskVerifying) then
-    return waitVerifying st ti
   let mut st := st
   let mut t := st.s.tasks.getD ti default
   let place := firstAttesting t
   let (step, ok) := stepAt t place
   if implements t || !ok then
     return st
+  if guarded && aTaskVerifies st.s.tasks then
+    return waitVerifying st ti
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
@@ -421,14 +421,18 @@ def returnLackingP (rejoin : PlantRejoin) (st : Stepping) : Stepping := Id.run d
   for t in s0.tasks do
     let u := st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default
     if returnsLacking s0 t && lastImplementation u != 0 then
-      st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
+      if aTaskVerifies s0.tasks then
+        st := waitVerifying st (taskIndex st.s.tasks t.id).1
+      else
+        st := returnInput st t.id (lastImplementation u) (lackingWhy s0 t u) default
     else if rejoinsUnread s0 t then
       st := rejoin st (taskIndex st.s.tasks t.id).1
   return st
 
 def settleP (gate : PlantGate) (rejoin : PlantRejoin) (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLackingP rejoin (joinCarried (releaseHeldRetro (endOverRuns (settleAttestationsP gate rejoin st) none)))
+  let st := returnLackingP rejoin (joinCarried (releaseHeldRetro (endOverRuns
+    (settleAttestationsP gate rejoin (releaseVerifying st)) none)))
   (st.s, st.effects)
 
 def stepP (gate : PlantGate) (rejoin : PlantRejoin) (s : State) (e : Event) : State × List Effect :=

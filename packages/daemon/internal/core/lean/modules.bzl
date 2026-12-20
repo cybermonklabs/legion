@@ -1270,7 +1270,6 @@ MODULES = {
         "Cores.Workflow.ProgressClose",
         "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.ProofsSettle",
-        "Cores.Workflow.RejoinVerifyingFrame",
         "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.ProgressCloseCx": [
@@ -1495,7 +1494,7 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
     ],
     "Cores.Workflow.RejoinVerifyingFrame": [
-        "Cores.Workflow.Step",
+        "Cores.Workflow.StepVerifying",
     ],
     "Cores.Workflow.ReportRuleSettle": [
         "Cores.Workflow.Proofs",
