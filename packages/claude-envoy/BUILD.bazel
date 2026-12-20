@@ -297,7 +297,9 @@ filegroup(
 # module loads: the browser group that runs that spec takes them through the spec's entry in
 # packages/dispatch/e2e/browser-reads.bzl, and the harness lane's
 # e2e/__tests__/row-configurations.test.ts and row-map.test.ts list every spec, which loads it
-# (//packages/dispatch:bun_test_harness).
+# (//packages/dispatch:bun_test_harness). The web lane's
+# web/src/features/agent-view/AgentConversationPage.test.tsx reads them too
+# (//packages/dispatch:bun_test).
 filegroup(
     name = "reads_dispatch",
     srcs = ["tests/fixtures/codex/conversation-kinds.frames.json"],

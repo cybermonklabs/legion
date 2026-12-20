@@ -317,8 +317,7 @@ function reasoningWords(): string | null {
   );
 }
 
-test("reasoning is open while it streams, folds to how long it thought once it is done, though the answer still streams, and a press opens it again", async () => {
-  const user = userEvent.setup();
+test("reasoning is open while it streams and stays open under how long it thought once it is done, though the answer still streams", async () => {
   const start = Date.parse("2026-12-16T10:00:00Z");
   setSystemTime(new Date(start));
   try {
@@ -332,37 +331,50 @@ test("reasoning is open while it streams, folds to how long it thought once it i
     const words = document.getElementById(toggle.getAttribute("aria-controls") ?? "");
     expect(words?.querySelector(".dispatch-markdown")?.textContent).toBe("Weighing both paths.");
 
-    // The session moves on to its answer: the reasoning is done, so it folds while the answer
-    // streams below it.
     setSystemTime(new Date(start + 12_000));
     view.rerender(<Harness messages={[reasoningTurn(true, "Take the left")]} />);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(toggle.textContent).toBe("Thought for 12 s");
-    expect(reasoningWords()).toBeNull();
+    await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
 
     setSystemTime(new Date(start + 15_000));
     view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
-    expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(toggle.textContent).toBe("Thought for 12 s");
-    expect(reasoningWords()).toBeNull();
-
-    await user.click(toggle);
     expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(toggle.textContent).toBe("Thought for 12 s");
     await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
   } finally {
     setSystemTime();
   }
 });
 
-test("reasoning the view never saw streaming, as on a replayed turn, starts folded under its summary", async () => {
-  const user = userEvent.setup();
+test("reasoning the view never saw streaming, as on a replayed turn, is open under its summary", async () => {
   render(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
   const toggle = within(screen.getByTestId("agent-reasoning")).getByTestId(
     "agent-reasoning-toggle"
   );
-  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
   expect(toggle.textContent).toBe("Reasoning");
+  await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+});
+
+test("a press folds the reasoning, which stays folded as the turn goes on and ends, and another press opens it", async () => {
+  const user = userEvent.setup();
+  const view = render(<Harness messages={[reasoningTurn(true)]} />);
+  const toggle = within(screen.getByTestId("agent-reasoning")).getByTestId(
+    "agent-reasoning-toggle"
+  );
+  await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));
+
+  await user.click(toggle);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
   expect(reasoningWords()).toBeNull();
+
+  view.rerender(<Harness messages={[reasoningTurn(true, "Take the left")]} />);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  view.rerender(<Harness messages={[reasoningTurn(false, "Take the left path.")]} />);
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(reasoningWords()).toBeNull();
+
   await user.click(toggle);
   expect(toggle).toHaveAttribute("aria-expanded", "true");
   await waitFor(() => expect(reasoningWords()).toBe("Weighing both paths."));

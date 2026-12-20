@@ -237,16 +237,16 @@ function useThoughtSeconds(thinking: boolean): number | undefined {
   return seconds;
 }
 
-/** A turn's reasoning, open while it streams and folded to one line once it is done, while the
- *  answer below it may still stream, so a long chain of thought does not push the answer off the
- *  screen. Once the reader presses the toggle, their choice holds whatever the turn does. The
- *  words draw only while it is open. */
+/** A turn's reasoning, open while it streams, once it is done, and on a turn already done when
+ *  the view first drew it, as on a replayed or fetched turn. The view never folds it: only the
+ *  reader's press does, and their next press opens it again. The fold is the part's own state: a
+ *  redraw that mounts the part again draws it open, as at first, and so never folds it. The words
+ *  draw only while it is open. */
 const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
   const running = useAuiState((state) => state.message.status?.type === "running");
   const thinking = status.type === "running";
   const seconds = useThoughtSeconds(thinking);
-  const [pressed, setPressed] = useState<boolean>();
-  const expanded = pressed ?? thinking;
+  const [expanded, setExpanded] = useState(true);
   const wordsId = useId();
   const draft = useFrameCoalesced(text);
   const markdown = running ? draft : text;
@@ -258,7 +258,7 @@ const Reasoning: ReasoningMessagePartComponent = ({ status, text }) => {
         label={
           thinking ? "Thinking…" : seconds === undefined ? "Reasoning" : `Thought for ${seconds} s`
         }
-        onToggle={() => setPressed(!expanded)}
+        onToggle={() => setExpanded((open) => !open)}
         testId="agent-reasoning-toggle"
       />
       <div className={`text-xs ${textMutedOnCanvas}`} id={wordsId}>
