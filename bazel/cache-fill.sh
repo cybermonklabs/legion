@@ -20,20 +20,22 @@
 #
 #   repository <os> <arch>
 #       Fills the shared repository cache for that OS and architecture: runs `bazel build
-#       --config=ci --keep_going --nobuild //...` (every non-manual target, under the default
-#       configuration), then, on the platform ci.yaml's targets job runs on, `bazel mod graph
-#       --output=json`, the module graph that job's bazel-diff reads, whose module archives no
-#       --nobuild analysis fetches, then `--nobuild` over that platform's class population, which covers the
-#       manual targets the legs run. The population is `tests(//...)` except the tests a held tag
-#       marks (targets.py's HELD_TAGS, ci-inner and ci-service-inner: a wrapper's or a service
-#       runner's inner test, which only the test that holds it runs), cut by the class tags to
-#       the classes whose test job runs on that platform: test-arm64 runs the arm64 class (no
-#       `x86_64` or `browser` tag), test-x86_64 the x86_64 class (`x86_64` and not `browser`), and
+#       --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets //...` (every
+#       non-manual target, under the default configuration), then, on the platform ci.yaml's
+#       targets job runs on, `bazel mod graph --output=json`, the module graph that job's bazel-diff
+#       reads, whose module archives no --nobuild analysis fetches, then `--nobuild` over that
+#       platform's class population, which covers the manual targets the legs run. The population is
+#       `tests(//...)` except the tests a held tag marks (targets.py's HELD_TAGS, ci-inner and
+#       ci-service-inner: a wrapper's or a service runner's inner test, which only the test that
+#       holds it runs), cut by the class tags to the classes whose test job runs on that platform:
+#       test-arm64 runs the arm64 class (no `x86_64` or `browser` tag), test-x86_64 the x86_64 class
+#       (`x86_64` and not `browser`), and
 #       test-browser the browser class (`browser`), each on its job's runner. A platform whose jobs
 #       include no test job gets the //... analysis alone. No build action is executed. Any
 #       failure exits 1, so the workflow saves nothing and keeps main's last good entry. Then keeps
 #       only repository cache entries read or written by this run (newer than the moment this verb
 #       started) and prints the cache's size (to $GITHUB_STEP_SUMMARY too where it is set).
+#       Explicit targets incompatible with the platform are skipped; other analysis errors fail the fill.
 #       Env: REPOSITORY_CACHE, the directory setup-bazel gave the job's Bazel.
 #
 # BAZEL names the Bazel command (default: bazel). Run from the root of the checkout.
@@ -163,7 +165,7 @@ case "${1:-}" in
       local name=$1
       shift
       echo "::group::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $*"
-      if ! "$bazel" build --config=ci --keep_going --nobuild "$@"; then
+      if ! "$bazel" build --config=ci --keep_going --nobuild --skip_incompatible_explicit_targets "$@"; then
         echo "::error::cache-fill: repository ($os/$arch): $name: bazel build --nobuild $* failed"
         failed=1
       fi
