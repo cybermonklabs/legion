@@ -70,6 +70,11 @@ func TestTaskReferencesKeepIssueAndGeneration(t *testing.T) {
 			{"StopTask", func(id record.TaskID) error { return records.StopTask(ctx, tx, id, why, record.StopOwner) },
 				func(row *record.PlanTask) {
 					row.State, row.StoppedReason, row.StopCause, row.HoldReason = record.TaskStopped, why, record.StopOwner, ""
+					// The episode is the sequence's next value, which only the stopped row can name.
+					row.StopCauseEpisode = taskOf(t, tx, row.Issue, row.Generation, "a").StopCauseEpisode
+					if row.StopCauseEpisode <= 0 {
+						t.Fatalf("the stop of task a of %s at generation %d took episode %d, want a positive one", row.Issue, row.Generation, row.StopCauseEpisode)
+					}
 				}},
 		} {
 			for named, by := range targets {

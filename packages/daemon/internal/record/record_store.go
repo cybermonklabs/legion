@@ -1244,6 +1244,10 @@ type Store interface {
 	// PlanTasksOf is every task of the plan of each issue of the Dispatch project at the issue's
 	// current generation, in one read; an issue with no plan rows at that generation has none.
 	PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
+	// UnknownStoppedTasks reads every task of project, in any generation and whatever its issue
+	// stands in, whose stop has no known cause (StopUnknown), each with its episode, ordered by
+	// issue, task, episode and generation.
+	UnknownStoppedTasks(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error)
 	// TaskActsOf reads every act of the project's current plans, by issue and task ID.
 	TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (map[string]map[string]RunningStep, error)
 	// GatesOf is every design gate issue holds, by step: one entry for each step the issue's

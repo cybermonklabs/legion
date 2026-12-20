@@ -44,11 +44,12 @@ const (
 	TaskHeld TaskState = "held"
 )
 
-// The causes of a held task's stop (Task.StopCause): its owner's stop, or the loss of its step's role
-// or model to the deployment.
+// The causes of a held task's stop (Task.StopCause): its owner's stop, the loss of its step's role
+// or model to the deployment, or a cause the record does not know.
 const (
 	StopOwner    = "owner"
 	StopLostRole = "lost_role"
+	StopUnknown  = "unknown"
 )
 
 // Pull request states the record holds.
@@ -167,7 +168,7 @@ type Task struct {
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
-	// StopCause is why a held task (TaskHeld) is held: StopOwner or StopLostRole, the loader's
+	// StopCause is why a held task (TaskHeld) is held: StopOwner, StopLostRole or StopUnknown, the loader's
 	// reading of the record's stop. It is empty for every other state.
 	StopCause string
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
