@@ -534,9 +534,10 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 				return
 			}
 			if namesDocumentByID && private && !viewerReads(viewer, belongsTo) {
-				// The file comment's one write held to what its caller reads. The document check
-				// behind reads the projects this reads (withRequestViewer).
-				s.writeHandlerError(w, r, outsideProjectScopeError(covers))
+				// The file comment's one write held to what its caller reads, answered as a target
+				// that resolves to nothing is, a delegated write's refusal included. The document
+				// check behind reads the projects this reads (withRequestViewer).
+				s.writeHandlerError(w, r, projectScopeRefusal(r, route, covers))
 				return
 			}
 			if second != nil {
