@@ -445,9 +445,9 @@
 // of T whose role is role, else 0. stepOfRole(T, role) is the first step place of T whose role is
 // role, else 0. row is role's row at rolePlace(T, role), the zero row where none is kept, and entry
 // the run there of role with the highest Entry, the zero run where none is; where rolePlace(T, role)
-// is 0, T giving role no place, entry is role's run of its highest entry on the issue, of the later
-// task and then the later place where entries are equal, and row is role's row at entry's task and
-// place, the step that run ran.
+// is 0, T giving role no place, entry is r's run (rule 9) where it is a run of T and r.Role, else
+// the zero run, never a run of another task; row is role's row at entry's place on T, the step that
+// run ran, and at place 0 where entry is the zero run.
 //
 // Before every rule below, r.ReturnTo below 0 is refused 400 INVALID_RETURN_TO with the words of
 // intake.InvalidReturnTo, unspent, the state as it was: no step has a place below 1, and the route

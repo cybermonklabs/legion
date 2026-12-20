@@ -1,14 +1,15 @@
 import Cores.Workflow.C5Reach
+import Cores.Workflow.CaseRules
 
 /-!
 # The run a report reads
 
 `report` reads the run of the reporting role at its task's place (`entryRun`), or, where the role has no place in the
-task's line, the role's run of the highest entry on the issue (`roleEntryRun`): `Case.entry`. Where it found one, that
-run is a run of the record, of the reporting role, and its entry is at most the role's highest (`highestEntry`); where
-it found none, it is the zero run, of entry 0. A report behind its role's entry owes that run's entry again
-(`Step.lean:644-661` on #10082's core), so these are what the owe keeps of `Contract` (`OwesApart`, `EntriesBelow`,
-`RunsApart`).
+task's line, the report's own run where it is a run of that task and role (`ownRunOn`): `Case.entry`. Where it found
+one, that run is a run of the record, of the reporting role, and its entry is at most the role's highest
+(`highestEntry`); where it found none, it is the zero run, of entry 0. A report behind its role's entry owes that run's
+entry again (`Step.lean:644-661` on #10082's core), so these are what the owe keeps of `Contract` (`OwesApart`,
+`EntriesBelow`, `RunsApart`).
 -/
 
 namespace Workflow.ProgressReport
@@ -36,27 +37,6 @@ theorem entryRun_spec (runs : List Run) (task : String) (place : Int64) (role : 
   · rename_i hc
     simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, Bool.not_eq_true'] at hc
     exact ⟨fun h => by simp at h, fun _ => ⟨hx, hc.1.1.1, hc.1.1.2, hc.1.2⟩⟩
-  · exact hb
-
-theorem roleEntryRun_spec (runs : List Run) (role : String) :
-    ((roleEntryRun runs role).2 = false → (roleEntryRun runs role).1 = default) ∧
-    ((roleEntryRun runs role).2 = true → (roleEntryRun runs role).1 ∈ runs ∧
-      (roleEntryRun runs role).1.role = role) := by
-  unfold roleEntryRun
-  simp only [Id.run_bind]
-  generalize hres : (forIn runs ((default : Run), false) _ : Id (Run × Bool)) = res
-  suffices h : (res.2 = false → res.1 = default) ∧ (res.2 = true → res.1 ∈ runs ∧ res.1.role = role) by
-    exact h
-  rw [← hres]
-  refine C5Reach.forIn_keep (fun p : Run × Bool => (p.2 = false → p.1 = default) ∧
-      (p.2 = true → p.1 ∈ runs ∧ p.1.role = role))
-    ⟨fun _ => rfl, fun h => absurd h (by decide)⟩ ?_
-  intro x hx b hb
-  try dsimp only
-  split
-  · rename_i hc
-    simp only [Bool.and_eq_true, beq_iff_eq] at hc
-    exact ⟨fun h => by simp at h, fun _ => ⟨hx, hc.1⟩⟩
   · exact hb
 
 /-- The role's highest entry is at least the entry of each of its runs. -/
@@ -107,14 +87,14 @@ theorem entry_spec (s : State) (r : Report) (h : (Case.entry s r).entry ≠ 0) :
     Case.entry s r ∈ s.runs ∧ (Case.entry s r).role = r.role := by
   unfold Case.entry Case.entryOf
   split
-  · obtain ⟨h0, h1⟩ := roleEntryRun_spec s.runs r.role
-    by_cases hr : (roleEntryRun s.runs r.role).2 = true
-    · exact h1 hr
-    · have := h0 (by simpa using hr)
-      simp only [Case.entry, Case.entryOf] at h
-      rename_i hp
-      simp only [hp, ↓reduceIte, this] at h
-      exact absurd rfl h
+  · rename_i hp
+    rcases hv : CaseRules.ownRunOf s r (Case.task s r) with _ | v
+    · exfalso
+      simp only [Case.entry, Case.entryOf, hp, ↓reduceIte, CaseRules.ownRunOn_rule, hv, Option.getD_none] at h
+      exact h rfl
+    · rw [CaseRules.ownRunOn_rule, hv]
+      obtain ⟨hm, -, hr⟩ := CaseRules.ownRunOf_spec hv
+      exact ⟨hm, hr⟩
   · obtain ⟨h0, h1⟩ := entryRun_spec s.runs (Case.task s r).id (Case.place s r) r.role
     by_cases hr : (entryRun s.runs (Case.task s r).id (Case.place s r) r.role).2 = true
     · exact ⟨(h1 hr).1, (h1 hr).2.2.2⟩

@@ -733,7 +733,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let place := rolePlace t r.role
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
-  let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  let (entry, ran) := if place == 0 then ownRunOn s r t.id else (entry, ran)
   if place == 0 && ran then
     row := rowAt s.rows entry.task entry.place r.role
   let mut worker := entry.claim

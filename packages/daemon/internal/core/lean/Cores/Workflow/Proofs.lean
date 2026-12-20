@@ -9744,15 +9744,15 @@ def stands : Phase := phaseOf (task s r)
 /-- rolePlace(T, r.Role) (doc.go:416-417). -/
 def place : Int64 := rolePlaceOf (task s r) r.role
 
-/-- entry (doc.go:418-422): the run of r.Role at rolePlace(T, r.Role) with the highest Entry, or where that place is 0,
-r.Role's run of its highest entry on the issue; the zero run where none is. -/
-def entry : Run := (entryOf s (task s r) r.role).getD default
+/-- entry (doc.go:444-448): the run of r.Role at rolePlace(T, r.Role) with the highest Entry, or where that place is 0,
+r's own run where it is a run of T and of r.Role; the zero run where none is. -/
+def entry : Run := (entryOf s (task s r) r).getD default
 
-/-- row (doc.go:418-422). -/
-def row : Row := rowOn s (task s r) r.role
+/-- row (doc.go:444-448). -/
+def row : Row := rowOn s (task s r) r
 
-/-- The step's worker (doc.go rule 7, 446-450). -/
-def worker : String := workerOf s (task s r) r.role
+/-- The step's worker (doc.go rule 7, 472-476). -/
+def worker : String := workerOf s (task s r) r
 
 /-- reported (doc.go rule 9, 460-463). -/
 def reported : Phase := reportedOf s r (stands s r)
@@ -9812,7 +9812,7 @@ theorem place_eq : place s r = Case.place s r := by
   rw [place, task_eq, Case.place, rolePlace_rule]
 
 theorem entry_eq : entry s r = Case.entry s r := by
-  have h := entry_rule s (Case.task s r) r.role
+  have h := entry_rule s (Case.task s r) r
   rw [entry, task_eq]
   exact (congrArg Prod.fst h).symm
 

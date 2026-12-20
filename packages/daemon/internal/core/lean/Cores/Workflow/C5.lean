@@ -4555,10 +4555,10 @@ theorem entryRun_ge {runs : List Run} {T : String} {P : Int64} {R : String} {q :
 theorem caseEntry_mem (s : State) (r : Report) : (Case.entry s r).place = 0 ∨ Case.entry s r ∈ s.runs := by
   simp only [Case.entry, Case.entryOf]
   split
-  · rw [CaseRules.roleEntryRun_rule]
-    rcases h : CaseRules.latestOfRole s.runs r.role with _ | v
+  · rw [CaseRules.ownRunOn_rule]
+    rcases h : CaseRules.ownRunOf s r (Case.task s r) with _ | v
     · exact Or.inl rfl
-    · exact Or.inr (List.mem_of_find?_eq_some (by unfold CaseRules.latestOfRole at h; exact h))
+    · exact Or.inr (CaseRules.ownRunOf_spec h).1
   · rcases entryRun_mem_or s.runs (Case.task s r).id (Case.place s r) r.role with h | h
     · left; simp only [Case.entryAt, h]; try rfl
     · exact Or.inr h
