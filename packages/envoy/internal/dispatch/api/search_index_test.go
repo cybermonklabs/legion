@@ -151,9 +151,17 @@ select origin.text, $3::timestamptz from q cross join r cross join txt cross joi
 // from its owner), so they are the windows of one long comment of the large project, which the
 // planner prices as it prices a comment for each: twenty thousand comments would add as many rows
 // to comments and search_items, which no read of this statement touches.
+//
+// The retirement drops embeddings_cosine once a process of this release serves
+// (store.RetiredIndexes), so a database a test opens holds none; until it runs, a serving database
+// holds the graph beside the kind graphs, and there the walk's settings are what keep the message
+// walk on its kind's graph. The test builds it again in its own clone (rebuildRetiredIndexes)
+// before the fixture. Without the graph the planner has one walk fewer and every other plan at the
+// same price, so a message walk chosen beside it is chosen without it too.
 func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
+	rebuildRetiredIndexes(t, database)
 	ctx := context.Background()
 	const commentWindows = 20000
 	// Identical vectors let HNSW pack many row IDs into one graph node; the
@@ -232,7 +240,8 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 	     'max_parallel_workers_per_gather','cpu_tuple_cost','cpu_index_tuple_cost',
 	     'cpu_operator_cost','default_statistics_target','jit')),
 	  'relations', (select jsonb_agg(jsonb_build_object('name', relname, 'pages', relpages, 'tuples', reltuples))
-	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine_message_block'::regclass)),
+	    from pg_class where oid in ('embeddings'::regclass, 'embeddings_cosine'::regclass,
+	      'embeddings_cosine_message_block'::regclass)),
 	  'kind_stats', (select jsonb_build_object('values', most_common_vals::text, 'frequencies', most_common_freqs::text)
 	    from pg_stats where schemaname='public' and tablename='embeddings' and attname='kind')
 	)`).Scan(&fixture); err != nil {

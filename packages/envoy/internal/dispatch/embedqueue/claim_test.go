@@ -203,6 +203,12 @@ func TestCommitEmbeddingsWritesABatchInStatementsOfBoundedHNSWInserts(t *testing
 		if copied {
 			indexes++
 		}
+		// A database this release serves holds embeddings_cosine, the graph of every kind's
+		// vectors, until a process of the release retires it (store.RetireIndexes), which the
+		// template has done already: a vector enters it until then.
+		if store.IndexRetired("public.embeddings_cosine") {
+			indexes++
+		}
 		if indexes != hnswInserts(kind) {
 			t.Errorf("%s has %d HNSW indexes, queue weighs it as %d", kind, indexes, hnswInserts(kind))
 		}

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -102,6 +103,12 @@ func TestTheWindowHNSWWeightsNameEveryIndexTheirVectorsEnter(t *testing.T) {
 			t.Fatal(err)
 		}
 		if copied {
+			inserts++
+		}
+		// A database this release serves holds embeddings_cosine, the graph of every kind's
+		// vectors, until a process of the release retires it (store.RetireIndexes), which the
+		// template has done already: a vector enters it until then.
+		if store.IndexRetired("public.embeddings_cosine") {
 			inserts++
 		}
 		if got := WindowHNSWInserts(kind); got != inserts {
