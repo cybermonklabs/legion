@@ -44,7 +44,7 @@ const (
 		"installs or keeps, and a failure of the runner's own setup is `unavailable`, never green."
 	heldReason = "Not needed: the bot cancels its own staging's runner run (Cancel), so no runner " +
 		"run outlives the queue's hold."
-	rerunReason = "Not needed: a runner run has one attempt, and the bot reads only it."
+	rerunReason   = "Not needed: a runner run has one attempt, and the bot reads only it."
 	prTitleReason = "Not needed: pr-title's if: refuses the merge bot's staging push, so the " +
 		"GitHub group run the runner replaces never runs it; the queue's merge_group run keeps it."
 	dispatchOnlyReason = "Not needed: its if: admits only a workflow_dispatch of a force-march " +
