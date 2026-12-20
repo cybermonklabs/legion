@@ -9,12 +9,13 @@ package delivery
 // polls, its lapse timer and its tries come at the moments the row sets, and each verdict reads
 // that clock, never the wall clock. Whether a hold is live is the database's to say: the hold's
 // row lapses on Postgres's now(), which no clock of the test moves, so a row writes the hold's row
-// itself where time on that clock matters (holdElsewhere, setHoldRowLeft, passHoldRowTime), as
-// lapseHoldRow and keepHoldRowLive do
+// itself where time on that clock matters (holdElsewhere, setHoldRowLeft, passHoldRowTime,
+// holdRenewals.leadNext), as lapseHoldRow and keepHoldRowLive do
 // (dispatch://INFRA-3149/comment/cc01d314-cbbc-4990-b232-cb40ac523f86, item 6).
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"slices"
@@ -51,10 +52,13 @@ const renewsPoll = 40 * time.Minute
 // renewalLead is how long before the lapse the standby's first read found the holder's renewal of
 // TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold lands, on the database's
 // clock: less than intakeHoldTTL, so the expiry the renewal writes carries the hold past that lapse.
-// Each renewal writes its expiry on Postgres's now(), so the row's own steps from the latest renewal
-// it lets land to the timer's read must take less than intakeHoldTTL less renewalLead of the wall
-// clock; the row checks the database's expiry before it fires the timer, and fails as not arranged
-// where they took longer.
+// A renewal changes the hold's row only while the row is live (duty's renewHold), so the row sets
+// that lapse in the renewal's own call, right before the renewal goes to Postgres
+// (holdRenewals.leadNext), and fails as not arranged where that call took longer than renewalLead
+// on the database's clock. Each renewal writes its expiry on Postgres's now(), so the row's own
+// steps from the latest renewal it lets land to the timer's read must take less than intakeHoldTTL
+// less renewalLead of the wall clock; the row checks the database's expiry before it fires the
+// timer, and fails as not arranged where they took longer.
 const renewalLead = 2 * time.Second
 
 // expiryReadSlack is how far a hold's time left as duty.HoldToken reads it, in whole microseconds,
@@ -79,12 +83,14 @@ const expiryReadSlack = time.Millisecond
 // held to the database's expiry read just before and just after it. Its next poll comes
 // renewsPoll later, before that lapse, and the row fails that poll's read (holdReads.failWhile),
 // as a read Postgres does not answer fails: the timer must stay armed at the lapse the read before
-// it found. The row then moves both clocks to renewalLead before that lapse and moves the holder's
-// clock to its next renewal, which goes to Postgres: the row requires that it affected the
-// holder's row, that it gave the hold no more than intakeHoldTTL from its landing, and that it
-// moved the holder's loss deadline on, and then moves the holder's clock to the loss deadline it
-// had before. It moves the holder's clock to a renewal only once the hold's renewal loop has armed
-// that tick, and takes the renewal as handled only once the loop has armed the tick after it, which
+// it found. The row then moves the standby's clock to renewalLead before that lapse, and moves the
+// holder's clock to its next renewal, which goes to Postgres right after the renewal's own call
+// has set the hold's row to lapse renewalLead on, on the database's clock (holdRenewals.leadNext):
+// the row requires that the renewal affected the holder's row, that it moved the row's expiry past
+// that lapse and gave the hold no more than intakeHoldTTL from its landing, and that it moved the
+// holder's loss deadline on, and then moves the holder's clock to the loss deadline it had before.
+// It moves the holder's clock to a renewal only once the hold's renewal loop has armed that tick,
+// and takes the renewal as handled only once the loop has armed the tick after it, which
 // the loop does after the renewal's answer has moved the loss deadline (renewalTicks). The row then
 // moves both clocks on to the lapse, which fires the timer, and holds the time the timer's read
 // found to the database's expiry read around it. The timer's attempt comes at the lapse, before the
@@ -186,11 +192,19 @@ func TestAHolderThatRenewsBetweenAStandbysReadAndItsLapseTimerKeepsTheHold(t *te
 		t.Fatalf("the standby's poll, whose read failed, left no lapse timer armed at %s, the lapse its first read found: armed %v", lapse, armed)
 	}
 
-	passHoldRowTime(t, pool, lapse.Add(-renewalLead).Sub(standbyTries.clock.Now()))
 	standbyTries.clock.Set(lapse.Add(-renewalLead))
 	beforeRenewal := delivering.hold.Deadline()
-	expiresBefore := readHold(t, ctx, pool).expires
+	renewals.leadNext(renewalLead)
 	renewal := renewals.next(t, taken.Add(intakeHoldRenew), taken.Add(2*intakeHoldRenew), "the holder's renewal after the standby's poll")
+	seen := renewals.armedRenewalSeen()
+	if seen.expiry.IsZero() {
+		t.Fatalf("the row is not arranged: the holder's renewal set no lapse on the hold's row before it went to Postgres (holdRenewals.leadNext): %d rows, error %v", renewal.rows, renewal.err)
+	}
+	expiresBefore := seen.expiry
+	if renewal.err == nil && renewal.rows == 0 && !seen.answered.Before(expiresBefore) {
+		t.Fatalf("the row is not arranged: the renewal's own call took longer than renewalLead (%s) on the database's clock, from the set that gave the hold's row until %s to the read after the renewal at %s, so the renewal may have landed on a lapsed row and changed none",
+			renewalLead, expiresBefore, seen.answered)
+	}
 	if renewal.err != nil || renewal.rows != 1 {
 		t.Fatalf("the holder's renewal affected %d rows (error %v), want the holder's own row", renewal.rows, renewal.err)
 	}
@@ -450,22 +464,78 @@ func passHoldRowTime(t *testing.T, pool *store.Pool, d time.Duration) {
 // holder sends (duty.Hold.renew's statement, holdRenewal) and what it affected, in the order of
 // their answers, and the holder's hold clock as renewalTicks, which notes each tick the hold's
 // renewal loop arms. Every other statement goes through as it came.
+//
+// leadNext arms the next renewal to set the hold's row to lapse lead past the database's clock
+// (clock_timestamp(), the clock the renewal's own guard reads) in the renewal's own call, right
+// before it sends the renewal, and to note the expiry that set wrote and the database's clock read
+// right after the renewal answered (armedRenewal). The row places the lapse a renewal lands before
+// that way rather than with a statement of its own ahead of the renewal: what passes between the
+// set and the renewal is the two statements of one call, not the row's steps on the wall clock,
+// which a loaded machine can stretch past lead. The clock read after the renewal bounds when it
+// landed: a renewal that changed no row while that read is still before the expiry landed on a
+// live row.
 type holdRenewals struct {
 	DurableLeases
 	ticks *renewalTicks
 
 	mu      sync.Mutex
 	renewed []leaseExec
+	lead    time.Duration
+	armed   armedRenewal
+}
+
+// armedRenewal is what a renewal leadNext armed saw on the database's clock: the expiry the set
+// before it wrote, and the clock read once it had answered. Both are zero until such a renewal has
+// gone.
+type armedRenewal struct {
+	expiry, answered time.Time
 }
 
 func (r *holdRenewals) Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error) {
+	renewal := strings.HasPrefix(sql, holdRenewal) && len(arguments) > 0 && arguments[0] == intakeHold
+	var lead time.Duration
+	if renewal {
+		r.mu.Lock()
+		lead, r.lead = r.lead, 0
+		r.mu.Unlock()
+	}
+	var armed armedRenewal
+	if lead > 0 {
+		if err := r.DurableLeases.QueryRow(ctx, `update duty_holds set expires_at = clock_timestamp() + make_interval(secs => $2) where name = $1 returning expires_at`,
+			intakeHold, lead.Seconds()).Scan(&armed.expiry); err != nil {
+			return pgconn.CommandTag{}, fmt.Errorf("set the hold's row to lapse %s on before the renewal: %w", lead, err)
+		}
+	}
 	tag, err := r.DurableLeases.Exec(ctx, sql, arguments...)
-	if strings.HasPrefix(sql, holdRenewal) && len(arguments) > 0 && arguments[0] == intakeHold {
+	if lead > 0 {
+		if readErr := r.DurableLeases.QueryRow(ctx, `select clock_timestamp()`).Scan(&armed.answered); readErr != nil {
+			err = errors.Join(err, fmt.Errorf("read the database's clock after the renewal: %w", readErr))
+		}
+	}
+	if renewal {
 		r.mu.Lock()
 		r.renewed = append(r.renewed, leaseExec{rows: tag.RowsAffected(), err: err})
+		if lead > 0 {
+			r.armed = armed
+		}
 		r.mu.Unlock()
 	}
 	return tag, err
+}
+
+// leadNext arms the next renewal the holder sends to set the hold's row to lapse lead on first, in
+// the renewal's own call (holdRenewals).
+func (r *holdRenewals) leadNext(lead time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lead, r.armed = lead, armedRenewal{}
+}
+
+// armedRenewalSeen is what the renewal leadNext armed saw (armedRenewal).
+func (r *holdRenewals) armedRenewalSeen() armedRenewal {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.armed
 }
 
 // next moves the holder's hold clock to at, past the tick the hold's renewal loop armed last, and
