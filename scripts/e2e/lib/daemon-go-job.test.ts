@@ -969,6 +969,29 @@ esac
     expect(failed.stdout.toString()).toContain(`RESULT TestArtifact ${verdict.toLowerCase()}`);
     expect(failed.stdout.toString()).toContain("VERDICT fail");
   }
+  writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tUNKNOWN\t./internal/intake\n");
+  const unknown = client(
+    repo,
+    [
+      "--ref",
+      "HEAD",
+      "--step",
+      "packages/daemon:./internal/intake:TestArtifact",
+      "--session",
+      "abc",
+      "--session-title",
+      "fixture",
+      "--out",
+      join(dir, "unknown"),
+    ],
+    { LEGION_BUILD_JOB_SETTINGS: settings, FIXTURE: fixture, PATH: `${bin}:${process.env.PATH}` }
+  );
+  expect(unknown.exitCode).toBe(4);
+  expect(unknown.stdout.toString()).not.toContain("VERDICT pass");
+  expect(unknown.stdout.toString()).not.toContain("VERDICT fail");
+  expect(unknown.stdout.toString()).toContain("TestArtifact not run here: needs the Docker image helper; CI runs it");
+  expect(unknown.stdout.toString()).toContain("RESULT TestArtifact unknown");
+  expect(unknown.stdout.toString()).toContain("VERDICT unknown");
   writeFileSync(join(fixture, "verdict.tsv"), "1\tTestArtifact\tPASS\t./internal/intake\n");
   writeFileSync(join(fixture, "run.json"), '{"step_exit_codes":[1]}\n');
   const broken = client(
@@ -1368,6 +1391,7 @@ exec sleep 30`
     "go",
     `if [ "$1" = install ]; then echo "the runner ran go install: $*" >&2; exit 1; fi
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [ "$3" = run ]; then exit 0; fi
 test -z "\${OUTPUT+x}\${INPUT+x}"
 printf '%s\\n' "$LEGION_EXAMPLE" >> "$LEGION_GO_JOB_ARTIFACTS/env.txt"
 printf '%s' "$LEGION_COMPLEX" > "$LEGION_GO_JOB_ARTIFACTS/complex.txt"
@@ -1539,6 +1563,7 @@ test("the runner exports its PostgreSQL to daemon, Dispatch and broker tests", (
     join(bin, "go"),
     `#!/bin/bash
 if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [ "$3" = run ]; then exit 0; fi
 printf '%s\\n' "\${LEGION_TEST_PG_DSN-}" "\${DISPATCH_TEST_DATABASE_URL-}" "\${BROKER_TEST_DATABASE_URL-}" > "$LEGION_GO_JOB_ARTIFACTS/database-env.txt"
 echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestFake"}'
 `,
@@ -1576,6 +1601,132 @@ echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"T
   expect(readFileSync(join(remote, "artifacts/database-env.txt"), "utf8")).toBe(
     `${expected}\n${expected}\n${expected}\n`
   );
+});
+
+// A build Job has no Docker, so no NATS image helper: where the step's module reads which of its
+// tests reach the helper (internal/testnats/cmd/imagehelpertests) and no helper is named, the
+// runner runs the step without those tests and reports each UNKNOWN; with a helper named, or with
+// no such command at REF, it runs every requested test as before.
+test("with no NATS image helper, the runner runs a step without the tests that need it and reports them UNKNOWN", () => {
+  const dir = scratch();
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  fakePostgres(bin);
+  writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  writeFileSync(
+    join(bin, "go"),
+    `#!/bin/bash
+if [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi
+if [ "$3" = run ]; then
+  printf '%s\\n' "$*" >> "$HELPER_CALLS"
+  if [ -n "\${HELPER_FAIL:-}" ]; then echo 'imagehelpertests: the packages do not load' >&2; exit 2; fi
+  printf 'TestNeedsHelper\\texample.test/daemon/internal/daemon\\nTestNotRequested\\texample.test/daemon/internal/daemon\\n'
+  exit 0
+fi
+printf '%s\\n' "$*" > "$LEGION_GO_JOB_ARTIFACTS/args.txt"
+case "$*" in
+  *-skip*) ;;
+  *) echo '{"Action":"fail","Package":"example.test/daemon/internal/daemon","Test":"TestNeedsHelper"}';;
+esac
+echo '{"Action":"pass","Package":"example.test/daemon/internal/daemon","Test":"TestOther"}'
+case "$*" in *-skip*) exit 0;; *) exit 1;; esac
+`,
+    { mode: 0o755 }
+  );
+  writeFileSync(
+    join(bin, "gcloud"),
+    '#!/bin/bash\nshift 2; if [ "$1" = --recursive ]; then shift; cp -R "$1" "$2"; else cp "$1" "$2"; fi\n',
+    { mode: 0o755 }
+  );
+  const config = join(dir, "run.json");
+  writeFileSync(
+    config,
+    JSON.stringify({
+      env: {},
+      nats: false,
+      race: false,
+      timeout: "60m",
+      steps: [
+        {
+          dir: "packages/daemon",
+          packages: ["./internal/daemon"],
+          tests: ["TestNeedsHelper", "TestOther"],
+        },
+      ],
+    })
+  );
+  const withCommand = join(dir, "ref");
+  mkdirSync(join(withCommand, "packages/daemon/internal/testnats/cmd/imagehelpertests"), {
+    recursive: true,
+  });
+  const withoutCommand = join(dir, "ref-before");
+  mkdirSync(join(withoutCommand, "packages/daemon"), { recursive: true });
+  const run = (name: string, ref: string, env: Record<string, string> = {}) => {
+    const remote = join(dir, `remote-${name}`);
+    mkdirSync(remote);
+    const calls = join(dir, `calls-${name}`);
+    writeFileSync(calls, "");
+    const result = Bun.spawnSync(
+      ["bash", runner, config, join(dir, `out-${name}`), remote, join(dir, `work-${name}`)],
+      {
+        cwd: ref,
+        env: { ...process.env, ...env, HELPER_CALLS: calls, PATH: `${bin}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      }
+    );
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+      calls: readFileSync(calls, "utf8"),
+      args: existsSync(join(remote, "artifacts/args.txt"))
+        ? readFileSync(join(remote, "artifacts/args.txt"), "utf8")
+        : undefined,
+      verdict: existsSync(join(remote, "verdict.tsv"))
+        ? readFileSync(join(remote, "verdict.tsv"), "utf8")
+        : undefined,
+    };
+  };
+
+  const absent = run("absent", withCommand, { LEGION_TEST_NATS_IMAGE_HELPER: "" });
+  expect(absent.stderr).toBe("");
+  expect(absent.code).toBe(0);
+  expect(absent.calls).toBe(
+    "-C packages/daemon run ./internal/testnats/cmd/imagehelpertests ./internal/daemon\n"
+  );
+  expect(absent.args).toContain("-skip ^(TestNeedsHelper)$");
+  expect(absent.stdout).toContain(
+    "TestNeedsHelper not run here: needs the Docker image helper; CI runs it\n"
+  );
+  expect(absent.stdout).not.toContain("TestNotRequested");
+  expect(absent.verdict).toBe(
+    "1\tTestNeedsHelper\tUNKNOWN\t./internal/daemon\n1\tTestOther\tPASS\t./internal/daemon\n"
+  );
+
+  // The controls: a named helper, and a REF with no command, run every requested test, so the
+  // test that needs the helper fails as it does with no helper.
+  for (const [name, ref, env] of [
+    ["named", withCommand, { LEGION_TEST_NATS_IMAGE_HELPER: "/helper/natsimage" }],
+    ["before", withoutCommand, { LEGION_TEST_NATS_IMAGE_HELPER: "" }],
+  ] as const) {
+    const control = run(name, ref, env);
+    expect(control.code).toBe(0);
+    expect(control.calls).toBe("");
+    expect(control.args).not.toContain("-skip");
+    expect(control.stdout).not.toContain("not run here");
+    expect(control.verdict).toBe(
+      "1\tTestNeedsHelper\tFAIL\t./internal/daemon\n1\tTestOther\tPASS\t./internal/daemon\n"
+    );
+  }
+
+  // A command that cannot read the module gives no verdict, never a step that runs every test.
+  const broken = run("broken", withCommand, { LEGION_TEST_NATS_IMAGE_HELPER: "", HELPER_FAIL: "1" });
+  expect(broken.code).toBe(3);
+  expect(broken.stderr).toContain("imagehelpertests: the packages do not load");
+  expect(broken.stderr).toContain("could not read which tests need the NATS image helper");
+  expect(broken.args).toBeUndefined();
+  expect(broken.verdict).toBeUndefined();
 });
 
 test("an invalid PostgreSQL role or limit cannot produce a verdict", () => {
@@ -1629,7 +1780,7 @@ test("a failed log writer produces no verdict", () => {
   writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
-    `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; else echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestLog"}'; fi\n`,
+    `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; elif [ "$3" = run ]; then :; else echo '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestLog"}'; fi\n`,
     { mode: 0o755 }
   );
   writeFileSync(join(bin, "tee"), '#!/bin/sh\n: > "$1"\nexit 1\n', { mode: 0o755 });
@@ -1667,7 +1818,7 @@ test("the race option reaches go test with cgo enabled", () => {
   writeFileSync(join(bin, "legion-testpg"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   writeFileSync(
     join(bin, "go"),
-    `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi\nprintf "%s %s\\n" "$CGO_ENABLED" "$*" > "$LEGION_GO_JOB_ARTIFACTS/args.txt"\necho '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestRace"}'\n`,
+    `#!/bin/bash\nif [[ "$*" == *"mod edit -json"* ]]; then echo '{"Module":{"Path":"example.test/daemon"}}'; exit 0; fi\nif [ "$3" = run ]; then exit 0; fi\nprintf "%s %s\\n" "$CGO_ENABLED" "$*" > "$LEGION_GO_JOB_ARTIFACTS/args.txt"\necho '{"Action":"pass","Package":"example.test/daemon/internal/intake","Test":"TestRace"}'\n`,
     { mode: 0o755 }
   );
   writeFileSync(

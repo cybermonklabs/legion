@@ -47,12 +47,22 @@ When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
 `--out` must name a new or empty directory.
 The output directory holds the Job manifest, `config.json` (the configuration the Job reads), `run.json`, `step-<n>.log`, `step-<n>.stderr.log`, `verdict.tsv`, and `artifacts/`.
 The same run data, except the manifest, is copied to the bucket.
-The client prints `RESULT <name> pass|fail|skip|missing packages=<packages>` for each name and a final `VERDICT pass|fail`.
+The client prints `RESULT <name> pass|fail|skip|missing|unknown packages=<packages>` for each name and a final `VERDICT pass|fail|unknown`.
 The runner reads the top-level test events from `go test -json`.
 For each name, it reports the worst result among packages that emitted an event: fail, then skip, then pass.
 A name that appears in no listed package is missing.
 The package list names the packages that emitted a result for that name.
 A nonzero Go exit makes the overall verdict fail even if every named test emitted a pass.
+
+A test that reaches the NATS image helper starts a nats-server container through Docker, which the Job has none of.
+When `LEGION_TEST_NATS_IMAGE_HELPER` is unset or empty, and the step's module holds `internal/testnats/cmd/imagehelpertests`, the runner runs that command in the module over the step's packages.
+The command reads from the code which top-level tests reach the helper's client: its doc says how.
+The runner runs the step without those tests (`go test -skip`), and prints `<name> not run here: needs the Docker image helper; CI runs it` for each.
+Each is `unknown`, with the packages that hold it: neither passed nor failed.
+The client prints the same line before its `RESULT` line.
+A command that cannot read the module ends the Job with no verdict.
+A REF whose module holds no such command runs every requested test.
+
 The client waits for the Job to complete before it reports the final failed-pod count.
 The client prints the final failed-pod count and records it in `run.json`.
 The Job counts disruptions and retries them within its backoff limit.
@@ -60,4 +70,4 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, and 3 when the Job cannot provide evidence.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, 3 when the Job cannot provide evidence, and 4 when no test failed but some are unknown.

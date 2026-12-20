@@ -51,6 +51,29 @@ daemon_go_nats_server() {
   printf '%s\n' "$said"
 }
 
+# daemon_go_helper_tests <dir> <names> <module> <package>...: each of names (a JSON array) that is a
+# top-level test of the packages that needs the NATS image helper, as the step's module reads its
+# own tests (internal/testnats/cmd/imagehelpertests, whose doc says how), with the packages that
+# hold it, named as daemon_go_results names them: a name and its packages apart by a tab, a line
+# each. The helper runs nats-server containers through Docker, which a build Job has none of. A line
+# the command prints that is not a name and an import path fails it, as the command does.
+daemon_go_helper_tests() {
+  local dir=$1 names=$2 module=$3 listed
+  shift 3
+  listed=$(go -C "$dir" run ./internal/testnats/cmd/imagehelpertests "$@") || return 3
+  printf '%s' "$listed" | jq -Rnr --slurpfile names <(printf '%s' "$names") --arg module "$module" '
+    def package_name:
+      if . == $module then "."
+      elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
+      else . end;
+    ([inputs | select(length > 0) | split("\t") |
+      if length == 2 and (.[0] | test("^Test[A-Za-z0-9_]*$")) and (.[1] | length > 0) then {name: .[0], package: .[1]}
+      else error("imagehelpertests printed a line that is not a test and its package: \(join("\t"))") end]
+     | group_by(.name) | map({key: .[0].name, value: (map(.package | package_name) | unique | join(","))}) | from_entries) as $found |
+    $names[0] | unique[] | select($found[.] != null) | [., $found[.]] | @tsv
+  '
+}
+
 daemon_go_main() {
   local config=$1 out=$2 destination=$3 scratch=${4:-/scratch} n=0 step dir packages tests status name result where row port nats_pid=''
   local -a verdict_rows=() step_codes=()
@@ -119,9 +142,31 @@ daemon_go_main() {
     local -a race=()
     pattern=$(IFS='|'; echo "${tests[*]}")
     [ "$(jq -r '.race' "$config")" != true ] || race=(-race)
+    # A test that reaches the NATS image helper starts a nats-server container through Docker. With
+    # no helper named, the step runs without those tests, and each is UNKNOWN: not run here, where
+    # it could only fail for want of the helper. A REF from before the module's reading of its tests
+    # (daemon_go_helper_tests) holds no command for it, and runs every requested test.
+    local helper='' skipped helper_name helper_where
+    local -a skip=()
+    local -A unknown=()
+    if [ -z "${LEGION_TEST_NATS_IMAGE_HELPER:-}" ] && [ -d "$dir/internal/testnats/cmd/imagehelpertests" ]; then
+      helper=$(daemon_go_helper_tests "$dir" "$names" "$module" "${packages[@]}") || {
+        echo "step $n: could not read which tests need the NATS image helper" >&2
+        return 3
+      }
+    fi
+    while IFS=$'\t' read -r helper_name helper_where; do
+      [ -n "$helper_name" ] || continue
+      unknown[$helper_name]=$helper_where
+      printf '%s not run here: needs the Docker image helper; CI runs it\n' "$helper_name"
+    done <<<"$helper"
+    if [ "${#unknown[@]}" -gt 0 ]; then
+      skipped=$(cut -f 1 <<<"$helper" | paste -sd '|')
+      skip=(-skip "^($skipped)\$")
+    fi
     # A test can print a framing byte itself; the shared process identity remains trusted.
     set +e
-    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
+    env -u OUTPUT -u INPUT go -C "$dir" test -json -count=1 -timeout "$(jq -r '.timeout' "$config")" "${package_parallel[@]}" "${race[@]}" -run "^($pattern)\$" "${skip[@]}" "${packages[@]}" 2>"$out/step-$n.stderr.log" | tee "$out/step-$n.log"
     local -a statuses=("${PIPESTATUS[@]}")
     set -e
     [ "${statuses[1]}" -eq 0 ] || { echo "step $n: could not write its log" >&2; return 3; }
@@ -131,6 +176,7 @@ daemon_go_main() {
     gcloud storage cp "$out/step-$n.stderr.log" "$destination/step-$n.stderr.log"
     daemon_go_results "$out/step-$n.log" "$names" "$module" > "$out/step-$n.verdict" || return 3
     while IFS=$'\t' read -r name result where; do
+      if [ -n "${unknown[$name]+set}" ]; then result=UNKNOWN where=${unknown[$name]}; fi
       printf -v row '%s\t%s\t%s\t%s' "$n" "$name" "$result" "$where"
       verdict_rows+=("$row")
     done < "$out/step-$n.verdict"

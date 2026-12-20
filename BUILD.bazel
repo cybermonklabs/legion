@@ -742,6 +742,7 @@ filegroup(
         "//packages/daemon/internal/testkernel:all_files",
         "//packages/daemon/internal/testlog:all_files",
         "//packages/daemon/internal/testnats:all_files",
+        "//packages/daemon/internal/testnats/cmd/imagehelpertests:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
         "//packages/daemon/internal/testpg/claimseed:all_files",

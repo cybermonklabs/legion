@@ -238,14 +238,28 @@ jq -e --argjson count "${#steps[@]}" '.step_exit_codes | type == "array" and len
 jq --arg job "$job" --argjson failed "$failed_pods" '.job=$job | .job_failed_pods=$failed' "$out/run.json" > "$work/run.json"
 mv "$work/run.json" "$out/run.json"
 gcloud storage cp "$out/run.json" "$output/run.json" || exit 3
-result=0
+result=0 unknown=false
 if jq -e 'any(.step_exit_codes[]; . != 0)' "$out/run.json" >/dev/null; then result=1; fi
 while IFS=$'\t' read -r number name job_verdict packages || [ -n "$number" ]; do
   [ -n "$number" ] && [ -n "$name" ] && [ -n "$packages" ] || exit 3
-  case "$job_verdict" in PASS|FAIL|SKIP|MISSING) ;; *) exit 3 ;; esac
+  case "$job_verdict" in PASS|FAIL|SKIP|MISSING|UNKNOWN) ;; *) exit 3 ;; esac
+  # The runner reports UNKNOWN for a test it did not run for want of the NATS image helper
+  # (lib/daemon-go-job-run.sh): neither a pass nor a failure.
+  if [ "$job_verdict" = UNKNOWN ]; then
+    printf '%s not run here: needs the Docker image helper; CI runs it\n' "$name"
+    unknown=true
+  elif [ "$job_verdict" != PASS ]; then
+    result=1
+  fi
   printf 'RESULT %s %s packages=%s\n' "$name" "${job_verdict,,}" "$packages"
-  [ "$job_verdict" = PASS ] || result=1
 done < "$out/verdict.tsv"
-if [ "$result" = 0 ]; then echo 'VERDICT pass'; else echo 'VERDICT fail'; fi
+if [ "$result" = 1 ]; then
+  echo 'VERDICT fail'
+elif [ "$unknown" = true ]; then
+  echo 'VERDICT unknown'
+  result=4
+else
+  echo 'VERDICT pass'
+fi
 finished=true
 exit "$result"
