@@ -240,6 +240,9 @@ type Runtime struct {
 	// withGitOriginCA); "" and nil add nothing to either pod.
 	gitBaseURL string
 	gitCA      []byte
+	// originTips is Options.OriginTips, which every workspace read that lists work is weighed
+	// against (leaveOutOriginHeld); nil weighs none.
+	originTips workspace.OriginTips
 
 	// lifetime is the informers' context; a read no single caller waits for
 	// (readLauncherCredential) ends with it.
@@ -610,7 +613,8 @@ func configureProber(opts Options) (*Runtime, error) {
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, paused: opts.Paused, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
-		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
+		originTips: opts.OriginTips,
+		cacheDial:  (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {
 		r.agent = []string{defaultAgent}
@@ -1375,15 +1379,16 @@ func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id 
 
 // StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
 // issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
-// claim's connection, bounded by runtime.StartAtBranchTimeout. The recorded process must still be
-// the claim's running pod, by the one rule for a request a role's shim answers in the issue's
-// workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s working copy".
+// claim's connection, within SlowCommandTimeout, the adoption's budget. The recorded process must
+// still be the claim's running pod, by the one rule for a request a role's shim answers in the
+// issue's workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s
+// working copy".
 func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
 	conn, err := r.runningProcessConn(loc)
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}
-	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
+	started, err := conn.StartAtBranch(ctx, at, r.slowCommandTimeout)
 	if err != nil {
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}
@@ -1393,10 +1398,23 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork asks the shim of the claim token names to read unpushed work in the issue's
-// workspace, within SlowCommandTimeout. The claim must have a connection and locator in the
-// recorded running pod. A refused read is not an answer that no work exists. The caller supplies
-// merged heads to exclude. The answer names the pod the claim records
+// workspace, within SlowCommandTimeout (claimWorkspaceWork), and weighs a read that lists work
+// against what origin holds now (leaveOutOriginHeld), which reads the workspace the same way again
+// where origin holds a listed commit. A refused read is not an answer that no work exists. The
+// caller supplies merged heads to exclude. The answer names the pod the claim records
 // (runtime.WorkspaceWork.PodUID).
+func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	work, err := r.claimWorkspaceWork(ctx, issue, token, mergedHeads)
+	if err != nil {
+		return work, err
+	}
+	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
+		return r.claimWorkspaceWork(ctx, issue, token, heads)
+	}), nil
+}
+
+// claimWorkspaceWork is WorkspaceWork's read through the claim token names. The claim must have a
+// connection and locator in the recorded running pod.
 //
 // A shim built before the read cannot make it (runtime.ErrShimCannotReadWorkspace), and that read
 // goes to another reader of the same pod (podWorkspaceWork), with the same mergedHeads. The built-in
@@ -1411,7 +1429,7 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // shared workspace, so its clean answer returns directly. A shim read that finds work is the
 // answer, without counts read across stores, and every other error of the claim's shim is the
 // answer, and the caller asks again later.
-func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) claimWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, held, err := r.runningClaimConn(ctx, issue, token)
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
@@ -1431,12 +1449,12 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
 }
 
-// podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
-// asked records, through a reader other than the shim of asked. Each reader is sent mergedHeads,
-// the heads the read through asked was sent, so each leaves out the same merged heads. shims is the
-// evidence of each shim that refused the read by its frame so far. The pod's launchers are read
-// once (launchers.podLaunchers), and the readers are asked in this order; the first that answers
-// decides:
+// podWorkspaceWork is claimWorkspaceWork's read of the issue workspace in pod, the pod that the
+// claim asked records, through a reader other than the shim of asked. Each reader is sent
+// mergedHeads, the heads the read through asked was sent, so each leaves out the same merged
+// heads. shims is the evidence of each shim that refused the read by its frame so far. The pod's
+// launchers are read once (launchers.podLaunchers), and the readers are asked in this order; the
+// first that answers decides:
 //
 //   - the launcher of pod whose hello said it reads a workspace, with the ordinary scope
 //     (launcherRead);

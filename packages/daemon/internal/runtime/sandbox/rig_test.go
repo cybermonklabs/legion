@@ -831,9 +831,11 @@ type rig struct {
 	resumesBySession bool
 	// readsWorkspace is what every fake launcher's hello says of reading the issue workspace
 	// (shimwire.LauncherHello.ReadsWorkspace, withWorkspaceRead), and workspaceAnswer is what each
-	// such launcher answers a workspace-work request with, its ID set to the request's.
-	readsWorkspace  bool
-	workspaceAnswer shimwire.WorkspaceWorkResult
+	// such launcher answers a workspace-work request with, its ID set to the request's; where
+	// workspaceReading is set (withWorkspaceReading), it answers what that reads for the request.
+	readsWorkspace   bool
+	workspaceAnswer  shimwire.WorkspaceWorkResult
+	workspaceReading func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	// heldStops, when set, holds every fake launcher's answer to a stop until it is closed
 	// (withHeldStops), as a launcher whose child takes its grace to exit holds it.
 	heldStops <-chan struct{}
@@ -948,6 +950,13 @@ func withResumesBySession() rigOption { return func(g *rig, _ *Options) { g.resu
 // of a pod no role process reads through (R6 of #5285).
 func withWorkspaceRead(answer shimwire.WorkspaceWorkResult) rigOption {
 	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceAnswer = true, answer }
+}
+
+// withWorkspaceReading is withWorkspaceRead whose launcher answers each workspace-work request
+// with what read answers for it: a read of a real workspace, which leaves out the request's merged
+// heads.
+func withWorkspaceReading(read func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult) rigOption {
+	return func(g *rig, _ *Options) { g.readsWorkspace, g.workspaceReading = true, read }
 }
 
 // withHeldStops has every fake launcher of this rig receive a stop and answer it only once release
@@ -2121,6 +2130,9 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				}
 			case shimwire.WorkspaceWork:
 				answer := g.workspaceAnswer
+				if g.workspaceReading != nil {
+					answer = g.workspaceReading(command)
+				}
 				answer.ID = command.ID
 				_ = writer.WriteFrame(answer)
 			}

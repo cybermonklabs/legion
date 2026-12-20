@@ -1,0 +1,62 @@
+load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
+
+go_library(
+    name = "census",
+    srcs = [
+        "absence.go",
+        "metrics.go",
+        "producer.go",
+        "records.go",
+        "source.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/census",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/session",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "census_test",
+    srcs = [
+        "absence_test.go",
+        "bound_test.go",
+        "clock_test.go",
+        "producer_test.go",
+        "review_test.go",
+        "source_test.go",
+        "store_test.go",
+        "stored_size_live_test.go",
+    ],
+    embed = [":census"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/session",
+        "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# The tests of census_test's //go:build natslive files, in its build with that tag. They start
+# their NATS server in the process, as census_test's own tests do.
+# keep
+go_tagged_test(
+    name = "census_natslive_test",
+    of = "census_test",
+    deadline = 600,
+    tag = "natslive",
+)

@@ -483,6 +483,11 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run, which decides whether its background work holds another claim's adoption of the
+	// issue's working copy (supervisor.worksCurrentRun); nil without a workflow, where every claim's
+	// background work holds.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.

@@ -974,8 +974,9 @@ func (r *Runtime) AdoptWorkingCopy(_ context.Context, loc runtime.Locator, id ru
 // the start to the rule the wire holds the frame the daemon would send to
 // (shimwire.StartAtBranch.Validate): a malformed start, an empty merged head or one that is no
 // commit id among them, is a bug the fake names rather than a start it records, as the wire would.
+// The frame's budget is any positive one: the fake runs nothing within it.
 func (r *Runtime) StartAtBranch(_ context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: int(runtime.StartAtBranchTimeout.Milliseconds())}
+	frame := shimwire.StartAtBranch{ID: "fake", Bookmark: at.Bookmark, Base: at.Base, MergedHead: at.MergedHead, TimeoutMs: 1}
 	if err := frame.Validate(); err != nil {
 		return runtime.StartedAt{}, err
 	}

@@ -516,8 +516,8 @@ func TestAPodWithoutThePrepushListHasNotDrifted(t *testing.T) {
 
 // repositoryDirectory is a `<owner>/<repo>` gh directory, which a daemon before INFRA-2543 cut
 // one of for each repository of an owner beside the one its role writes to, and which no bundle
-// of this daemon holds: a lease reaches every repository its installation holds, so the owner's
-// own directory answers for all of them.
+// of this daemon holds: a bundle holds one directory per owner, whose lease names each of the
+// claim's repositories of that owner.
 const repositoryDirectory = "acme/widgets"
 
 // projectARepositoryDirectory makes the pod named name, and the pod template its Sandbox stores,
@@ -588,10 +588,10 @@ func projectGhItems(t *testing.T, g *rig, r *Runtime, name string, items []corev
 }
 
 // A pod launched before INFRA-2543 projects a `<owner>/<repo>` gh directory, whose token reaches
-// that one repository, where the owner's directory of a bundle built now holds a lease over
-// every repository of that installation. That is drift of its own: the pod holds every owner
-// directory the daemon serves, so the lacking-directory reason names nothing, and without this
-// one the pod would keep its narrower token until something else replaced it. Its workers are
+// that one repository, where the owner's directory of a bundle built now holds a lease naming
+// each of the claim's repositories of that owner. That is drift of its own: the pod holds every
+// owner directory the daemon serves, so the lacking-directory reason names nothing, and without
+// this one the pod would keep the repository directory until something else replaced it. Its workers are
 // reachable, so the daemon opens an update round and the relaunch keeps the pod, as it does for
 // an owner directory the pod lacks; the pod the round ends is replaced by one holding owner
 // directories alone, which has drifted from nothing.
