@@ -155,6 +155,33 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	}
 }
 
+// A name whose only runs at a head are ones Dispatch writes reads as a name with no run: so a gap
+// of a suite that names no check run, which touches every name with no run of its own, touches it
+// too, and it reads unread, never absent. Mutant: the gap check built from every run of the head,
+// Dispatch's own included (merge-window reads absent beside the running suite; fails).
+func TestAGapTouchesANameWhoseOnlyRunsAreDispatchs(t *testing.T) {
+	t.Parallel()
+	const windowApp = 5341305
+	head := Head{Known: true,
+		Runs:    []cievidence.CheckRun{successRun(21, "merge-window", windowApp), successRun(22, "unit-tests", 15368)},
+		Missing: []Gap{{SuiteID: 9009, Reason: GapSuiteRunning}},
+	}
+	input, writtenOnly := SelectionInput(head, DispatchChecks{})
+	if want := []string{"merge-window"}; !reflect.DeepEqual(writtenOnly, want) {
+		t.Fatalf("SelectionInput names %v written only; want %v", writtenOnly, want)
+	}
+	if reason, touched := input.Unread("merge-window"); !touched || !strings.Contains(reason, "9009") {
+		t.Errorf("merge-window, whose only run is Dispatch's, reads touched %t for %q; want the running suite 9009's gap", touched, reason)
+	}
+	if reason, touched := input.Unread("unit-tests"); touched {
+		t.Errorf("unit-tests, whose run is in a suite of its own, reads touched for %q; want no gap", reason)
+	}
+	input.Repo, input.Place = "acme/widgets", "acme/widgets at the head"
+	if got := cichecks.Select(input, []string{"merge-window"})["merge-window"]; got.Case != cichecks.CaseReadFailed {
+		t.Errorf("merge-window beside the running suite reads %+v; want read_failed, never absent", got)
+	}
+}
+
 // successRun is run id, named name, of App app, a success in a suite of its own.
 func successRun(id int64, name string, app int64) cievidence.CheckRun {
 	started := time.Date(2026, 12, 20, 3, 0, 0, 0, time.UTC)

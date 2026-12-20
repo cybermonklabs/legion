@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -32,19 +33,24 @@ func (r StoreReader) Read(ctx context.Context, repo, sha string) (Head, error) {
 // (dispatch.Written), which is no CI evidence; each GitHub Actions suite's workflow file, event,
 // workflow run and attempts; and, for each check-run name, the gap that touches it (Head.Touched),
 // worded. A head the record holds no row of touches every name, so missing evidence reads unread,
-// never absent. writtenOnly is each name, sorted, whose only runs at h are ones Dispatch writes:
-// the selection reads it absent, and its answer says a run Dispatch writes proves no check. The
-// caller sets the CI checks map, whether the head is an open pull request's current head, and the
-// words that name the head.
+// never absent. A name whose only runs are Dispatch's own reads as a name with no run in that gap
+// check too, so a gap that touches every name with no run touches it. writtenOnly is each name,
+// sorted, whose only runs at h are ones Dispatch writes: the selection reads it absent where no gap
+// touches it, and its answer says a run Dispatch writes proves no check. The caller sets the CI
+// checks map, whether the head is an open pull request's current head, and the words that name the
+// head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
 	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
 	written, kept := map[string]bool{}, map[string]bool{}
+	read := h
+	read.Runs = make([]cievidence.CheckRun, 0, len(h.Runs))
 	for _, run := range h.Runs {
 		if dispatch.Written(run) {
 			written[run.Name] = true
 			continue
 		}
 		kept[run.Name] = true
+		read.Runs = append(read.Runs, run)
 		input.Runs = append(input.Runs, cichecks.Run{
 			ID: run.ID, Name: run.Name, AppID: run.AppID, AppSlug: run.AppSlug, SuiteID: run.CheckSuiteID,
 			Status: string(run.Status), Conclusion: string(run.Conclusion), StartedAt: run.StartedAt,
@@ -75,7 +81,7 @@ func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writt
 		return input, writtenOnly
 	}
 	input.Unread = func(name string) (string, bool) {
-		gap, touched := h.Touched(name)
+		gap, touched := read.Touched(name)
 		if !touched {
 			return "", false
 		}
