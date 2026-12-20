@@ -1,0 +1,21 @@
+# proxy-call-line-session-from-grant: a call's line names the grant's enrollment's session in
+# place of the session the proxy user names, so every session of a box reads as one, and a line
+# names a session for a caller that named none.
+# must fail: TestCallLineNamesCallerAccountRouteAndRateHeaders
+# must fail: TestOldUserStillWorks
+# Applied with patch -p1 from a copy.
+
+diff --git a/packages/envoy/internal/cipher/proxy/bound.go b/packages/envoy/internal/cipher/proxy/bound.go
+index d1d730645d4..35c7f82cdd5 100644
+--- a/packages/envoy/internal/cipher/proxy/bound.go
++++ b/packages/envoy/internal/cipher/proxy/bound.go
+@@ -1521,7 +1521,8 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
+ 	}
+ 	// Who the call was made for, where its proxy user names it: the session, the machine and the
+ 	// one gh invocation (proxyUser). The grant's enrollment names none of the three.
+-	fields = append(fields, c.user.fields()...)
++	// MUTANT: the line's session is the grant's enrollment's, not the proxy user's.
++	fields = append(fields, proxyUser{session: c.grant.SessionID, machine: c.user.machine, invocation: c.user.invocation}.fields()...)
+ 	return answer.ClipFields(fields)
+ }
+ 
