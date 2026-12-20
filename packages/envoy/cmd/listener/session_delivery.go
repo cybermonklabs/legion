@@ -1461,7 +1461,7 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 		return sessionDeliveryOutcome{}, refusal
 	}
 	m.granted()
-	m.consumerCounts.registered(sessionID, true)
+	m.consumerCounts.registered(sessionID, creating.landed.Created)
 	return m.consumerAnswer(sessionID, streamID, epoch, creating.landed, gap, false, toldResume), nil
 }
 
@@ -1472,10 +1472,12 @@ func (m *sessionDelivery) sendCreate(ctx context.Context, d *listenerDeps, sessi
 // create adds no hub call. A create whose answer is unknown - 10008 on its last send, a reply that
 // did not come back, its bound, or a consumer another call created first - is settled by one read
 // of the consumer within the end of the bound kept for it (consumerCreateInfoShare): a consumer
-// the stream holds is a create that landed. It then records how the create ended and closes done;
-// where the registration answered before that (detached), it takes the create out of flight,
-// keeping the start of one that failed for the session's next registration (keptCreate) in the same
-// step, so a registration finds either the create in flight or its kept start, and lands it.
+// the stream holds is a create that landed, which reports the consumer created (Created) unless
+// another call made it: the server answered ErrConsumerExists, or the consumer starts at another
+// start than the create's. It then records how the create ended and closes done; where the
+// registration answered before that (detached), it takes the create out of flight, keeping the
+// start of one that failed for the session's next registration (keptCreate) in the same step, so a
+// registration finds either the create in flight or its kept start, and lands it.
 func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessionID string, create *bus.SessionConsumerCreate, creating *consumerCreate) {
 	sendCtx, cancelSend := m.clk().WithDeadline(ctx, creating.ends.Add(-consumerCreateInfoShare))
 	var landed bus.SessionConsumerStart
@@ -1494,6 +1496,9 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 	unconfirmed := err != nil && (mayHaveWritten || errors.Is(err, jetstream.ErrConsumerExists) || !consumerCallAnswered(err))
 	if unconfirmed {
 		if info, infoErr := m.consumers.Info(ctx, sessionID); infoErr == nil {
+			// A consumer another call created first is no recreation of this create's, so its
+			// registration counts no lost consumer made again (consumerCounts.registered).
+			created := !errors.Is(err, jetstream.ErrConsumerExists)
 			landed, err, unconfirmed = create.Start, nil, false
 			landed.CreatedAt = info.Created
 			if start := info.Config.OptStartSeq; start != create.Start.StartSeq {
@@ -1502,7 +1507,9 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 				m.logger.Warn("session consumer created by another call first, at a start of its own",
 					slog.String("session_id", sessionID), slog.Uint64("fixed_start", create.Start.StartSeq), slog.Uint64("consumer_start", start))
 				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
+				created = false
 			}
+			landed.Created = created
 		}
 	}
 	m.createsMu.Lock()
@@ -1546,7 +1553,7 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 		return
 	}
 	m.granted()
-	m.consumerCounts.registered(sessionID, true)
+	m.consumerCounts.registered(sessionID, creating.landed.Created)
 	unlock := m.locks.lock(sessionID)
 	ctx, cancel := clock.WithShownTimeout(m.clk(), context.Background(), m.createBound())
 	defer cancel()
