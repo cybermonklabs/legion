@@ -2,6 +2,7 @@ import { afterEach, beforeEach } from "bun:test"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { BROKER_VARIABLES } from "@legion/cipher-client/environment"
 
 // Every variable an in-process resolver reads that a Legion pane or the caller's own session
 // carries: sessionDispatchSettings (DISPATCH_URL; DISPATCH_TOKEN_FILE ahead of DISPATCH_TOKEN), the
@@ -9,6 +10,11 @@ import { join } from "node:path"
 // (CLAUDE_CONFIG_DIR, then ENVOY_CONFIG_FILE, then XDG_CONFIG_HOME). A fixture that sets only the
 // plain token would still send the pane's real one, and a file pointer that does not resolve fails
 // the client outright.
+//
+// Then the broker settings a pod carries: DISPATCH_TOKEN_BROKER and the variables cipher-client
+// reads, less the home directories every process keeps. Left set, a client a test points at its
+// own Dispatch trades at the pod's real broker under the test's session, and the fixture's bearer
+// is never sent.
 const paneVariables = [
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
@@ -18,6 +24,8 @@ const paneVariables = [
   "CLAUDE_CONFIG_DIR",
   "ENVOY_CONFIG_FILE",
   "XDG_CONFIG_HOME",
+  "DISPATCH_TOKEN_BROKER",
+  ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),
 ] as const
 
 // Starts each test in the calling file with those variables unset, and ENVOY_CONFIG_FILE naming a
