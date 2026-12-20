@@ -1259,8 +1259,20 @@ const resultHeldRead = `select exists (select 1 from check_results where id = $1
 // requireResultV2 answers whether the check result id names exists, and where it does not writes
 // 404 RESULT_NOT_FOUND (requireHeldV2).
 func (s *server) requireResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
-	return s.requireHeldV2(w, r, id, "check result", resultHeldRead,
-		errorf(apicode.ResultNotFound, "no check result has the id %s", id))
+	return s.requireHeldV2(w, r, id, "check result", resultHeldRead, missingResultV2(id))
+}
+
+// missingResultV2 is /api/v2's refusal of an id no check result has.
+func missingResultV2(id string) error {
+	return errorf(apicode.ResultNotFound, "no check result has the id %s", id)
+}
+
+// requireReadResultV2 is requireResultV2 for a retraction of the result: one whose check is on an
+// issue of a project its caller does not read answers as a missing one too (requireCallerReads,
+// rowProjectResolver). The check's project decides who reads a result, whatever issue recorded
+// it, since a check's results are read with its Verification document (loadCheckResults).
+func (s *server) requireReadResultV2(w http.ResponseWriter, r *http.Request, id string) bool {
+	return s.requireResultV2(w, r, id) && s.requireCallerReads(w, r, missingResultV2(id), projectPathResult)
 }
 
 // putResultStateV2 answers PUT /api/v2/results/{id}/state: the retraction POST
@@ -1274,7 +1286,7 @@ func (s *server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if !s.requireResultV2(w, r, id) {
+	if !s.requireReadResultV2(w, r, id) {
 		return
 	}
 	body := v2Body[retractResultStateInput](r)

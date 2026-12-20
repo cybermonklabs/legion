@@ -103,6 +103,11 @@ func (s *server) retractCheckResultAs(
 	// request holds. The transaction asks again below, once it has read the result and before it
 	// takes the owner lock of the check's issue (refuseRetractionOfUncoveredCheck).
 	callerProject, _ := s.callerProject(r)
+	// A result the caller may not read is a missing one to it, answered as readRetractedResult
+	// answers that (requireReadResultV2 says why the check's project decides).
+	if !s.requireCallerReads(w, r, retractedResultMissing(), projectPathResult) {
+		return model.CheckResultRetraction{}, false
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -293,12 +298,17 @@ func readRetractedResult(ctx context.Context, q queryer, id string) (retractedRe
 	`, id).Scan(&result.IssueKey, &result.CheckIssueKey, &result.CheckBlockID,
 		&result.CommitSHA, &result.Session)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return retractedResult{}, errorf(apicode.ResultNotFound, "result not found")
+		return retractedResult{}, retractedResultMissing()
 	}
 	if err != nil {
 		return retractedResult{}, fmt.Errorf("read result %s: %w", id, err)
 	}
 	return result, nil
+}
+
+// retractedResultMissing is a retraction's refusal of a result no row holds (readRetractedResult).
+func retractedResultMissing() error {
+	return errorf(apicode.ResultNotFound, "result not found")
 }
 
 // refuseRetractionOfUncoveredCheck asks again, in the transaction that appends a retraction to

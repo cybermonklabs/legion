@@ -64,7 +64,9 @@ func matrixMessageID(number int) string {
 const matrixRecipient = "s1"
 
 var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
-	name: "messages",
+	name:    "messages",
+	private: matrixMessagesPrivate,
+	public:  matrixMessages,
 	options: func(t *testing.T) testServerOptions {
 		return testServerOptions{envoyURL: matrixMessagesListener(t, nil).URL}
 	},
@@ -294,7 +296,8 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, wantAllowed(), nil)},
 	{tool: "dispatch_message", state: "on-a-private-issue",
 		targets: map[string]string{"issue": matrixMessagesPrivate + "-1"}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")})},
+		want:   matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantAllowed(), "project-scoped": wantDenied("PROJECT_SCOPE")}),
+		unseen: &matrixUnseenTarget},
 	{tool: "dispatch_message", state: "on-a-missing-issue",
 		targets: map[string]string{"issue": matrixMessagedKey(999)}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
@@ -310,7 +313,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 		want: matrixMessagesWant(matrixIssuesGate, wantDenied("DECISION_BLOCK_IN_BODY"), nil)},
 	{tool: "dispatch_message", state: "delivery-reply",
 		targets: map[string]string{"in_reply_to": matrixMessageID(matrixDirectMessage)}, withheld: matrixPostBody,
-		want: matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), nil)},
+		want: matrixMessagesWant(matrixIssuesGate, wantDenied("REPLY_FORBIDDEN"), nil),
+		// A delivery reply's body is refused before the message it replies to is read.
+		restricted: new(wantDenied("REPLY_FORBIDDEN"))},
 	{tool: "dispatch_message", state: "delivery-reply-to-a-missing-message",
 		targets: map[string]string{"in_reply_to": capabilityMissingID}, withheld: matrixPostBody,
 		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), map[string]matrixWant{"browser": wantDenied("REPLY_FORBIDDEN")})},
@@ -353,6 +358,9 @@ var capabilityMatrixMessagesCases = []capabilityMatrixCase{
 	{tool: "dispatch_edit_message", state: "deleted-message",
 		targets: map[string]string{"message": matrixMessageID(matrixSessionWithdrawnMessage)}, withheld: matrixEditBody,
 		want: matrixSessionAuthorWant(wantDenied("POST_DELETED"))},
+	{tool: "dispatch_edit_message", state: "missing-message",
+		targets: map[string]string{"message": capabilityMissingID}, withheld: matrixEditBody,
+		want: matrixMessagesWant(matrixIssuesGate, wantTargetNotReadable(), matrixUnreadableTarget)},
 	{tool: "dispatch_edit_message", state: "private-message",
 		targets: map[string]string{"message": matrixMessageID(matrixPrivateMessage)}, withheld: matrixEditBody,
 		want: matrixPrivateMessageCorrection},

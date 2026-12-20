@@ -44,7 +44,7 @@ func errorf(code apicode.Code, format string, args ...any) *apiError {
 
 func refusalPair(r *http.Request, code apicode.Code) (string, int) { return r.Method, 0 }
 
-func WriteJSON(w http.ResponseWriter, status int, body any) {}
+func WriteJSON(w http.ResponseWriter, status int, body any) { w.WriteHeader(status) }
 
 func writeError(w http.ResponseWriter, r *http.Request, code apicode.Code, message string) {
 	name, status := refusalPair(r, code)

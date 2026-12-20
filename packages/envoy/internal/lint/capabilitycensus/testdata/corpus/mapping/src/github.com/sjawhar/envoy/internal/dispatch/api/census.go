@@ -64,7 +64,11 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		writeError(w, r, apicode.NotFound, "no such row")
 		return
 	}
-	writeError(w, r, apicode.InvalidBody, err.Error())
+	if errors.Is(err, errRowRetired) {
+		writeError(w, r, apicode.IssueClosed, err.Error())
+		return
+	}
+	writeError(w, r, apicode.InternalError, "internal server error")
 }
 
 var handlerErrorWriters = map[string]bool{}
@@ -101,6 +105,35 @@ func init() {
 	declareCapabilityJudge("POST /api/v2/mapping/sentinel-alias", (*server).judgeSentinelAlias)
 	declareCapabilityJudge("POST /api/v2/mapping/body-row", (*server).judgeBodyRow)
 	declareCapabilityJudge("POST /api/v2/mapping/judged-row", (*server).judgeJudgedRow)
+	declareCapabilityJudge("POST /api/v2/mapping/optional-title", (*server).judgeOptionalTitle)
+	declareCapabilityJudge("POST /api/v2/mapping/title-equal", (*server).judgeTitleEqual)
+	declareCapabilityJudge("POST /api/v2/mapping/title-unless", (*server).judgeTitleUnless)
+	declareCapabilityJudge("POST /api/v2/mapping/locked-title", (*server).judgeLockedTitle)
+	declareCapabilityJudge("POST /api/v2/mapping/collected", (*server).judgeCollected)
+	declareCapabilityJudge("POST /api/v2/mapping/batch-title", (*server).judgeBatchTitle)
+	declareCapabilityJudge("POST /api/v2/mapping/collected-titles", (*server).judgeCollectedTitles)
+	declareCapabilityJudge("POST /api/v2/mapping/judged-batch-title", (*server).judgeJudgedBatchTitle)
+	declareCapabilityJudge("POST /api/v2/mapping/batch-title-or-not", (*server).judgeBatchTitleOrNot)
+	declareCapabilityJudge("POST /api/v2/mapping/tx-func", (*server).judgeTxFunc)
+	declareCapabilityJudge("POST /api/v2/mapping/tx-func-exec", (*server).judgeTxFuncExec)
+	declareCapabilityJudge("POST /api/v2/mapping/now", (*server).judgeNow)
+	declareCapabilityJudge("POST /api/v2/mapping/series", (*server).judgeSeries)
+	declareCapabilityJudge("POST /api/v2/mapping/row-count", (*server).judgeRowCount)
+	declareCapabilityJudge("POST /api/v2/mapping/never", (*server).judgeNever)
+	declareCapabilityJudge("POST /api/v2/mapping/clock", (*server).judgeClock)
+	declareCapabilityJudge("POST /api/v2/mapping/pending-state", (*server).judgePendingState)
+	declareCapabilityJudge("POST /api/v2/mapping/series-sum", (*server).judgeSeriesSum)
+	declareCapabilityJudge("POST /api/v2/mapping/locked-count", (*server).judgeLockedCount)
+	declareCapabilityJudge("POST /api/v2/mapping/title-past-equality", (*server).judgeTitlePastEquality)
+	declareCapabilityJudge("POST /api/v2/mapping/title-then-owner", (*server).judgeTitleThenOwner)
+	declareCapabilityJudge("POST /api/v2/mapping/insert-row-key", (*server).judgeInsertRowKey)
+	declareCapabilityJudge("POST /api/v2/mapping/count-series", (*server).judgeCountSeries)
+	declareCapabilityJudge("POST /api/v2/mapping/one-row-pinned", (*server).judgeOneRowPinned)
+	declareCapabilityJudge("POST /api/v2/mapping/one-row-edited", (*server).judgeOneRowEdited)
+	declareCapabilityJudge("POST /api/v2/mapping/comment-artifact", (*server).judgeCommentArtifact)
+	declareCapabilityJudge("POST /api/v2/mapping/comment-artifact-title", (*server).judgeCommentArtifactTitle)
+	declareCapabilityJudge("POST /api/v2/mapping/handed-rank", (*server).judgeHandedRank)
+	declareCapabilityJudge("POST /api/v2/mapping/handed-rank-of", (*server).judgeHandedRankOf)
 }
 
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {

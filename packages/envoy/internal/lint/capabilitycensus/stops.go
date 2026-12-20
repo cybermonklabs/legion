@@ -3,6 +3,7 @@ package capabilitycensus
 import (
 	_ "embed"
 	"maps"
+	"slices"
 )
 
 // Census is where the rule stops, each stop with its reason: a stop is a function, a refusal or a
@@ -22,6 +23,33 @@ type Census struct {
 	// Literals are the site stops at the refusals of a code that one function literal makes, named
 	// by the function that declares it and the code, since a literal's name holds its line.
 	Literals []LiteralStop
+	// OneRow are the reads of one row whose statement answers exactly one row though no shape the
+	// summary reads admits it (program's oneRowStatement): by the function whose body runs the
+	// statement's QueryRow, whether its own Scan reads the row or a function it hands the row to
+	// does, and the hash of the statement (program.Function.RowStatements, which the summary
+	// prints as "notfound <hash>"). Such a read's not-found is the database's own error, which
+	// makes no refusal. Only a SELECT and an INSERT ... RETURNING of one VALUES row with no ON
+	// CONFLICT can take one. A stop whose hash none of its function's statements has, as after an
+	// edit of the statement, that pins a statement of another form, or that names another table
+	// than its INSERT inserts into, is a fault at the function.
+	OneRow map[string]map[string]OneRowStop
+	// Built are the reads of one row whose statement a function's QueryRow builds at run time and
+	// which answers exactly one row: by that function and the hash of the code that builds the
+	// statement (builtCode.closure), each with why the built statement answers one row. Such a
+	// read's not-found is the database's own error. A stop that cannot pin its statement, since its
+	// text takes a value no hash of code holds, or whose hash the code no longer has, is a fault at
+	// the function.
+	Built map[string]map[string]string
+	// SameRead are the reads of one row whose row an earlier read reads first and refuses where it
+	// is missing: by the function whose body runs the later read's QueryRow and the hash of its
+	// statement, whatever statement it is (an UPDATE ... RETURNING among them), or of the code
+	// that builds it at run time, each naming the earlier reads, one of which each route's judge
+	// reaches. Such a read's not-found is the database's own error. A stop is a fault at the
+	// function where a statement it pins is no longer its function's, where it pins a statement
+	// built at run time and an earlier read is neither the same function nor one whose statement
+	// the same code builds, and where a route's walk runs the later read and its judge reaches
+	// none of the earlier ones.
+	SameRead map[string]map[string]SameReadStop
 	// Routes are the (route, function) pairs the census does not count on that route, by the route
 	// ("<METHOD> <pattern>") and the function.
 	Routes map[string]map[string]RouteStop
@@ -29,17 +57,59 @@ type Census struct {
 	// "<stop>\t<item>\t<count>", where the stop is "walk <name>", "route <METHOD pattern> <name>",
 	// "writer <name>" or "atcall <rule>" (a rule a judge names with ruleAtCallOf, which counts as
 	// reached). The item is "<function> <code>", the refusals of that code the function makes in
-	// or beneath the stop; "caller <function>", the calls of the stopped function a function
-	// makes: anywhere in the program for a walk stop, in the route's walk for a route stop, and
-	// none for a writer, which is called wherever a refusal is written, or for an at-call rule;
-	// "<function> tests <form> <sentinel or type>", the tests of an error a function makes against
-	// a package-level error or a type an error writer maps to a refusal (errors.Is, errors.As, ==,
-	// !=, a type switch's case, a type assertion), for each walk or route stop that a route's walk
-	// or routeLayers' reaches from the function, where what it tests maps to a code a refusal the
-	// stop holds carries, or the stop holds a refusal whose code the census cannot read; or, for a
-	// Drops stop alone, "<function> leaves <how> <type> <target>", each panic and each channel send
-	// of a value that can hold an error in the stopped function's own body (leaves).
+	// or beneath the stop, a status it writes (sink.go) among them; "caller <function>", the calls
+	// of the stopped function a function makes: anywhere in the program for a walk stop, in the
+	// route's walk for a route stop, and none for a writer, which is called wherever a refusal is
+	// written, or for an at-call rule; "<function> tests <form> <sentinel or type>", the tests of
+	// an error a function makes against a package-level error or a type an error writer maps to a
+	// refusal (errors.Is, errors.As, ==, !=, a type switch's case, a type assertion), for each walk
+	// or route stop that a route's walk or routeLayers' reaches from the function, where what it
+	// tests maps to a code a refusal the stop holds carries, or the stop holds a refusal whose code
+	// the census cannot read; or, for a Drops stop alone, "<function> leaves <how> <type>
+	// <target>", each panic and each channel send of a value that can hold an error in the stopped
+	// function's own body (leaves). An origin pin is "unread <kind>\t<holder> <origin>\t<stops>":
+	// each origin the census reads as an unread code that a function of a site stop of that code
+	// (Sites[f][""]) hands a writer, by the function whose own body holds it, pinned once under its
+	// kind (Origins) with the number of such site stops it reaches.
 	Held string
+	// Origins are the kinds of the unread origins the origin pins hold (originKind), each with why
+	// an origin of the kind carries no error a writer maps, or the refusal the judge reaches for
+	// it: one reason for every pin of the kind. A kind the census holds that names no reason, and a
+	// reason of a kind it holds none of, are faults. A table with no Origins pins no origin.
+	Origins map[string]string
+	// StatusAnswerers are the functions whose int result is the status of the code they are given:
+	// a status a WritesStatus site writes off one is the refusal of that code, its first argument
+	// of apicode.Code, at the status of its first int argument where the code's status is the
+	// call's (sink.go). Each is named by the census's name for it, with its reason.
+	StatusAnswerers map[string]string
+	// StatusReaders are the functions outside the module that take the ResponseWriter and write a
+	// status the census reads: by its argument, or the statuses it writes itself; by the
+	// function's package path and its name there ("net/http.Error").
+	StatusReaders map[string]StatusReader
+	// NoStatus are the functions outside the module that take the ResponseWriter, or are methods
+	// of net/http.ResponseController, and write no status, each with its reason.
+	NoStatus map[string]string
+	// ServeHTTP are the calls of a handler's ServeHTTP outside the module, through http.Handler or
+	// on a type of another module, that write no status the census must read, by site, each with
+	// its reason; any other is a status the census cannot read.
+	ServeHTTP map[SiteKey]string
+}
+
+// StatusReader is how a function outside the module that takes the ResponseWriter reads the
+// status it writes: its argument at Argument (-1 for none), and each status of Statuses, which it
+// writes itself.
+type StatusReader struct {
+	Argument int
+	Statuses []int
+	Reason   string
+}
+
+// SiteKey names one site of a function: the function by the census's name for it, the form (for a
+// ServeHTTP call, "ServeHTTP"), and the site's ordinal among that function's sites of that form,
+// counted from 1.
+type SiteKey struct {
+	Function, Form string
+	Ordinal        int
 }
 
 // WalkStop is a walk stop, why the census counts nothing in or beneath its function, and what
@@ -64,10 +134,18 @@ const (
 )
 
 // SiteStop is a site stop: how many refusals of its code its function makes, and why the census
-// counts none of them.
+// counts none of them. Code, where set, pins the hash of the function's code and of the code that
+// builds each statement its QueryRows build at run time (builtCode.siteCode), for a stop whose
+// reason leans on how those statements are built, so an edit of that code fails the stop until it
+// is read again; Insert names the table such a statement inserts into, whose triggers and rules
+// the reason leans on (OneRowInsertTables), and Upsert marks one whose INSERT updates the row it
+// conflicts on (ON CONFLICT DO UPDATE), where the table's update triggers and rules can drop the
+// row too (OneRowUpsertTables).
 type SiteStop struct {
-	Count  int
-	Reason string
+	Count        int
+	Reason       string
+	Code, Insert string
+	Upsert       bool
 }
 
 // LiteralStop is a site stop at the Count refusals of Code that one function literal In declares
@@ -76,6 +154,23 @@ type LiteralStop struct {
 	In, Code string
 	Count    int
 	Reason   string
+}
+
+// OneRowStop is a one-row stop: why its statement answers one row, and, for an INSERT, the table
+// the statement inserts into (Insert), whose triggers and rules the reason leans on
+// (OneRowInsertTables).
+type OneRowStop struct {
+	Reason, Insert string
+}
+
+// SameReadStop is a same-read stop: Earlier, each earlier read by its function, with the hash of
+// the statement the stop matches the later read's by (its constant's, or the built-statement
+// hash of one built at run time), or "" where it matches by the read function itself; and why an
+// earlier read finding the row means the later one finds it, which, where the statements
+// differ, shows that the earlier one's condition implies the later one's.
+type SameReadStop struct {
+	Earlier map[string]string
+	Reason  string
 }
 
 // RouteStop is a stop of the census at a (route, entry) or (route, rule) pair. AtCall names the
@@ -89,12 +184,55 @@ type RouteStop struct {
 
 // Stops is the census of the server's routes.
 var Stops = Census{
-	Walk:     walkStops,
-	Sites:    siteStops,
-	Literals: literalStops,
-	Routes:   routeStops,
-	Held:     stopsHeld,
+	Walk:            walkStops,
+	Sites:           siteStops,
+	Literals:        literalStops,
+	OneRow:          oneRowStops,
+	Built:           builtStops,
+	SameRead:        sameReadStops,
+	Routes:          routeStops,
+	Held:            stopsHeld,
+	Origins:         unreadOrigins,
+	StatusAnswerers: statusAnswerers,
+	StatusReaders:   statusReaders,
+	NoStatus:        noStatus,
+	ServeHTTP:       serveHTTP,
 }
+
+// statusAnswerers are the server's functions whose int result is a code's status.
+var statusAnswerers = map[string]string{
+	"api.refusalPair": "it answers the status the request's API version gives the code it is given (renderCode), so the code is the refusal",
+	"api.renderCode": "it answers the status the version gives the code it is given, or the call's status for a code whose status is the call's, " +
+		"and 500 INTERNAL for a code the version does not answer, which is no refusal",
+}
+
+// statusReaders are net/http's functions that write a status the census reads.
+var statusReaders = map[string]StatusReader{
+	"net/http.Error":    {Argument: 2, Reason: "it writes its code argument as the status"},
+	"net/http.Redirect": {Argument: 3, Reason: "it writes its code argument as the status"},
+	"net/http.NotFound": {Argument: -1, Statuses: []int{404}, Reason: "it writes 404"},
+	"net/http.ServeContent": {Argument: -1, Statuses: []int{412, 416}, Reason: "it answers a precondition the request's headers state with 412, and a range " +
+		"it cannot serve with 416"},
+	"net/http.ServeFile": {Argument: -1, Statuses: []int{412, 416}, Reason: "it answers a precondition the request's headers state with 412, and a range " +
+		"it cannot serve with 416"},
+	"net/http.ServeFileFS": {Argument: -1, Statuses: []int{412, 416}, Reason: "it answers a precondition the request's headers state with 412, and a range " +
+		"it cannot serve with 416"},
+}
+
+// noStatus are the functions outside the module that take the ResponseWriter and write no status.
+var noStatus = map[string]string{
+	"net/http.MaxBytesReader": "it bounds the body's reads: a read past the bound returns *http.MaxBytesError to its caller, and it writes no status",
+	"net/http.NewResponseController": "it builds the controller over the ResponseWriter and writes nothing; each method is judged at its own call, " +
+		"and a Hijack call is a status site of its own",
+	"net/http.ResponseController.Flush":            "it sends what the writer holds, with 200 where no status was written yet, which is no refusal",
+	"net/http.ResponseController.SetReadDeadline":  "it sets the connection's read deadline and writes nothing",
+	"net/http.ResponseController.SetWriteDeadline": "it sets the connection's write deadline and writes nothing",
+	"net/http.ResponseController.EnableFullDuplex": "it lets the handler read the body while it writes, and writes nothing",
+}
+
+// serveHTTP are the calls of a handler outside the module that write no status the census must
+// read.
+var serveHTTP = map[SiteKey]string{}
 
 // stopsHeld is what each stop of Stops holds (Census.Held). CAPABILITY_CENSUS_HELD_OUT=<path>
 // makes the census write the lines it finds there, to be read against each stop's reason before
@@ -159,10 +297,11 @@ var siteStops = map[string]map[string]SiteStop{
 	"api.lockPatchOwnersAndParent": {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
 	"api.server.planStatusChange":  {"PARENT_CONTENDED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt, which no read can judge"}},
 	"api.server.answerContendedClaim": {
+		"":                {Count: 1, Reason: unreadOriginsReason},
 		"CLAIM_CONTENDED": {Count: 1, Reason: "a bounded retry whose claim holder another writer moved at every attempt, which no read can judge"},
 	},
 	"api.server.recordResultWithFreshWords": {"CHECK_CONTENDED": {Count: 1, Reason: "a bounded retry whose check another writer reworded at every attempt, which no read can judge"}},
-	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}},
+	"api.server.writeComment":               {"ROUTE_CHANGED": {Count: 1, Reason: "a bounded retry whose delivery route another writer moved at every attempt (resolveThenLock), which no read can judge"}, "": {Count: 19, Reason: unreadOriginsReason}},
 	"api.server.deliverMessageResuming":     {"MESSAGE_TARGET_CHANGED": {Count: 1, Reason: "a bounded retry whose target another writer moved at every attempt (resolveThenLock), which no read can judge"}},
 	"api.server.writeIssue":                 {"RANK_CONTENDED": {Count: 1, Reason: "a bounded retry whose board placement another writer moved at every attempt, which no read can judge"}},
 	"api.writeReasoningNodes": {
@@ -175,6 +314,7 @@ var siteStops = map[string]map[string]SiteStop{
 		"EXTERNAL_LINK_TAKEN": {Count: 1, Reason: "the unique index's own branch, the answer to a race after refuseTakenExternalLinks read the links' owners in the write's read phase"},
 	},
 	"api.server.createProjectFrom": {
+		"":               {Count: 1, Reason: unreadOriginsReason},
 		"PROJECT_EXISTS": {Count: 2, Reason: "each unique index's own branch, the answer to a race after heldProjectKeyRefusal read both rows the indexes guard in the write's transaction"},
 	},
 	"api.markStatusChangeFinished":   {"KEY_IN_FLIGHT": {Count: 1, Reason: keyedReason}},
@@ -183,40 +323,297 @@ var siteStops = map[string]map[string]SiteStop{
 		"access.CredentialCovers": {Count: 1, Reason: "the read of the body-named project, a target readStepTargets judges, which answers at-call TARGET_NOT_READABLE where it is missing or unreadable"},
 	},
 	"api.server.createIssueFrom": {
+		"":                      {Count: 20, Reason: unreadOriginsReason},
 		"ROLE_HOLDER_FORBIDDEN": {Count: 1, Reason: "the refusal of an outage create (outage set) whose caller is not the project's proven daemon: only the outage route sets one, and POST /api/v2/issues passes none, so no step meets it"},
 	},
 	"api.FindNodeUnderIssue": {
 		"NOT_FOUND": {Count: 2, Reason: "the read of a lens's on or triggered_by, a body-named row readStepTargets judges as a target, which answers an address that decodes to no node, a missing node and one the caller may not see alike"},
 	},
+	"api.writeDesignGates": {
+		"NOT_FOUND": {Count: 1, Code: "e4f8de11279c3f13", Insert: "design_gate_publications", Upsert: true, Reason: "both forms of the statement its QueryRow builds INSERT one " +
+			"VALUES tuple into design_gate_publications ON CONFLICT (issue) DO UPDATE with no WHERE, RETURNING, which returns the inserted row or the one " +
+			"it updated: a VALUES tuple answers one row whatever a request gives, and no tuple at all is a syntax error, not pgx.ErrNoRows; the WITH's " +
+			"inserts into design_gates and design_gate_changes add no row to its RETURNING, and design_gate_publications has no trigger, rule or row " +
+			"security that drops the row"},
+	},
 	// The resolution of a path's targets, which judgeStep answers through the same cores: their
 	// not-found answer and the caller's read rule alone. Each other refusal they make or reach
 	// counts as a rule of each route whose handler reaches them.
-	"api.server.resolvePathValue":       {"": {Count: 1, Reason: targetReason}},
-	"api.server.requireIssueV2":         {"ISSUE_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.requireAskV2":           {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.askV2ByID":              {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.requireCommentV2":       {"COMMENT_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.requireMessageV2":       {"MESSAGE_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.requireReadMessageV2":   {"MESSAGE_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.requireResultV2":        {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.readRetractedResult":           {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.loadArtifactRowByIDWith":       {"ARTIFACT_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.loadProject":            {"PROJECT_NOT_FOUND": {Count: 1, Reason: targetReason}},
-	"api.server.callerReads":            {"api.viewerReads": {Count: 1, Reason: targetReason}},
-	"api.server.readsDocumentProjectOf": {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.server.resolvePathValue":     {"": {Count: 1, Reason: targetReason}},
+	"api.server.requireIssueV2":       {"ISSUE_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireAskV2":         {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.askV2ByID":            {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireCommentV2":     {"COMMENT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireMessageV2":     {"MESSAGE_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireReadMessageV2": {"MESSAGE_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireReadCommentV2": {"COMMENT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireReadAskV2":     {"ASK_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireReadResultV2":  {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.requireResultV2":      {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.readRetractedResult":         {"RESULT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.loadArtifactRowByIDWith":     {"ARTIFACT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.loadProject":          {"PROJECT_NOT_FOUND": {Count: 1, Reason: targetReason}},
+	"api.server.callerReads":          {"api.viewerReads": {Count: 1, Reason: targetReason}},
+	"api.server.readsDocumentProjectOf": {
+		"api.viewerReads": {Count: 1, Reason: targetReason},
+		"": {Count: 1, Reason: "the error the request's one read of its caller's projects kept (requestViewer's lazyViewer.err): access.Resolve's for the " +
+			"request's caller (viewerOf), access.ErrUnresolvedActor or the database's own error of its read of one row (a built-statement stop), none of " +
+			"which writeHandlerError maps, so it answers 500 INTERNAL"},
+	},
 	"api.v2Decoder.readJSONBytes": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated text answer's body that is no JSON text: " +
 		"a step's body is JSON, json.Marshal's encoding of its planned body (goingSteps, cliBindingSteps), which judgeStep reads without a content type"}},
 	"api.readDelegatedV1Body": {"DELEGATION_ONLY_TOKEN": {Count: 1, Reason: "the refusal of a delegated /api/v1 text answer's body that is no JSON text, " +
 		"and no step is a /api/v1 route's: the census covers the going catalogue's /api/v2 bindings and the non-GET /api/v2 rows with a CLI binding alone " +
 		"(checker.rows), and a step's body is JSON, json.Marshal's encoding of its planned body (goingSteps, cliBindingSteps)"}},
+	"api.writeRecipientWriter.writeJSON": {"": {Count: 1, Reason: answerEncodingReason}},
+	"api.server.writeUnrecordedImport": {"": {Count: 1, Reason: "the end of an architecture import its request's cancel cut short, context.Canceled " +
+		"itself, which writeHandlerError maps to none of its codes: it answers 500 INTERNAL, logged as closed by its client where the client left " +
+		"(accesslog.ClosedByClient)"}},
+	// The functions that hand a writer errors of origins the census cannot read, each origin held
+	// by its pin and its kind's reason.
+	"api.server.answerIssueWrite":                 {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.answerMessageDelivery":            {"": {Count: 15, Reason: unreadOriginsReason}},
+	"api.server.applyEdits":                       {"": {Count: 11, Reason: unreadOriginsReason}},
+	"api.server.changeAskFollowerV2":              {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.changeIssueStatusFrom":            {"": {Count: 2, Reason: unreadOriginsReason}},
+	"api.server.claimCycle":                       {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.commentActionAs":                  {"": {Count: 21, Reason: unreadOriginsReason}},
+	"api.server.createDeployV2":                   {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.deleteCommentAs":                  {"": {Count: 11, Reason: unreadOriginsReason}},
+	"api.server.deleteMessageAs":                  {"": {Count: 5, Reason: unreadOriginsReason}},
+	"api.server.documentOwnerForHandler":          {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.editCommentAs":                    {"": {Count: 10, Reason: unreadOriginsReason}},
+	"api.server.editMessageAs":                    {"": {Count: 6, Reason: unreadOriginsReason}},
+	"api.server.handAskOn":                        {"": {Count: 6, Reason: unreadOriginsReason}},
+	"api.server.invokeLensFrom":                   {"": {Count: 2, Reason: unreadOriginsReason}},
+	"api.server.lockedCommentForCorrection":       {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.lockedMessageForCorrection":       {"": {Count: 3, Reason: unreadOriginsReason}},
+	"api.server.openArtifactWrite":                {"": {Count: 5, Reason: unreadOriginsReason}},
+	"api.server.openAsk":                          {"": {Count: 14, Reason: unreadOriginsReason}},
+	"api.server.postIssueMessage":                 {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.putAskStateV2":                    {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.putCommentStateV2":                {"": {Count: 2, Reason: unreadOriginsReason}},
+	"api.server.putUploadedFile":                  {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.readResultRequest":                {"": {Count: 3, Reason: unreadOriginsReason}},
+	"api.server.recordAnswer":                     {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.recordDecline":                    {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.recordHandoffInput":               {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.recordPlanReview":                 {"": {Count: 4, Reason: unreadOriginsReason}},
+	"api.server.recordResolution":                 {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.removeArtifact":                   {"": {Count: 10, Reason: unreadOriginsReason}},
+	"api.server.reopenCommentAs":                  {"": {Count: 7, Reason: unreadOriginsReason}},
+	"api.server.requestApproval":                  {"": {Count: 13, Reason: unreadOriginsReason}},
+	"api.server.requireArtifactV2":                {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.requireCallerReads":               {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.respondWithExistingExternalIssue": {"": {Count: 2, Reason: unreadOriginsReason}},
+	"api.server.restoreArtifact":                  {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.retractCheckResultAs":             {"": {Count: 3, Reason: unreadOriginsReason}},
+	"api.server.rewordAsk":                        {"": {Count: 7, Reason: unreadOriginsReason}},
+	"api.server.sendAgentMessage":                 {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.storeArtifact":                    {"": {Count: 12, Reason: unreadOriginsReason}},
+	"api.server.syncArchitectureV2":               {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.server.writeAskFollower":                 {"": {Count: 3, Reason: unreadOriginsReason}},
+	"api.statusChangeRun.answer":                  {"": {Count: 1, Reason: unreadOriginsReason}},
+	"api.writtenAskV2.writeUnchanged":             {"": {Count: 1, Reason: unreadOriginsReason}},
 }
+
+// unreadOriginsReason is why a site stop of a code the census cannot read counts none of its
+// refusals: each is an unread origin the function hands a writer, which its origin pin holds
+// under its kind, whose reason Census.Origins gives.
+const unreadOriginsReason = "each of these refusals is an origin the census cannot read that the function hands a writer, held by its origin pin " +
+	"(Census.Held's unread lines) under its kind, whose reason Census.Origins gives: why an origin of the kind carries no error a writer maps, or the " +
+	"refusal the judge reaches for it"
 
 // targetReason is why the census does not count the not-found answer of a path target, and the
 // caller's read rule of one.
 const targetReason = "the resolution of a path target, which judgeStep reads through the same core and answers at-call TARGET_NOT_READABLE where the target is missing or unreadable"
 
+// unreadOrigins are the kinds of the unread origins the site stops of a code the census cannot
+// read hold (Census.Origins), each with why an origin of the kind carries no mapped error.
+var unreadOrigins = map[string]string{
+	"call encoding/json.Marshal": "json.Marshal's own errors (an unsupported type or value, a RawMessage that is no JSON) and, wrapped in a " +
+		"MarshalerError, what a MarshalJSON method of the value's types returns: the module's return encoding/json's errors, errors.New and fmt.Errorf " +
+		"texts with no %w and displaymodel's errHistoricalTreeAnchorForm, and the module declares no MarshalText, so writeHandlerError maps none of them",
+	"var context.Canceled": "context.Canceled itself, which writeHandlerError maps to none of its codes: it answers 500 INTERNAL, logged as closed by its " +
+		"client where the client left (accesslog.ClosedByClient)",
+	"field api.lazyViewer.err": "the error the request's one read of its caller's projects kept (requestViewer): access.Resolve's for the request's " +
+		"caller (viewerOf), access.ErrUnresolvedActor or the database's own error of its read of one row (a built-statement stop), none of which " +
+		"writeHandlerError maps",
+}
+
+// answerEncodingReason is why the error of json.Marshal of a 2xx answer's body carries no refusal.
+const answerEncodingReason = "the error of json.Marshal of a 2xx answer's body: encoding/json's own (an unsupported type or value, a RawMessage that is " +
+	"no JSON) and, wrapped in a MarshalerError, what a MarshalJSON method of the body's types returns; the module's return encoding/json's errors, " +
+	"errors.New and fmt.Errorf texts with no %w and displaymodel's errHistoricalTreeAnchorForm, and the module declares no MarshalText, so " +
+	"writeHandlerError maps none of them and answers 500 INTERNAL"
+
 // keyedReason is why the census does not count the keyed layer's refusals.
 const keyedReason = "the keyed layer's refusal of a request whose Idempotency-Key another request holds, which no step sends"
+
+// oneRowStops are the reads whose statement answers exactly one row though no shape the summary
+// reads admits it (Census.OneRow), by the function whose body runs the statement's QueryRow and
+// the statement's hash, each with why its statement answers one row and, for an INSERT, its table.
+var oneRowStops = map[string]map[string]OneRowStop{
+	"api.askWaitingOnPerson": {"f85f01576f0ad2bb": {Reason: "it selects from one row of its parameters (select $1, $2, $3) with only left joins, so it answers that row; " +
+		"a person no join finds reads as null, which fails the Scan with its own error"}},
+	"api.insertCheckResultRetraction": {"999103cd175770c2": {Reason: oneValuesRow, Insert: "check_result_retractions"}},
+	"api.replyThreadTarget": {"26caf98a43569420": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
+		"so it answers one row, a missing thread reading as null"}},
+	"api.server.createProjectFrom": {"33ef5d429938fe3a": {Reason: oneValuesRow, Insert: "projects"}},
+	"api.server.writeNearCopyCheck": {"b598827efaad2a54": {Reason: "it reads, in the insert's transaction, the row whose id the insert just before it conflicted on: " +
+		"that insert returns no row only where a row of the id exists and its update's WHERE refused, and no statement deletes a near_copy_checks row"}},
+	"api.threadRootDelivery": {"f7325e21a1fb6fd1": {Reason: "its select after the WITH has no FROM, only scalar subselects over the WITH, " +
+		"so it answers one row, a missing thread reading as null"}},
+	"asks.PlanFollowAuthor": {"64547c5c638ba776": {Reason: "it selects from (select 1) with only a left join, so it answers that one row"}},
+	"graphstore.CommentScopeOf": {"8adbf49fe3e78e9f": {Reason: "it selects from (select 1) with only a left join, beside scalar subselects, " +
+		"so it answers that one row, a missing comment or artifact reading as null"}},
+}
+
+// oneValuesRow is why an INSERT ... RETURNING of one VALUES row with no ON CONFLICT answers one
+// row: it inserts that row and returns it, or fails with its own error.
+const oneValuesRow = "an INSERT ... RETURNING of one VALUES row with no ON CONFLICT inserts the row and returns it, or fails with its own error; " +
+	"no trigger or rule of its table drops a row"
+
+// builtStops are the reads whose statement a function's QueryRow builds at run time and which
+// answer one row (Census.Built), by that function and the hash of the code that builds the
+// statement, each with why the built statement answers one row.
+var builtStops = map[string]map[string]string{
+	"access.Resolve": {"21b391333e76a685": "its WITH reads one viewer row from a select with no FROM, and its select over viewer, left-joined to " +
+		"projects, groups by viewer's columns alone, so it answers one row"},
+	"api.heldV2": {"a38dcffda094ed3f": "each statement its callers hand it is select exists (…) with no FROM, which answers one row"},
+	"api.server.openAsk": {"38f492652cc68172": "its select has no FROM: gen_random_uuid(), now() and refs.IssueSpec's scalar subselect, " +
+		"so it answers one row"},
+	"docs.rewriteApprovalAsk": {"befd19a9351c705b": "its select has no FROM: clock_timestamp() and refs.IssueSpec's scalar subselect, so it answers one row"},
+	"events.ThreadLogins":     {"8eddf5fdcba7d22a": "its select list is coalesce(array_agg(…), '{}') with no GROUP BY, an aggregate, which answers one row"},
+	"refs.IssueAncestors":     {"8263502b9f7c66dd": "its select has no FROM, only IssueAncestorsTerm's scalar subselect of the ancestors, so it answers one row"},
+}
+
+// sameReadStops are the reads of one row whose row an earlier read the route's judge reaches
+// reads first and refuses where missing (Census.SameRead), by the later read's function and
+// statement hash, each naming the earlier read. Each names a read the declared judge makes
+// itself: judgeStep's readStepTargets refuses a missing target first, but the census holds a stop
+// to the reads of the route's own judge.
+var sameReadStops = map[string]map[string]SameReadStop{
+	"api.server.loadAskAnchorArtifact": {"044113bb8165712b": {Earlier: map[string]string{"api.server.readAnchorArtifact": ""},
+		Reason: "the judge's anchorDocument reads the anchor's artifact row first (readAnchorArtifact) and refuses a missing one, and this read selects " +
+			"that row by the id the earlier read answered (where id = $1), which finds it"}},
+	"api.server.ownerAddress": {"cca53657b73aa617": {Earlier: map[string]string{"api.loadArtifactRowByID": ""},
+		Reason: "on the routes that run it the owner is the path's document, which documentOwnerFromRequest reads first by the same id " +
+			"(loadArtifactRowByID) and refuses where missing, and this read selects that row by that id (where id = $1), which finds it"}},
+	"api.messageThreadRoot":  {"87d596a0fee6f2b7": {Earlier: messageEarlierReads, Reason: messageThreadReason}},
+	"api.directThreadLogins": {"d9100d663cac250c": {Earlier: messageEarlierReads, Reason: messageThreadReason}},
+	"api.planMessageNode":    {"d3dbaf304b21a3d1": {Earlier: messageEarlierReads, Reason: messageThreadReason}},
+	"api.loadStoredSuggestion": {"bf55e690fdfac662": {Earlier: map[string]string{"api.server.correctedComment": "", "api.server.loadComment": ""},
+		Reason: "it reads again, by its id, the path's comment, which the judge's correctedComment (loadComment) found, as readStepTargets did before it; " +
+			"the statement filters on nothing beyond the id, no write of this server deletes a comment (a delete marks it), and no foreign key cascades " +
+			"into comments"}},
+	"api.server.putResultStateV2": {"cedaadfa992e08de": {Earlier: map[string]string{"api.readRetractedResult": ""},
+		Reason: "it reads back, by its id, the result the judge's readRetractedResult found, as readStepTargets did before it; only a concurrent removal " +
+			"of the check's Verification artifact (artifact_removal.go), cascading through check_results.check_artifact_id (on delete cascade), deletes the " +
+			"row between the retraction's commit and this read, a race the check, which reads on one snapshot, cannot see; issue_key and check_issue_key " +
+			"cascade from issues, which no write deletes"}},
+	"api.server.loadAskOwnerForTransition": {"ccb1ce75e2f90b97": {Earlier: map[string]string{"api.server.loadAsk": ""},
+		Reason: "it reads, by its id, the path's ask, which the judge's loadAsk found, as readStepTargets did before it; the statement filters on nothing " +
+			"beyond the id, no write of this server deletes an ask, and no foreign key cascades into asks"}},
+	"api.server.commentEventPayload": {"cca53657b73aa617": {Earlier: map[string]string{"api.ownerStatus": ""},
+		Reason: "the judge's ownerStatus reads the comment's artifact row first, by the same id, and refuses a missing one; the comment's artifact_id " +
+			"references artifacts(id) with no delete action (0009_project_artifacts.up.sql:44), so the row this read selects by that id exists"}},
+	"docs.documentOwner": {"9e7c166a6e8f4236": {Earlier: map[string]string{"api.server.readAskForTransition": ""},
+		Reason: "the judge's readAskForTransition joins the ask's block document (ba) first, by the same id, and refuses a missing one; the block's " +
+			"artifact references artifacts(id) with no delete action (0018_ask_blocks.up.sql:2), so the row this read selects by that id exists"}},
+	"api.server.createIssueFrom": {"78ffd62071f8492a": {Earlier: map[string]string{"api.server.judgeIssueCreateWrite": "dc933c1caf5eae2c"},
+		Reason: "it updates, by its key, the body's project, whose row the judge's read of next_number (judgeIssueCreateWrite, the same key) found, as " +
+			"readStepTargets did before it, and which the write read under the project's owner lock in its own transaction; the statement filters on " +
+			"nothing beyond the key, no write of this server deletes a project, and no foreign key cascades into projects"}},
+	"boardrank.NewIssueRank": {"39e70f21209b5607": {Earlier: map[string]string{"api.readCreateParent": "49adfcdbbf8ad389"},
+		Reason: "its anchor selects the parent by its key and its project (p.key = $1 and p.project_key = $2), and createIssueFrom hands it a parent " +
+			"only where readCreateParent, which the judge runs first by the same key, read that parent in the project the issue is made in; nothing " +
+			"moves an issue between projects and no write of this server deletes an issue, so the anchor answers one row and the select over it one"}},
+	"api.server.handAskOn": {
+		"9c01c73345f24868": {Earlier: askTransitionReads, Reason: "it reads, by its id, the path's ask, which the judge's loadAsk and " +
+			"readAskForTransition found, as readStepTargets did before them; its joins are left joins (askedOfPersonJoins), so it filters on nothing " +
+			"beyond the id, no write of this server deletes an ask, and no foreign key cascades into asks"},
+		"d8561793121a9697": {Earlier: askTransitionReads, Reason: "it updates, by its id, the path's ask, which the judge's loadAsk and " +
+			"readAskForTransition found, as readStepTargets did before them; the statement filters on nothing beyond the id, no BEFORE UPDATE trigger " +
+			"of asks fires on asked_of, asked_of_by or asked_of_at, no write of this server deletes an ask, and no foreign key cascades into asks"},
+	},
+	"api.server.lockCommentOwner": {"bb06c12f8e23b4bf": {Earlier: map[string]string{"api.ownerStatus": ""},
+		Reason: "it reads again, by its key, the comment's issue, which the judge's ownerStatus (issueStatusRead, whose condition is the same key) " +
+			"found, as readStepTargets did before it, and which the write's locked ownerStatus read just before it; the statement filters on nothing " +
+			"beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues; on POST /api/v2/artifacts/{id}/comments " +
+			"the owner is a project document (documentOwnerOf), so route.checked stays false and the read does not run"}},
+	"api.server.storeArtifact": {"4d6c9c0a17348244": {Earlier: map[string]string{"api.ownerStatus": ""},
+		Reason: "it reads again, by its key, the path's issue, which judgeUpload's ownerStatus (issueStatusRead, the same key) found, as " +
+			"closedOwnerRefusal and readStepTargets did before it, and which the write's locked ownerStatus read just before it; the statement filters " +
+			"on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues; a project's or a " +
+			"conversation's upload has no issue, so the read does not run there"}},
+	"api.server.writeIssueAttempt": {
+		"4d6c9c0a17348244": {Earlier: map[string]string{"api.issueProject": "", "api.server.loadIssue": "", "api.readIssueWriteRows": ""},
+			Reason: "it reads, by its key, the issue the write writes: the path's issue, which the judge's issueProject and loadIssue found, or a " +
+				"child a status change unlinks, which the judge's readIssueWriteRows read with the plan; each of those statements selects by the key " +
+				"with at most an inner join to the project, so its condition implies this one's; the statement filters on nothing beyond the key, no " +
+				"write of this server deletes an issue, and no foreign key cascades into issues, so a child the call's plan reads that the check did " +
+				"not still stands"},
+		"0647534c53611f19": {Earlier: map[string]string{"api.readStatusChange": "", "api.server.loadIssue": ""},
+			Reason: "it reads, by its key, the issue the status change names, the path's issue, which the judge's readStatusChange and loadIssue " +
+				"found; the statement filters on nothing beyond the key, no write of this server deletes an issue, and no foreign key cascades into issues"},
+		"56c56d61aa4fee7c": {Earlier: map[string]string{"api.issueProject": ""},
+			Reason: "it reads, by the issue's project_key, the issue's project, the row the judge's issueProject join (p.key = i.project_key) read " +
+				"first by the same key; issues.project_key is not null and references projects(key) with no delete action (0001_init.up.sql:10), " +
+				"nothing moves an issue between projects, and no write of this server deletes a project, so the row this read selects by that key exists"},
+	},
+}
+
+// askTransitionReads are the earlier reads of an ask's hand-on judge (judgeAskHandOn): the ask
+// row, read twice as the write reads it.
+var askTransitionReads = map[string]string{"api.server.loadAsk": "", "api.server.readAskForTransition": ""}
+
+// messageEarlierReads are the earlier reads of a message thread's judges: the reply parent on a
+// create, the path's message on a reply, a patch and a delete, and the follow-up's answer.
+var messageEarlierReads = map[string]string{"api.loadMessageReplyParent": "", "api.server.deliveredMessage": "", "api.server.loadMessage": ""}
+
+// messageThreadReason is why a walk up a message's thread finds its root.
+const messageThreadReason = "it walks up in_reply_to from a message an earlier read of the check found (the post's in_reply_to, the path's message or the " +
+	"answer a follow-up goes under); messages_in_reply_to_fkey holds every message the walk reaches, in_reply_to is set once at insert and names an older " +
+	"row, and no write of this server deletes a message, so the walk finds a root wherever its first message stands"
+
+// OneRowInsertTables are the tables of the INSERT statements whose stops claim they answer one
+// row, sorted: the one-row stops' and the site stops' that name a table (OneRowStop.Insert,
+// SiteStop.Insert). Those reasons hold only while no trigger or rule of these tables can drop the
+// inserted row.
+func OneRowInsertTables() []string {
+	return Stops.insertTables(false)
+}
+
+// OneRowUpsertTables are the tables of OneRowInsertTables whose stopped INSERT updates the row it
+// conflicts on (SiteStop.Upsert), sorted: on a conflict the table's BEFORE UPDATE triggers and
+// its UPDATE rules run, and one of them can drop the row the statement returns.
+func OneRowUpsertTables() []string {
+	return Stops.insertTables(true)
+}
+
+// insertTables is each table a one-row or a site stop of census names (OneRowStop.Insert,
+// SiteStop.Insert), sorted, or only those of a site stop whose INSERT updates the row it conflicts
+// on, where upserts is set.
+func (census Census) insertTables(upserts bool) []string {
+	var tables []string
+	for _, statements := range census.OneRow {
+		for _, stop := range statements {
+			if !upserts {
+				tables = append(tables, stop.Insert)
+			}
+		}
+	}
+	for _, codes := range census.Sites {
+		for _, stop := range codes {
+			if !upserts || stop.Upsert {
+				tables = append(tables, stop.Insert)
+			}
+		}
+	}
+	slices.Sort(tables)
+	return slices.DeleteFunc(slices.Compact(tables), func(table string) bool { return table == "" })
+}
 
 // literalStops are site stops at the refusals of one function literal, named by the function that
 // declares it and the code it makes, since a literal's name holds its line, each with how many of
@@ -227,19 +624,30 @@ var literalStops = []LiteralStop{
 	{"api.queueRequestKeyRecovery", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.queueStatusChangeStep", "KEY_IN_FLIGHT", 1, keyedReason},
 	{"api.server.refuseUploadToAClosedIssue", "ISSUE_NOT_FOUND", 1, "the upload gate's not-found of its issue is the target's answer, which judgeStep answers TARGET_NOT_READABLE where closedOwnerRefusal finds the issue unreadable"},
+	{"api.server.gateApproveOnlyAskAnswer", "", 1, unreadOriginsReason},
+	{"api.server.gateDelegatedWrite", "", 4, unreadOriginsReason},
+	{"api.server.readV2Body", "", 1, unreadOriginsReason},
+	{"api.server.readV2Upload", "", 1, unreadOriginsReason},
+	{"api.server.refuseUploadToAClosedIssue", "", 1, unreadOriginsReason},
+	{"api.server.resolveIDPrefixes", "", 2, unreadOriginsReason},
+	{"api.server.withinProjectScope", "", 1, unreadOriginsReason},
+	{"api.server.withinSeenDocument", "", 1, unreadOriginsReason},
 }
 
 // routeStops are the (route, entry) and (route, rule) pairs the census does not count on that
 // route, each with its reason; a general route stop names the at-call its step ends at, which the
 // route's judge must name.
 var routeStops = map[string]map[string]RouteStop{
-	"PATCH /api/v2/issues/{key}":           issuePatchStops,
-	"PATCH /api/v2/asks/{id}":              withStops(runOnlyWrites, documentGraphWrites, askRewordStops),
-	"PATCH /api/v2/comments/{id}":          withStops(runOnlyWrites, documentGraphWrites, commentEditStops),
-	"DELETE /api/v2/comments/{id}":         withStops(runOnlyWrites, documentGraphWrites, commentDeleteStops),
-	"PATCH /api/v2/messages/{id}":          withStops(runOnlyWrites, messageCorrectionStops),
-	"DELETE /api/v2/messages/{id}":         withStops(runOnlyWrites, messageCorrectionStops, messageDeleteStops),
-	"POST /api/v2/issues/{key}/comments":   withStops(commentNodeWrites, anchorWrites, commentCreateStops),
+	"PATCH /api/v2/issues/{key}":   issuePatchStops,
+	"PATCH /api/v2/asks/{id}":      withStops(runOnlyWrites, documentGraphWrites, askRewordStops),
+	"PATCH /api/v2/comments/{id}":  withStops(runOnlyWrites, documentGraphWrites, commentEditStops),
+	"DELETE /api/v2/comments/{id}": withStops(runOnlyWrites, documentGraphWrites, commentDeleteStops),
+	"PATCH /api/v2/messages/{id}":  withStops(runOnlyWrites, messageCorrectionStops),
+	"DELETE /api/v2/messages/{id}": withStops(runOnlyWrites, messageCorrectionStops, messageDeleteStops),
+	"POST /api/v2/issues/{key}/comments": withStops(commentNodeWrites, anchorWrites, commentCreateStops, map[string]RouteStop{
+		"api.server.ownerAddress": {Kind: Holds, Reason: "the owner of this route's comment is the path's issue (issueOwner), whose ArtifactID is nil, so " +
+			"ownerAddress answers the issue's key before its read of a document's address, which runs only for a document's comment"},
+	}),
 	"POST /api/v2/issues":                  issueCreateStops,
 	"POST /api/v2/artifacts/{id}/comments": withStops(commentNodeWrites, anchorWrites, commentCreateStops),
 	"POST /api/v2/issues/{key}/asks":       withStops(anchorWrites, askCreateStops),

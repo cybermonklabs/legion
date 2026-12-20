@@ -1,0 +1,7 @@
+route POST /api/v2/forwards/cut api.keep	caller api.server.answerKept	1
+unread call encoding/json.Marshal	api.server.handleEncoded call encoding/json.Marshal error	1
+writer api.refuseMissingScope	api.refuseMissingScope 403 OAUTH_SCOPE_REQUIRED	1
+writer api.server.writeHandlerError	api.server.retiredRefusal 409 ISSUE_CLOSED	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 404 NOT_FOUND	1
+writer api.server.writeHandlerError	api.server.writeHandlerError 409 DOC_SCHEMA	1
+writer api.server.writeHandlerError	api.server.writeHandlerError a code it cannot read	1

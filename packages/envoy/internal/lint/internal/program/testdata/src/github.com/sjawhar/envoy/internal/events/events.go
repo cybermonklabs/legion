@@ -1,4 +1,4 @@
-package events // want package:`\Q") internal/events (declares 2, imports internal/store): events.Log.Write {event}; events.Append {0 store.Record arg 1 unread}; type events.Log {Write} | internal/store (declares 2): store.Record {0 store.Writer.Write -> events.Log.Write arg 0 unread}}\E$`
+package events // want package:`\Q") internal/events (declares 2, imports internal/store): events.Log.Write {event}; events.Append {returns 0 (result 0 of call 0), 0 store.Record arg 1 unread}; type events.Log {Write} | internal/store (declares 2): store.Record {returns 0 (unread call internal/store.Writer.Write error), 0 store.Writer.Write -> events.Log.Write arg 0 unread}}\E$`
 
 import "github.com/sjawhar/envoy/internal/store"
 

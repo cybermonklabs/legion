@@ -18,7 +18,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"base_revision, or, where base_revision is the comment's current revision, blocks naming an id the comment " +
 			"does not hold, naming one twice, or giving a from outside the body, inside a character or out of order " +
 			"(blocks sent at another base_revision are not checked, and the ids follow the text), 400 CAP_EXCEEDED " +
-			"past a bound, 404 COMMENT_NOT_FOUND.",
+			"past a bound. 404 COMMENT_NOT_FOUND for an id no comment has and, before every rule above, for a comment " +
+			"the caller may not read: one of a project it does not read, or of an agent's conversation that the " +
+			"conversation's rule does not let it read.",
 		Handler:  s.editCommentV2,
 		Resource: "comments", Kind: kindItem, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: editCommentInput{}},

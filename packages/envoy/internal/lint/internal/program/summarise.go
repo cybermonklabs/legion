@@ -142,13 +142,22 @@ type node struct {
 	// interfaceMethods is the method of each of function.Interfaces, which record names in Strings.
 	interfaceMethods []string
 	// census is each of function.Census, and unwraps function.Unwraps, before record names them in
-	// Strings; leaves each of its LeavesError sites likewise.
-	census  []censusSite
-	unwraps string
-	leaves  []leaveSite
-	// effects is whether the body holds an effect a rule reads; handler and check whether it
-	// serves a route or is one of the checks a rule names; live whether it holds an effect or a
-	// call that can run one; recorded whether the summary keeps it, and index its place there.
+	// Strings; leaves each of its LeavesError sites likewise, statuses each of its WritesStatus
+	// sites, and returns function.Returns.
+	census   []censusSite
+	unwraps  string
+	leaves   []leaveSite
+	statuses []StatusSite
+	returns  []Returns
+	// sink is the body as Sink reads it (readStatus), and assigns the package-level variables the
+	// body changes (Function.Assigns).
+	sink    *Sink
+	assigns []*types.Var
+	// effects is whether the body holds an effect a rule reads, changes a package-level variable,
+	// or returns an error or a code the capability census follows (an origin other than nil and
+	// unread); handler and check whether it serves a route or is one of the checks a rule names;
+	// live whether it holds an effect or a call that can run one; recorded whether the summary
+	// keeps it, and index its place there.
 	effects, handler, check, live, recorded bool
 	index                                   int
 	function                                Function
@@ -619,7 +628,11 @@ func (b *builder) readEffects(n *node) {
 	}
 	b.readCensus(n)
 	b.readLeaves(n)
-	n.effects = holds(fn) || len(n.census) > 0 || len(n.leaves) > 0
+	b.readStatus(n)
+	n.effects = holds(fn) || len(n.census) > 0 || len(n.leaves) > 0 || len(n.statuses) > 0 || len(n.assigns) > 0 ||
+		slices.ContainsFunc(n.returns, func(each Returns) bool {
+			return slices.ContainsFunc(each.From, func(origin Origin) bool { return origin.Kind != ReadUnread && origin.Kind != ReadNil })
+		})
 	if n.object != nil {
 		switch guardName(n.object) {
 		case DecisionBlockRefusal, DecisionBlockCheck:
@@ -854,6 +867,11 @@ func (b *builder) record() {
 		// The path walk's order is read only by the calls the summary keeps.
 		walkPaths(n)
 		fn.Calls = b.recordCalls(n)
+		fn.Census, fn.Returns = b.recordStatus(n, fn.Census)
+		fn.RowStatements = b.recordRowStatements(n)
+		for _, variable := range n.assigns {
+			fn.Assigns = append(fn.Assigns, b.str(objectName(variable)))
+		}
 		for index := range fn.Interfaces {
 			fn.Interfaces[index].Method = b.str(n.interfaceMethods[index])
 		}
@@ -864,6 +882,10 @@ func (b *builder) record() {
 	}
 	b.recordTypes()
 	b.recordStores()
+	b.recordSentinels()
+	b.recordContexts()
+	b.recordRows()
+	b.recordTexts()
 	for _, file := range b.sources {
 		for _, spec := range file.Imports {
 			if path, err := strconv.Unquote(spec.Path.Value); err == nil && report.InModule(path) {
@@ -879,6 +901,19 @@ func (b *builder) record() {
 			b.pkg.CopyLockAt = b.pos(lock.Pos())
 		}
 	}
+}
+
+// recordRowStatements is function.RowStatements: each statement of n's QueryRows that a stop can
+// pin (Sink.RowStatements).
+func (b *builder) recordRowStatements(n *node) []RowStatement {
+	if n.sink == nil {
+		return nil
+	}
+	var statements []RowStatement
+	for _, each := range n.sink.RowStatements() {
+		statements = append(statements, RowStatement{Hash: b.str(each.Hash), Insert: b.str(each.Insert), OneRow: each.OneRow})
+	}
+	return statements
 }
 
 // recordCalls writes each call of n that can run something a rule reads, in the path walk's
@@ -959,8 +994,21 @@ func (b *builder) recordCalls(n *node) []Call {
 				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known, Param: param})
 			}
 		}
+		if n.sink != nil {
+			record.InertVariadic = n.sink.InertVariadic(c.expr)
+		}
 		for at, argument := range c.expr.Args {
 			typ := b.staticType(argument)
+			if pgxType(b.pass.TypesInfo.TypeOf(argument), "Row") && n.sink != nil {
+				switch read, always, param, hash := n.sink.RowOrigin(argument); {
+				case always:
+					record.Rows = append(record.Rows, Held{Arg: at, Param: -2})
+				case read:
+					record.Rows = append(record.Rows, Held{Arg: at, Param: -1, Statement: b.str(hash)})
+				case param >= 0:
+					record.Rows = append(record.Rows, Held{Arg: at, Param: param})
+				}
+			}
 			switch {
 			case typ == nil:
 			case runsInside(typ):
@@ -968,6 +1016,30 @@ func (b *builder) recordCalls(n *node) []Call {
 			case mayHoldPool(typ):
 				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
 					record.Holds = append(record.Holds, Held{Arg: at, Param: index})
+				}
+			default:
+				if _, isFunc := typ.Underlying().(*types.Signature); !isFunc {
+					break
+				}
+				if index, ok := b.parameter(n, argument); ok && !n.assigned[index] {
+					record.FuncParams = append(record.FuncParams, Held{Arg: at, Param: index})
+				}
+			}
+		}
+		if signature, ok := b.pass.TypesInfo.TypeOf(c.expr.Fun).(*types.Signature); ok && n.sink != nil {
+			params := signature.Params()
+			for at, argument := range c.expr.Args {
+				var param types.Type
+				switch {
+				case signature.Variadic() && at >= params.Len()-1:
+					if !c.expr.Ellipsis.IsValid() {
+						param = params.At(params.Len() - 1).Type().(*types.Slice).Elem()
+					}
+				case at < params.Len():
+					param = params.At(at).Type()
+				}
+				if param != nil && types.Identical(param, errorType) {
+					record.Errors = append(record.Errors, ErrorArg{Index: at, From: b.reads(n, n.sink.Origins(argument))})
 				}
 			}
 		}
