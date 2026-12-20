@@ -772,15 +772,18 @@ func runCommand(t *testing.T, path string, args, env []string, stderrLine func(s
 }
 
 // lineWriter keeps what is written to it and hands each whole line, without its newline, to line,
-// where that is not nil.
+// where that is not nil. It keeps its bytes in a field rather than embedding a bytes.Buffer: os/exec
+// copies a pipe with io.Copy, which would take an embedded buffer's ReadFrom and never call Write.
 type lineWriter struct {
-	bytes.Buffer
+	kept    bytes.Buffer
 	line    func(string)
 	partial []byte
 }
 
+func (w *lineWriter) String() string { return w.kept.String() }
+
 func (w *lineWriter) Write(p []byte) (int, error) {
-	w.Buffer.Write(p)
+	w.kept.Write(p)
 	if w.line == nil {
 		return len(p), nil
 	}
