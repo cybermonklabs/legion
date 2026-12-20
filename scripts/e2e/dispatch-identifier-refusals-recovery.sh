@@ -289,8 +289,8 @@ rehearse() {
     if (report.passed !== true || report.source_only !== false || report.role !== "Rehearsal") problems.push("the report did not pass as the image role");
     if (image.image !== e.RECOVERY_IMAGE || image.platform_digest !== e.RECOVERY_IMAGE.split("@")[1] ||
         image.index_digest !== e.RECOVERY_INDEX_DIGEST || image.source_commit !== e.RECOVERY_COMMIT ||
-        image.container !== "rehearsal" || image.pod_uid !== e.POD_UID) problems.push("the image binding is not the run's");
-    if (report.history?.b_commit !== e.BASE_COMMIT || report.history?.image_commit !== e.RECOVERY_COMMIT) problems.push("the history is not the run's");
+        image.container !== "rehearsal" || image.pod_uid !== e.POD_UID) problems.push("the image binding does not name this run");
+    if (report.history?.b_commit !== e.BASE_COMMIT || report.history?.image_commit !== e.RECOVERY_COMMIT) problems.push("the history does not name this run");
     if (report.rows?.length !== rows.length || report.rows.some(row => row.verdict !== "pass")) problems.push("a refusal row did not run or pass");
     if (!Array.isArray(report.kept_code?.kept_code) || !Array.isArray(report.kept_code?.later_writes)) problems.push("the kept-code record is missing");
     if ((report.problems ?? []).length !== 0) problems.push("the report names problems");
