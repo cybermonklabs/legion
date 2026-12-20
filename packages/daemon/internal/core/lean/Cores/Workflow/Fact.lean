@@ -242,10 +242,9 @@ before the run's first step writes its plan (`FirstPlan`; citations at #10082's 
 - the owes, the open runs of every generation and the roles' entries are kept (`corerun/workflowcore/owed.go`,
   `settle_inputs.go:32-46`, `load.go:116`), and so are the last effect id and when the issue last waited on its
   children; everything else (its tree and what the tree holds of it, its rows, which the generation clear folds,
-  `:2500`, its pull requests, the marks told, the move's time) the copy leaves free.
-Its task's line and its rows keep the loader's contracts on lines and rows (`ImplementerSteps`, `CompletionsCompleted`,
-`LoadedPlan.lean`). The engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then
-`engineMove`). -/
+  `:2500`, its pull requests, the marks told, the move's time) the copy leaves free. Its task's line and its rows keep
+  the loader's contracts on lines and rows (`ImplementerSteps`, `CompletionsCompleted`, `LoadedPlan.lean`).
+The engine starts the run's tasks only after its first step writes the plan (`FirstPlan`, then `engineMove`). -/
 def ReadmittedFresh (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.tasks.length = 1 ∧ (∀ t ∈ s'.tasks, NoPlanTask t) ∧ s'.runs = [] ∧
     s'.evidence = [] ∧ s'.attests = false ∧ s'.planRoles = [] ∧ s'.outOfWorkflow = false ∧
