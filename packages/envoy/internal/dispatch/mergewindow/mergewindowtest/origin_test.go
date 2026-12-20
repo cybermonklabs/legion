@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// TestMain builds the one origin each test's origins copy (mergewindowtest.Main).
+// TestMain runs the tests through Main.
 func TestMain(m *testing.M) { os.Exit(mergewindowtest.Main(m)) }
 
 // Each origin is a test's own copy of the binary's one origin: what one origin's test pushes,
@@ -92,6 +92,21 @@ func TestACommitReachesTheOriginWhetherOrNotTheOriginHeldItsParent(t *testing.T)
 	}
 	if out, err := git(o, fresh, "cat-file", "-e", byHand+"^{commit}"); err != nil {
 		t.Errorf("a clone of the origin lacks the commit made by hand, %s, under the commit on it: %v\n%s", byHand, err, out)
+	}
+}
+
+// A clone holds the origin's branches as they stand when it is made, as `git clone` sets its
+// remote-tracking refs: a test that moves the origin's main and then clones reads the moved main
+// as origin/main, which a script such as merge-group-entries.sh takes main's commit from.
+func TestACloneHoldsTheOriginsBranchesAsTheyStand(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	repository := filepath.Join(strings.TrimPrefix(o.URL(), "file://"), "o", "r.git")
+	moved := o.SHA("p11")
+	o.Git(t, repository, "update-ref", "refs/heads/main", moved)
+	work := o.Clone(t)
+	if got, err := git(o, work, "rev-parse", "refs/remotes/origin/main"); err != nil || got != moved {
+		t.Fatalf("the clone's origin/main is %q (%v), want the origin's main as it stands, %s", got, err, moved)
 	}
 }
 

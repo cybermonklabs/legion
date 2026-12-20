@@ -67,15 +67,14 @@ const (
 
 // marksRig is a server of its own on a database of its own, with project ACME, whose default
 // repository is marksOwnRepo, and its issues ACME-1, ACME-2 and so on. A row's seed keeps what its
-// write needs in document and result. settler, and stored, the log of what its settles stored,
-// are nil but in a rig that settles (newSettlingMarksRig).
+// write needs in document and result. settler is nil but in a rig that settles
+// (newSettlingMarksRig).
 type marksRig struct {
 	handler  http.Handler
 	database *store.Store
 	document string
 	result   string
 	settler  *checkStatesSettler
-	stored   *storedChanges
 }
 
 // newMarksRig is a marksRig holding issues ACME-1 to ACME-<issues>, filed in that order.
