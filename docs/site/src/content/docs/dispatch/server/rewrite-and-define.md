@@ -28,11 +28,17 @@ order by started_at;
 ### The bound of a model call
 
 Each model call of Rewrite and Define has one bound, its wait for the pacer and every try included (`reviewer.Model.Bound`).
-An `anthropic` group's call has 300 s (`reviewer.GatewayTimeout`), since that kind is how a deployment reaches the operator's model gateway, which can hold a call through a rate limit's retry-after, up to 60.75 s, and sends nothing while it holds it.
-Those 300 s cover a minute's wait for the pacer, that hold, and two tries of the longest rewrite of an ask at 70 s each, with 39 s to spare.
-An `azure` group's call has 120 s (`reviewer.DefaultTimeout`).
-A Define's call has 120 s on either kind (`defineCallBound` in `definitions.go`), 30 s inside the Define's own 150 s, so a call that runs out of time still leaves the Define the time to record its failure and answer it.
-A person's Rewrite reads as `rewriting` until its run's first rewrite is written or fails, one call; a run older than 300 s and a minute more (`askRewriteBound`) reads as one a stopped process left, `failed` with the reason `the rewrite did not finish`, and the next press replaces it.
+An `anthropic` group is how a deployment reaches the operator's model gateway, which can hold a request through a rate limit's retry-after, up to 60.75 s (`reviewer.GatewayHold`), and sends nothing while it holds it.
+So an `anthropic` group's call has 270 s (`reviewer.GatewayTimeout`), and its pacer serves a try only while the call has that hold and the longest reply of its purpose left after the wait: 70 s for a rewrite, 30 s for a definition (`reviewer.Model.Hold`).
+A try it cannot serve by then is refused at once, and no request is sent.
+An `azure` group's call has 120 s (`reviewer.DefaultTimeout`) and its pacer serves a try until the call's end.
+
+A Define's call ends 120 s after the Define's start (`api.DefineCallBound`), its reads before the call included: a fifth of the Define's own 150 s before it ends, so a call that runs out of time leaves the Define the time to record its failure and answer it.
+A test process's shorter `DISPATCH_TEST_DEFINE_BOUND` keeps that share.
+
+A person's Rewrite reads as `rewriting` until its run's first rewrite is written or fails; a run older than 5 minutes from its start (`askRewriteBound`) reads as one a stopped process left, `failed` with the reason `the rewrite did not finish`, and the next press replaces it.
+Every server reads that bound, the servers of two releases among them while a release rolls, so it stays 5 minutes, and the run's first call ends 30 s before it, 4 minutes 30 s from the run's start, whatever the group's own bound.
+The refine, after the first rewrite is written, has the group's bound.
 
 ### Define completion and recovery
 
@@ -71,7 +77,8 @@ The answerer joins the process's pacer at boot; a call the limiters cannot serve
 Each call is charged before it is sent: its prompt's estimated tokens, the system prompt and the user message at four characters a token, and its whole reply bound (`modelpace.Charge`; the answerer's request names no reply bound, so it is charged its request alone).
 Once a call of Rewrite and Define ends, its charge is corrected to the tokens the provider reported it used, its prompt, its cache writes and reads and its reply (`modelpace.Reservation.Settle`): what it did not use goes back to the limiters at once, and a call waiting on them starts as soon as they serve it, not when they refill.
 The answerer reserves each HTTP attempt of a model call before it is sent, a resend included, and once the call ends settles the reservation of its last attempt, the one that answered, to the tokens the provider reported the call used, so usage past the estimate is debt the calls after it wait out and usage under it goes back at once; an attempt before it, which got no reply, keeps its charge (`Answerer.paced` and `answerRun.settle`, `going/answerer.go`).
-A call whose wait for the refill alone would pass the time it has left is refused when it asks, as before settlement existed, though refunds still to come might serve it sooner: at a ceiling of 200,000 tokens a minute, about the 16th to 18th of a burst of the group's calls sent at once is refused at once under the 120 s bound, and about the 32nd to 36th under the 300 s bound.
+A call whose wait for the refill alone would pass the time it may wait is refused when it asks, as before settlement existed, though refunds still to come might serve it sooner: at a ceiling of 200,000 tokens a minute, about the 16th to 18th of a burst of an `azure` group's calls sent at once is refused at once, since each may wait up to its 120 s bound.
+An `anthropic` group's rewrite may wait up to 139.25 s and its definition up to 29.25 s (above), so about the 18th to 20th rewrite and the 8th or 9th definition of such a burst is refused at once.
 A call the provider reported no usage for, such as one whose stream broke, keeps its whole charge; a try of Rewrite and Define that the limiters served after its call's time ran out is never sent, and gives its whole charge back, and so does an attempt of the answerer whose credential could not be read (`Answerer.paced`).
 A waiting call takes none of the tokens a call that waits before it on the same limiter needs, and each limiter gives a call its tokens as soon as it serves it, so a call held back by its group's ceiling no longer holds the deployment's other callers back by its place in the deployment's line; the charge it took there still counts against them until it settles.
 The pacer refuses for good a call that costs more than a minute's whole quota.

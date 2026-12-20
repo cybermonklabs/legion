@@ -141,7 +141,9 @@ func TestABurstOfDefinesWaitsOnlyUntilTheFirstCallsSettle(t *testing.T) {
 	listenerURL, listener := newRewriteListener(t)
 	group := standInModel(held.url)
 	group.Pace = share
-	group.Timeout = 10 * time.Minute
+	// The gateway's bound, so each Define's call ends at its own bound (DefineCallBound), which
+	// outlasts every wait of the burst.
+	group.Timeout = reviewer.GatewayTimeout
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second,

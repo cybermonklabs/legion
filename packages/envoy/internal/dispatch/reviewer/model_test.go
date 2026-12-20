@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -472,5 +474,212 @@ func TestATryThatIsNeverSentGivesBackItsCharge(t *testing.T) {
 	}
 	if !holds(t, m.Pace, fake, charge) {
 		t.Errorf("the deployment does not serve its whole quota of %d after a try that was never sent", charge)
+	}
+}
+
+// gatewayReply is one answer of heldGateway: how long it holds the request before it answers;
+// then a 429 that names retryAfter seconds, where that is set, else reply, generated for
+// generation more.
+type gatewayReply struct {
+	hold, generation time.Duration
+	retryAfter       int
+	reply            string
+}
+
+// heldGateway is the URL of an Anthropic Messages service that answers its requests with
+// replies in turn, the last again once they run out, and moves fake through each hold and each
+// generation as it answers, as the model gateway takes that time on the model's clock; and the
+// count of the requests it got.
+func heldGateway(t *testing.T, fake *clocktest.Fake, replies ...gatewayReply) (string, *atomic.Int32) {
+	t.Helper()
+	var got atomic.Int32
+	url := serve(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		r := replies[min(int(got.Add(1)), len(replies))-1]
+		fake.Advance(r.hold)
+		if r.retryAfter > 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Retry-After", strconv.Itoa(r.retryAfter))
+			w.WriteHeader(http.StatusTooManyRequests)
+			fmt.Fprint(w, `{"type":"error","error":{"type":"rate_limit_error","message":"every deployment of the pool is cooling down"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		send := func(event string, data any) {
+			encoded, err := json.Marshal(data)
+			if err != nil {
+				panic(err)
+			}
+			fmt.Fprintf(w, "event: %s\ndata: %s\n\n", event, encoded)
+			w.(http.Flusher).Flush()
+		}
+		send("message_start", map[string]any{"type": "message_start", "message": map[string]any{
+			"id": "msg_gateway", "type": "message", "role": "assistant", "model": "rewriter", "content": []any{},
+			"stop_reason": nil, "stop_sequence": nil, "usage": map[string]int{"input_tokens": 100, "output_tokens": 1},
+		}})
+		send("content_block_start", map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		fake.Advance(r.generation)
+		send("content_block_delta", map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": r.reply}})
+		send("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		send("message_delta", map[string]any{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": map[string]int{"output_tokens": 400}})
+		send("message_stop", map[string]any{"type": "message_stop"})
+	}))
+	return url, &got
+}
+
+// gatewayModel is the model gateway's model at url, with the gateway's bound and hold, on fake.
+func gatewayModel(url string, fake *clocktest.Fake) Model {
+	m := anthropicModel(url, "rewriter")
+	m.Timeout, m.Hold, m.Clock = GatewayTimeout, GatewayHold, fake
+	return m
+}
+
+// gatewayCall is the end of one call made on a goroutine of its own: the calls it made and its
+// error.
+type gatewayCall struct {
+	calls []Call
+	err   error
+}
+
+// callFor starts a call of purpose to m on a goroutine of its own, a rewrite of askRecord or a
+// definition of its "store", and answers where its end arrives.
+func callFor(t *testing.T, m Model, purpose string) <-chan gatewayCall {
+	t.Helper()
+	done := make(chan gatewayCall, 1)
+	go func() {
+		if purpose == PurposeDefine {
+			defined, err := Define(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), []string{"store"}, Answer{})
+			done <- gatewayCall{defined.Calls, err}
+			return
+		}
+		rewritten, err := Rewrite(t.Context(), m, []RuleSet{RuleNoslop}, askRecord(), Answer{})
+		done <- gatewayCall{rewritten.Calls, err}
+	}()
+	return done
+}
+
+// A call of the model gateway's model may take 270 s (GatewayTimeout), its wait for the pacer
+// included. A rewrite the gateway holds for its whole hold (GatewayHold, 60.75 s) and then
+// generates until a second before that bound is answered; one it generates until a second past
+// the bound ends on its run's time fault.
+func TestAGatewayCallEndsAtTheGatewaysBound(t *testing.T) {
+	if GatewayTimeout != 270*time.Second || GatewayHold != 60*time.Second+750*time.Millisecond {
+		t.Fatalf("the gateway's bound is %s and its hold %s, want 4m30s and 1m0.75s", GatewayTimeout, GatewayHold)
+	}
+	for _, row := range []struct {
+		name     string
+		ends     time.Duration
+		answered bool
+	}{
+		{name: "answered a second inside the bound", ends: GatewayTimeout - time.Second, answered: true},
+		{name: "answered a second past the bound", ends: GatewayTimeout + time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			url, _ := heldGateway(t, fake, gatewayReply{hold: GatewayHold, generation: row.ends - GatewayHold, reply: rewriteReply(t, keptRewrite())})
+			got := testwait.Receive(t, "the rewrite's end", callFor(t, gatewayModel(url, fake), PurposeRewrite))
+			var failure *ModelError
+			switch {
+			case row.answered && (got.err != nil || len(got.calls) != 1 || got.calls[0].Elapsed != row.ends):
+				t.Fatalf("Rewrite = %+v, %v, want one call answered after %s", got.calls, got.err, row.ends)
+			case !row.answered && (!errors.As(got.err, &failure) || failure.Fault != agentloop.FaultTime):
+				t.Fatalf("Rewrite = %+v, %v, want the run's time fault at %s", got.calls, got.err, GatewayTimeout)
+			}
+		})
+	}
+}
+
+// The gateway answers a held request with its 429 where its own retry was refused too, and the
+// model's run waits the retry-after it names, a minute, and sends the request again, which the
+// gateway can hold again. That is answered within the gateway's bound, in one try: 60.75 s held,
+// 60 s waited, 60.75 s held again and the longest rewrite (RewriteReplyTime), 251.5 s. The test
+// moves the model's fake clock through the run's wait once it is armed; the gateway moves it
+// through each hold and the generation.
+func TestAGatewayCallOutlastsAResendTheGatewayHoldsAgain(t *testing.T) {
+	fake := clocktest.New(time.Now())
+	url, requests := heldGateway(t, fake,
+		gatewayReply{hold: GatewayHold, retryAfter: 60},
+		gatewayReply{hold: GatewayHold, generation: RewriteReplyTime, reply: rewriteReply(t, keptRewrite())})
+	resent := fake.Now().Add(GatewayHold + time.Minute)
+	done := callFor(t, gatewayModel(url, fake), PurposeRewrite)
+	fake.AwaitArmedAt(t, "the run's wait for the retry-after the gateway named", resent)
+	fake.Set(resent)
+	got := testwait.Receive(t, "the rewrite's end", done)
+	if want := 2*GatewayHold + time.Minute + RewriteReplyTime; got.err != nil || len(got.calls) != 1 || got.calls[0].Attempts != 1 || got.calls[0].Elapsed != want {
+		t.Fatalf("Rewrite = %+v, %v, want one call of one try answered after %s", got.calls, got.err, want)
+	}
+	if n := requests.Load(); n != 2 {
+		t.Fatalf("the gateway got %d requests, want the held one and the one sent again", n)
+	}
+}
+
+// The pacer serves a try of the gateway's model only while the call has one hold (GatewayHold)
+// and its purpose's longest reply (RewriteReplyTime, DefineReplyTime) left after the wait, so it
+// sends no try that a hold would leave no time to answer. A minute's wait for a deployment whose
+// quota the test spent is served where the call's bound has that much and a second more after it,
+// and the try, held and answered, ends a second inside the bound; where the bound is a second
+// short of it the try is refused at once, and no request is sent. A call whose bound is shorter
+// than a hold and its reply has its try served at once where the pacer needs no wait.
+func TestTheGatewaysPacerServesATryOnlyWithTimeForAHoldAndItsReply(t *testing.T) {
+	const defined = `{"definitions":[{"words":"store","meaning":"The table that keeps the drafts.","links":[]}]}`
+	rewritten := rewriteReply(t, keptRewrite())
+	for _, row := range []struct {
+		name, purpose, reply string
+		bound                time.Duration
+		spent, served        bool
+	}{
+		{name: "a rewrite with a hold and its reply left after the wait", purpose: PurposeRewrite, reply: rewritten,
+			bound: time.Minute + GatewayHold + RewriteReplyTime + time.Second, spent: true, served: true},
+		{name: "a rewrite a second short of that", purpose: PurposeRewrite, reply: rewritten,
+			bound: time.Minute + GatewayHold + RewriteReplyTime - time.Second, spent: true},
+		{name: "a definition with a hold and its reply left after the wait", purpose: PurposeDefine, reply: defined,
+			bound: time.Minute + GatewayHold + DefineReplyTime + time.Second, spent: true, served: true},
+		{name: "a definition a second short of that", purpose: PurposeDefine, reply: defined,
+			bound: time.Minute + GatewayHold + DefineReplyTime - time.Second, spent: true},
+		{name: "a rewrite whose bound is shorter than a hold and its reply, with no wait", purpose: PurposeRewrite, reply: rewritten,
+			bound: GatewayHold, served: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := clocktest.New(time.Now())
+			answer := gatewayReply{hold: GatewayHold, generation: replyTime(row.purpose), reply: row.reply}
+			if !row.spent {
+				answer = gatewayReply{reply: row.reply}
+			}
+			url, requests := heldGateway(t, fake, answer)
+			var words extra
+			if row.purpose == PurposeDefine {
+				words.words = []string{"store"}
+			}
+			p, err := prepare(row.purpose, []RuleSet{RuleNoslop}, askRecord(), words)
+			if err != nil {
+				t.Fatal(err)
+			}
+			charge := modelpace.Charge(utf8.RuneCountInString(p.system)+utf8.RuneCountInString(p.input), DefaultOutputTokens)
+			m := pacedOn(gatewayModel(url, fake), fake, charge)
+			m.Timeout = row.bound
+			if row.spent {
+				if _, err := m.Pace.Reserve(t.Context(), 0, charge); err != nil {
+					t.Fatalf("spend the minute's quota: %v", err)
+				}
+			}
+			done := callFor(t, m, row.purpose)
+			if row.served && row.spent {
+				armed := fake.AwaitArmed(t, "the try's wait for the minute's quota", 1)
+				fake.Set(armed[0])
+			}
+			got := testwait.Receive(t, "the call's end", done)
+			if !row.served {
+				if !errors.Is(got.err, modelpace.ErrPastDeadline) || len(got.calls) != 1 || got.calls[0].Attempts != 0 || got.calls[0].Queued != 0 || requests.Load() != 0 {
+					t.Fatalf("the call = %+v, %v after %d requests, want no try, refused at once", got.calls, got.err, requests.Load())
+				}
+				return
+			}
+			wantQueued := time.Duration(0)
+			if row.spent {
+				wantQueued = time.Minute
+			}
+			if got.err != nil || len(got.calls) != 1 || got.calls[0].Attempts != 1 || got.calls[0].Queued != wantQueued || requests.Load() != 1 {
+				t.Fatalf("the call = %+v, %v after %d requests, want one try answered after %s of queue", got.calls, got.err, requests.Load(), wantQueued)
+			}
+		})
 	}
 }

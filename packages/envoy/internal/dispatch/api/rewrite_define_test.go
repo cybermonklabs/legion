@@ -301,7 +301,9 @@ func keptRewrite(t *testing.T) string {
 // stand-in's rules before its defaults, the model the provider says served each reply (""
 // is the deployment the request names, as the stand-in answers; else servedAs), and where the
 // server writes its lines (nil is the default logger) with the commit it says it was built from,
-// and the kind of the group's endpoint ("" is standInModel's Chat Completions).
+// and the kind of the group's endpoint ("" is standInModel's Chat Completions). modelClock is the
+// model group's clock (nil is clock.Real()), and held, where it is set, how long a front door to
+// the stand-in moves it before each request goes on (heldModelFront).
 type rewriteRigOptions struct {
 	clock       clock.Clock
 	settle      time.Duration
@@ -314,6 +316,8 @@ type rewriteRigOptions struct {
 	logger      *slog.Logger
 	buildCommit string
 	kind        agentloop.Kind
+	modelClock  *clocktest.Fake
+	held        time.Duration
 }
 
 // newRewriteRig builds the rig: the writer session advertises capabilities, and the stand-in
@@ -345,6 +349,12 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	if options.kind != "" {
 		group.Model.Endpoint.Kind = options.kind
 	}
+	if options.modelClock != nil {
+		group.Clock = options.modelClock
+	}
+	if options.held > 0 {
+		group.Model.Endpoint.BaseURL = heldModelFront(t, group.Model.Endpoint.BaseURL, options.modelClock, options.held)
+	}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
 		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
 		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second, clock: options.clock, settle: options.settle,
@@ -353,6 +363,20 @@ func newRewriteRigWith(t *testing.T, capabilities []string, options rewriteRigOp
 	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
 	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
 	return rig
+}
+
+// heldModelFront is the URL of a front door to the model at model that moves fake by held as each
+// request arrives, then lets it go on: a model that holds every request that long before it
+// answers, as the operator's model gateway can, on the model's clock.
+func heldModelFront(t *testing.T, model string, fake *clocktest.Fake, held time.Duration) string {
+	t.Helper()
+	proxy := standInProxy(t, model)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fake.Advance(held)
+		proxy.ServeHTTP(w, r)
+	}))
+	testcleanup.Add(t, front.Close)
+	return front.URL
 }
 
 // On Rewrite and Define's anthropic group, whose effort is off, a Rewrite asks for thinking
@@ -1312,8 +1336,10 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 		Deployment:      modelpace.Deployment{Kind: "openai-chat", Host: "stand-in", Name: "reviewer"},
 		TokensPerMinute: 2 * reviewer.DefaultOutputTokens,
 	})
-	// The rewrite's reply never comes during the test, so its call holds its charge throughout.
-	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{pace: share, timeout: 10 * time.Minute, rules: []modeltest.Rule{
+	// The rewrite's reply never comes during the test, so its call holds its charge throughout:
+	// the gateway's bound keeps it out past the test's end, and the Define's call ends at its own
+	// bound (DefineCallBound), which outlasts its wait.
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{pace: share, timeout: reviewer.GatewayTimeout, rules: []modeltest.Rule{
 		{Contains: rewriteMarker, Reply: modeltest.Reply{Text: keptRewrite(t), Delay: testwait.PastTheRun}},
 	}})
 	recorded := func() []time.Duration {
@@ -1338,35 +1364,80 @@ func TestRewriteAndDefineShareTheirDeploymentsPace(t *testing.T) {
 	}
 }
 
-// A Define ends its model call at defineCallBound, 30 s inside its own bound, on a group whose
-// calls have the model gateway's longer bound (reviewer.GatewayTimeout): a call the model holds
-// past it ends there, and the Define answers 201 with that call's failure recorded. The model's
-// clock is a fake, which a front door to the stand-in moves past the Define's call bound, and
-// short of the group's, as the definition's request arrives.
-func TestADefineEndsItsModelCallInsideItsOwnBoundOnTheGatewaysGroup(t *testing.T) {
+// A Define's model call ends DefineCallBound after the Define's start, a fifth of the Define's
+// bound before the Define ends: 120 s of 150 s, and 16 s of a test process's 20 s. On a group
+// with the model gateway's own bound (reviewer.GatewayTimeout), a call the model holds a little
+// short of that end is answered, and one it holds a little past it ends there, the Define
+// answering 201 with the call's time fault. The model's clock is a fake, which a front door to the
+// stand-in moves by the hold; the Define's reads before the call run on the wall clock and count
+// against the call, within each row's margin.
+func TestADefinesModelCallEndsAFifthOfItsBoundBeforeTheDefine(t *testing.T) {
 	t.Parallel()
-	fake := clocktest.New(time.Now())
-	stand := modeltest.New(t, modeltest.Rule{Contains: defineMarker, Reply: modeltest.Reply{
-		Text: `{"definitions":[{"words":"store","meaning":"The table where a held text waits until it posts.","links":[]}]}`,
-	}})
-	proxy := standInProxy(t, stand.URL)
-	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fake.Advance(defineCallBound + time.Second)
-		proxy.ServeHTTP(w, r)
-	}))
-	testcleanup.Add(t, front.Close)
-	listenerURL, listener := newRewriteListener(t)
-	group := standInModel(front.URL)
-	group.Timeout, group.Clock = reviewer.GatewayTimeout, fake
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: group, Rules: reviewer.DefaultRules}),
-		envoyURL:      listenerURL, envoyTimeout: 2 * time.Second,
-	})
-	rig := &rewriteRig{t: t, handler: handler, database: database, served: served, stand: stand, listener: listener}
-	rig.issue = createInteractionIssue(t, handler, "RWD", "Rewrite issue", "The store holds the held texts.\n").Key
-	defined := rig.define("alice", map[string]any{"ask_id": rig.ask(rewriteQuestion + " The store holds it."), "words": []string{"store"}})
-	if defined.Failure == "" || len(defined.Calls) != 1 || defined.Calls[0].Fault != string(agentloop.FaultTime) {
-		t.Fatalf("the Define answered %+v, want its call's failure at the Define's call bound of %s, inside the group's %s", defined, defineCallBound, group.Bound())
+	if DefineCallBound(0) != 120*time.Second || DefineCallBound(20*time.Second) != 16*time.Second {
+		t.Fatalf("DefineCallBound is %s of the Define's own bound and %s of 20 s, want 2m0s and 16s", DefineCallBound(0), DefineCallBound(20*time.Second))
+	}
+	for _, row := range []struct {
+		name    string
+		bound   time.Duration
+		held    time.Duration
+		defined bool
+	}{
+		{name: "held 5 s short of its end", held: 115 * time.Second, defined: true},
+		{name: "held 5 s past its end", held: 125 * time.Second},
+		{name: "a test process's bound, held 3 s short of its end", bound: 20 * time.Second, held: 13 * time.Second, defined: true},
+		{name: "a test process's bound, held 3 s past its end", bound: 20 * time.Second, held: 19 * time.Second},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{
+				timeout: reviewer.GatewayTimeout, modelClock: clocktest.New(time.Now()), held: row.held, defineBound: row.bound,
+			})
+			defined := rig.define("alice", map[string]any{"ask_id": rig.ask(rewriteQuestion + " The store holds it."), "words": []string{"store"}})
+			if len(defined.Calls) != 1 {
+				t.Fatalf("the Define recorded calls %+v, want its one call", defined.Calls)
+			}
+			switch {
+			case row.defined && (defined.Failure != "" || len(defined.Definitions) != 1):
+				t.Fatalf("a call held %s answered %+v, want its definition", row.held, defined)
+			case !row.defined && (defined.Failure == "" || defined.Calls[0].Fault != string(agentloop.FaultTime)):
+				t.Fatalf("a call held %s answered %+v, want the call's time fault at %s", row.held, defined, DefineCallBound(row.bound))
+			}
+		})
+	}
+}
+
+// A person's Rewrite ends its first model call askRewriteWriteTime before the run would read as
+// stopped, askRewriteBound from its start, whatever its group's own bound, so every server reads
+// the run as running until it has written the rewrite or its failure: a server of the release
+// before reads a run as stopped after 5 minutes, as every release does. On a group bound of 10
+// minutes, a call the model holds 10 s short of that end is rewritten, and one it holds 10 s past
+// it fails there, on its run's time fault. The model's clock is a fake, which a front door to the
+// stand-in moves by the hold; the run's start and its reads are on the wall clock and count
+// against the call, within the rows' margin.
+func TestARewritesFirstCallEndsBeforeTheRunReadsAsStopped(t *testing.T) {
+	t.Parallel()
+	if askRewriteBound != 5*time.Minute || askRewriteWriteTime != 30*time.Second {
+		t.Fatalf("a run reads as stopped after %s and its call ends %s before, want 5m0s and 30s", askRewriteBound, askRewriteWriteTime)
+	}
+	end := askRewriteBound - askRewriteWriteTime
+	for _, row := range []struct {
+		name  string
+		held  time.Duration
+		state string
+	}{
+		{name: "held 10 s short of its end", held: end - 10*time.Second, state: model.RewriteRewritten},
+		{name: "held 10 s past its end", held: end + 10*time.Second, state: model.RewriteFailed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newRewriteRigWith(t, nil, rewriteRigOptions{timeout: 10 * time.Minute, modelClock: clocktest.New(time.Now()), held: row.held})
+			id := rig.ask(rewriteQuestion)
+			rig.rewrite(id)
+			reason := rig.waitRewrite(id, row.state)
+			if want := "the model gave no rewrite: " + string(agentloop.FaultTime); row.state == model.RewriteFailed && reason != want {
+				t.Fatalf("a call held %s failed with %q, want %q", row.held, reason, want)
+			}
+		})
 	}
 }
 
@@ -1388,7 +1459,7 @@ func TestARewriteThatNeverEndedReadsAsFailedAndANewPressReplacesIt(t *testing.T)
 	var stopped string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid returning run::text`,
-		id, intervalOf(askRewriteBound()+time.Minute)).Scan(&stopped); err != nil {
+		id, intervalOf(askRewriteBound+time.Minute)).Scan(&stopped); err != nil {
 		t.Fatalf("date the run back: %v", err)
 	}
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||
@@ -2067,7 +2138,7 @@ func TestARerunThatEndsBeforeItsModelCallKeepsNoCalls(t *testing.T) {
 	}
 	if _, err := rig.database.Pool.Exec(context.Background(), `
 		update ask_rewrites set started_at = started_at - $2::interval where ask_id = $1::uuid`,
-		id, intervalOf(askRewriteBound()+time.Minute)); err != nil {
+		id, intervalOf(askRewriteBound+time.Minute)); err != nil {
 		t.Fatalf("date the run back: %v", err)
 	}
 	if rewrite := rewriteOf(t, rig.handler, "/api/v1/asks/"+id, "alice", id); rewrite == nil ||

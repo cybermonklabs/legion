@@ -132,7 +132,7 @@ func writingSettingCases() map[string]func(t *testing.T) {
 	cases[rewriteDefineModel+"KIND"] = func(t *testing.T) {
 		kind(t)
 		boot := resolveWith(t, nil)
-		rewriteDefine, err := newRewriteDefine(boot.Writing, modelpace.New(modelpace.Config{}))
+		rewriteDefine, err := newRewriteDefine(boot.Writing, boot.DefineBound, modelpace.New(modelpace.Config{}))
 		if err != nil || rewriteDefine != nil {
 			t.Fatalf("no group: Rewrite and Define %v (%v), want none", rewriteDefine, err)
 		}

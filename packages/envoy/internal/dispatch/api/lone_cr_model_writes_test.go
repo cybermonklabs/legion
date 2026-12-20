@@ -149,8 +149,9 @@ func TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds(t *testing.T) {
 	if _, err := share.Reserve(t.Context(), 0, 2*reviewer.DefaultOutputTokens); err != nil {
 		t.Fatalf("spend the share's minute of tokens: %v", err)
 	}
-	// The call's bound outlasts the pacer's wait, so the pacer sleeps rather than refusing the call.
-	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{deployment: deployment, pace: share, timeout: 10 * time.Minute})
+	// The gateway's bound, so the Define's call ends at its own bound (DefineCallBound), which
+	// outlasts the pacer's wait: the pacer sleeps rather than refusing the call.
+	rig := newRewriteRigWith(t, []string{"steer"}, rewriteRigOptions{deployment: deployment, pace: share, timeout: reviewer.GatewayTimeout})
 	defined := rig.define("alice", map[string]any{"ask_id": rig.ask(rewriteQuestion), "words": []string{"store"}})
 	if defined.Failure == "" {
 		t.Fatalf("the Define recorded the definitions %+v and no failure, want the failed call's failure", defined.Definitions)

@@ -128,7 +128,7 @@ func (startup *startupState) configureRuntime() {
 	}
 	// Rewrite and Define are nil where their model group is unset, which
 	// newRewriteDefine logs, and on whenever it is set.
-	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
+	rewriteDefine, err := newRewriteDefine(boot.Writing, boot.DefineBound, pacer)
 	if err != nil {
 		slog.Error("dispatch: build Rewrite and Define", "error", err)
 		os.Exit(1)

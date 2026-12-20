@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
@@ -14,10 +15,11 @@ import (
 // routes then answer that no model is set. They are on whenever the group is set, because a
 // person chooses to use them. Their calls are charged to the group's share of its deployment on
 // pacer, the process's one pacer, read the rule sets of DISPATCH_REVIEWER_RULES, and point at the
-// stand-in under DISPATCH_TEST_MODEL_URL. It is built from settings resolveWritingSettings has
-// already checked, so an error here is a shape that check missed; it calls nothing and reads no
-// file.
-func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.RewriteDefine, error) {
+// stand-in under DISPATCH_TEST_MODEL_URL. defineBound is how long one Define may run, zero for the
+// server's own (api.DefineBound), which the line it logs turns into the bound of a Define's model
+// call (api.DefineCallBound). It is built from settings resolveWritingSettings has already
+// checked, so an error here is a shape that check missed; it calls nothing and reads no file.
+func newRewriteDefine(cfg writingSettings, defineBound time.Duration, pacer *modelpace.Pacer) (*api.RewriteDefine, error) {
 	group := cfg.RewriteDefineModel
 	if group.Kind == "" {
 		slog.Info("dispatch: Rewrite and Define are off: their model group is unset", "setting", rewriteDefineModelSpec.prefix+"KIND")
@@ -28,7 +30,8 @@ func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.Rewrite
 		return nil, fmt.Errorf("Rewrite and Define's model: %w", err)
 	}
 	slog.Info("dispatch: Rewrite and Define are on", "kind", group.Kind, "deployment", group.Deployment,
-		"stand_in", group.StandIn, "rules", cfg.ReviewerRules, "call_bound", model.Bound())
+		"stand_in", group.StandIn, "rules", cfg.ReviewerRules, "call_bound", model.Bound(),
+		"define_call_bound", min(model.Bound(), api.DefineCallBound(defineBound)), "hold", model.Hold)
 	return api.NewRewriteDefine(api.RewriteDefineConfig{
 		Model: model,
 		Rules: cfg.ReviewerRules,
@@ -36,9 +39,10 @@ func newRewriteDefine(cfg writingSettings, pacer *modelpace.Pacer) (*api.Rewrite
 }
 
 // reviewerModel is the model Rewrite and Define call for the group, with its share of its
-// deployment on pacer. An anthropic group's calls are bounded by reviewer.GatewayTimeout: that kind
-// is how a deployment reaches the operator's model gateway, which can hold a call through a rate
-// limit's retry-after before it answers. An azure group's keep reviewer.DefaultTimeout.
+// deployment on pacer. An anthropic group is how a deployment reaches the operator's model
+// gateway, which can hold a call through a rate limit's retry-after before it answers, so its
+// calls have the gateway's bound and hold (reviewer.GatewayTimeout, reviewer.GatewayHold). An
+// azure group's keep reviewer.DefaultTimeout and hold nothing.
 func (g modelGroup) reviewerModel(pacer *modelpace.Pacer) (reviewer.Model, error) {
 	model, err := g.agentloopModel()
 	if err != nil {
@@ -50,7 +54,7 @@ func (g modelGroup) reviewerModel(pacer *modelpace.Pacer) (reviewer.Model, error
 	}
 	m := reviewer.Model{Model: model, Pace: pace}
 	if g.Kind == modelKindAnthropic {
-		m.Timeout = reviewer.GatewayTimeout
+		m.Timeout, m.Hold = reviewer.GatewayTimeout, reviewer.GatewayHold
 	}
 	return m, nil
 }
@@ -67,15 +71,11 @@ func newTestModels(cfg writingSettings, pacer *modelpace.Pacer) (map[string]revi
 	}
 	models := make(map[string]reviewer.Model, len(cfg.TestModels))
 	for name, group := range cfg.TestModels {
-		model, err := group.agentloopModel()
+		model, err := group.reviewerModel(pacer)
 		if err != nil {
 			return nil, fmt.Errorf("the test model %s: %w", name, err)
 		}
-		pace, err := group.pace(pacer)
-		if err != nil {
-			return nil, fmt.Errorf("the test model %s: %w", name, err)
-		}
-		models[name] = reviewer.Model{Model: model, Pace: pace}
+		models[name] = model
 	}
 	slog.Info("dispatch: a test request may name a model of DISPATCH_TEST_MODELS", "models", len(models))
 	return models, nil

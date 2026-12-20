@@ -26,14 +26,27 @@ const (
 	callTries = 3
 )
 
-// GatewayTimeout bounds one call of a model the operator's model gateway serves, its wait for the
-// pacer included. The gateway can hold a call through a rate limit's retry-after, at most 60 s and
-// 0.75 s of jitter, and sends nothing while it holds it. So the bound covers, one after the other,
-// a minute's wait for the pacer, that 60.75 s hold, and two tries of the longest rewrite, the second
-// asked again after a malformed reply or a broken stream, at 70 s each: an ask's whole 32,000
-// characters rewritten took 63 s and 69 s through the gateway on claude-opus-5-5. That is
-// 260.75 s, inside the bound with 39 s to spare.
-const GatewayTimeout = 300 * time.Second
+// The bounds of a model the operator's model gateway serves.
+const (
+	// GatewayHold is the longest the gateway holds one request before it answers: a rate limit's
+	// retry-after, at most 60 s, and up to 0.75 s of jitter, while every deployment of the model's
+	// pool cools down. It sends nothing while it holds.
+	GatewayHold = 60*time.Second + 750*time.Millisecond
+	// GatewayTimeout bounds one call of a model the gateway serves, its wait for the pacer
+	// included. A person's Rewrite gives its first call no more than this from the run's start
+	// either (api's askRewriteBound less the time to write its end), so a call of the gateway's
+	// model has one bound wherever it is made. One hold and the longest rewrite take 130.75 s of
+	// it, which leaves the pacer 139.25 s (Model.Hold).
+	GatewayTimeout = 270 * time.Second
+)
+
+// The longest a reply takes once the model sends its first byte, by purpose: an ask's whole
+// wording, 32,000 characters, rewritten, and the 20 selections a Define takes at most, defined
+// over a record of about 100,000 tokens, each on claude-opus-5-5 with some time to spare.
+const (
+	RewriteReplyTime = 70 * time.Second
+	DefineReplyTime  = 30 * time.Second
+)
 
 // The purposes of a model call, as Call.Purpose names them: each the name of the call's system
 // prompt (prompts/<purpose>.md).
@@ -41,6 +54,14 @@ const (
 	PurposeRewrite = "rewrite"
 	PurposeDefine  = "define"
 )
+
+// replyTime is the longest reply of purpose (RewriteReplyTime, DefineReplyTime).
+func replyTime(purpose string) time.Duration {
+	if purpose == PurposeDefine {
+		return DefineReplyTime
+	}
+	return RewriteReplyTime
+}
 
 // Model is the model the component calls and how. The caller chooses it: the server builds it
 // from a model group's settings (DISPATCH_REWRITE_DEFINE_MODEL_*, pointed at the stand-in under
@@ -53,15 +74,57 @@ type Model struct {
 	Pace *modelpace.Caller
 	// Timeout bounds one call, its wait for the pacer included; zero is DefaultTimeout (Bound).
 	Timeout time.Duration
+	// Hold is the longest the model's endpoint may hold one request before it answers
+	// (GatewayHold for the model gateway). Where it is set, the pacer serves a try only while the
+	// call has that hold and its purpose's longest reply (RewriteReplyTime, DefineReplyTime) left,
+	// so no try is sent that a hold would leave no time to answer, and a call with less than that
+	// from its start has its tries served only at once. Zero is an endpoint that holds nothing,
+	// whose tries the pacer serves until the call's end.
+	Hold time.Duration
 	// Clock sets the call's deadline, runs each try's model run (agentloop.Request.Clock) and
 	// measures each try's model time; nil is clock.Real().
 	Clock clock.Clock
+	// end, where it is not zero, is a moment on Clock by which each call ends, if it comes before
+	// Bound's end (Within).
+	end time.Time
 }
 
 // Bound is how long one call of the model may take, its wait for the pacer included: Timeout, or
 // DefaultTimeout where Timeout is zero.
 func (m Model) Bound() time.Duration {
 	return cmp.Or(m.Timeout, DefaultTimeout)
+}
+
+// Within is m with each call ending within left of now on m's Clock, or at its Bound's end where
+// that comes first; a left of zero or less ends a call before its first try. A caller that must
+// answer or write by a moment of its own passes the time that moment leaves, so what it did
+// before the call counts against the call.
+func (m Model) Within(left time.Duration) Model {
+	m.end = m.clock().Now().Add(left)
+	return m
+}
+
+// callEnd is when a call that starts at now ends: Bound after now, or Within's end where that is
+// sooner.
+func (m Model) callEnd(now time.Time) time.Time {
+	end := now.Add(m.Bound())
+	if !m.end.IsZero() && m.end.Before(end) {
+		return m.end
+	}
+	return end
+}
+
+// paced is ctx, the call's, as the pacer weighs a try of purpose against it. Where the model's
+// endpoint holds requests (Hold), its deadline is the call's end less that hold and the
+// purpose's longest reply. The pacer refuses a wait past a deadline and serves a try that needs
+// none whatever its deadline (modelpace.Caller.Reserve), so a try it could serve only too late to
+// be answered is refused when it asks.
+func (m Model) paced(ctx context.Context, purpose string) (context.Context, context.CancelFunc) {
+	deadline, ok := ctx.Deadline()
+	if m.Hold <= 0 || !ok {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline.Add(-(m.Hold + replyTime(purpose))))
 }
 
 func (m Model) clock() clock.Clock {
@@ -132,14 +195,15 @@ func (e *ModelError) Unwrap() error { return e.Err }
 // redirect or a token that could not be read. Every try waits for the pacer first, charged with
 // the prompt's estimated tokens and the whole reply's bound, so every try is paid for, and settles
 // that charge to the tokens the provider reported it used, where the provider reported them.
-// Every try runs inside the call's one time bound (Model.Bound, and ctx's own deadline where it
-// is sooner): a try that cannot start inside it is not made, and the call ends on the fault of the
-// try before it. So a retry never makes a call last longer. Every failure is a *ModelError, and
-// the Call holds every try made.
+// Every try runs inside the call's one time bound (Model.Bound, Model.Within's end and ctx's own
+// deadline, whichever is soonest): a try that cannot start inside it is not made, nor one the
+// pacer could serve only too late to outlast the endpoint's hold (Model.Hold), and the call ends
+// on the fault of the try before it. So a retry never makes a call last longer. Every failure is
+// a *ModelError, and the Call holds every try made.
 func call[T any](ctx context.Context, m Model, purpose, system, input string, schema json.RawMessage, usable func(T) string) (T, Call, error) {
 	var none T
 	c := Call{Purpose: purpose, Deployment: m.deployment()}
-	ctx, cancel := context.WithDeadline(ctx, m.clock().Now().Add(m.Bound()))
+	ctx, cancel := context.WithDeadline(ctx, m.callEnd(m.clock().Now()))
 	defer cancel()
 	var last error
 	for c.Attempts < callTries {
@@ -180,13 +244,16 @@ func call[T any](ctx context.Context, m Model, purpose, system, input string, sc
 // fault. It settles the try's reservation to the usage the provider reported, and keeps the whole
 // charge where the provider reported none, as after a stream that broke, since what the try used
 // is then unknown. made is false where no try was made, because the pacer could not serve it
-// inside the call's bound or the bound was spent; the error then says so, and a reservation the
-// pacer served for a try never sent is settled to nothing.
+// inside the call's bound, or early enough to outlast the endpoint's hold (Model.paced), or the
+// bound was spent; the error then says so, and a reservation the pacer served for a try never
+// sent is settled to nothing.
 func (m Model) try(ctx context.Context, c *Call, system, input string, schema json.RawMessage) (value json.RawMessage, made bool, err error) {
 	output := DefaultOutputTokens
 	var reservation *modelpace.Reservation
 	if m.Pace != nil {
-		reservation, err = m.Pace.Reserve(ctx, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
+		paced, cancel := m.paced(ctx, c.Purpose)
+		reservation, err = m.Pace.Reserve(paced, utf8.RuneCountInString(system)+utf8.RuneCountInString(input), output)
+		cancel()
 		if err != nil {
 			var refused *modelpace.ReserveError
 			if errors.As(err, &refused) {

@@ -112,7 +112,7 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 		"DISPATCH_TEST_MODELS_AZURE_TOKENS_PER_MINUTE": "1000000",
 	}))
 	pacer := modelpace.New(modelpace.Config{Quotas: boot.Writing.DeploymentQuotas})
-	rewriteDefine, err := newRewriteDefine(boot.Writing, pacer)
+	rewriteDefine, err := newRewriteDefine(boot.Writing, boot.DefineBound, pacer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,11 +156,12 @@ func TestTheTestModelHeaderPicksAVariantByItsWholeName(t *testing.T) {
 }
 
 // The model main builds for an anthropic group, the kind through which a deployment reaches the
-// operator's model gateway, still answers a rewrite that the gateway holds for one rate limit's
-// whole retry-after before its first byte, 60 s and 0.75 s of jitter, and that then takes 70 s to
-// generate, the longest rewrite of an ask measured through the gateway. The spans run on a fake
-// clock, which the stand-in gateway moves as it holds and as it generates; the call's bound and its
-// run's bound are armed on that clock.
+// operator's model gateway, has the gateway's bound and hold (reviewer.GatewayTimeout,
+// reviewer.GatewayHold), where an azure group's keeps reviewer.DefaultTimeout and holds nothing.
+// It answers a rewrite that the gateway holds for one rate limit's whole retry-after before its
+// first byte, 60 s and 0.75 s of jitter, and that then takes 70 s to generate, the longest rewrite
+// of an ask. The spans run on a fake clock, which the stand-in gateway moves as it holds and as
+// it generates; the call's bound and its run's bound are armed on that clock.
 func TestTheGatewayModelOutlastsOneHoldAndTheLongestRewrite(t *testing.T) {
 	t.Parallel()
 	const (
@@ -205,6 +206,16 @@ func TestTheGatewayModelOutlastsOneHoldAndTheLongestRewrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.Clock = fake
+	if m.Bound() != reviewer.GatewayTimeout || m.Hold != reviewer.GatewayHold {
+		t.Fatalf("the anthropic group's model has the bound %s and the hold %s, want the gateway's %s and %s", m.Bound(), m.Hold, reviewer.GatewayTimeout, reviewer.GatewayHold)
+	}
+	azure, err := resolveWith(t, azureGroup(rewriteDefineModel, nil)).Writing.RewriteDefineModel.reviewerModel(modelpace.New(modelpace.Config{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if azure.Bound() != reviewer.DefaultTimeout || azure.Hold != 0 {
+		t.Fatalf("the azure group's model has the bound %s and the hold %s, want %s and none", azure.Bound(), azure.Hold, reviewer.DefaultTimeout)
+	}
 	rewritten, err := reviewer.Rewrite(t.Context(), m, reviewer.DefaultRules, reviewer.Record{Text: original}, reviewer.Answer{})
 	if err != nil || len(rewritten.Calls) != 1 || rewritten.Calls[0].Attempts != 1 {
 		t.Fatalf("Rewrite = %+v, %v, want one call answered on its one try within the model's bound of %s", rewritten.Calls, err, m.Bound())

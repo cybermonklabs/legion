@@ -199,7 +199,7 @@ func (s *server) startAskRewrite(ctx context.Context, person model.Actor, id str
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval
 		returning started_at`,
-		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound())).Scan(&run.started)
+		ask.ID, run.run, encodedPerson, encodedOriginal, intervalOf(askRewriteBound)).Scan(&run.started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		running, err := s.runningAskRewrite(ctx, tx, ask.ID)
 		return askRewriteAnswer{AskID: ask.ID, Rewrite: running}, project, true, err
@@ -363,7 +363,12 @@ func (s *server) runAskRewrite(ctx context.Context, run askRewriteRun) {
 	defer stopWaiting()
 	answers := s.askRewriteSideQuestion(asking, waiting, run, subject, deadline)
 	rd := s.deps.RewriteDefine
-	rewritten, err := reviewer.Rewrite(ctx, run.model, rd.config.Rules, record, reviewer.Answer{})
+	// The run reads as rewriting for askRewriteBound from its start on every server, so its first
+	// call ends askRewriteWriteTime before that, the reads above included, whatever the model's
+	// own bound: the run writes its rewrite or its failure while no server would replace it. Its
+	// start is the database's clock and the server's own is the same one in a deployment.
+	first := run.model.Within(run.started.Add(askRewriteBound - askRewriteWriteTime).Sub(s.clock().Now()))
+	rewritten, err := reviewer.Rewrite(ctx, first, rd.config.Rules, record, reviewer.Answer{})
 	calls = rewritten.Calls
 	s.recordAskRewriteCalls(ctx, run, calls)
 	if reason, ended := rewriteTrouble(run.askID, rewritten, err); reason != "" {

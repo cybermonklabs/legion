@@ -1,14 +1,18 @@
 kind: Changed
 body: |-
   A model call of Rewrite and Define through an `anthropic` model group, the kind through which
-  Dispatch reaches the operator's model gateway, may now take 300 s, its wait for the pacer
-  included, in place of 120 s. The gateway can hold a call through a rate limit's retry-after, up
-  to 60.75 s, and sends nothing meanwhile; the 300 s cover a minute's wait for the pacer, that hold
-  and two tries of the longest rewrite. A person's Rewrite shows Rewriting… for at most that long
-  before it is rewritten or fails. A Define's call keeps its 120 s on either kind, inside the 150 s
-  a Define ends in. A Rewrite run that a stopped process left reads as failed after 6 minutes, in
-  place of 5. An `azure` group's calls keep 120 s. The boot line `dispatch: Rewrite and Define are
-  on` names the bound as `call_bound`.
+  Dispatch reaches the operator's model gateway, may now take 270 s, its wait for the pacer
+  included, in place of 120 s. The gateway can hold a request through a rate limit's retry-after,
+  up to 60.75 s, and sends nothing meanwhile. The group's pacer now serves a call only while that
+  hold and the longest reply are left (70 s for a rewrite, 30 s for a definition), and refuses it
+  at once otherwise, so no request is sent that a hold would leave no time to answer. A Define's
+  call now ends 120 s after the Define's start, its reads included, in place of 120 s after the
+  call's own start, and a test process's shorter `DISPATCH_TEST_DEFINE_BOUND` keeps the same
+  share. A Rewrite's first call ends 4 minutes 30 s after the Rewrite's start, its reads
+  included, so a Rewrite still reads as rewriting on every server, which takes one older than 5
+  minutes for stopped, until it writes its rewrite or its failure. An `azure` group's calls keep
+  120 s. The boot line `dispatch: Rewrite and Define are on` names the group's bound as
+  `call_bound`, a Define's as `define_call_bound` and the gateway's hold as `hold`.
 time: 2026-12-20T19:29:19Z
 custom:
   Issue: INFRA-9143

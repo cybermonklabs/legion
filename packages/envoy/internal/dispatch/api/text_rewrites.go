@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // text_rewrites.go reads the `rewrite` every read of an ask carries (model.TextRewrite). It is
@@ -24,15 +23,18 @@ import (
 //   - A person's Rewrite that runs, or failed after the wording was last written, reads from
 //     ask_rewrites: rewriting while its run is younger than askRewriteBound, failed after.
 
-// askRewriteBound is how long a person's Rewrite may run before a read takes it for one that
-// stopped, and a new request replaces it: the longest bound a model call of Rewrite and Define's
-// group has (reviewer.GatewayTimeout, its wait for the pacer included) and a minute more for the
-// run's reads before the call and its write after it. A run is rewriting only until its first
-// rewrite is written or fails, one model call; its wait for the side question's answer, and its
-// refine, come after.
-func askRewriteBound() time.Duration {
-	return reviewer.GatewayTimeout + time.Minute
-}
+// askRewriteBound is how long a person's Rewrite may run, from its start (ask_rewrites.started_at),
+// before a read takes it for one that stopped and a new request replaces it. Every server of a
+// deployment reads it, the servers of two releases while a release rolls among them, so it does
+// not change: a server that read a shorter bound would replace a run another one still makes.
+// What a run makes fits in it instead: its first model call ends askRewriteWriteTime before it
+// (runAskRewrite), and a run is rewriting only until that call's rewrite is written or fails; its
+// wait for the side question's answer, and its refine, come after.
+const askRewriteBound = 5 * time.Minute
+
+// askRewriteWriteTime is how long before askRewriteBound a run's first model call ends, for the
+// run to write the rewrite or the failure it ended on.
+const askRewriteWriteTime = 30 * time.Second
 
 // askRewriteStopped is the reason a run a stopped process left reads with.
 const askRewriteStopped = "the rewrite did not finish"
@@ -66,7 +68,7 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 	if len(askIDs) == 0 {
 		return
 	}
-	bound := askRewriteBound()
+	bound := askRewriteBound
 	b.Queue(askRewritesStatement, askIDs, intervalOf(bound)).Query(func(rows pgx.Rows) error {
 		return scanAskRewrites(rows, bound, into)
 	})
@@ -101,7 +103,7 @@ func (s *server) loadAskEditsAndRewrite(ctx context.Context, q queryer, ask *mod
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		return s.loadAskEdits(ctx, q, ask.ID)
 	}
-	bound := askRewriteBound()
+	bound := askRewriteBound
 	rows, err := q.Query(ctx, askEditsAndRewriteStatement, ask.ID, intervalOf(bound))
 	if err != nil {
 		return nil, fmt.Errorf("load ask edits: %w", err)
@@ -143,7 +145,7 @@ func readAskRewrites(ctx context.Context, q queryer, ids []string) (map[string]m
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	bound := askRewriteBound()
+	bound := askRewriteBound
 	rows, err := q.Query(ctx, askRewritesStatement, ids, intervalOf(bound))
 	if err != nil {
 		return nil, err
