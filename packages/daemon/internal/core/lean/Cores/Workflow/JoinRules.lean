@@ -181,11 +181,13 @@ theorem mootAgentWaits_withdraws (q : Stepping) (of : AgentWaiter → Bool) (by_
     · refine ⟨_, L, m, ?_, he, hsub⟩
       simp only [ForInStep.run, removeAgentWait, hs]
       try rfl
-    · refine ⟨_, _, _, ?_, ?_, hsub⟩
-      · simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit]
-        rw [hs]
-      · simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]
-        rfl
+    · refine ⟨_, ?L, ?m, ?hs, ?he, hsub⟩
+      case hs =>
+        simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, hs]
+        try rfl
+      case he =>
+        simp only [ForInStep.run, mootAgentWait, removeAgentWait, emit, he, List.append_assoc]
+        try rfl
 
 theorem mootAgentMember_withdraws (q : Stepping) (task : String) (place : Int64) (by_ : Core.Withdrawal) :
     Withdraws q (mootAgentMember q task place by_) :=
