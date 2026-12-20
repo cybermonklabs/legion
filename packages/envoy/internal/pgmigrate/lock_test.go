@@ -3256,3 +3256,51 @@ func stringConstants(node *pg_query.Node, found *[]string) {
 	}
 	visit(node.ProtoReflect())
 }
+
+// A concurrent drop that timed out says what the next attempt does with what it left, and no
+// more: it drops the index, and nothing builds it again, since the statement that timed out was a
+// drop (a marked migration's, or ExecIndexDrop's for a retired index). A concurrent build's
+// timeout keeps its own account, which ends with the build. A drop whose caller tries it again
+// itself (CallerRetries, which ExecIndexDrop sets) is named by its own name rather than as a
+// migration, and says it is tried again later rather than that the service must start again.
+// Control: give the drop the build's text, or the retried drop a migration's ending, and a case
+// fails.
+func TestADropsLockTimeoutSaysTheNextAttemptDropsItAndNothingBuildsItAgain(t *testing.T) {
+	t.Parallel()
+	errText := func(drop, retried bool) string {
+		return (&LockTimeoutError{
+			Migration:        "index retirement public.retired",
+			NonTransactional: true,
+			Drop:             drop,
+			CallerRetries:    retried,
+			Timeout:          IndexBuildLockTimeout,
+			Err:              &pgconn.PgError{Code: lockNotAvailable},
+		}).Error()
+	}
+	drop := errText(true, false)
+	if strings.Contains(drop, "builds the index again") {
+		t.Errorf("a drop's timeout says a build follows:\n%s", drop)
+	}
+	if want := "a concurrent drop may have left the index INVALID; the next attempt drops it"; !strings.Contains(drop, want) {
+		t.Errorf("a drop's timeout does not say %q:\n%s", want, drop)
+	}
+	if want := "a build then builds the index again"; !strings.Contains(errText(false, false), want) {
+		t.Errorf("a build's timeout no longer says %q:\n%s", want, errText(false, false))
+	}
+	if want := "migration index retirement public.retired gave up"; !strings.HasPrefix(drop, want) {
+		t.Errorf("a marked migration's drop does not start %q:\n%s", want, drop)
+	}
+	if want := "then start the service again"; !strings.Contains(drop, want) {
+		t.Errorf("a marked migration's drop no longer says %q:\n%s", want, drop)
+	}
+	retried := errText(true, true)
+	if want := "index retirement public.retired gave up"; !strings.HasPrefix(retried, want) {
+		t.Errorf("a drop its caller retries does not start %q:\n%s", want, retried)
+	}
+	if strings.Contains(retried, "start the service again") {
+		t.Errorf("a drop its caller retries says the service must start again:\n%s", retried)
+	}
+	if want := "end the holder or let it finish; the drop is tried again later"; !strings.Contains(retried, want) {
+		t.Errorf("a drop its caller retries does not say %q:\n%s", want, retried)
+	}
+}
