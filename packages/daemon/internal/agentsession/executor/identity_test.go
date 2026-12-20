@@ -64,11 +64,14 @@ func TestToolIdentityHelper(t *testing.T) {
 	if os.Getuid() != 0 {
 		t.Fatalf("the helper runs as uid %d, want root", os.Getuid())
 	}
-	open := filepath.Join(t.TempDir(), "open")
-	if err := os.Mkdir(open, 0o755); err != nil {
+	// Straight under the temporary root, which every user may cross: the directories t.TempDir
+	// makes are 0700, and the tool user enters this one as its working directory.
+	open, err := os.MkdirTemp("", "tool-identity-")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(filepath.Dir(open), 0o755); err != nil {
+	t.Cleanup(func() { _ = os.RemoveAll(open) })
+	if err := os.Chmod(open, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	credential := filepath.Join(open, "credential")

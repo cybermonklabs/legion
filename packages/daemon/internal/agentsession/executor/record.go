@@ -27,14 +27,16 @@ const (
 	StateExited   State = "exited"
 )
 
-// Ending is why an exited call ended, beside its exit status: a Kill, its deadline, or the loss of
-// its supervisor before it recorded the exit status.
+// Ending is why an exited call ended, beside its exit status: a Kill, its deadline, the loss of
+// its supervisor before it recorded the exit status, or an end before the tool was released, when
+// toolwrap's standard input ended without the go line and the tool never ran.
 type Ending string
 
 const (
-	EndedCancelled Ending = "cancelled"
-	EndedTimeout   Ending = "timeout"
-	EndedLost      Ending = "lost"
+	EndedCancelled  Ending = "cancelled"
+	EndedTimeout    Ending = "timeout"
+	EndedLost       Ending = "lost"
+	EndedNotStarted Ending = "not_started"
 )
 
 // Record is `<executor dir>/<session>/<call>.json`, the executor's account of one call, which

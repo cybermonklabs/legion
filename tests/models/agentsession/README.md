@@ -12,7 +12,7 @@ The Go code it describes is under `packages/daemon/internal/agentsession/` and `
 | `fenceOk` | The fenced `Write` predicate: the writer's epoch is the row's, and the lease has not expired. |
 | `clientSend`, `gwCommit`, `gwAck` | A client sends a delivery; the gateway's `AppendInput`, idempotent by delivery id; the acknowledgement. `u1` is sent twice. |
 | `gwCancel` | `session/cancel` from a client that sees a turn running: `cancel_requested {}`. |
-| `acquire` | `Acquire`, then `Load`. A driver that finds started calls with no result sends `Reconcile` and writes nothing until the answer. |
+| `acquire`, `resendReconcile` | `Acquire`, then `Load`. A driver that finds started calls with no result sends `Reconcile` and writes nothing until the answer; it sends `Reconcile` again when a restarted executor dropped the first. |
 | `markMayHaveRun` | `Recovered` into the core: a `may_have_run` result for each call the executor reported missing. |
 | `startTurn`, `replyWith`, `applyCancel`, `compact` | The driver's fenced writes: `turn_started`; a `model_reply` with its `tool_planned` events (and `turn_ended` for a final reply) in one `Write`; `cancel_applied` with `turn_ended`; one `checkpoint`. |
 | `sendRun`, `sendKill` | `RunTool` and `KillTool`: commands to the executor, which may arrive in any order. |
@@ -62,7 +62,7 @@ The properties hold for this protocol, so the Go code must keep each rule the mo
 - The executor handles one command at a time per session; a `Run` holds the session from its fenced write until its record says running.
 - `Reconcile` reports a call whose record says starting and whose `toolwrap` lives as live, and reports it missing only once that `toolwrap` is gone.
 - A driver sends `Run` for a call at most once in its lease epoch, and never once the log holds the call's `tool_started`. A retried `Run` whose first try reached `toolwrap` starts the tool twice.
-- A driver that acquires a session with started calls and no result writes nothing until `Reconcile` answers.
+- A driver that acquires a session with started calls and no result writes nothing until `Reconcile` answers, and sends `Reconcile` again when a restarted executor dropped it.
 - `AppendResult` commits nothing for a call that already has a `tool_result`, a `may_have_run` one included.
 - A compaction covers to an exchange boundary: no call whose reply is before it has its result after it.
 
