@@ -905,6 +905,8 @@ filegroup(
         "//packages/envoy/internal/cipher/oauthstore:all_files",
         "//packages/envoy/internal/cipher/oauthwire:all_files",
         "//packages/envoy/internal/cipher/placeholder:all_files",
+        "//packages/envoy/internal/cipher/podperson:all_files",
+        "//packages/envoy/internal/cipher/podperson/podpersontest:all_files",
         "//packages/envoy/internal/cipher/policy:all_files",
         "//packages/envoy/internal/cipher/policy/policytest:all_files",
         "//packages/envoy/internal/cipher/projectaccess:all_files",
