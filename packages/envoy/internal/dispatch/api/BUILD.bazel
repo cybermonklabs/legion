@@ -945,9 +945,9 @@ go_library(
 
 # The test that runs this tree's dispatch command, packages/envoy-client/bin/dispatch.ts, under
 # the declared bun (runDispatchCLI): bun resolves its imports from the node_modules bun_checkout
-# publishes into the tree of the declared files (source_tree), which only api_dispatch_cli_test
-# declares, so it runs there alone: api_test skips it, and a group part whose group holds it leaves
-# it out of its -test.run.
+# publishes into the tree of the declared files (source_tree), and only api_dispatch_cli_test's
+# data holds the command's files, so it runs there alone: api_test skips it, and a group part whose
+# group holds it leaves it out of its -test.run.
 DISPATCH_CLI = ["TestAReadingIsAChildNodeOfTheDecisionItReads"]
 
 # The access-plan check (search_project_access_plan_test.go), which compares the shared buffers
