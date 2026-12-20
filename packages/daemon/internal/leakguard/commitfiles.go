@@ -27,7 +27,7 @@ import (
 // order and the file's own, but for the entries held back (below).
 //
 // The files are read as blobs through one cat-file --batch (blobBatch), which applies no
-// attribute. The guard reads no attribute and no config of its own: a file whose first 8000 bytes
+// attribute. The read reads no attribute and no config of its own: a file whose first 8000 bytes
 // hold a zero byte is binary or text as git's own diff decides (Guard.binaries), and every other
 // file is text. A binary file adds no line and holds none, passed over unkept, whatever its size.
 // git is asked once the listing is read, for the commit's held files, then for the parent's files
