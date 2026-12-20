@@ -43,8 +43,10 @@
 --
 -- begin;
 -- do $$ begin
---   if to_regclass('plan_member_waits') is not null and exists (select 1 from plan_member_waits) then
---     raise exception 'drain the waits of joined steps for their agents before rollback';
+--   if to_regclass('plan_member_waits') is not null then
+--     if exists (select 1 from plan_member_waits) then
+--       raise exception 'drain the waits of joined steps for their agents before rollback';
+--     end if;
 --   end if;
 -- end $$;
 -- drop table if exists plan_member_waits;

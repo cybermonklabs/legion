@@ -5,6 +5,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // memberAgentWaitsVersion is the version of the migration this file tests.
@@ -12,6 +14,18 @@ const memberAgentWaitsVersion = 20261220064856
 
 // memberAgentWaitsRelease names the release whose way back the migration's header carries.
 const memberAgentWaitsRelease = "the release that keeps a joined step's own agent wait"
+
+// undoMemberAgentWaits runs the way back of the joined steps' agent waits on store, as an operator
+// runs each way back newest first before an older one: plan_member_waits holds a foreign key on
+// plan_tasks, so a test that runs the way back of the plan tables on a store migrated to this
+// release meets the store that order leaves, as undoTaskAttestations does for task_attestations.
+func undoMemberAgentWaits(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool().Exec(context.Background(), wayBackOf(t, memberAgentWaitsVersion, memberAgentWaitsRelease),
+		pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatalf("run the way back of the joined steps' agent waits: %v", err)
+	}
+}
 
 // memberWaitsText is each row of plan_member_waits as text, in task and position order.
 const memberWaitsText = `select task || ' ' || position::text || ' mark ' || agent_wait_effect::text || ' back ' || start_moved_back::text ||
