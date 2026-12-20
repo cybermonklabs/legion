@@ -32,19 +32,11 @@ func passedWords(task, issue string) string {
 	return fmt.Sprintf("Task %s of %s passed its own steps and waits for attestation. This completion changed nothing.", task, issue)
 }
 
-// lateMemberWords is what the agent of a step of a group of joined steps is told when it reports
-// after its group decided (lateMember): the report is counted nowhere, and the next release refuses
-// such a report.
-func lateMemberWords(issue, task, role string) string {
-	return fmt.Sprintf("Your %s report on task %s of %s was not counted: the steps that run together with it already reported, and their group decided, which ended your step's run. "+
-		"Nothing was recorded, and the group's decision stands. The next release refuses such a report with HANDOFF_NO_RUN. End this turn; the daemon sends your next task when there is one.",
-		role, task, issue)
-}
-
-// lateMemberRefusedWords is the refusal of a late member's report once refuseLateMember is on: the
-// report serves no run, since its group's decision ended its step's run.
+// lateMemberRefusedWords is the refusal of the report of a step of a group of joined steps sent after
+// its group decided (lateMember): the report serves no run, since its group's decision ended its
+// step's run, and the way on is to end the turn.
 func lateMemberRefusedWords(issue, task, role string) string {
-	return fmt.Sprintf("the %s's report on task %s of %s serves no run: the steps that run together with it already reported, and their group decided, which ended its step's run; nothing was recorded",
+	return fmt.Sprintf("the %s's report on task %s of %s serves no run: the steps that run together with it already reported, and their group decided, which ended its step's run; nothing was recorded, and the group's decision stands. End this turn; the daemon sends your next task when there is one",
 		role, task, issue)
 }
 

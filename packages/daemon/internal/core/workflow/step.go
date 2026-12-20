@@ -95,27 +95,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	return st.s, st.effects
 }
 
-// refuseLateMember says whether a late member's report is refused HANDOFF_NO_RUN (lateMember). This
-// release takes it unrefused and counts it nowhere, warning its agent first; the next release turns
-// the refusal on here.
-const refuseLateMember = false
-
 // lateMember answers r, the report of a member of the group of the task at ti, which waits: rule 1
 // (a negative step to return to) and the checks of its generation (rules 3 and 4) as reportOn
-// answers them. Else no member's run of that group stands, and the report is counted nowhere: the
-// state is left as it is but for the effect's id, so no taken report, step to return to, row or
-// spent key changes, and its agent is told it was not counted and that the next release refuses it
-// (lateMemberWords). Where refuseLateMember, it is refused HANDOFF_NO_RUN, unspent, in words of its
-// own (lateMemberRefusedWords), instead.
+// answers them. Else no member's run of that group stands, since its group's decision ended the
+// step's run: the report is refused HANDOFF_NO_RUN, unspent, in words that tell its agent to end
+// its turn (lateMemberRefusedWords), so no taken report, step to return to, row or spent key
+// changes.
 func (st *stepping) lateMember(s State, r Report, ti int) {
 	t := s.Tasks[ti]
 	switch {
 	case r.ReturnTo < 0, r.Serving == 0, r.Serving != s.Generation || r.Generation != s.Generation:
 		st.reportOn(s, st.at, r)
-	case refuseLateMember:
-		st.refuse(409, "HANDOFF_NO_RUN", lateMemberRefusedWords(s.Issue, t.ID, r.Role))
 	default:
-		st.emit(Effect{Kind: EffectTell, Tell: Tell{Claim: r.Claim, Role: r.Role, Task: t.ID, Why: lateMemberWords(s.Issue, t.ID, r.Role)}})
+		st.refuse(409, "HANDOFF_NO_RUN", lateMemberRefusedWords(s.Issue, t.ID, r.Role))
 	}
 }
 
