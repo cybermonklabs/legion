@@ -1159,8 +1159,14 @@ async function ended(home: Home, thread: Thread) {
   const record = sharedCodexRecordFile(home.pluginData, server.parent, thread.id)
   const generation = (await readCodexSessionRecord(record))?.generation
   if (generation === undefined) throw new Error(`no shared load record for ${thread.id}`)
+  const version = exeVersion(home.codex)
   const before = hookCalls().length
-  const closing = { codexHome: home.codexHome, thread: thread.id, from: Date.now() }
+  const closing = {
+    codexHome: home.codexHome,
+    codexVersion: version,
+    thread: thread.id,
+    from: Date.now(),
+  }
   thread.control.close()
   return until(
     `SessionEnd hook for ${thread.id}`,
@@ -1169,7 +1175,7 @@ async function ended(home: Home, thread: Thread) {
       hookCalls()
         .slice(before)
         .find((hook) => hook.event === "session-end")?.at,
-    () => sessionEndRecords({ ...closing, codexVersion: exeVersion(home.codex), to: Date.now() }),
+    () => sessionEndRecords({ ...closing, to: Date.now() }),
   )
 }
 

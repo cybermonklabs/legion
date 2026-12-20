@@ -124,7 +124,8 @@ interface Unplaced {
 }
 
 /** A line of a target the catalogue holds, which the catalogue does not hold. */
-interface Uncatalogued extends Unplaced {
+interface Uncatalogued {
+  readonly number: number
   readonly what: string
 }
 
@@ -348,13 +349,13 @@ function readTrace(path: string): Read<Trace> {
     const number = index + 1
     const event = line.length === 0 ? undefined : traceLine(line, number < lines.length, number)
     if (event === undefined) continue
-    if (event.kind === "unreadable") {
+    if (event.kind === "unreadable" || event.kind === "uncatalogued") {
       unplaced.push({ number, at: event.at })
-      unread.push(`trace:${number}: ${event.why}`)
-      continue
-    }
-    if (event.kind === "uncatalogued") {
-      uncatalogued.push({ number, at: event.at, what: event.what })
+      if (event.kind === "unreadable") {
+        unread.push(`trace:${number}: ${event.why}`)
+      } else {
+        uncatalogued.push({ number, what: event.what })
+      }
       continue
     }
     found[event.kind].push(event.line)
@@ -527,7 +528,7 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
     return `not attributed: the logs have no row of thread ${close.thread} written inside ${RUN_SPAN} in this window`
   }
   if ("why" in trace) return "not attributed: the trace was not read"
-  const { traced, runs, commands, unplaced, uncatalogued } = trace.value
+  const { traced, runs, commands, unplaced } = trace.value
   if (!traced) return `not attributed: ${TRACE_OFF}`
   // A line with no readable time may be a span that contains the row or the hook.
   const untimed = unplaced.filter((line) => line.at === undefined)
@@ -539,16 +540,9 @@ function attribution(logs: Read<Logs>, trace: Read<Trace>, close: ThreadClose): 
   const start = close.from * 1000
   const end = close.to * 1000
   const inWindow = (line: Unplaced) => line.at !== undefined && start <= line.at && line.at <= end
-  const unreadableHere = unplaced.filter(inWindow)
-  if (unreadableHere.length > 0) {
-    return `not attributed: trace lines ${unreadableHere.map(({ number }) => number).join(", ")} in this window are unreadable (see the unreadable trace lines), and each may be a ${RUN_SPAN} or SessionEnd hook line`
-  }
-  const touching = uncatalogued.filter((line) => line.at === undefined || inWindow(line))
-  if (touching.length > 0) {
-    const numbers = touching.map((line) =>
-      line.at === undefined ? `${line.number} (which has no readable timestamp)` : `${line.number}`,
-    )
-    return `not attributed: trace lines ${numbers.join(", ")} in this window are of a target the catalogue of ${CATALOGUE_VERSION} holds but not in that catalogue, and the app server runs ${close.codexVersion}: each may be a ${RUN_SPAN} or SessionEnd hook line the catalogue does not name`
+  const here = unplaced.filter(inWindow)
+  if (here.length > 0) {
+    return `not attributed: trace lines ${here.map(({ number }) => number).join(", ")} in this window are unreadable or not in the catalogue, and each may be a ${RUN_SPAN} or SessionEnd hook line`
   }
   const at = rowMicros(row)
   const where = `logs row ${row.id} at ${rowTime(row)}`

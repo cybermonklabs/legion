@@ -301,10 +301,11 @@ describe("Codex's records of a thread's close", () => {
 
     const inside = records(codexHome(rows, [...trace, debug("42.000000")]))
     expect(inside).toContain(listed)
-    expect(inside).toContain(
-      `${ATTRIBUTION} not attributed: trace lines 15 in this window are unreadable (see the unreadable trace lines), and each may be a run_session_end_hooks or SessionEnd hook line`,
-    )
-    expect(inside.join("\n")).not.toContain("cannot be placed in time")
+    const attribution = inside.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("trace lines 15 in this window")
+    expect(attribution).toContain("unreadable or not in the catalogue")
+    expect(attribution).not.toContain("cannot be placed in time")
 
     // Before the close's window: it cannot be this close's, so the attribution stands.
     const before = records(codexHome(rows, [...trace, debug("30.000000")]))
@@ -332,6 +333,10 @@ describe("Codex's records of a thread's close", () => {
       `  trace line not in the catalogue: trace:16: new line of span "codex.hooks.command" at level TRACE of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${CATALOGUED}`,
       `  trace line not in the catalogue: trace:18: event "SessionEnd hook took long" at level WARN of target codex_core::hook_runtime, ${NOT_CATALOGUED}; the app server runs ${CATALOGUED}`,
     ])
+    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("trace lines 15, 16, 18 in this window")
+    expect(attribution).toContain("unreadable or not in the catalogue")
   })
 
   test("name a line of a catalogued target that the catalogue lacks, with both versions, and refuse only an attribution whose window holds it", () => {
@@ -350,10 +355,11 @@ describe("Codex's records of a thread's close", () => {
     const inside = records(codexHome(rows, [...trace, renamed("42.000000")]), A, newer)
     expect(inside).toContain(named)
     expect(inside).toContain(`${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, 374.645 ms`)
-    expect(inside).toContain(
-      `${ATTRIBUTION} not attributed: trace lines 15 in this window are of a target the catalogue of codex-cli 0.172.0 holds but not in that catalogue, and the app server runs ${newer}: each may be a run_session_end_hooks or SessionEnd hook line the catalogue does not name`,
-    )
-    expect(inside.join("\n")).not.toContain("cannot be placed in time")
+    const attribution = inside.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("trace lines 15 in this window")
+    expect(attribution).toContain("unreadable or not in the catalogue")
+    expect(attribution).not.toContain("cannot be placed in time")
     expect(inside.join("\n")).not.toContain("unreadable trace line")
 
     // Before the close's window: it cannot be this close's, so the attribution stands.
@@ -362,6 +368,113 @@ describe("Codex's records of a thread's close", () => {
     expect(before).toContain(
       `${ATTRIBUTION} ${ROW_174} lies in run_session_end_hooks trace:3-10, whose one SessionEnd hook is trace:8-9: 371.390 ms, outcome "completed", timeout 3 s`,
     )
+  })
+
+  test("refuse an attribution when a line not in the catalogue cannot be placed in time, keeping its versions and the readable records", () => {
+    const newer = "codex-cli 0.174.0"
+    const untimed = JSON.stringify({
+      level: "TRACE",
+      fields: { message: "new" },
+      target: "codex_core::hook_runtime",
+      span: { name: "run_session_end_hooks_v2" },
+      spans: [],
+    })
+    const lines = records(codexHome(rows, [...trace, untimed]), A, newer)
+    const catalogue = lines.find((line) => line.startsWith("  trace line not in the catalogue:"))
+    expect(catalogue).toContain("trace:15:")
+    expect(catalogue).toContain('span "run_session_end_hooks_v2"')
+    expect(catalogue).toContain(NOT_CATALOGUED)
+    expect(catalogue).toContain(`the app server runs ${newer}`)
+    expect(lines).toContain(UNLOADED)
+    expect(lines).toContain(`${RUN}, trace:10 close at 2026-12-20T04:38:42.315833Z, 374.645 ms`)
+    expect(lines).toContain(
+      `${HOOK}, trace:9 close at 2026-12-20T04:38:42.315648Z, 371.390 ms, outcome "completed", timeout 3 s`,
+    )
+    expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
+    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("trace lines 15")
+    expect(attribution).toContain("cannot be placed in time")
+    expect(attribution).not.toContain("in this window")
+    expect(lines.join("\n")).not.toContain("unreadable trace line")
+  })
+
+  test("refuse an attribution when the trace was not read, keeping the thread's logs evidence", () => {
+    const home = codexHome(rows)
+    const lines = records(home)
+    expect(lines).toContain(`  logs: ${join(home, "logs_2.sqlite")}`)
+    const missing = lines.find((line) => line.startsWith("  trace:"))
+    expect(missing).toContain(`not read: ${tracePath(home)}:`)
+    expect(missing).toContain("ENOENT")
+    expect(lines).toContain(UNLOADED)
+    expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
+    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("the trace was not read")
+  })
+
+  test("refuse an attribution when a readable trace has no hook-runtime or command-runner line, keeping the thread's logs evidence", () => {
+    const home = codexHome(rows, [jsonLine("INFO", "codex_core::session", "idle")])
+    const lines = records(home)
+    expect(lines.find((line) => line.startsWith("  trace:"))).toStartWith(
+      `  trace: ${tracePath(home)},`,
+    )
+    expect(lines).toContain(UNLOADED)
+    expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
+    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("no line of codex_core::hook_runtime")
+    expect(attribution).toContain("codex_hooks::engine::command_runner")
+    expect(attribution).toContain("that trace is off")
+  })
+
+  test("refuse to pair overlapping run spans for the thread's row, keeping the run and hook records", () => {
+    const overlap = [...trace.slice(0, 3), fixtureLine(3), ...trace.slice(3, 10)]
+    const lines = records(codexHome(rows, overlap))
+    expect(lines).toContain(UNLOADED)
+    expect(
+      lines.find((line) => line.startsWith("  run_session_end_hooks: trace:3 new at")),
+    ).toContain("2 spans overlap")
+    expect(lines.find((line) => line.startsWith("  SessionEnd hook: trace:9 new at"))).toContain(
+      'trace:10 close at 2026-12-20T04:38:42.315648Z, 371.390 ms, outcome "completed"',
+    )
+    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain(ROW_174)
+    expect(attribution).toContain("2 run_session_end_hooks spans")
+    expect(attribution).toContain("not in one span with a new and a close line")
+  })
+
+  test("refuse an attribution when the run has no SessionEnd hook, keeping the run and thread row", () => {
+    const lines = records(codexHome(rows, [...trace.slice(0, 7), fixtureLine(10)]))
+    expect(lines).toContain(UNLOADED)
+    expect(lines.find((line) => line.startsWith(RUN))).toContain(
+      "trace:8 close at 2026-12-20T04:38:42.315833Z, 374.645 ms",
+    )
+    expect(lines.find((line) => line.startsWith(INSIDE))).toStartWith(`${INSIDE} ${ROW_174}:`)
+    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("run_session_end_hooks trace:3-8")
+    expect(attribution).toContain("holds 0 SessionEnd hook spans")
+    expect(attribution).toContain("not one with a new and a close line inside it")
+  })
+
+  test("refuse an attribution when the hook's close line has no outcome, keeping the run, hook and missing-field evidence", () => {
+    const noOutcome = edited(fixtureLine(9), '"hook.command_outcome":"completed",', "")
+    const lines = records(codexHome(rows, [...trace.slice(0, 8), noOutcome, fixtureLine(10)]))
+    expect(lines).toContain(UNLOADED)
+    expect(lines.find((line) => line.startsWith(RUN))).toContain("trace:10 close at")
+    const hook = lines.find((line) => line.startsWith(HOOK))
+    expect(hook).toContain("trace:9 close at")
+    expect(hook).toContain("371.390 ms, outcome not recorded, timeout 3 s")
+    expect(lines.find((line) => line.startsWith("  unreadable trace line:"))).toContain(
+      "trace:9: SessionEnd hook close line has no readable hook.command_outcome",
+    )
+    const attribution = lines.find((line) => line.startsWith(ATTRIBUTION))
+    expect(attribution).toStartWith(`${ATTRIBUTION} not attributed:`)
+    expect(attribution).toContain("close line trace:9")
+    expect(attribution).toContain("no readable hook.command_outcome")
+    expect(attribution).not.toContain("cannot be placed in time")
   })
 
   test("list at most six of a kind and say how many more there are", () => {
