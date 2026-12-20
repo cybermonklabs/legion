@@ -7,9 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -35,15 +33,13 @@ const goalBoundarySlack = time.Minute
 // cybermonklabs/legion. A walk that reaches it has no boundary, and the history is UNKNOWN.
 const goalWalkFloor = goalWeek
 
-// goalCommit is one commit of main's first-parent history. Number is the pull request its subject
-// ends with, "(#N)", as a squash merge writes it, 0 for none: a hint, not the rule. Pulls is each
-// merged pull request GitHub's GET /repos/{repo}/commits/{sha}/pulls answers for the commit, as
-// read; PullsRead says it was read, and PullsError why the read failed. goalCommit.merge holds that
-// answer to the merge commit GitHub gives.
+// goalCommit is one commit of main's first-parent history. Pulls is each merged pull request
+// GitHub's GET /repos/{repo}/commits/{sha}/pulls answers for the commit, as read; PullsRead says it
+// was read, and PullsError why the read failed. goalCommit.merge holds that answer to the merge
+// commit GitHub gives.
 type goalCommit struct {
 	SHA         string           `json:"sha"`
 	CommittedAt time.Time        `json:"committed_at"`
-	Number      int              `json:"number,omitempty"`
 	Pulls       []goalCommitPull `json:"pulls,omitempty"`
 	PullsRead   bool             `json:"pulls_read,omitempty"`
 	PullsError  string           `json:"pulls_error,omitempty"`
@@ -59,9 +55,6 @@ type goalCommitPull struct {
 	MergeCommitSHA string    `json:"merge_commit_sha,omitempty"`
 }
 
-// goalSquashSubject is the end of a squash merge's subject, "(#N)".
-var goalSquashSubject = regexp.MustCompile(`\(#([0-9]+)\)$`)
-
 // goalMainHistory reads ref's first-parent history with git in dir, the current directory when
 // empty, at no GitHub cost: the tip's committer date, and, newest first as main reached them, every
 // commit committed before end (with goalBoundarySlack): a pull request merges no earlier than its
@@ -71,7 +64,7 @@ var goalSquashSubject = regexp.MustCompile(`\(#([0-9]+)\)$`)
 // read is a read error naming it, and --end-of-options keeps a ref that looks like an option a ref.
 func goalMainHistory(ctx context.Context, dir, ref string, end time.Time) *goalHistory {
 	h := &goalHistory{Ref: ref}
-	cmd := exec.CommandContext(ctx, "git", "log", "--first-parent", "--no-show-signature", "--format=%H %cI %s", "--end-of-options", ref, "--")
+	cmd := exec.CommandContext(ctx, "git", "log", "--first-parent", "--no-show-signature", "--format=%H %cI", "--end-of-options", ref, "--")
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	if err != nil {
@@ -87,8 +80,7 @@ func goalMainHistory(ctx context.Context, dir, ref string, end time.Time) *goalH
 	lines := bufio.NewScanner(bytes.NewReader(out))
 	lines.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for first := true; lines.Scan(); first = false {
-		sha, rest, _ := strings.Cut(lines.Text(), " ")
-		date, subject, _ := strings.Cut(rest, " ")
+		sha, date, _ := strings.Cut(lines.Text(), " ")
 		at, err := time.Parse(time.RFC3339, date)
 		if len(sha) != 40 || err != nil {
 			h.ReadError = fmt.Sprintf("git log --first-parent %s gave a line that is no commit: %q", ref, lines.Text())
@@ -100,11 +92,7 @@ func goalMainHistory(ctx context.Context, dir, ref string, end time.Time) *goalH
 		if !at.Before(end.Add(goalBoundarySlack)) {
 			continue
 		}
-		c := goalCommit{SHA: sha, CommittedAt: at.UTC()}
-		if m := goalSquashSubject.FindStringSubmatch(subject); m != nil {
-			c.Number, _ = strconv.Atoi(m[1])
-		}
-		commits = append(commits, c)
+		commits = append(commits, goalCommit{SHA: sha, CommittedAt: at.UTC()})
 	}
 	if err := lines.Err(); err != nil {
 		h.ReadError = fmt.Sprintf("git log --first-parent %s: %v", ref, err)

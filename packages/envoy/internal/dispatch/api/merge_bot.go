@@ -230,8 +230,7 @@ func mergeBotMemberV2Of(member mergebot.Member, viewer model.Viewer) mergeBotMem
 // issue that lends the effective rank, since its key and board rank are that issue's.
 func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mergeBotRankedV2 {
 	own, effective := rank.Ranked.Own, rank.Ranked.Effective
-	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" ||
-		!(viewer.All || slices.Contains(viewer.Sees, effective.Project)) {
+	if !rank.Known || !rank.HasIssue || own.Issue == "" || effective.Issue == "" || !viewerReads(viewer, effective.Project) {
 		return nil
 	}
 	base := func(b deliveryrank.Base) mergeBotRankBaseV2 {

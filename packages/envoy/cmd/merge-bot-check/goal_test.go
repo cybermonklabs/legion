@@ -276,7 +276,7 @@ func TestGoalReadsAKeyAbsentAndAKeySetToNull(t *testing.T) {
 		{"main-record-data-null", func(r *goalRecord) { r.Landed[0].Publications[0].Data = nil }, nil, 3, "landed commit landed-c record: main record has no read_through"},
 		{"main-record-data-absent", nil, func(m map[string]any) { delete(goalJSONRow(goalJSONRow(m, "landed", 0), "publications", 0), "data") },
 			3, "landed commit landed-c record: read main record artifact 701: artifact 701 has no recorded bytes"},
-		{"job-minutes-null", nil, func(m map[string]any) { m["job_minutes"] = nil }, 0, "runner job-minutes, the window: UNKNOWN (the job-minutes file names no repository)"},
+		{"job-minutes-null", nil, func(m map[string]any) { m["job_minutes"] = nil }, 0, "runner job-minutes, the window: UNKNOWN (the job-minutes file names no repository: it is not job-minutes.sh's output)"},
 		{"job-minutes-absent", nil, nil, 0, "runner job-minutes, the window: UNKNOWN (no --job-minutes-file was given)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -456,21 +456,21 @@ func TestGoalRanksEachReadyPullRequestAtItsFirstReadyRecord(t *testing.T) {
 	}
 }
 
-// A group leaves a pull request out and it stays ready only for beyond_size, waits_for_cap and
-// stack_not_proven (a stacked layer whose stack is not yet proved, a reason the bot gains later):
-// #4, left out at the window's last group (goalWaiting), is ready and not merged at the end for
-// each of those, and for check_not_passed it is not ready, so nothing is waiting at the end. Left
-// out fact_not_read or not_judged, its readiness is unknown, since the group made no readiness
-// judgement of it: never "not ready". #4 is in no other record, so whether it is in the population
-// at all is unknown, and the check is UNKNOWN naming it.
+// A group leaves a pull request out and it stays ready only for beyond_size: #4, left out at the
+// window's last group (goalWaiting), is ready and not merged at the end, and for check_not_passed
+// it is not ready, so nothing is waiting at the end. Left out fact_not_read, not_judged,
+// waits_for_cap or stack_not_proven, the last two given before the bot judges readiness, its
+// readiness is unknown, since the group made no readiness judgement of it: never "not ready". #4
+// is in no other record, so whether it is in the population at all is unknown, and the check is
+// UNKNOWN naming it.
 func TestGoalCountsALeftOutPullRequestReadyOnlyForItsReadyReasons(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		reason, state string
 	}{
 		{"beyond_size", "ready"},
-		{"waits_for_cap", "ready"},
-		{"stack_not_proven", "ready"},
+		{"waits_for_cap", "unknown"},
+		{"stack_not_proven", "unknown"},
 		{"check_not_passed", "not ready"},
 		{"waits_for_layer", "not ready"},
 		{"fact_not_read", "unknown"},

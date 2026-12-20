@@ -49,6 +49,13 @@ func (r *result) unread(format string, args ...any) {
 	r.unknown = append(r.unknown, fmt.Sprintf(format, args...))
 }
 
+// judged runs check and reports whether it added no UNKNOWN.
+func (r *result) judged(check func()) bool {
+	n := len(r.unknown)
+	check()
+	return len(r.unknown) == n
+}
+
 type subcommand struct {
 	name        string
 	description string

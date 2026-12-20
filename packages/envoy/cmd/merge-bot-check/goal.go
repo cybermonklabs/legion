@@ -144,7 +144,7 @@ func goalJobMinutes(r *goalRecord, name string, from, to time.Time) string {
 	}
 	switch {
 	case doc.Repo == "":
-		return "UNKNOWN (the job-minutes file names no repository)"
+		return "UNKNOWN (the job-minutes file names no repository: it is not job-minutes.sh's output)"
 	case !strings.EqualFold(doc.Repo, r.Repo):
 		return fmt.Sprintf("UNKNOWN (the job-minutes file is for %s, not %s)", doc.Repo, r.Repo)
 	}
@@ -719,36 +719,40 @@ func checkGoal(r *goalRecord, _ options) result {
 		return out
 	}
 	from, end := r.From, r.end()
-	switch {
-	case len(r.Groups) == 0 || r.FirstGroupAt.IsZero():
-		out.unread("no recorded groups establish readiness coverage")
-	case r.FirstGroupAt.After(from):
-		out.unread("no recorded group at or before the window's start %s", from.Format(time.RFC3339))
-	}
-	for _, s := range r.Stagings {
-		if s.StartedAt.IsZero() && len(s.Members) > 0 {
-			out.unread("staging %s has members and no start time", s.ID)
+	readinessKnown := out.judged(func() {
+		switch {
+		case len(r.Groups) == 0 || r.FirstGroupAt.IsZero():
+			out.unread("no recorded groups establish readiness coverage")
+		case r.FirstGroupAt.After(from):
+			out.unread("no recorded group at or before the window's start %s", from.Format(time.RFC3339))
 		}
-	}
-	for _, g := range r.Groups {
-		if g.Judgement <= 0 {
-			out.unread("group %s has no judgement, so which group is the latest at a time is unknown", g.ID)
+		for _, s := range r.Stagings {
+			if s.StartedAt.IsZero() && len(s.Members) > 0 {
+				out.unread("staging %s has members and no start time", s.ID)
+			}
 		}
-	}
-	readinessKnown := len(out.unknown) == 0
-	countStart := len(out.unknown)
-	if r.MergedBefore == nil {
-		out.unread("the week before's merged pull requests were not read")
-	}
-	goalCheckRepeats(r.MergedBefore, "the week before", &out)
+		for _, g := range r.Groups {
+			if g.Judgement <= 0 {
+				out.unread("group %s has no judgement, so which group is the latest at a time is unknown", g.ID)
+			}
+		}
+	})
 	onMain := goalOnMain(r)
-	mergeTimesKnown := goalCheckMerged(r, onMain, &out)
-	before, merged := goalCheckHistory(r, &out)
-	countKnown := len(out.unknown) == countStart
+	var mergeTimesKnown bool
+	var before, merged int
+	countKnown := out.judged(func() {
+		if r.MergedBefore == nil {
+			out.unread("the week before's merged pull requests were not read")
+		}
+		goalCheckRepeats(r.MergedBefore, "the week before", &out)
+		mergeTimesKnown = goalCheckMerged(r, onMain, &out)
+		before, merged = goalCheckHistory(r, &out)
+	})
 	readiness := newGoalReadiness(r.Groups, r.Stagings)
-	populationStart := len(out.unknown)
-	population, borrowed, ready := goalPopulation(r, readiness, onMain, &out)
-	populationKnown := readinessKnown && mergeTimesKnown && len(out.unknown) == populationStart
+	var population []goalReady
+	var borrowed, ready int
+	populationRead := out.judged(func() { population, borrowed, ready = goalPopulation(r, readiness, onMain, &out) })
+	populationKnown := readinessKnown && mergeTimesKnown && populationRead
 	out.summary = append(out.summary, fmt.Sprintf("window %s to %s: %d ready pull requests; %d take their rank from another of their records, their first ready record having none",
 		from.Format(time.RFC3339), end.Format(time.RFC3339), len(population), borrowed))
 	switch {

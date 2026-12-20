@@ -8,9 +8,9 @@ body: |-
   requests a day; no more pull requests are ready and not merged at the end than at the start;
   under 20% of group runs are cancelled; and no commit the bot merged, bound through its merge
   journal and staging, adds a failed test that is not on `main`'s record. A pull request is ready
-  when the latest recorded group lists it or leaves it out `beyond_size`, `waits_for_cap` or
-  `stack_not_proven`, or a staging in flight holds it; a group that leaves it out `fact_not_read`
-  or `not_judged` leaves its readiness unknown. `--github-token-command` gives the GitHub token,
+  when the latest recorded group lists it or leaves it out `beyond_size`, or a staging in flight
+  holds it; a group that leaves it out `fact_not_read`, `not_judged`, `waits_for_cap` or
+  `stack_not_proven` leaves its readiness unknown. `--github-token-command` gives the GitHub token,
   renewed before it expires, after a rate-limit wait and on a 401; core reads keep 5,000 calls of
   the shared budget for others, and a token whose hourly limit is no more is refused.
   `--job-minutes-file`, which `job-minutes.sh` writes from the spend dataset, gives each week's

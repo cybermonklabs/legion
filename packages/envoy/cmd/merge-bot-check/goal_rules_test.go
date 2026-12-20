@@ -260,12 +260,6 @@ func TestGoalPopulationRulesEachGiveTheirOwnLine(t *testing.T) {
 			r.Merged = nil
 			return r
 		}, []string{"UNKNOWN: the window's merged pull requests were not read", "R10's population rules are not judged: the population is UNKNOWN"}, []string{"top-ranked 10%: "}},
-		// The commit's subject number is a hint: the commits/pulls answer says whose merge it is.
-		{"a squash commit whose subject ends with another number", func() *goalRecord {
-			r := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).group("ready", goalAt(h), goalIn(1)).record()
-			r.MainHistory.Commits[0].Number = 12
-			return r
-		}, []string{"0 in the week before, 1 in the window", "#1 merged into main at 2026-12-09T07:00:00Z as commit merged-1"}, []string{"outside the count", "UNKNOWN: #12"}},
 		{"a merged stacked layer whose facts carry no stack key", func() *goalRecord {
 			b := newGoalBuild().pr(1, 1, goalAt(-h), goalAt(2*h)).pr(6, 6, goalAt(-h), goalAt(3*h)).stacked(6, "legion/ACME-1", 40, "main").
 				group("ready", goalAt(h), goalIn(1), goalIn(6))

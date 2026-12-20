@@ -60,14 +60,14 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 		}, fixtureCase{"at intent", 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"}},
 		{"an unconfirmed success_posted row", nil, func(t *testing.T, r *goalRecord) {
 			row := &r.Journal[goalJournalRowOf(t, r, 2)]
-			if row.Action != goalJournalActionSuccessPosted {
+			if row.Action != mergebot.MergeSuccessPosted {
 				t.Fatalf("#2's row has action %q; want success_posted", row.Action)
 			}
 			row.ConfirmedAt = nil
 		}, fixtureCase{"unconfirmed", 3, "#2 merged into main at 2026-12-09T07:00:00Z as commit landed-2 by " + goalBotMerger + ", and no receipt of the merge bot holds it"}},
 		{"a receipt of a refused call the bot found done", nil, func(t *testing.T, r *goalRecord) {
 			row := &r.Journal[goalJournalRowOf(t, r, 2)]
-			row.Action, row.RefusedReason = goalJournalActionFoundDone, "Base branch was modified. Review and try the merge again."
+			row.Action, row.RefusedReason = mergebot.MergeFoundDone, "Base branch was modified. Review and try the merge again."
 		}, fixtureCase{"found done", 0, ""}},
 		{"a receipt at another head", nil, func(t *testing.T, r *goalRecord) {
 			r.Journal[goalJournalRowOf(t, r, 2)].Layers[0].Head = "dddddddddddddddddddddddddddddddddddddddd"
@@ -119,7 +119,7 @@ func TestGoalLinksEachLandedCommitThroughTheJournal(t *testing.T) {
 			fixtureCase{"no jobs", 3, "landed commit landed-c evidence enumerated no jobs"}},
 		// With no landed record, since no landing binds: the one fault is the merges main lacks.
 		{"a staging's merges not on main's first-parent history", nil, func(t *testing.T, r *goalRecord) {
-			r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.Number >= 1 && c.Number <= 3 })
+			r.MainHistory.Commits = slices.DeleteFunc(r.MainHistory.Commits, func(c goalCommit) bool { return c.Pulls[0].Number >= 1 && c.Pulls[0].Number <= 3 })
 			r.Landed = nil
 		}, fixtureCase{"not on history", 3, "is not on main's first-parent history at origin/main"}},
 		{"a staging pushed twice reads its last push's run", nil, func(t *testing.T, r *goalRecord) {

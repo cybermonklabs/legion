@@ -201,7 +201,7 @@ func (b *goalBuild) record() *goalRecord {
 // and merged into main at at, with GitHub's commits/pulls answer read: that pull request, its merge
 // commit sha.
 func goalMergeCommit(number int, base, sha string, at time.Time) goalCommit {
-	return goalCommit{SHA: sha, CommittedAt: at, Number: number,
+	return goalCommit{SHA: sha, CommittedAt: at,
 		Pulls: []goalCommitPull{{Number: number, MergedAt: at, Base: base, MergeCommitSHA: sha}}, PullsRead: true}
 }
 
@@ -297,7 +297,7 @@ func goalTopStarvedRecord() *goalRecord {
 			member := goalMember{Number: n, Head: goalHead(n), Rank: goalRankOf(n, 2, fmt.Sprintf("b%04d", n-100))}
 			group.Members = append(group.Members, member)
 			staging.Members = append(staging.Members, member)
-			r.Journal = append(r.Journal, goalJournalRow{Staging: staging.ID, Action: goalJournalActionSuccessPosted, MainBefore: previous, IntendedAt: merged.Add(-10 * time.Second), PostedAt: &merged, ConfirmedAt: &merged,
+			r.Journal = append(r.Journal, goalJournalRow{Staging: staging.ID, Action: mergebot.MergeSuccessPosted, MainBefore: previous, IntendedAt: merged.Add(-10 * time.Second), PostedAt: &merged, ConfirmedAt: &merged,
 				Layers: []goalJournalLayer{{Number: n, Head: goalHead(n), Commit: last}}})
 			previous = last
 		}
@@ -548,7 +548,7 @@ func goalFoundDoneByPerson(r *goalRecord) {
 	goalFailedTest(r)
 	for i, row := range r.Journal {
 		if row.Layers[0].Number == 3 {
-			r.Journal[i].Action = goalJournalActionFoundDone
+			r.Journal[i].Action = mergebot.MergeFoundDone
 		}
 	}
 	r.PullRequests[2].MergedBy, r.PullRequests[2].MergedByType = "sjawhar", goalPersonAccount

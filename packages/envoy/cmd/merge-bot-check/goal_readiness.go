@@ -20,7 +20,8 @@ import (
 // (GroupAtOrBefore's judgement, then pass_at, then id), the highest of the groups whose pass_at is
 // at or before T (goalJudgementOrder), since pass_at is a pod's clock and two pods' clocks can
 // disagree. Where no staging in flight holds it and that group leaves it out without reading a
-// fact of it or without judging it, the group made no readiness judgement of it, so its readiness
+// fact of it, without judging it, or for a reason the bot gives before it judges readiness (the
+// queue cap, or a stack not proved), the group made no readiness judgement of it, so its readiness
 // at T is unknown.
 type goalReadiness struct {
 	// groups are the groups that are the latest at some time, by pass time: each is above every
@@ -42,9 +43,10 @@ const (
 	goalNotReady goalState = iota
 	goalIsReady
 	// goalReadyUnknown is the readiness of a pull request the latest group left out for a fact it
-	// did not read (fact_not_read) or without judging it (not_judged), which no staging in flight
-	// holds. That group made no readiness judgement of the pull request, so it is unknown whether
-	// the pull request was ready then, never "not ready".
+	// did not read (fact_not_read), without judging it (not_judged), or for a reason given before
+	// readiness is judged (waits_for_cap, stack_not_proven), which no staging in flight holds. That
+	// group made no readiness judgement of the pull request, so it is unknown whether the pull
+	// request was ready then, never "not ready".
 	goalReadyUnknown
 )
 
@@ -62,20 +64,18 @@ type goalSighting struct {
 	rank *goalRank
 }
 
-// goalLeftOutStackNotProven is the reason the bot gives a stacked layer it leaves out while its
-// stack is not proved. The bot gains the reason later (it is in no mergebot constant yet); a pull
-// request left out for it is ready.
-const goalLeftOutStackNotProven = "stack_not_proven"
-
 // goalLeftOutState is the readiness of a pull request a group leaves out for reason: ready where
-// the group is full (beyond_size), the queue cap holds it (waits_for_cap) or its stack is not proved
-// yet (stack_not_proven); unknown where the group did not read one of its facts (fact_not_read) or
-// did not judge it (not_judged); not ready for every other reason.
+// the group is full (beyond_size), the one reason mergebot.Build gives after it judges readiness;
+// unknown where the group did not read one of its facts (fact_not_read), did not judge it
+// (not_judged), or gave a reason before it judged readiness: the window's queue cap
+// (waits_for_cap), which mergebot.Ready returns before it reads the other facts and the window
+// also gives heads that are not ready, or a stacked layer whose stack is not proved
+// (stack_not_proven); not ready for every other reason.
 func goalLeftOutState(reason string) goalState {
 	switch mergebot.LeftOutReason(reason) {
-	case mergebot.LeftOutBeyondSize, mergebot.LeftOutWaitsForCap, goalLeftOutStackNotProven:
+	case mergebot.LeftOutBeyondSize:
 		return goalIsReady
-	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged:
+	case mergebot.LeftOutFactNotRead, mergebot.LeftOutNotJudged, mergebot.LeftOutWaitsForCap, mergebot.LeftOutStackNotProven:
 		return goalReadyUnknown
 	}
 	return goalNotReady
@@ -517,9 +517,7 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 	// either end bound the two counts: more known at the end than may be at the start fails, no
 	// more that may be at the end than are known at the start passes, and anything between is
 	// UNKNOWN.
-	var unread []string
-	waiting := func(at time.Time, when string) int {
-		known := 0
+	waiting := func(at time.Time, when string) (known int, unknown []string) {
 		for _, p := range population {
 			if !goalUnmerged(p.pr, at) {
 				continue
@@ -528,24 +526,23 @@ func goalJudgePopulation(r *goalRecord, readiness goalReadiness, population []go
 			case goalIsReady:
 				known++
 			case goalReadyUnknown:
-				unread = append(unread, fmt.Sprintf("#%d at the %s", p.pr.Number, when))
+				unknown = append(unknown, fmt.Sprintf("#%d at the %s", p.pr.Number, when))
 			}
 		}
-		return known
+		return known, unknown
 	}
-	start := waiting(from, "start")
-	startUnread := len(unread)
-	last := waiting(end, "end")
-	lastUnread := len(unread) - startUnread
+	start, startUnread := waiting(from, "start")
+	last, lastUnread := waiting(end, "end")
+	unread := slices.Concat(startUnread, lastUnread)
 	line := fmt.Sprintf("ready and not merged: %d at the start, %d at the end", start, last)
 	if len(unread) > 0 {
 		line += "; the readiness of " + strings.Join(unread, ", ") + " is unknown"
 	}
 	out.summary = append(out.summary, line)
 	switch {
-	case last > start+startUnread:
-		out.fail("ready and not merged: %d at the end, more than the %d at the start", last, start+startUnread)
-	case last+lastUnread > start:
+	case last > start+len(startUnread):
+		out.fail("ready and not merged: %d at the end, more than the %d at the start", last, start+len(startUnread))
+	case last+len(lastUnread) > start:
 		out.unread("whether more are ready and not merged at the end than at the start is unknown: %d at the start and %d at the end, and the readiness of %s is unknown",
 			start, last, strings.Join(unread, ", "))
 	}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,7 +24,7 @@ func goalCommitAt(number int, at time.Time) goalCommit {
 // merged into main at merged.
 func goalMergeAt(number int, committed, merged time.Time) goalCommit {
 	sha := fmt.Sprintf("%040d", number)
-	return goalCommit{SHA: sha, CommittedAt: committed, Number: number,
+	return goalCommit{SHA: sha, CommittedAt: committed,
 		Pulls: []goalCommitPull{{Number: number, MergedAt: merged, Base: goalMainBranch, MergeCommitSHA: sha}}, PullsRead: true}
 }
 
@@ -131,10 +132,10 @@ func TestGoalCountsMergesFromMainsFirstParentHistory(t *testing.T) {
 			return with(merged().record(), goalPushAt("d1rect", goalAt(-7*24*h-2*h)))
 		}, []string{"0 in the week before, 1 in the window"}, []string{"UNKNOWN: commit d1rect"}},
 		{"a commit whose pull request could not be read", func() *goalRecord {
-			return with(merged().record(), goalCommit{SHA: strings.Repeat("e", 40), CommittedAt: goalAt(h), Number: 8, PullsError: "GitHub GET /repos/acme/widgets/commits/eee/pulls: HTTP 502"})
+			return with(merged().record(), goalCommit{SHA: strings.Repeat("e", 40), CommittedAt: goalAt(h), PullsError: "GitHub GET /repos/acme/widgets/commits/eee/pulls: HTTP 502"})
 		}, []string{"UNKNOWN: commit eeeeeeeeeeee (committed 2026-12-09T06:00:00Z) on main's first-parent history at origin/main: its pull request could not be read: GitHub GET /repos/acme/widgets/commits/eee/pulls: HTTP 502"}, nil},
 		{"a commit whose pull request was not read", func() *goalRecord {
-			return with(merged().record(), goalCommit{SHA: strings.Repeat("f", 40), CommittedAt: goalAt(-7*24*h - 3*h), Number: 8})
+			return with(merged().record(), goalCommit{SHA: strings.Repeat("f", 40), CommittedAt: goalAt(-7*24*h - 3*h)})
 		}, []string{"UNKNOWN: commit ffffffffffff (committed 2026-12-02T02:00:00Z) on main's first-parent history at origin/main: its pull request was not read"}, nil},
 		{"a commit GitHub names two merged pull requests for", func() *goalRecord {
 			c := goalCommitAt(7, goalAt(3*h))
@@ -241,6 +242,9 @@ func goalGitRepo(t *testing.T, commits []struct {
 	return dir
 }
 
+// goalSquashSubject is the end of a squash merge's subject, "(#N)".
+var goalSquashSubject = regexp.MustCompile(`\(#([0-9]+)\)$`)
+
 // goalGitSubjectNumbers is, by sha, the pull request number each commit of dir's origin/main ends
 // its subject with, "(#N)"; a commit with none is left out.
 func goalGitSubjectNumbers(t *testing.T, dir string) map[string]int {
@@ -263,10 +267,9 @@ func goalGitSubjectNumbers(t *testing.T, dir string) map[string]int {
 }
 
 // goalMainHistory reads the first-parent history of the ref, newest first, keeping every commit
-// committed before the window's end, out of committer-date order as the queue writes it, each with
-// the pull request its subject ends with, and the tip's committer date; a commit only a merge's
-// second parent reaches is not main's. A ref git cannot read, or one that would read as an option,
-// is a read error naming it.
+// committed before the window's end, out of committer-date order as the queue writes it, and the
+// tip's committer date; a commit only a merge's second parent reaches is not main's. A ref git
+// cannot read, or one that would read as an option, is a read error naming it.
 func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	t.Parallel()
 	from, end := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC), time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
@@ -292,12 +295,13 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 	if h == nil || h.ReadError != "" || !h.Tip.Equal(end.Add(time.Hour)) || h.Ref != "origin/main" {
 		t.Fatalf("history %+v; want origin/main read, its tip at %v", h, end.Add(time.Hour))
 	}
+	subjects := goalGitSubjectNumbers(t, dir)
 	var got []string
 	for _, c := range h.Commits {
 		if len(c.SHA) != 40 {
 			t.Errorf("commit %+v has no full sha", c)
 		}
-		got = append(got, fmt.Sprintf("%d@%s", c.Number, c.CommittedAt.UTC().Format(time.RFC3339)))
+		got = append(got, fmt.Sprintf("%d@%s", subjects[c.SHA], c.CommittedAt.UTC().Format(time.RFC3339)))
 	}
 	want := []string{"78@2026-12-10T06:00:00Z", "5@2026-12-10T04:00:00Z", "3@2026-12-10T02:00:00Z", "4@2026-12-10T03:00:00Z", "0@2026-12-10T01:00:00Z", "2@2026-12-09T00:00:00Z", "1@2026-12-02T00:00:00Z"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
@@ -322,7 +326,7 @@ func TestGoalMainHistoryReadsTheFirstParentHistory(t *testing.T) {
 		t.Fatalf("shallow history %+v; want commits read", sh)
 	}
 	for i, c := range sh.Commits {
-		sh.Commits[i] = goalMergeCommit(c.Number, goalMainBranch, c.SHA, c.CommittedAt)
+		sh.Commits[i] = goalMergeCommit(subjects[c.SHA], goalMainBranch, c.SHA, c.CommittedAt)
 	}
 	r := newGoalBuild().record()
 	r.From, r.Days, r.MergedBefore, r.MainHistory = from, 2, []int{}, sh
