@@ -2294,9 +2294,10 @@ const lineCases: readonly WitnessCase[] = [
 /** Why a page of this release that takes its reconnect's answer from a process of the previous
  *  release reads it as `main` reads it: this release's page reads the answer's messages as one
  *  arrival from the answer-start message that heads it, and that process writes no such message,
- *  so the page reads each message alone (`noMarkerLimited`, `expectations.ts`). */
+ *  so the page holds every message it cannot tell from the answer's until the SyncStep2 and reads
+ *  each with no carry for an element it deletes (`noMarkerLimited`, `expectations.ts`). */
 export const noMarkerLimitWhy =
-  "the no-marker compatibility limit: B takes its reconnect's answer from the previous release, which heads it with no answer-start message, so B reads A's copy and the delete of the item it replaces apart, as main does";
+  "the no-marker compatibility limit: B takes its reconnect's answer from the previous release, which heads it with no answer-start message, so B reads that answer's messages, and every live update that reaches it before the SyncStep2, with no carry for the item A's copy replaces, as main does";
 
 /** K-tab-delete-word with B away while A's Tab reaches the room (`b-away`): B takes the Tab only in
  *  its reconnect's answer, A's copy in an Update and the delete of the item it replaces in the

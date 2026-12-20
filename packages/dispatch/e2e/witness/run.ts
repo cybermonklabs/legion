@@ -408,18 +408,18 @@ function requireAnswerTaking(
     replacement.map(summariseUpdate)
   );
   note(driving, "B's reconnect queued the room's answer", { connection, ...taking });
-  const fault = answerTakingFault(
-    { mergeBase: mergeBaseMode, topology: driving.run.topology },
-    taking
-  );
+  const { order, topology } = driving.run;
+  const fault = answerTakingFault({ mergeBase: mergeBaseMode, order, topology }, taking);
   if (fault !== undefined) throw new Error(fault);
 }
 
 /** `b-offline`: B's held typing is never sent on its first connection. Its reconnect is still held
  *  while the other writer's replacement reaches the room; releasing B out lets the handshake
  *  begin, then the room's SyncStep2 carrying that replacement must be queued on B's new
- *  connection before B takes it. A row of the no-marker limit (`noMarkerLimited`) also requires
- *  that B took that answer as its class reads it. */
+ *  connection before B takes it. The room can relay the replacement to that connection before its
+ *  answer, in one message. A row of the no-marker limit (`noMarkerLimited`) also requires that no
+ *  answer-start message came and that the replacement reached B by the answer's SyncStep2
+ *  (`answerTakingFault`): the page holds every message until then and reads each with no carry. */
 async function offlineTypist(driving: Driving): Promise<void> {
   const page = typistPage(driving);
   await severHeld(driving, page, "severed B's connections while its step was held");

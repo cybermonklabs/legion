@@ -770,13 +770,40 @@ test("K-tab b-offline @typist-on-b, B reconnecting on b, the previous release, a
   ]).not.toEqual([]);
 });
 
-test("K-tab b-offline @typist-on-b fails itself where B's answer was headed by the answer-start message, or where A's copy did not come in an earlier message than the delete; headed by none, the copy first (the control), it reads by its class", () => {
+test("K-tab b-offline @typist-on-b fails itself where B's answer was headed by the answer-start message, or where A's copy or the delete of what it replaces did not reach B by the answer's SyncStep2 (the controls); headed by none, both by then, in one message or apart, it reads by its class", () => {
   const row = plan("K-tab", "b-offline", "typist-on-b");
-  const apart = { copyAt: 0, deleteAt: 1, stateless: [] };
-  expect(answerTakingFault(row, apart)).toBeUndefined();
+  const relayed = { copyAt: 0, deleteAt: 0, stateless: [] };
+  for (const [copyAt, deleteAt] of [
+    [0, 0],
+    [0, 1],
+    [1, 0],
+  ] as const) {
+    expect(
+      answerTakingFault(row, { copyAt, deleteAt, stateless: [] }),
+      `${copyAt} ${deleteAt}`
+    ).toBeUndefined();
+  }
   expect(
-    answerTakingFault(row, { ...apart, stateless: [DOCUMENT_ANSWER_START_MESSAGE] })
+    answerTakingFault(row, { ...relayed, stateless: [DOCUMENT_ANSWER_START_MESSAGE] })
   ).toStartWith("marker present: ");
+  for (const [copyAt, deleteAt] of [
+    [-1, 0],
+    [0, -1],
+    [-1, -1],
+  ] as const) {
+    expect(
+      answerTakingFault(row, { copyAt, deleteAt, stateless: [] }),
+      `${copyAt} ${deleteAt}`
+    ).toBe(
+      "B did not take both A's copy and the delete of what it replaces by the answer's " +
+        `SyncStep2: the copy in message ${copyAt}, the delete in message ${deleteAt}`
+    );
+  }
+});
+
+test("a b-away row of the no-marker limit fails itself where A's copy did not come in an earlier message than the delete, the relayed delivery a b-offline row takes included; the copy first, it reads by its class", () => {
+  const row = plan("K-tab-delete-word-no-marker-limit", "b-away", "typist-on-b");
+  expect(answerTakingFault(row, { copyAt: 0, deleteAt: 1, stateless: [] })).toBeUndefined();
   for (const [copyAt, deleteAt] of [
     [0, 0],
     [1, 0],

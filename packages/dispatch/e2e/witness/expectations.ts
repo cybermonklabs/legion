@@ -235,9 +235,11 @@ const reconnectOrders: Readonly<Partial<Record<OrderId, true>>> = {
   "b-offline": true,
 };
 
-/** The decision every row of the no-marker limit rests on, which its reason cites. */
+/** The decisions every row of the no-marker limit rests on, which its reason cites. */
 export const noMarkerLimitDecision =
-  "v34's fifth R5 limit, decided in dispatch://LINUX-3417/comment/5109fcaa-8687-4eb9-ab6d-65ab1caed7df";
+  "v34's fifth R5 limit, decided in dispatch://LINUX-3417/comment/5109fcaa-8687-4eb9-ab6d-65ab1caed7df " +
+  "and dispatch://LINUX-3417/comment/b1fbb10a-4fe5-4332-8020-e7c2fcb0041a; it counts only once a " +
+  "person approves spec v34, since R5 of the approved v33 asks R3 of this row";
 
 /** Whether `row` stands for the no-marker compatibility limit (`noMarkerLimitWhy`): B reconnects,
  *  in `b-offline` or `b-away`, with its socket on b in `typist-on-b`, which runs only where b serves
@@ -273,19 +275,30 @@ export function answerStartFault(
 
 /** Why B's taking of the answer to its reconnect does not fit its row's class, where it does not:
  *  its Stateless messages do not fit the marker the class needs (`answerStartFault`), or A's copy
- *  did not come in one message and the delete of what it replaces in a later one. Only an answer
- *  split so is read apart where no answer-start message heads it; one message is one arrival
- *  whatever heads it. */
+ *  and the delete of what it replaces did not come as the row's order brings them. In `b-away`
+ *  the room relays B nothing, so the answer brings the copy in one message and the delete in a
+ *  later one. In `b-offline` the room can relay A's whole step to the held reconnect before it
+ *  answers, in one message; with no answer-start message the page holds every message up to the
+ *  SyncStep2 and reads each with no carry for an element it deletes, so the copy and the delete
+ *  need only both reach B by then. */
 export function answerTakingFault(
-  row: Pick<RowPlace, "mergeBase" | "topology">,
+  row: Pick<RowPlace, "mergeBase" | "order" | "topology">,
   taking: Pick<AnswerTaking, "copyAt" | "deleteAt" | "stateless">
 ): string | undefined {
   const fault = answerStartFault(row, taking.stateless);
   if (fault !== undefined) return fault;
-  if (taking.copyAt >= 0 && taking.deleteAt > taking.copyAt) return undefined;
+  const { copyAt, deleteAt } = taking;
+  if (row.order === "b-offline") {
+    if (copyAt >= 0 && deleteAt >= 0) return undefined;
+    return (
+      "B did not take both A's copy and the delete of what it replaces by the answer's " +
+      `SyncStep2: the copy in message ${copyAt}, the delete in message ${deleteAt}`
+    );
+  }
+  if (copyAt >= 0 && deleteAt > copyAt) return undefined;
   return (
     "B did not take A's copy in one message and the delete of what it replaces in a later " +
-    `one: the copy in message ${taking.copyAt}, the delete in message ${taking.deleteAt}`
+    `one: the copy in message ${copyAt}, the delete in message ${deleteAt}`
   );
 }
 
@@ -296,18 +309,21 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   if (witnessCase.expected === "not producible") {
     return { class: "not producible", why: "the live schema cannot produce the step" };
   }
+  // The case's own measured result for main, else the one `measure-merge-base.ts` read from the
+  // merge base's records of this case and order.
+  const measured =
+    witnessCase.atMergeBase?.[order] ?? measuredAtMergeBase.get(`${witnessCase.id} ${order}`);
+  const assertsNothing = (why: string, sources: string) =>
+    new Error(
+      `${witnessCase.id} ${order}: ${why}, and ${sources} names main's result, so the row would ` +
+        "assert nothing"
+    );
   const limitWhy = noMarkerLimited(row)
     ? `${witnessCase.noMarkerLimit ?? noMarkerLimitWhy}; ${noMarkerLimitDecision}`
     : undefined;
   const keptWhy = witnessCase.keepsMainResult ?? limitWhy;
   // A limit row of a case that names no result of its own takes the one the merge base measured.
-  const keptAtMain =
-    keptWhy === undefined
-      ? undefined
-      : (witnessCase.atMergeBase?.[order] ??
-        (limitWhy === undefined
-          ? undefined
-          : measuredAtMergeBase.get(`${witnessCase.id} ${order}`)));
+  const keptAtMain = limitWhy === undefined ? witnessCase.atMergeBase?.[order] : measured;
   if (keptWhy !== undefined && keptAtMain !== undefined) {
     return {
       class: "lost as at main",
@@ -316,18 +332,9 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       why: keptWhy,
     };
   }
-  if (limitWhy !== undefined) {
-    throw new Error(
-      `${witnessCase.id} ${order}: ${limitWhy}, and no measured result names main's result, ` +
-        "so the row would assert nothing"
-    );
-  }
+  if (limitWhy !== undefined) throw assertsNothing(limitWhy, "no measured result");
   const placement = witnessCase.placement?.[order];
   const main = mainResults.get(`${witnessCase.id} ${order} ${topology.processes}`);
-  // The case's own measured result for main, else the one `measure-merge-base.ts` read from the
-  // merge base's records of this case and order.
-  const measured =
-    witnessCase.atMergeBase?.[order] ?? measuredAtMergeBase.get(`${witnessCase.id} ${order}`);
   const asMeasured = (result: MeasuredResult) => ({
     namedLosses: result.lost,
     placement: result.placement,
@@ -375,10 +382,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     );
     const lost = netChange(own).added.filter((word) => !restored.has(word));
     if (lost.length === 0) {
-      throw new Error(
-        `${witnessCase.id} ${order}: ${why}, and neither a main record nor a measured result ` +
-          "names main's result, so the row would assert nothing"
-      );
+      throw assertsNothing(why, "neither a main record nor a measured result");
     }
     return {
       class: "typed-word loss asserted; rest recorded",
