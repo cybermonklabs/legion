@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 go_test(
     name = "bazel-cache_test",
     srcs = [
+        "daily_test.go",
         "follow_linux_test.go",
         "follow_other_test.go",
         "follow_test.go",
@@ -11,6 +12,7 @@ go_test(
         "playwright_test.go",
         "ran_diff_test.go",
         "ran_test.go",
+        "verdict_status_test.go",
         "verdict_test.go",
     ],
     data = [
@@ -31,6 +33,7 @@ go_test(
 go_library(
     name = "bazel-cache_lib",
     srcs = [
+        "daily.go",
         "follow.go",
         "follow_linux.go",
         "follow_other.go",

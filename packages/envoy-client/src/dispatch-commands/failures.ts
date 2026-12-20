@@ -305,7 +305,7 @@ export async function throughPostCorrections<T>(
     throw new Error(
       `This Dispatch (${url}) predates post corrections: it has no route by which an agent edits ` +
         "or deletes a post or reads the bodies one replaced. Until it is deployed with this " +
-        "release's server, a correction is one more post saying what changed."
+        "release's server, leave the post as it is."
     );
   }
 }

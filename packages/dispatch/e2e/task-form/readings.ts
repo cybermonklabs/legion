@@ -20,8 +20,8 @@ export const entries: readonly Entry[] = [
   ...near,
 ];
 const pasteOracles = taskFormPasteOracles();
-export const liveOracles = new Map(pasteOracles.live.map((entry) => [entry.name, entry]));
-export const placedOracles = new Map(pasteOracles.paste.map((entry) => [entry.name, entry]));
+const liveOracles = new Map(pasteOracles.live.map((entry) => [entry.name, entry]));
+const placedOracles = new Map(pasteOracles.paste.map((entry) => [entry.name, entry]));
 export const askControlName = "task-before-ask-reconciliation-control";
 
 interface FormWant {
@@ -274,8 +274,8 @@ export function recordedPaste(
 } {
   const live = liveOracles.get(entry.name);
   const placed = placedOracles.get(entry.name);
-  if (live?.live_pm_json === undefined || placed === undefined || "refused" in placed) {
-    throw new Error(`no accepted paste oracle for ${entry.name}`);
+  if (live === undefined || placed === undefined) {
+    throw new Error(`no paste oracle for ${entry.name}`);
   }
   const sourceIds = new Set<string>();
   let next = 1;

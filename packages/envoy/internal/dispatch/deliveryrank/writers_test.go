@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -28,8 +29,8 @@ import (
 // TestEveryRankInputAdvancesItsRevision walks every column of the tables the load reads
 // (deliveryrank.WalkRankColumns), then makes the writes that change no rank input through
 // Dispatch's own writers: a title, a claim, a comment and a task. Each must move none of the
-// load's inputs and advance no revision. A priority written through the same writer must advance
-// one, so the second half can see a revision move.
+// load's inputs and advance no revision. A board rank written through the same writer must move
+// the inputs and advance one, so the second half can see a revision move.
 func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 	t.Run("columns", func(t *testing.T) { deliveryrank.WalkRankColumns(t, storetest.Open(t)) })
 	t.Run("statuses", func(t *testing.T) { deliveryrank.WalkStatuses(t, storetest.Open(t)) })
@@ -112,12 +113,12 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 			t.Fatalf("the writes did not all take: title %q, claimed %t, tasks done %v, comments %d", title, claimed, tasksDone, comments)
 		}
 		before, beforeRevisions := read()
-		if response := send(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": 0}, false); response.Code != http.StatusOK {
-			t.Fatalf("priority: %d %s", response.Code, response.Body.String())
+		if response := send(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"rank": map[string]any{"after": otherKey}}, false); response.Code != http.StatusOK {
+			t.Fatalf("rank: %d %s", response.Code, response.Body.String())
 		}
 		after, afterRevisions := read()
 		if advanced := deliveryrank.AdvancedKeys(beforeRevisions, afterRevisions); reflect.DeepEqual(before, after) || !slices.Equal(advanced, []string{"issue " + key}) {
-			t.Fatalf("a priority write through Dispatch's writer: inputs moved %t, the revisions of %v advanced; want both, the revision of %s alone",
+			t.Fatalf("a board rank write through Dispatch's writer: inputs moved %t, the revisions of %v advanced; want both, the revision of %s alone",
 				!reflect.DeepEqual(before, after), advanced, key)
 		}
 	})
@@ -127,7 +128,7 @@ func TestEveryRankInputAdvancesItsRevision(t *testing.T) {
 // agent token.
 func serveDispatch(t *testing.T, db *store.Store) http.Handler {
 	t.Helper()
-	people := store.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("delivery-rank-tests"), nil)
+	people := peoplestore.NewPgPeopleStore(db.Pool, auth.SingleSigningKey("delivery-rank-tests"), nil)
 	if err := people.Record(t.Context(), "alice"); err != nil {
 		t.Fatal(err)
 	}

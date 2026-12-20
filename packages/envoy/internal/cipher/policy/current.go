@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -259,9 +260,11 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 	// the first time is read at once, and a reread's new group (RefreshOne) waits for the next
 	// load, admitting nobody until then. The groups are those of the stored secrets with the
 	// profiles applied, before any value refusal: a profile's requesters may name a group its
-	// source's do not, and a secret whose value is refused now still names its groups.
+	// source's do not, and a secret whose value is refused now still names its groups. The
+	// loader's roster groups go beside them, since Want reads only the groups it is given.
 	if c.loader.Groups != nil {
-		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
+		names := c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames()
+		c.loader.Groups.Want(append(names, c.loader.Rosters...))
 	}
 	return reads, first, nil
 }
@@ -658,20 +661,22 @@ func (c *Current) listOne(name string) (valueRead, bool) {
 // took the lock, and nil once it has recorded every read it was handed. Holding the lock, it
 // records each outcome whose key is still the one listed (a load or reread since that lists
 // another reads that itself):
-//
 //   - the decoder refuses the value, or the store answers a value that is not text
-//     (secretstore.ErrValueNotText), which no mint could use either: the secret's value is refused at
-//     that version, and the set made live leaves the secret out under ReasonValueMalformed
-//     (withhold), which publish writes as one RefusedMessage line, marked first_load when first;
-//   - the value decodes: any refusal of the value ends, which publish writes as one
-//     ServableMessage line;
-//   - the read fails (a permission, a timeout, the store's own failure): nothing is decoded, and
-//     the secret keeps the state it had, but for a refusal of another version than the one read,
-//     which ends, since a new version was listed. The first failure of a run writes
-//     ValueReadFailedMessage, and the read that succeeds after it ValueReadRecoveredMessage. A
-//     failure recorded after a read of the same key succeeded - a reload and a reread that read
-//     it at once - is stale and records nothing: that key is decoded, so no later read would come
-//     to end the failure it would start.
+//     (secretstore.ErrValueNotText), which no mint could use either, or the loader's check of a
+//     decoded value refuses it as a stored value or as one the deployment does not bind
+//     (Loader.CheckValue): the secret's value is refused at that version, and the set made live
+//     leaves the secret out under ReasonValueMalformed (withhold), which publish writes as one
+//     RefusedMessage line, marked first_load when first;
+//   - the value decodes, and the loader's check passes: any refusal of the value ends, which
+//     publish writes as one ServableMessage line;
+//   - the read fails (a permission, a timeout, the store's own failure), or the loader's check
+//     fails for any other reason than the stored value or the binding (an upstream that refused or
+//     did not answer): nothing is decoded, and the secret keeps the state it had, but for a refusal of
+//     another version than the one read, which ends, since a new version was listed. The first
+//     failure of a run writes ValueReadFailedMessage, and the read that succeeds after it
+//     ValueReadRecoveredMessage. A failure recorded after a read of the same key succeeded - a
+//     reload and a reread that read it at once - is stale and records nothing: that key is
+//     decoded, so no later read would come to end the failure it would start.
 func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first bool) error {
 	if len(reads) == 0 {
 		return nil
@@ -694,9 +699,11 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		case err != nil:
 			outcome.err = err
 		default:
-			if err := DecodeValue(read.key.secretType, value); err != nil {
-				outcome.refused, outcome.why = true, err.Error()
-			}
+			outcome.refused, outcome.why, outcome.err = c.decode(ctx, read, value)
+		}
+		if outcome.err != nil && ctx.Err() != nil {
+			cut = ctx.Err()
+			break
 		}
 		outcomes = append(outcomes, outcome)
 	}
@@ -738,6 +745,28 @@ func (c *Current) readValues(ctx, wait context.Context, reads []valueRead, first
 		c.publish(c.withhold(), first)
 	}
 	return cut
+}
+
+// decode decodes value, read for read, under its type (DecodeValue), and checks a value that
+// decodes against its upstream where the loader checks values (Loader.CheckValue): whether the
+// value is refused, and why; or else the check's failure for any cause but the stored value or the
+// deployment's binding, which readValues records as a read that failed.
+func (c *Current) decode(ctx context.Context, read valueRead, value string) (refused bool, why string, err error) {
+	if err := DecodeValue(read.key.secretType, value); err != nil {
+		return true, err.Error(), nil
+	}
+	if c.loader.CheckValue == nil {
+		return false, "", nil
+	}
+	spend, _ := TrimLineEnding(value)
+	switch err := c.loader.CheckValue(ctx, read.name, read.key.secretType, spend); {
+	case err == nil:
+		return false, "", nil
+	case errors.Is(err, secrets.ErrMintStoredValue), errors.Is(err, secrets.ErrMintNotBound):
+		return true, err.Error(), nil
+	default:
+		return false, "", err
+	}
 }
 
 // RefuseValue refuses the value of the type secret name at version, read as type, as
@@ -929,3 +958,8 @@ func (c *Current) serves(set *Set, id string) bool {
 
 // Get answers the live policy.
 func (c *Current) Get() *Set { return c.set.Load() }
+
+// Namespaces is the namespaces the profiles file declares (Profiles.Namespaces): the deployment's
+// own, every other namespace of a dotted name being the person's whose email's local part it is
+// (ReasonNamespaceOwnerMismatch). The file is read once, at boot, so the answer never changes.
+func (c *Current) Namespaces() []string { return c.loader.Profiles.Namespaces() }

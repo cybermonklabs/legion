@@ -498,7 +498,7 @@ function useCopyControl(
 /** What clips the start of a line container's own lines: its left edge, 2 px out so a focus ring
  *  there is still drawn, and nothing on its other three sides. A part that starts one of its
  *  lines draws its separator (`SEPARATOR`) further left than that, so the separator is cut away
- *  and no line starts on a bare dot. Lengths in px, which `e2e/ask-header-reader.ts` reads as
+ *  and no line starts on a bare dot. Lengths in px, which `e2e/ask-header-geometry.ts` reads as
  *  the clip it is. */
 const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
 

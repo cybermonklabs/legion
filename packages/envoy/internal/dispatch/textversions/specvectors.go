@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The keyword table's pass narrows each issue version that a later version of the same issue has
@@ -529,7 +530,7 @@ func (f *filler) sweepKeys(ctx context.Context, keys []string) (sweepResult, err
 // commits.
 func (f *filler) sweep(ctx context.Context, first bool, pick func(context.Context, pgx.Tx, *sweepResult) ([]sweepRow, error)) (sweepResult, error) {
 	started := f.clock.Now()
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := f.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return sweepResult{}, fmt.Errorf("keyword spec vector pass: begin a batch: %w", err)

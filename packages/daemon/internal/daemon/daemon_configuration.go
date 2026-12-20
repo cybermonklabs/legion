@@ -65,6 +65,9 @@ type overrides struct {
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
+	// claimIndexRetry is the pause after each failed attempt of the build of the indexes of claims
+	// (buildClaimIndexes), by the attempt's number from 1; nil is claimIndexPause.
+	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the daemon's stop waits for its own work once it begins; zero is
 	// stopBudget.
 	stopBudget time.Duration
@@ -110,6 +113,17 @@ type overrides struct {
 	// admissionReconcileBound. A whole-daemon test shortens it to observe a PostgreSQL deadline
 	// refusal without waiting five minutes.
 	admissionReconcileBound time.Duration
+	// bootCall is the bound of each dependency call of the boot's claim steps (plan.claimCallBound)
+	// and of the restore of the held catch-ups once it holds a connection (plan.heldCatchUpsRestore);
+	// zero is their production bound, bootCallBound for a claim-step call and bootTimeout for the
+	// restore. A test of those bounds sets it a few seconds, so a call that does not answer meets
+	// its bound in seconds rather than half a minute. Production never sets it.
+	bootCall time.Duration
+	// bootCallBegan is told, of each bounded call of the boot (plan.claimCall,
+	// plan.heldCatchUpsRestore), the call's name, the moment its context was made and that context's
+	// deadline, before the call runs: the seam a test of the boot's bounds reads each call's bound
+	// from, rather than inferring it from when a statement began. nil, in production, tells no one.
+	bootCallBegan func(call string, began, deadline time.Time)
 	// appCalls are the bounds of the start's App calls (appCallBounds): their attempt, the retry
 	// between attempts that failed transiently, the rate-limit policy, and the clock every wait of
 	// theirs reads and waits on; nil is productionAppCalls. A test of the boot's App calls shortens
@@ -375,6 +389,10 @@ type plan struct {
 	// launch of a review claim raised at raised (workflowRuntime.reviewCommits); nil without a
 	// workflow.
 	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
+	// firstMessageKeepEnds is when the keep of the first message that gave a claim its launch ends,
+	// zero for every other launch (workflowRuntime.firstMessageKeepEnds): the one reviewer launch
+	// with no recorded pull request that waits for one; nil without a workflow, which waits for none.
+	firstMessageKeepEnds func(ctx context.Context, c supervise.Claim) (time.Time, error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says
@@ -431,6 +449,7 @@ type plan struct {
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
 	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	recordStartFailure   func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error)
 	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
 	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
@@ -442,6 +461,11 @@ type plan struct {
 	taskText             func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	workingCopy          func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error)
 	treeClosable         func(ctx context.Context, c supervise.Claim) (bool, error)
+	// worksCurrentRun is the workflow's answer to whether a claim still works its issue's current
+	// run, which decides whether its background work holds another claim's adoption of the
+	// issue's working copy (supervisor.worksCurrentRun); nil without a workflow, where every claim's
+	// background work holds.
+	worksCurrentRun func(ctx context.Context, c supervise.Claim) (bool, error)
 	// phaseRole is the workflow's answer to which role works an issue's current phase, which the
 	// pod start gate puts first among the starts no request raised (supervise.Deps.PhaseRole); nil
 	// without a workflow, where no role is the phase worker.
@@ -524,9 +548,6 @@ type plan struct {
 	// planGuidance is the path of the daemon's copy of the owners' plan guidance, one of
 	// instructionsCopies, which each launch reads again first; "" when the configuration names none.
 	planGuidance string
-	// dispatchToken is the Dispatch bearer dispatch_token_file names; "" without Dispatch, and
-	// under dispatch_token_broker, whose credential is the daemon's own (dispatchCredential).
-	dispatchToken string
 	// hookPrompts are the words boot read for each hook whose `prompt_file` names a file, by
 	// hook name (readBoot): the engine is given words and never a path (engineConfig).
 	hookPrompts map[string]string
@@ -570,10 +591,19 @@ type plan struct {
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
 	orphanSweep   time.Duration
+	// bootCall is the bound a test gave each dependency call of the boot's claim steps and the
+	// restore of the held catch-ups (overrides.bootCall); zero is their production bound,
+	// bootCallBound for a claim-step call (claimCallBound) and bootTimeout for the restore.
+	bootCall time.Duration
+	// bootCallBegan is told of each bounded call of the boot as its context is made
+	// (overrides.bootCallBegan, tellBootCall); nil tells no one.
+	bootCallBegan func(call string, began, deadline time.Time)
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
 	podLoadSettle time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
+	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
+	claimIndexRetry func(attempt int) time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
 	stopBudget time.Duration
 	// secretsEnroller is the daemon's agent-secrets token login as the machines' Enroller
@@ -725,6 +755,10 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	if controllerRetry == 0 {
 		controllerRetry = controllerRetryFirst
 	}
+	claimIndexRetry := o.claimIndexRetry
+	if claimIndexRetry == nil {
+		claimIndexRetry = claimIndexPause
+	}
 	stop := o.stopBudget
 	if stop == 0 {
 		stop = stopBudget
@@ -738,8 +772,9 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 	p := plan{
 		repositories: newRepositories(cfg.Project, cfg.RepositoryRenames), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(), deploymentApps: deploymentApps(cfg.Roles),
 		project: reads.project, operatorToken: reads.operatorToken, stateToken: reads.stateToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
-		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
-		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, stopBudget: stop,
+		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
+		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
+		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
 		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,
@@ -755,7 +790,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		p.paneActs = ownActs{}
 		err = prepareSandbox(cfg, o, reads.sandbox, &p)
 	} else {
-		err = prepareTmux(cfg, log, o, reads.dispatchToken, reads.tmux, &p)
+		err = prepareTmux(cfg, log, o, reads.paneDispatchToken, reads.tmux, &p)
 	}
 	if err != nil {
 		return plan{}, err

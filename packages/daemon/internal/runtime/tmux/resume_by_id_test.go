@@ -55,11 +55,12 @@ func openedCommand(f *fakeServerRuntime) string {
 // A claim that records its session and no file of it is resumed from a folder of the pane's own
 // sessions directory (Launcher.SessionsDir), where Oh My Pi keeps the sessions of every working
 // directory: the newest regular file `*_<id>.jsonl` one folder down, which the pane's command
-// resumes as it resumes a recorded file. A directory of that name, a session whose id shares the
-// first 30 characters, a subagent's file and a file two folders down are none of it. With no such
-// file the Resume answers runtime.ErrSessionFileMissing, naming the id and the directory, and
-// opens no pane.
+// resumes as it resumes a recorded file, logged as the file found by its id. A directory of that
+// name, a session whose id shares the first 30 characters, a subagent's file and a file two
+// folders down are none of it. With no such file the Resume answers runtime.ErrSessionFileMissing,
+// naming the id and the directory, and opens no pane.
 func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	written := time.Date(2026, 11, 19, 22, 12, 27, 829_000_000, time.UTC)
 	byID := func(t *testing.T, f *fakeServerRuntime) runtime.SpawnSpec {
@@ -80,7 +81,8 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 	}
 
 	t.Run("the newest of its files one folder down", func(t *testing.T) {
-		f := homed(t)
+		var logs strings.Builder
+		f := homedLogging(t, slog.New(slog.NewTextHandler(&logs, nil)))
 		sessions := paneSessions(f)
 		older := filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
 		newest := filepath.Join(sessions, "--state-workspaces-acme-widgets-legion-43--", "2026-11-19T23-12-27-829Z_"+resumeSessionID+".jsonl")
@@ -105,6 +107,10 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 		if command := openedCommand(f); !strings.Contains(command, "--resume="+newest) || strings.Contains(command, "--resume="+resumeSessionID) {
 			t.Errorf("the pane's command = %q, want it to resume %s", command, newest)
 		}
+		resumed := logLines(logs.String(), "tmux runtime: resuming a OMP session the claim recorded no file of, from the file found by its id")
+		if len(resumed) != 1 || !strings.Contains(resumed[0], "sessionFile="+newest) {
+			t.Errorf("the resume logged %q, want one line naming the file found by its id, %s; log: %s", resumed, newest, logs.String())
+		}
 	})
 
 	t.Run("a file two folders down", func(t *testing.T) {
@@ -124,6 +130,7 @@ func TestAResumeOfASessionNamedByItsIDAloneFindsItsFile(t *testing.T) {
 // sessions directory whose path holds glob characters is searched as it is, and finds the session
 // by its id, and an id holding `*` finds no other session's file.
 func TestTheLookupByIDMatchesTheSessionsDirectoryAndTheIDAsWritten(t *testing.T) {
+	t.Parallel()
 	sessions := filepath.Join(t.TempDir(), "home*[legion?", ".omp", "agent", "sessions")
 	file := filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl")
 	writeSession(t, file, time.Now())
@@ -154,6 +161,7 @@ func legacySessions(f *fakeServerRuntime) string {
 // directory under `<state_dir>/home` holds a newer one, and nothing is warned of it. A session in
 // neither directory is runtime.ErrSessionFileMissing naming both, and opens no pane.
 func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
+	t.Parallel()
 	const warning = "tmux runtime: the session is in the sessions directory under <state_dir>/home/.local/share/omp; resuming it there"
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	resume := func(t *testing.T, f *fakeServerRuntime) error {
@@ -225,6 +233,7 @@ func TestAResumeByIDFindsASessionInTheDirectoryPanesUsedBefore(t *testing.T) {
 // no runtime.ErrSessionFileMissing, which the claim's machine would answer by forgetting the
 // session, and it opens no pane. The machine charges it as a launch failure and tries again.
 func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t *testing.T) {
+	t.Parallel()
 	f := homed(t)
 	sessions := paneSessions(f)
 	writeSession(t, filepath.Join(sessions, resumeFolder, "2026-11-19T22-12-27-829Z_"+resumeSessionID+".jsonl"), time.Now())
@@ -249,6 +258,7 @@ func TestAResumeByIDThatCannotReadThePanesSessionsDirectoryIsNoMissingSession(t 
 // with the session nowhere else, answers runtime.ErrSessionFileMissing and opens no pane. Either
 // way it logs one warning naming the claim and the folder it skipped, with why.
 func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.T) {
+	t.Parallel()
 	name := "2026-11-19T22-12-27-829Z_" + resumeSessionID + ".jsonl"
 	for by, set := range map[string]func(t *testing.T, spec *runtime.SpawnSpec){
 		"by its id": func(_ *testing.T, spec *runtime.SpawnSpec) { spec.ResumeSession = resumeSessionID },
@@ -299,6 +309,7 @@ func TestAResumeWhoseSearchSkipsAFolderItCannotReadNamesItInAWarning(t *testing.
 // A fresh agent names no session: a Spawn naming one by its id, or asking the agent's own command
 // to resolve one, is refused as one naming a session file is, and opens no pane.
 func TestTmuxSpawnRefusesAResumeSession(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(*runtime.SpawnSpec){
 		"naming a session by its id":                 func(s *runtime.SpawnSpec) { s.ResumeSession = resumeSessionID },
 		"asking the agent to resolve a session's id": func(s *runtime.SpawnSpec) { s.ResumeByAgent = true },
@@ -322,6 +333,7 @@ func TestTmuxSpawnRefusesAResumeSession(t *testing.T) {
 // for that (ResumeByAgent) is refused, whether it names the session by its id or by its file, and
 // opens no pane, though the session's file is there to resume.
 func TestTmuxResumeRefusesAResumeByAgent(t *testing.T) {
+	t.Parallel()
 	for name, change := range map[string]func(spec *runtime.SpawnSpec, file string){
 		"naming the session by its id": func(s *runtime.SpawnSpec, _ string) { s.ResumeSession = resumeSessionID },
 		"naming the session's file":    func(s *runtime.SpawnSpec, file string) { s.ResumeSessionFile = file },

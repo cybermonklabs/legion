@@ -6,21 +6,20 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// begunCut is a write the claim-write bound cut after the database was handed it, as the store
-// answers it: the deadline, under the BegunWriteError the store's begunError is.
+// begunCut is a write the bound cut after the database answered BEGIN.
 type begunCut struct{ err error }
 
-var _ BegunWriteError = begunCut{}
+var _ pg.BegunWriteError = begunCut{}
 
 func (c begunCut) Error() string  { return c.err.Error() }
 func (c begunCut) Unwrap() error  { return c.err }
 func (begunCut) WriteBegun() bool { return true }
 
-// The two cuts a claim write can meet, as the store answers them: one the bound made after the
-// database answered the write's BEGIN (a BegunWriteError), and one it made before, in a dial, a
-// queue's wait or the BEGIN itself (no mark).
+// A cut after BEGIN carries pg.BegunWriteError; a cut before BEGIN carries no mark.
 var (
 	cutAfterTheBegin  error = begunCut{fmt.Errorf("put claim: %w", context.DeadlineExceeded)}
 	cutBeforeTheBegin       = fmt.Errorf("put claim: %w", context.DeadlineExceeded)

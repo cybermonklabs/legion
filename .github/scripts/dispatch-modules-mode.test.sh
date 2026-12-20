@@ -11,11 +11,16 @@
 # commit onto main, its first parent main and its second the branch, as GitHub makes
 # refs/pull/<n>/merge: so the diff from the second parent, or from the merge base, holds main's own
 # edits of the list, and only the diff from the first parent is the change. A merge-group entry is
-# a commit on main, and a push's or a schedule's commit is main's tip. Each case clones its ref one
-# commit deep, as actions/checkout leaves a run's tree (over file://, so git honours --depth), and
-# runs the script there with the event Actions would hand it. The last cases run it where the first
-# parent cannot be fetched, at a commit that has none, and with the no-base fact of a run outside
-# CI, CI_COMPARISON_KIND=none, under which it chooses check, reads no event and fetches nothing.
+# a commit on main, and a push's or a schedule's commit is main's tip. Each case makes the
+# checkout CI makes: a clone of its ref one commit deep, as actions/checkout leaves a run's tree
+# (over file://, so git honours --depth), and then .github/scripts/fetch-main-history.sh in it,
+# the step every job of ci.yaml that reads history runs after its checkout, which leaves the
+# checkout whole and the older files out of it. The script fetches nothing of its own: one case
+# runs it with the checkout's origin gone and reads the same answer. The last cases run it in a
+# checkout the history step did not reach, one commit deep, where it refuses the pull request
+# whose first parent it cannot read and answers every other event; at a commit that has no first
+# parent; and with the no-base fact of a run outside CI, CI_COMPARISON_KIND=none, under which it
+# chooses check, reads no event and reads no history.
 #
 # Run from anywhere: .github/scripts/dispatch-modules-mode.test.sh
 # CI runs it as //.github/scripts:dispatch_modules_mode_test, in a test leg of ci.yaml.
@@ -57,6 +62,7 @@ asks=packages/envoy/internal/dispatch/asks/asks.go
 origin="$work/origin.git"
 git_fixture init -q --bare -b main "$origin"
 git_fixture -C "$origin" config uploadpack.allowReachableSHA1InWant true
+git_fixture -C "$origin" config uploadpack.allowFilter true
 seed="$work/seed"
 git_fixture init -q -b main "$seed"
 
@@ -157,17 +163,43 @@ entry=$(commit 'merge group entry: pr-list')
 queue_ref="gh-readonly-queue/main/pr-1-$list_branch"
 git_fixture -C "$seed" push -q "$origin" "$entry:refs/heads/$queue_ref"
 
-# checkout <branch>: the tree actions/checkout leaves for a run on <branch>, one commit deep, in
-# a directory of its own; prints the directory.
-checkout() {
+# fetch-main-history.sh kills every git and git-remote-http process of the runner between its
+# attempts, which on a shared machine would be the harness's own. These stand-ins kill nothing
+# and find no process, so an attempt that does not complete still cleans up here.
+stubs="$work/stubs"
+mkdir -p "$stubs"
+for tool in pkill pgrep; do
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$stubs/$tool"
+  chmod +x "$stubs/$tool"
+done
+
+# shallow_checkout <branch>: the tree actions/checkout leaves for a run on <branch>, one commit
+# deep, in a directory of its own; prints the directory.
+shallow_checkout() {
   local dir
   dir=$(mktemp -d "$work/checkout.XXXXXX")
   git_fixture clone -q --depth=1 --no-tags --single-branch --branch "$1" "file://$origin" "$dir"
   echo "$dir"
 }
 
+# checkout <branch>: that checkout after the history step, .github/scripts/fetch-main-history.sh,
+# which leaves it whole and without the older files, as the lint job's checkout is when the step
+# that runs the script runs; prints the directory. A history step that fails leaves no fixture
+# a case could pass or fail on its own merits, so it stops the harness with git's output.
+checkout() {
+  local dir
+  dir=$(shallow_checkout "$1")
+  if ! (cd "$dir" && PATH="$stubs:$PATH" "$script_dir/fetch-main-history.sh") > "$work/history.log" 2>&1; then
+    echo "FAIL: the fixture: the history step failed in the checkout of $1"
+    cat "$work/history.log"
+    exit 1
+  fi
+  echo "$dir"
+}
+
 # choose <dir> <event>: runs the script in <dir> as a run of <event> would; sets out (stdout),
-# err (stderr) and status. Under `timeout`, so a fetch that hung fails its case instead of the job.
+# err (stderr) and status. Under `timeout`, so a git read that hung fails its case instead of the
+# job.
 # An empty <event> is a run with no event: the script reads ${GITHUB_EVENT_NAME:?}, which takes an
 # empty value for an unset one.
 choose() {
@@ -194,15 +226,16 @@ check "its diff from its first parent changes the Go file alone" \
 
 echo "case: a pull_request whose change edits lint-packages.txt runs check --exact"
 dir=$(checkout pr-list)
-check "the checkout lacks the merge's first parent before the script runs" "$(is "$(holds "$dir" "$registry")" false)"
+check "the history step left the merge's first parent in the checkout" "$(holds "$dir" "$registry")"
+check "and left the checkout whole" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
 choose "$dir" pull_request
 check "it answers" "$(is "$status" 0)"
 check "it prints check --exact" "$(is "$out" 'check --exact')"
 check "it names the change and why" \
   "$(contains "$err" "^dispatch-modules mode: check --exact: this pull_request run's change from $registry, the first parent of $list_merge, changes $list, and it adds no tools/moves/registry/<id>/manifest.json, so it is no move\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
-check "it fetched the first parent" "$(holds "$dir" "$registry")"
-check "and left the checkout shallow" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+check "it leaves the checkout whole: a fetch with a depth here would cut the history of every worktree of a clone" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
 
 echo "case: the same change in a merge_group runs check"
 dir=$(checkout "$queue_ref")
@@ -211,7 +244,6 @@ check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
   "$(contains "$err" "^dispatch-modules mode: check: this merge_group run is no pull request, and only a pull request's change to an output is held to write's bytes\$")"
-check "it fetches nothing: the entry's parent is not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
 
 echo "case: the same change in a push to main runs check"
 dir=$(checkout main)
@@ -219,7 +251,6 @@ choose "$dir" push
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" "$(contains "$err" "^dispatch-modules mode: check: this push run is no pull request, ")"
-check "it fetches nothing" "$(is "$(holds "$dir" "$registry")" false)"
 
 echo "case: a pull_request that adds a move map and edits both outputs, at a head that holds $registry_test, runs check"
 dir=$(checkout pr-move)
@@ -249,25 +280,27 @@ check "it prints check" "$(is "$out" check)"
 check "it names why" \
   "$(contains "$err" "^dispatch-modules mode: check: this pull_request run's change from $registry, the first parent of $neither_merge, changes neither $config nor $list\$")"
 
-echo "case: a workflow_dispatch and a schedule run check"
-dir=$(checkout main)
+echo "case: a workflow_dispatch and a schedule run check, in a checkout one commit deep: no event but a pull request reads history"
+dir=$(shallow_checkout main)
 for event in workflow_dispatch schedule; do
   choose "$dir" "$event"
   check "$event: it answers" "$(is "$status" 0)"
   check "$event: it prints check" "$(is "$out" check)"
   check "$event: it names why" "$(contains "$err" "^dispatch-modules mode: check: this $event run is no pull request, ")"
 done
-check "and neither fetches anything" "$(is "$(holds "$dir" "$registry")" false)"
+check "and neither leaves the checkout any deeper" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
 
-echo "case: a pull_request whose first parent cannot be fetched fails and names it"
-dir=$(checkout pr-list)
-git -C "$dir" remote set-url origin "file://$work/gone.git"
+echo "case: a pull_request in a checkout one commit deep, which the history step did not reach, is refused"
+dir=$(shallow_checkout pr-list)
+check "the checkout holds no first parent of the merge" "$(is "$(holds "$dir" "$registry")" false)"
 choose "$dir" pull_request
 check "it exits 2" "$(is "$status" 2)"
 check "it prints no check" "$(is "$out" "")"
-check "it names the commit whose first parent it could not fetch, and what is unknown" \
-  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::the fetch of $list_merge, the commit this pull_request run checked out, with its first parent failed, so whether the change is a move, or changes $config or $list, is unknown\$")"
-check "it prints git's message" "$(contains "$err" 'fatal: ')"
+check "it names the commit whose first parent it cannot read, what is unknown, and the step that fetches the history" \
+  "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$list_merge, the commit this pull_request run checked out, has no first parent this checkout can read, so whether the change is a move, or changes $config or $list, is unknown: a job of ci.yaml runs .github/scripts/fetch-main-history.sh after its checkout, which fetches HEAD's whole history\$")"
+check "it fetches nothing to settle it: the first parent is still not in the checkout" \
+  "$(is "$(holds "$dir" "$registry")" false)"
+check "and leaves the checkout one commit deep" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
 dir=$(checkout root)
 choose "$dir" pull_request
 check "at a commit with no first parent it exits 2 too" "$(is "$status" 2)"
@@ -275,18 +308,27 @@ check "and prints no check" "$(is "$out" "")"
 check "and names the commit" \
   "$(contains "$err" "^::error file=.github/scripts/dispatch-modules-mode.sh::$root, the commit this pull_request run checked out, has no first parent this checkout can read, ")"
 
-echo "case: a run with no base and no event runs check, on a change a pull request would hold to check --exact"
+echo "case: the script reads the checkout alone, with nothing of its origin"
 dir=$(checkout pr-list)
+git -C "$dir" remote set-url origin "file://$work/gone.git"
+choose "$dir" pull_request
+check "it answers with its origin gone" "$(is "$status" 0)"
+check "it prints check --exact, as it does with the origin in reach" "$(is "$out" 'check --exact')"
+check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
+
+echo "case: a run with no base and no event runs check, on a change a pull request would hold to check --exact"
+dir=$(shallow_checkout pr-list)
 CI_COMPARISON_KIND=none choose "$dir" ''
 check "it answers" "$(is "$status" 0)"
 check "it prints check" "$(is "$out" check)"
 check "it names why" \
   "$(contains "$err" "^dispatch-modules mode: check: this run has no base (CI_COMPARISON_KIND=none), so it reads no change against one and no event\$")"
 check "it raises no error" "$(is "$(contains "$err" '::error')" false)"
-check "it fetches nothing: the merge's first parent is not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
+check "it reads no history: the checkout the history step did not reach is one commit deep" \
+  "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
 
 echo "case: with no base an event in the environment chooses nothing and fetches nothing"
-dir=$(checkout pr-list)
+dir=$(shallow_checkout pr-list)
 git -C "$dir" remote set-url origin "file://$work/gone.git"
 CI_COMPARISON_KIND=none choose "$dir" pull_request
 check "it answers with its origin gone" "$(is "$status" 0)"
@@ -294,7 +336,7 @@ check "it prints check, not check --exact" "$(is "$out" check)"
 check "the merge's first parent is still not in the checkout" "$(is "$(holds "$dir" "$registry")" false)"
 
 echo "case: CI_COMPARISON_KIND of another value exits 2 and prints no check"
-dir=$(checkout main)
+dir=$(shallow_checkout main)
 for kind in commit '' NONE; do
   CI_COMPARISON_KIND=$kind choose "$dir" merge_group
   check "CI_COMPARISON_KIND='$kind': it exits 2" "$(is "$status" 2)"

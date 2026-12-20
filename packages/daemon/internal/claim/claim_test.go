@@ -503,6 +503,33 @@ func TestATokenGivesItsProject(t *testing.T) {
 	}
 }
 
+// A claim token gives back the key of its issue, the key AgentToken built it from, and a token that
+// names no agent of an issue gives none.
+func TestATokenGivesItsIssue(t *testing.T) {
+	t.Parallel()
+	for token, want := range map[Token]string{
+		"legion-legion-infra-12-implementer-2": "INFRA-12",
+		"legion-acme-acme-1-checker":           "ACME-1",
+		"legion-infra-infra-204-reviewer":      "INFRA-204",
+	} {
+		issue, ok := token.Issue()
+		if !ok || issue != want {
+			t.Errorf("%s.Issue() = %q, %t; want %q", token, issue, ok, want)
+			continue
+		}
+		project, _ := token.Project()
+		_, agent, _ := token.Cut()
+		if built, err := AgentToken(project, issue, agent); err != nil || built != token {
+			t.Errorf("AgentToken(%q, %q, %q) = %q, %v; want %s back", project, issue, agent, built, err, token)
+		}
+	}
+	for _, token := range []Token{ControllerToken("legion"), "legion-acme-acme-1-controller", "legion-acme-acme-1", ""} {
+		if issue, ok := token.Issue(); ok {
+			t.Errorf("%s.Issue() = %q, want none: it names no agent of an issue", token, issue)
+		}
+	}
+}
+
 // The slot of a claim's process is the agent its token ends in, which can be no role, and the
 // controller's name for the controller's token; a token that names neither has no slot.
 func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {

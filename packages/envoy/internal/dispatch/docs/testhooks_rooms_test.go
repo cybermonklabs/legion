@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // The room-counters hook counts each room of a document the service closes, and no close that
@@ -152,7 +153,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
 
 	writeIssueClosed(t, database, "DOC-1", true)
-	service.recheckResidentIssues(store.WithTransactionTracking(context.Background()))
+	service.recheckResidentIssues(poolguard.WithTransactionTracking(context.Background()))
 	requireEnds(t, alice, "the recheck of issue DOC-1's close left alice's browser connected")
 	if counters := requireRoomCounters(t, service, artifactID); counters.RoomCloses == 0 || counters.NotifiedIssueCloses != 0 {
 		t.Fatalf("after the recheck closed alice's room the counters hold %d room closes and %d notified issue closes, want a close and no notification applied",
@@ -173,7 +174,7 @@ func TestRoomCountersCountTheIssueNotificationsTheIssueOpenLaneApplies(t *testin
 	}
 
 	connectWithScope(t, server.URL, artifactID, "alice", "read-write", "before\n")
-	service.recheckResidentIssues(store.WithTransactionTracking(context.Background()))
+	service.recheckResidentIssues(poolguard.WithTransactionTracking(context.Background()))
 	if rechecked := requireRoomCounters(t, service, artifactID).RecheckedIssueCloses; rechecked != 1 {
 		t.Fatalf("after a recheck of a room whose record matches its issue the counters hold %d rechecked issue closes, want the first recheck's 1 alone", rechecked)
 	}

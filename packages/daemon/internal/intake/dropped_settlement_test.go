@@ -207,10 +207,10 @@ func dropConsumer(t *testing.T, logs *lockedBuffer) (context.Context, ConsumerSp
 
 // consumeDropped runs consumeMessage on message under ctx as consumeConsumer does, for the
 // consumer and the context dropConsumer gives: its metadata parsed once and handed on with it,
-// over pool, with no handler.
+// over pool counted as the daemon's own pool is, with no handler.
 func consumeDropped(ctx context.Context, message jetstream.Msg, spec ConsumerSpec, pool store.TxPool, names *issueNames, refused *RecentKeys[string]) bool {
 	metadata, _ := message.Metadata()
-	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: pool, names: names, remade: &remadeFailures{}, refused: refused}
+	run := consumerRun{spec: spec, repositories: capturedRepositories, pool: countedFixturePool(pool), names: names, remade: &remadeFailures{}, refused: refused}
 	return consumeMessage(ctx, message, metadata, run, nil)
 }
 

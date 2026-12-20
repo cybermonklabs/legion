@@ -45,6 +45,41 @@ export async function hidePhoneOptions(page: Page): Promise<void> {
   await expect(page.getByRole("dialog", { name: "Inbox options" })).toHaveCount(0);
 }
 
+/** The Done control (`DoneControl`, `web/src/features/inbox/DoneControls.tsx`) inside `within`:
+ *  the end of the Inbox page's header line from 768 px, the head of a phone's Inbox options
+ *  panel, or the drawer's header line, before its Close. */
+export function doneControl(within: Locator | Page): Locator {
+  return within.locator("[data-done-control]");
+}
+
+/** Presses the Done control inside `within` - the page, or the Inbox drawer - as a reader does:
+ *  into Done (`shows: "done"`) or back to the Inbox from it (`"inbox"`). The control has to stand
+ *  the other way first, so a press that would toggle the view a row did not expect fails here,
+ *  and the press is waited for: the control pressed or let go, and on a phone's page, where the
+ *  control leads the Inbox options panel this opens first and shuts after, the bar named for the
+ *  view (`PhoneInboxBar`). */
+export async function pressDone(
+  page: Page,
+  shows: "done" | "inbox",
+  within: Locator | Page = page
+): Promise<void> {
+  const phonePage = within === page && isPhone(page);
+  if (phonePage) await showPhoneOptions(page);
+  const control = doneControl(
+    phonePage ? page.getByRole("dialog", { name: "Inbox options" }) : within
+  );
+  await expect(control).toHaveAttribute("aria-pressed", shows === "done" ? "false" : "true");
+  await control.click();
+  if (!phonePage) {
+    await expect(control).toHaveAttribute("aria-pressed", shows === "done" ? "true" : "false");
+    return;
+  }
+  await expect(page.locator("[data-inbox-phone-bar] h1")).toHaveText(
+    shows === "done" ? /^Done$/ : /^Inbox\b/
+  );
+  await hidePhoneOptions(page);
+}
+
 /** Opens the page's five filter fields unless they are open already, and hands back the panel
  *  the row's one **Filter** trigger opens. On a phone the row is under Inbox options, which this
  *  opens first (`showPhoneOptions`). */

@@ -129,7 +129,8 @@ func TestTableWritesBiomeJSON(t *testing.T) {
   "head": "2222222222222222222222222222222222222222",
   "runs": {
     "pack": ["100", "101"],
-    "ordinary": []
+    "ordinary": [],
+    "pair": []
   },
   "targets": {
     "//:a": {
@@ -144,14 +145,17 @@ func TestTableWritesBiomeJSON(t *testing.T) {
   "limits": {
     "test-arm64": {
       "ordinary_minutes": null,
+      "pair_minutes": null,
       "setup_minutes": null
     },
     "test-browser": {
       "ordinary_minutes": null,
+      "pair_minutes": null,
       "setup_minutes": null
     },
     "test-x86_64": {
       "ordinary_minutes": null,
+      "pair_minutes": null,
       "setup_minutes": null
     }
   }
@@ -275,6 +279,24 @@ func TestPopulationMustNotExcludeMeasuredTests(t *testing.T) {
 	_, status, _, stderr := f.table("--pack-runs", "100", "--population", filepath.Join(f.dir, "population.txt"))
 	if status != 1 || !strings.Contains(stderr, "//:x") {
 		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+func TestPackRunMayAlsoBoundPairAndOrdinaryLimits(t *testing.T) {
+	f := newFixture(t)
+	f.run(100, candidate, map[string][]result{"bazel-bep-test-arm64-1": {{label: "//:x", seconds: 1}}})
+	f.write("100/jobs.json", `{"jobs":[{"name":"test-arm64 (1)","conclusion":"success","started_at":"2026-12-10T10:00:00Z","completed_at":"2026-12-10T10:30:00Z","steps":[{"name":"Run this leg's ordinary bazel test","started_at":"2026-12-10T10:05:00Z","completed_at":"2026-12-10T10:25:00Z"}]}]}`)
+	got, status, _, stderr := f.table("--pack-runs", "100", "--pair-runs", "100", "--ordinary-runs", "101")
+	if status != 1 || !strings.Contains(stderr, "101") {
+		t.Fatalf("missing ordinary metadata: status %d: %s", status, stderr)
+	}
+	got, status, _, stderr = f.table("--pack-runs", "100", "--pair-runs", "100")
+	if status != 0 {
+		t.Fatalf("status %d: %s", status, stderr)
+	}
+	l := got.Limits["test-arm64"]
+	if l.PairMinutes == nil || *l.PairMinutes != 45 || l.OrdinaryMinutes != nil {
+		t.Fatalf("limits = %+v", l)
 	}
 }
 
@@ -410,6 +432,75 @@ func TestOlderManifestReadsTheJobsThatKeptAnArtifact(t *testing.T) {
 	if status != 0 || !strings.Contains(stderr, "run 100's selection predates the `started` key") ||
 		!strings.Contains(stderr, "test-arm64 started") {
 		t.Fatalf("status %d: %s", status, stderr)
+	}
+}
+
+// A pull request's run whose newest gate record decided that it tests nothing started no test job,
+// whatever its selection's `started` says: its inventory reads clean and empty, with the line that
+// says why; without the gate record the same run owes every leg; the newest attempt's record
+// governs (attempt 10 over attempt 9); and a record of another run, of another attempt than its
+// artifact, of a decision no gate writes, not JSON, or missing from its artifact is refused, so
+// no such record suppresses an owed leg.
+func TestRunWhoseGateTestsNothingStartedNoLeg(t *testing.T) {
+	write := func(t *testing.T, files map[string]string) string {
+		dir := t.TempDir()
+		files["ci-targets/selection.json"] = `{"run_id": "100", "complete": true, "started": ["test-arm64", "test-x86_64"], "legs": {` +
+			`"test-arm64": {"1": {"labels": ["//:x"]}}, "test-x86_64": {"1": {"labels": []}}}}`
+		for name, text := range files {
+			if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, name)), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if text == "" {
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	record := func(decision string) string {
+		return `{"run_id": "100", "run_attempt": "1", "decision": "` + decision + `"}`
+	}
+	attempt := func(n, decision string) string {
+		return `{"run_id": "100", "run_attempt": "` + n + `", "decision": "` + decision + `"}`
+	}
+	for _, decision := range []string{"unapproved", "draft", "held", "stale", "testing-now", "tested-before"} {
+		legs, why, err := startedLegs(write(t, map[string]string{"ci-gate-1/gate.json": record(decision)}), "100")
+		if err != nil || len(legs) != 0 || !strings.Contains(why, "gate decided "+decision+", so it started no test job") {
+			t.Fatalf("%s: legs %v, why %q, err %v", decision, legs, why, err)
+		}
+	}
+	for name, c := range map[string]struct {
+		files map[string]string
+		legs  int
+	}{
+		"test":      {map[string]string{"ci-gate-1/gate.json": record("test")}, 2},
+		"no record": {map[string]string{}, 2},
+		"re-run tested": {map[string]string{"ci-gate-1/gate.json": record("unapproved"),
+			"ci-gate-2/gate.json": attempt("2", "test")}, 2},
+		"newest held": {map[string]string{"ci-gate-9/gate.json": attempt("9", "test"),
+			"ci-gate-10/gate.json": attempt("10", "held")}, 0},
+	} {
+		legs, _, err := startedLegs(write(t, c.files), "100")
+		if err != nil || len(legs) != c.legs {
+			t.Fatalf("%s: legs %v, err %v", name, legs, err)
+		}
+	}
+	for gate, want := range map[string]string{
+		`{"run_id": "101", "run_attempt": "1", "decision": "held"}`: "is no gate record of run 100",
+		// A record of another attempt, or of a decision no gate writes, suppresses no leg.
+		`{"run_id": "100", "run_attempt": "2", "decision": "held"}`: "names attempt 2, not the 1 its artifact does",
+		`{"run_id": "100", "run_attempt": "1", "decision": "tset"}`: `holds the decision "tset", which no gate writes`,
+		`{"run_id": "100", "run_attempt": "1", "decision": ""}`:     `holds the decision "", which no gate writes`,
+		`{`: "ci-gate-1/gate.json", "": "ci-gate-1/gate.json"} {
+		files := map[string]string{"ci-gate-1/gate.json": gate}
+		if gate == "" {
+			files = map[string]string{"ci-gate-1/.keep": ""}
+		}
+		if _, _, err := startedLegs(write(t, files), "100"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("gate %q: err %v, want %q", gate, err, want)
+		}
 	}
 }
 

@@ -5,7 +5,6 @@ package testnats
 import (
 	"fmt"
 	"math"
-	"slices"
 	"testing"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
@@ -19,9 +18,7 @@ const clientKind = "Client"
 
 // Connections is every client connection the server has taken since it last started, open and
 // closed, each once, in the order it took them: the server's own record of its connections, which
-// its monitoring endpoint lists at /connz?state=all, read once that record has settled. The
-// connection the rig's launch made to prime the server's reply prefix (primeReplyPrefix, named
-// primerName) is left out once the record has settled: no test made it.
+// its monitoring endpoint lists at /connz?state=all, read once that record has settled.
 //
 // One read of that listing is no such record just after a client closed a connection. nats-server
 // v2.15.1 takes a closing connection off its list of open ones (closeConnection, client.go 6335)
@@ -46,7 +43,7 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 		t.Fatalf("testnats: the server at %s is stopped, and keeps no record of its connections until it starts again", s.url)
 	}
 	what := fmt.Sprintf("the server at %s to list each client connection it took exactly once, open or closed", s.url)
-	connections := testwait.Until(t, what, func() (connectionRecord, bool) {
+	return testwait.Until(t, what, func() (connectionRecord, bool) {
 		taken := takenConnections(t, srv)
 		connz, err := srv.Connz(&natsserver.ConnzOptions{State: natsserver.ConnAll, Limit: math.MaxInt})
 		if err != nil {
@@ -66,7 +63,6 @@ func (s *Server) Connections(t *testing.T) []*natsserver.ConnInfo {
 			takenConnections(t, srv) == taken
 		return record, settled
 	}).connections
-	return slices.DeleteFunc(connections, func(connection *natsserver.ConnInfo) bool { return connection.Name == primerName })
 }
 
 // takenConnections is how many client connections srv has accepted since it started (varz's

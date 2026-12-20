@@ -59,6 +59,7 @@ func captureNames(t *testing.T) (names, files []string) {
 // five store tables' names, and nothing else. The test names each name of the class the list lacks,
 // each entry that is not of the class, and each name more than one entry holds.
 func TestLeftSettingsHoldsEveryParameterOfTheClass(t *testing.T) {
+	t.Parallel()
 	names, files := captureNames(t)
 	want := map[string]bool{"role": true}
 	for _, name := range names {
@@ -232,6 +233,7 @@ func openingFaults(opening string, read, capable bool) []string {
 // the form the list names and with the list's value for that opening, and no other name.
 // Capable forms stop the inherited timer first (openingFaults).
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
+	t.Parallel()
 	for _, opening := range openingForms {
 		t.Run(opening.name, func(t *testing.T) {
 			for _, fault := range openingFaults(opening.text, opening.read, opening.capable) {

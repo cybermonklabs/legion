@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { join, resolve } from "node:path"
+import { join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { renderSessionAnswers } from "@legion/envoy-client/session-answers"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
@@ -16,6 +16,7 @@ import { resolveModSocketPath } from "../hooks/mod-protocol"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { COMMAND_WAITING_VARIABLE } from "../src/user-turn-router"
 import { modSocketScratch } from "./mod-socket-scratch"
+import { buildPlugin } from "./plugin-build"
 import {
   exerciseRealTakeRetention,
   expectReference,
@@ -43,8 +44,8 @@ import { recordedTakes } from "./recorded-takes"
 // The session has an isolated HOME and CLAUDE_CONFIG_DIR, and one stand-in is both its Messages
 // endpoint (`ANTHROPIC_BASE_URL`) and Dispatch (`DISPATCH_URL`), whose
 // answers route serves a list each case changes between moments. LEGION_TEST_CLAUDE names the
-// binary: the version the repository's .claude-code-pin pins, which CI installs
-// (.github/actions/install-claude-code). A run without one skips, except on GitHub Actions, where a
+// binary: the version the repository's .claude-code-pin pins, the declared claude tool of
+// bun_test_alone (bazel/tools/defs.bzl). A run without one skips, except on GitHub Actions, where a
 // skip would hide the only run of the check (GITHUB_ACTIONS, not CI: agent harnesses on the devbox
 // export CI=true).
 const claude = process.env["LEGION_TEST_CLAUDE"]
@@ -68,17 +69,12 @@ const binary = (): string => {
   return claude
 }
 
-const packageRoot = resolve(import.meta.dir, "..")
 const releasedPlugin = process.env["LEGION_TEST_CLAUDE_PLUGIN_DIR"]
 const plugin = temporaryDirectory("claude-reference-plugin")
 const makeRoot = temporaryDirectories("claude-reference")
 beforeAll(() => {
   if (skipped || releasedPlugin !== undefined) return
-  const build = Bun.spawnSync([process.execPath, "scripts/build.ts", "--out", plugin], {
-    cwd: packageRoot,
-    stderr: "pipe",
-  })
-  if (build.exitCode !== 0) throw new Error(`plugin build failed: ${build.stderr.toString()}`)
+  buildPlugin(plugin)
 })
 /** What a case waits for at most: a process's exit, or a turn's result line. */
 const WAIT_MS = 60_000

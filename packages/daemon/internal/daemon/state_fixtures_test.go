@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -39,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // updateStateFixtures is this package's `-update` flag: it writes the state fixtures the test
@@ -299,7 +301,7 @@ func (s *seeding) served(c composition) []byte {
 	records := projectRecords{Store: s.records, project: cfg.Project}
 	engineCfg := engineConfig(cfg, "", nil)
 	engineCfg.Clock = clock.Now
-	admission := workflowAdmission(records, workflow.New(records, engineCfg, log), cfg, clock.Now, log)
+	admission := workflowAdmission(records, workflow.New(records, engineCfg, log, workflowtest.Core), cfg, clock.Now, log)
 	// A daemon with a workflow serves its own run as `daemon.stateRun` (workflowRuntime.stateRun),
 	// here stateTestRun; one with no `dispatch_url` runs no workflow, publishes no state event and
 	// serves no run, as the boot decides it (openWorkflow).
@@ -417,7 +419,7 @@ func newSeeding(t *testing.T) *seeding {
 // in runs write in one transaction of the store, as the workflow's own writes run (store.Transact).
 func (s *seeding) in(what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	s.t.Helper()
-	if err := store.Transact(s.ctx, s.st.Pool(), write); err != nil {
+	if err := store.Transact(pg.InClass(s.ctx, pg.ClassFacts), s.st.Pool(), write); err != nil {
 		s.t.Fatalf("seed %s: %v", what, err)
 	}
 }

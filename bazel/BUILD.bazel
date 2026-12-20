@@ -47,6 +47,7 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "coverage-list.py",
+        "testdata/coverage-list/graphs.sh",
         "//.github/scripts:leg_selection.py",
         "//.github/scripts:test-lib.sh",
         "//.github/scripts:workflow_expressions.py",
@@ -61,6 +62,7 @@ harness_test(
     src = "cache-fill.test.sh",
     data = [
         "cache-fill.sh",
+        "//.github/scripts:ci-targets/targets.py",
         "//.github/scripts:test-lib.sh",
     ],
 )
@@ -86,6 +88,20 @@ harness_test(
     data = [
         "bazel_patterns.py",
         "test-inventory.sh",
+        "//.github/scripts:test-lib.sh",
+    ],
+)
+
+# Job test-arm64: change-base.sh, the reader of change_base.bzl's repository, over scratch
+# repositories: the bytes of each kind of file at a commit, nothing for a path it lacks, each file
+# below a directory's path, a path held as no file or no directory refused, a commit a shallow
+# clone lacks fetched from its origin with nothing of the clone's written, and a commit no one
+# holds refused.
+harness_test(
+    name = "change_base_test",
+    src = "change-base.test.sh",
+    data = [
+        "change-base.sh",
         "//.github/scripts:test-lib.sh",
     ],
 )

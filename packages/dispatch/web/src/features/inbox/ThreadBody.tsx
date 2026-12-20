@@ -82,7 +82,7 @@ import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRe
 import { AskCard } from "./AskCard";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
-import { threadOwner } from "./list-row";
+import { threadDocument, threadOwner } from "./list-row";
 import { ThreadOn } from "./ThreadOn";
 
 /** One message of a thread, whatever route it was read from. A flattened view model, so the two
@@ -641,7 +641,7 @@ function AskThreadBody({
         ask={read.data.ask}
         initialThread={read.data}
         key={read.data.ask.id}
-        owner={thread.document}
+        owner={threadDocument(thread)}
         thread="inline"
         threadOn={threadOwner(thread)}
         unread={unreadWrites(thread, read.data.replies ?? [])}

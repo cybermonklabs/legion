@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -37,7 +38,7 @@ import (
 
 // Binary paths are rootpaths from the target's data, not programs from PATH.
 var (
-	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.3")
+	serverPath  = flag.String("nats-server", "", "Bazel data path of nats-server 2.15.4")
 	infraPath   = flag.String("envoy-infra", "", "Bazel data path of envoy-infra")
 	calloutPath = flag.String("calloutd", "", "Bazel data path of calloutd")
 )
@@ -95,9 +96,13 @@ type hub struct {
 	tokens   map[string]string
 	urls     []string
 	monitors []string
-	members  []*cmdtest.Process
-	callout  *cmdtest.Process
-	http     *http.Client
+	// confs are the members' configuration files, member i's at i, which a case rewrites before it
+	// sends the member its reload signal.
+	confs   []string
+	members []*cmdtest.Process
+	callout *cmdtest.Process
+	http    *http.Client
+	ctx     context.Context
 }
 
 // newHub writes the cluster's keys, users and configurations into its own temporary directory.
@@ -105,8 +110,8 @@ type hub struct {
 // bind lost after LoopbackPorts returns retries the whole start on fresh ports and a fresh host.
 func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 	t.Helper()
-	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}}
-	h.http = &http.Client{Transport: &http.Transport{}, Timeout: 2 * time.Second}
+	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
+	h.http = &http.Client{Transport: &http.Transport{}}
 	t.Cleanup(h.http.CloseIdleConnections)
 	keys, err := testnats.MakeCalloutKeys()
 	require.NoError(t, err)
@@ -163,7 +168,7 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 		if err != nil {
 			return err
 		}
-		h.urls, h.monitors, h.members = nil, nil, nil
+		h.urls, h.monitors, h.confs, h.members = nil, nil, nil, nil
 		address := func(port int) string { return net.JoinHostPort(host, strconv.Itoa(port)) }
 		var routes []string
 		for i := range 3 {
@@ -187,6 +192,7 @@ cluster {
 				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), testnats.CalloutAuthorization(keys, users...))
 			path := filepath.Join(dir, "nats.conf")
 			require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
+			h.confs = append(h.confs, path)
 			h.urls = append(h.urls, "nats://"+address(ports[3*i]))
 			h.monitors = append(h.monitors, "http://"+address(ports[3*i+2]))
 			cmd := exec.Command(bin.server, "-c", path)
@@ -195,27 +201,26 @@ cluster {
 			h.members = append(h.members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
 		}
 		var failure error
-		ready := testwait.Holds(30*time.Second, testwait.Poll, func() bool {
-			all := true
+		testwait.Until(t, "every member to log that its server is ready", func() (string, bool) {
+			ready := 0
 			for _, p := range h.members {
 				out := p.Output.String()
 				if strings.Contains(out, "address already in use") {
 					failure = errors.New(out)
-					return true
+					return "", true
 				}
 				select {
 				case <-p.Exited:
 					failure = fmt.Errorf("member exited before ready:\n%s", out)
-					return true
+					return "", true
 				default:
 				}
-				all = all && strings.Contains(out, "Server is ready")
+				if strings.Contains(out, "Server is ready") {
+					ready++
+				}
 			}
-			return all
+			return fmt.Sprintf("%d of %d members ready", ready, len(h.members)), ready == len(h.members)
 		})
-		if !ready {
-			failure = errors.New("members did not become ready within 30 seconds")
-		}
 		if failure != nil {
 			for _, p := range h.members {
 				_ = p.Cmd.Process.Kill()
@@ -283,7 +288,11 @@ func (h *hub) stopCallout(t *testing.T) {
 
 // monitor reads a member's loopback-only HTTP monitoring endpoint without an environment proxy.
 func (h *hub) monitor(i int, path string, into any) error {
-	response, err := h.http.Get(h.monitors[i] + path)
+	request, err := http.NewRequestWithContext(h.ctx, http.MethodGet, h.monitors[i]+path, nil)
+	if err != nil {
+		return err
+	}
+	response, err := h.http.Do(request)
 	if err != nil {
 		return err
 	}
@@ -294,15 +303,30 @@ func (h *hub) monitor(i int, path string, into any) error {
 	return json.NewDecoder(response.Body).Decode(into)
 }
 
-func (h *hub) routed(i int) (map[string]bool, error) {
+// route is one route connection of a member's /routez, with the fields this fixture reads.
+// Account names the account nats-server pins the route to, empty for a route of the pool, and
+// Subjects come only with ?subs=1.
+type route struct {
+	Rid        uint64    `json:"rid"`
+	RemoteName string    `json:"remote_name"`
+	Account    string    `json:"account"`
+	Start      time.Time `json:"start"`
+	Subjects   []string  `json:"subscriptions_list"`
+}
+
+// routes reads member i's route connections from /routez with query.
+func (h *hub) routes(i int, query string) ([]route, error) {
 	var info struct {
-		Routes []struct {
-			Subjects []string `json:"subscriptions_list"`
-		} `json:"routes"`
+		Routes []route `json:"routes"`
 	}
-	err := h.monitor(i, "/routez?subs=1", &info)
+	err := h.monitor(i, "/routez"+query, &info)
+	return info.Routes, err
+}
+
+func (h *hub) routed(i int) (map[string]bool, error) {
+	routes, err := h.routes(i, "?subs=1")
 	subjects := map[string]bool{}
-	for _, route := range info.Routes {
+	for _, route := range routes {
 		for _, subject := range route.Subjects {
 			subjects[subject] = true
 		}
@@ -314,10 +338,10 @@ func (h *hub) routed(i int) (map[string]bool, error) {
 // primes the per-member JetStream reply wildcards and waits for those wildcards to reach every
 // route, and then waits until the leader places a three-copy stream while every route stays as it
 // was. The leader places copies only on members whose JetStream configuration and statistics it
-// holds, which reach it in each member's STATSZ and which /jsz does not show. nats-server v2.15.1
-// also forgets both when the first route connection to a peer registers (server/route.go:2368-2389),
-// as each reconnect after a duplicate route does in a cluster's first seconds; until the peer's
-// next STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
+// holds, which reach it in each member's STATSZ and which /jsz does not show. A member also forgets
+// both when it registers the first route of a peer's pool (internal/topology's IsPeerOffline), as
+// each reconnect after a duplicate route does in a cluster's first seconds; until the peer's next
+// STATSZ a create of a declared store fails "no suitable peers for placement, peer offline"
 // (internal/testnats's statisticsHeld, required by Cluster.AwaitReady).
 func (h *hub) awaitCluster(t *testing.T) {
 	t.Helper()
@@ -352,10 +376,9 @@ func (h *hub) awaitCluster(t *testing.T) {
 	})
 	for i, server := range h.urls {
 		p := h.connect(t, user("admin"), server)
+		reads := testnats.NewReadLimit()
 		testwait.Until(t, fmt.Sprintf("JetStream answers through member %d", i+1), func() (string, bool) {
-			ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-			defer cancel()
-			msg, err := p.conn.RequestWithContext(ctx, jsAPI+"INFO", nil)
+			msg, err := h.request(reads, p.conn, jsAPI+"INFO", nil)
 			if err != nil {
 				return err.Error(), false
 			}
@@ -407,10 +430,9 @@ func (h *hub) awaitCluster(t *testing.T) {
 		Name: placement, Subjects: []string{"realhub.placement"}, Storage: nats.FileStorage, Replicas: 3,
 	})
 	require.NoError(t, err)
+	reads := testnats.NewReadLimit()
 	request := func(subject string, body []byte) string {
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
-		defer cancel()
-		msg, err := admin.conn.RequestWithContext(ctx, subject, body)
+		msg, err := h.request(reads, admin.conn, subject, body)
 		if err != nil {
 			return err.Error()
 		}
@@ -449,22 +471,17 @@ const routeSettle = 2 * time.Second
 
 // routeSet is every member's route connections, each as member, route id and peer, sorted, and
 // whether they are settled: each member routes to both of its peers, and each route started at
-// least routeSettle ago. A route that registers again resets the peer's record on its member.
+// least routeSettle ago. The first route of a peer's pool that registers again resets the peer's
+// record on its member (internal/topology's IsPeerOffline).
 func (h *hub) routeSet() (string, bool, error) {
 	var set []string
 	for i := range h.monitors {
-		var info struct {
-			Routes []struct {
-				Rid        uint64    `json:"rid"`
-				RemoteName string    `json:"remote_name"`
-				Start      time.Time `json:"start"`
-			} `json:"routes"`
-		}
-		if err := h.monitor(i, "/routez", &info); err != nil {
+		routes, err := h.routes(i, "")
+		if err != nil {
 			return "", false, err
 		}
 		peers := map[string]bool{}
-		for _, route := range info.Routes {
+		for _, route := range routes {
 			if age := time.Since(route.Start); age < routeSettle {
 				return fmt.Sprintf("member %d's route %d to %s started %s ago", i+1, route.Rid, route.RemoteName, age.Round(time.Millisecond)), false, nil
 			}
@@ -477,6 +494,70 @@ func (h *hub) routeSet() (string, bool, error) {
 	}
 	slices.Sort(set)
 	return strings.Join(set, " "), true, nil
+}
+
+// request sends one JetStream API request, bounded as testnats.ReadWithin bounds a read: only the
+// meta leader answers some requests, so one sent across a leader change gets no answer, and its
+// caller, inside testwait.Until, sends it again under the longer wait the ReadLimit has grown to.
+// The placement probe's create and delete go through it too, and were sent again on a lost answer
+// before: a create of the config the server already holds is answered as one, and after a delete
+// the server applied but did not answer, the probe's next round creates the stream again.
+func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
+	return testnats.ReadWithin(h.ctx, reads, func(ctx context.Context) (*nats.Msg, error) {
+		return conn.RequestWithContext(ctx, subject, body)
+	})
+}
+
+// reloadPoolSize rewrites member i's cluster block with a route pool of size connections, sends
+// the member its reload signal, and returns once each other member holds size pooled routes to it,
+// none of them one it held before. A member whose pool size changes closes each of its pooled
+// routes and dials them again (server/reload.go:3544-3570 of v2.15.4), and each peer registers the
+// first of them anew (internal/topology's IsPeerOffline). Each other member, not only one, so that
+// a request through any member reaches the meta leader and its answer comes back over routes in
+// place. A pooled route is one /routez names with member i's server name and no account, which
+// leaves out the route nats-server pins to the system account beside the pool
+// (server/opts.go:6276-6291). A member can hold none before the reload: a duplicate route closed in
+// the cluster's first second empties its pool until the peer dials again, behind a placement probe
+// that passed (awaitCluster).
+func (h *hub) reloadPoolSize(t *testing.T, i, size int) {
+	t.Helper()
+	pooled := func(member int) ([]uint64, error) {
+		routes, err := h.routes(member, "")
+		var rids []uint64
+		for _, route := range routes {
+			if route.RemoteName == fmt.Sprintf("n%d", i+1) && route.Account == "" {
+				rids = append(rids, route.Rid)
+			}
+		}
+		return rids, err
+	}
+	before := map[int][]uint64{}
+	for member := range h.monitors {
+		if member == i {
+			continue
+		}
+		rids, err := pooled(member)
+		require.NoError(t, err)
+		before[member] = rids
+	}
+	held, err := os.ReadFile(h.confs[i])
+	require.NoError(t, err)
+	conf := strings.Replace(string(held), "cluster {\n", fmt.Sprintf("cluster {\n  pool_size: %d\n", size), 1)
+	require.NotEqual(t, string(held), conf, "member n%d's configuration holds no cluster block", i+1)
+	require.NoError(t, os.WriteFile(h.confs[i], []byte(conf), 0o600))
+	t.Logf("$ kill -HUP <member n%d>, its cluster block now naming pool_size: %d", i+1, size)
+	require.NoError(t, h.members[i].Cmd.Process.Signal(syscall.SIGHUP))
+	h.members[i].WaitForOutput(t, "Reloaded server configuration")
+	for member := range before {
+		testwait.Until(t, fmt.Sprintf("member n%d's %d pooled routes to n%d registered again", member+1, size, i+1), func() (string, bool) {
+			rids, err := pooled(member)
+			if err != nil {
+				return err.Error(), false
+			}
+			again := len(rids) == size && !slices.ContainsFunc(rids, func(rid uint64) bool { return slices.Contains(before[member], rid) })
+			return fmt.Sprintf("pooled routes %v, %v before the reload", rids, before[member]), again
+		})
+	}
 }
 
 // probe observes asynchronous errors on its connection, not just request timeouts.
@@ -503,7 +584,7 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 	case "revisions":
 		p.inbox = revisionsInbox
 	}
-	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()), nats.NoReconnect(), nats.Timeout(2 * time.Second),
+	opts := []nats.Option{nats.Name(t.Name() + "/" + id.String()),
 		nats.CustomInboxPrefix(p.inbox), nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) { p.errors <- err })}
 	if id.seeded {
 		option, err := nats.NkeyOptionFromSeed(h.seeds[id.name])
@@ -515,7 +596,7 @@ func (h *hub) connect(t *testing.T, id identity, server string) *probe {
 		opts = append(opts, nats.UserInfo(natscred.ServiceUser, strings.TrimSpace(string(token))))
 	}
 	var err error
-	p.conn, err = nats.Connect(server, opts...)
+	p.conn, err = testnats.ConnectSeed(t, server, "", opts...)
 	require.NoError(t, err, "connect as %s with inbox %s", id, p.inbox)
 	t.Cleanup(p.conn.Close)
 	t.Logf("$ NATS connect %s as %s, inbox %s", server, id, p.inbox)
@@ -569,7 +650,7 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	sub, err := p.conn.ChanSubscribe(inbox, replies)
 	require.NoError(t, err)
 	defer sub.Unsubscribe()
-	require.NoError(t, p.conn.Flush())
+	require.NoError(t, p.conn.FlushWithContext(testnats.Context(t)))
 	data := body(t, value)
 	t.Logf("$ NATS request as %s, inbox %s: %s %s", p.id, p.inbox, subject, data)
 	require.NoError(t, p.conn.PublishRequest(subject, inbox, data))
@@ -583,7 +664,7 @@ func (p *probe) refused(t *testing.T, subject string, value any) {
 	case <-testwait.Context(t).Done():
 		t.Fatal("no asynchronous permission violation was observed; a timeout proves no refusal")
 	}
-	require.NoError(t, p.conn.Flush())
+	require.NoError(t, p.conn.FlushWithContext(testnats.Context(t)))
 	select {
 	case msg := <-replies:
 		t.Fatalf("refused request also received a reply: %s", msg.Data)

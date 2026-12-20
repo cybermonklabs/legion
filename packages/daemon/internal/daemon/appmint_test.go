@@ -385,7 +385,7 @@ func bootAndMintTheReviewSet(t *testing.T) {
 			if record := bootLine(t, logged.String()); record["project"] != cfg.Project || record["one_app_for_both_roles"] != tc.oneApp {
 				t.Errorf("the boot line = %v, want project %s and one_app_for_both_roles %t", record, cfg.Project, tc.oneApp)
 			}
-			if _, err := tokens.Token(context.Background(), appauth.Review, "acme"); err != nil {
+			if _, err := tokens.Token(context.Background(), appauth.Review, "acme", []string{"legion"}); err != nil {
 				t.Fatalf("mint the review role's lease on acme: %v", err)
 			}
 			mu.Lock()
@@ -438,11 +438,11 @@ type refusingMints struct {
 // leaseAskedLine is the message of the line refusingMints writes for each lease it is asked for.
 const leaseAskedLine = "test: the token source was asked for a lease"
 
-func (m *refusingMints) Token(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (m *refusingMints) Token(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return m.refuse(role, owner)
 }
 
-func (m *refusingMints) ReadToken(_ context.Context, role appauth.AppRole, owner string) (appauth.Lease, error) {
+func (m *refusingMints) ReadToken(_ context.Context, role appauth.AppRole, owner string, _ []string) (appauth.Lease, error) {
 	return m.refuse(role, owner)
 }
 

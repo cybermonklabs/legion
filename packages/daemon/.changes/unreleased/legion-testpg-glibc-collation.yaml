@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    The worker image's `legion-testpg` makes the pod's test Postgres with glibc's `en_US.UTF-8` collation (`--locale-provider=libc --locale=en_US.UTF-8`) rather than ICU's `en-US`, and the image now generates that locale. It is the collation the deployment's databases (Cloud SQL's default `en_US.UTF8`) and CI's Postgres sort text in: glibc passes over a hyphen and other punctuation at the first levels, where ICU compares it, so a test of the database's order of two ids, such as `fix-ui` and `fixture`, read another order in a pod than in CI or in production.
+time: 2026-12-18T01:32:55Z
+custom:
+    Issue: INFRA-7852

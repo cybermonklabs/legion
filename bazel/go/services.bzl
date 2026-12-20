@@ -1,9 +1,9 @@
 """The servers a test target may start before its tests, the variables each gives the test, and
 the files it adds to the test's data for them.
 
-Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test and
-bazel/sh/defs.bzl's harness_test and deadline_test, which wrap their test in a rules_itest
-service_test.
+Every test macro that takes `services` reads this one table: bazel/go/defs.bzl's go_test,
+bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun_test, which wrap
+their test in a rules_itest service_test.
 """
 
 # The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
@@ -40,6 +40,17 @@ SERVICES = {
         },
         data = [],
     ),
+    # The postgres service's server for Bun clients (//bazel/postgres:server_bun): the same three
+    # variables, its verifier at 4,096 SCRAM iterations, which Bun's SQL client requires.
+    "postgres_bun": struct(
+        label = "//bazel/postgres:server_bun",
+        env = {
+            "BROKER_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_bun",
+            "DISPATCH_TEST_DATABASE_URL": _POSTGRES_URL % "//bazel/postgres:server_bun",
+            "LEGION_TEST_PG_DSN": _POSTGRES_URL % "//bazel/postgres:server_bun",
+        },
+        data = [],
+    ),
     "postgres_pg_stat": struct(
         label = "//bazel/postgres:server_pg_stat",
         env = {
@@ -47,12 +58,11 @@ SERVICES = {
         },
         data = [],
     ),
-    # nats-server 2.15.1 with no JetStream and no users, as CI's jobs ran their NATS service for the
+    # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
-    # (JOB_URLS). Those suites (pi-legion's, envoy-client's) are its users: they move onto it in
-    # their own change (#9792, INFRA-6469), which drops the job's NATS service for them; until then
-    # only //bazel/nats:server_test names it.
+    # (JOB_URLS). //bazel/nats:server_test and //bazel/bun:service_test check what a test that names
+    # it sees.
     "nats": struct(
         label = "//bazel/nats:server",
         env = {
@@ -61,7 +71,7 @@ SERVICES = {
         },
         data = [],
     ),
-    # nats-server 2.15.3 with JetStream and no users (bazel/nats/nats_server.sh): the pool of the
+    # nats-server 2.15.4 with JetStream and no users (bazel/nats/nats_server.sh): the pool of the
     # daemon's NATS fixture (packages/daemon/internal/testnats), which empties the server these two
     # variables name for each test and holds it for one test at a time. For a target whose tests
     # take it one at a time.
@@ -110,13 +120,15 @@ def without(tags, dropped):
             kept.append(tag)
     return kept
 
-# The URLs of the servers a CI job runs. No configuration passes them to every test: the Go, shell
-# and Bun macros add them to a test's env_inherit, every one for an external test and those of its
-# job_services for a service owner (job_service_urls), so a test whose result may be reused reads
-# no job's server.
+# The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
+# (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
+# together. No configuration passes them to every test: the Go, shell and Bun macros add them to a
+# test's env_inherit, every one for an external test and those of its job_services for a service
+# owner (job_service_urls), so a test whose result may be reused reads no job's server.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
+    "DISPATCH_TEST_SLOTS_DIR",
     "LEGION_E2E_PG_DSN",
     "LEGION_TEST_NATS_MONITOR_URL",
     "LEGION_TEST_NATS_URL",
@@ -185,12 +197,10 @@ def service_test_tags(tags, job_services):
     One exception: an owner tagged no-sandbox keeps it, and stays external whatever cacheable
     says, since its tests write outside the sandbox's writable paths. svcinit holds each port it
     assigned until the server binds it (bazel/patches' rules_itest-hold-service-ports.patch), so its
-    servers on the host's loopback collide with no other test's. Its one user is
-    //packages/daemon/internal/daemon:daemon_step_models_chain_test, whose chain builds cmd/legion
-    with the host's go from the checkout (live_agent_proof_test.go) and runs the host's Claude Code
-    under the runner's HOME. The unit that converts the daemon's live tests removes it: a prebuilt
-    //packages/daemon/cmd/legion named in LEGION_TEST_BUILD_LEGION, then the checkout read and the
-    go that reaches the network, after which the test runs in the sandbox and this exception goes."""
+    servers on the host's loopback collide with no other test's. It is for a test whose servers
+    are its own while it still builds or runs host programs from the checkout (a chain that builds
+    a binary with the host's go, or runs the host's Claude Code under the runner's HOME): once
+    those reads are declared inputs, the test drops no-sandbox and runs in the sandbox."""
     kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
     if "no-sandbox" in tags:
         kept = kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]

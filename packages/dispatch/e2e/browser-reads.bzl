@@ -8,12 +8,14 @@
 # `new URL("<path>", import.meta.url)`; a read through a computed path (layout-check.ts's fonts,
 # served-addresses.e2e.ts's scripts, paint-probes.ts's sources) is listed here by hand.
 E2E_READS = {
+    "e2e/agent-codex-kinds.e2e.ts": ["//packages/claude-envoy:reads_dispatch"],
     "e2e/ask-header-rows.ts": ["web/src/styles.css"],
     "e2e/broker-approval.e2e.ts": [
         "e2e/broker-signin-client-secret",
         "e2e/run-broker.sh",
         "//packages/envoy/scripts:lib/pg-url.sh",
     ],
+    "e2e/chromium-network.ts": ["e2e/chromium-netlink.c"],
     "e2e/disk-stall.ts": ["e2e/fsync-stall.c"],
     "e2e/dispatch-cli.ts": ["//packages/envoy-client:dispatch_cli"],
     "e2e/fake-github-oauth.ts": ["e2e/testdata/github-provider/**"],

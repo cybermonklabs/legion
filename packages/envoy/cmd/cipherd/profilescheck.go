@@ -449,9 +449,10 @@ func kindReport(k *proxyrules.Kind) *entryReport {
 
 // profileReport is every field of p, a profile of profiles, as the report writes it, in
 // policy.ParseProfiles' form: a source written out, accounts lowercased and sorted, repositories
-// sorted, a value's default written out, so that two spellings of one profile report alike. Its
-// proxy block is its dpop block, or, in an old file DecodeProfiles read, the proxy block the kinds
-// replaced (policy.Profiles.LegacyProxy).
+// sorted, or the project form in the file's own word (policy.RepositoriesProject), a value's
+// default written out, so that two spellings of one profile report alike. Its proxy block is its
+// dpop block, or, in an old file DecodeProfiles read, the proxy block the kinds replaced
+// (policy.Profiles.LegacyProxy).
 func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 	maxGrant := sourcesWord
 	if p.MaxGrant != 0 {
@@ -475,9 +476,13 @@ func profileReport(profiles policy.Profiles, p *policy.Profile) *entryReport {
 		if b.Value == githubname.ValueApp {
 			operations = defaultAppOperations
 		}
+		repositories := listOr("github.repositories", b.Repositories, everyRepository)
+		if b.ProjectRepositories() {
+			repositories = textField("github.repositories", policy.RepositoriesProject)
+		}
 		github.fields = []reportField{
 			listField("github.accounts", b.Accounts),
-			listOr("github.repositories", b.Repositories, everyRepository),
+			repositories,
 			listField("github.permissions", permissions),
 			textField("github.value", b.Value),
 			textField("github.operations", cmp.Or(b.Operations, operations)),

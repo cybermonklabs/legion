@@ -573,14 +573,15 @@ type artifactClear struct {
 // review the day a gap in that test let one through, where the foreign key refuses the removal
 // instead.
 //
-// Two tables name an artifact that legion-envoy-v36.7.0's removal never met. artifact_deletions
-// (migration 20261210055750) holds a key to artifacts(id) that cascades, so the artifact row's own
-// delete takes its row, though no route of this build writes one. comment_list_marks (migration
-// 20261213074229) holds artifact_id with no key, and its guard refuses every delete of its rows; its
-// artifact_id names a project document whose comment list it marks (comments_one_owner), and the
-// removal never takes a project document (projectDocumentRemovalRefusal) or a document a comment
-// points at (artifactIsUntouched), so no row of it can name the document, as for comment_watermarks
-// beside it.
+// Four tables name an artifact that legion-envoy-v36.7.0's removal never met. artifact_deletions
+// (migration 20261210055750) holds a key to artifacts(id) that cascades, and so do
+// doc_guarded_ranges and doc_refused_clients (migration 20261209061329), so the artifact row's own
+// delete takes their rows, though no route of this build writes an artifact_deletions row.
+// comment_list_marks (migration 20261213074229) holds artifact_id with no key, and its guard
+// refuses every delete of its rows; its artifact_id names a project document whose comment list it
+// marks (comments_one_owner), and the removal never takes a project document
+// (projectDocumentRemovalRefusal) or a document a comment points at (artifactIsUntouched), so no
+// row of it can name the document, as for comment_watermarks beside it.
 //
 // The embedding rows of the document are keyed by its id as text, under no key either: its
 // windows (kind document_block, id `<artifact id>#<suffix>`, refs.WriteDocumentWindows), its

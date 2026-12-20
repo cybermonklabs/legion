@@ -16,6 +16,7 @@ import (
 // inside the process that read it rather than a refusal, which is why LoadRules recovers one; this
 // is the test that says the fixture every other test runs needs no recovery.
 func TestTheFixtureRulesCompile(t *testing.T) {
+	t.Parallel()
 	rules := fixtureRules(t)
 	ids := make([]string, 0, len(rules.detector.Config.Rules))
 	for id := range rules.detector.Config.Rules {
@@ -34,6 +35,7 @@ func TestTheFixtureRulesCompile(t *testing.T) {
 // example machine, the pair on one line and not on two, the word as a word and not inside another,
 // and the word in a record's path by the path rule, whose finding stands before the record's lines.
 func TestTheFixtureRulesMatchWhatTheyAreWrittenFor(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		record Record
@@ -107,6 +109,7 @@ func TestTheFixtureRulesMatchWhatTheyAreWrittenFor(t *testing.T) {
 // a record's Path and never its label, so a record labelled with the vendored file's path and
 // holding no Path, which is what a gh call's body file of that name is, is refused too.
 func TestAPathScopedAllowlistClearsItsPathAlone(t *testing.T) {
+	t.Parallel()
 	const line = "var " + leakguardtest.Word + " = require('./lantern')"
 	rules := fixtureRules(t)
 	if err := rules.Check(bound(t), "the write", Record{Label: leakguardtest.AllowedPath, Text: line, Path: leakguardtest.AllowedPath}); err != nil {
@@ -127,6 +130,7 @@ func TestAPathScopedAllowlistClearsItsPathAlone(t *testing.T) {
 // RuleSet.place reads; and a match the engine begins at the newline before its line is shown on
 // that line.
 func TestRefusalShowsMatchWithinItsBounds(t *testing.T) {
+	t.Parallel()
 	const (
 		host = leakguardtest.RulesHost
 		word = leakguardtest.Word
@@ -229,6 +233,7 @@ func TestRefusalShowsMatchWithinItsBounds(t *testing.T) {
 // "…" between, each cut between two runes, of the label as written or as escaped; and a label of
 // printable text within the bound, `"` and all, is shown as it was written.
 func TestRefusalShowsMatchUnderALabelOnOneBoundedLine(t *testing.T) {
+	t.Parallel()
 	const text = "a host at " + leakguardtest.RulesHost
 	for _, tc := range []struct{ name, label, shown string }{
 		{"a newline", "the gh call's field a\nb", `the gh call's field a\nb`},
@@ -260,6 +265,7 @@ func TestRefusalShowsMatchUnderALabelOnOneBoundedLine(t *testing.T) {
 // a few bytes, and one past the bound by itself. A cut of a label of UTF-8 is UTF-8, and a label
 // of 400 bytes is kept whole.
 func TestACutLabelShowsAsTheWholeLabel(t *testing.T) {
+	t.Parallel()
 	longPath := jsonLabel("", slices.Repeat([]string{jqMember(strings.Repeat("n", 100))}, 12))
 	if len(longPath) <= maxTextShown {
 		t.Fatalf("the long path is %d bytes, want it past %d", len(longPath), maxTextShown)
@@ -299,6 +305,7 @@ func TestACutLabelShowsAsTheWholeLabel(t *testing.T) {
 // findings, where DetectSource would hand the detector's whole run back and report the first
 // record's finding against every later one.
 func TestARecordIsReportedAgainstItselfAlone(t *testing.T) {
+	t.Parallel()
 	pass := fixtureRules(t).newPass(context.Background())
 	for _, record := range []Record{
 		{Label: "the first record", Text: "a host at " + leakguardtest.RulesHost},
@@ -316,6 +323,7 @@ func TestARecordIsReportedAgainstItselfAlone(t *testing.T) {
 // scan loop stops at a context's end and answers no finding, which would otherwise read as a
 // record holding nothing.
 func TestARuleScanThatRanOutOfTimeRefuses(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := fixtureRules(t).scan(ctx, Record{Label: "the title", Text: "a host at " + leakguardtest.RulesHost}, &shownReport{}); err == nil {
@@ -339,6 +347,7 @@ func TestARuleScanThatRanOutOfTimeRefuses(t *testing.T) {
 // a query or a fragment that holds "@github.com", on another host or on this machine, names no
 // repository there, and neither does a file URL.
 func TestRepoFromURL(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ url, want string }{
 		{"https://github.com/invented-org/invented-repo.git", "invented-org/invented-repo"},
 		{"https://github.com/invented-org/invented-repo", "invented-org/invented-repo"},
@@ -371,6 +380,7 @@ func TestRepoFromURL(t *testing.T) {
 // refused exactly as a write that does not. The comment is spelled in two pieces, as the hosts
 // here are, so that no line of this file carries an escape of its own.
 func TestTheInlineAllowCommentIsInert(t *testing.T) {
+	t.Parallel()
 	const escape = "gitleaks" + ":allow"
 	err := fixtureRules(t).Check(bound(t), "the write", Record{
 		Label: "commit 1a2b3c4 message",

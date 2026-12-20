@@ -13,6 +13,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
+import { SESSION_ANSWERS_MARKER } from "@legion/envoy-client/session-answers";
 import { keyedLayer } from "@legion/envoy-client/test/keyed-layer";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { DeliveryAnswer } from "@legion/envoy-client/transport";
@@ -24,6 +25,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
+import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
@@ -47,7 +49,10 @@ export type Cleanup = (() => Promise<void>)[];
 /**
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
- * a case writes none of them.
+ * a case writes none of them, and its extension loader's parse cache starts as the fullest one an
+ * earlier home of the same binary left (omp-parse-cache.ts), so a start parses no extension source
+ * an earlier start parsed. The home leaves its own parse cache for the next once the case's later
+ * cleanup steps, which stop its Oh My Pi, have run.
  *
  * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
  * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
@@ -77,6 +82,11 @@ export async function ompRoot(
     await mkdir(directory, { recursive: true });
   }
   await linkOmpNatives(binary, home);
+  const kept = await keptParseCache(binary);
+  await seedParseCache(kept, home);
+  // After the root's removal in the list, so it runs before it, and after every step a later call
+  // pushes, which stop the home's Oh My Pi.
+  cleanup.push(() => keepParseCache(kept, home));
   return { root, home, workspace, sessions };
 }
 
@@ -525,7 +535,7 @@ export interface StandinProvider {
    * OpenAI Chat Completions under `${base}/openai` (`${base}/openai/chat/completions`), the API
    * of Oh My Pi's OpenRouter and Vercel AI Gateway models, whose compat routing is the only one
    * that carries an `@upstream` pin (`OpenAICompat.openRouterRouting`,
-   * `packages/ai/src/providers/openai-shared.ts:740-759` at the pinned tag). The pane's own
+   * `packages/ai/src/providers/openai-shared.ts:741-760` at the pinned tag). The pane's own
    * gateway answers only Messages requests; a case answers the others from `answer`. */
   readonly api?: "openai-completions";
 }
@@ -747,12 +757,15 @@ const OMP_POOL_THREADS = "4";
 /** The environment `spawnRpc` and `spawnInteractive` start omp with: `home` as HOME, `bin` first
  * on PATH, Bun's transpiler cache off, since omp transpiles each extension it loads and would
  * otherwise keep every one under `home` (408 files in one run of `dispatch-first-omp.test.ts`),
- * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each
- * pool to the machine's CPU count: its natives' Tokio runtime (`TOKIO_WORKER_THREADS`), Rayon's
- * global pool (`RAYON_NUM_THREADS`), the directory walker's workers (`PI_WALK_WORKERS`) and Bun's
- * work pool (`UV_THREADPOOL_SIZE`). One omp on a 288-CPU machine held 1,333 threads, so a suite
- * that runs a few at once passed a 4,096-task limit there at any worker count. With each pool
- * fixed, the threads a test's omp starts are the same on every machine. */
+ * and each of omp's thread pools at `OMP_POOL_THREADS`. Left to itself, omp sizes each pool
+ * from the machine's CPU count: on Linux and macOS its natives' two Tokio runtimes
+ * (`TOKIO_WORKER_THREADS`) take one worker per CPU up to 64 each and Rayon's global pool
+ * (`RAYON_NUM_THREADS`) one per CPU up to 16, the directory walker lists 8 directories at once
+ * on Linux and 4 on macOS, at most one per CPU (`PI_WALK_WORKERS`), and Bun's work pool
+ * (`UV_THREADPOOL_SIZE`) takes one thread per CPU. Before the natives capped their pools, one omp
+ * on a 288-CPU machine held 1,333 threads, so a suite that runs a few at once passed a 4,096-task
+ * limit there at any worker count. With each pool fixed, the threads a test's omp starts are the
+ * same on every machine. */
 function ompEnv(options: { readonly home: string; readonly bin?: string }): Record<string, string> {
   return {
     ...bunCacheOff,
@@ -953,7 +966,7 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`coding-agent/src/session/turn-recovery.ts:2470-2504` and `:3912-3922` at the pinned tag:
+   * (`coding-agent/src/session/turn-recovery.ts:2478-2512` and `:3920-3930` at the pinned tag:
    * committed text is replay-unsafe), so this is the one thing that decides which of the two
    * walks a case proves. */
   readonly text?: string;
@@ -1063,10 +1076,66 @@ export function ownMessages(body: Record<string, unknown>): unknown[] {
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
-/** The newest of a Messages request's own messages (`ownMessages`), as JSON: the message the turn
- *  the request asks for was started on. */
+/** The line pi-envoy writes when it read no list to carry (`sessionAnswersFailureLine`, whose
+ *  reason holds no line break). */
+const ANSWERS_FAILURE_LINE =
+  /^\[Dispatch: people's answers from the last 72 hours could not be read \([^\n]*\); run `dispatch answers`\.\]$/;
+
+/** The sentence a list of people's answers ends with (`SESSION_ANSWERS_REPLACES`,
+ *  packages/pi-envoy/src/session-answers-context.ts), as this file's own bytes. */
+const ANSWERS_LIST_END =
+  "This list replaces every earlier list of people's answers in this conversation, and every earlier line saying the list could not be read: read only the newest one as current.";
+
+/**
+ * Whether `message` is people's answers as pi-envoy appends them after a request's newest message
+ * (`withSessionAnswers`): a user message whose whole text, its string or its text blocks one per
+ * line, is the failure line or a list from its marker (`SESSION_ANSWERS_MARKER`) to its closing
+ * sentence. Any other message, one that only begins like them among them, is a message a turn can
+ * start on.
+ */
+function isPeoplesAnswers(message: unknown): boolean {
+  if (typeof message !== "object" || message === null || !("role" in message)) return false;
+  if (message.role !== "user" || !("content" in message)) return false;
+  const { content } = message;
+  let text: string;
+  if (typeof content === "string") {
+    text = content;
+  } else if (
+    Array.isArray(content) &&
+    content.length > 0 &&
+    content.every(
+      (block) =>
+        typeof block === "object" &&
+        block !== null &&
+        "type" in block &&
+        block.type === "text" &&
+        "text" in block &&
+        typeof block.text === "string"
+    )
+  ) {
+    text = content.map((block: { text: string }) => block.text).join("\n");
+  } else {
+    return false;
+  }
+  return (
+    ANSWERS_FAILURE_LINE.test(text) ||
+    (text.startsWith(SESSION_ANSWERS_MARKER) && text.endsWith(ANSWERS_LIST_END))
+  );
+}
+
+/**
+ * The newest of a Messages request's own messages (`ownMessages`) that is not people's answers
+ * (`isPeoplesAnswers`), as JSON: the message the turn the request asks for was started on.
+ * pi-envoy reads people's answers before every model request and appends the list, or the line
+ * saying it could not be read, after the request's newest message; a read that misses its 800 ms
+ * (`SESSION_ANSWERS_DEADLINE_MS`) puts that line on whatever request it was. In the pr-10206 merge
+ * group's run 50347992983 a stale-ask continuation's request ended with that line, after its
+ * reminder.
+ */
 export function newestMessage(body: Record<string, unknown>): string {
-  return JSON.stringify(ownMessages(body).at(-1) ?? null);
+  return JSON.stringify(
+    ownMessages(body).findLast((message) => !isPeoplesAnswers(message)) ?? null
+  );
 }
 
 /**
