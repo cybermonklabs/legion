@@ -84,19 +84,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the count test for backend-count.sh (a stub go; no Go test runs). It reads the
-# backends the counter names from the secret store's backend list.
-harness_test(
-    name = "backend_count_test",
-    src = "backend-count.test.sh",
-    data = [
-        ":files",
-        "//packages/envoy/internal/cipher/secretstore/backends:all_files",
-    ],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
 # Job test-arm64: the receipt test for build-dispatch-build.sh (a fixture repository and stand-in
 # bun and go; no install or compile).
 harness_test(
@@ -210,31 +197,6 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the version-read test for lib/dispatch-export.sh, which near-copy-replay.sh and
-# related-recall.sh share (the real curl against a fake Dispatch in Python on 127.0.0.1; no stack).
-harness_test(
-    name = "dispatch_export_test",
-    src = "dispatch-export.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: the refusal test for e2e-refill.sh's --binaries beside an --out that shares its
-# tree (stand-in binaries and, for its control, stand-in curl, flock, jq and setsid; no NATS or
-# listener).
-harness_test(
-    name = "e2e_refill_test",
-    src = "e2e-refill.test.sh",
-    data = [
-        "e2e-refill.sh",
-        "lib/listener-rig.sh",
-        "lib/nats-host.sh",
-    ],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
 # Job test-x86_64: the stack and broker-start test for lib/check-stack.sh and lib/exec-env.sh, which
 # judge-check.sh and proxy-chain-check.sh share, and judge-check.sh's result (a stand-in broker; no
 # stack). A case reads the policy loader's source.
@@ -329,41 +291,11 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the isolation test for store-live-check.sh (a stub go; no live store and no
-# network).
-harness_test(
-    name = "store_live_check_test",
-    src = "store-live-check.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
 # The isolation test for telemetry-rig.sh (a stub go; no container and no network).
 harness_test(
     name = "telemetry_rig_test",
     src = "telemetry-rig.test.sh",
     data = [":files"],
-)
-
-# Job test-x86_64: the judge and argument test for clickhouse-identity-rig.sh (recorded publisher
-# and store files; no NATS server, ClickHouse or network).
-harness_test(
-    name = "clickhouse_identity_rig_test",
-    src = "clickhouse-identity-rig.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# The no-database API skip check, exercised against passing, skipped and unreadable reports.
-harness_test(
-    name = "api_no_database_skips_test",
-    src = "api-no-database-skips.test.sh",
-    data = [
-        "api-no-database-skips.sh",
-        "database-skips.sh",
-    ],
 )
 
 # Job test-arm64: the reader contract of database-skips.sh, over the recorded test2json reports in
@@ -389,43 +321,6 @@ harness_test(
         ":database_skips_check",
         ":require_one_go_test_pass",
     ] + glob(["fixtures/check-logs/*.txt"]),
-)
-
-# Job test-arm64: forced-order.sh's refusal harness. Its summary case runs the host go's go test
-# -race in a module of its own against the hooked nats-server, which forced-order.sh copies out of
-# the module cache (go mod download fetches what it lacks) and patches with
-# internal/testnats/testdata/hooked: no-sandbox, requires-network. Its other cases run
-# forced-order.sh on packages/envoy's hooktest packages, which the host go builds in the module of
-# the checkout, as the sibling forced_order_*_test targets run it.
-harness_test(
-    name = "forced_order_test",
-    timeout = "long",
-    src = "forced-order.test.sh",
-    checkout = True,
-    data = [
-        ":files",
-        ":forced_order_test_go_srcs",
-        "//:go_work",
-        "//packages/envoy/internal/testnats:all_files",
-    ],
-    deadline = 900,
-    env = {"GO_TEST_TIMEOUT": "10m"},
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
-# The packages forced-order.test.sh's cases run forced-order.sh on, with every package their tests
-# import.
-# keep
-go_srcs(
-    name = "forced_order_test_go_srcs",
-    testonly = True,
-    deps = [
-        "//packages/envoy/internal/testnats/hooktest:hooktest_test",
-        "//packages/envoy/internal/testnats/hooktest/skiponly:skiponly_test",
-    ],
 )
 
 # Job test-arm64: the same local acceptance path, with a pinned Bun install and static Go

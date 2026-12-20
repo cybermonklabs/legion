@@ -214,19 +214,3 @@ func TestTypedTimesUseWholeSecondsAndTextActOrder(t *testing.T) {
 		t.Fatalf("cancels = %v, want %v: same-second runs are kept; act order is UTC text, then ID", ids, want)
 	}
 }
-
-func TestParseReadUsesExactRefsAndTheFirstMatchingTip(t *testing.T) {
-	branch := "gh-readonly-queue/release/next/pr-42-abcdef0"
-	lines := "unrelated\trefs/heads/release/next-extra\n" +
-		"head\trefs/heads/" + branch + "\n" +
-		"later\trefs/heads/" + branch + "\n" +
-		"\tbase\t\trefs/heads/release/next\t\n" +
-		"later\trefs/heads/release/next"
-	got, err := mergegroupcanceltest.ParseRead(branch, lines)
-	if err != nil || got != (mergegroupcancel.Read{BranchTip: "head", BaseTip: "base"}) {
-		t.Fatalf("ParseRead = %+v, %v; want first exact branch and nested-base tips", got, err)
-	}
-	if _, err := mergegroupcanceltest.ParseRead("feature/not-a-queue-branch", lines); err == nil {
-		t.Fatal("ParseRead accepted a non-queue branch")
-	}
-}

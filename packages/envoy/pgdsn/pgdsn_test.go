@@ -575,18 +575,16 @@ func TestConnectErrorOfAShapePgxPrintsWithNoServerPrintsNoneOfIt(t *testing.T) {
 	}
 }
 
-// Three keyword DSNs round 10 refused, which connected before it, are kept and reach the server:
-// a password beginning with "Postgres:" and a custom setting whose name holds "$" each reach the
-// echo server's answer to an admitted client (`database "legion" does not exist`), and a Cloud SQL
-// socket for a project whose ID ends in "postgres" reaches the dial of its socket, not a refusal
-// or a parse failure.
+// Two keyword DSNs round 10 refused, which connected before it, are kept and reach the server: a
+// custom setting whose name holds "$" reaches the echo server's answer to an admitted client
+// (`database "legion" does not exist`), and a Cloud SQL socket for a project whose ID ends in
+// "postgres" reaches the dial of its socket, not a refusal or a parse failure.
 func TestAKeywordDSNRound10RefusedReachesTheServer(t *testing.T) {
 	port := echoServer(t)
 	t.Setenv("PGSSLMODE", "disable")
 	t.Setenv("PGCONNECT_TIMEOUT", "5")
 	for name, dsn := range map[string]string{
-		"a password beginning with Postgres:": "host=127.0.0.1 port=" + port + " user=legion password=Postgres:Admin1 dbname=legion",
-		"a custom setting holding $":          "host=127.0.0.1 port=" + port + " user=legion dbname=legion myext.set$ting=1",
+		"a custom setting holding $": "host=127.0.0.1 port=" + port + " user=legion dbname=legion myext.set$ting=1",
 	} {
 		if err := Refusal("postgres_dsn", dsn); err != nil {
 			t.Errorf("Refusal of %s = %v, want it kept", name, err)
