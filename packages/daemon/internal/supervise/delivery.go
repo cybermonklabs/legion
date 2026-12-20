@@ -1520,11 +1520,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	}
 	// The roles of an issue can share a working copy, so a phase task that adopts its task's
 	// working copy waits while another claim of the issue is in a turn there, other than an
-	// architect's, or sending there, while a claim of the issue that may work there, or this claim
-	// in any copy, reports background work running, or while this claim's own agent says it is in a
-	// turn (adoptionHeld). Beside these, one send of the issue at a time adopts or starts a
-	// working copy, whichever copy it is (startSend, Deps.TakeAdoption): every copy of an issue is a
-	// workspace of one clone, whose lock jj holds through each walk of a tree.
+	// architect's, or sending there, while another claim of the issue whose jobs may run there
+	// reports background work running, or while this claim's own agent says it is in a turn
+	// (adoptionHeld). This claim's own background work holds nothing of its own task. Beside these,
+	// one send at a time adopts or starts a working copy of one clone (startSend,
+	// Deps.TakeAdoption), whose lock jj holds through each walk of a tree.
 	//
 	// A task that must still start the working copy at its issue's branch (Delivery.StartAt) is
 	// held the same way, whatever adopts answers: the start moves that working copy too, and
