@@ -90,7 +90,7 @@ theorem apart_fact_iff : FactActs step 101 [] [] apart0 [] apartActs ↔ OwesApa
     exact hc.2.2.2.2.2.2.1
   · intro h
     have hok : EventOK apart1 hand := by
-      refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
+      refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_, ?_⟩
       all_goals intro hk
       all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
     refine ⟨[], [], EngineWrite.readmit _ _ apart_readmitted,
@@ -150,7 +150,7 @@ theorem apart_stalls :
     NoHolds apart1 ∧ ¬ OwesApart apart1 ∧
       ∀ reaches, ¬ Progressing reaches (factOf step apart0 apartActs 101 [] []) := by
   have hok : EventOK apart1 hand := by
-    refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_⟩
+    refine ⟨fun _ => by kdecide, ?_, ?_, ?_, ?_, ?_⟩
     all_goals intro hk
     all_goals simp [hand, NewAwaitAgent, EventAwaitAgent, EventDelivered, EventReport, EventPullRequest] at hk
   refine ⟨invL_of apart0_inv, Progress.kept_empty rfl, ?_, by kdecide, by kdecide, apart_not, apart_no_progress⟩

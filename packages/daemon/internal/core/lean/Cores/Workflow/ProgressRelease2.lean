@@ -154,6 +154,10 @@ theorem ite_yield_moot {β : Type} {c d : Prop} [Decidable c] [Decidable d] (x y
       ForInStep.yield (if c then (if d then x else y) else z) := by
   split <;> (try split) <;> rfl
 
+theorem ite_yield {β : Type} {c : Prop} [Decidable c] (x y : β) :
+    (if c then ForInStep.yield x else ForInStep.yield y : Id (ForInStep β)) = ForInStep.yield (if c then x else y) := by
+  split <;> rfl
+
 /-- `AgentAvailable` at the issue's generation is the first pass's iteration and then the second's over the held
 starts the first kept. -/
 theorem agentAvailable_iter (s : State) (at_ : Core.Time) :
@@ -166,7 +170,7 @@ theorem agentAvailable_iter (s : State) (at_ : Core.Time) :
   simp only [bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, Option.isNone_none]
   rw [forIn_iter s.agentWaiters _ mootStep _ (fun a b => ite_yield_moot _ _ _)]
   exact congrArg (fun p : Stepping × Nat => p.1.s)
-    (forIn_iter _ _ (startStep s.generation) _ (fun a b => by split <;> rfl))
+    (forIn_iter _ _ (startStep s.generation) _ (fun a b => ite_yield _ _))
 
 /-! ## What one release writes -/
 

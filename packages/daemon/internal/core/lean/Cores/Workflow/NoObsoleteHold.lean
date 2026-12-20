@@ -311,10 +311,12 @@ theorem ForeignRow.of_kind {s : State} {e : Event} (hr : e.kind ≠ EventReport)
 - `waitsAtSteps`: a running task that waits for its agent stands at a step of its line. `backed` carries it (a held start
   that is not stale is wanted by the task's step at its place, `staleWait`), and the proofs lean on it there; it is named
   apart because, like `backed`, it holds after the legacy waits' conversion, and every fact keeps it;
-- `stopped`: a held task is stopped by its owner, by its lost role, or for a cause the record does not hold, which the
-  loader reads as unknown; no other cause gives `TaskHeld` (LEGION's decision of 2026-12-18 15:01Z, and its ruling of
-  2026-12-19 through Main: a missing cause is `StopUnknown`, never guessed from the reason's text, and a carried row
-  copies its source's cause where it holds one). The loader reads the record's stop cause (`Task.stopCause`); of the
+- `stopped`: a held task is stopped by its owner, by its lost role, or for a cause the record does not establish, which
+  the loader reads as unknown; no other cause gives `TaskHeld` (LEGION's decision of 2026-12-18 15:01Z, and its ruling
+  of 2026-12-19 through Main: the cause is stored beside the `stopped_reason` it was written for, the loader trusts it
+  only where the row's current reason is that stored reason and else reads `StopUnknown`, never guessing from the
+  reason's text, and a re-admission's `CarryPlan` copies its source's cause in the same transaction). The loader reads
+  the record's stop cause (`Task.stopCause`); of the
   three producers of a stop in the engine, the owner's stop (`workflow/plan_stop.go`, `taskStopped`) stays until
   agents (B) and the lost role's (`workflow/engine_phase_start.go`, `stopLostRole`, `keepLostStop`) until agents (A),
   while the third, the stop of a failed step with no implementation step to return to (`workflow/plan_stop.go`,
