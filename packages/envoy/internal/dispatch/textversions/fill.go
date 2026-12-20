@@ -70,7 +70,7 @@ const (
 	// 11.5 the slowest of 450 batches of that test, with the same 30 µs, cost 0.0509 ms an entry
 	// (125,177 in 6,375 ms), which would allow 98,000; the bound takes the slower figure.
 	//
-	// Production's text counts more: over 300 issues drawn from all 25 projects on 2026-12-07,
+	// Production's text counts more: over 300 issues drawn from all 25 projects,
 	// 7,640 texts and 16.2 MB cut into batches of 2 MB as the fill counts them, a full batch counts
 	// 106,560 entries at the median and 126,395 at the most (the count is 1.05 to 1.28 times
 	// Postgres's lexemes, and nearly exact over words that do not repeat). So a full batch of
@@ -165,11 +165,10 @@ type filler struct {
 	// with no wait and a test may replace with its own, such as testFiller's, which waits for
 	// nothing, or a fake clock's Sleep.
 	rest func(ctx context.Context, d time.Duration) error
-	// maxEvents, maxBytes and maxEntries are the bounds of one batch (batchEvents, batchBytes,
-	// batchEntries).
-	maxEvents  int
-	maxBytes   int64
-	maxEntries int64
+	// maxEvents bounds the events of one batch (batchEvents), and bound what one batch counts of
+	// their bytes and of the entries their rows write (batchBytes, batchEntries).
+	maxEvents int
+	bound     batchBound
 	// reachMargin is the margin each batch computes the reach with
 	// (store.ComputeTextVersionsReach); zero is the store's 1 s.
 	reachMargin time.Duration
@@ -216,8 +215,7 @@ func newFiller(pool txBeginner, horizon *events.Horizon, c clock.Clock, reachMar
 		clock:         c,
 		rest:          c.Sleep,
 		maxEvents:     batchEvents,
-		maxBytes:      batchBytes,
-		maxEntries:    batchEntries,
+		bound:         batchBound{bytes: batchBytes, entries: batchEntries},
 		reachMargin:   reachMargin,
 		rules:         &currentRules,
 		maxSweepRows:  sweepRows,
@@ -545,7 +543,7 @@ func (f *filler) batch(ctx context.Context, safe int64) (batchResult, error) {
 	if err != nil {
 		return batchResult{}, err
 	}
-	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, read, f.maxBytes, f.maxEntries)
+	got, n, err := decideVersions(ctx, tx, f.logger, f.rules, read, f.bound)
 	if err != nil && !errors.Is(err, errUnreadablePayload) {
 		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
 	}
@@ -779,7 +777,7 @@ func (f *filler) readEvents(ctx context.Context, tx pgx.Tx, cursor, safe int64) 
 // shape (rereadEventsQuery), within the batch's bounds, counting the payloads of types and reading
 // the ask's body of asks.
 func (f *filler) readLog(ctx context.Context, tx pgx.Tx, query string, after, through int64, types, asks []string) ([]event, int, error) {
-	rows, err := tx.Query(ctx, query, after, through, f.maxEvents, f.maxBytes, types, asks)
+	rows, err := tx.Query(ctx, query, after, through, f.maxEvents, f.bound.bytes, types, asks)
 	if err != nil {
 		return nil, 0, fmt.Errorf("keyword fill: read the events after event %d: %w", after, err)
 	}
