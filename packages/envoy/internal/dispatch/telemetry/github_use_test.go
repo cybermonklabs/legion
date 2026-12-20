@@ -455,6 +455,137 @@ func TestGithubUseViewsMarkAnUnclosedProcessLastHourIncomplete(t *testing.T) {
 	}
 }
 
+// A private process that stops must not make a public process's hour incomplete. Both processes
+// report in the same hour and scope; the public process reports again while the private one does
+// not. Control: removing only the timeout step's project filter makes that hour incomplete.
+func TestGithubUseViewsKeepPrivateStopsOutOfIncomplete(t *testing.T) {
+	store := migratedStore(t)
+	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
+		{Project: "PB", Visibility: model.ProjectPublic, EventID: 1},
+		{Project: "PV", Visibility: model.ProjectPrivate, EventID: 1},
+	}); err != nil {
+		t.Fatalf("mark PB public and PV private: %v", err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	hour := now.Truncate(time.Hour).Add(-2 * time.Hour)
+	started := hour.Add(-time.Hour).Format(time.RFC3339Nano)
+	publicFirst := hour.Add(10 * time.Minute).Format(time.RFC3339Nano)
+	privateFirst := hour.Add(20 * time.Minute).Format(time.RFC3339Nano)
+	publish := func(project, process string, seq int, readAt string, previous any) {
+		t.Helper()
+		data := githubUsePayload(t, process, started, seq, readAt, previous, 1, []any{}, false)
+		var payload map[string]any
+		if err := json.Unmarshal(data, &payload); err != nil {
+			t.Fatal(err)
+		}
+		payload["program"], payload["project"], payload["deployment"] = "legion-daemon", project, process
+		data, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "github-rate", Payload: data})
+	}
+	publish("PB", "public/1", 1, publicFirst, nil)
+	publish("PB", "public/1", 2, now.Format(time.RFC3339Nano), publicFirst)
+	publish("PV", "private/1", 1, privateFirst, nil)
+	store.Settle(t)
+	if got := store.Query(t, telemetrytest.DispatchReader, "SELECT countIf(project = 'PB'), countIf(project = 'PV') FROM events.github_rate FINAL"); got != "2\t1" {
+		t.Fatalf("the store has (public, private) messages %q, want 2 and 1", got)
+	}
+	query := fmt.Sprintf("SELECT state, sum(calls) FROM events.github_use_hourly WHERE program = 'legion-daemon' AND scope_id = '171974194' AND hour = toDateTime('%s', 'UTC') GROUP BY state", hour.Format("2006-01-02 15:04:05"))
+	if got := store.Query(t, telemetrytest.Reader, query); got != "collected\t1" {
+		t.Errorf("legion_reader sees %q for the public hour, want collected and 1 call", got)
+	}
+	view := githubUseViews(t)["github_use_hourly"]
+	const rule = "FROM events.github_rate_stream_days\n            WHERE (project = '' OR project IN (SELECT project_key FROM events.public_projects))\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
+	const without = "FROM events.github_rate_stream_days\n            WHERE 1\n            GROUP BY program, scope_kind, scope_id, project, deployment, process, process_started"
+	if n := strings.Count(view, rule); n != 1 {
+		t.Fatalf("control: the timeout step's project rule occurs %d times, want 1", n)
+	}
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), strings.Replace(view, rule, without, 1)); err != nil {
+		t.Fatalf("control: remove the timeout step's project rule: %v", err)
+	}
+	if got := store.Query(t, telemetrytest.Reader, query); got != "incomplete\t1" {
+		t.Errorf("control: without the timeout step's filter legion_reader sees %q, want incomplete and 1 call", got)
+	} else {
+		t.Log("control: removing only the timeout filter exposes the private stop as an incomplete public hour")
+	}
+}
+
+// The timeout distinguishes a report one second inside ten minutes from one second outside it.
+// The view's clock is fixed to a time read from ClickHouse so the boundary does not move during
+// the check. Controls: changing the timeout to nine or eleven minutes reverses the nearby result.
+func TestGithubUseViewsTimeoutBoundary(t *testing.T) {
+	store := migratedStore(t)
+	anchorText := store.Query(t, telemetrytest.Admin, "SELECT toString(now64(9, 'UTC'))")
+	anchor, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", anchorText, time.UTC)
+	if err != nil {
+		t.Fatalf("parse ClickHouse time %q: %v", anchorText, err)
+	}
+	started := anchor.Add(-time.Hour).Format(time.RFC3339Nano)
+	under := anchor.Add(-10*time.Minute + time.Second)
+	over := anchor.Add(-10*time.Minute - time.Second)
+	publish := func(scope string, at time.Time) {
+		t.Helper()
+		data := githubUsePayload(t, "boundary/1", started, 1, at.Format(time.RFC3339Nano), nil, 1, []any{}, false)
+		var payload map[string]any
+		if err := json.Unmarshal(data, &payload); err != nil {
+			t.Fatal(err)
+		}
+		id, err := strconv.ParseUint(scope, 10, 64)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload["scope_id"], payload["installation_id"] = scope, id
+		data, err = json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		telemetrytest.Direct(t, store, telemetrytest.Publish{Route: "github-rate", Payload: data})
+	}
+	publish("171974195", under)
+	publish("171974196", over)
+	store.Settle(t)
+	view := githubUseViews(t)["github_use_hourly"]
+	const clock = "now64(9, 'UTC')"
+	if n := strings.Count(view, clock); n != 1 {
+		t.Fatalf("the timeout step's clock occurs %d times, want 1", n)
+	}
+	fixed := strings.Replace(view, clock, "toDateTime64('"+anchorText+"', 9, 'UTC')", 1)
+	const threshold = "INTERVAL 10 MINUTE"
+	if n := strings.Count(fixed, threshold); n != 1 {
+		t.Fatalf("the ten-minute timeout occurs %d times, want 1", n)
+	}
+	admin := store.Client(telemetrytest.Admin)
+	setView := func(statement string) {
+		t.Helper()
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("install the timeout view: %v", err)
+		}
+	}
+	stateAt := func(scope string, at time.Time) string {
+		t.Helper()
+		query := fmt.Sprintf("SELECT state FROM events.github_use_hourly WHERE scope_id = '%s' AND hour = toDateTime('%s', 'UTC')", scope, at.Truncate(time.Hour).Format("2006-01-02 15:04:05"))
+		return store.Query(t, telemetrytest.Reader, query)
+	}
+	setView(fixed)
+	if got := stateAt("171974195", under); got != "collected" {
+		t.Errorf("a report 9m59s old reads %q, want collected", got)
+	}
+	if got := stateAt("171974196", over); got != "incomplete" {
+		t.Errorf("a report 10m01s old reads %q, want incomplete", got)
+	}
+	setView(strings.Replace(fixed, threshold, "INTERVAL 9 MINUTE", 1))
+	if got := stateAt("171974195", under); got != "incomplete" {
+		t.Errorf("control: a nine-minute timeout reads %q for 9m59s, want incomplete", got)
+	}
+	setView(strings.Replace(fixed, threshold, "INTERVAL 11 MINUTE", 1))
+	if got := stateAt("171974196", over); got != "collected" {
+		t.Errorf("control: an eleven-minute timeout reads %q for 10m01s, want collected", got)
+	}
+	setView(view)
+}
+
 // The views read each message in the form once, and no malformed message. Two processes of
 // Dispatch that set the same hold report one hold_id, and events.github_holds gives one row of it,
 // reported by 2 processes; a malformed message of 1,000 calls (its leaving absent) adds none to
