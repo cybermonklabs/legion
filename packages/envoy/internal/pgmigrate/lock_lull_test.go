@@ -101,20 +101,17 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 
 	began := time.Now()
 	stop := began.Add(readFor)
-	readersDone := make([]<-chan reads, readers)
+	readersDone := make(chan reads, readers)
 	for i, conn := range conns {
-		readersDone[i] = goUntilCleanup(t, ctx, func(ctx context.Context) reads {
+		go func() {
 			var r reads
+			defer func() { readersDone <- r }()
 			for k := 0; ; k++ {
 				at := began.Add(time.Duration(i+k*readers) * spacing)
 				if !at.Before(stop) {
-					return r
+					return
 				}
-				select {
-				case <-ctx.Done():
-					return r
-				case <-time.After(time.Until(at)):
-				}
+				time.Sleep(time.Until(at))
 				waited, err := readAndHold(ctx, conn, hold)
 				r.transactions++
 				r.longest = max(r.longest, waited)
@@ -123,7 +120,7 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 					r.errs = append(r.errs, err)
 				}
 			}
-		})
+		}()
 	}
 	// The probe reads until the runner has returned, each read on its own, holding nothing between.
 	probeStop := make(chan struct{})
@@ -131,16 +128,16 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 		waits []time.Duration
 		errs  []error
 	}
-	probeDone := goUntilCleanup(t, ctx, func(ctx context.Context) probes {
+	probeDone := make(chan probes, 1)
+	go func() {
 		var p probes
+		defer func() { probeDone <- p }()
 		tick := time.NewTicker(every)
 		defer tick.Stop()
 		for {
 			select {
 			case <-probeStop:
-				return p
-			case <-ctx.Done():
-				return p
+				return
 			case <-tick.C:
 			}
 			sent := time.Now()
@@ -150,7 +147,7 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 				p.errs = append(p.errs, err)
 			}
 		}
-	})
+	}()
 	testwait.Until(t, "a reader to hold asks", func() (int, bool) {
 		var holding int
 		if err := admin.QueryRow(ctx, `select count(*) from pg_locks
@@ -180,8 +177,8 @@ insert into ask_followers values ('ask-1', 'session-1')`); err != nil {
 	close(probeStop)
 	bound := migrationWait + allowance
 	var lastRead time.Duration
-	for i := range readers {
-		r := testwait.Receive(t, "a reader to end its reads", readersDone[i])
+	for range readers {
+		r := testwait.Receive(t, "a reader to end its reads", readersDone)
 		lastRead = max(lastRead, r.lastEnded)
 		t.Logf("a reader ran %d transactions, its longest read of asks waiting %s; its last ended %s in", r.transactions, r.longest.Round(time.Millisecond), r.lastEnded.Round(time.Millisecond))
 		for _, err := range r.errs {
