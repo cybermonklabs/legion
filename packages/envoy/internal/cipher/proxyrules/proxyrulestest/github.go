@@ -113,6 +113,9 @@ type GitHubCall struct {
 	// Dropped says the stand made what the call asked (a comment) and cut its answer before a byte
 	// of it was sent (DropNextWrite).
 	Dropped bool `json:"dropped,omitempty"`
+	// EventSubscription is the id of the Event Streams subscription the call made or named
+	// (github_events.go), and "" for every other call.
+	EventSubscription string `json:"event_subscription,omitempty"`
 }
 
 // GitHubAnswer is what a GitHubStand answers each token request with: the mode, and the one
@@ -244,6 +247,10 @@ type GitHubStand struct {
 	comments    map[string][]GitHubComment
 	nextComment int64
 	dropWrites  int
+	// eventSubscriptions is every Event Streams subscription the stand made, oldest first, and
+	// nextEventSubscription the number of the last one (github_events.go).
+	eventSubscriptions    []GitHubEventSubscription
+	nextEventSubscription int
 }
 
 // githubScope is what one minted token reaches and holds: the account it was minted for, the
@@ -527,6 +534,8 @@ func (g *GitHubStand) answerRoute(w http.ResponseWriter, r *http.Request, seen R
 	switch route := g.route(seen); route.name {
 	case "issue-comments":
 		g.answerIssueComments(w, seen, route, call)
+	case "event-subscriptions", "event-subscription", "event-stream":
+		g.answerEventSubscriptions(w, seen, route, call)
 	case "app":
 		scheme, token, ok := strings.Cut(seen.Header.Get("Authorization"), " ")
 		if !ok || !strings.EqualFold(scheme, "Bearer") || !validAppJWT(g.options.AppKey, strings.TrimSpace(token)) {
@@ -995,6 +1004,9 @@ func (g *GitHubStand) route(seen Request) githubRoute {
 	}
 	if comments, ok := issueCommentsRoute(seen); ok {
 		return comments
+	}
+	if events, ok := eventSubscriptionsRoute(seen); ok {
+		return events
 	}
 	if owner, rest, ok := strings.Cut(strings.TrimPrefix(seen.Path, "/"), "/"); ok && owner != "" && (seen.Method == http.MethodGet || seen.Method == http.MethodPost) {
 		repository, _, _ := strings.Cut(rest, "/")
