@@ -16,6 +16,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"maps"
 	"net"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -527,6 +529,104 @@ func TestRepositoryOwnerIsLookedUpOncePerPod(t *testing.T) {
 	}
 	if lookups["/repositories/101"] != 1 || lookups["/repositories/999"] != 2 {
 		t.Errorf("the stand was asked %v; want /repositories/101 once and /repositories/999 at each call", lookups)
+	}
+}
+
+// TestANodeIDOfAnotherAccountBesideANamedOneIsRefused: a request's names, its node ids among them,
+// must all be one account (plan D4), so a GraphQL call that names acme/a and also carries the node
+// id of beta's pull request is refused GITHUB_ACCOUNTS_MIXED naming both accounts, and nothing of
+// it reaches GitHub but the owner lookup; it is not sent under acme, the account it spells. The
+// control: acme/a beside the node id of acme's own pull request goes under acme. The named revert:
+// proxy-account-node-ids-only-unnamed, which reads node ids only when nothing else names an
+// account.
+func TestANodeIDOfAnotherAccountBesideANamedOneIsRefused(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	held := rr.holder(routedApp, "acme")
+	both := `query($id:ID!){repository(owner:"acme",name:"a"){id} node(id:$id){id}}`
+	answer, body := rr.call(http.MethodPost, "/graphql", graphQL(both, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 1415231272, 4)+`"}`), held)
+	checkRefused(t, rr.rig, "acme/a beside beta's pull request", answer, body, http.StatusBadRequest, refusedMixed, "acme", "beta")
+	for _, call := range rr.standCalls(0) {
+		if call.Path == "/graphql" {
+			t.Errorf("the stand saw %+v; want the mixed call refused before GitHub", call)
+		}
+	}
+	answer, body = rr.call(http.MethodPost, "/graphql", graphQL(both, `{"id":"`+proxyrulestest.GitHubNodeID("PR", 101, 7)+`"}`), held)
+	if answer.StatusCode != http.StatusOK {
+		t.Fatalf("acme/a beside acme's own pull request answered %d %s; want 200", answer.StatusCode, body)
+	}
+	checkAccountLine(t, "acme/a beside acme's pull request", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("acme"), "acme", "graphql", 7001)
+}
+
+// TestAnOwnerLookupWritesItsOwnCallLine: each GET /repositories/{id} the proxy sends GitHub to read
+// a repository's owner is a call GitHub counts against an installation, so it writes the call line
+// every carried call writes, marked owner_lookup, naming the secret, the slot and the installation
+// it was sent under, the path and GitHub's status: here acme's lookup of beta's repository, answered
+// 404, then beta's, answered 200, before the call's own line. The named revert:
+// proxy-owner-lookup-unlogged.
+func TestAnOwnerLookupWritesItsOwnCallLine(t *testing.T) {
+	rr := newRoutedRig(t, routedStand(), appRouted(routedApp, []string{"acme/*", "beta/*"}, "acme", "beta"))
+	if answer, body := rr.call(http.MethodPost, "/graphql", enqueueByID(proxyrulestest.GitHubNodeID("PR", 1415231272, 4)), rr.holder(routedApp, "acme")); answer.StatusCode != http.StatusOK {
+		t.Fatalf("the enqueue answered %d %s; want 200", answer.StatusCode, body)
+	}
+	lookups := rr.logs.ownerLookupsAtLeast(t, 2)
+	for i, want := range []struct {
+		account      string
+		installation int64
+		status       int64
+	}{{"acme", 7001, http.StatusNotFound}, {"beta", 7002, http.StatusOK}} {
+		got := lookups[i].fields
+		if got["secret"] != routedApp || got["slot"] != requests.GitHubSlot(want.account) || got["installation"] != want.installation ||
+			got["path"] != "/repositories/1415231272" || got["method"] != http.MethodGet || got["upstream_status"] != want.status || got["owner_lookup"] != true {
+			t.Errorf("owner lookup %d logged %v; want %s's slot and installation %d, GET /repositories/1415231272 answered %d", i, got, want.account, want.installation, want.status)
+		}
+	}
+	checkAccountLine(t, "the enqueue", rr.logs.callsAtLeast(t, 1)[0], routedApp, requests.GitHubSlot("beta"), "beta", "node-id", 7002)
+}
+
+// TestAnUnroutedGraphQLBodyStreamsUnread: a GraphQL call under a name the chooser does not route
+// (a stored token of no serves) is carried as every call is, its body streamed to GitHub as the
+// command writes it: the proxy dials GitHub before the command has finished writing the body. A
+// proxy that read the body first, for a chooser it does not run, would dial only once the body
+// ended. The named revert: proxy-graphql-read-unrouted.
+func TestAnUnroutedGraphQLBodyStreamsUnread(t *testing.T) {
+	r := newRuledRig(t, proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, "github")},
+	}, Options{GitHubAPIHost: boundHost})
+	dialed := make(chan struct{})
+	var once sync.Once
+	r.holdDial = func(ctx context.Context) context.Context {
+		once.Do(func() { close(dialed) })
+		return ctx
+	}
+	body, write := io.Pipe()
+	streamed := make(chan bool, 1)
+	go func() {
+		_, _ = write.Write([]byte(`{"query":"query { viewer { login } }"`))
+		select {
+		case <-dialed:
+			streamed <- true
+		case <-time.After(5 * time.Second):
+			streamed <- false
+		}
+		_, _ = write.Write([]byte(`}`))
+		_ = write.Close()
+	}()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://"+boundHost+"/graphql", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Authorization", "Bearer "+workerPlaceholder)
+	answer, err := r.client(workerPlaceholder).Do(request)
+	if err != nil {
+		t.Fatalf("the GraphQL call through the proxy: %v", err)
+	}
+	_ = answer.Body.Close()
+	if !<-streamed {
+		t.Fatal("the proxy dialed GitHub only after the body ended; want the body streamed, read by no chooser")
+	}
+	if answer.StatusCode != http.StatusOK || r.requests()[0].Body != `{"query":"query { viewer { login } }"}` {
+		t.Errorf("the call answered %d and the service saw %q; want 200 and the body as written", answer.StatusCode, r.requests()[0].Body)
 	}
 }
 

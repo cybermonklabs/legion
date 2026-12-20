@@ -64,6 +64,13 @@ func newTaskFixture(t *testing.T, tier string, named ...string) *taskFixture {
 // beside any others.
 func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *taskFixture {
 	t.Helper()
+	return newTaskFixtureOf(t, tier, file, false, named...)
+}
+
+// newTaskFixtureOf is newTaskFixtureServing with TASK_APP behind the github kind of the profiles
+// file (policytest.Proxied) where proxied, as a routed profile's source is.
+func newTaskFixtureOf(t *testing.T, tier, file string, proxied bool, named ...string) *taskFixture {
+	t.Helper()
 	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
 	if err != nil {
 		t.Fatalf("start the GitHub stand-in: %v", err)
@@ -76,7 +83,11 @@ func newTaskFixtureServing(t *testing.T, tier, file string, named ...string) *ta
 	if err != nil {
 		t.Fatalf("encode the github-app secret: %v", err)
 	}
-	local := memory.New(policytest.TypeSecret("TASK_APP", policy.OwnerShared, tier, policy.TypeGitHubApp, string(appValue)))
+	app := policytest.TypeSecret("TASK_APP", policy.OwnerShared, tier, policy.TypeGitHubApp, string(appValue))
+	if proxied {
+		app = policytest.Proxied(app, "github")
+	}
+	local := memory.New(app)
 	st := storetest.Open(t)
 	enr, key := newEnrollment(t, st, "session", "box-task-"+t.Name(), new(fixtureOperator), nil)
 	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -241,6 +252,39 @@ func TestARoleRequestWithNoRepositoryIsRefused(t *testing.T) {
 			}
 			f.requireNothingWritten(t, "the refused requests")
 		})
+	}
+}
+
+// routedTaskFile is GITHUB_TASK routed: TASK_APP's installations on acme in the project form, which
+// serves every repository of acme to the fixture's operator, behind the github kind.
+var routedTaskFile = policytest.KindsFile(`{"name": "GITHUB_TASK", "source": "TASK_APP", "requesters": ["` + fixtureOperator + `"], ` +
+	`"github": {"accounts": ["acme"], "repositories": "project", "permissions": {"contents": "write", "metadata": "read"}, "value": "installations"}, "serves": ["acme/*"]}`)
+
+// TestTheProjectFormLoadsWithServes: a routed App profile in the project form (the shape of a
+// profile that serves the repositories of the session's task) loads; a target outside the
+// repositories PRIV's issues resolve to is refused at Create with ErrTargetRefused naming it, and
+// nothing is written; and a target inside them is granted, and the value the proxy holds serves
+// that one repository, which is all the chooser will send the grant's calls for.
+func TestTheProjectFormLoadsWithServes(t *testing.T) {
+	t.Parallel()
+	f := newTaskFixtureOf(t, policy.TierAgent, routedTaskFile, true, privProject)
+	if served := f.m.Policy.Get().Secrets["GITHUB_TASK"]; !slices.Equal(served.Profile.Serves, []string{"acme/*"}) {
+		t.Fatalf("the policy serves GITHUB_TASK with serves %q; want acme/*", served.Profile.Serves)
+	}
+	if _, err := f.ask(t, otherLocation); !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "acme/other") {
+		t.Fatalf("Create(GITHUB_TASK --target acme/other) = %v; want ErrTargetRefused naming acme/other", err)
+	}
+	f.requireNothingWritten(t, "the refused target")
+	request, err := f.ask(t, widgetsLocation)
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create(GITHUB_TASK --target acme/widgets) = %+v, %v; want one grant", request, err)
+	}
+	values, _, err := f.m.AirlockValues(t.Context(), *request.GrantID)
+	if err != nil {
+		t.Fatalf("AirlockValues(GITHUB_TASK): %v", err)
+	}
+	if got := values["GITHUB_TASK"].Serves; !slices.Equal(got, []string{"acme/widgets"}) {
+		t.Errorf("the proxy's value of GITHUB_TASK serves %q; want acme/widgets, the target alone", got)
 	}
 }
 

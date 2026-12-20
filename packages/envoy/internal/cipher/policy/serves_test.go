@@ -102,6 +102,47 @@ func TestRoutedProfileRefusesValueTokenOnlyFields(t *testing.T) {
 	}
 }
 
+// TestARoutedProfileServesOnlyRepositoriesItsTokenReaches: a routed App profile whose github block
+// lists its repositories mints tokens of those repositories alone, so its serves names each of them
+// as OWNER/REPO: an entry of a repository the list does not name, or OWNER/*, which claims every
+// repository of OWNER, is refused, naming the entry and github.repositories. A call for such a
+// repository would otherwise go out under a token that cannot reach it and come back GitHub's 404,
+// where the proxy refuses an unserved repository by name. The controls: an entry the list names, in
+// any case, loads, and so does OWNER/* beside no list or the project form, whose tokens reach what
+// the installation or the request's target holds. The named revert:
+// policy-serves-past-repositories.
+func TestARoutedProfileServesOnlyRepositoriesItsTokenReaches(t *testing.T) {
+	t.Parallel()
+	listed := func(repositories, serves string) string {
+		return `{"name": "GITHUB_ROUTED", "source": "APP_KEY", "proxy": "github", "requesters": ["ada@example.com"], ` +
+			`"github": {"accounts": ["acme", "beta"], "repositories": ` + repositories + `, "permissions": {"contents": "read", "metadata": "read"}}, "serves": ` + serves + `}`
+	}
+	for _, row := range []struct {
+		name, entry string
+		// refused is the start of the refusal, "" where the file loads.
+		refused string
+	}{
+		{"a repository the list does not name", listed(`["acme/proofs", "beta/site"]`, `["acme/proofs", "acme/other"]`), `profiles[0] "GITHUB_ROUTED": serves[1] `},
+		{"every repository of an owner the list names one by one", listed(`["acme/proofs", "beta/site"]`, `["acme/*"]`), `profiles[0] "GITHUB_ROUTED": serves[0] `},
+		{"the control: each listed repository, in another case", listed(`["acme/proofs", "beta/site"]`, `["ACME/Proofs", "beta/site"]`), ""},
+		{"the control: every repository of an owner beside no list", routedApp("GITHUB_ROUTED", `, "requesters": ["ada@example.com"], "serves": ["acme/*"]`), ""},
+		{"the control: every repository of an owner beside the project form", listed(`"project"`, `["acme/*"]`), ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := policy.ParseProfiles([]byte(profilesFile(row.entry)))
+			switch {
+			case row.refused == "" && err != nil:
+				t.Fatalf("ParseProfiles of %s = %v; want it loaded", row.name, err)
+			case row.refused == "":
+			case err == nil:
+				t.Fatalf("ParseProfiles of %s loaded; want a refusal starting %q", row.name, row.refused)
+			case !strings.Contains(err.Error(), row.refused) || !strings.Contains(err.Error(), "github.repositories"):
+				t.Fatalf("ParseProfiles of %s = %v; want a refusal starting %q naming github.repositories", row.name, err, row.refused)
+			}
+		})
+	}
+}
+
 // TestARoutedProfileNamesItsOwnRequesters: the load refuses a file in which two routed profiles
 // one principal may hold serve one repository, which it can check only for principals the file
 // names. So a routed profile names its own requesters, and one that leaves them out is refused,
