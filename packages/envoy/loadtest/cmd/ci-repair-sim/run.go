@@ -151,12 +151,18 @@ func runCmd(ctx context.Context, args []string) error {
 	}
 	sender := NewSender(world, bodies, o.listener, strings.TrimSpace(string(secret)), o.concurrency)
 	obs.sender = sender
+	sending, stopSending := context.WithCancel(ctx)
+	go heartbeat(sending, "sending", time.Now(), sender, obs, len(world.Deliveries))
 	sender.Run(ctx)
+	stopSending()
 	last := time.Now()
 	fmt.Println("every delivery sent at", last.UTC().Format(time.RFC3339))
 
 	// The tail: the heads still running finish in the world already; observe until every owed
 	// object is applied and 20 minutes have passed, or -tail does.
+	waiting, stopWaiting := context.WithCancel(ctx)
+	go heartbeat(waiting, "waiting for the owed objects", last, sender, obs, len(world.Deliveries))
+	defer stopWaiting()
 	for time.Since(last) < o.tail {
 		if time.Since(last) > 20*time.Minute && obs.allApplied() {
 			break

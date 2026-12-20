@@ -153,7 +153,12 @@ legion-remote-test.sh --ref <head> --second-ref <listener build> --class build-n
   --work-disk 160Gi --deadline 43200 --sh 'bash packages/envoy/loadtest/cievents/repair.sh'
 ```
 
-A smoke run takes `--phases 1x=10m,10x=10m,1x-after=10m` and a deadline of about two hours.
+A smoke run takes `--phases 1x=10m,10x=10m,1x-after=10m --tail 20m` and `--deadline 14400`. Its
+deadline must hold the seed as well as the phases and the tail: the seed takes tens of minutes, and
+a 2-hour deadline killed the run `20261220T094058Z-ec92520ad1cb-550b` before its report, which
+stored nothing. While it sends and while it waits, the run prints a progress line every 5 minutes
+with the deliveries sent and the owed objects applied, so a run its deadline kills still says in
+the Job's log how far it came.
 
 ### Limits of this measurement
 

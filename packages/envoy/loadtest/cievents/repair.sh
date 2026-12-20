@@ -2,7 +2,7 @@
 # W2-E4 Step 6's run (README.md beside this file, "Step 6"): the CI repair measured at 10x the
 # busiest hour. Run it in a remote build Job, as load.sh is:
 #
-#   repair.sh [--phases NAME=DURATION,…]
+#   repair.sh [--phases NAME=DURATION,…] [--tail DURATION]
 #
 # It drives a simulated GitHub CI (ci-repair-sim) through the real listener and lane into
 # dispatchd-test, withholding deliveries it records, and answers the repair's reads from a
@@ -18,14 +18,24 @@ HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(cd -- "$HERE/../../../.." && pwd)
 ENVOY=$ROOT/packages/envoy
 PHASES=1x=1h,10x=3h,1x-after=2h
+# TAIL bounds the wait after the last phase for the owed objects to be applied (ci-repair-sim run
+# -tail). A smoke run gives it less than the full run's 90 minutes, and the Job's deadline must
+# hold the seed, the phases and the tail together.
+TAIL=90m
+USAGE="usage: repair.sh [--phases NAME=DURATION,…] [--tail DURATION]"
 while [ "$#" -gt 0 ]; do
   case $1 in
     --phases)
-      [ "$#" -ge 2 ] || { echo "usage: repair.sh [--phases NAME=DURATION,…]" >&2; exit 2; }
+      [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
       PHASES=$2
       shift
       ;;
-    *) echo "usage: repair.sh [--phases NAME=DURATION,…]" >&2; exit 2 ;;
+    --tail)
+      [ "$#" -ge 2 ] || { echo "$USAGE" >&2; exit 2; }
+      TAIL=$2
+      shift
+      ;;
+    *) echo "$USAGE" >&2; exit 2 ;;
   esac
   shift
 done
@@ -68,7 +78,9 @@ mkdir -p "$OUT" "$DATA"
 [ ! -e "$OUT/run-started" ] || unknown "$OUT was used by another run; set OUT to a new directory"
 date -u +%FT%T.%NZ > "$OUT/run-started"
 mkdir -p "$DATA/bin" "$DATA/tools" "$DATA/home/.config" "$DATA/home/.cache" "$DATA/home/.local/share" "$DATA/web" "$DATA/tmp"
-mark() { printf '%s\t%s\n' "$1" "$(date -u +%FT%T.%NZ)" >> "$OUT/phases.tsv"; }
+# Each mark goes to the Job's log as well as to phases.tsv, which the pod loses when it ends: a run
+# the Job's deadline kills prints no report, and its last mark says how far it came.
+mark() { printf '%s\t%s\n' "$1" "$(date -u +%FT%T.%NZ)" | tee -a "$OUT/phases.tsv"; }
 
 # The stream holds the run's deliveries: about 9M messages over 6 hours.
 STREAM_MAX_BYTES=42949672960
@@ -159,7 +171,7 @@ psql "$DATABASE" -v ON_ERROR_STOP=1 -X -c "CREATE EXTENSION IF NOT EXISTS pg_sta
 "$DATA/bin/sim" run -listener "$LISTENER_URL/webhook/github" -secret-file "$DATA/secret" -key "$DATA/app.pem" \
   -addr "$STANDIN_ADDR" -database "$DATABASE" -nats "$NATS_URL" -dispatch "$DISPATCH_URL" -out "$OUT" \
   -fixtures "$ENVOY/scripts/fixtures/github/recorded" \
-  -start-file "$DATA/start" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" -phases "$PHASES" \
+  -start-file "$DATA/start" -repair-source "$ENVOY/internal/dispatch/cievents/repair.go" -phases "$PHASES" -tail "$TAIL" \
   > "$OUT/sim.log" 2>&1 &
 RUNNER=$!
 PIDS+=("$RUNNER")
