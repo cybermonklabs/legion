@@ -18,12 +18,19 @@ import { webDistOf } from "./harness-processes";
 import {
   expectDrawnInPinnedFaces,
   judgeReading,
-  type LayoutFailure,
   PINNED_FACE_SHEET,
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
+import { type LayoutReading, measureLayout } from "./layout-measure";
+import {
+  type DrawnBreach,
+  entries,
+  failureIdentities,
+  LONG,
+  measure,
+  missedBreaches,
+} from "./layout-measure-page";
 import { openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import {
@@ -36,9 +43,6 @@ import { stubbed } from "./stub/stub-test";
 // No row takes a `scene`, so no seed ever runs and no recording is read or written.
 const test = stubbed(async () => ({}));
 
-/** Words enough to run past any box below. */
-const LONG = "a line of words much wider than the box it is drawn in, with no place to break it";
-
 /** An 80-character path with no space, which no line of a narrow box can hold; the browser may
  *  break it at its hyphens. */
 const PATH = "packages/dispatch/e2e/acceptance/converted-verification-check-with-a-long-path.sh";
@@ -49,43 +53,6 @@ const BARE_PATH = "packages/dispatch/e2e/acceptance/convertedverificationcheckwi
 /** A one-pixel picture, drawn as wide as an `img` is told to be. */
 const PIXEL = `data:image/png;base64,${ONE_PIXEL_PNG}`;
 
-/** `count` spans, each one entry of a group. */
-function entries(count: number): string {
-  return Array.from({ length: count }, (_, index) => `<span>entry ${index + 1}</span>`).join(" ");
-}
-
-/** What names each failure of `judgeReading`, without its message: its type and its place, and
- *  for a breach its kind, locator and count. */
-function failureIdentities(failures: readonly LayoutFailure[]): unknown[] {
-  return failures.map((failure) =>
-    failure.type === "breach"
-      ? {
-          count: failure.count,
-          element: failure.element,
-          kind: failure.kind,
-          place: failure.place,
-          type: failure.type,
-        }
-      : { place: failure.place, type: failure.type }
-  );
-}
-
-/** The viewport the controls draw in: a phone's width. */
-const PHONE_SIZE = { height: 900, width: 360 } as const;
-
-/** Draws `body` as a page's own region at a phone's width, and reads it as a layout row reads a
- *  page. The viewport is written only when it is another size: a row's later cases find it set. */
-async function measure(page: Page, body: string): Promise<LayoutReading> {
-  const size = page.viewportSize();
-  if (size === null || size.width !== PHONE_SIZE.width || size.height !== PHONE_SIZE.height) {
-    await page.setViewportSize(PHONE_SIZE);
-  }
-  await page.setContent(
-    `<!doctype html><html><body style="margin: 0"><main data-testid="main-content">${body}</main></body></html>`
-  );
-  return await page.evaluate(measureLayout);
-}
-
 /** A row of chips that scrolls sideways: the defect the judgement controls below list. */
 const chipStrip = {
   body: `<div data-testid="strip" style="overflow-x: auto; white-space: nowrap; width: 200px">${entries(12)}</div>`,
@@ -95,12 +62,7 @@ const chipStrip = {
 } as const;
 
 /** Each defect the rule names, the page that draws it, and the breach it must be reported as. */
-const defects: readonly {
-  readonly name: string;
-  readonly body: string;
-  readonly kind: LayoutBreach["kind"];
-  readonly locator: string;
-}[] = [
+const defects: readonly DrawnBreach[] = [
   {
     body: '<div data-testid="wide" style="height: 20px; width: 900px"></div>',
     kind: "page-scroll",
@@ -506,15 +468,10 @@ const allowed = [
 test("the layout measure reports each defect the rule names, by kind and by locator @pr", async ({
   page,
 }) => {
-  const missed: string[] = [];
-  for (const defect of defects) {
-    const reading = await measure(page, defect.body);
-    const said = reading.breaches.map((breach) => `${breach.kind} ${breach.locator}`);
-    if (said.join(" | ") !== `${defect.kind} ${defect.locator}`) {
-      missed.push(`${defect.name}: read as [${said.join(" | ")}]`);
-    }
-  }
-  expect(missed, "defects the measure did not report as their one breach").toEqual([]);
+  expect(
+    await missedBreaches(page, defects),
+    "defects the measure did not report as their one breach"
+  ).toEqual([]);
 });
 
 test("the layout measure reports nothing of what the rule allows @pr", async ({ page }) => {
@@ -545,7 +502,7 @@ const OVERRIDDEN_STACKS: readonly { selector: string; property: string; why: str
   },
   {
     property: "--font-sans",
-    selector: "html:has([data-issue-page])",
+    selector: "html[data-issue-page-drawn]",
     why: "the new issue page's, which opens with the Inter the build ships (Dispatch Inter)",
   },
 ];
@@ -653,7 +610,7 @@ test("a window scrolled sideways reads as it does unscrolled @pr", async ({ page
   expect(said(unscrolled)).toEqual(expected);
   await page.evaluate(() => window.scrollTo(540, 0));
   expect(await page.evaluate(() => window.scrollX)).toBe(540);
-  expect(said(await page.evaluate(measureLayout))).toEqual(expected);
+  expect(said(await page.evaluate(measureLayout, { column: false }))).toEqual(expected);
 });
 
 // A row that measures text requires each pinned face to load (`pinFontFaces`, which it calls once,
@@ -761,7 +718,7 @@ const LET_GO_AT_POLL = 3;
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
+// given away).
 test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's @pr", async ({
   page,
 }) => {
@@ -875,9 +832,9 @@ test("a layout reading fails on a blank page, and on any breach of a drawn one @
       `<nav>${"<span>shell</span> ".repeat(200)}</nav>`
     );
   });
-  expect(failureIdentities(judgeReading(place, await page.evaluate(measureLayout)))).toEqual([
-    { place, type: "too-few-elements" },
-  ]);
+  expect(
+    failureIdentities(judgeReading(place, await page.evaluate(measureLayout, { column: false })))
+  ).toEqual([{ place, type: "too-few-elements" }]);
 
   const drawn = await measure(page, entries(120));
   expect(judgeReading(place, drawn)).toEqual([]);

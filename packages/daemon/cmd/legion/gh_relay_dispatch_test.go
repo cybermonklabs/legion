@@ -270,14 +270,15 @@ func TestADispatchLookCutShortLeavesItsAttemptOpen(t *testing.T) {
 	}
 	id := ghRelayDispatchInputs(t, sent[0])["request_id"]
 
-	// The lost send is past the bound of the look, so the cut run reads once, and GitHub answers
-	// that read after gh's own 20 s wait: gh goes away while the relay reads.
+	// The lost send is past the bound of the look, so the cut run reads once, and gh goes away
+	// once GitHub has that read, whose answer comes only after: gh goes away while the relay reads.
 	ghRelayAgeJournal(t, env, ghKeyedLag+5*time.Second)
 	named := fmt.Sprintf(`{"total_count":1,"workflow_runs":[{"id":901,"display_title":"E2E proofs · %s",`+
 		`"url":"https://api.github.com/repos/acme/widgets/actions/runs/901","html_url":"https://github.com/acme/widgets/actions/runs/901"}]}`, id)
+	looking, held := make(chan struct{}, 1), make(chan struct{})
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/actions/workflows/4242/runs?*",
-		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`, Delay: 25 * time.Second}, ghRelayReply{Status: 200, Body: named})
-	cut := ghRelayRun(t, env, args...)
+		ghRelayReply{Status: 200, Body: `{"total_count":0,"workflow_runs":[]}`, Arrived: looking, After: held}, ghRelayReply{Status: 200, Body: named})
+	cut := ghRelayRunLeftWhileTheRelayReads(t, env, looking, held, args...)
 
 	if posts := ghRelayPosts(proxy.relayTake(), "POST", ghRelayDispatchPath); len(posts) != 0 || cut.code == 0 {
 		t.Fatalf("the cut run dispatched %d times and exited %d, want no dispatch and a failure: gh went away before any answer", len(posts), cut.code)

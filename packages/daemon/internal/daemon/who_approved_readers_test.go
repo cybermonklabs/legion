@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The gated root and the parked root of the readers table, and their documents.
@@ -103,7 +104,7 @@ func whoStore(t *testing.T, log *slog.Logger, key, artifact string) (*store.Pool
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log)
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	if key != "" {
 		putOutboxIssue(t, pool, records, record.Issue{Key: key, Tree: key, Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1,
 			Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", HandedOver: true, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
@@ -189,7 +190,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				pool, records, engine := whoStore(t, log, whoRoot, whoDoc)
 				client := &basisDispatch{approvals: map[string]dispatch.Approval{whoDoc: m.approval(2, 2)}, owners: map[string]string{whoDoc: whoRoot},
 					issues: map[string]dispatch.Issue{whoRoot: {Key: whoRoot, Status: "in_progress", Labels: []string{dispatch.LegionLabel}, HandedOver: true, LastSeq: 8}}}
-				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now}
+				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				if err := runner.execute(context.Background(), mustOutboxRow(t, whoRoot,
 					record.GateSeed{ArtifactID: whoDoc, Step: record.DesignStepSpec, Version: 2, Generation: 1}, time.Now())); err != nil {
 					t.Fatalf("execute the gate seed: %v", err)
@@ -237,7 +238,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				client.issue = dispatch.Issue{Key: reparentParent, Status: "in_progress", Labels: []string{"legion"}, PrimaryArtifactID: reparentDoc}
 				client.approval = m.approval(7, 7)
 				client.approval.IssueKey = reparentParent
-				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now}
+				runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, dispatch: client, handlers: []intake.Handler{engine}, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 				putOutboxIssue(t, pool, records, record.Issue{Key: reparentParent, Tree: reparentParent, Project: "LEGION", Title: "parent", Phase: phase.Planning,
 					Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "T", HandedOver: true, Repo: "acme/widgets",
 					DefaultBranch: "main", GitHubRepo: "acme/widgets"})

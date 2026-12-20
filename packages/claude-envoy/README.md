@@ -483,6 +483,12 @@ and does not register.
   request; one no tool call took is queued when the turn ends (`src/codex/codex-delivery.ts`).
   A person's Send or Aside is accepted on Dispatch and arrives as their own words; a `/` message
   is answered that it was not run.
+  Whether a turn runs is what the session's rollout last said. The plugin reads the rollout
+  through the file it last opened at the rollout's path, so a rollout moved away while the
+  session runs still tells it: Codex keeps appending to the file it opened. "Load earlier turns"
+  reads that file too. When another file takes the path's place, the plugin first reads the file
+  it held to its end, then reads the new file on from after the last line it read, or whole where
+  the new file does not hold that line, as a copy taken before that line was written does not.
 - A session runs its hooks, and its MCP server the `dispatch` command, from the plugin version it
   started on, which an install of a newer version removes with every other version (Codex's
   `remove_old_plugin_versions`). So the `SessionStart` hook and the MCP server hold that version
