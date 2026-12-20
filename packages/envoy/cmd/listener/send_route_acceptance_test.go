@@ -445,15 +445,14 @@ func (c *stampWindowCounter) WithTimeout(ctx context.Context, d time.Duration) (
 // the failure this route's line exists to end.
 //
 // The two answers that must not be swept into that 503 are asserted in the same test, against the
-// same live bus: an envelope past the server's max payload is still the caller's own 413, which
-// the route's early check answers first (refuseTooLargeToPublish), and a subject NATS does not
-// accept is still a 400, neither carrying Retry-After, since retrying either sends the same bytes
-// to the same refusal. The invalid subject is reached through the publish route, not the send
-// route: a send's subject is built from target_session, and a target that would make an invalid
-// agent subject is first read from the session bucket, where nats.go refuses the key and the route
-// answers 404 before the bus ever sees the subject. A publish's topic goes to the bus as written,
-// so `notifications..x` clears the handler's prefix checks and is refused by the bus's own subject
-// check (bus.ErrInvalidSubject).
+// same live bus: an envelope past the server's max payload is still the caller's own 413, and a
+// subject NATS does not accept is still a 400, neither carrying Retry-After, since retrying
+// either sends the same bytes to the same refusal. The invalid subject is reached through the
+// publish route, not the send route: a send's subject is built from target_session, and a target
+// that would make an invalid agent subject is first read from the session bucket, where nats.go
+// refuses the key and the route answers 404 before the bus ever sees the subject. A publish's
+// topic goes to the bus as written, so `notifications..x` clears the handler's prefix checks and
+// is refused by the bus's own subject check (bus.ErrInvalidSubject).
 func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) {
 	t.Parallel()
 	const target = "ses_refused_publish_target"
@@ -498,10 +497,9 @@ func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) 
 	})
 	t.Logf("bus refused the publish: %s", refusal.Error)
 
-	// An envelope past the server's max payload: the route's early check reads the limit the
-	// connection advertises and answers the caller's own 413 before the bus is asked
-	// (refuseTooLargeToPublish); nats.go's refusal, which the bus reports as bus.ErrTooLarge,
-	// answers it only where that read did not. Either way it is not a bus that did not answer.
+	// An envelope past the server's max payload is the caller's own 413, not a bus that did not
+	// answer, whether the route's early check (refuseTooLargeToPublish) or the send's own refusal
+	// (bus.ErrTooLarge) answers it: this row does not tell the two apart.
 	oversized, oversizedRecord := serveRecorded(t,
 		func(logger *logging.Logger) http.HandlerFunc { return sendHandler(state, logger) },
 		postJSON("/v1/messages/send", sendBody(map[string]any{

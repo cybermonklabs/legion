@@ -162,48 +162,49 @@ func TestARelaySocketCarriesRefusalMeasurementsToTheOwningRelay(t *testing.T) {
 }
 
 // Row 2, in one process: a sub to another session's relay subject and to the session's own
-// agent-stream control subject is answered subject_not_granted under its sid, and the replica
-// holds no subscription to either, and the server lists none on the other session's relay subject,
-// so a frame published to the other session reaches no subscriber; a pub to a reply subject the
-// socket never forwarded is publish_not_granted, and nothing is published on it. Control: the
-// replica also subscribes the other session's relay subject for this socket's forward, after the
-// count of its subscriptions; the row fails naming the subscription the server lists.
+// agent-stream control subject is answered subject_not_granted under its sid, the replica holds no
+// subscription to either, and the server lists none on the other session's relay subject, so a
+// frame published to the other session reaches no subscriber; a pub to a reply subject the socket
+// never forwarded is publish_not_granted, and nothing is published on it. Control: the replica also
+// subscribes the other session's relay subject for this socket's forward, after the count of its
+// subscriptions and with no flush of its own; the row fails naming the subscription the server
+// lists.
 func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	t.Parallel()
 	rig := newRelaySocketRig(t)
 	const session, other = "ses_edge_refused", "ses_someone_else"
 	client, _ := rig.open(t, session)
+	client.subscribeOwn(session)
 	held := rig.client.Connection().NumSubscriptions()
 
-	// refused waits for sid's err, and answers whether one came: a sub answered nothing within the
-	// wait is one the replica took, which the frame below then shows.
-	refused := func(sid int, subject string) bool {
+	refused := func(sid int, subject string) {
 		t.Helper()
 		select {
 		case frame := <-client.frames:
 			if frame.Op != "err" || frame.Code != "subject_not_granted" || frame.sid(t) != int64(sid) {
 				t.Fatalf("a sub to %s was answered %s, want err subject_not_granted for sid %d", subject, frame.raw, sid)
 			}
-			return true
 		case <-time.After(listenerWaitBound(t)):
 			t.Errorf("a sub to %s was answered nothing in time, want err subject_not_granted for sid %d", subject, sid)
-			return false
 		}
 	}
-	client.sub(1, bus.DeliverSubject(other))
-	refused(1, bus.DeliverSubject(other))
-	client.sub(2, "agentstream."+session+".control")
-	refused(2, "agentstream."+session+".control")
+	client.sub(2, bus.DeliverSubject(other))
+	refused(2, bus.DeliverSubject(other))
+	client.sub(3, "agentstream."+session+".control")
+	refused(3, "agentstream."+session+".control")
 	if now := rig.client.Connection().NumSubscriptions(); now != held {
 		t.Errorf("the replica holds %d subscriptions after two refused subs, want the %d it held before", now, held)
 	}
-	// The flush's round trip has the server take every SUB the replica sent before it, so the list
-	// read next is what a frame published on the other session's relay subject would reach.
-	if err := rig.client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("flush the replica's connection: %v", err)
-	}
+	// Unsubscribing sid 1 flushes the replica's NATS connection before its next pong, so the reads
+	// below cannot overtake a stray SUB queued while the refused frames were handled.
+	client.send(map[string]any{"op": "unsub", "sid": 1})
+	client.ping()
+	testwait.Receive(t, "the replica's pong after the refused subscriptions and the unsubscribe", client.pongs)
 	if subs := testnats.Subscriptions(t, rig.client.Connection(), bus.DeliverSubject(other)); len(subs) != 0 {
 		t.Fatalf("the server lists %v on the other session's relay subject %s after the refused sub, want none", subs, bus.DeliverSubject(other))
+	}
+	if _, err := rig.owner.harness.client.Connection().RequestWithContext(testwait.Context(t), bus.DeliverSubject(other), nil); !errors.Is(err, natsgo.ErrNoResponders) {
+		t.Fatalf("a request on the other session's relay subject %s was answered %v, want no responders", bus.DeliverSubject(other), err)
 	}
 	if t.Failed() {
 		return
@@ -584,7 +585,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 				t.Cleanup(func() {
 					held.release()
 					_ = conn.Close()
-					testwait.Receive(t, "the listener's stop worker to return during cleanup", stopped)
+					joinWorker(t, "the listener's stop worker to return during cleanup", stopped)
 				})
 			}
 
@@ -605,7 +606,7 @@ func TestARelaySocketWhoseClientReadsNothingClosesWithinTheGrace(t *testing.T) {
 			t.Cleanup(func() {
 				held.release()
 				_ = conn.Close()
-				testwait.Receive(t, "the stalled client's reader to stop", readerDone)
+				joinWorker(t, "the stalled client's reader to stop", readerDone)
 			})
 			go func() {
 				defer close(readerDone)
@@ -656,7 +657,7 @@ func TestARelaySocketWhoseWriteFailsIsDroppedAtOnce(t *testing.T) {
 	t.Cleanup(func() {
 		close(sending)
 		_ = conn.Close()
-		testwait.Receive(t, "the stalled client's sender to stop", senderDone)
+		joinWorker(t, "the stalled client's sender to stop", senderDone)
 	})
 	go func() {
 		defer close(senderDone)
@@ -818,7 +819,7 @@ func TestARelaySocketsPingGoesBetweenTheFragmentsOfAFrame(t *testing.T) {
 	readerDone := make(chan struct{})
 	t.Cleanup(func() {
 		_ = conn.Close()
-		testwait.Receive(t, "the fragment client's reader to stop", readerDone)
+		joinWorker(t, "the fragment client's reader to stop", readerDone)
 	})
 	go func() {
 		defer close(readerDone)
@@ -952,7 +953,7 @@ func TestARelaySocketsReplicaHoldsNoMoreThanItsBudget(t *testing.T) {
 	}()
 	stopWatching := sync.OnceFunc(func() {
 		close(watching)
-		testwait.Receive(t, "the byte-budget observer to stop", watched)
+		joinWorker(t, "the byte-budget observer to stop", watched)
 	})
 	t.Cleanup(stopWatching)
 	for _, session := range sessions {

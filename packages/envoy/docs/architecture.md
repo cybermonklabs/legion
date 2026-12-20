@@ -286,6 +286,8 @@ The check sends nothing, and an envelope it refuses is refused before the sender
 On the publish route, it follows arming the bus-work budget, whose deadline bounds its read, and precedes reading the deployed stream's subjects.
 It measures only the envelope built so far, not the sender stamp or a keep's headers added later; the size check that the stored-envelope publish, the core publish, the stored forward, a publish window's send and request, and the raw stored write each make before they send (`checkEnvelopePayload`) still refuses what crosses the limit with them, and what the early check let through.
 The window's request is checked before its reply inbox is subscribed; the relay frame is refused by nats.go's own check at its send.
+A publish window checks its deadline again after that size read and before returning its size verdict, since the connection lock can hold the read past the deadline.
+A window pinned while live but spent before the send, or one whose deadline passes during the size read, answers `bus.ErrWindowDeadline`, not `bus.ErrTooLarge`; the outbox counts those outcomes differently.
 
 A target whose entry the store holds within the gone horizon is resolved whatever its state, so a
 send to an `unresponsive` session is published to its inbox and waits there for it. The `404` is

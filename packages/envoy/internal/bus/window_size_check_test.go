@@ -15,11 +15,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A window's request past the max payload answers ErrTooLarge before it subscribes its reply
-// inbox: a reconnect's handshake that begins after that subscribe holds the request's pre-send
-// state read (observeToSend) until the request's deadline, which an earlier size check does not
-// meet. The seam that runs right after the subscribe holds the handshake there, so a request that
-// subscribes first answers ErrUnavailable, and one refused first never reaches the seam.
+// A window's request past the max payload answers ErrTooLarge without reaching requestSubscribed,
+// the seam that runs right after its reply inbox's subscribe, and leaves the connection holding
+// the subscriptions it held before. A reconnect's handshake that begins after that subscribe holds
+// the request's pre-send state read (observeToSend) until the request's deadline, and the seam
+// holds such a handshake. A size check moved between the subscribe and the seam, which ends its
+// inbox on its refusal, passes this row: the window-request cell of
+// TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext reads the account's
+// count of subscriptions across the refusal.
 func TestAWindowRequestPastThePhysicalLimitIsRefusedBeforeItsHandshakeWait(t *testing.T) {
 	// Not parallel: reads readFloor, which serial tests in this package swap.
 	client, hold := heldHandshakeClient(t, answered(t, WithWindowClock(clocktest.Held()), WithSizeCheckClock(clocktest.Held()))...)
@@ -65,7 +68,7 @@ func TestAWindowRequestPastThePhysicalLimitIsRefusedBeforeItsHandshakeWait(t *te
 		t.Fatalf("a window request past the max payload: want ErrTooLarge, got %v", res.err)
 	}
 	if seamRan {
-		t.Error("a window request past the max payload subscribed its reply inbox before refusing the message")
+		t.Error("a window request past the max payload reached requestSubscribed, the seam after its reply inbox's subscribe, before it answered")
 	}
 	if after := conn.NumSubscriptions(); after != before {
 		t.Errorf("the connection holds %d subscriptions after the refused request, want %d: the refused request left an inbox subscribed", after, before)

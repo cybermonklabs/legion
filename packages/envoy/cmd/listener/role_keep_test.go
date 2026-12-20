@@ -377,9 +377,8 @@ func TestAPublishWithKeepFalseToAnUnheldRoleIsRefusedAndKeepsNothing(t *testing.
 // The role's resolution would otherwise answer it: with keep: false the 404 unclaimed, and with no
 // keep flag the 404 of a role send that names no source session, each with a wake report. A watch
 // of the role's subjects and the wake subject reads what each row sent (noWakeAndNothingWatched
-// says what it catches). The control is a short publish with keep: false to the same role, the 404
-// and its wake report, which the same watch sees, so a watch that could not see the route's sends
-// cannot pass the refusals.
+// says what it catches). The control is a short publish with keep: false to the same role: it must
+// be the 404, and the same watch must see its wake report.
 func TestAPublishPastTheMaxPayloadToAnUnheldRoleIs413WhateverItsKeep(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)

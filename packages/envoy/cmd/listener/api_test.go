@@ -3443,9 +3443,8 @@ func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
 //
 // The watch takes every subject of the test's account through one subscription and picks out the
 // watched ones and the control itself here. nats.go runs each subscription's handler on a
-// goroutine of its own (nats.go v1.55.0 waitForMsgs), so a subscription per subject ordered
-// nothing: the control's handler could record it before an earlier session read or wake was
-// recorded, and a row then missed what its route sent, which the next row was charged with. One
+// goroutine of its own (nats.go v1.55.0 waitForMsgs), so the handlers of separate subscriptions
+// would record the control in no fixed order with the messages published before it. One
 // subscription has one queue and one goroutine, in the order the server delivered, and the server
 // hands one connection's messages on in the order it took them, so the control comes after
 // everything that connection published before it. The subscription keeps every message it is
@@ -3603,9 +3602,9 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 // (newQuietKnownSessionRig), must send nothing for any of them: no wake report may be raised, and a
 // watch of the rows' sends, probes, session reads and wake reports must see nothing of the row
 // (noWakeAndNothingWatched says what it catches). Beside each row's spent half, a short message
-// under the same spent deadline is the bus-unavailable 503 with Retry-After: 1 and is not recorded
-// too_large: it fits whether or not the read of the limit answers, and its spent bus work is the
-// 503, so the early check answers only the size.
+// under the same spent deadline must be the bus-unavailable 503 with Retry-After: 1, not recorded
+// too_large: it fits whether or not the read of the limit answers, so its bus work under the spent
+// deadline answers it.
 //
 // Four rows run with a live deadline only: their subject is the order of the 413 before the answer
 // the route would give the message otherwise, and under a spent deadline their pass would rest on
@@ -3622,19 +3621,19 @@ func bandText(t *testing.T, size func(text string) int, want int) string {
 // the 429, so its count was empty when their 413s came.
 //
 // The band the early check leaves is a message within the bound until the route adds its sender
-// stamp (senderStamp), which the check before each send (bus checkEnvelopePayload) refuses. A
+// stamp (senderStamp), which the route's publish refuses: under a live deadline this test does not
+// tell the bus's check before each send (checkEnvelopePayload) from nats.go's own refusal. A
 // publish of one is 413 with no wake report and nothing on the watched subjects: the topic publish
 // reports no wake, and the stamp reads the session bucket only for a sender its cache misses. A send
 // of one to a stopped session is 413 only after the route's own work for it: the watch must see the
 // session read and the wake report, which show the message passed the early check, and nothing on
 // the target's subjects, which shows the publish sent nothing. Each band message is sized, under the
 // idempotency key its request sends, to be within the bound without the stamp and one byte past it
-// with, so a message outside the band fails the row: a smaller one is published, a larger one is
-// refused before the route's reads.
+// with, and the test fails UNKNOWN when the text it solves is not (bandText, stampBand).
 //
 // The control is the first three rows with a message within the max payload and a live deadline:
-// each is published, and the same count and the same watch see each go out, so a count or a watch
-// that could not see a request cannot pass the refusals.
+// each must be answered 200, with at least one message counted on the listener's connection and
+// at least one watched subject seen while its route ran.
 func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheDeadline(t *testing.T) {
 	t.Parallel()
 	rig := newQuietKnownSessionRig(t)
@@ -3822,11 +3821,11 @@ func TestAMessageNATSCannotTakeWholeIs413BeforeTheBusIsAskedWhateverIsLeftOfTheD
 	sent := watch.through(t, conn)
 	readSession := slices.ContainsFunc(sent, func(subject string) bool { return strings.Contains(subject, "KV_"+bus.SessionBucket) })
 	if !readSession || !slices.Contains(sent, bus.LegionWakeTopic) {
-		t.Errorf("%s sent %v while the route ran, want the session read and the wake report: without them the 413 is the route's early check, and the message is not in the band", sendBandName, sent)
+		t.Errorf("%s sent %v while the route ran, want the session read and the wake report", sendBandName, sent)
 	}
 	for _, subject := range []string{contracts.LegacyAgentSubject(stopped), bus.DeliverSubject(stopped)} {
 		if slices.Contains(sent, subject) {
-			t.Errorf("%s sent %v while the route ran, including %s: the message was published", sendBandName, sent, subject)
+			t.Errorf("%s sent %v while the route ran, including the target's subject %s, want none of the target's subjects", sendBandName, sent, subject)
 		}
 	}
 

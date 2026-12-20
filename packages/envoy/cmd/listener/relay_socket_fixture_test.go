@@ -447,7 +447,6 @@ type relayFrameRead struct {
 // relaySocketClient is a session's end of a relay socket: one goroutine reads every frame the
 // server sends, answering the server's pings as gorilla's client does, and hands each frame, each
 // pong and the close the server ends with to the row.
-// Cleanup releases channel deliveries and closes the connection before joining that reader.
 type relaySocketClient struct {
 	t      *testing.T
 	conn   *websocket.Conn
@@ -475,7 +474,7 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 	t.Cleanup(func() {
 		close(stopping)
 		_ = conn.Close()
-		testwait.Receive(t, "the relay socket client's reader to stop", stopped)
+		joinWorker(t, "the relay socket client's reader to stop", stopped)
 	})
 	go func() {
 		defer close(stopped)
@@ -504,6 +503,27 @@ func startRelaySocketClient(t *testing.T, conn *websocket.Conn) *relaySocketClie
 		}
 	}()
 	return client
+}
+
+// joinWorker waits for done, which a worker closes as it returns. A passing test waits on the
+// shared give-up, as its body's waits do. A test that has already failed waits at most
+// testwait.CleanupShare, so a worker its failure left stuck is reported rather than waited for
+// until the binary's deadline.
+func joinWorker(t *testing.T, what string, done <-chan struct{}) {
+	t.Helper()
+	if !t.Failed() {
+		testwait.Receive(t, what, done)
+		return
+	}
+	select {
+	case <-done:
+	case <-time.After(testwait.CleanupShare):
+		select {
+		case <-done:
+		default:
+			t.Errorf("gave up waiting for %s within %s, once the test had failed", what, testwait.CleanupShare)
+		}
+	}
 }
 
 // send writes one client frame.

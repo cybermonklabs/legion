@@ -139,8 +139,10 @@ type RequestOptions struct {
 // The window's sends never write at or past deadline, read again at each check so a deadline that
 // moves on (a hold's renewal) is the one in force. A send checks it before anything else, its first
 // send waits for a connection no later than it, and every send checks it again once pinned and once
-// more after its size check (below), the last act before the write; a send that finds it passed at
-// any of these answers ErrWindowDeadline, in the channel when the send returns, and sends nothing.
+// more after its size read (below) and before that read's verdict, which for a publish is the last
+// act before the write; a request reads it once more after its reply inbox's subscribe
+// (observeToSend). A send that finds it passed at any of these answers ErrWindowDeadline, in the
+// channel when the send returns, and sends nothing, whatever the size read answered.
 // A nil deadline is none. A Probe sends no envelope and does not check it.
 //
 // Once pinned, PublishAsync, PublishStoredAsync and Request weigh their message, the envelope with
@@ -220,10 +222,10 @@ func outcomeOf(answer func() error, err error) <-chan error {
 // that is not empty, and returns what waits for the stream's answer. The envelope is encoded as
 // it is, so a copy stored away from its own topic keeps that topic (PublishStoredAsync). Its
 // refusals come in WindowUntil's order: the deadline, the subject, the pin (pinToSend, which reads
-// the deadline again), the size (checkPayload), and the deadline once more, since the size check's
-// read can wait for nats.go's connection lock past it. The message carries its Nats-Msg-Id and
-// Nats-Expected-Stream headers itself rather than as publish options nats.go writes into it, so
-// the size check weighs every byte nats.go sends.
+// the deadline again), the deadline once more after the size read (checkPayload), and only then
+// the size, since that read can wait for nats.go's connection lock past the deadline. The message
+// carries its Nats-Msg-Id and Nats-Expected-Stream headers itself rather than as publish options
+// nats.go writes into it, so the size check weighs every byte nats.go sends.
 func (w *window) send(subject string, item contracts.Envelope, msgID string) (func() error, error) {
 	if err := w.expired(); err != nil {
 		return nil, err
@@ -245,11 +247,12 @@ func (w *window) send(subject string, item contracts.Envelope, msgID string) (fu
 	if msgID != "" {
 		msg.Header.Set(nats.MsgIdHdr, msgID)
 	}
-	if err := w.checkPayload(msg); err != nil {
-		return nil, err
-	}
+	sizeErr := w.checkPayload(msg)
 	if err := w.expired(); err != nil {
 		return nil, err
+	}
+	if sizeErr != nil {
+		return nil, sizeErr
 	}
 	return w.sendJetStream(msg)
 }
@@ -463,10 +466,11 @@ const requestReplies = 4
 // lost or reconnected answers ErrUnavailable, both in the channel when Request returns, before
 // anything is sent. Once pinned, its message is checked for size before its reply inbox is
 // subscribed (checkPayload), so a request past the max payload answers ErrTooLarge before a
-// handshake after the subscribe can hold its pre-send state read. A read of the connection's state
-// before the send that has not answered by the request's deadline, or by the window's
-// (observeToSend), answers ErrUnavailable named the ErrReconnecting it is taken for, or
-// ErrWindowDeadline.
+// handshake after the subscribe can hold its pre-send state read; a window whose deadline passed
+// by the end of that size read answers ErrWindowDeadline, whatever the read answered, before the
+// subscribe. A read of the connection's state before the send that has not answered by the
+// request's deadline, or by the window's (observeToSend), answers ErrUnavailable named the
+// ErrReconnecting it is taken for, or ErrWindowDeadline.
 // Otherwise the channel receives:
 //
 //   - nil on Stream's acknowledgement of a copy it holds, at a sequence and without an error,
@@ -527,8 +531,12 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			nats.ExpectedStreamHdr: {Stream},
 		},
 	}
-	if err := w.checkPayload(msg); err != nil {
+	sizeErr := w.checkPayload(msg)
+	if err := w.expired(); err != nil {
 		return nil, err
+	}
+	if sizeErr != nil {
+		return nil, sizeErr
 	}
 	replies := make(chan *nats.Msg, requestReplies)
 	inboxSub, err := w.conn.ChanSubscribe(inbox, replies)

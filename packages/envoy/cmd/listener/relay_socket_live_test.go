@@ -537,7 +537,7 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 // subject are each answered subject_not_granted, and a request on the other session's relay subject
 // is answered no responders, so a frame published to the other session reaches no subscriber; a pub
 // to a receipt subject the socket never forwarded is publish_not_granted. Control: B also
-// subscribes the refused other session's relay subject, flushes it before answering
+// subscribes the refused other session's relay subject, with no flush of its own, before answering
 // subject_not_granted, and forwards through the normal filters; the agent-stream control stays
 // refused, and the row fails naming what the request was answered.
 func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
@@ -558,6 +558,11 @@ func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 			t.Errorf("a sub to %s was answered nothing in time, want err %s", subject, relayErrSubjectNotGranted)
 		}
 	}
+	// Unsubscribing sid 1 flushes B's NATS connection before the reader answers the next ping,
+	// so Dispatch cannot overtake a stray SUB queued while the refused frames were handled.
+	client.send(map[string]any{"op": "unsub", "sid": 1})
+	client.ping()
+	testwait.Receive(t, "B's pong after the refused subscriptions and the unsubscribe", client.pongs)
 	// The server answers no responders when no subscription holds the subject, and Dispatch's
 	// connection is on the server that holds B's.
 	if _, err := rig.dispatch.Connection().RequestWithContext(testwait.Context(t), bus.DeliverSubject(other), nil); !errors.Is(err, natsgo.ErrNoResponders) {

@@ -363,11 +363,11 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	}
 }
 
-// A raw stored publish weighs its message, the data with every header it carries, against the max
-// payload its connection advertises before its send (publishStoredRaw, checkEnvelopePayload). The
-// Nats-Msg-Id a msgID gives PublishRetained is one of those headers, so data that fits the limit
-// alone, pushed past it by the header, is refused and named with the header, as the listener's 413
-// answer carries it.
+// Data that fits the max payload its connection advertises alone, pushed past it by the
+// Nats-Msg-Id a msgID gives PublishRetained, is refused ErrTooLarge and named with the header, as
+// the listener's 413 answer carries it. Under a live context nats.go's own refusal names the same
+// size in the same words (Client.refused), so this row does not tell it from the raw stored
+// publish's check before its send (publishStoredRaw, checkEnvelopePayload).
 func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
 	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithReplicas(1))...)
@@ -695,7 +695,7 @@ func TestAWindowSendPastThePhysicalLimitIsRefusedBeforeItsPublishStalls(t *testi
 		t.Fatalf("a window send one byte past the max payload at nats.go's pending limit = %v; want ErrTooLarge naming %q as the send returns", err, want)
 	}
 	if pending := client.JS().PublishAsyncPending(); pending != pendingLimit {
-		t.Errorf("nats.go holds %d publishes waiting for their acknowledgement after the refused send, want %d: the refused send was handed to nats.go", pending, pendingLimit)
+		t.Errorf("nats.go holds %d publishes waiting for their acknowledgement after the refused send, want %d", pending, pendingLimit)
 	}
 
 	subject, item, msgID, size = sized("ses_window_payload_at_limit", 0)
