@@ -44,6 +44,11 @@ Every number you write comes from an item you were given.`,
 // streams (withheld).
 const noAnswerWords = "Dispatch holds no answer"
 
+// saysNoAnswer reports whether text says Dispatch holds no answer.
+func saysNoAnswer(text string) bool {
+	return containsFold([]byte(text), []byte(noAnswerWords))
+}
+
 // uncheckedAnswer is the answer the server gives in place of the structured attempt's last reply
 // where its own rules refuse that reply and the run has no ask left to answer the refusal with
 // (answerRun.lastRules, Answerer.Run): it says the answer could not be checked.

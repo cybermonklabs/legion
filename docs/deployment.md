@@ -207,15 +207,15 @@ the release names every installation.
 Both Apps are public GitHub Apps, so any GitHub account can install them.
 What such an install gives depends on where the daemon gets its tokens.
 A daemon that gets its tokens from the secrets broker through `token_command`, as this runbook configures it, is bounded by the broker: the broker releases a token only for the accounts the profile names, each an account of the secret's `github-owners` tag, so an install by any other account gives nothing.
-A daemon that mints with its own App key counts every installation and keeps no list of owners.
-There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of every role that acts as that App (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation), and an install of the review App gives every other role that App's token the same way and the controller its read-only one.
+A daemon that mints with its own App key counts every installation and keeps no list of owners, but an install gives a role a directory only where a repository of the role's claim is of the account.
+There, an account that installs the implement App gets a directory with that App's write token in the gh bundle of each role that acts as that App (the implementer, the merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) and whose claim names a repository of the account, and an install of the review App gives each other such role that App's token the same way, and the controller its read-only one where a live issue of the project is on a repository of the account.
 A plan cannot define a name the deployment already defines; where the deployment defines that name later, the issue keeps its plan's role, and that role's App, until a version of its plan changes it.
-The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
+The daemon reads the installations at every bundle it builds, so a running pane whose claim names a repository of the account holds the new directory within a minute, and loses it within a minute of an uninstall.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.
 The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
-The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
+Once a live issue of the project is on a repository of the account, the account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes.md`.
 
 Each App needs its own `app_id` and exactly one credential source, and this runbook's is `token_command`.
@@ -246,7 +246,8 @@ first `gh` on its `PATH` past `bin/`, refused when that is a script), which ever
 a set of files that binary reads, one directory per GitHub owner the role's App is installed on
 that a repository of the claim is of — the issue's repository and those of its issue's recorded
 pull requests, and for an architect those of every live issue of its tree — one more per owner a
-configured rename moved a repository away from while the project serves the name it moved to, and
+configured rename moved a repository away from while the project serves the name it moved to and a
+repository of the claim is of the owner it moved to, and
 one for the issue's own recorded owner, less each, save the one the issue's repository routes to,
 whose lease GitHub definitively refuses: the
 daemon writes gh's own `hosts.yml` (an App installation token, user `x-access-token`) and
@@ -267,7 +268,9 @@ minute from its cached leases (the log lines `tmux runtime: github credential wr
 credential refreshed`, with the claim, role, App, `expiresAt` and the directories written); a pane
 it adopted after a restart is refreshed for the repository its claim's issue works, read from the
 daemon's own state, never one read from the pane's directory. Each of those tokens names the
-claim's repositories of its owner, and GitHub holds it to them: it reaches no other repository of
+claim's repositories of its owner — its issue's, those of its issue's recorded pull requests and
+those of the issues of the project its issue is blocked by, and for an architect the same for
+each live issue of its tree — and GitHub holds it to them: it reaches no other repository of
 the installation (an answer naming another is refused). The bundle's root also holds one file
 of its own, `renames.txt`, the configured renames the project's pairs resolve to, which both
 wrappers route a repository a rename moved by and read from there and from nowhere else
@@ -330,8 +333,8 @@ The GraphQL rule reads no GraphQL syntax: GitHub's lexer (graphql-ruby's `BLOCK_
 ends a block string at other quotes than the GraphQL specification does, and a document runs a
 mutation or a subscription only through that word, so one that holds neither word writes nothing
 however a lexer reads it.
-An installation's token reads public data and that installation's own repositories alone, and
-GitHub answers 404 for another owner's private repository. Every other command naming such an
+`GH_CONFIG_DIR`'s token reads public data and the repositories it names alone, and GitHub answers
+404 for any other private repository. Every other command naming such an
 owner is refused as above.
 It refuses the same way, before gh runs: `--editor`/`-e` on any command, because gh runs the
 editor after the leak guard has read the call and posts what it wrote; `gh gist edit`, which opens
@@ -359,8 +362,13 @@ reads it before the command line and a URL-scoped `sslVerify=false` there beats 
 command line forces; or any include (`include.path`, `includeIf.<condition>.path`, whatever its
 condition and whether or not its file is there), or `extensions.worktreeConfig` on, since a git
 gh runs later, after a checkout or in another worktree (`pr checkout --worktree`, `pr merge
---delete-branch`), would read a configuration the check did not. With no `git` on `PATH` that
-check reads nothing, since gh then runs no git either.
+--delete-branch`), would read a configuration the check did not. Every worktree shares
+`extensions.worktreeConfig`, and a sparse checkout keeps its settings (`core.sparseCheckout`) in
+its `config.worktree`, so unsetting the extension from any worktree drops them: the refusal says
+to run gh from a directory in no git repository, with `-R <owner>/<repo>` (for `gh api`, in the
+endpoint), and to unset the extension only if no worktree of the repository keeps settings in its
+`config.worktree`. With no `git` on `PATH` that check reads nothing, since gh then runs no git
+either.
 `legion gh` starts the real gh for a command's help only the first time:
 it keeps each help in the role's own state volume, under `/var/run/legion/state/legion-gh/help`, one file for each command path and each set of values of the `GH_*`, `CLICOLOR`, `CLICOLOR_FORCE`, `NO_COLOR`, `TERM` and `COLORTERM` variables gh is handed, which nothing removes.
 Where that volume is missing or the role's user cannot write it, as in a tmux pane, it keeps them in `$XDG_STATE_HOME/legion-gh/help` instead, or in `$HOME/.local/state/legion-gh/help` where `XDG_STATE_HOME` is unset or relative, and where the volume is there it never reads a copy under either.
@@ -438,11 +446,11 @@ The relay and bundle-authenticated curl reads send every request upstream and co
 A session that spends too much of its App installation's hourly GitHub rate is fixed by removing the polling it repeats, as the ETag cache above and the 60-second floor of `gh run watch` do for the reads they cover, never by a limit on the agent.
 `github_session_rest_budget` in `legion.yaml` changes nothing ([No limit on a session's GitHub REST calls](#no-limit-on-a-sessions-github-rest-calls)).
 
-GitHub's API takes no idempotency key, so the relay keys each comment a session posts on a repository of one of the deployment's own owners: a REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, and a GraphQL `addComment` of the variable `$input`, under no alias, as `gh pr comment` and `gh issue comment` send it.
-An owner is ours where the gh bundle the daemon writes from its configured installations, `LEGION_GH_OWNERS_DIR`, holds a directory for it, read by the rule `legion gh` routes every call with (`ghroute.DirFor`: the owner's directory, lower-cased, read through any link, as a pod's Secret volume shows each owner as a link into its `..data`), so the owners keyed and the owners routed cannot differ.
+GitHub's API takes no idempotency key, so the relay keys each comment a session posts on a repository of an owner its gh bundle holds a directory for: a REST `POST /repos/{owner}/{repo}/issues/{n}/comments`, and a GraphQL `addComment` of the variable `$input`, under no alias, as `gh pr comment` and `gh issue comment` send it.
+An owner is ours where the gh bundle the daemon writes for the session's role, `LEGION_GH_OWNERS_DIR`, holds a directory for it, read by the rule `legion gh` routes every call with (`ghroute.DirFor`: the owner's directory, lower-cased, read through any link, as a pod's Secret volume shows each owner as a link into its `..data`), so the owners keyed and the owners routed cannot differ.
 A REST post names its owner in its path, and a GraphQL `addComment`, which names a subject alone, takes the owner the call itself routes to.
 A comment on any other repository is relayed byte for byte as the agent wrote it, so a comment approved for an outside reader goes out exactly as approved (`legion gh` refuses a call naming an owner it holds no bundle for).
-A `gh api graphql` call that names no repository runs with `GH_CONFIG_DIR`, the default owner's directory, and is keyed under that owner, whose installation's token reaches that owner's repositories alone.
+A `gh api graphql` call that names no repository runs with `GH_CONFIG_DIR`, the default owner's directory, and is keyed under that owner, whose token reaches the bundle's repositories of that owner alone.
 A REST post on the old owner of a repository a configured rename moved, whose path names an owner the bundle holds no directory for, goes out unkeyed: it fails safe, as the comment is posted as written, as before this change, and only a lost answer can make it twice.
 The key is the SHA-256 of the session, the issue (the REST path, or GraphQL's subject) and the comment's text, and each attempt of a key gets an id of 16 random hex digits: the relay ends the text with the hidden marker `<!-- legion-key: <id> -->`.
 The marker holds that random id alone, and GitHub does not render it, but it shows in the comment's raw markdown, which anyone who can read the repository can read.
@@ -2222,7 +2230,7 @@ A new act the daemon makes as the pane user is a new op of `legion worker-shim h
 Every request the daemon sends on the worker stream waits on a process of the pane user's too, though none is an act of a helper: under a pane user the pane's own shim, through which each request is answered, and the Oh My Pi it runs, which answers some of them, are that user's.
 Among the requests that have the shim run commands before it answers, and so wait longer than the RPC timeout (`worker_rpc_timeout_seconds`), are these two.
 The adoption of a working copy, which gives the issue's working copy, or the working copy of a task on a branch of its own, the role's identity before the daemon sends the pane that task, waits for the shim's answer for `slow_command_timeout_seconds` and `worker_rpc_timeout_seconds` more.
-The start of a pane's working copy at the issue's branch, which each runtime offers and no step of the daemon asks for yet, waits for the shim's answer for two minutes and `worker_rpc_timeout_seconds` more.
+The start of a pane's working copy at the issue's branch, which the daemon asks for before the first task of an issue's next change, waits for the shim's answer for `slow_command_timeout_seconds` and `worker_rpc_timeout_seconds` more.
 A shim that answers neither of these two in that time fails the request as one with no answer, and the daemon keeps its connection to that shim for the next request.
 
 What a helper logs during an act reaches the daemon's log as the act's own lines: a provision's and a review preparation's as warnings, and the boot gate's as the gate logs them where there is no pane user.

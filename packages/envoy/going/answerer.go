@@ -222,6 +222,8 @@ type Request struct {
 	// ends through the filter, so a frame it emits follows the answer's text. An error from it
 	// ends the run there, with no terminal frame, and is the error Run returns, as emit's is.
 	OnOutcome func(Outcome) error
+	// OnUsage is told the total usage as Run returns, including on a failed frame write.
+	OnUsage func(agentloop.Usage)
 }
 
 // Run answers Words, emitting the stream's events in order with exactly one terminal event last.
@@ -236,28 +238,25 @@ type Request struct {
 // voids it first and the answer starts again (answerRun.replace). agentloop returns the reply to
 // that ask without the check, as it returns any last reply the run has no ask or no model call
 // left to ask again for, so once it has returned the server holds such a reply to rules of its
-// own (answerRun.lastRules): the one that refuses a whole number no read of the run returned and
-// a chart named beside no block the server draws, and, unless the sentence the run asked again
-// with invites the answer of no answer, which it then asked for where what that sentence names
-// holds none, the one that refuses an answer of no answer after a read returned rows of the kind
-// the words ask for. A reply they pass is the answer the stream carries and OnOutcome is told, as
-// a reply the check accepted is. A reply one of them refuses is not: a replace frame voids what
-// streamed of it, the answer is the server's own sentence (uncheckedAnswer), which streams after
-// that frame as an answer's text does, and the run ends as answered, with that sentence as the
-// answer OnOutcome is told, beside no block. A replace frame likewise voids the answer an earlier
-// model call of the run wrote beside a read it called, where a later call's answer goes back on
-// it (beginAgain), so the stream carries the answer the run accepts and never words the model
-// left behind. A service that refuses that request with a 400, or answers it with a reply that
-// does not fit the schema, is asked the same again for prose, whose text frames are the prose
-// itself; the run then has no block, and reports the refusal. Where that refusal came on the run's
-// last model call, no call is left to ask for prose with, and the run ends ANSWER_FAILED, as it
-// does where the service refuses the prose call too. But once the check refused a reply
-// and the run asked the model again, such a 400 or such a reply ends the run as a reply the
-// server's own rules refuse does, with the server's sentence beside no block after a replace frame
-// where some of that reply had streamed: prose runs with no check and no rule of a last reply, so
-// the run asks for none (Answerer.refusedAgain). Where agentloop waits out a 429 before it makes
-// a model call again, the run writes a wait frame with the moment the wait ends as the wait
-// begins, and one with none once it ended (answerRun.waiting); neither changes any other frame.
+// own (answerRun.lastRules): a number or chart the seed does not back is refused. A reply that
+// passes is the answer the stream carries and OnOutcome is told. A reply one of them refuses is not: a
+// replace frame voids what streamed of it, the answer is the server's own sentence
+// (uncheckedAnswer), which streams after that frame as an answer's text does, and the run ends as
+// answered, with that sentence as the answer OnOutcome is told, beside no block. A replace frame
+// likewise voids the answer an earlier model call of the run wrote beside a read it called, where
+// a later call's answer goes back on it (beginAgain), so the stream carries the answer the run
+// accepts and never words the model left behind. A service that refuses that request with a 400,
+// or answers it with a reply that does not fit the schema, is asked the same again for prose,
+// whose text frames are the prose itself; the run then has no block, and reports the refusal.
+// Where that refusal came on the run's last model call, no call is left to ask for prose with,
+// and the run ends ANSWER_FAILED, as it does where the service refuses the prose call too. But
+// once the check refused a reply and the run asked the model again, such a 400 or such a reply
+// ends the run as a reply the server's own rules refuse does, with the server's sentence beside
+// no block after a replace frame where some of that reply had streamed: prose runs with no check
+// and no rule of a last reply, so the run asks for none (Answerer.refusedAgain). Where agentloop
+// waits out a 429 before it makes a model call again, the run writes a wait frame with the moment
+// the wait ends as the wait begins, and one with none once it ended (answerRun.waiting); neither
+// changes any other frame.
 // However it ends, the run says the time of each of its steps in one log line as it returns
 // (answerSteps.log).
 func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) error) error {
@@ -281,7 +280,10 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		// back the stream writer's failure.
 		ending: runEnding{how: endedWriterFailed},
 	}
-	defer func() { run.steps.log(run.ending, a.pacer) }()
+	defer func() {
+		run.steps.log(run.ending, a.pacer)
+		run.tellUsage()
+	}()
 	// The run's window is measured from here, the moment it began: both of its answer calls
 	// share it, so a fallback to prose spends what the structured attempt left.
 	deadline := started.Add(contracts.GoingRunWindow)
@@ -320,15 +322,15 @@ func (a *Answerer) Run(ctx context.Context, request Request, emit func(Event) er
 		// which leaves no step: a prose attempt has what is left of the run's calls.
 		calls -= run.steps.callsMade()
 		again := a.refusedAgain(run, result, runErr)
-		refusal := !again && a.refused(run, result, runErr)
-		prose = refusal && calls > 0
+		structuredRefused := !again && a.refused(run, result, runErr)
+		prose = structuredRefused && calls > 0
 		switch {
 		case prose:
 			// The status or the fault alone: the service's own error text, and the detail of a
 			// malformed reply, can echo the question's words.
 			slog.Warn("going: the model service refused this run's structured request, or its reply did not fit, so this run answers in prose",
 				"status", result.Status, "fault", result.Fault)
-		case refusal:
+		case structuredRefused:
 			// The refusal came on the run's last call, so no call is left to ask for prose
 			// with: the run ends as the attempt ended, ANSWER_FAILED (faultCode), as it ends
 			// where the service refuses the prose call too.
@@ -561,50 +563,6 @@ func (a *Answerer) faultCode(ctx context.Context, run *answerRun, result agentlo
 	}
 }
 
-// paced is the answerer's model with the quota's pacing taken in its endpoint's Token, which
-// agentloop calls before every HTTP attempt, the retry included, so the quota is charged for each
-// attempt the service is sent. Each attempt reserves the estimate of what it sends
-// (modelpace.Caller.Reserve, with no reply bound, since the request names none): the system
-// prompt, the question and its items, the tool definitions, and the tool output so far. The model
-// call settles that reservation as it ends (answerRun.settle); an attempt whose credential could
-// not be read is never sent, so its reservation is settled to nothing at once. With nil
-// AnswererConfig.Pace, no estimate is charged. Either way the wrapper sets callOut once an HTTP
-// attempt has cleared the pacer and read its credential, as the attempt is sent, so faultCode
-// tells a window that ended while a model call waited on its reply from one that ended while
-// the run waited on anything else.
-func (a *Answerer) paced(run *answerRun) agentloop.Model {
-	model := a.model
-	token := model.Endpoint.Token
-	model.Endpoint.Token = func(ctx context.Context) (string, error) {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		var reservation *modelpace.Reservation
-		chars := run.promptChars()
-		if a.pacer != nil {
-			var err error
-			if reservation, err = a.pacer.Reserve(ctx, chars, 0); err != nil {
-				run.paceRefused(err)
-				return "", err
-			}
-			run.held(reservation.Waited())
-		}
-		key, err := token(ctx)
-		if err != nil {
-			if reservation != nil {
-				reservation.Settle(0)
-			}
-			return "", err
-		}
-		if reservation != nil {
-			run.reserved(reservation, modelpace.Charge(chars, 0))
-		}
-		run.callOut.Store(true)
-		return key, nil
-	}
-	return model
-}
-
 // answerRun is one run's own state: what the model has been given, what is left of the run's
 // budgets, the failures that end the run, how it ended, and the times of its steps.
 type answerRun struct {
@@ -658,9 +616,8 @@ type answerRun struct {
 	askAgain        int
 	accepted        bool
 	noAnswerInvited bool
-	// named is the kinds of block the words name (KindsNamed), asked each whole number the words
-	// write on their own (answerNumbers), and aboutLinks whether they ask about the blocks between
-	// issues (asksOfLinks), each found once for the run.
+	// named is the kinds of block the words name, asked their whole numbers, and aboutLinks
+	// whether they ask about the blocks between issues.
 	named      []string
 	asked      []int64
 	aboutLinks bool
@@ -685,17 +642,17 @@ type answerRun struct {
 	// lies past the wait's end (its waitable), so the window never ends a run there, and only a
 	// writer that refuses the wait frame does (waiting).
 	callOut atomic.Bool
-	// pace guards reservations, drawn and used. reservations are what the pacer served the HTTP
-	// attempts of the model call in flight (Answerer.paced), oldest first, which that call settles
-	// as it ends (settle), and drawn the tokens they were charged; both stay empty where the
+	// pace guards reservation, drawn and used. reservation is the last one the pacer served an
+	// HTTP attempt of the model call in flight (Answerer.paced), which that call settles as it ends
+	// (settle), and drawn the tokens that call's attempts were charged; an attempt before the
+	// last, which the service answered with no reply, keeps its charge. Both stay empty where the
 	// answerer was configured with no pacer. used is what the run's model calls used, as their
-	// provider reported it, which Outcome.Usage tells.
-	pace         sync.Mutex
-	reservations []*modelpace.Reservation
-	drawn        int
-	used         agentloop.Usage
-	// firstCall is what the run's first model call used (Outcome.FirstCall), and settled how many
-	// of its model calls have settled; both are guarded by pace.
+	// provider reported it, which Request.OnUsage and Outcome.Usage tell.
+	pace        sync.Mutex
+	reservation *modelpace.Reservation
+	drawn       int
+	used        agentloop.Usage
+	// firstCall is the first model call's usage, and settled counts settled calls.
 	firstCall agentloop.Usage
 	settled   int
 
@@ -716,7 +673,7 @@ type answerRun struct {
 // had begun to stream (replace), and streams its answer property's growth, for every kind of
 // question, but for an answer withheld keeps whole; otherwise the call asks for prose and streams
 // the prose, told no block, since prose carries none. It has what is left of the run's window and
-// calls model calls. Each model call settles the reservations of its HTTP attempts as it ends
+// calls model calls. Each model call settles the reservation of its last HTTP attempt as it ends
 // (settle): agentloop gives it to OnStep before the next call is paced, and a call it gives
 // none, one whose reply passed its limit or that came after a callback failed, settles as Run
 // returns. Each model call joins the run's steps as it ends (answerSteps.stepGiven,
@@ -736,9 +693,9 @@ func (r *answerRun) attempt(ctx context.Context, call agentloop.Request, deadlin
 	}
 	call.Input = []agentloop.Message{{Role: agentloop.User, Blocks: []agentloop.Block{{Kind: agentloop.TextBlock, Text: input}}}}
 	r.prompt = PromptChars(call.System, call.Input, call.Tools)
-	// The reservations of a model call still out as the last attempt ended keep their charge.
+	// The reservation of a model call still out as the last attempt ended keeps its charge.
 	r.pace.Lock()
-	r.reservations, r.drawn = r.reservations[:0], 0
+	r.reservation, r.drawn = nil, 0
 	r.pace.Unlock()
 	call.Bounds = agentloop.Bounds{Time: left, Calls: calls, OutputTokens: answerOutputTokens}
 	// settled counts the model calls of the attempt that OnStep was given.
@@ -820,62 +777,6 @@ func (r *answerRun) waiting(ctx context.Context, until time.Time) {
 	if r.send(Wait(until)) != nil {
 		r.stop()
 	}
-}
-
-// held joins the pacer's wait for an HTTP attempt of the model call in flight (Answerer.paced) to
-// the run's steps, ending now, so the model call starts after it. The pacer counts its own lock in
-// the wait (modelpace.Reservation.Waited), so an attempt it served at once still reads some
-// microseconds; a wait shorter than the millisecond the log line counts in held nothing, and adds
-// no step.
-func (r *answerRun) held(waited time.Duration) {
-	if waited >= time.Millisecond {
-		r.steps.paced(waited, time.Now())
-	}
-}
-
-// paceRefused keeps that the pacer refused an HTTP attempt of the model call in flight with err
-// (Answerer.paced): the quota failed to pace the call. The wait the refusal says the attempt made
-// first (modelpace.ReserveError) joins the run's steps.
-func (r *answerRun) paceRefused(err error) {
-	var refused *modelpace.ReserveError
-	if errors.As(err, &refused) {
-		r.held(refused.Waited)
-	}
-	r.paceFailed.Store(true)
-	r.callOut.Store(false)
-}
-
-// reserved keeps the reservation the pacer served an HTTP attempt of the model call in flight
-// (Answerer.paced), and the tokens it was charged, for the call to settle as it ends (settle).
-func (r *answerRun) reserved(reservation *modelpace.Reservation, drawn int) {
-	r.pace.Lock()
-	defer r.pace.Unlock()
-	r.reservations = append(r.reservations, reservation)
-	r.drawn += drawn
-}
-
-// settle settles, as a model call ends, the reservation of its last HTTP attempt to the tokens the
-// call spent as its provider reported them (modelpace.Reservation.Settle), since that attempt's
-// reply is the one the usage counts: what the call did not use goes back to the quota at once, and
-// what it used past that reservation is debt the calls after it wait out. An attempt before it,
-// which the service answered with no reply, keeps its charge, and so does every attempt of a call
-// whose provider reported no usage, since what it used is then unknown. settle keeps what the call
-// drew and spent for the run's log line (answerSteps.settled), adds its usage to the run's
-// (Outcome.Usage), and starts the count of the next call's draws.
-func (r *answerRun) settle(usage agentloop.Usage) {
-	r.pace.Lock()
-	charged := callCharge{drawn: r.drawn, spent: SpentTokens(usage)}
-	if n := len(r.reservations); n > 0 && usage.Metered {
-		r.reservations[n-1].Settle(charged.spent)
-	}
-	r.reservations, r.drawn = r.reservations[:0], 0
-	r.used = agentloop.SumUsage(r.used, usage)
-	if r.settled == 0 {
-		r.firstCall = usage
-	}
-	r.settled++
-	r.pace.Unlock()
-	r.steps.settled(charged)
 }
 
 // grow feeds the filter what answer adds to the answer fed so far. A snapshot is the whole of
@@ -994,19 +895,6 @@ func (r *answerRun) end(outcome Outcome, terminal func() error) error {
 	return terminal()
 }
 
-// saysNoAnswer reports whether text says Dispatch holds no answer: it writes noAnswerWords, in
-// any case.
-func saysNoAnswer(text string) bool {
-	return containsFold([]byte(text), []byte(noAnswerWords))
-}
-
-// promptChars is the characters the next HTTP attempt sends, which the quota charges it before it
-// is made (modelpace.Charge, Answerer.paced). It counts the request alone, which is what a call can
-// be charged for before its reply exists.
-func (r *answerRun) promptChars() int {
-	return r.prompt
-}
-
 // send hands one event to the stream's writer and keeps its failure, which is the only error a
 // run reports to its caller.
 func (r *answerRun) send(event Event) error {
@@ -1052,12 +940,4 @@ func readFaultCode(ctx context.Context, err error) string {
 // did; readFaultCode ends a run whose read ran out of time with SERVER_BUSY.
 func isDeadline(ctx context.Context, err error) bool {
 	return errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded)
-}
-
-// LeastCallChars is the least byte-count prompt estimate the answerer's pacer uses: the system
-// prompt alone, which every call sends. The question, the seed's items and the structured-output
-// instructions add to it. Boot rejects a quota no greater than modelpace.Charge of this size
-// because no complete call would fit.
-func LeastCallChars() int {
-	return PromptChars(answerRules, nil, nil)
 }
