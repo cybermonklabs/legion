@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/spf13/cobra"
 	"gopkg.in/yaml.v3"
 )
@@ -21,17 +22,17 @@ type harnessConfigFile struct {
 // harnessConfig is the `harness:` section. A field left out leaves its flag's default; a flag
 // given on the command line wins over the file for that run.
 type harnessConfig struct {
-	PostgresDSNFile string            `yaml:"postgres_dsn_file"`
-	Models          *modelTable       `yaml:"models"`
-	AgentsDir       string            `yaml:"agents_dir"`
-	SkillsDirs      []string          `yaml:"skills_dirs"`
-	Lease           time.Duration     `yaml:"lease"`
-	Renew           time.Duration     `yaml:"renew"`
-	Stop            time.Duration     `yaml:"stop"`
-	ToolEnv         map[string]string `yaml:"tool_env"`
-	CompactAt       *int              `yaml:"compact_at"`
-	OutputTokens    *int              `yaml:"output_tokens"`
-	CostLimit       *float64          `yaml:"cost_limit"`
+	PostgresDSNFile string               `yaml:"postgres_dsn_file"`
+	Models          *agentdef.ModelTable `yaml:"models"`
+	AgentsDir       string               `yaml:"agents_dir"`
+	SkillsDirs      []string             `yaml:"skills_dirs"`
+	Lease           time.Duration        `yaml:"lease"`
+	Renew           time.Duration        `yaml:"renew"`
+	Stop            time.Duration        `yaml:"stop"`
+	ToolEnv         map[string]string    `yaml:"tool_env"`
+	CompactAt       *int                 `yaml:"compact_at"`
+	OutputTokens    *int                 `yaml:"output_tokens"`
+	CostLimit       *float64             `yaml:"cost_limit"`
 	Executor        struct {
 		ID        string `yaml:"id"`
 		Dir       string `yaml:"dir"`
@@ -52,7 +53,7 @@ type harnessConfig struct {
 
 // registerHarnessConfig gives cmd --config. Before cmd runs, the file's values fill each of cmd's
 // flags the command line left unset; models, when not nil, takes the file's model table.
-func registerHarnessConfig(cmd *cobra.Command, models **modelTable) {
+func registerHarnessConfig(cmd *cobra.Command, models **agentdef.ModelTable) {
 	var path string
 	cmd.Flags().StringVar(&path, "config", "", "the harness's configuration file (keys under harness:); a flag given here wins over the file")
 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {

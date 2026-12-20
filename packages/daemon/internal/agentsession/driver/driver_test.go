@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/agentloop"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
@@ -480,6 +481,128 @@ func TestTheCostLimitHoldsAcrossACompaction(t *testing.T) {
 	if newest.Turn == nil || newest.Turn.Turn != 1 || newest.Turn.Usage.CostUSD != covered || newest.Totals.CostUSD != covered || covered < 2 {
 		t.Fatalf("the newest checkpoint carries turn %+v and totals %+v, want turn 1 and totals at the $%.0f its covered replies cost (at least $2)",
 			newest.Turn, newest.Totals, covered)
+	}
+}
+
+// A reply the context window cut ends its turn with context_overflow and starts a compaction with
+// no client request, as the size trigger's backstop: a checkpoint follows the turn's end, so the
+// next turn opens a fresh window. Control: a driver that feeds no ContextFull on the cut writes no
+// checkpoint after the turn's end.
+func TestAContextWindowCutCompactsTheSession(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.lastUser() == "second" {
+			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+		}
+		return say("answered " + req.lastUser()), nil
+	}
+	r.start("driver", nil)
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	r.send(sid, "d2", "second")
+	end := r.await(sid, "turn 2 to end", turnEnded(2))
+	if b := decode[event.TurnEnded](t, end); b.Code != event.CodeContextOverflow {
+		t.Fatalf("turn 2 ended %s, want context_overflow", b.Code)
+	}
+	cp := r.await(sid, "a checkpoint after turn 2's end", func(ev event.Event) bool {
+		return ev.Kind == event.KindCheckpoint && ev.Seq > end.Seq
+	})
+	var cut int64
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Turn == 2 {
+			cut = ev.Seq
+		}
+	}
+	if b := decode[event.Checkpoint](t, cp); b.Method != event.MethodShake || cut == 0 || b.CoversToSeq < cut {
+		t.Fatalf("the checkpoint is %s covering seq %d, want shake covering the cut reply at seq %d", b.Method, b.CoversToSeq, cut)
+	}
+}
+
+// A session whose next request passes 85% of its model's context window compacts before the model
+// call, with no client request, when the driver keeps the default compaction size. Control: a
+// driver whose default size ignores the context window writes no checkpoint before turn 2's reply.
+func TestASessionNearItsContextWindowCompactsByItself(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake]\n---\nYou code.\n")
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		return say("answered"), nil
+	}
+	r.start("driver", func(c *Config) {
+		c.CompactAt = CompactAtWindow
+		fake := c.Deployment.Providers["fake"]
+		// 85% of 400 tokens is 340: turn 1's request stays under it, turn 2's long input passes it.
+		fake.Models = map[string]agentdef.ModelEntry{"m1": {ContextWindow: 400}}
+		c.Deployment.Providers["fake"] = fake
+	})
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder"})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	r.send(sid, "d2", strings.Repeat("a long input ", 400))
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	var compacted, replied bool
+	for _, ev := range r.events(sid) {
+		switch {
+		case ev.Kind == event.KindCompactRequested:
+			t.Fatalf("the log holds a compact_requested at seq %d: the test asks for none", ev.Seq)
+		case ev.Kind == event.KindCheckpoint && decode[event.Checkpoint](t, ev).Method != event.MethodOpen && !replied:
+			compacted = true
+		case ev.Kind == event.KindModelReply && decode[event.ModelReply](t, ev).Turn == 2:
+			replied = true
+		}
+	}
+	if !compacted {
+		t.Fatalf("no checkpoint came before turn 2's model reply; log %v", kinds(r.events(sid)))
+	}
+	if n := len(r.model.seen()); n != 2 {
+		t.Fatalf("the model was asked %d times, want 2: compaction by shake calls no model", n)
+	}
+}
+
+// A wake input that joins a model call which a cost limit stops before any reply saw it starts
+// exactly one next turn, as that turn's starting input: the limit is reached by the compaction run
+// for the call it joined. turn_ended lists the turn's starting input only. Control: a core that
+// consumes the joined input on a cost limit starts no second turn, and the test fails.
+func TestAnInputACostLimitLeftUnseenStartsOneNextTurn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [soft]\n---\nYou code.\n")
+	var expensive atomic.Bool
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		if req.system != "You code." {
+			res := say("SUMMARY")
+			if expensive.Load() {
+				res.Step.Usage.CostUSD = 2
+			}
+			return res, nil
+		}
+		if len(req.results()) == 0 {
+			return calls(toolCall{"c", "bash", `{"command":"sleep 1; printf x"}`}), nil
+		}
+		return say("done"), nil
+	}
+	r.start("driver", func(c *Config) { c.CompactAt = 1; c.CostLimit = 1.5 })
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	first := r.send(sid, "d1", "go")
+	r.await(sid, "the tool to start", kind(event.KindToolStarted))
+	expensive.Store(true)
+	joined := r.send(sid, "d2", "and this too")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 1 to end", turnEnded(1))); b.Code != event.CodeCostLimit || !slices.Equal(b.InputSeqs, []int64{first}) {
+		t.Fatalf("turn 1 ended %s with inputs %v, want cost_limit with only its starting input %d", b.Code, b.InputSeqs, first)
+	}
+	r.await(sid, "turn 2 to end", turnEnded(2))
+	time.Sleep(1500 * time.Millisecond)
+	var starts [][]int64
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindTurnStarted {
+			starts = append(starts, decode[event.TurnStarted](t, ev).InputSeqs)
+		}
+	}
+	if len(starts) != 2 || !slices.Equal(starts[1], []int64{joined}) {
+		t.Fatalf("the turns started with inputs %v, want two, the second with the joined input %d alone", starts, joined)
 	}
 }
 

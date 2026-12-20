@@ -15,9 +15,6 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
-
-	"github.com/sjawhar/envoy/agentloop"
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/agentdef"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/driver"
@@ -50,11 +47,11 @@ type driverFlags struct {
 	outputTokens       int
 	costLimit          float64
 	// models is harness.models of --config, which --models-file overrides.
-	models *modelTable
+	models *agentdef.ModelTable
 }
 
 func (f *driverFlags) register(cmd *cobra.Command) {
-	cmd.Flags().StringVar(&f.modelsFile, "models-file", "", "the YAML model table: providers (api, base_url, token_file, account, api_version, models) and roles")
+	cmd.Flags().StringVar(&f.modelsFile, "models-file", "", "the YAML model table: providers (api, base_url, token_file, account, api_version, models with price, vision, image_limit, remote_compaction, context_window) and roles")
 	cmd.Flags().StringVar(&f.agentsDir, "agents-dir", "", "the directory of agent definitions, one <name>.md each")
 	cmd.Flags().StringArrayVar(&f.skillDirs, "skills-dir", nil, "a directory of skills, one <name>/SKILL.md each; repeatable, and the first that holds a skill wins")
 	cmd.Flags().StringVar(&f.owner, "owner", "", "the name this driver takes leases under; <host>-<pid> when empty")
@@ -62,7 +59,7 @@ func (f *driverFlags) register(cmd *cobra.Command) {
 	cmd.Flags().DurationVar(&f.renew, "renew", driver.DefaultRenew, "how often the driver renews each lease it holds")
 	cmd.Flags().DurationVar(&f.stop, "stop", driver.DefaultStop, "how long without a renewal the driver keeps a session before it gives the lease up")
 	cmd.Flags().StringArrayVar(&f.toolEnv, "tool-env", []string{"PATH=/usr/local/bin:/usr/bin:/bin"}, "KEY=VALUE in every tool process's environment; repeatable, and nothing else of this process's environment reaches a tool")
-	cmd.Flags().IntVar(&f.compactAt, "compact-at", 0, "the request size, in estimated tokens, above which the driver compacts before a model call; 0 compacts only when a client asks")
+	cmd.Flags().IntVar(&f.compactAt, "compact-at", driver.CompactAtWindow, "the request size, in estimated tokens, above which the driver compacts before a model call; -1 is 85% of the serving model's context_window, 0 compacts only when a client asks or a reply is cut by the context window")
 	cmd.Flags().IntVar(&f.outputTokens, "output-tokens", driver.DefaultOutputTokens, "the most tokens one model reply may hold")
 	cmd.Flags().Float64Var(&f.costLimit, "cost-limit", 0, "the most a turn's model calls may cost, in US dollars, before the turn ends with cost_limit; 0 sets none")
 }
@@ -109,71 +106,19 @@ func definitionsIn(dir string) func(string) ([]byte, error) {
 	}
 }
 
-// modelTable is the YAML form of agentdef.Deployment.
-type modelTable struct {
-	Providers map[string]struct {
-		API        string `yaml:"api"`
-		BaseURL    string `yaml:"base_url"`
-		TokenFile  string `yaml:"token_file"`
-		Account    string `yaml:"account"`
-		APIVersion string `yaml:"api_version"`
-		Models     map[string]struct {
-			Price struct {
-				Input      float64 `yaml:"input"`
-				Output     float64 `yaml:"output"`
-				CacheWrite float64 `yaml:"cache_write"`
-				CacheRead  float64 `yaml:"cache_read"`
-			} `yaml:"price"`
-			Vision           bool `yaml:"vision"`
-			ImageLimit       int  `yaml:"image_limit"`
-			RemoteCompaction bool `yaml:"remote_compaction"`
-		} `yaml:"models"`
-	} `yaml:"providers"`
-	Roles map[string][]string `yaml:"roles"`
-}
-
 // deployment is the model table of --models-file, else the one under harness.models of --config.
 func (f driverFlags) deployment() (agentdef.Deployment, error) {
-	t := f.models
 	if f.modelsFile != "" {
-		read, err := readModelTable(f.modelsFile)
+		t, err := agentdef.ReadModelTable(f.modelsFile)
 		if err != nil {
-			return agentdef.Deployment{}, err
+			return agentdef.Deployment{}, fmt.Errorf("--models-file: %w", err)
 		}
-		t = read
+		return t.Deployment(), nil
 	}
-	if t == nil {
+	if f.models == nil {
 		return agentdef.Deployment{}, errors.New("no model table: give --models-file, or harness.models in --config")
 	}
-	d := agentdef.Deployment{Roles: t.Roles, Providers: map[string]agentdef.Provider{}}
-	for name, p := range t.Providers {
-		provider := agentdef.Provider{API: agentloop.Kind(p.API), BaseURL: p.BaseURL, TokenFile: p.TokenFile, Account: p.Account,
-			APIVersion: p.APIVersion, Models: map[string]agentdef.ModelEntry{}}
-		for id, m := range p.Models {
-			provider.Models[id] = agentdef.ModelEntry{
-				Price:  agentloop.Price{Input: m.Price.Input, Output: m.Price.Output, CacheWrite: m.Price.CacheWrite, CacheRead: m.Price.CacheRead},
-				Vision: m.Vision, ImageLimit: m.ImageLimit, RemoteCompaction: m.RemoteCompaction,
-			}
-		}
-		d.Providers[name] = provider
-	}
-	return d, nil
-}
-
-// readModelTable reads the model table at path, refusing a key it does not know.
-func readModelTable(path string) (*modelTable, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	var t modelTable
-	dec := yaml.NewDecoder(f)
-	dec.KnownFields(true)
-	if err := dec.Decode(&t); err != nil {
-		return nil, fmt.Errorf("model table %s: %w", path, err)
-	}
-	return &t, nil
+	return f.models.Deployment(), nil
 }
 
 // executors resolves an executor id: the one in this process, else the one the log's registry

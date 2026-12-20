@@ -480,12 +480,15 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 	}
 	s.since = append(s.since, ev)
 	s.facts = s.facts.add(ev, s.planned)
-	if reply, ok := ce.(core.Reply); ok && act && s.d.cfg.CostLimit > 0 && reply.Turn == s.state.Turn && s.state.Phase == core.Running {
-		// The limit is judged after each reply, on what the log records the turn cost, compaction
-		// included. A resume does not judge it again: the cancel_applied the limit wrote replays
-		// its end.
-		if t := s.facts.turn; int64(t.Turn) == reply.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
-			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: reply.Turn})...)
+	switch ce.(type) {
+	case core.Reply, core.Checkpoint:
+		// The limit is judged after each reply and each compaction, on what the log records the
+		// turn spent. A resume does not judge it again: the cancel_applied the limit wrote
+		// replays its end.
+		t := s.facts.turn
+		if act && s.d.cfg.CostLimit > 0 && s.state.Phase == core.Running && s.state.Cancel == core.CancelNone &&
+			int64(t.Turn) == s.state.Turn && t.Usage.CostUSD >= s.d.cfg.CostLimit {
+			s.queue = append(s.queue, s.apply(core.LimitReached{Turn: s.state.Turn})...)
 		}
 	}
 	if cp, ok := ce.(core.Checkpoint); ok {
