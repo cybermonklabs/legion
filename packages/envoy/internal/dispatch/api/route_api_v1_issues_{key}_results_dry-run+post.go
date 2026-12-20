@@ -15,9 +15,10 @@ var _ = declareRoute(routeDecl{
 		"or event.\n\n" +
 		"Dry run has its own path. A server that does not serve it returns 404. Do not send an unknown flag " +
 		"to the record route, which could ignore the flag and record the result.",
-	Handler:    (*server).dryRunCheckResult,
-	Successor:  successorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
-	WriteClass: scopeProject,
+	Handler:        (*server).dryRunCheckResult,
+	Successor:      successorIs(http.MethodPost, "/issues/{key}/results/dry-run"),
+	WriteClass:     scopeProject,
+	DelegationRead: true,
 	Shape: routeShape{
 		Status: http.StatusOK, Response: checkResultDryRun{}, Request: checkResultInput{},
 	},
