@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -71,25 +70,20 @@ const (
 	questionsPerRequest = 64
 	// requestsAtOnce is the most requests to the worker one repository's pass has open at once.
 	requestsAtOnce = 4
-	// askTimeout bounds the worker's work of one repository's pass, its approval carry and every
-	// question, the worker's cold start included, from the moment judge makes the worker's context.
+	// askTimeout bounds the worker's work of one repository's pass, every question, the worker's
+	// cold start included, from the moment judge makes the worker's context.
 	askTimeout = 5 * time.Minute
-	// carryTimeout bounds the approval carry of one repository's pass (carry): the first half of
-	// askTimeout, so a forward-merge request the worker holds leaves the conflict questions (ask)
-	// the other half at least, and a carry that ends sooner leaves them its unused time too.
-	carryTimeout = askTimeout / 2
 	// verdictRowLife is how long a posted verdict of a head the window no longer judges is kept.
 	verdictRowLife = 7 * 24 * time.Hour
 	// verdictRules names the rules a pass judges and posts by: Evaluate and its holds by effective
-	// rank alone, Ready, its approval source by repository (review or check mode) and the approval
-	// carry across merges of the base (carry), CompareRank and the delivery rank BuildSnapshot gives
-	// each pull request, the queue cap and the check run's copy, and what a pass stores beside its
-	// posts, the stack lending (window.stackLending). Raise it on any change to them: a completed
-	// input of other rules is judged again once, so each repository stores what this build computes.
-	// A stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
-	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion to
-	// tell it apart.
-	verdictRules = 17
+	// rank alone, Ready and its approval source by repository (review or check mode),
+	// CompareRank and the delivery rank BuildSnapshot gives each pull request, the queue cap and
+	// the check run's copy, and what a pass stores beside its posts, the stack lending
+	// (window.stackLending). Raise it on any change to them: a completed input of other rules is
+	// judged again once, so each repository stores what this build computes. A stamped build is a
+	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
+	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
+	verdictRules = 18
 )
 
 // A settling read must start after the last moment a write is sent and GitHub's work on it ends,
@@ -333,8 +327,8 @@ func sooner(a, b time.Time) time.Time {
 
 // passCost is what one repository's pass did, for its log line.
 type passCost struct {
-	heads, questions, answered, failed, carries, carryFailed int
-	created, patched, deferred, refused                      int
+	heads, questions, answered, failed  int
+	created, patched, deferred, refused int
 
 	// kept counts the heads that kept their published run, for a queue stay or for the cap's keep
 	// (HeadVerdict.Kept), withheld those either left with no run because none was published there.
@@ -447,8 +441,8 @@ type member struct {
 func (m *member) logPass() {
 	cost := &m.cost
 	m.log.Info("dispatch: merge window pass", "heads", cost.heads, "questions", cost.questions, "answered", cost.answered,
-		"unanswered", cost.failed, "carries", cost.carries, "carries_unanswered", cost.carryFailed, "created", cost.created,
-		"patched", cost.patched, "deferred", cost.deferred, "refused", cost.refused, "queue_stays_kept", cost.kept,
+		"unanswered", cost.failed, "created", cost.created, "patched", cost.patched, "deferred", cost.deferred,
+		"refused", cost.refused, "queue_stays_kept", cost.kept,
 		"queue_stays_withheld", cost.withheld, "queue_entries", len(m.snapshot.Queue), "queue_cap", m.snapshot.QueueCap,
 		"queue_entries_against_held", cost.againstHeld, "admissions", cost.admissions,
 		"github_unread", m.unread, "requests", cost.requests.Counts())
@@ -598,8 +592,8 @@ func (e *Evaluator) mintCheckToken(lease *pgxpool.Conn, m *member, tries int) {
 
 // publication is one repository's pass from its plan to its end: the creates and patches judge
 // planned for it, the lease its posts run on, how many of its posts were not yet tried (left),
-// whether its posting ended early (stopped, with due), and whether every carry, question,
-// observation and post so far held (all). Its member holds the request-counting context, its
+// whether its posting ended early (stopped, with due), and whether every question, observation
+// and post so far held (all). Its member holds the request-counting context, its
 // token, its log and its place in Repos.
 type publication struct {
 	*member
@@ -744,8 +738,8 @@ func (e *Evaluator) classify(lease *pgxpool.Conn, m *member) {
 // not, it settles the repository itself, with its pass line and its pending input left incomplete
 // (finishPass), and answers nil and the moment the repository is due again.
 //
-// askTimeout and carryTimeout bound the worker's work, token minting included. Both budgets
-// start when judge makes the worker's context, not when the approval carry begins.
+// askTimeout bounds the worker's work, token minting included, from the moment judge makes the
+// worker's context.
 func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationReadBudget) (*publication, time.Time) {
 	ctx, log, now, s := m.ctx, m.log, m.now, m.snapshot
 	// Committed before the repository's first check-run write, not after it. A failed pass
@@ -782,7 +776,6 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 			log.Warn("dispatch: merge window: mint the worker's contents-read token", "error", err)
 		}
 	}
-	carried := e.carry(workerCtx, started.Add(carryTimeout), m.repo, fetch, &s, &m.cost)
 	w := newWindow(s)
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
 		bot := *s.Bot
@@ -818,7 +811,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: carried && asked, lending: w.stackLending()}
+	p := &publication{member: m, lease: lease, all: asked, lending: w.stackLending()}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}
@@ -827,7 +820,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 
 // end ends repository p's pass: where its posting ran to the end, it prunes the posted verdicts and
 // the publication intents of heads gone past verdictRowLife; then it writes its pass line and
-// records the pass (finishPass): complete when every carry and question was answered, every
+// records the pass (finishPass): complete when every question was answered, every
 // publication observed and every post of its plan made. It answers when p is due again, or the
 // zero time.
 func (e *Evaluator) end(p *publication) time.Time {
@@ -924,29 +917,11 @@ func queueStays(s Snapshot) map[string][]int {
 	return stays
 }
 
-// needsCarry excludes a known refusal and a read queue place: neither needs approval proof. A
-// repository in check mode needs none either (carry's review).
-func needsCarry(p PullRequest) bool {
-	return !queuedAndRead(p) && !p.Draft && p.Mergeable != MergeableConflicting && len(p.Approvals) > 0
-}
-
-// approvalPairs asks whether each standing approval's commit carries to Head. Approvals at Head
-// need no Git proof, and two approvals of one commit share the same pair.
-func approvalPairs(p PullRequest) []conflicts.ForwardMergePair {
-	var pairs []conflicts.ForwardMergePair
-	for _, a := range p.Approvals {
-		pair := conflicts.ForwardMergePair{From: a.Commit, To: p.Head}
-		if a.Commit != p.Head && !slices.Contains(pairs, pair) {
-			pairs = append(pairs, pair)
-		}
-	}
-	return pairs
-}
-
 // BaseHeads is, by name, each base branch whose head s knows: the default branch's, s.BaseSHA,
 // and the head branch of each layer a chain of s steps onto, its head, which layersByHeadRef pairs
-// as newWindow does. An approval carries across merges of its pull request's own base branch, so a
-// stacked layer's merges of the layer below it are read against that layer's head, not the
+// as newWindow does. The merge bot reads an owner's acceptance against the head of its pull
+// request's own base branch, since the acceptance carries across merges of that branch alone, so
+// a stacked layer's merges of the layer below it are read against that layer's head, not the
 // default branch's.
 func BaseHeads(s Snapshot) map[string]string {
 	layers := layersByHeadRef(s.PullRequests)
@@ -958,160 +933,6 @@ func BaseHeads(s Snapshot) map[string]string {
 		heads[s.DefaultBranch] = s.BaseSHA
 	}
 	return heads
-}
-
-// carry obtains immutable Git proofs from the worker memo and clones the loader's approval slices
-// before applying derived Proof fields. It asks each pull request's pairs at the head of its own
-// base branch (BaseHeads), one call for each base, and asks nothing where the snapshot knows no
-// base head (proveBaseUnknown). BaseMergesOnly carries an approval across merges of the base
-// whatever tree each records; a worker built before BaseMergesOnly was added still proves clean
-// carry through ForwardMergeOnly. With no base the worker is asked nothing and the pass is
-// complete, as before the first repository read.
-//
-// carry runs under a context of workerCtx that ends at end, the carry's half of the pass's worker
-// budget (judge). It keeps every answer that passes its checks, whatever error its call answers
-// beside it: a request that did not complete leaves only its own pairs unread, each approval that
-// needs one of them unread (carryUnread) and never ready, and the next pass asks the worker only
-// those pairs.
-func (e *Evaluator) carry(workerCtx context.Context, end time.Time, repo, token string, s *Snapshot, cost *passCost) bool {
-	ctx, cancel := e.clock().WithDeadline(workerCtx, end)
-	defer cancel()
-	s.PullRequests = slices.Clone(s.PullRequests)
-	// review is whether s's repository is in review mode: in check mode approval is the approval
-	// check alone, so no pull request needs approval proof and the worker is asked for none.
-	review := !s.ApprovalCheck.CheckMode(s.RequiredChecks)
-	heads := BaseHeads(*s)
-	bases := make([]string, len(s.PullRequests))
-	unknown := make([]bool, len(s.PullRequests))
-	var keys []carryKey
-	for i := range s.PullRequests {
-		p := &s.PullRequests[i]
-		if !review || !needsCarry(*p) {
-			continue
-		}
-		p.Approvals = slices.Clone(p.Approvals)
-		base, known := heads[p.BaseRef]
-		bases[i], unknown[i] = base, !known && s.BaseSHA != ""
-		if !known {
-			continue
-		}
-		for _, pair := range approvalPairs(*p) {
-			if key := (carryKey{Base: base, Pair: pair}); !slices.Contains(keys, key) {
-				keys = append(keys, key)
-			}
-		}
-	}
-	memo := e.memo(repo, s.BaseSHA)
-	// carried holds each answer by the base it was asked at, then by its pair.
-	carried := map[string]map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer{}
-	answered := 0
-	keep := func(base string, a conflicts.ForwardMergeAnswer) {
-		if carried[base] == nil {
-			carried[base] = map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer{}
-		}
-		carried[base][a.Pair] = a
-		answered++
-	}
-	pending := map[string][]conflicts.ForwardMergePair{}
-	var asked []string
-	for _, key := range keys {
-		if value, ok := memo.carries[key]; ok {
-			keep(key.Base, value)
-			continue
-		}
-		if _, ok := pending[key.Base]; !ok {
-			asked = append(asked, key.Base)
-		}
-		pending[key.Base] = append(pending[key.Base], key.Pair)
-	}
-	cost.carries = len(keys) - answered
-	if e.Worker != nil && token != "" && s.BaseSHA != "" && len(asked) > 0 {
-		for _, base := range asked {
-			pairs := pending[base]
-			response, err := e.Worker.ForwardMerges(ctx, conflicts.ForwardMergeRequest{Repo: repo, FetchToken: token, Base: base, Pairs: pairs})
-			if err != nil {
-				e.log().Warn("dispatch: merge window: ask the conflict worker about forward merges", "repository", repo, "base", base, "error", err)
-			}
-			for k, a := range response.Answers {
-				if k >= len(pairs) || a.Pair != pairs[k] || a.Error != "" {
-					continue
-				}
-				keep(base, a)
-			}
-		}
-	}
-	// One worker build's answer never changes at the base it was asked at, so a pull request that
-	// asked nothing this pass, a draft say, keeps its answers for as long as its head is a head of
-	// the snapshot, and so is the lower layer's head they were asked at, where that is their base.
-	// The key names no worker build: an answer an older worker gave stands until the default
-	// branch's head moves or its pair leaves the snapshot.
-	open := make(map[string]bool, len(s.PullRequests))
-	for _, p := range s.PullRequests {
-		open[p.Head] = true
-	}
-	maps.DeleteFunc(memo.carries, func(key carryKey, _ conflicts.ForwardMergeAnswer) bool {
-		return !open[key.Pair.To] || key.Base != s.BaseSHA && !open[key.Base]
-	})
-	for base, answers := range carried {
-		for pair, a := range answers {
-			memo.carries[carryKey{Base: base, Pair: pair}] = a
-		}
-	}
-	cost.carryFailed = len(keys) - answered
-	for i := range s.PullRequests {
-		p := &s.PullRequests[i]
-		switch {
-		case !review || !needsCarry(*p):
-		case unknown[i]:
-			proveBaseUnknown(p)
-		default:
-			proveApprovals(p, carried[bases[i]])
-		}
-	}
-	return cost.carryFailed == 0 || s.BaseSHA == ""
-}
-
-// proveApprovals carries an approval at Head directly, or across a suffix consisting only of
-// base merges, whatever tree each records: a conflict's resolution or another edit carries too.
-// ForwardMergeOnly preserves clean carry from a worker built before BaseMergesOnly.
-func proveApprovals(p *PullRequest, answers map[conflicts.ForwardMergePair]conflicts.ForwardMergeAnswer) {
-	for i, a := range p.Approvals {
-		proof := Readiness{Ready: true}
-		if a.Commit != p.Head {
-			suffix, ok := answers[conflicts.ForwardMergePair{From: a.Commit, To: p.Head}]
-			switch {
-			case !ok:
-				proof = carryUnread(p.Number)
-			case !suffix.BaseMergesOnly && !suffix.ForwardMergeOnly:
-				proof = Readiness{}
-			}
-		}
-		p.Approvals[i].Proof = proof
-	}
-}
-
-// proveBaseUnknown proves only approvals at Head where the snapshot knows no head of p's base
-// branch (BaseHeads). An approval at an earlier commit needs that base head, so it is not ready
-// and its reason names the branch. That holds until p is retargeted or an open pull request heads
-// the branch, so it is a refusal and no unread fact, which would let p hold lower pull requests.
-func proveBaseUnknown(p *PullRequest) {
-	branch := "its base branch"
-	if p.BaseRef != "" {
-		branch = "base branch " + p.BaseRef
-	}
-	refused := Readiness{Reason: "the head of " + branch + " is not known"}
-	for i, a := range p.Approvals {
-		proof := Readiness{Ready: true}
-		if a.Commit != p.Head {
-			proof = refused
-		}
-		p.Approvals[i].Proof = proof
-	}
-}
-
-// carryUnread is the readiness of an approval of pull request number whose carry was not read.
-func carryUnread(number int) Readiness {
-	return Readiness{Unread: fmt.Sprintf("the approval carry of #%d", number)}
 }
 
 // ask asks the worker every question the verdicts of s need, 64 to a request and four requests

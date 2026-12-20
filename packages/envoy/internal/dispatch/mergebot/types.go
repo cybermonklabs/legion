@@ -165,7 +165,6 @@ const (
 	LeftOutFactChecks        = mergewindow.UnreadChecks
 	LeftOutFactStack         = mergewindow.UnreadStack
 	LeftOutFactQueue         = mergewindow.UnreadQueue
-	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
 	LeftOutFactApprovalCheck = mergewindow.UnreadApprovalCheck
 	LeftOutFactCodeOwners    = mergewindow.UnreadCodeOwners
 	LeftOutFactDefaultBranch = "default_branch"
