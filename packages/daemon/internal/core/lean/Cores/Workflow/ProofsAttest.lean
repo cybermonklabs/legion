@@ -230,6 +230,13 @@ theorem oweFailedFrom_prefix (effects : List Effect) (from_ : Nat) (id : String)
 
 /-- info: 'Workflow.oweFailedFrom_prefix' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms oweFailedFrom_prefix
+#print axioms Workflow.oweFailedFrom
+#print axioms Int64.decEq
+#print axioms instBEqOfDecidableEq
+#print axioms decide_eq_true_eq
+#print axioms Bool.and_eq_true
+#print axioms forIn_invariant
+#print axioms take_set_ge
 
 /-! ## Telling the head of a failed input -/
 
