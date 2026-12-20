@@ -103,6 +103,11 @@ func mergerSequences() []sequence {
 		s.Generation = 4
 		s.Receipts = append(s.Receipts, MergerReceipt{Claim: cMerger, Commit: "m1", Generation: 4, Entry: 2})
 	})
+	// atMerge is task a running at its merge, its merger owed its first entry, the record holding its
+	// open pull request; atMergeNoPull is the same while the record holds no pull request of it.
+	atMerge := retroOwesMerger(atRetro())
+	atMergeNoPull := with(atMerge, func(s *State) { s.PullRequest = PullRequest{} })
+	const noPullWords = "the record holds no pull request of task a of LEG-7, so this completion of its merge has no merge to report: open the pull request of that work, or name the one that holds it, and complete the merge again; nothing was recorded"
 
 	return []sequence{
 		{
@@ -200,6 +205,29 @@ func mergerSequences() []sequence {
 			steps: []step{
 				{NewReport(300, mergerRepeat(3, "m2", holdsNoTask(3, Verifying))), refused(mergedOnce(), 2),
 					[]Effect{refuse(2, 409, "HANDOFF_NO_RUN", noRunAnswer(holdsNoTask(3, Verifying), 3, Verifying))}},
+			},
+		},
+		{
+			name:    "the merger's completion at its task's merge while the record holds no pull request of it is refused, unspent, and its task stays owed to it",
+			control: "the completion is taken with no merge to report, its owed task closed, so no merged event moves the task; and, apart, the refusal is spent",
+			start:   atMergeNoPull,
+			steps: []step{
+				{NewReport(400, mergerReport()), refused(atMergeNoPull, 7),
+					[]Effect{refuse(7, 409, "MERGE_NO_PULL_REQUEST", noPullWords)}},
+			},
+		},
+		{
+			name:    "the merger's completion at its task's merge while the record holds its open pull request is taken and closes its owed task",
+			control: "the merger's completion at its merge is refused whatever pull request the record holds",
+			start:   atMerge,
+			steps: []step{
+				{NewReport(400, mergerReport()), with(atMerge, func(s *State) {
+					s.Applied = []Applied{{Key: "merger"}, {Key: "retro"}}
+					s.Rows = append(s.Rows, Row{Task: "a", Place: 6, Role: Merger, Claim: cMerger, Commit: "m1", Summary: "merged", Completed: 400})
+					s.MovedAt = 400
+					s.Owed = nil
+					s.LastEffect = 7
+				}), []Effect{closeStep(7, mergerSubject, 1, core.Advanced)}},
 			},
 		},
 	}
